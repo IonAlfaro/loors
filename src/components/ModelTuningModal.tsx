@@ -13,6 +13,7 @@ import {
 
 const DEFAULT_PROFILE: ModelTuningProfile = {
   contextSize: 0,
+  agentParallelism: 0,
   compactAtTokens: 0,
   cacheTypeK: "f16",
   cacheTypeV: "f16",
@@ -133,6 +134,8 @@ export function ModelTuningModal() {
     profile.contextSize > 0
       ? profile.contextSize
       : profile.autoContextSize || 32768;
+  const agentParallelism = profile.agentParallelism ?? 0;
+  const agentContext = Math.floor(maxModelCtx / Math.max(agentParallelism, 1));
   const profileReady = loadedProfilePath === activePath && !!activePath;
 
   const compactTokens =
@@ -303,6 +306,35 @@ export function ModelTuningModal() {
                 onChange={(e) => patch({ contextSize: Number(e.target.value) })}
               />
               <p className="context-hint">{L("Total llama.cpp capacity for input and output. Auto sets the size based on RAM.", "Capacidad total de entrada y respuesta de llama.cpp. Auto ajusta el tamaño según la RAM.")}</p>
+            </div>
+
+            <div className="sheet-row-stack">
+              <div className="sheet-row-top">
+                <label className="sheet-label" htmlFor="model-agent-parallelism">{L("Agent context allocation", "Reparto del contexto del agente")}</label>
+                <select
+                  id="model-agent-parallelism"
+                  className="sheet-control"
+                  value={agentParallelism}
+                  disabled={!profileReady || saving}
+                  onChange={(e) => patch({ agentParallelism: Number(e.target.value) })}
+                >
+                  <option value={0}>{L("Automatic", "Automático")}</option>
+                  <option value={1}>{L("One at a time", "Una a la vez")}</option>
+                  <option value={2}>{L("Two, fixed split", "Dos, reparto fijo")}</option>
+                </select>
+              </div>
+              <p className="context-hint">
+                {profileReady && <strong>{agentContext.toLocaleString(locale)} {L("tokens max. per request. ", "tokens como máximo por petición. ")}</strong>}
+                {agentParallelism === 0
+                  ? L(
+                      "Requests share context and wait if space is busy. Older runtimes process one request at a time.",
+                      "Las peticiones comparten el contexto y esperan si el espacio está ocupado. En versiones antiguas se atienden de una en una.",
+                    )
+                  : L(
+                      "One request uses the full window. With a fixed split, each request gets half.",
+                      "Una petición usa toda la ventana. Con el reparto fijo, cada petición dispone de la mitad.",
+                    )}
+              </p>
             </div>
 
             {/* Compaction Threshold Slider */}

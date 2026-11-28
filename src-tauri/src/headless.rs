@@ -22,7 +22,7 @@ use crate::mcp::{
 };
 use crate::models::{download_hf_model, list_hf_gguf_files, search_hf_models};
 use crate::runtime::{
-    get_runtime_status, install_runtime, save_custom_runtime_path, uninstall_runtime,
+    check_runtime_updates, get_runtime_status, install_runtime, save_custom_runtime_path, uninstall_runtime,
 };
 use crate::skills::discover_skills;
 use crate::tools::{
@@ -393,6 +393,7 @@ pub async fn dispatch_rpc(
         "get_app_version" => Ok(json!(env!("CARGO_PKG_VERSION"))),
         "detect_hardware" => Ok(json!(detect_hardware_profile())),
         "get_runtime_status" => Ok(json!(get_runtime_status())),
+        "check_runtime_updates" => Ok(json!(check_runtime_updates().await?)),
         "install_runtime" => {
             let backend = parse_backend(&args);
             let st = state.clone();
@@ -673,11 +674,12 @@ pub async fn dispatch_rpc(
 
             let is_cloud = inference::cloud::is_cloud_model(&session.model_path);
             let override_ctx = match args.get("slotContext").and_then(Value::as_u64) {
-                Some(tokens) if !is_cloud => Some(
-                    u32::try_from(tokens).ok()
-                        .and_then(inference::llama_cpp::agent_total_context)
-                        .ok_or("Requested context is too large for the shared agent runtime")?,
-                ),
+                Some(tokens) if !is_cloud => {
+                    let profile = inference::load_model_profile(&session.model_path);
+                    Some(u32::try_from(tokens).ok()
+                        .and_then(|tokens| tokens.checked_mul(profile.agent_parallelism.max(1)))
+                        .ok_or("Requested context is too large for the shared agent runtime")?)
+                }
                 _ => override_ctx,
             };
             if !is_cloud && state.engine.is_running() {

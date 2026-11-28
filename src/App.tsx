@@ -954,13 +954,14 @@ function LoorsStudioInner() {
           ) : loadedModelName ? (
             (() => {
               const meta = parseGgufMetadata(loadedModelName);
+              const loadedLabel = locale === "es" ? "Cargado" : "Loaded";
               return (
                 <div
                   className="model-vram-pill"
-                  title={`Cargado en VRAM: ${loadedModelName} (${loadedContextSize ?? ""} ctx · ${activeRuntimeLabel})`}
+                  title={`${loadedLabel}: ${loadedModelName} (${loadedContextSize ?? ""} ctx · ${activeRuntimeLabel})`}
                 >
                   <span className="live-pulse" />
-                  <span className="model-vram-name">{meta.baseName}</span>
+                  <span className="model-vram-name">{loadedLabel}: {meta.baseName}</span>
                   <span className="runtime-mini-tag">{activeRuntimeLabel}</span>
                   <button
                     type="button"
