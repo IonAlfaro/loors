@@ -198,8 +198,8 @@ export function DownloadsDock({ onNotice }: DownloadsDockProps) {
                             setActiveModelPath(item.saved_path!);
                             onNotice?.(
                               locale === "es"
-                                ? `Modelo activo: ${meta.baseName || item.filename}`
-                                : `Active model: ${meta.baseName || item.filename}`
+                                ? `Modelo seleccionado: ${meta.baseName || item.filename}`
+                                : `Selected model: ${meta.baseName || item.filename}`
                             );
                           }}
                         >

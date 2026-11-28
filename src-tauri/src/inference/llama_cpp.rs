@@ -152,6 +152,16 @@ impl LlamaCppManager {
         slots: Option<u32>,
         cancel: Option<&Arc<AtomicBool>>,
     ) -> Result<u16, String> {
+        // llama.cpp opens the remaining GGUF parts from the first shard.
+        static GGUF_SPLIT: OnceLock<regex::Regex> = OnceLock::new();
+        let split = GGUF_SPLIT.get_or_init(|| {
+            regex::Regex::new(r"-(?:[0-9]{5})-of-([0-9]{5})\.gguf$").unwrap()
+        });
+        let model_file = split.replace(&config.model_path, "-00001-of-${1}.gguf");
+        if model_file != config.model_path && !Path::new(model_file.as_ref()).is_file() {
+            return Err(format!("Falta la primera parte del modelo GGUF: {model_file}"));
+        }
+
         let mut guard = self.active.lock().await;
         let target_name = short_model_name(&config.model_path);
 
@@ -181,7 +191,7 @@ impl LlamaCppManager {
         cmd.creation_flags(0x0800_0000);
         cmd.args([
             "--model",
-            &config.model_path,
+            model_file.as_ref(),
             "--host",
             "127.0.0.1",
             "--port",
