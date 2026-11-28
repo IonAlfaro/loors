@@ -3,7 +3,7 @@ use crate::engine::executor::{
     chat_prompt_tokens, chat_tool_bytes, compact_local_agent_messages, compaction_threshold,
     local_tool_preview,
 };
-use crate::inference::llama_cpp::{agent_slot_context, LlamaCppManager};
+use crate::inference::llama_cpp::LlamaCppManager;
 use crate::inference::{resolve_load_config_with_profile, ChatMessage, ChatRequest};
 use crate::knowledge::{build_knowledge_tree, build_or_update_index, search_bm25, KnowledgeIndex};
 use crate::mcp::{load_saved_mcp_servers, mcp_prefixed_tool_name, McpSession};
@@ -1013,10 +1013,10 @@ where
             override_ctx,
             None,
         );
-        let ctx = agent_slot_context(load_cfg.context_size);
+        let ctx = load_cfg.context_size / profile.agent_parallelism.max(1);
         let mm = load_cfg.mmproj_path.is_some();
         let runtime = llama
-            .lease_for_agent(load_cfg, &cancel)
+            .lease_for_agent(load_cfg, profile.agent_parallelism, &cancel)
             .await
             .map_err(|e| {
                 if e == "__CANCELLED__" {
