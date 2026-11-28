@@ -55,13 +55,13 @@ Most AI tools force you to choose between a simple chat window and brittle CLI s
 ### Agent Mode
 A focused workspace for starting agent conversations, choosing a model, and opening a project.
 <p align="center">
-  <img src="docs/screenshots/agent-mode.png" alt="Loors Agent Mode" width="100%" />
+  <img src="docs/screenshots/agent-mode.jpg" alt="Loors Agent Mode" width="100%" />
 </p>
 
 ### Visual Harness Studio
 Build cyclic workflows on a visual canvas, connect agent and test nodes, and inspect the harness setup.
 <p align="center">
-  <img src="docs/screenshots/harness-studio.png" alt="Loors Visual Harness Studio" width="100%" />
+  <img src="docs/screenshots/harness-studio.jpg" alt="Loors Visual Harness Studio" width="100%" />
 </p>
 
 ---
