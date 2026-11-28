@@ -1,3 +1,5 @@
+mod context;
+
 use crate::engine::executor::{compact_agent_messages, parse_inline_tool_calls};
 use crate::engine::executor::{
     chat_prompt_tokens, chat_tool_bytes, compact_local_agent_messages, compaction_threshold,
@@ -1626,6 +1628,7 @@ where
     };
     let mut rejected_commands = RejectedCommands::default();
     let mut final_summary = format!("Iteration budget exhausted ({max_steps}); work may be incomplete.");
+    let mut used_chars = 0;
 
     for _step in 1..=max_steps {
         if cancel.load(Ordering::SeqCst) {
@@ -1721,12 +1724,19 @@ where
                 system.content = Some(current_system_prompt);
             }
         }
+        let mut request_messages = context::compact_for_request(
+            &llm_messages, &session.messages, tool_bytes, effective_compact_budget,
+        );
         if is_cloud {
-            compact_agent_messages(&mut llm_messages, tool_bytes, effective_compact_budget);
+            compact_agent_messages(&mut request_messages, tool_bytes, effective_compact_budget);
         } else {
-            compact_local_agent_messages(&mut llm_messages, tool_bytes, effective_compact_budget);
+            compact_local_agent_messages(&mut request_messages, tool_bytes, effective_compact_budget);
         }
-        let prompt_tokens = chat_prompt_tokens(&llm_messages, tool_bytes);
+        let prompt_tokens = chat_prompt_tokens(&request_messages, tool_bytes);
+        used_chars = request_messages.iter()
+            .filter_map(|message| message.content.as_ref())
+            .map(String::len)
+            .sum();
         emit(AgentChatEvent::ContextUsage {
             session_id: session.id.clone(),
             model_path: session.model_path.clone(),
@@ -1739,7 +1749,7 @@ where
         let mid_clone = assistant_msg_id.clone();
 
         let chat_req = ChatRequest {
-            messages: llm_messages.clone(),
+            messages: request_messages,
             tools: tool_defs.clone(),
             temperature: profile.temperature,
             top_p: Some(profile.top_p),
@@ -2233,7 +2243,7 @@ where
                 record.status = "success".to_string();
             }
             record.duration_ms = t0.elapsed().as_millis() as u64;
-            record.output_preview = truncate_chars(&tool_output, 4000);
+            record.output_preview = local_tool_preview(&tool_output, 3600);
             command_verification.observe(&record, &trimmed_prompt);
             // A file mutation invalidates earlier command verification for the active task.
             if let Some(task_id) = &record.task_id {
@@ -2381,11 +2391,6 @@ where
             last.content.push_str(&format!("\n\n[Agent: {}]", final_summary));
         }
     }
-
-    let used_chars: usize = llm_messages
-        .iter()
-        .map(|m| m.content.as_ref().map(|c| c.len()).unwrap_or(0))
-        .sum();
 
     // Persist the terminal outcome with the existing plan checkpoint.
     if let Some(checkpoint) = session.execution_checkpoint.as_mut().and_then(Value::as_object_mut) {
