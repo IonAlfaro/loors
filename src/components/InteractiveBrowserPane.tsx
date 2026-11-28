@@ -216,7 +216,6 @@ export function InteractiveBrowserPane({
       } else if (!res.active || res.url === "about:blank") {
         clearCanvas();
       }
-      setErrorMsg(null);
     },
     [omniboxFocused, agentFrame, agentBusy, drawFrameToCanvas, clearCanvas]
   );
@@ -241,6 +240,7 @@ export function InteractiveBrowserPane({
           },
         });
         applyResponse(res, typeof payload.action === "string" ? payload.action : undefined);
+        if (!opts?.silent) setErrorMsg(null);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (!opts?.silent && !msg.includes("__BROWSER_BUSY__")) {
