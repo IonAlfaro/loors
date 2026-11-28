@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::process::{Child, Command};
-use tokio::sync::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, RwLock, RwLockReadGuard, RwLockWriteGuard, Semaphore};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ModelLoadProgressEvent {
@@ -56,19 +56,10 @@ fn short_model_name(path: &str) -> String {
         .to_string()
 }
 
-const AGENT_SLOTS: u32 = 2;
-
-pub fn agent_slot_context(total_context: u32) -> u32 {
-    total_context / AGENT_SLOTS
-}
-
-pub fn agent_total_context(slot_context: u32) -> Option<u32> {
-    slot_context.checked_mul(AGENT_SLOTS)
-}
-
 struct ActiveRuntime {
     config: ModelLoadConfig,
     slots: Option<u32>,
+    shared_context: Option<Arc<Semaphore>>,
     port: u16,
     child: Child,
 }
@@ -106,9 +97,10 @@ impl LlamaCppManager {
     pub async fn lease_for_agent(
         &self,
         config: ModelLoadConfig,
+        parallelism: u32,
         cancel: &Arc<AtomicBool>,
     ) -> Result<RuntimeLease<'_>, String> {
-        self.lease(config, Some(AGENT_SLOTS), Some(cancel)).await
+        self.lease(config, Some(parallelism), Some(cancel)).await
     }
 
     async fn lease(
@@ -160,6 +152,16 @@ impl LlamaCppManager {
         slots: Option<u32>,
         cancel: Option<&Arc<AtomicBool>>,
     ) -> Result<u16, String> {
+        // llama.cpp opens the remaining GGUF parts from the first shard.
+        static GGUF_SPLIT: OnceLock<regex::Regex> = OnceLock::new();
+        let split = GGUF_SPLIT.get_or_init(|| {
+            regex::Regex::new(r"-(?:[0-9]{5})-of-([0-9]{5})\.gguf$").unwrap()
+        });
+        let model_file = split.replace(&config.model_path, "-00001-of-${1}.gguf");
+        if model_file != config.model_path && !Path::new(model_file.as_ref()).is_file() {
+            return Err(format!("Falta la primera parte del modelo GGUF: {model_file}"));
+        }
+
         let mut guard = self.active.lock().await;
         let target_name = short_model_name(&config.model_path);
 
@@ -189,7 +191,7 @@ impl LlamaCppManager {
         cmd.creation_flags(0x0800_0000);
         cmd.args([
             "--model",
-            &config.model_path,
+            model_file.as_ref(),
             "--host",
             "127.0.0.1",
             "--port",
@@ -231,8 +233,21 @@ impl LlamaCppManager {
                 cmd.arg(flag);
             }
         }
+        let shared_context = slots == Some(0) && supports_unified_context(&config.binary_path).await;
+        if slots == Some(0) {
+            let message = if shared_context {
+                "Using a shared context window for concurrent agent requests"
+            } else {
+                "Unified context unavailable; agent requests will run one at a time"
+            };
+            emit_load_progress("starting", &target_name, Some(10), message);
+        }
         if let Some(slots) = slots {
-            cmd.args(["--parallel", &slots.to_string(), "--cont-batching"]);
+            let parallelism = if shared_context { 2 } else { slots.max(1) };
+            cmd.args(["--parallel", &parallelism.to_string(), "--cont-batching"]);
+            if shared_context {
+                cmd.args(["--kv-unified", "--no-context-shift"]);
+            }
         }
         if let Some(ref mmproj) = config.mmproj_path {
             if !mmproj.trim().is_empty() && std::path::Path::new(mmproj).exists() {
@@ -408,6 +423,8 @@ impl LlamaCppManager {
         );
 
         *guard = Some(ActiveRuntime {
+            shared_context: shared_context
+                .then(|| Arc::new(Semaphore::new(config.context_size as usize))),
             config,
             slots,
             port,
@@ -432,6 +449,30 @@ impl LlamaCppManager {
             emit_load_progress("unloaded", &prev_name, None, "VRAM cleared");
         }
         *guard = None;
+    }
+
+    async fn shared_prompt_tokens(&self, port: u16, body: &Value) -> Option<u32> {
+        // The text tokenizer cannot count image embeddings.
+        if body["messages"].as_array()?.iter().any(|message| message["content"].is_array()) {
+            return None;
+        }
+        let base = format!("http://127.0.0.1:{port}");
+        let formatted: Value = self.client
+            .post(format!("{base}/apply-template"))
+            .timeout(Duration::from_secs(5))
+            .json(body)
+            .send().await.ok()?
+            .error_for_status().ok()?
+            .json().await.ok()?;
+        let prompt = formatted["prompt"].as_str()?;
+        let tokenized: Value = self.client
+            .post(format!("{base}/tokenize"))
+            .timeout(Duration::from_secs(5))
+            .json(&json!({ "content": prompt, "add_special": true }))
+            .send().await.ok()?
+            .error_for_status().ok()?
+            .json().await.ok()?;
+        u32::try_from(tokenized["tokens"].as_array()?.len()).ok()
     }
 
     pub async fn chat_stream<F>(
@@ -507,6 +548,30 @@ impl LlamaCppManager {
             body["tools"] = Value::Array(request.tools);
             body["tool_choice"] = json!("auto");
         }
+
+        let shared_context = self.active.lock().await.as_ref().and_then(|runtime| {
+            runtime.shared_context.as_ref()
+                .filter(|_| runtime.port == port)
+                .map(|budget| (budget.clone(), runtime.config.context_size))
+        });
+        let _context_permit = if let Some((budget, capacity)) = shared_context {
+            let reserve = async {
+                let prompt_tokens = self.shared_prompt_tokens(port, &body).await;
+                let output_tokens = request.max_tokens.filter(|&tokens| tokens > 0);
+                reserve_shared_context(budget, capacity, prompt_tokens, output_tokens).await
+            };
+            Some(if let Some(flag) = cancel {
+                tokio::select! {
+                    biased;
+                    _ = wait_until_cancelled(flag) => return Err("__CANCELLED__".into()),
+                    permit = reserve => permit?,
+                }
+            } else {
+                reserve.await?
+            })
+        } else {
+            None
+        };
 
         let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
         let send_fut = self.client.post(&url).json(&body).send();
@@ -663,6 +728,36 @@ fn take_sse_line(buffer: &mut Vec<u8>) -> Option<String> {
     Some(String::from_utf8_lossy(&line).into_owned())
 }
 
+async fn reserve_shared_context(
+    budget: Arc<Semaphore>,
+    capacity: u32,
+    prompt_tokens: Option<u32>,
+    output_tokens: Option<u32>,
+) -> Result<OwnedSemaphorePermit, String> {
+    // Unknown prompt size and unbounded generation need exclusive use of the pool.
+    let required = match (prompt_tokens, output_tokens) {
+        (Some(prompt), Some(output)) => prompt.saturating_add(output).min(capacity),
+        _ => capacity,
+    };
+    budget.acquire_many_owned(required).await.map_err(|err| err.to_string())
+}
+
+async fn supports_unified_context(binary: &str) -> bool {
+    let mut command = Command::new(binary);
+    #[cfg(target_os = "windows")]
+    command.creation_flags(0x0800_0000);
+    command.arg("--help").kill_on_drop(true);
+    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(5), command.output()).await else {
+        return false;
+    };
+    output.status.success()
+        && [&output.stdout, &output.stderr].iter().any(|bytes| {
+            String::from_utf8_lossy(bytes)
+                .split_whitespace()
+                .any(|word| word.trim_end_matches(',') == "--kv-unified")
+        })
+}
+
 async fn wait_until_cancelled(flag: &std::sync::Arc<std::sync::atomic::AtomicBool>) {
     loop {
         if flag.load(std::sync::atomic::Ordering::SeqCst) {
@@ -685,11 +780,29 @@ fn pick_free_port() -> Result<u16, String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn agent_context_preserves_requested_capacity_per_slot() {
-        let total = agent_total_context(8192).unwrap();
-        assert_eq!(agent_slot_context(total), 8192);
-        assert_eq!(agent_total_context(u32::MAX), None);
+    #[tokio::test]
+    async fn shared_context_admits_small_requests_and_queues_full_window_requests() {
+        let budget = Arc::new(Semaphore::new(32));
+        let first = reserve_shared_context(budget.clone(), 32, Some(5), Some(3)).await.unwrap();
+        let mut second = Box::pin(reserve_shared_context(budget.clone(), 32, Some(6), Some(3)));
+        let second_permit = match futures_util::poll!(second.as_mut()) {
+            std::task::Poll::Ready(Ok(permit)) => permit,
+            other => panic!("small request should fit alongside the first: {other:?}"),
+        };
+        let mut large = Box::pin(reserve_shared_context(budget.clone(), 32, Some(26), Some(6)));
+        assert!(futures_util::poll!(large.as_mut()).is_pending());
+
+        drop(first);
+        assert!(futures_util::poll!(large.as_mut()).is_pending());
+        drop(second_permit);
+        let full = tokio::time::timeout(Duration::from_secs(1), large).await.unwrap().unwrap();
+        assert_eq!(budget.available_permits(), 0);
+
+        let mut unknown = Box::pin(reserve_shared_context(budget.clone(), 32, None, Some(1)));
+        assert!(futures_util::poll!(unknown.as_mut()).is_pending());
+        drop(full);
+        let _unknown = tokio::time::timeout(Duration::from_secs(1), unknown).await.unwrap().unwrap();
+        assert_eq!(budget.available_permits(), 0);
     }
 
     #[test]
@@ -731,31 +844,30 @@ mod tests {
             .unwrap();
         *manager.active.lock().await = Some(ActiveRuntime {
             config: config.clone(),
-            slots: Some(AGENT_SLOTS),
+            slots: Some(2),
+            shared_context: None,
             port: 12345,
             child,
         });
 
         let cancel = Arc::new(AtomicBool::new(false));
-        let first = manager.lease_for_agent(config.clone(), &cancel).await.unwrap();
+        let first = manager.lease_for_agent(config.clone(), 2, &cancel).await.unwrap();
         let second = tokio::time::timeout(
             Duration::from_secs(1),
-            manager.lease_for_agent(config.clone(), &cancel),
+            manager.lease_for_agent(config.clone(), 2, &cancel),
         )
         .await
         .expect("matching config should be admitted beside the first turn")
         .unwrap();
         assert_eq!(first.port, second.port);
 
-        let mut other_config = config;
-        other_config.model_path = "other-model.gguf".into();
         let cancel_waiter = Arc::new(AtomicBool::new(false));
-        let mut cancelled_switch = Box::pin(manager.lease_for_agent(other_config.clone(), &cancel_waiter));
+        let mut cancelled_switch = Box::pin(manager.lease_for_agent(config.clone(), 1, &cancel_waiter));
         assert!(futures_util::poll!(cancelled_switch.as_mut()).is_pending());
         cancel_waiter.store(true, Ordering::SeqCst);
         assert!(matches!(cancelled_switch.await, Err(err) if err == "__CANCELLED__"));
 
-        let mut switch = Box::pin(manager.lease_for_agent(other_config, &cancel));
+        let mut switch = Box::pin(manager.lease_for_agent(config, 1, &cancel));
         assert!(futures_util::poll!(switch.as_mut()).is_pending());
         drop(first);
         assert!(futures_util::poll!(switch.as_mut()).is_pending());

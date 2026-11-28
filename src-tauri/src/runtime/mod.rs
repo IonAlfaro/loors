@@ -1,9 +1,11 @@
 use crate::hardware::{detect_hardware_profile, RuntimeBackendKind};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const GITHUB_RELEASES_URL: &str =
     "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10";
@@ -176,6 +178,61 @@ pub fn uninstall_runtime(backend: RuntimeBackendKind) -> Result<(), String> {
     Ok(())
 }
 
+fn release_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .user_agent("loors-studio/0.1")
+        .build()
+        .map_err(|e| format!("Error creando cliente HTTP: {e}"))
+}
+
+async fn fetch_releases(client: &reqwest::Client) -> Result<Vec<GithubRelease>, String> {
+    client.get(GITHUB_RELEASES_URL)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| format!("Error consultando GitHub Releases: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("GitHub devolvió un error HTTP: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("No se pudo parsear la lista de releases de llama.cpp: {e}"))
+}
+
+fn compatible_release<'a>(
+    releases: &'a [GithubRelease],
+    backend: &RuntimeBackendKind,
+) -> Option<(&'a GithubRelease, Vec<GithubAsset>)> {
+    releases.iter().filter(|release| !release.draft).find_map(|release| {
+        select_release_assets(&release.assets, backend).map(|assets| (release, assets))
+    })
+}
+
+fn build_number(tag: &str) -> Option<u64> {
+    tag.strip_prefix('b')?.parse().ok()
+}
+
+pub async fn check_runtime_updates() -> Result<BTreeMap<String, String>, String> {
+    let installed = get_runtime_status().installed;
+    if installed.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+
+    let releases = fetch_releases(&release_client()?).await?;
+    Ok(available_runtime_updates(&installed, &releases))
+}
+
+fn available_runtime_updates(
+    installed: &[RuntimeInstallInfo],
+    releases: &[GithubRelease],
+) -> BTreeMap<String, String> {
+    installed.iter().filter_map(|runtime| {
+        let installed_build = build_number(&runtime.version)?;
+        let (release, _) = compatible_release(releases, &runtime.backend)?;
+        (build_number(&release.tag_name)? > installed_build)
+            .then(|| (backend_key(&runtime.backend).to_owned(), release.tag_name.clone()))
+    }).collect()
+}
+
 pub async fn install_runtime<F>(
     requested: RuntimeBackendKind,
     on_progress: F,
@@ -196,36 +253,16 @@ where
         ),
     });
 
-    let client = reqwest::Client::builder()
-        .user_agent("loors-studio/0.1")
-        .build()
-        .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
-
-    let releases: Vec<GithubRelease> = client
-        .get(GITHUB_RELEASES_URL)
-        .send()
-        .await
-        .map_err(|e| format!("Error consultando GitHub Releases: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("GitHub devolvió un error HTTP: {e}"))?
-        .json()
-        .await
-        .map_err(|e| format!("No se pudo parsear la lista de releases de llama.cpp: {e}"))?;
-
-    let (release, assets_to_download) = releases
-        .into_iter()
-        .filter(|r| !r.draft && !r.assets.is_empty())
-        .find_map(|r| {
-            select_release_assets(&r.assets, &backend).map(|assets| (r, assets))
-        })
-        .ok_or_else(|| {
-            format!(
-                "No se encontró un paquete compatible en las últimas 10 releases de llama.cpp para {} ({}-{}).",
-                backend_key(&backend),
-                std::env::consts::OS,
-                std::env::consts::ARCH
-            )
-        })?;
+    let client = release_client()?;
+    let releases = fetch_releases(&client).await?;
+    let (release, assets_to_download) = compatible_release(&releases, &backend).ok_or_else(|| {
+        format!(
+            "No se encontró un paquete compatible en las últimas 10 releases de llama.cpp para {} ({}-{}).",
+            backend_key(&backend),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )
+    })?;
 
     let target_dir = runtimes_base_dir().join(backend_key(&backend));
     if target_dir.exists() {
@@ -350,6 +387,53 @@ fn select_release_assets(
                 find_archive(&["ubuntu", "vulkan", "x64"], &[]).map(|a| vec![a])
             }
             _ => find_archive(&["ubuntu", "x64"], &["vulkan", "cuda"]).map(|a| vec![a]),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_only_newer_compatible_builds_for_managed_runtimes() {
+        let cpu_archive = if cfg!(target_os = "windows") {
+            "llama-bin-win-cpu-x64.zip"
+        } else if cfg!(target_os = "macos") {
+            if cfg!(target_arch = "aarch64") {
+                "llama-bin-macos-arm64.zip"
+            } else {
+                "llama-bin-macos-x64.zip"
+            }
+        } else {
+            "llama-bin-ubuntu-x64.zip"
+        };
+        let release = |tag: &str, draft, name: &str| GithubRelease {
+            tag_name: tag.into(),
+            draft,
+            assets: vec![GithubAsset {
+                name: name.into(),
+                browser_download_url: String::new(),
+                size: 0,
+            }],
+        };
+        let releases = [
+            release("b1002", true, cpu_archive),
+            release("b1001", false, "source.zip"),
+            release("b1000", false, cpu_archive),
+        ];
+        let runtime = |version: &str| RuntimeInstallInfo {
+            backend: RuntimeBackendKind::Cpu,
+            version: version.into(),
+            binary_path: String::new(),
+            asset_name: cpu_archive.into(),
+        };
+        assert_eq!(
+            available_runtime_updates(&[runtime("b999")], &releases),
+            BTreeMap::from([("cpu".into(), "b1000".into())]),
+        );
+        for version in ["b1000", "b1001", "custom"] {
+            assert!(available_runtime_updates(&[runtime(version)], &releases).is_empty());
         }
     }
 }

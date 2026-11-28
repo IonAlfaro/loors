@@ -2824,7 +2824,7 @@ export function AgentWorkspaceView() {
                         <p className="context-hint">
                           {cloudContext
                             ? (locale === "es" ? "Entrada estimada · Límite de referencia para la API." : "Estimated input · Reference limit for the API.")
-                            : (locale === "es" ? "Entrada estimada de la última solicitud." : "Estimated input for the latest request.")}
+                            : (locale === "es" ? "Entrada estimada de la última solicitud. Puedes ajustar las peticiones simultáneas y el contexto por petición en las opciones del modelo." : "Estimated input for the latest request. You can adjust parallel requests and the context per request in model settings.")}
                         </p>
                       </div>
                       {effectiveMaxTokens > 0 && (

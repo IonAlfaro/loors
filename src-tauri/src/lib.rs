@@ -43,7 +43,8 @@ use models::{
 };
 use skills::{discover_skills, SkillSummary};
 use runtime::{
-    get_runtime_status as runtime_status_snapshot, install_runtime as do_install_runtime,
+    check_runtime_updates as do_check_runtime_updates, get_runtime_status as runtime_status_snapshot,
+    install_runtime as do_install_runtime,
     uninstall_runtime as do_uninstall_runtime, RuntimeInstallInfo, RuntimeStatusSnapshot,
 };
 use serde::Serialize;
@@ -191,6 +192,11 @@ fn detect_hardware() -> HardwareProfile {
 #[tauri::command]
 fn get_runtime_status() -> RuntimeStatusSnapshot {
     runtime_status_snapshot()
+}
+
+#[tauri::command]
+async fn check_runtime_updates() -> Result<std::collections::BTreeMap<String, String>, String> {
+    do_check_runtime_updates().await
 }
 
 #[tauri::command]
@@ -1048,7 +1054,7 @@ async fn run_agent_turn(
             .and_then(|n| n.to_str())
             .unwrap_or(&session.model_path)
             .to_string();
-        let (preview_cfg, _) = inference::resolve_load_config_with_profile(
+        let (preview_cfg, profile) = inference::resolve_load_config_with_profile(
             rt.binary_path.clone(),
             &session.model_path,
             override_ctx,
@@ -1059,7 +1065,7 @@ async fn run_agent_turn(
             engine::types::EngineEvent::ModelState {
                 loaded: true,
                 model_name: Some(model_short),
-                context_size: Some(inference::llama_cpp::agent_slot_context(preview_cfg.context_size)),
+                context_size: Some(preview_cfg.context_size / profile.agent_parallelism.max(1)),
             },
         );
         rt.binary_path
@@ -1225,6 +1231,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             detect_hardware,
             get_runtime_status,
+            check_runtime_updates,
             install_runtime,
             uninstall_runtime,
             set_custom_runtime_binary,

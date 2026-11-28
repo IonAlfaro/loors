@@ -157,6 +157,8 @@ fn default_seed() -> i64 {
 #[serde(rename_all = "camelCase")]
 pub struct ModelTuningProfile {
     #[serde(default)]
+    pub agent_parallelism: u32, // 0 selects automatic context allocation.
+    #[serde(default)]
     pub context_size: u32,
     #[serde(default)]
     pub compact_at_tokens: u32,
@@ -207,6 +209,7 @@ fn is_zero(value: &u32) -> bool {
 impl Default for ModelTuningProfile {
     fn default() -> Self {
         Self {
+            agent_parallelism: 0,
             context_size: 0,
             compact_at_tokens: 0,
             cache_type_k: default_cache_type(),
@@ -256,7 +259,9 @@ pub fn load_model_profile_from(path: &Path, model_path: &str) -> ModelTuningProf
     let Ok(map) = serde_json::from_str::<HashMap<String, ModelTuningProfile>>(&raw) else {
         return ModelTuningProfile::default();
     };
-    map.get(&key).cloned().unwrap_or_default()
+    let mut profile = map.get(&key).cloned().unwrap_or_default();
+    profile.agent_parallelism = profile.agent_parallelism.min(2);
+    profile
 }
 
 pub fn save_model_profile_to(
@@ -273,6 +278,7 @@ pub fn save_model_profile_to(
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default();
     let mut normalized = profile.clone();
+    normalized.agent_parallelism = normalized.agent_parallelism.min(2);
     normalized.effective_context_size = 0;
     normalized.auto_context_size = 0;
     if normalized.cache_type_v != "f16" && !normalized.cache_type_v.trim().is_empty() {
@@ -308,7 +314,7 @@ pub fn load_model_profile_for_ui(model_path: &str, agent_mode: bool) -> ModelTun
         compute_auto_context_size(model_path)
     };
     if agent_mode {
-        profile.effective_context_size = llama_cpp::agent_slot_context(profile.effective_context_size);
+        profile.effective_context_size /= profile.agent_parallelism.max(1);
     }
     profile
 }
@@ -419,6 +425,13 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
+    fn legacy_model_profiles_default_to_automatic_agent_context() {
+        let profile: ModelTuningProfile =
+            serde_json::from_str(r#"{"contextSize":32768}"#).unwrap();
+        assert_eq!(profile.agent_parallelism, 0);
+    }
+
+    #[test]
     fn saves_and_loads_model_tuning_profile_forcing_flash_attn_for_kv_quant() {
         let tmp = std::env::temp_dir().join(format!(
             "loors-prof-test-{}.json",
@@ -426,6 +439,7 @@ mod tests {
         ));
         let mut prof = ModelTuningProfile::default();
         prof.context_size = 131072;
+        prof.agent_parallelism = 1;
         prof.cache_type_k = "q8_0".to_string();
         prof.cache_type_v = "q4_0".to_string();
         prof.flash_attn = false;
@@ -434,6 +448,7 @@ mod tests {
         save_model_profile_to(&tmp, "C:\\models\\Inkling-2-Mini-UD-Q4_K_XL.gguf", &prof).unwrap();
         let loaded = load_model_profile_from(&tmp, "D:\\other\\Inkling-2-Mini-UD-Q4_K_XL.gguf");
         assert_eq!(loaded.context_size, 131072);
+        assert_eq!(loaded.agent_parallelism, 1);
         assert_eq!(loaded.cache_type_k, "q8_0");
         assert_eq!(loaded.cache_type_v, "q4_0");
         assert!(loaded.flash_attn);

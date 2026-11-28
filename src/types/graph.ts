@@ -300,6 +300,7 @@ export function formatModelDisplayName(
 }
 
 export interface ModelTuningProfile {
+  agentParallelism?: number;
   contextSize: number;
   compactAtTokens?: number;
   cacheTypeK: string;
