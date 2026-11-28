@@ -29,7 +29,6 @@ export default defineConfig({
         }
       : undefined,
     watch: {
-      ignored: ["**/src-tauri/**", "**/.loors/**"],
     },
   },
 });
