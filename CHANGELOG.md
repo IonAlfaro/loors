@@ -2,6 +2,11 @@
 
 All notable changes to **Loors** are documented in this file.
 
+## [0.1.9] ? Agent context compaction
+
+- Compact older conversation turns and tool exchanges while preserving the current request and key evidence from saved sessions.
+- Keep the end of long tool output previews so terminal diagnostics survive truncation.
+
 ## [0.1.8] — Harness editing and document workflows
 
 - Added JSON transformation and document nodes to create Excel, Word, PDF, and CSV files and read their contents. The agent can also work with these formats.
