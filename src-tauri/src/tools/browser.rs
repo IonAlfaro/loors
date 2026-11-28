@@ -335,6 +335,7 @@ static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 fn http_client() -> &'static reqwest::Client {
     HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
+            .no_proxy()
             .connect_timeout(Duration::from_millis(500))
             .timeout(Duration::from_secs(3))
             .build()
@@ -999,7 +1000,7 @@ pub async fn browser_interact(req: BrowserInteractRequest) -> Result<BrowserInte
         "navigate" => {
             if let Some(raw_url) = req.url.as_deref() {
                 let norm = normalize_browser_url(raw_url);
-                actor.call("Page.navigate", json!({ "url": norm })).await?;
+                check_navigation(actor.call("Page.navigate", json!({ "url": norm })).await?)?;
                 current_url_after = norm;
                 tokio::time::sleep(Duration::from_millis(650)).await;
             }
@@ -1251,19 +1252,24 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
         .get("direction")
         .and_then(|v| v.as_str())
         .unwrap_or("down");
-    let screenshot_rel = args.get("screenshotPath").and_then(|v| v.as_str());
+    let screenshot_rel = args
+        .get("screenshotPath")
+        .and_then(Value::as_str)
+        .unwrap_or(".loors/screenshot.png");
+    let screenshot_path = match super::resolve_safe_path(workspace, screenshot_rel) {
+        Ok(path) => path,
+        Err(err) => return json!({ "ok": false, "error": err }).to_string(),
+    };
     let req_url = args
         .get("url")
         .and_then(|v| v.as_str())
         .map(|s| s.trim())
         .filter(|s| !s.is_empty());
 
-    let ws_root = if workspace.trim().is_empty() || workspace == "." {
-        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-    } else {
-        PathBuf::from(workspace)
+    let state_path = match super::resolve_safe_path(workspace, ".loors/browser_state.json") {
+        Ok(path) => path,
+        Err(err) => return json!({ "ok": false, "error": err }).to_string(),
     };
-    let state_path = ws_root.join(".loors").join("browser_state.json");
 
     let mut guard = session_mutex().lock().await;
 
@@ -1271,6 +1277,16 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
         None => true,
         Some(b) => !matches!(b.child.try_wait(), Ok(None)) || b.headless != want_headless,
     };
+
+    let restored_url = if needs_restart && req_url.is_none() {
+        fs::read_to_string(&state_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|state| state.get("lastUrl")?.as_str().map(str::to_owned))
+    } else {
+        None
+    };
+    let req_url = req_url.or(restored_url.as_deref());
 
     if needs_restart {
         if let Some(mut old) = guard.take() {
@@ -1280,18 +1296,13 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
             }
         }
 
-        let Some(first_url) = req_url.map(|s| s.to_string()).or_else(|| {
-            fs::read_to_string(&state_path)
-                .ok()
-                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                .and_then(|v| v.get("lastUrl").and_then(|u| u.as_str()).map(|s| s.to_string()))
-        }) else {
+        if req_url.is_none() {
             return json!({
                 "ok": false,
                 "error": "Proporciona 'url' en la primera llamada a browser_action (ej. action='goto', url='https://...')."
             })
             .to_string();
-        };
+        }
 
         let (pref_w, pref_h, pref_dpr) = get_preferred_viewport();
         let mut browser = match start_persistent_browser(pref_w, pref_h).await {
@@ -1302,43 +1313,6 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
 
         *guard = Some(browser);
 
-        let session = guard.as_mut().unwrap();
-        let agent_session_key = args
-            .get("__session_id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("default");
-        if let Err(err) = ensure_session_tab(session, agent_session_key, true).await {
-            return json!({ "ok": false, "error": err }).to_string();
-        }
-        let res = drive_cdp_action(
-            session,
-            agent_session_key,
-            action,
-            Some(&first_url),
-            selector,
-            text,
-            key,
-            script,
-            direction,
-            screenshot_rel,
-            &ws_root,
-            &state_path,
-        )
-        .await;
-
-        return match res {
-            Ok(val) => val.to_string(),
-            Err(err) => {
-                if let Some(mut old) = guard.take() {
-                    let _ = old.child.kill().await;
-                    if !old.persistent_profile {
-                        let _ = fs::remove_dir_all(&old.profile_dir);
-                    }
-                }
-                json!({ "ok": false, "error": err }).to_string()
-            }
-        };
     }
 
     let session = guard.as_mut().unwrap();
@@ -1360,21 +1334,14 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
         key,
         script,
         direction,
-        screenshot_rel,
-        &ws_root,
+        &screenshot_path,
         &state_path,
     )
     .await;
 
     match res {
         Ok(val) => val.to_string(),
-        Err(err) => {
-            if let Some(mut old) = guard.take() {
-                let _ = old.child.kill().await;
-                let _ = fs::remove_dir_all(&old.profile_dir);
-            }
-            json!({ "ok": false, "error": err }).to_string()
-        }
+        Err(err) => json!({ "ok": false, "error": err }).to_string(),
     }
 }
 
@@ -1383,6 +1350,7 @@ async fn wait_for_page_target_checked(
     mut child: Option<&mut Child>,
 ) -> Result<(String, String), String> {
     let client = reqwest::Client::builder()
+        .no_proxy()
         .connect_timeout(Duration::from_millis(300))
         .timeout(Duration::from_millis(600))
         .build()
@@ -1476,8 +1444,7 @@ async fn drive_cdp_action(
     key: &str,
     script: &str,
     direction: &str,
-    screenshot_rel: Option<&str>,
-    ws_root: &Path,
+    screenshot_path: &Path,
     state_path: &Path,
 ) -> Result<Value, String> {
     // Release any UI screencast actor before the AI agent opens its exclusive CDP connection
@@ -1521,7 +1488,9 @@ async fn drive_cdp_action(
             || session.current_url == "about:blank"
             || !same_url(&session.current_url, url);
         if should_nav {
-            cdp_call(&mut ws, &mut next_id, "Page.navigate", json!({ "url": url })).await?;
+            check_navigation(
+                cdp_call(&mut ws, &mut next_id, "Page.navigate", json!({ "url": url })).await?,
+            )?;
             tokio::time::sleep(Duration::from_millis(1300)).await;
             session.current_url = url.to_string();
             // Emit immediate visual frame so the right Browser pane updates live right away
@@ -1797,8 +1766,7 @@ async fn drive_cdp_action(
         session_id,
         &mut ws,
         &mut next_id,
-        ws_root,
-        screenshot_rel,
+        screenshot_path,
         action,
         target_label.clone(),
         cursor_x,
@@ -1975,8 +1943,7 @@ async fn capture_and_emit<S>(
     session_id: &str,
     ws: &mut S,
     next_id: &mut u64,
-    ws_root: &Path,
-    screenshot_rel: Option<&str>,
+    screenshot_path: &Path,
     action: &str,
     target_label: Option<String>,
     cursor_x: Option<f64>,
@@ -2004,13 +1971,11 @@ where
 
     let mut saved_path = None;
     if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
-        let rel = screenshot_rel.unwrap_or(".loors/screenshot.png");
-        let out_path = ws_root.join(rel);
-        if let Some(parent) = out_path.parent() {
+        if let Some(parent) = screenshot_path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        if fs::write(&out_path, bytes).is_ok() {
-            saved_path = Some(out_path.to_string_lossy().to_string());
+        if fs::write(screenshot_path, bytes).is_ok() {
+            saved_path = Some(screenshot_path.to_string_lossy().to_string());
         }
     }
 
@@ -2030,6 +1995,13 @@ where
     }
 
     (saved_path, Some(b64.to_string()))
+}
+
+fn check_navigation(result: Value) -> Result<(), String> {
+    match result.get("errorText").and_then(Value::as_str) {
+        Some(error) => Err(format!("No se pudo navegar: {error}")),
+        None => Ok(()),
+    }
 }
 
 fn same_url(a: &str, b: &str) -> bool {
@@ -2323,6 +2295,22 @@ mod tests {
     static BROWSER_TEST_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
 
     #[tokio::test]
+    async fn browser_action_rejects_screenshot_paths_outside_workspace() {
+        let workspace = std::env::current_dir().unwrap();
+        let absolute = std::env::temp_dir().join("loors-outside.png");
+        for path in ["../loors-outside.png", absolute.to_str().unwrap()] {
+            let result = run_browser_action(
+                workspace.to_str().unwrap(),
+                &json!({ "action": "snapshot", "screenshotPath": path }),
+            )
+            .await;
+            let result: Value = serde_json::from_str(&result).unwrap();
+            assert_eq!(result["ok"], false);
+            assert!(result["error"].as_str().unwrap().contains("workspace"));
+        }
+    }
+
+    #[tokio::test]
     async fn e2e_browser_goto_type_click_and_screenshot() {
         let _browser = BROWSER_TEST_LOCK.lock().await;
         // Spin up a local test page on 127.0.0.1 with an input and clickable button
@@ -2416,6 +2404,22 @@ mod tests {
         let cx = click_val["cursor"]["x"].as_f64().unwrap_or(0.0);
         let cy = click_val["cursor"]["y"].as_f64().unwrap_or(0.0);
         assert!(cx > 0.0 && cy > 0.0, "Expected positive cursor coords, got ({cx}, {cy})");
+
+        // Chromium blocks port 1 before connecting. A navigation failure must
+        // be visible to the caller and leave the browser available for recovery.
+        let failed = run_browser_action(
+            &ws_str,
+            &json!({ "action": "goto", "url": "http://127.0.0.1:1/" }),
+        )
+        .await;
+        let failed: Value = serde_json::from_str(&failed).unwrap();
+        assert_eq!(failed["ok"], false);
+        assert!(failed["error"].as_str().unwrap().contains("ERR_UNSAFE_PORT"));
+
+        let recovered = run_browser_action(&ws_str, &json!({ "action": "goto", "url": url })).await;
+        let recovered: Value = serde_json::from_str(&recovered).unwrap();
+        assert_eq!(recovered["ok"], true, "{recovered}");
+        assert_eq!(recovered["port"], goto_val["port"]);
 
         // 4. Close browser cleanly
         let close_raw = run_browser_action(&ws_str, &json!({ "action": "close" })).await;
