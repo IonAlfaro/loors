@@ -33,6 +33,8 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
 
   const [hardware, setHardware] = useState<HardwareProfile | null>(null);
   const [status, setStatus] = useState<RuntimeStatusSnapshot | null>(null);
+  const [updates, setUpdates] = useState<Partial<Record<RuntimeBackendKind, string>>>({});
+  const [updateCheck, setUpdateCheck] = useState<"idle" | "checking" | "done" | "error">("idle");
   const [customPath, setCustomPath] = useState("");
   const [savingCustom, setSavingCustom] = useState(false);
   const [customNotice, setCustomNotice] = useState<string | null>(null);
@@ -87,7 +89,10 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
   };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setStatus(null);
+      return;
+    }
     let cancelled = false;
     setError(null);
 
@@ -122,6 +127,23 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
     };
   }, [open]);
 
+  useEffect(() => {
+    if (!open || !status?.installed.length) return;
+    let cancelled = false;
+    setUpdates({});
+    setUpdateCheck("checking");
+    invoke<Partial<Record<RuntimeBackendKind, string>>>("check_runtime_updates")
+      .then((available) => {
+        if (cancelled) return;
+        setUpdates(available);
+        setUpdateCheck("done");
+      })
+      .catch(() => {
+        if (!cancelled) setUpdateCheck("error");
+      });
+    return () => { cancelled = true; };
+  }, [open, status]);
+
   if (!open) return null;
 
   const backends: RuntimeBackendKind[] = hardware?.available_backends ?? [
@@ -131,12 +153,12 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
     "cpu",
   ];
 
-  const handleInstall = async () => {
+  const handleInstall = async (backend: RuntimeBackendKind) => {
     setDownloading(true);
     setError(null);
     setProgress(null);
     try {
-      await invoke("install_runtime", { backend: selectedBackend });
+      await invoke("install_runtime", { backend });
       refreshStatus();
     } catch (err) {
       setError(typeof err === "string" ? err : "Error instalando llama.cpp");
@@ -184,12 +206,21 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
       <section className="runtime-installed">
         <div className="runtime-section-head">
           <h3 className="runtime-section-title">{L("Installed runtimes", "Runtimes instalados")}</h3>
-          <button type="button" className="btn-primary" disabled={downloading || !hardware} onClick={handleInstall}>
+          <button type="button" className="btn-primary" disabled={downloading || !hardware} onClick={() => void handleInstall(selectedBackend)}>
             <Download size={14} />
             {downloading ? L("Downloading…", "Descargando…") : installed.length
               ? L("Download or update", "Descargar o actualizar") : L("Download llama.cpp", "Descargar llama.cpp")}
           </button>
         </div>
+        {installed.length > 0 && (
+          <p className="runtime-empty" role="status">
+            {updateCheck === "checking" && L("Checking for runtime updates…", "Buscando actualizaciones del runtime…")}
+            {updateCheck === "error" && L("Could not check for runtime updates.", "No se pudieron comprobar las actualizaciones del runtime.")}
+            {updateCheck === "done" && (Object.keys(updates).length
+              ? L("Runtime updates available.", "Hay actualizaciones de runtime disponibles.")
+              : L("No newer compatible versions found.", "No se encontraron versiones compatibles más recientes."))}
+          </p>
+        )}
         {installed.length > 0 ? (
           <div className="runtime-installed-list">
             {installed.map((runtime) => (
@@ -200,6 +231,12 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
                   <span className="runtime-installed-path truncate-text" title={runtime.binary_path}>{runtime.binary_path}</span>
                 </div>
                 <span className="runtime-version">{runtime.version}</span>
+                {updates[runtime.backend] && (
+                  <button type="button" className="btn-secondary" disabled={downloading}
+                    onClick={() => void handleInstall(runtime.backend)}>
+                    {L("Update to", "Actualizar a")} {updates[runtime.backend]}
+                  </button>
+                )}
                 <button type="button" className="icon-btn danger" disabled={downloading}
                   title={L("Uninstall runtime", "Desinstalar runtime")}
                   aria-label={`${L("Uninstall", "Desinstalar")} ${BACKEND_LABELS[runtime.backend]}`}
