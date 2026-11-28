@@ -32,7 +32,7 @@
 ---
 
 <p align="center">
-  <img src="docs/screenshots/harness-studio.png" alt="Loors Visual Harness Studio" width="100%" />
+  <img src="docs/screenshots/harness-studio.jpg" alt="Loors Visual Harness Studio" width="100%" />
 </p>
 
 ## Get started
