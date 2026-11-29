@@ -19,6 +19,7 @@ export function HumanGateModal() {
       await invoke("resolve_human_gate", {
         tabId: activeHarnessTabId,
         decision: {
+          request_id: pendingGate.requestId,
           approved,
           feedback: approved ? null : feedback.trim() || null,
         },
