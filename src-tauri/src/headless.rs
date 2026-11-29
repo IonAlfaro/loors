@@ -443,8 +443,12 @@ pub async fn dispatch_rpc(
             if !model_path.to_ascii_lowercase().ends_with(".gguf") {
                 return Err("Only .gguf model files can be deleted.".to_string());
             }
+            let canonical = p.canonicalize().map_err(|_| "Model file unavailable")?;
+            if !canonical.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("gguf")) || !fs::symlink_metadata(p).map_err(|_| "Model file unavailable")?.is_file() {
+                return Err("Invalid model file".into());
+            }
             state.engine.llama.shutdown().await;
-            fs::remove_file(p).map_err(|e| format!("Failed to delete model: {e}"))?;
+            fs::remove_file(&canonical).map_err(|e| format!("Failed to delete model: {e}"))?;
             Ok(json!(null))
         }
         "unload_model" => {
@@ -866,27 +870,22 @@ pub async fn dispatch_rpc(
             Err("Native OS file dialogs are only available in Desktop mode; enter the server path directly.".to_string())
         }
         "stage_uploaded_file" => {
-            let filename = get_str(&args, &["filename"]);
-            let base64_data = get_str(&args, &["base64Data", "base64_data"]);
             use base64::Engine as _;
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(&base64_data)
-                .map_err(|e| format!("Invalid base64 upload: {e}"))?;
-            let dir = std::env::temp_dir().join("loors-uploads");
-            let _ = fs::create_dir_all(&dir);
-            let safe_name: String = Path::new(&filename)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("upload.bin")
-                .chars()
-                .map(|c| if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
-                .collect();
-            let ts = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or(0);
-            let out = dir.join(format!("{ts}-{safe_name}"));
-            fs::write(&out, bytes).map_err(|e| format!("Failed writing upload: {e}"))?;
+            use std::io::Write;
+            let filename = get_str(&args, &["filename"]);
+            let encoded = get_str(&args, &["base64Data", "base64_data"]);
+            if encoded.len() > 24 * 1024 * 1024 { return Err("Upload exceeds size limit".into()); }
+            let bytes = base64::engine::general_purpose::STANDARD.decode(&encoded)
+                .map_err(|_| "Invalid base64 upload")?;
+            if bytes.len() > 16 * 1024 * 1024 { return Err("Upload exceeds size limit".into()); }
+            let safe_name: String = Path::new(&filename).file_name().and_then(|n| n.to_str())
+                .unwrap_or("upload.bin").chars().take(100)
+                .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).collect();
+            let suffix = format!("-{safe_name}");
+            let mut file = tempfile::Builder::new().prefix("loors-upload-").suffix(&suffix)
+                .tempfile().map_err(|_| "Cannot create upload file")?;
+            file.write_all(&bytes).map_err(|_| "Cannot write upload")?;
+            let (_, out) = file.keep().map_err(|_| "Cannot retain upload")?;
             Ok(json!(out.to_string_lossy().to_string()))
         }
         _ => Err(format!("Unknown RPC command: {cmd}")),
