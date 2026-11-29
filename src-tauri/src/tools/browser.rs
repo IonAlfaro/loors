@@ -2188,22 +2188,23 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
     };
 
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(300))
         .user_agent("Loors-Desktop/0.1")
         .build()
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
 
     let meta_url = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json";
-    let meta: Value = client
+    let meta_response = client
         .get(meta_url)
         .send()
         .await
         .map_err(|e| format!("No se pudo consultar Chrome for Testing: {e}"))?
         .error_for_status()
         .map_err(|e| format!("Error HTTP consultando Chrome for Testing: {e}"))?
-        .json()
-        .await
-        .map_err(|e| format!("JSON inválido de Chrome for Testing: {e}"))?;
+        ;
+    let meta: Value = serde_json::from_str(&super::bounded_web_text(meta_response).await?)
+        .map_err(|e| format!("Invalid Chrome metadata: {e}"))?;
 
     let download_url = meta
         .pointer("/channels/Stable/downloads/chrome-headless-shell")
@@ -2219,7 +2220,11 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
         })?
         .to_string();
 
-    let resp = client
+    let parsed = reqwest::Url::parse(&download_url).map_err(|_| "Invalid Chrome download URL")?;
+    if parsed.scheme() != "https" || parsed.host_str() != Some("storage.googleapis.com") || parsed.port_or_known_default() != Some(443) || !parsed.username().is_empty() || parsed.password().is_some() || !parsed.path().starts_with("/chrome-for-testing-public/") {
+        return Err("Untrusted Chrome download URL".into());
+    }
+    let mut resp = client
         .get(&download_url)
         .send()
         .await
@@ -2227,10 +2232,12 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
         .error_for_status()
         .map_err(|e| format!("Error HTTP descargando chrome-headless-shell: {e}"))?;
 
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("Error leyendo ZIP de chrome-headless-shell: {e}"))?;
+    const MAX_ZIP: usize = 256 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        if chunk.len() > MAX_ZIP - bytes.len() { return Err("Chrome archive exceeds 256 MiB".into()); }
+        bytes.extend_from_slice(&chunk);
+    }
 
     let target_dir = portable_browser_dir();
     fs::create_dir_all(&target_dir)
@@ -2241,13 +2248,17 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
         let cursor = std::io::Cursor::new(bytes);
         let mut archive = zip::ZipArchive::new(cursor)
             .map_err(|e| format!("ZIP inválido de chrome-headless-shell: {e}"))?;
+        if archive.len() > 4096 { return Err("Too many Chrome archive entries".into()); }
+        let mut remaining = 1024u64 * 1024 * 1024;
         for i in 0..archive.len() {
             let mut file = archive
                 .by_index(i)
                 .map_err(|e| format!("Error leyendo entrada ZIP: {e}"))?;
             let Some(enclosed) = file.enclosed_name().map(|p| p.to_path_buf()) else {
-                continue;
+                return Err("Unsafe Chrome archive path".into());
             };
+            if file.unix_mode().map(|m| m & 0o170000 == 0o120000).unwrap_or(false) { return Err("Symlink in Chrome archive".into()); }
+            if file.size() > remaining { return Err("Chrome extraction limit exceeded".into()); }
             let out_path = dir_clone.join(enclosed);
             if file.is_dir() {
                 let _ = fs::create_dir_all(&out_path);
@@ -2257,8 +2268,10 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
                 }
                 let mut outfile = fs::File::create(&out_path)
                     .map_err(|e| format!("Error creando {}: {e}", out_path.display()))?;
-                std::io::copy(&mut file, &mut outfile)
+                let copied = std::io::copy(&mut std::io::Read::take(&mut file, remaining + 1), &mut outfile)
                     .map_err(|e| format!("Error extrayendo {}: {e}", out_path.display()))?;
+                if copied > remaining { return Err("Chrome extraction limit exceeded".into()); }
+                remaining -= copied;
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
