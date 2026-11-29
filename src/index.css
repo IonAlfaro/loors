@@ -111,16 +111,6 @@ body,
   max-width: 130px;
 }
 
-.model-vram-pill {
-  max-width: 155px;
-}
-
-.model-vram-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .brand {
   display: flex;
   align-items: center;
@@ -154,9 +144,14 @@ body,
 }
 
 .topbar-banner {
-  font-size: 12px;
-  color: #a5b4fc;
-  margin-right: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-size: 11.5px;
+  padding-inline: 6px;
 }
 
 .btn-primary,
@@ -1343,14 +1338,44 @@ dialog.loors-dialog::backdrop {
 .model-vram-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  background: rgba(168, 85, 247, 0.16);
-  border: 1px solid rgba(168, 85, 247, 0.45);
-  color: #e9d5ff;
-  border-radius: 999px;
-  padding: 3px 9px;
+  gap: 7px;
+  min-height: 30px;
+  max-width: 280px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 7px;
+  padding: 3px 5px 3px 8px;
   font-size: 11.5px;
-  max-width: 240px;
+}
+
+.model-vram-indicator {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  background: #4ade80;
+}
+
+.model-vram-pill .runtime-mini-tag {
+  flex: none;
+  background: var(--panel-3);
+}
+
+.model-vram-pill .vram-unload {
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  color: var(--muted);
+}
+
+.model-vram-pill .vram-unload:hover,
+.model-vram-pill .vram-unload:focus-visible {
+  background: var(--panel-3);
+  color: var(--text);
 }
 
 .model-vram-name {
