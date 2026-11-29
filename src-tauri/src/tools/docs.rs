@@ -6,10 +6,36 @@ use zip::ZipArchive;
 
 /// Tamaño máximo de archivo para lectura en memoria (2MB).
 pub const MAX_FILE_SIZE: u64 = 2 * 1024 * 1024;
+const MAX_ARCHIVE_EXPANDED: u64 = 16 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES: usize = 2048;
+
+fn checked_archive(file: File) -> Result<ZipArchive<File>, String> {
+    let mut archive = ZipArchive::new(file).map_err(|e| format!("Invalid ZIP: {e}"))?;
+    if archive.len() > MAX_ARCHIVE_ENTRIES { return Err("Too many archive entries".into()); }
+    let mut total = 0u64;
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        total = total.checked_add(entry.size()).ok_or("Archive size overflow")?;
+        if total > MAX_ARCHIVE_EXPANDED { return Err("Archive expanded size exceeds limit".into()); }
+    }
+    Ok(archive)
+}
+
+fn read_bounded(reader: impl Read, output: &mut String) -> std::io::Result<()> {
+    reader.take(MAX_FILE_SIZE + 1).read_to_string(output)?;
+    if output.len() as u64 > MAX_FILE_SIZE {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Document entry exceeds size limit"));
+    }
+    Ok(())
+}
 
 /// Extracts readable text/Markdown from document formats (.pdf, .docx, .xlsx, .pptx, .odt, .epub)
 /// or reads plain UTF-8 text files directly.
 pub async fn read_document_or_text(path: &Path) -> Result<String, String> {
+    let metadata = fs::metadata(path).map_err(|e| e.to_string())?;
+    if !metadata.is_file() || metadata.len() > MAX_FILE_SIZE {
+        return Err("Document is not a regular file or exceeds 2 MiB".into());
+    }
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -33,7 +59,7 @@ pub async fn read_document_or_text(path: &Path) -> Result<String, String> {
                     path.display()
                 ));
             }
-            fs::read_to_string(path)
+            { let mut text = String::new(); File::open(path).and_then(|f| read_bounded(f, &mut text)).map(|_| text) }
                 .map(|text| text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
                 .map_err(|e| format!("Error leyendo archivo: {e}"))
         }
@@ -47,7 +73,7 @@ pub async fn read_document_or_text(path: &Path) -> Result<String, String> {
                     path.display()
                 ));
             }
-            fs::read_to_string(path).map_err(|e| format!("Error leyendo archivo: {e}"))
+            { let mut text = String::new(); File::open(path).and_then(|f| read_bounded(f, &mut text)).map(|_| text) }.map_err(|e| format!("Error leyendo archivo: {e}"))
         }
     }
 }
@@ -67,12 +93,12 @@ fn decode_xml_entities(input: &str) -> String {
 
 fn extract_docx(path: &Path) -> Result<String, String> {
     let file = File::open(path).map_err(|e| format!("No se pudo abrir DOCX: {e}"))?;
-    let mut archive = ZipArchive::new(file).map_err(|e| format!("DOCX ZIP inválido: {e}"))?;
+    let mut archive = checked_archive(file)?;
     let mut doc = archive
         .by_name("word/document.xml")
         .map_err(|_| "El DOCX no contiene word/document.xml".to_string())?;
     let mut xml = String::new();
-    doc.read_to_string(&mut xml)
+    read_bounded(&mut doc, &mut xml)
         .map_err(|e| format!("Error leyendo XML del DOCX: {e}"))?;
 
     let xml = xml
@@ -94,12 +120,12 @@ fn extract_docx(path: &Path) -> Result<String, String> {
 
 fn extract_odt(path: &Path) -> Result<String, String> {
     let file = File::open(path).map_err(|e| format!("No se pudo abrir ODT: {e}"))?;
-    let mut archive = ZipArchive::new(file).map_err(|e| format!("ODT ZIP inválido: {e}"))?;
+    let mut archive = checked_archive(file)?;
     let mut doc = archive
         .by_name("content.xml")
         .map_err(|_| "El ODT no contiene content.xml".to_string())?;
     let mut xml = String::new();
-    doc.read_to_string(&mut xml)
+    read_bounded(&mut doc, &mut xml)
         .map_err(|e| format!("Error leyendo content.xml de ODT: {e}"))?;
 
     let xml = xml
@@ -120,13 +146,13 @@ fn extract_odt(path: &Path) -> Result<String, String> {
 
 fn extract_xlsx(path: &Path) -> Result<String, String> {
     let file = File::open(path).map_err(|e| format!("No se pudo abrir XLSX: {e}"))?;
-    let mut archive = ZipArchive::new(file).map_err(|e| format!("XLSX ZIP inválido: {e}"))?;
+    let mut archive = checked_archive(file)?;
 
     // Load shared strings if present
     let mut shared: Vec<String> = Vec::new();
     if let Ok(mut ss_file) = archive.by_name("xl/sharedStrings.xml") {
         let mut ss_xml = String::new();
-        if ss_file.read_to_string(&mut ss_xml).is_ok() {
+        if read_bounded(&mut ss_file, &mut ss_xml).is_ok() {
             let re_si = Regex::new(r"(?s)<si[^>]*>(.*?)</si>").unwrap();
             let re_t = Regex::new(r"(?s)<t[^>]*>(.*?)</t>").unwrap();
             for cap in re_si.captures_iter(&ss_xml) {
@@ -166,7 +192,7 @@ fn extract_xlsx(path: &Path) -> Result<String, String> {
             continue;
         };
         let mut sxml = String::new();
-        if sf.read_to_string(&mut sxml).is_err() {
+        if read_bounded(&mut sf, &mut sxml).is_err() {
             continue;
         }
         let label = sname.trim_start_matches("xl/worksheets/").trim_end_matches(".xml");
@@ -190,9 +216,12 @@ fn extract_xlsx(path: &Path) -> Result<String, String> {
                         .map(|tc| decode_xml_entities(&tc[1]))
                         .collect::<String>()
                 };
-                cells.push(cell_val.replace('\n', " "));
+                let cell_val = cell_val.replace('\n', " ");
+                if cells.iter().map(String::len).sum::<usize>().saturating_add(cell_val.len()) > MAX_FILE_SIZE as usize { return Err("Spreadsheet row exceeds output limit".into()); }
+                cells.push(cell_val);
             }
             if cells.iter().any(|c| !c.trim().is_empty()) {
+                if out.len().saturating_add(cells.iter().map(String::len).sum::<usize>()).saturating_add(cells.len() * 3 + 5) > MAX_FILE_SIZE as usize { return Err("Spreadsheet output exceeds limit".into()); }
                 out.push_str(&format!("| {} |\n", cells.join(" | ")));
             }
         }
@@ -203,7 +232,7 @@ fn extract_xlsx(path: &Path) -> Result<String, String> {
 
 fn extract_pptx(path: &Path) -> Result<String, String> {
     let file = File::open(path).map_err(|e| format!("No se pudo abrir PPTX: {e}"))?;
-    let mut archive = ZipArchive::new(file).map_err(|e| format!("PPTX ZIP inválido: {e}"))?;
+    let mut archive = checked_archive(file)?;
     let mut slide_names: Vec<String> = (0..archive.len())
         .filter_map(|i| {
             archive
@@ -229,7 +258,7 @@ fn extract_pptx(path: &Path) -> Result<String, String> {
             continue;
         };
         let mut sxml = String::new();
-        if sf.read_to_string(&mut sxml).is_err() {
+        if read_bounded(&mut sf, &mut sxml).is_err() {
             continue;
         }
         out.push_str(&format!("## Slide {}\n", idx + 1));
@@ -250,7 +279,7 @@ fn extract_pptx(path: &Path) -> Result<String, String> {
 
 fn extract_epub(path: &Path) -> Result<String, String> {
     let file = File::open(path).map_err(|e| format!("No se pudo abrir EPUB: {e}"))?;
-    let mut archive = ZipArchive::new(file).map_err(|e| format!("EPUB ZIP inválido: {e}"))?;
+    let mut archive = checked_archive(file)?;
     let mut html_files: Vec<String> = (0..archive.len())
         .filter_map(|i| {
             archive
@@ -268,7 +297,7 @@ fn extract_epub(path: &Path) -> Result<String, String> {
             continue;
         };
         let mut raw = String::new();
-        if entry.read_to_string(&mut raw).is_ok() {
+        if read_bounded(&mut entry, &mut raw).is_ok() {
             let md = html_to_clean_markdown(&raw);
             if !md.trim().is_empty() {
                 out.push_str(&md);
