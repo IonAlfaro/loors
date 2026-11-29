@@ -1298,7 +1298,7 @@ async fn run_debug_crash(workspace: &str, cmd_str: &str, timeout_sec: u64) -> St
     .env("UBSAN_OPTIONS", "print_stacktrace=1:halt_on_error=1")
     .kill_on_drop(true);
 
-    match tokio::time::timeout(std::time::Duration::from_secs(timeout_sec.max(1)), cmd.output())
+    match tokio::time::timeout(std::time::Duration::from_secs(timeout_sec.clamp(1, 300)), commands::bounded_output(&mut cmd, 60))
         .await
     {
         Ok(Ok(out)) => {
@@ -1343,7 +1343,7 @@ async fn run_differential_test(workspace: &str, cmd_a: &str, cmd_b: &str) -> Str
                 cmd.current_dir(&ws);
             }
             cmd.kill_on_drop(true);
-            match tokio::time::timeout(std::time::Duration::from_secs(30), cmd.output()).await {
+            match tokio::time::timeout(std::time::Duration::from_secs(30), commands::bounded_output(&mut cmd, 60)).await {
                 Ok(Ok(out)) => (
                     out.status.code().unwrap_or(-1),
                     String::from_utf8_lossy(&out.stdout).trim().to_string(),
@@ -1372,7 +1372,7 @@ async fn run_sql_query(workspace: &str, engine: &str, target: &str, query: &str)
         "postgres" => {
             let mut cmd = Command::new("psql");
             cmd.args([target, "-c", query]).kill_on_drop(true);
-            match cmd.output().await {
+            match commands::bounded_output(&mut cmd, 60).await {
                 Ok(out) => {
                     let stdout = String::from_utf8_lossy(&out.stdout);
                     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -1406,7 +1406,7 @@ async fn run_sql_query(workspace: &str, engine: &str, target: &str, query: &str)
                 );
             }
 
-            let py_script = "import sqlite3, json, sys; c=sqlite3.connect(sys.argv[1]); cur=c.execute(sys.argv[2]); rows=cur.fetchall(); cols=[d[0] for d in cur.description] if cur.description else []; c.commit(); print(json.dumps({'columns': cols, 'rows': rows[:200]}, default=str))";
+            let py_script = "import sqlite3, json, sys; c=sqlite3.connect(sys.argv[1]); cur=c.execute(sys.argv[2]); rows=cur.fetchmany(200); cols=[d[0] for d in cur.description] if cur.description else []; c.commit(); print(json.dumps({'columns': cols, 'rows': rows[:200]}, default=str))";
             match Command::new("python")
                 .args(["-c", py_script, &db_path.to_string_lossy(), query])
                 .kill_on_drop(true)
@@ -1448,7 +1448,7 @@ async fn run_docker_exec(workspace: &str, image: &str, command_str: &str) -> Str
     ])
     .kill_on_drop(true);
 
-    match tokio::time::timeout(std::time::Duration::from_secs(120), cmd.output()).await {
+    match tokio::time::timeout(std::time::Duration::from_secs(120), commands::bounded_output(&mut cmd, 60)).await {
         Ok(Ok(out)) => {
             let code = out.status.code().unwrap_or(-1);
             let stdout = String::from_utf8_lossy(&out.stdout);
@@ -1471,6 +1471,8 @@ fn walk_files(root: &Path, dir: &Path, out: &mut Vec<String>, depth: usize, limi
         if out.len() >= limit {
             break;
         }
+        let Ok(kind) = entry.file_type() else { continue; };
+        if kind.is_symlink() { continue; }
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
         if path.is_dir() {
