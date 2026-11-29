@@ -772,6 +772,12 @@ pub async fn dispatch_rpc(
                 crate::read_workspace_file_preview(workspace, rel_path).await?
             ))
         }
+        "read_generated_document" => {
+            let session_id = get_str(&args, &["sessionId", "session_id"]);
+            let message_id = get_str(&args, &["messageId", "message_id"]);
+            let call_id = get_str(&args, &["callId", "call_id"]);
+            Ok(json!(crate::read_generated_document(session_id, message_id, call_id).await?))
+        }
         "read_screenshot_base64" => {
             let path = get_str(&args, &["path"]);
             Ok(json!(crate::read_screenshot_base64(path)?))

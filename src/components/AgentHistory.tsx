@@ -6,6 +6,7 @@ import type { AgentChatMessage } from "../types/graph";
 type AssistantProps = ComponentProps<typeof AgentAssistantMessage>;
 interface Props {
   messages: AgentChatMessage[];
+  sessionId: string;
   running: boolean;
   locale: string;
   modelPath: string;
@@ -22,7 +23,7 @@ interface Props {
 }
 
 export const AgentHistory = memo(function AgentHistory(props: Props) {
-  const { messages, running, locale, modelPath, expandedThinking, copiedId, modelLoadProgress, expandedTools, savedShots, onRetry, onCopy, onToggleThinking, onToggleTool, onUndo } = props;
+  const { messages, sessionId, running, locale, modelPath, expandedThinking, copiedId, modelLoadProgress, expandedTools, savedShots, onRetry, onCopy, onToggleThinking, onToggleTool, onUndo } = props;
   const lastUserIndex = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === "user") return i;
     return -1;
@@ -54,6 +55,6 @@ export const AgentHistory = memo(function AgentHistory(props: Props) {
     const deferred = idx < messages.length - 20;
     const last = idx === messages.length - 1;
     if (msg.role === "user") return <AgentUserMessage key={msg.id} msg={msg} locale={locale} canRetry={idx === lastUserIndex && !running} deferred={deferred} onRetry={onRetry} />;
-    return <AgentAssistantMessage key={msg.id} msg={msg} active={running && last} continuation={idx > 0 && messages[idx - 1].role === "assistant"} deferred={deferred} locale={locale} modelPath={modelPath} thinkingOpen={expandedThinking[msg.id] ?? false} copied={copiedId === msg.id} modelLoadProgress={last ? modelLoadProgress : null} expandedTools={expandedTools} savedShots={savedShots} onCopy={onCopy} onToggleThinking={onToggleThinking} onToggleTool={onToggleTool} onUndo={onUndo} />;
+    return <AgentAssistantMessage key={msg.id} msg={msg} sessionId={sessionId} active={running && last} continuation={idx > 0 && messages[idx - 1].role === "assistant"} deferred={deferred} locale={locale} modelPath={modelPath} thinkingOpen={expandedThinking[msg.id] ?? false} copied={copiedId === msg.id} modelLoadProgress={last ? modelLoadProgress : null} expandedTools={expandedTools} savedShots={savedShots} onCopy={onCopy} onToggleThinking={onToggleThinking} onToggleTool={onToggleTool} onUndo={onUndo} />;
   })}</>;
 });
