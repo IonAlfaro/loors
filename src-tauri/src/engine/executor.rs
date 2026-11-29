@@ -2675,7 +2675,20 @@ async fn run_node(
                 return NodeStepOutcome::Continue("error".to_string());
             }
 
-            let raw = match std::fs::read_to_string(&wf_path) {
+            let raw = match (|| -> std::io::Result<String> {
+                use std::io::Read;
+                let root = std::fs::canonicalize(&ctx.workspace)?;
+                let candidate = root.join(&wf_path).canonicalize()?;
+                if !candidate.starts_with(&root) || !candidate.is_file() {
+                    return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "Subworkflow outside workspace"));
+                }
+                let mut raw = String::new();
+                std::fs::File::open(candidate)?.take(4 * 1024 * 1024 + 1).read_to_string(&mut raw)?;
+                if raw.len() > 4 * 1024 * 1024 {
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Subworkflow exceeds size limit"));
+                }
+                Ok(raw)
+            })() {
                 Ok(r) => r,
                 Err(e) => {
                     log(
@@ -2720,7 +2733,7 @@ async fn run_node(
                 format!("Ejecutando sub-arnés '{}' (nivel {})...", sub_graph.name, depth + 1),
             );
 
-            let sub_run_id = format!("{run_id}-sub{}", depth + 1);
+            let sub_run_id = format!("{run_id}-sub{}-{}", depth + 1, crate::headless::generate_random_token());
             let sub_emit = emit.clone();
             let sub_emitter: EventEmitter = Arc::new(move |ev| {
                 // Forward logs and human gates from sub-harness, keep parent run lifecycle clean
@@ -2805,7 +2818,7 @@ async fn run_node(
                             .duration_since(UNIX_EPOCH)
                             .unwrap_or_default()
                             .as_millis();
-                        let wt = std::env::temp_dir().join(format!("loors-wt-{label}-{ts}"));
+                        let wt = std::env::temp_dir().join(format!("loors-wt-{label}-{ts}-{}", crate::headless::generate_random_token()));
                         let wt_str = wt.to_string_lossy().to_string();
                         let out = run_git(&ws_orig, &["worktree", "add", "--detach", &wt_str, "HEAD"]).await;
                         if wt.exists() {
@@ -2813,7 +2826,7 @@ async fn run_node(
                             wt_str
                         } else {
                             let _ = out;
-                            ws_orig.clone()
+                            return format!("=== Rama {label} ===\nWorktree creation failed; branch not executed");
                         }
                     } else {
                         ws_orig.clone()
@@ -2851,10 +2864,11 @@ async fn run_node(
                     let sub_emitter: EventEmitter = Arc::new(move |ev| {
                         if let EngineEvent::NodeLog { ref node_title, ref text, .. } = ev {
                             if let Ok(mut buf) = logs_ref.lock() {
-                                buf.push(format!("[{node_title}] {text}"));
+                                if buf.len() >= 32 { buf.remove(0); }
+                                buf.push(format!("[{}] {}", truncate(node_title, 128), truncate(text, 2048)));
                             }
                         }
-                        if matches!(ev, EngineEvent::NodeLog { .. }) {
+                        if matches!(ev, EngineEvent::NodeLog { .. } | EngineEvent::HumanGateWaiting { .. }) {
                             emit_clone(ev);
                         }
                     });
@@ -2868,7 +2882,7 @@ async fn run_node(
                         cancel_clone,
                         sub_emitter,
                         depth + 1,
-                        None,
+                        Some(format!("__fanout_in_{label}")),
                         None,
                     )
                     .await;
