@@ -16,6 +16,52 @@ fn name(definition: &Value) -> &str {
     definition["function"]["name"].as_str().unwrap_or_default()
 }
 
+// Validate the common JSON Schema constraints used by built-in and MCP tools.
+fn validate_schema(value: &Value, schema: &Value, depth: usize) -> Result<(), String> {
+    if depth > 32 { return Err("Tool schema nesting exceeds limit".into()); }
+    if schema == &Value::Bool(false) { return Err("Tool schema rejects argument".into()); }
+    if let Some(kind) = schema.get("type").and_then(Value::as_str) {
+        let valid = match kind {
+            "object" => value.is_object(),
+            "array" => value.is_array(),
+            "string" => value.is_string(),
+            "boolean" => value.is_boolean(),
+            "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
+            "number" => value.is_number(),
+            "null" => value.is_null(),
+            _ => true,
+        };
+        if !valid { return Err("Tool argument has incorrect type".into()); }
+    }
+    if let Some(choices) = schema.get("enum").and_then(Value::as_array) {
+        if !choices.contains(value) { return Err("Tool argument is outside allowed values".into()); }
+    }
+    if let Some(map) = value.as_object() {
+        if let Some(required) = schema.get("required").and_then(Value::as_array) {
+            for key in required.iter().filter_map(Value::as_str) {
+                if !map.contains_key(key) { return Err(format!("Missing required tool argument: {key}")); }
+            }
+        }
+        for (key, child) in map {
+            if let Some(property) = schema.get("properties").and_then(|p| p.get(key)) {
+                validate_schema(child, property, depth + 1)?;
+            } else if let Some(extra) = schema.get("additionalProperties") {
+                validate_schema(child, extra, depth + 1)?;
+            }
+        }
+    }
+    if let Some(items) = value.as_array() {
+        if schema.get("minItems").and_then(Value::as_u64).is_some_and(|n| (items.len() as u64) < n)
+            || schema.get("maxItems").and_then(Value::as_u64).is_some_and(|n| (items.len() as u64) > n) {
+            return Err("Tool array length outside allowed range".into());
+        }
+        if let Some(item_schema) = schema.get("items") {
+            for item in items { validate_schema(item, item_schema, depth + 1)?; }
+        }
+    }
+    Ok(())
+}
+
 pub(super) struct ToolCatalog {
     definitions: Vec<Value>,
     visible: Option<HashSet<String>>,
@@ -77,6 +123,11 @@ impl ToolCatalog {
         if !args.is_object() {
             return Some(Err("Tool arguments must be a JSON object.".into()));
         }
+        if let Some(definition) = advertised.iter().find(|definition| name(definition) == tool) {
+            if let Some(schema) = definition["function"].get("parameters") {
+                if let Err(error) = validate_schema(args, schema, 0) { return Some(Err(error)); }
+            }
+        }
         let Some(visible) = self.visible.as_mut() else {
             return if advertised.iter().any(|definition| name(definition) == tool)
                 && self.definitions.iter().any(|definition| name(definition) == tool) {
@@ -126,6 +177,15 @@ impl ToolCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_required_types_and_extra_properties() {
+        let schema = json!({"type":"object","required":["path"],"properties":{"path":{"type":"string"}},"additionalProperties":false});
+        assert!(validate_schema(&json!({"path":"a"}), &schema, 0).is_ok());
+        assert!(validate_schema(&json!({}), &schema, 0).is_err());
+        assert!(validate_schema(&json!({"path":1}), &schema, 0).is_err());
+        assert!(validate_schema(&json!({"path":"a","extra":true}), &schema, 0).is_err());
+    }
 
     fn catalog(adaptive: bool) -> ToolCatalog {
         ToolCatalog::new(
