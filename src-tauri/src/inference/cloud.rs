@@ -565,6 +565,7 @@ where
 
     let mut stream = resp.bytes_stream();
     let mut sse_buf = Vec::new();
+    let mut received_bytes = 0usize;
     let mut full_content = String::new();
     let mut finish_reason: Option<String> = None;
     let mut tool_calls_map: BTreeMap<usize, ToolCall> = BTreeMap::new();
@@ -574,6 +575,10 @@ where
             return Err("__CANCELLED__".to_string());
         }
         let chunk = chunk_res.map_err(|e| format!("Error leyendo stream API: {e}"))?;
+        received_bytes = received_bytes.checked_add(chunk.len()).ok_or("Provider stream size overflow")?;
+        if received_bytes > 32 * 1024 * 1024 || chunk.len() > (2usize * 1024 * 1024).saturating_sub(sse_buf.len()) {
+            return Err("Provider stream exceeds size limit".into());
+        }
         sse_buf.extend_from_slice(&chunk);
 
         while let Some(line) = super::take_sse_line(&mut sse_buf) {
@@ -872,6 +877,7 @@ where
 
     let mut stream = resp.bytes_stream();
     let mut sse_buf = Vec::new();
+    let mut received_bytes = 0usize;
     let mut full_content = String::new();
     let mut finish_reason: Option<String> = None;
     let mut tool_calls_map: BTreeMap<usize, ToolCall> = BTreeMap::new();
@@ -881,6 +887,10 @@ where
             return Err("__CANCELLED__".to_string());
         }
         let chunk = chunk_res.map_err(|e| format!("Error leyendo stream Anthropic: {e}"))?;
+        received_bytes = received_bytes.checked_add(chunk.len()).ok_or("Provider stream size overflow")?;
+        if received_bytes > 32 * 1024 * 1024 || chunk.len() > (2usize * 1024 * 1024).saturating_sub(sse_buf.len()) {
+            return Err("Provider stream exceeds size limit".into());
+        }
         sse_buf.extend_from_slice(&chunk);
 
         while let Some(line) = super::take_sse_line(&mut sse_buf) {
