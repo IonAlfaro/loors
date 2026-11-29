@@ -49,6 +49,7 @@ pub struct HeadlessState {
     pub architect: ArchitectState,
     pub triggers: TriggerManager,
     pub events_tx: broadcast::Sender<(String, Value)>,
+    event_connections: tokio::sync::Semaphore,
     pub auth_token: Option<String>,
     pub dist_dir: Option<PathBuf>,
 }
@@ -67,6 +68,7 @@ impl HeadlessState {
             architect: ArchitectState::default(),
             triggers: TriggerManager::default(),
             events_tx,
+            event_connections: tokio::sync::Semaphore::new(8),
             auth_token,
             dist_dir,
         });
@@ -1123,8 +1125,6 @@ fn is_authorized(req: &ParsedRequest, expected: &Option<String>) -> bool {
     let Some(secret) = expected else { return true; };
     let candidate = if let Some(auth) = req.headers.get("authorization") {
         auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer "))
-    } else if req.method == "GET" && req.path == "/api/events" {
-        req.query.get("token").map(String::as_str)
     } else { None };
     let Some(candidate) = candidate else { return false; };
     let Ok(mut expected_mac) = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()) else { return false; };
@@ -1263,6 +1263,11 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
 
         // Server-Sent Events stream
         if req.method == "GET" && req.path == "/api/events" {
+            let Ok(_event_permit) = state.event_connections.try_acquire() else {
+                return write_json(&mut stream, 503, "Service Unavailable", &json!({"ok":false,"error":"Event stream limit reached"})).await;
+            };
+            let lifetime = tokio::time::sleep(Duration::from_secs(3600));
+            tokio::pin!(lifetime);
             let head = "HTTP/1.1 200 OK\r\n\
                         Content-Type: text/event-stream\r\n\
                         Cache-Control: no-cache\r\n\
@@ -1276,11 +1281,13 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
             let mut ping = tokio::time::interval(Duration::from_secs(15));
             loop {
                 tokio::select! {
+                    _ = &mut lifetime => break,
                     ev = rx.recv() => {
                         match ev {
                             Ok((name, payload)) => {
                                 let msg = json!({ "event": name, "payload": payload });
                                 let frame = format!("data: {}\n\n", msg);
+                                if frame.len() > 4 * 1024 * 1024 { continue; }
                                 if write_with_deadline(&mut stream, frame.as_bytes()).await.is_err() {
                                     break;
                                 }
