@@ -1034,7 +1034,7 @@ async fn read_http_request(stream: &mut TcpStream) -> Option<ParsedRequest> {
     let mut query = HashMap::new();
     for pair in query_str.split('&') {
         if let Some((k, v)) = pair.split_once('=') {
-            query.insert(k.to_string(), url_decode(v));
+            if query.insert(k.to_string(), url_decode(v)).is_some() { return None; }
         }
     }
 
@@ -1072,22 +1072,24 @@ fn url_decode(s: &str) -> String {
 }
 
 fn is_authorized(req: &ParsedRequest, expected: &Option<String>) -> bool {
-    let Some(secret) = expected else {
-        return true;
-    };
-    if let Some(auth) = req.headers.get("authorization") {
-        if let Some(tok) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer ")) {
-            if tok.trim() == secret {
-                return true;
-            }
-        }
-    }
-    if let Some(tok) = req.query.get("token") {
-        if tok.trim() == secret {
-            return true;
-        }
-    }
-    false
+    use hmac::{Hmac, Mac};
+    let Some(secret) = expected else { return true; };
+    let candidate = if let Some(auth) = req.headers.get("authorization") {
+        auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer "))
+    } else if req.method == "GET" && req.path == "/api/events" {
+        req.query.get("token").map(String::as_str)
+    } else { None };
+    let Some(candidate) = candidate else { return false; };
+    let Ok(mut expected_mac) = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()) else { return false; };
+    expected_mac.update(b"loors-headless-auth-v1");
+    let Ok(mut candidate_mac) = Hmac::<sha2::Sha256>::new_from_slice(candidate.as_bytes()) else { return false; };
+    candidate_mac.update(b"loors-headless-auth-v1");
+    expected_mac.verify_slice(&candidate_mac.finalize().into_bytes()).is_ok()
+}
+
+async fn write_with_deadline(stream: &mut TcpStream, bytes: &[u8]) -> std::io::Result<()> {
+    tokio::time::timeout(Duration::from_secs(10), stream.write_all(bytes)).await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "HTTP write timeout"))?
 }
 
 async fn write_response(
@@ -1107,8 +1109,8 @@ async fn write_response(
          Connection: close\r\n\r\n",
         body.len()
     );
-    stream.write_all(head.as_bytes()).await?;
-    stream.write_all(body).await?;
+    write_with_deadline(stream, head.as_bytes()).await?;
+    write_with_deadline(stream, body).await?;
     stream.flush().await
 }
 
@@ -1195,7 +1197,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                         Connection: keep-alive\r\n\
                         Referrer-Policy: no-referrer\r\n\r\n\
                         : connected\n\n";
-            stream.write_all(head.as_bytes()).await?;
+            write_with_deadline(&mut stream, head.as_bytes()).await?;
             stream.flush().await?;
 
             let mut rx = state.events_tx.subscribe();
@@ -1207,7 +1209,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                             Ok((name, payload)) => {
                                 let msg = json!({ "event": name, "payload": payload });
                                 let frame = format!("data: {}\n\n", msg);
-                                if stream.write_all(frame.as_bytes()).await.is_err() {
+                                if write_with_deadline(&mut stream, frame.as_bytes()).await.is_err() {
                                     break;
                                 }
                                 let _ = stream.flush().await;
@@ -1217,7 +1219,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                         }
                     }
                     _ = ping.tick() => {
-                        if stream.write_all(b": ping\n\n").await.is_err() {
+                        if write_with_deadline(&mut stream, b": ping\n\n").await.is_err() {
                             break;
                         }
                         let _ = stream.flush().await;
@@ -1279,21 +1281,29 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
 
     let rel_raw = req.path.trim_start_matches('/');
     let rel_clean = if rel_raw.is_empty() { "index.html" } else { rel_raw };
-    let mut safe_path = dist_root.clone();
+    if req.method != "GET" { return write_response(&mut stream, 405, "Method Not Allowed", "text/plain", b"Method Not Allowed").await; }
+    let root = match dist_root.canonicalize() { Ok(p) => p, Err(_) => return write_response(&mut stream, 404, "Not Found", "text/plain", b"Not Found").await };
+    let mut safe_path = root.clone();
     for comp in Path::new(rel_clean).components() {
-        if let Component::Normal(seg) = comp {
-            safe_path.push(seg);
+        match comp {
+            Component::Normal(seg) => safe_path.push(seg),
+            _ => return write_response(&mut stream, 404, "Not Found", "text/plain", b"Not Found").await,
         }
     }
-
-    let target = if safe_path.is_file() {
-        safe_path
-    } else {
-        dist_root.join("index.html")
-    };
-
-    match fs::read(&target) {
-        Ok(bytes) => write_response(&mut stream, 200, "OK", mime_for_path(&target), &bytes).await,
+    let target = if safe_path.is_file() { safe_path } else { root.join("index.html") };
+    let bytes = (|| -> std::io::Result<(PathBuf, Vec<u8>)> {
+        use std::io::Read;
+        let target = target.canonicalize()?;
+        if !target.starts_with(&root) || !target.is_file() {
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "Invalid static file"));
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(&target)?.take(32 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > 32 * 1024 * 1024 { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Static file too large")); }
+        Ok((target, bytes))
+    })();
+    match bytes {
+        Ok((target, bytes)) => write_response(&mut stream, 200, "OK", mime_for_path(&target), &bytes).await,
         Err(_) => write_response(&mut stream, 404, "Not Found", "text/plain", b"Not Found").await,
     }
 }
