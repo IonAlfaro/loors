@@ -343,26 +343,58 @@ pub fn save_mcp_servers(servers: &[SavedMcpServer]) -> Result<(), String> {
     save_mcp_servers_to(&mcp_servers_path(), servers)
 }
 
+const MAX_MCP_CONFIG_BYTES: usize = 1024 * 1024;
+
 fn load_mcp_servers_from(path: &std::path::Path) -> Vec<SavedMcpServer> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Vec<SavedMcpServer>>(&raw).ok())
-        .unwrap_or_default()
+    use std::io::Read;
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return Vec::new(); };
+    if !meta.is_file() || meta.len() > MAX_MCP_CONFIG_BYTES as u64 { return Vec::new(); }
+    let Ok(file) = std::fs::File::open(path) else { return Vec::new(); };
+    let mut raw = Vec::new();
+    if file.take(MAX_MCP_CONFIG_BYTES as u64 + 1).read_to_end(&mut raw).is_err()
+        || raw.len() > MAX_MCP_CONFIG_BYTES { return Vec::new(); }
+    serde_json::from_slice::<Vec<SavedMcpServer>>(&raw).unwrap_or_default()
 }
 
 fn save_mcp_servers_to(path: &std::path::Path, servers: &[SavedMcpServer]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create MCP config directory: {e}"))?;
+    use std::io::Write;
+    let parent = path.parent().ok_or("Missing MCP config directory")?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => return Err("MCP config must be a regular file".into()),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+        _ => {}
     }
-    let json = serde_json::to_string_pretty(servers)
-        .map_err(|e| format!("Failed to serialize MCP servers: {e}"))?;
-    std::fs::write(path, json).map_err(|e| format!("Failed to save mcp_servers.json: {e}"))
+    let bytes = serde_json::to_vec_pretty(servers).map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_MCP_CONFIG_BYTES { return Err("MCP config exceeds size limit".into()); }
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        temp.as_file().set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    }
+    temp.write_all(&bytes).map_err(|e| e.to_string())?;
+    temp.as_file().sync_all().map_err(|e| e.to_string())?;
+    temp.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn config_rejects_symlinks_and_uses_private_permissions() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        save_mcp_servers_to(&path, &[]).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        let link = dir.path().join("link.json");
+        symlink(&path, &link).unwrap();
+        assert!(save_mcp_servers_to(&link, &[]).is_err());
+    }
 
     #[test]
     fn saves_and_loads_mcp_servers() {
