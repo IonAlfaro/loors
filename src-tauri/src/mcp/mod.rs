@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerConfig {
     pub name: String,
@@ -18,6 +18,19 @@ pub struct McpServerConfig {
     #[serde(default)]
     pub allowed_tools: Vec<String>,
 }
+
+impl std::fmt::Debug for McpServerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpServerConfig")
+            .field("name", &self.name)
+            .field("command", &"<redacted>")
+            .field("args", &"<redacted>")
+            .field("env", &"<redacted>")
+            .field("allowed_tools", &self.allowed_tools)
+            .finish()
+    }
+}
+
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpToolInfo {
@@ -73,8 +86,8 @@ impl McpSession {
 
         let mut child = cmd.spawn().map_err(|e| {
             format!(
-                "No se pudo arrancar servidor MCP '{}' ({}): {e}",
-                config.name, config.command
+                "No se pudo arrancar servidor MCP '{}': {e}",
+                config.name
             )
         })?;
 
@@ -296,7 +309,7 @@ pub async fn probe_mcp_server(
     session.list_tools(&config.allowed_tools).await
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedMcpServer {
     pub id: String,
@@ -311,6 +324,19 @@ pub struct SavedMcpServer {
     #[serde(default)]
     pub allowed_tools: Vec<String>,
 }
+
+impl std::fmt::Debug for SavedMcpServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SavedMcpServer")
+            .field("name", &self.name)
+            .field("command", &"<redacted>")
+            .field("args", &"<redacted>")
+            .field("env", &"<redacted>")
+            .field("allowed_tools", &self.allowed_tools)
+            .finish()
+    }
+}
+
 
 fn default_true() -> bool {
     true
@@ -394,6 +420,17 @@ mod tests {
         let link = dir.path().join("link.json");
         symlink(&path, &link).unwrap();
         assert!(save_mcp_servers_to(&link, &[]).is_err());
+    }
+
+    #[test]
+    fn debug_output_does_not_expose_credentials() {
+        let config = McpServerConfig {
+            name: "test".into(), command: "secret-command".into(),
+            args: vec!["secret-argument".into()],
+            env: HashMap::from([("TOKEN".into(), "secret-token".into())]),
+            allowed_tools: vec![],
+        };
+        assert!(!format!("{config:?}").contains("secret-"));
     }
 
     #[test]
