@@ -138,7 +138,7 @@ struct CdpActor {
     ws_url: String,
     session_key: String,
     screencast_dims: Option<(u32, u32)>,
-    tx: tokio::sync::mpsc::UnboundedSender<CdpReq>,
+    tx: tokio::sync::mpsc::Sender<CdpReq>,
     handle: tokio::task::JoinHandle<()>,
 }
 
@@ -153,7 +153,7 @@ impl CdpActor {
         let (mut ws, _) = connect_async(&ws_url)
             .await
             .map_err(|e| format!("CDP WebSocket error: {e}"))?;
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<CdpReq>();
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<CdpReq>(64);
         let sk = session_key.clone();
 
         let handle = tokio::spawn(async move {
@@ -259,7 +259,7 @@ impl CdpActor {
     async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
         self.tx
-            .send(CdpReq {
+            .try_send(CdpReq {
                 method: method.to_string(),
                 params,
                 reply: reply_tx,
@@ -337,6 +337,7 @@ fn http_client() -> &'static reqwest::Client {
     HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_millis(500))
             .timeout(Duration::from_secs(3))
             .build()
@@ -2078,8 +2079,8 @@ where
         "params": params
     });
 
-    ws.send(Message::Text(payload.to_string().into()))
-        .await
+    tokio::time::timeout(Duration::from_secs(5), ws.send(Message::Text(payload.to_string().into())))
+        .await.map_err(|_| "CDP send timeout".to_string())?
         .map_err(|e| format!("Error enviando CDP '{method}': {e}"))?;
 
     let fut = async {
