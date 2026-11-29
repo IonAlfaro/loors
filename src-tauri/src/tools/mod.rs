@@ -1372,36 +1372,7 @@ async fn run_sql_query(workspace: &str, engine: &str, target: &str, query: &str)
 }
 
 async fn run_docker_exec(workspace: &str, image: &str, command_str: &str) -> String {
-    let ws = match workspace_root(workspace) {
-        Ok(p) => p,
-        Err(e) => return e,
-    };
-    let mount = format!("{}:/workspace", ws.to_string_lossy());
-    let mut cmd = Command::new("docker");
-    cmd.args([
-        "run",
-        "--rm",
-        "-v",
-        &mount,
-        "-w",
-        "/workspace",
-        image,
-        "sh",
-        "-c",
-        command_str,
-    ])
-    .kill_on_drop(true);
-
-    match tokio::time::timeout(std::time::Duration::from_secs(120), commands::bounded_output(&mut cmd, 60)).await {
-        Ok(Ok(out)) => {
-            let code = out.status.code().unwrap_or(-1);
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            format!("exit_code: {code}\nstdout:\n{stdout}\nstderr:\n{stderr}")
-        }
-        Ok(Err(e)) => format!("Docker no disponible o error al lanzar contenedor: {e}"),
-        Err(_) => "Timeout de 120s ejecutando comando en Docker.".to_string(),
-    }
+    commands::run_docker_exec(workspace, image, command_str).await
 }
 
 fn walk_files(root: &Path, dir: &Path, out: &mut Vec<String>, depth: usize, limit: usize) {
