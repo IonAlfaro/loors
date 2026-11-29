@@ -637,7 +637,12 @@ pub(crate) fn resolve_safe_path(workspace: &str, rel: &str) -> Result<PathBuf, S
 
 pub fn capture_file_state(workspace: &str, rel_path: &str) -> Result<(PathBuf, Option<String>), String> {
     let abs = resolve_safe_path(workspace, rel_path)?;
-    let existing = fs::read_to_string(&abs).ok();
+    let existing = match fs::metadata(&abs) {
+        Ok(m) if m.is_file() && m.len() <= 2 * 1024 * 1024 => Some(fs::read_to_string(&abs).map_err(|e| e.to_string())?),
+        Ok(_) => return Err("Cannot snapshot non-regular or oversized file".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.to_string()),
+    };
     Ok((abs, existing))
 }
 
@@ -1198,43 +1203,26 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
             let filter = args.get("filter").and_then(|v| v.as_str());
             let ghidra_script = args.get("ghidra_script").and_then(|v| v.as_str());
             
-            // Validar que la ruta absoluta esté dentro del workspace
-            let path_for_inspect = if !path.trim().is_empty() {
-                let p = Path::new(path.trim());
-                if p.is_absolute() {
-                    // Para rutas absolutas, verificar que estén dentro del workspace
-                    let base = match workspace_root(workspace) {
-                        Ok(b) => b,
-                        Err(e) => return format!("Error obteniendo directorio de workspace para binary_inspect: {}", e),
-                    };
-                    let abs_base = match base.canonicalize() {
-                        Ok(b) => b,
-                        Err(e) => return format!("Error canonicalizando workspace: {}", e),
-                    };
-                    let abs_target = match p.canonicalize() {
-                        Ok(t) => t,
-                        Err(e) => return format!("Error canonicalizando ruta absoluta: {}", e),
-                    };
-                    if !abs_target.starts_with(&abs_base) {
-                        return format!(
-                            "binary_inspect en modo solo lectura: la ruta '{}' queda fuera del workspace '{}'.",
-                            p.display(),
-                            base.display()
-                        );
-                    }
-                    path.trim().to_string()
-                } else {
-                    path.trim().to_string()
-                }
-            } else {
-                path.trim().to_string()
+            let root = match workspace_root(workspace).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {
+                Ok(p) => p,
+                Err(e) => return format!("Error: {e}"),
             };
-            
-            let mut new_args = args.clone();
-            if let serde_json::Value::Object(ref mut obj) = new_args {
-                obj.insert("path".to_string(), serde_json::Value::String(path_for_inspect));
+            let candidate = if Path::new(path).is_absolute() {
+                PathBuf::from(path).canonicalize().map_err(|e| e.to_string())
+            } else {
+                resolve_safe_path(workspace, path).and_then(|p| p.canonicalize().map_err(|e| e.to_string()))
+            };
+            let target = match candidate {
+                Ok(p) if p.starts_with(&root) && p.is_file() => p,
+                _ => return "Error: binary path must be a regular file inside the workspace".into(),
+            };
+            if ghidra_script.is_some() {
+                return "Error: custom Ghidra scripts are not permitted by this tool".into();
             }
-            run_binary_inspect(workspace, &new_args.get("path").unwrap().as_str().unwrap(), mode, filter, ghidra_script).await
+            let Some(target) = target.to_str() else {
+                return "Error: invalid binary path encoding".into();
+            };
+            run_binary_inspect(workspace, target, mode, filter, None).await
         }
 
         "sql_query" => {
