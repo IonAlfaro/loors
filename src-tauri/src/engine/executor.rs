@@ -369,12 +369,13 @@ impl EngineManager {
                 .send(decision)
                 .map_err(|_| "El Human Gate ya no estaba activo.".to_string());
         }
+        if guard.len() != 1 {
+            return Err("Human Gate requires an explicit tab when multiple workflows are active".into());
+        }
         for run in guard.values() {
             if let Ok(mut gate) = run.pending_gate.lock() {
                 if let Some(tx) = gate.take() {
-                    return tx
-                        .send(decision)
-                        .map_err(|_| "El Human Gate ya no estaba activo.".to_string());
+                    return tx.send(decision).map_err(|_| "Human Gate is no longer active".into());
                 }
             }
         }
@@ -1890,6 +1891,9 @@ async fn run_node(
 
             let (tx, rx) = oneshot::channel::<HumanDecision>();
             if let Ok(mut slot) = gate_slot.lock() {
+                if slot.is_some() {
+                    return NodeStepOutcome::Finish(RunOutcomeKind::Failed, "Another Human Gate is already pending".into());
+                }
                 *slot = Some(tx);
             }
 
@@ -1914,8 +1918,11 @@ async fn run_node(
                 format!("Human Gate en pausa: {prompt_msg}"),
             );
 
-            match rx.await {
-                Ok(decision) => {
+            let response = tokio::time::timeout(std::time::Duration::from_secs(300), rx).await;
+            if let Ok(mut slot) = gate_slot.lock() { slot.take(); }
+            match response {
+                Err(_) => NodeStepOutcome::Finish(RunOutcomeKind::Cancelled, "Human Gate approval expired".into()),
+                Ok(Ok(decision)) => {
                     if decision.approved {
                         log(iter, LogStreamKind::System, "Human Gate: APROBADO.".to_string());
                         NodeStepOutcome::Continue("approved".to_string())
@@ -1935,7 +1942,7 @@ async fn run_node(
                         NodeStepOutcome::Continue("rejected".to_string())
                     }
                 }
-                Err(_) => NodeStepOutcome::Finish(
+                Ok(Err(_)) => NodeStepOutcome::Finish(
                     RunOutcomeKind::Cancelled,
                     "Human Gate cancelado.".to_string(),
                 ),
