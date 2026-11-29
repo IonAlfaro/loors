@@ -310,6 +310,20 @@ fn validate_provider_url(raw: &str) -> Result<bool, String> {
     Ok(local)
 }
 
+fn validate_completed_tool_calls(calls: &BTreeMap<usize, ToolCall>) -> Result<(), String> {
+    let mut ids = std::collections::HashSet::new();
+    for call in calls.values() {
+        if call.id.is_empty() || !ids.insert(call.id.as_str()) || call.function.name.is_empty()
+            || call.function.name.len() > 256 || call.id.len() > 256 {
+            return Err("Invalid or duplicate provider tool call".into());
+        }
+        if !serde_json::from_str::<Value>(&call.function.arguments).is_ok_and(|value| value.is_object()) {
+            return Err("Tool arguments must be a valid JSON object".into());
+        }
+    }
+    Ok(())
+}
+
 async fn bounded_provider_json(mut response: reqwest::Response, limit: usize) -> Result<Value, String> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| "Provider response read failed")? {
@@ -640,6 +654,7 @@ where
                         });
                         if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
                             if !id.is_empty() {
+                                if id.len() > 256 { return Err("Tool call ID exceeds size limit".into()); }
                                 entry.id = id.to_string();
                             }
                         }
@@ -659,6 +674,7 @@ where
         }
     }
 
+    validate_completed_tool_calls(&tool_calls_map)?;
     Ok(ChatResponse {
         tokens_per_second: None, prefill_ms: None, generation_ms: None, prompt_tokens: None,
         content: full_content,
@@ -926,6 +942,9 @@ where
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("")
                                 .to_string();
+                            if name.is_empty() || name.len() > 256 || id.len() > 256 || tool_calls_map.contains_key(&idx) {
+                                return Err("Invalid or duplicate Anthropic tool call".into());
+                            }
                             tool_calls_map.insert(
                                 idx,
                                 ToolCall {
@@ -962,6 +981,9 @@ where
                                     delta.get("partial_json").and_then(|v| v.as_str())
                                 {
                                     if let Some(tc) = tool_calls_map.get_mut(&idx) {
+                                        if partial.len() > (1024usize * 1024).saturating_sub(tc.function.arguments.len()) {
+                                            return Err("Tool arguments exceed size limit".into());
+                                        }
                                         tc.function.arguments.push_str(partial);
                                     }
                                 }
@@ -998,6 +1020,7 @@ where
         }
     }
 
+    validate_completed_tool_calls(&tool_calls_map)?;
     Ok(ChatResponse {
         tokens_per_second: None, prefill_ms: None, generation_ms: None, prompt_tokens: None,
         content: full_content,
