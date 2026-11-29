@@ -137,12 +137,6 @@ impl LastRunSnapshot {
     }
 }
 
-static LAST_RUN_SNAPSHOT: OnceLock<Mutex<LastRunSnapshot>> = OnceLock::new();
-
-fn last_run_snapshot_cache() -> &'static Mutex<LastRunSnapshot> {
-    LAST_RUN_SNAPSHOT.get_or_init(|| Mutex::new(LastRunSnapshot::default()))
-}
-
 fn format_duration_ms(ms: u128) -> String {
     if ms < 1000 {
         format!("{ms}ms")
@@ -461,12 +455,7 @@ fn execute_graph_with_depth(
         }
     }
 
-    // When resuming from a specific node, hydrate cached outputs and variables from the previous run
-    if requested_start.is_some() {
-        if let Ok(snap) = last_run_snapshot_cache().lock() {
-            snap.hydrate_into(&mut ctx);
-        }
-    }
+    // Never hydrate from a global snapshot shared by unrelated workflows.
 
     let run_started = tokio::time::Instant::now();
     let run_deadline = (ctx.max_run_secs > 0)
@@ -591,9 +580,6 @@ fn execute_graph_with_depth(
                     value_preview,
                     value_truncated,
                 });
-                if let Ok(mut snap) = last_run_snapshot_cache().lock() {
-                    *snap = LastRunSnapshot::from_ctx(&ctx);
-                }
                 emit(EngineEvent::NodeStatus {
                     run_id: run_id.clone(),
                     node_id: node.id.clone(),
