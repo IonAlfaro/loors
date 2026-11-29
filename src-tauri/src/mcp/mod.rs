@@ -164,79 +164,62 @@ impl McpSession {
         Ok(resp.to_string())
     }
 
-    async fn notify(&mut self, method: &str, params: Value) -> Result<(), String> {
-        let msg = json!({
-            "jsonrpc": "2.0",
-            "method": method,
-            "params": params
-        });
+    async fn send_message(&mut self, msg: Value) -> Result<(), String> {
         let line = format!("{}\n", msg);
-        self.stdin
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|e| format!("Error enviando notificación MCP: {e}"))?;
-        self.stdin
-            .flush()
-            .await
-            .map_err(|e| format!("Error flush MCP: {e}"))?;
-        Ok(())
+        if line.len() > 2 * 1024 * 1024 { return Err("MCP request exceeds size limit".into()); }
+        let result = tokio::time::timeout(Duration::from_secs(10), async {
+            self.stdin.write_all(line.as_bytes()).await?;
+            self.stdin.flush().await
+        }).await;
+        match result {
+            Ok(Ok(())) => Ok(()),
+            _ => {
+                let _ = self._child.start_kill();
+                Err("MCP write failed or timed out".into())
+            }
+        }
+    }
+
+    async fn notify(&mut self, method: &str, params: Value) -> Result<(), String> {
+        self.send_message(json!({"jsonrpc":"2.0","method":method,"params":params})).await
     }
 
     async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
         let id = self.next_id;
-        self.next_id += 1;
-
-        let msg = json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params
-        });
-        let line = format!("{}\n", msg);
-        self.stdin
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|e| format!("Error escribiendo petición MCP '{method}': {e}"))?;
-        self.stdin
-            .flush()
-            .await
-            .map_err(|e| format!("Error flush MCP '{method}': {e}"))?;
-
+        self.next_id = self.next_id.checked_add(1).ok_or("MCP request ID exhausted")?;
+        self.send_message(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).await?;
         let read_fut = async {
-            let mut raw = String::new();
+            let mut raw = Vec::new();
+            let mut total = 0usize;
             loop {
+                let buf = self.stdout.fill_buf().await.map_err(|_| "MCP read failed")?;
+                if buf.is_empty() { return Err("MCP stdout closed".into()); }
+                let end = buf.iter().position(|&b| b == b'\n').map(|i| i + 1);
+                let n = end.unwrap_or(buf.len());
+                total = total.saturating_add(n);
+                if n > (2usize * 1024 * 1024).saturating_sub(raw.len()) || total > 8 * 1024 * 1024 {
+                    return Err("MCP response exceeds size limit".into());
+                }
+                raw.extend_from_slice(&buf[..n]);
+                self.stdout.consume(n);
+                if end.is_none() { continue; }
+                let parsed = serde_json::from_slice::<Value>(&raw);
                 raw.clear();
-                let n = self
-                    .stdout
-                    .read_line(&mut raw)
-                    .await
-                    .map_err(|e| format!("Error leyendo stdout MCP: {e}"))?;
-                if n == 0 {
-                    return Err(format!(
-                        "El servidor MCP '{}' cerró stdout inesperadamente.",
-                        self.server_name
-                    ));
-                }
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-                    continue;
-                };
-                if val.get("id").and_then(|v| v.as_u64()) == Some(id) {
-                    if let Some(err) = val.get("error") {
-                        return Err(format!("Error MCP en '{method}': {err}"));
-                    }
-                    return Ok(val.get("result").cloned().unwrap_or(Value::Null));
+                let Ok(val) = parsed else { continue; };
+                if val.get("jsonrpc").and_then(Value::as_str) != Some("2.0") { continue; }
+                if val.get("id").and_then(Value::as_u64) == Some(id) {
+                    if val.get("error").is_some() { return Err("MCP server returned an error".into()); }
+                    return val.get("result").cloned().ok_or_else(|| "Missing MCP result".into());
                 }
             }
         };
-
-        tokio::time::timeout(Duration::from_secs(20), read_fut)
-            .await
-            .map_err(|_| format!("Timeout esperando respuesta MCP para '{method}'."))?
+        match tokio::time::timeout(Duration::from_secs(20), read_fut).await {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(error)) => { let _ = self._child.start_kill(); Err(error) }
+            Err(_) => { let _ = self._child.start_kill(); Err("MCP response timed out".into()) }
+        }
     }
+
 }
 
 pub fn mcp_prefixed_tool_name(server: &str, tool: &str) -> String {
@@ -264,7 +247,9 @@ pub fn sanitize_server_name(name: &str) -> String {
 
 fn expand_env_vars(input: &str) -> String {
     let mut out = input.to_string();
-    while let Some(start) = out.find("${") {
+    let mut cursor = 0;
+    while let Some(offset) = out[cursor..].find("${") {
+        let start = cursor + offset;
         let Some(rel_end) = out[start + 2..].find('}') else {
             break;
         };
@@ -272,6 +257,7 @@ fn expand_env_vars(input: &str) -> String {
         let var_name = &out[start + 2..end];
         let val = std::env::var(var_name).unwrap_or_default();
         out.replace_range(start..=end, &val);
+        cursor = start + val.len();
     }
     out
 }
