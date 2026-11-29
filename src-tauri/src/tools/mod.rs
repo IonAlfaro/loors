@@ -1081,29 +1081,41 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
 
         "git_diff" => {
             let target = args.get("path").and_then(|v| v.as_str());
+            let root = match workspace_root(workspace).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {
+                Ok(p) if p.is_dir() => p,
+                _ => return "Error: invalid workspace".into(),
+            };
+            if let Some(p) = target {
+                if let Err(e) = resolve_safe_path(workspace, p) { return format!("Error: {e}"); }
+            }
             let mut status_cmd = Command::new("git");
-            status_cmd.args(["status", "--short"]).kill_on_drop(true);
-            #[cfg(target_os = "windows")]
-            status_cmd.creation_flags(0x0800_0000);
             let mut diff_cmd = Command::new("git");
-            diff_cmd.args(["diff", "--no-color"]).kill_on_drop(true);
-            #[cfg(target_os = "windows")]
-            diff_cmd.creation_flags(0x0800_0000);
+            for cmd in [&mut status_cmd, &mut diff_cmd] {
+                cmd.current_dir(&root)
+                    .env_remove("GIT_DIR").env_remove("GIT_WORK_TREE")
+                    .env_remove("GIT_INDEX_FILE").env_remove("GIT_EXTERNAL_DIFF")
+                    .env_remove("GIT_CONFIG_COUNT").env_remove("GIT_CONFIG_PARAMETERS")
+                    .env("GIT_OPTIONAL_LOCKS", "0")
+                    .env("GIT_TERMINAL_PROMPT", "0")
+                    .args(["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=", "-c", "diff.external=", "-c", "submodule.recurse=false"]);
+                #[cfg(target_os = "windows")]
+                cmd.creation_flags(0x0800_0000);
+            }
+            status_cmd.args(["status", "--short", "--ignore-submodules=all"]);
+            diff_cmd.args(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all"]);
             if let Some(p) = target {
                 diff_cmd.arg("--").arg(p);
             }
-            if !workspace.trim().is_empty() && workspace != "." {
-                status_cmd.current_dir(workspace);
-                diff_cmd.current_dir(workspace);
-            }
-            let status_out = commands::bounded_output(&mut status_cmd, 30)
-                .await
-                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-                .unwrap_or_default();
-            let diff_out = commands::bounded_output(&mut diff_cmd, 30)
-                .await
-                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-                .unwrap_or_default();
+            let status_out = match commands::bounded_output(&mut status_cmd, 30).await {
+                Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
+                Ok(o) => return format!("Error: git status exited with {:?}", o.status.code()),
+                Err(e) => return format!("Error: git status: {e}"),
+            };
+            let diff_out = match commands::bounded_output(&mut diff_cmd, 30).await {
+                Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
+                Ok(o) => return format!("Error: git diff exited with {:?}", o.status.code()),
+                Err(e) => return format!("Error: git diff: {e}"),
+            };
             format!("STATUS:\n{status_out}\nDIFF:\n{diff_out}")
         }
 
