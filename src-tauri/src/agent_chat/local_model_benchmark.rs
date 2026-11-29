@@ -177,6 +177,7 @@ async fn benchmark_trial(
             Vec::new(),
             move |event| match event {
                 AgentChatEvent::PermissionRequested {
+                    request_id,
                     session_id,
                     tool_name,
                     preview,
@@ -187,6 +188,7 @@ async fn benchmark_trial(
                     let _ = event_state.resolve_permission(
                         Some(&session_id),
                         PermissionDecision {
+                            request_id,
                             approved,
                             always_allow_tool: false,
                         },
@@ -335,13 +337,14 @@ async fn mushimu_real_agent_run() -> Result<(), Box<dyn std::error::Error>> {
                         pending_calls.lock().unwrap().insert(call.id, call.args_json);
                     }
                 }
-                AgentChatEvent::PermissionRequested { session_id, tool_name, call_id, preview, .. } => {
+                AgentChatEvent::PermissionRequested { request_id, session_id, tool_name, call_id, preview, .. } => {
                     let arguments = pending_calls.lock().unwrap().remove(&call_id);
                     let approved = arguments.as_deref().and_then(|args| serde_json::from_str::<Value>(args).ok()).is_some_and(|args| {
                         event_state.benchmark.as_ref().unwrap().allows_tool(&tool_name, &args)
                     });
                     println!("PERMISSION {approved} {tool_name} {preview}");
                     let _ = event_state.resolve_permission(Some(&session_id), PermissionDecision {
+                        request_id,
                         approved, always_allow_tool: false,
                     });
                 }
