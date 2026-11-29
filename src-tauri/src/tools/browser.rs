@@ -128,6 +128,18 @@ pub struct BrowserInteractResponse {
     pub tabs: Vec<BrowserTabInfo>,
 }
 
+fn validate_cdp_endpoint(raw: &str, expected_port: u16) -> Result<(), String> {
+    let url = reqwest::Url::parse(raw).map_err(|_| "Invalid CDP endpoint")?;
+    if url.scheme() != "ws" || url.host_str() != Some("127.0.0.1")
+        || url.port() != Some(expected_port) || expected_port == 0
+        || !url.username().is_empty() || url.password().is_some()
+        || url.query().is_some() || url.fragment().is_some()
+        || !url.path().starts_with("/devtools/page/") {
+        return Err("Untrusted CDP endpoint".into());
+    }
+    Ok(())
+}
+
 struct CdpReq {
     method: String,
     params: Value,
@@ -149,7 +161,8 @@ impl Drop for CdpActor {
 }
 
 impl CdpActor {
-    async fn connect(ws_url: String, session_key: String) -> Result<Self, String> {
+    async fn connect(ws_url: String, session_key: String, port: u16) -> Result<Self, String> {
+        validate_cdp_endpoint(&ws_url, port)?;
         let (mut ws, _) = connect_async(&ws_url)
             .await
             .map_err(|e| format!("CDP WebSocket error: {e}"))?;
@@ -321,7 +334,7 @@ async fn ensure_actor<'a>(
         .unwrap_or(false);
     if !alive {
         session.actor = None;
-        let actor = CdpActor::connect(session.ws_url.clone(), session_key.to_string()).await?;
+        let actor = CdpActor::connect(session.ws_url.clone(), session_key.to_string(), session.port).await?;
         let _ = actor.call("Page.enable", json!({})).await;
         session.actor = Some(actor);
         return Ok((session.actor.as_mut().unwrap(), true));
@@ -864,10 +877,12 @@ pub async fn browser_interact(req: BrowserInteractRequest) -> Result<BrowserInte
                         .get(&format!("http://127.0.0.1:{}/json/close/{}", session.port, tid))
                         .send()
                         .await;
-                } else if let Ok((mut cws, _)) = connect_async(&session.ws_url).await {
+                } else if validate_cdp_endpoint(&session.ws_url, session.port).is_ok() {
+                    if let Ok((mut cws, _)) = connect_async(&session.ws_url).await {
                     let mut cid: u64 = 1;
                     let _ = cdp_call(&mut cws, &mut cid, "Page.navigate", json!({ "url": "about:blank" })).await;
                     session.current_url = "about:blank".to_string();
+                    }
                 }
                 if let Some(owned) = session.session_tabs.get_mut(&session_key) {
                     owned.retain(|id| id != &tid);
@@ -1473,6 +1488,7 @@ async fn drive_cdp_action(
 ) -> Result<Value, String> {
     // Release any UI screencast actor before the AI agent opens its exclusive CDP connection
     session.actor = None;
+    validate_cdp_endpoint(&session.ws_url, session.port)?;
     let (mut ws, _) = connect_async(&session.ws_url)
         .await
         .map_err(|e| format!("Error WebSocket CDP: {e}"))?;
@@ -2620,5 +2636,17 @@ mod tests {
 
         shutdown_browser().await;
         server_task.abort();
+    }
+}
+
+#[cfg(test)]
+mod cdp_endpoint_security_tests {
+    use super::*;
+    #[test]
+    fn restricts_debugger_to_expected_local_port() {
+        assert!(validate_cdp_endpoint("ws://127.0.0.1:9222/devtools/page/abc", 9222).is_ok());
+        for url in ["ws://example.com:9222/devtools/page/abc", "ws://127.0.0.1:9223/devtools/page/abc", "ws://127.0.0.1:9222/other"] {
+            assert!(validate_cdp_endpoint(url, 9222).is_err());
+        }
     }
 }
