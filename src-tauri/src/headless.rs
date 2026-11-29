@@ -1183,10 +1183,35 @@ fn mime_for_path(p: &Path) -> &'static str {
     }
 }
 
+// Unauthenticated mode is local-only, including the browser origin and Host.
+fn request_origin_allowed(req: &ParsedRequest, local: std::net::SocketAddr, authenticated: bool) -> bool {
+    let Some(host) = req.headers.get("host") else { return false; };
+    let Ok(authority) = reqwest::Url::parse(&format!("http://{host}/")) else { return false; };
+    if !authority.username().is_empty() || authority.password().is_some() || authority.path() != "/" || authority.query().is_some() || authority.fragment().is_some() { return false; }
+    if !authenticated {
+        let loopback = authority.host_str().is_some_and(|name| {
+            name.eq_ignore_ascii_case("localhost") || name.trim_matches(|c| c == '[' || c == ']').parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        });
+        if !local.ip().is_loopback() || !loopback || authority.port_or_known_default() != Some(local.port()) { return false; }
+    }
+    if req.headers.get("sec-fetch-site").is_some_and(|v| v == "cross-site") { return false; }
+    if let Some(origin) = req.headers.get("origin") {
+        let Ok(origin) = reqwest::Url::parse(origin) else { return false; };
+        if !matches!(origin.scheme(), "http" | "https") || !origin.username().is_empty() || origin.password().is_some() || origin.path() != "/" || origin.query().is_some() || origin.fragment().is_some() { return false; }
+        let Ok(expected) = reqwest::Url::parse(&format!("{}://{host}/", origin.scheme())) else { return false; };
+        if origin.origin() != expected.origin() { return false; }
+    }
+    true
+}
+
 async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>) -> std::io::Result<()> {
     let Ok(Some(req)) = tokio::time::timeout(Duration::from_secs(15), read_http_request(&mut stream)).await else {
         return Ok(());
     };
+
+    if !request_origin_allowed(&req, stream.local_addr()?, state.auth_token.is_some()) {
+        return write_json(&mut stream, 403, "Forbidden", &json!({"ok":false,"error":"Untrusted request origin"})).await;
+    }
 
     if req.method == "OPTIONS" {
         return write_response(&mut stream, 204, "No Content", "text/plain", b"").await;
@@ -1358,6 +1383,21 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_rebinding_and_cross_origin_requests() {
+        let mut req = ParsedRequest { method: "POST".into(), path: "/api/rpc/ping_engine".into(), query: HashMap::new(), headers: HashMap::new(), body: Vec::new() };
+        let local = "127.0.0.1:8080".parse().unwrap();
+        req.headers.insert("host".into(), "evil.example:8080".into());
+        assert!(!request_origin_allowed(&req, local, false));
+        req.headers.insert("host".into(), "localhost:8080".into());
+        assert!(request_origin_allowed(&req, local, false));
+        req.headers.insert("origin".into(), "https://evil.example".into());
+        assert!(!request_origin_allowed(&req, local, false));
+        assert!(!request_origin_allowed(&req, local, true));
+        req.headers.insert("origin".into(), "http://localhost:8080".into());
+        assert!(request_origin_allowed(&req, local, false));
+    }
 
     #[tokio::test]
     async fn headless_health_and_token_auth_work() {
