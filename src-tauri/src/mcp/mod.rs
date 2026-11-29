@@ -43,6 +43,15 @@ impl McpSession {
         }
 
         let mut cmd = Command::new(&config.command);
+        // Do not expose application credentials to every configured server.
+        cmd.env_clear();
+        for key in ["PATH", "HOME", "USERPROFILE", "SystemRoot", "WINDIR",
+            "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "APPDATA", "LOCALAPPDATA",
+            "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "PATHEXT", "COMSPEC"] {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
         #[cfg(target_os = "windows")]
         cmd.creation_flags(0x0800_0000);
         cmd.args(&config.args)
@@ -56,6 +65,9 @@ impl McpSession {
         }
 
         for (k, v) in &config.env {
+            if k.is_empty() || k.contains('=') || k.contains('\0') || v.contains('\0') {
+                return Err("Invalid MCP environment variable".into());
+            }
             cmd.env(k, expand_env_vars(v));
         }
 
