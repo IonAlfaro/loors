@@ -483,6 +483,7 @@ export type AgentChatEvent = { turn_id?: string | null } & (
     }
   | {
       type: "permission_requested";
+      request_id: string;
       session_id: string;
       message_id: string;
       call_id: string;
