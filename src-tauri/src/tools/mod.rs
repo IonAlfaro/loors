@@ -217,15 +217,16 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
     }
 
     if has("run_cmd") {
+        let shell = if cfg!(target_os = "windows") { "PowerShell" } else { "sh" };
         defs.push(json!({
             "type": "function",
             "function": {
                 "name": "run_cmd",
-                "description": "Ejecuta un comando de terminal dentro del workspace y devuelve exit_code, stdout y stderr.",
+                "description": format!("Ejecuta un comando con {shell} desde la raíz del workspace. Devuelve exit_code, stdout y stderr; no hace falta cambiar de directorio ni redirigir la salida."),
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "command": { "type": "string", "description": "Comando a ejecutar" }
+                        "command": { "type": "string", "description": "Si el usuario dio un comando exacto, usa ese texto sin añadir envoltorios." }
                     },
                     "required": ["command"]
                 }
@@ -560,20 +561,72 @@ pub async fn execute_tool_cancellable(
     args: &Value,
     cancel: Option<&Arc<AtomicBool>>,
 ) -> String {
+    execute_tool_result_cancellable(workspace, name, args, cancel).await
+        .unwrap_or_else(|message| message)
+}
+
+pub(crate) async fn execute_tool_result_cancellable(
+    workspace: &str,
+    name: &str,
+    args: &Value,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> Result<String, String> {
+    let execute = async {
+        if name == "read_file" {
+            read_file_result(workspace, args).await
+        } else {
+            Ok(execute_tool(workspace, name, args).await)
+        }
+    };
     let Some(flag) = cancel else {
-        return execute_tool(workspace, name, args).await;
+        return execute.await;
     };
     if flag.load(Ordering::SeqCst) {
-        return format!("Herramienta '{name}' cancelada por el usuario.");
+        return Err(format!("Herramienta '{name}' cancelada por el usuario."));
     }
     tokio::select! {
-        res = execute_tool(workspace, name, args) => res,
+        res = execute => res,
         _ = async {
             while !flag.load(Ordering::SeqCst) {
                 tokio::time::sleep(std::time::Duration::from_millis(90)).await;
             }
-        } => format!("Herramienta '{name}' cancelada por el usuario.")
+        } => Err(format!("Herramienta '{name}' cancelada por el usuario."))
     }
+}
+
+async fn read_file_result(workspace: &str, args: &Value) -> Result<String, String> {
+    let rel = args.get("path").and_then(Value::as_str)
+        .ok_or("Falta el parámetro obligatorio 'path'.")?;
+    let start = args.get("start_line").and_then(Value::as_u64)
+        .map(|line| line.max(1) as usize);
+    let end = args.get("end_line").and_then(Value::as_u64)
+        .map(|line| line as usize);
+    let candidate = Path::new(rel);
+    let path = if candidate.is_absolute() && candidate.is_file() {
+        candidate.to_path_buf()
+    } else {
+        resolve_safe_path(workspace, rel)?
+    };
+    let content = docs::read_document_or_text(&path).await
+        .map_err(|error| format!("Error leyendo '{rel}': {error}"))?;
+    let lines: Vec<_> = content.lines().collect();
+    let total = lines.len();
+    let start = start.unwrap_or(1).saturating_sub(1).min(total);
+    let end = end.unwrap_or_else(|| (start + 200).min(total)).min(total).max(start);
+    let mut output = lines[start..end].iter().enumerate()
+        .map(|(index, line)| format!("{:>4} | {line}", start + index + 1))
+        .collect::<Vec<_>>().join("\n");
+    if end < total {
+        output.push_str(&format!(
+            "\n... [Mostrando líneas {}..{} de {} totales; usa start_line/end_line para leer más]",
+            start + 1, end, total,
+        ));
+    }
+    if output.len() > 18_000 {
+        output.truncate(output.floor_char_boundary(18_000));
+        output.push_str("\n... [truncado a 18KB; usa start_line/end_line]");
+    }
+    Ok(output)
 }
 
 pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
@@ -724,57 +777,7 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                 Err(error) => json!({ "error": error }).to_string(),
             }
         }
-        "read_file" => {
-            let Some(rel) = args.get("path").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'path'.".to_string();
-            };
-            let start_line = args
-                .get("start_line")
-                .and_then(|v| v.as_u64())
-                .map(|v| v.max(1) as usize);
-            let end_line = args.get("end_line").and_then(|v| v.as_u64()).map(|v| v as usize);
-
-            let abs_candidate = Path::new(rel);
-            let target_path = if abs_candidate.is_absolute() && abs_candidate.is_file() {
-                Ok(abs_candidate.to_path_buf())
-            } else {
-                resolve_safe_path(workspace, rel)
-            };
-
-            match target_path {
-                Ok(path) => match docs::read_document_or_text(&path).await {
-                    Ok(content) => {
-                        let lines: Vec<&str> = content.lines().collect();
-                        let total = lines.len();
-                        let s = start_line.unwrap_or(1).saturating_sub(1).min(total);
-                        let default_end = (s + 200).min(total);
-                        let e = end_line.unwrap_or(default_end).min(total).max(s);
-                        let numbered: Vec<String> = lines[s..e]
-                            .iter()
-                            .enumerate()
-                            .map(|(i, l)| format!("{:>4} | {l}", s + i + 1))
-                            .collect();
-                        let mut out = numbered.join("\n");
-                        if e < total {
-                            out.push_str(&format!(
-                                "\n... [Mostrando líneas {}..{} de {} totales; usa start_line/end_line para leer más]",
-                                s + 1,
-                                e,
-                                total
-                            ));
-                        }
-                        if out.len() > 18_000 {
-                            let end = out.floor_char_boundary(18_000);
-                            format!("{}\n... [truncado a 18KB; usa start_line/end_line]", &out[..end])
-                        } else {
-                            out
-                        }
-                    }
-                    Err(e) => format!("Error leyendo '{}': {e}", rel),
-                },
-                Err(e) => e,
-            }
-        }
+        "read_file" => read_file_result(workspace, args).await.unwrap_or_else(|message| message),
 
         "edit_file" => {
             let Some(rel) = args.get("path").and_then(|v| v.as_str()) else {
@@ -2093,6 +2096,21 @@ mod tests {
         assert!(read.contains("Informe de producción"), "{read}");
         assert!(read.contains("Revisión & control."), "{read}");
         assert!(read.contains("42"), "{read}");
+    }
+
+    #[tokio::test]
+    async fn file_read_distinguishes_missing_files_from_empty_files() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().to_str().unwrap();
+        fs::write(root.path().join("empty.txt"), "").unwrap();
+        let missing = json!({"path": "missing.txt"});
+        let error = execute_tool_result_cancellable(workspace, "read_file", &missing, None)
+            .await.unwrap_err();
+        assert_eq!(execute_tool(workspace, "read_file", &missing).await, error);
+        assert_eq!(
+            execute_tool_result_cancellable(workspace, "read_file", &json!({"path": "empty.txt"}), None).await,
+            Ok(String::new())
+        );
     }
 
     #[tokio::test]

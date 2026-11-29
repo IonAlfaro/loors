@@ -1,4 +1,7 @@
 mod context;
+mod tool_catalog;
+#[cfg(test)]
+mod local_model_benchmark;
 
 use crate::engine::executor::{compact_agent_messages, parse_inline_tool_calls};
 use crate::engine::executor::{
@@ -11,7 +14,7 @@ use crate::knowledge::{build_knowledge_tree, build_or_update_index, search_bm25,
 use crate::mcp::{load_saved_mcp_servers, mcp_prefixed_tool_name, McpSession};
 use crate::skills::{discover_skills, load_skill_file};
 use crate::tools::{
-    cancel_scheduled_task, capture_file_state, compute_compact_diff, execute_tool_cancellable,
+    cancel_scheduled_task, capture_file_state, compute_compact_diff, execute_tool_result_cancellable,
     get_bg_task_status, kill_bg_task, list_scheduled_tasks, schedule_task, start_bg_task,
     tool_definitions,
 };
@@ -253,6 +256,8 @@ pub struct WorkspaceMemoryFileInfo {
 #[derive(Default)]
 pub struct AgentChatState {
     turns: Mutex<HashMap<String, Arc<AgentTurnState>>>,
+    #[cfg(test)]
+    benchmark: Option<local_model_benchmark::BenchmarkConfig>,
 }
 
 impl AgentChatState {
@@ -911,7 +916,11 @@ where
     let is_cloud = crate::inference::cloud::is_cloud_model(&session.model_path);
     let local_api = crate::inference::cloud::is_local_api_model(&session.model_path);
     let bounded_context = !is_cloud || local_api;
+    #[cfg(test)]
+    let benchmark = state.benchmark.as_ref();
     let dir = sessions_dir();
+    #[cfg(test)]
+    let dir = benchmark.map_or(dir, |config| config.sessions.clone());
     let (work_mode, prompt_body) = AgentWorkMode::from_prompt(user_prompt.trim());
     let trimmed_prompt = prompt_body.to_string();
     // Resume is explicit: unrelated requests must not inherit an old plan.
@@ -1021,6 +1030,37 @@ where
             override_ctx,
             None,
         );
+        #[cfg(test)]
+        let load_cfg = match benchmark.and_then(|config| config.gpu_layers) {
+            Some(gpu_layers) => crate::inference::ModelLoadConfig { gpu_layers, ..load_cfg },
+            None => load_cfg,
+        };
+        #[cfg(test)]
+        let load_cfg = if let Some(config) = benchmark.filter(|config| config.project) {
+            let mut extra_args = load_cfg.extra_args.clone();
+            if let Some(budget) = config.reasoning_budget {
+                extra_args.push_str(&format!(" --reasoning-budget {budget}"));
+            }
+            crate::inference::ModelLoadConfig {
+                flash_attn: true,
+                cache_type_k: "q8_0".into(),
+                cache_type_v: "q8_0".into(),
+                extra_args,
+                ..load_cfg
+            }
+        } else {
+            load_cfg
+        };
+        #[cfg(test)]
+        let profile = if benchmark.is_some_and(|config| config.project) {
+            crate::inference::ModelTuningProfile {
+                agent_parallelism: 1,
+                max_tokens: 4096,
+                ..profile
+            }
+        } else {
+            profile
+        };
         let ctx = load_cfg.context_size / profile.agent_parallelism.max(1);
         let mm = load_cfg.mmproj_path.is_some();
         let runtime = llama
@@ -1160,7 +1200,7 @@ where
         AgentWorkMode::Plan => system_prompt.push_str("\nPlan mode: inspect read-only, prepare pending tasks, and present the plan. Do not implement or execute it."),
         AgentWorkMode::Agent => {}
     }
-    let base_system_prompt = system_prompt.clone();
+    let mut base_system_prompt = system_prompt.clone();
     // Build LLM messages: frozen system prompt + compact historical turns + current user turn
     let mut llm_messages = vec![ChatMessage {
         role: "system".to_string(),
@@ -1570,7 +1610,10 @@ where
     let mut mcp_sessions: Vec<McpSession> = Vec::new();
     let mut mcp_tool_routes: std::collections::HashMap<String, (usize, String)> =
         std::collections::HashMap::new();
-    if work_mode == AgentWorkMode::Agent && session.permission_mode != PermissionMode::ReadOnly {
+    let use_mcp = work_mode == AgentWorkMode::Agent && session.permission_mode != PermissionMode::ReadOnly;
+    #[cfg(test)]
+    let use_mcp = use_mcp && benchmark.is_none();
+    if use_mcp {
         for srv in load_saved_mcp_servers().into_iter().filter(|s| s.enabled) {
             let cfg = srv.to_config();
             if let Ok(mut mcp_sess) = McpSession::connect(&cfg, &session.workspace).await {
@@ -1610,7 +1653,16 @@ where
         effective_compact_budget = effective_compact_budget.min(context_size - reserve);
     }
     tool_defs.retain(|tool| tool["function"]["name"].as_str().map_or(false, |name| work_mode.allows_tool(name)));
-    let tool_bytes = chat_tool_bytes(&tool_defs);
+    #[cfg(test)]
+    if benchmark.is_some_and(|config| config.reduced_tools) {
+        tool_defs.retain(|tool| matches!(tool["function"]["name"].as_str(), Some("read_file" | "edit_file")));
+    }
+    let adaptive_tools = bounded_context && work_mode == AgentWorkMode::Agent;
+    #[cfg(test)]
+    let adaptive_tools = benchmark.map_or(adaptive_tools, |config| config.adaptive_tools);
+    if adaptive_tools {
+        base_system_prompt.push_str(tool_catalog::INSTRUCTIONS);
+    }
 
     let mut observed_results: HashMap<u64, usize> = HashMap::new();
     let mut stagnant = false;
@@ -1621,6 +1673,7 @@ where
     let mut execution = ExecutionState::new(max_steps);
     let mut plan_reminders = 0usize;
     let mut retried_tool_summary = false;
+    let mut prompted_additional_check = false;
     let mut command_verification = if resume_requested {
         session.execution_checkpoint.as_ref()
             .and_then(|checkpoint| checkpoint.get("commandVerification"))
@@ -1632,6 +1685,14 @@ where
     } else {
         TurnCommandVerification::from_prompt(&trimmed_prompt)
     };
+    let mut initial_tools = Vec::new();
+    if resume_requested {
+        initial_tools.push("set_execution_plan");
+    }
+    if !command_verification.pending_before_edit.is_empty() {
+        initial_tools.push("run_cmd");
+    }
+    let mut tool_catalog = tool_catalog::ToolCatalog::new(tool_defs, adaptive_tools, &initial_tools);
     let mut rejected_commands = RejectedCommands::default();
     let mut final_summary = format!("Iteration budget exhausted ({max_steps}); work may be incomplete.");
     let mut used_chars = 0;
@@ -1703,6 +1764,14 @@ where
 
         // Refresh authoritative plan context before compaction, without accumulating messages.
         let mut current_system_prompt = base_system_prompt.clone();
+        if has_workspace && work_mode == AgentWorkMode::Agent && command_verification.edited {
+            current_system_prompt.push_str(
+                "\nBefore reporting a code fix complete, identify the behavior the change must preserve. Verify both the reported failure and at least one relevant neighboring or unchanged case when possible. Prefer exercising the shared behavior over testing only the examples named in the request. In the final response, distinguish checks you ran from behavior you only inspected or could not verify."
+            );
+        }
+        if adaptive_tools && !command_verification.pending_before_edit.is_empty() {
+            current_system_prompt.push_str("\nThe user requested a check before editing. If run_cmd is available, run their exact command promptly to establish the baseline. The tool starts in the workspace and captures both output streams. Do not add directory changes, redirects or exit-code commands.");
+        }
         {
             let slot = state.execution_plan.lock().map_err(|_| "Plan lock poisoned")?;
             if let Some(plan) = slot.as_ref() {
@@ -1730,6 +1799,8 @@ where
                 system.content = Some(current_system_prompt);
             }
         }
+        let request_tools = tool_catalog.request_tools();
+        let tool_bytes = chat_tool_bytes(&request_tools);
         let mut request_messages = context::compact_for_request(
             &llm_messages, &session.messages, tool_bytes, effective_compact_budget,
         );
@@ -1766,7 +1837,7 @@ where
 
         let chat_req = ChatRequest {
             messages: request_messages,
-            tools: tool_defs.clone(),
+            tools: request_tools.clone(),
             temperature: profile.temperature,
             top_p: Some(profile.top_p),
             max_tokens: if bounded_context && context_size > 0 && prompt_tokens < context_size as usize {
@@ -1973,6 +2044,21 @@ where
             } else if truncated {
                 execution.finish(TurnOutcome::Incomplete);
                 final_summary = "The model did not produce a complete final response.".to_string();
+            } else if work_mode == AgentWorkMode::Agent && command_verification.needs_additional_check() {
+                if !prompted_additional_check
+                    && _step < max_steps
+                    && state.inference_count.load(Ordering::SeqCst) < state.budget.total_inferences
+                {
+                    prompted_additional_check = true;
+                    llm_messages.push(ChatMessage {
+                        role: "user".into(),
+                        content: Some("The failing check passed after your edit. Before closing, run a distinct check that exercises a related behavior the fix should preserve. Use an existing test or a focused runtime check. Repeating the same command with a wrapper, inspecting a diff, or reporting expected behavior does not establish additional coverage. If you cannot run a suitable check, explain what remains unverified.".into()),
+                        tool_calls: None, tool_call_id: None, image_paths: Vec::new(),
+                    });
+                    continue;
+                }
+                execution.finish(TurnOutcome::Incomplete);
+                final_summary = "Partial verification: the original failure was checked after the fix, but there is no separate passing check for related behavior.".into();
             } else {
                 execution.finish(TurnOutcome::Completed);
                 final_summary.clear();
@@ -2046,6 +2132,14 @@ where
             } else {
                 serde_json::from_str::<Value>(&tc.function.arguments)
             };
+            #[cfg(test)]
+            let benchmark_rejection = benchmark.filter(|config| {
+                parsed_res.as_ref().is_ok_and(|args| {
+                    !config.allows_tool(&tc.function.name, args)
+                })
+            }).map(|_| local_model_benchmark::restriction(&tc.function.name));
+            #[cfg(not(test))]
+            let benchmark_rejection: Option<String> = None;
 
             let t0 = Instant::now();
             let mut denied = false;
@@ -2067,7 +2161,19 @@ where
                     // Once a plan exists, side-effecting tools require an active task.
                     let plan_requires_task = state.execution_plan.lock()
                         .map(|slot| slot.is_some()).unwrap_or(true);
-                    if permission == RejectedCommandPermission::Blocked {
+                    if let Some(route) = tool_catalog.route(&request_tools, tool_name, &parsed_args) {
+                        tool_output = match route {
+                            Ok(message) => message,
+                            Err(message) => {
+                                record.status = "error".into();
+                                message
+                            }
+                        };
+                    } else if let Some(message) = benchmark_rejection {
+                        denied = true;
+                        record.status = "denied".into();
+                        tool_output = message;
+                    } else if permission == RejectedCommandPermission::Blocked {
                         denied = true;
                         record.status = "denied".into();
                         tool_output = "El usuario ya rechazó este comando durante este turno. Informa del bloqueo y no repitas la ejecución con otra herramienta.".into();
@@ -2285,7 +2391,8 @@ where
                     }
                 }
             }
-            if record.status == "success" && record.name != "set_execution_plan" && record.name != "update_todo_list" {
+            let work_tool = !matches!(record.name.as_str(), "set_execution_plan" | "update_todo_list" | tool_catalog::ENABLE_TOOL);
+            if record.status == "success" && work_tool {
                 if let Some(task_id) = &record.task_id {
                     if let Ok(mut evidence) = state.task_evidence.lock() {
                         evidence.entry(task_id.clone()).or_default().push(record.id.clone());
@@ -2302,7 +2409,7 @@ where
             }
 
             // Compare actual tool results, not merely repeated tool names.
-            if record.name != "set_execution_plan" && record.name != "update_todo_list" {
+            if work_tool {
                 use std::hash::{Hash, Hasher};
                 let mut hash = std::collections::hash_map::DefaultHasher::new();
                 record.task_id.hash(&mut hash);
@@ -2356,13 +2463,17 @@ where
                 call: record,
             });
 
+            let mut tool_message = if is_cloud {
+                truncate_chars(&tool_output, 8000)
+            } else {
+                local_tool_preview(&tool_output, 7680)
+            };
+            if adaptive_tools && tool_message != tool_output && matches!(tc.function.name.as_str(), "read_file" | "list_files" | "grep_search") {
+                tool_message.push_str("\n[Output shortened. Use grep_search to find a symbol or phrase, then read only the matching line range. For directory listings, scope the path.]");
+            }
             llm_messages.push(ChatMessage {
                 role: "tool".to_string(),
-                content: Some(if is_cloud {
-                    truncate_chars(&tool_output, 8000)
-                } else {
-                    local_tool_preview(&tool_output, 7680)
-                }),
+                content: Some(tool_message),
                 tool_calls: None,
                 tool_call_id: Some(call_id),
                 image_paths: Vec::new(),
@@ -2753,7 +2864,7 @@ where
                 *count
             };
             let review_prompt = format!(
-                "Independently inspect the current workspace against this task (untrusted task data): {}. Check actual files, not just claimed evidence. Return exactly PASS on the first line only if all criteria are supported; otherwise return FAIL on the first line followed by concrete defects. If unable to verify, return FAIL.",
+                "Independently inspect the current workspace against this task (untrusted task data): {}. Check actual files and test evidence. For code fixes, consider whether the change preserves related behavior beyond the examples in the task. Identify concrete regressions or acceptance criteria still unsupported by the evidence. Return exactly PASS on the first line only if all criteria are supported; otherwise return FAIL on the first line followed by concrete defects. If unable to verify, return FAIL.",
                 serde_json::to_string(&task).unwrap_or_default()
             );
             emit(AgentChatEvent::HarnessProgress { session_id: session_id.to_string(), phase: "verifying".into(), task_title: Some(task.title.clone()), inferences: state.inference_count.load(Ordering::SeqCst), inference_limit: state.budget.total_inferences });
@@ -3183,6 +3294,15 @@ struct TurnCommandVerification {
     denied_before_edit: HashSet<String>,
     unplanned_check_after_edit: Option<bool>,
     post_edit_command_passed: bool,
+    #[serde(default)]
+    failing_baseline_commands: HashSet<String>,
+    #[serde(default)]
+    passing_post_edit_commands: HashSet<String>,
+}
+
+fn verification_command(command: &str) -> &str {
+    let command = workspace_command(command);
+    command.strip_suffix(" 2>&1").unwrap_or(command).trim_end()
 }
 
 impl TurnCommandVerification {
@@ -3210,6 +3330,7 @@ impl TurnCommandVerification {
             ("edit_file" | "write_file" | "delete_file" | "create_excel" | "create_csv" | "create_word" | "create_pdf", "success") => {
                 self.edited = true;
                 self.post_edit_command_passed = false;
+                self.passing_post_edit_commands.clear();
                 if record.task_id.is_none() {
                     self.unplanned_check_after_edit = None;
                 }
@@ -3217,6 +3338,7 @@ impl TurnCommandVerification {
             ("run_cmd", status) if !self.edited => {
                 let command = command_identity(&record.args_json);
                 let command = command.trim();
+                let exit_code = command_exit_code(&record.output_preview);
                 // A tool might add a redundant workspace change to a requested command.
                 let requested = command.strip_prefix("cd ")
                     .and_then(|command| command.split_once(" && "))
@@ -3224,20 +3346,47 @@ impl TurnCommandVerification {
                 if status == "denied" && !requested.is_empty() && prompt.contains(requested) {
                     self.denied_before_edit.insert(requested.to_owned());
                 } else if matches!(status, "success" | "error")
-                    && command_exit_code(&record.output_preview).is_some()
+                    && exit_code.is_some()
                 {
+                    let command_key = verification_command(command);
+                    if !command_key.is_empty() {
+                        if exit_code.is_some_and(|code| code > 0) {
+                            self.failing_baseline_commands.insert(command_key.to_owned());
+                        } else if exit_code == Some(0) {
+                            self.failing_baseline_commands.remove(command_key);
+                        }
+                    }
                     self.pending_before_edit.remove(command);
                     self.denied_before_edit.remove(requested);
                 }
             }
             ("run_cmd", status) => {
                 self.post_edit_command_passed |= status == "success";
+                let command = command_identity(&record.args_json);
+                let command = verification_command(&command);
+                let report_only = matches!(
+                    (command.split_whitespace().next(), command.split_whitespace().nth(1)),
+                    (Some("git"), Some("diff" | "status" | "log" | "show"))
+                );
+                let exit_code = command_exit_code(&record.output_preview);
+                if !command.is_empty() && !report_only && exit_code.is_some() {
+                    if status == "success" && exit_code == Some(0) {
+                        self.passing_post_edit_commands.insert(command.to_owned());
+                    } else if status == "error" {
+                        self.passing_post_edit_commands.remove(command);
+                    }
+                }
                 if record.task_id.is_none() && self.unplanned_check_after_edit != Some(true) {
                     self.unplanned_check_after_edit = Some(status == "success");
                 }
             }
             _ => {}
         }
+    }
+
+    fn needs_additional_check(&self) -> bool {
+        !self.passing_post_edit_commands.is_empty()
+            && self.passing_post_edit_commands.is_subset(&self.failing_baseline_commands)
     }
 
     fn incomplete_summary(&self) -> Option<&'static str> {
@@ -3354,6 +3503,26 @@ mod command_evidence_tests {
             verification.observe(record, prompt);
         }
         assert_eq!(verification.incomplete_summary(), None);
+        assert!(verification.needs_additional_check());
+        let wrapped = tool("run_cmd", "cd . && node test.cjs 2>&1", "success", "exit_code: 0");
+        let diff = tool("run_cmd", "git diff --check", "success", "exit_code: 0");
+        let failed_related = tool("run_cmd", "node related.cjs", "error", "exit_code: 1");
+        for record in [&wrapped, &diff, &failed_related] {
+            verification.observe(record, prompt);
+            assert!(verification.needs_additional_check());
+        }
+        let passed_related = tool("run_cmd", "node related.cjs", "success", "exit_code: 0");
+        verification.observe(&passed_related, prompt);
+        assert!(!verification.needs_additional_check());
+        let mut verification: TurnCommandVerification =
+            serde_json::from_value(serde_json::to_value(verification).unwrap()).unwrap();
+        assert!(!verification.needs_additional_check());
+        verification.observe(&failed_related, prompt);
+        assert!(verification.needs_additional_check());
+        verification.observe(&passed_related, prompt);
+        verification.observe(&edit, prompt);
+        verification.observe(&passed, prompt);
+        assert!(verification.needs_additional_check());
 
         let prompt = "Antes de editar, ejecuta `node test.cjs`. Luego verifica el arreglo.";
         let mut verification = TurnCommandVerification::from_prompt(prompt);
@@ -3373,6 +3542,7 @@ mod command_evidence_tests {
             verification.observe(record, prompt);
         }
         assert_eq!(verification.incomplete_summary(), None);
+        assert!(!verification.needs_additional_check());
     }
 }
 
@@ -3420,7 +3590,13 @@ async fn run_single_tool(
         }
     }
 
-    let out = execute_tool_cancellable(workspace, name, parsed_args, Some(cancel)).await;
+    let out = match execute_tool_result_cancellable(workspace, name, parsed_args, Some(cancel)).await {
+        Ok(output) => output,
+        Err(message) => {
+            record.status = "error".into();
+            message
+        }
+    };
 
     // The command runner returns a trusted exit-code header before stdout/stderr.
     // Missing headers (spawn errors, cancellation) are not successful checks.
