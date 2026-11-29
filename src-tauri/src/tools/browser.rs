@@ -176,6 +176,7 @@ impl CdpActor {
                             let _ = req.reply.send(Err(format!("Error enviando CDP '{}': {e}", req.method)));
                             break;
                         }
+                        pending.retain(|_, reply| !reply.is_closed());
                         pending.insert(id, req.reply);
                     }
                     maybe_msg = ws.next() => {
@@ -1228,6 +1229,25 @@ pub async fn browser_interact(req: BrowserInteractRequest) -> Result<BrowserInte
 /// Pure-Rust embedded browser driver using Chrome DevTools Protocol (CDP).
 /// Zero Node.js or Playwright dependencies: compiles directly into loors.exe
 /// and keeps a persistent Edge/Chrome session alive across steps with live mouse cursor overlay.
+async fn validate_agent_navigation(raw: &str) -> Result<(), String> {
+    if raw == "about:blank" { return Ok(()); }
+    let url = reqwest::Url::parse(raw).map_err(|_| "Invalid browser URL")?;
+    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
+        return Err("Agent navigation requires HTTP(S) without embedded credentials".into());
+    }
+    let host = url.host_str().ok_or("Missing browser host")?;
+    let port = url.port_or_known_default().ok_or("Missing browser port")?;
+    if !matches!(port, 80 | 443) { return Err("Agent navigation requires port 80 or 443".into()); }
+    let host = host.trim_matches(&['[', ']'][..]);
+    let addresses = tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host, port)))
+        .await.map_err(|_| "Browser DNS timeout")?.map_err(|_| "Browser DNS resolution failed")?
+        .collect::<Vec<_>>();
+    if addresses.is_empty() || addresses.iter().any(|a| !super::public_web_ip(a.ip())) {
+        return Err("Agent navigation to non-public destinations is blocked".into());
+    }
+    Ok(())
+}
+
 pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
     let action = args
         .get("action")
@@ -1285,6 +1305,11 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
         None
     };
     let req_url = req_url.or(restored_url.as_deref());
+    if let Some(raw) = req_url {
+        if let Err(error) = validate_agent_navigation(raw).await {
+            return json!({ "ok": false, "error": error }).to_string();
+        }
+    }
 
     if needs_restart {
         if let Some(mut old) = guard.take() {
