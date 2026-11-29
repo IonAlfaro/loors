@@ -144,8 +144,24 @@ pub fn load_cloud_providers() -> Vec<CloudProviderConfig> {
     load_cloud_providers_from(&providers_config_path())
 }
 
+const MAX_PROVIDER_CONFIG_BYTES: usize = 1024 * 1024;
+
+fn read_provider_config(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() > MAX_PROVIDER_CONFIG_BYTES as u64 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Invalid provider configuration file"));
+    }
+    let mut raw = String::new();
+    fs::File::open(path)?.take(MAX_PROVIDER_CONFIG_BYTES as u64 + 1).read_to_string(&mut raw)?;
+    if raw.len() > MAX_PROVIDER_CONFIG_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Provider configuration too large"));
+    }
+    Ok(raw)
+}
+
 pub fn load_cloud_providers_from(path: &Path) -> Vec<CloudProviderConfig> {
-    if let Ok(raw) = fs::read_to_string(path) {
+    if let Ok(raw) = read_provider_config(path) {
         if let Ok(mut list) = serde_json::from_str::<Vec<CloudProviderConfig>>(&raw) {
             if !list.is_empty() {
                 for p in &mut list {
@@ -189,6 +205,12 @@ pub fn save_cloud_providers_to(
         fs::create_dir_all(parent)
             .map_err(|e| format!("No se pudo crear carpeta de proveedores: {e}"))?;
     }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => return Err("Provider configuration must be a regular file".into()),
+        Ok(_) => {},
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+        Err(e) => return Err(e.to_string()),
+    }
     // Never persist a literal secret alongside an explicit secure reference.
     let mut sanitized = providers.to_vec();
     for provider in &mut sanitized {
@@ -203,6 +225,12 @@ pub fn save_cloud_providers_to(
         .map_err(|e| format!("Error serializando proveedores: {e}"))?;
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    if json.len() > MAX_PROVIDER_CONFIG_BYTES { return Err("Provider configuration too large".into()); }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        temp.as_file().set_permissions(fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    }
     use std::io::Write;
     temp.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
     temp.as_file().sync_all().map_err(|e| e.to_string())?;
@@ -1146,5 +1174,22 @@ mod credential_persistence_tests {
         assert!(raw.contains("env:LOORS_TEST_REFERENCE"));
         let saved: Vec<CloudProviderConfig> = serde_json::from_str(&raw).unwrap();
         assert!(saved[0].api_key.is_empty());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod provider_file_security_tests {
+    use super::*;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    #[test]
+    fn private_config_and_symlink_rejection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("providers.json");
+        save_cloud_providers_to(&path, &default_providers()).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        let link = dir.path().join("link.json");
+        symlink(&path, &link).unwrap();
+        assert!(read_provider_config(&link).is_err());
+        assert!(save_cloud_providers_to(&link, &default_providers()).is_err());
     }
 }
