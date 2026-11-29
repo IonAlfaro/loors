@@ -18,6 +18,7 @@ import {
   ChevronUp,
   Clock,
   Copy,
+  Download,
   FileCode2,
   FileText,
   Folder,
@@ -48,6 +49,10 @@ export interface ActivityToolItem {
   cursorX?: number | null;
   cursorY?: number | null;
   undone?: boolean;
+}
+
+function isDocumentTool(name: string) {
+  return ["create_excel", "create_csv", "create_word", "create_pdf"].includes(name);
 }
 
 export interface QueuedMessageItem {
@@ -263,7 +268,7 @@ export function ToolCallGroup({
   calls: ActivityToolItem[];
   expandedTools: Record<string, boolean>;
   onToggleTool: (id: string, next: boolean) => void;
-  extras?: (call: ActivityToolItem) => { shotB64?: string; onUndo?: () => void };
+  extras?: (call: ActivityToolItem) => { shotB64?: string; onUndo?: () => void; onDownload?: (path: string) => Promise<void> };
   collapseSuccessful?: boolean;
 }) {
   const { locale } = useI18n();
@@ -277,7 +282,7 @@ export function ToolCallGroup({
   const failed = calls.filter((c) => c.status === "error" || c.status === "rejected" || c.status === "denied").length;
   const totalMs = calls.reduce((acc, c) => acc + (c.durationMs ?? 0), 0);
   const collapsedCalls = collapseSuccessful
-    ? calls.filter((call) => call.status !== "success")
+    ? calls.filter((call) => call.status !== "success" || (isDocumentTool(call.name) && call.filePath && !call.undone))
     : calls.slice(-GROUP_VISIBLE_TAIL);
   const hiddenCount = calls.length - collapsedCalls.length;
   const visible = groupOpen ? calls : collapsedCalls;
@@ -292,6 +297,7 @@ export function ToolCallGroup({
         open={isOpen}
         shotB64={extra?.shotB64}
         onUndo={extra?.onUndo}
+        onDownload={extra?.onDownload}
         onToggle={() => onToggleTool(call.id, !isOpen)}
       />
     );
@@ -476,12 +482,14 @@ export function ToolActivityRow({
   onToggle,
   shotB64,
   onUndo,
+  onDownload,
 }: {
   call: ActivityToolItem;
   open: boolean;
   onToggle: () => void;
   shotB64?: string;
   onUndo?: () => void;
+  onDownload?: (path: string) => Promise<void>;
 }) {
   const { locale } = useI18n();
   const [copyState, setCopyState] = useState<"idle" | "copied" | "error">("idle");
@@ -492,6 +500,10 @@ export function ToolActivityRow({
   }, [copyState]);
   const isRunning = call.status === "running";
   const isError = call.status === "error" || call.status === "rejected";
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState("");
+  const documentTool = isDocumentTool(call.name);
+  const filePath = call.filePath;
   const pres = getToolPresentation(call.name, isRunning);
   const target = summarizeToolArgs(call.argsJson);
   const hasBody = Boolean(call.diffPreview || shotB64 || call.outputPreview);
@@ -521,7 +533,7 @@ export function ToolActivityRow({
           )}
         </span>
         <span className="codex-tool-icon">{pres.icon}</span>
-        <span className="codex-tool-verb">{pres.verb}</span>
+        <span className="codex-tool-verb">{documentTool && isError ? (locale === "es" ? "Error al crear documento" : "Document creation failed") : pres.verb}</span>
         {target && (
           <span className="codex-tool-target truncate-text" title={target}>
             {target}
@@ -534,6 +546,28 @@ export function ToolActivityRow({
               <em className="plus">+{call.addedLines ?? 0}</em>{" "}
               <em className="minus">-{call.removedLines ?? 0}</em>
             </span>
+          )}
+          {onDownload && documentTool && filePath && call.status === "success" && !call.undone && (
+            <button
+              type="button"
+              className="micro-action-btn"
+              disabled={downloading}
+              onClick={async (event) => {
+                event.stopPropagation();
+                setDownloading(true);
+                setDownloadError("");
+                try {
+                  await onDownload(filePath);
+                } catch (error) {
+                  setDownloadError(String(error));
+                } finally {
+                  setDownloading(false);
+                }
+              }}
+            >
+              <Download size={11} />
+              <span>{locale === "es" ? "Descargar" : "Download"}</span>
+            </button>
           )}
           {onUndo && call.filePath && call.status === "success" && !call.undone && (
             <button
@@ -564,6 +598,11 @@ export function ToolActivityRow({
         </div>
       </div>
 
+      {downloadError && !call.undone && (
+        <div className="codex-tool-body" role="alert">
+          {locale === "es" ? "Error al descargar" : "Download failed"}: {downloadError}
+        </div>
+      )}
       {open && hasBody && (
         <div className="codex-tool-body">
           {call.diffPreview && <AgentDiff diff={call.diffPreview} locale={locale} preview />}
