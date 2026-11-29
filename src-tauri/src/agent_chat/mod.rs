@@ -46,6 +46,7 @@ impl Default for PermissionMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionDecision {
+    pub request_id: String,
     pub approved: bool,
     #[serde(default)]
     pub always_allow_tool: bool,
@@ -207,6 +208,7 @@ pub enum AgentChatEvent {
         call: AgentToolCallRecord,
     },
     PermissionRequested {
+        request_id: String,
         session_id: String,
         message_id: String,
         call_id: String,
@@ -378,7 +380,7 @@ struct AgentTurnState {
     task_verification: Mutex<HashMap<String, bool>>,
     task_review_attempts: Mutex<HashMap<String, usize>>,
     cancel: Arc<AtomicBool>,
-    pending_permission: Mutex<Option<oneshot::Sender<PermissionDecision>>>,
+    pending_permission: Mutex<Option<(String, oneshot::Sender<PermissionDecision>)>>,
     pending_question: Mutex<Option<oneshot::Sender<QuestionDecision>>>,
 }
 
@@ -406,7 +408,10 @@ impl AgentTurnState {
             .pending_permission
             .lock()
             .map_err(|_| "Permission lock poisoned".to_string())?;
-        if let Some(tx) = perm.take() {
+        if perm.as_ref().is_some_and(|(id, _)| id != &decision.request_id) {
+            return Err("Permission request ID mismatch".into());
+        }
+        if let Some((_, tx)) = perm.take() {
             tx.send(decision).map_err(|_| "Permission request expired".to_string())
         } else {
             Err("No hay ninguna solicitud de permiso pendiente.".to_string())
@@ -2280,11 +2285,13 @@ where
                             .await;
                         } else {
                             let preview = truncate_chars(&tc.function.arguments, 800);
+                            let request_id = crate::headless::generate_random_token();
                             let (tx, rx) = oneshot::channel::<PermissionDecision>();
                             if let Ok(mut slot) = state.pending_permission.lock() {
-                                *slot = Some(tx);
+                                *slot = Some((request_id.clone(), tx));
                             }
                             emit(AgentChatEvent::PermissionRequested {
+                                request_id: request_id.clone(),
                                 session_id: session.id.clone(),
                                 message_id: assistant_msg_id.clone(),
                                 call_id: call_id.clone(),
@@ -2311,6 +2318,7 @@ where
                                 rejected_commands.record_denial(tool_name, commands, &command_verification);
                             }
                             let decision = response.unwrap_or(PermissionDecision {
+                                request_id,
                                 approved: false,
                                 always_allow_tool: false,
                             });
