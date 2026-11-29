@@ -739,6 +739,7 @@ export function AgentWorkspaceView() {
       if (p.type === "permission_requested") {
         setPermissionReq({
           callId: p.call_id,
+          requestId: p.request_id,
           toolName: p.tool_name,
           summary: p.summary,
           preview: p.preview,
@@ -1373,7 +1374,7 @@ export function AgentWorkspaceView() {
     try {
       await invoke("resolve_agent_permission", {
         sessionId: id,
-        decision: { approved, alwaysAllowTool },
+        decision: { approved, alwaysAllowTool, requestId: permissionReq?.requestId },
       });
       if (approved && alwaysAllowTool && permissionReq && id === activeSessionIdRef.current) {
         setSession((prev) => ({
