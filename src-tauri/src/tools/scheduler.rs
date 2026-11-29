@@ -1,13 +1,12 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::sync::oneshot;
 
 struct ScheduledTaskRecord {
     id: String,
     label: String,
-    command: String,
     workspace: String,
     interval_secs: u64,
     max_runs: u32,
@@ -48,18 +47,22 @@ pub fn schedule_task(
         max_runs
     };
 
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let id = format!("sched-{}", ts % 1_000_000);
+    if clean_cmd.len() > 16384 || label.len() > 256 || delay_secs > 604800 || interval_secs > 604800 || (interval_secs > 0 && interval_secs < 10) || effective_max > 100 {
+        return Err("Scheduled task exceeds resource limits".into());
+    }
+    let root = std::fs::canonicalize(workspace).map_err(|_| "Invalid scheduled task workspace")?;
+    if !root.is_dir() { return Err("Scheduled task workspace must be a directory".into()); }
+    let mut map = registry().lock().map_err(|_| "Scheduler registry unavailable")?;
+    map.retain(|_, rec| rec.active.load(Ordering::SeqCst));
+    if map.len() >= 32 { return Err("Scheduled task limit reached".into()); }
+    let id = format!("sched-{}", crate::headless::generate_random_token());
     let runs_completed = Arc::new(AtomicU32::new(0));
     let active = Arc::new(AtomicBool::new(true));
     let last_output = Arc::new(Mutex::new(String::new()));
     let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
 
     let cmd_owned = clean_cmd.to_string();
-    let ws_owned = workspace.to_string();
+    let ws_owned = root.to_string_lossy().into_owned();
     let runs_clone = runs_completed.clone();
     let active_clone = active.clone();
     let out_clone = last_output.clone();
@@ -83,7 +86,7 @@ pub fn schedule_task(
 
             let mut cmd = if cfg!(target_os = "windows") {
                 let mut c = tokio::process::Command::new("powershell");
-                c.args(["-NoProfile", "-Command", &cmd_owned]);
+                c.args(["-NoProfile", "-NonInteractive", "-Command", &cmd_owned]);
                 #[cfg(target_os = "windows")]
                 c.creation_flags(0x0800_0000);
                 c
@@ -95,11 +98,21 @@ pub fn schedule_task(
             if !ws_owned.trim().is_empty() && ws_owned.trim() != "." {
                 cmd.current_dir(&ws_owned);
             }
-            let res_text = match cmd.output().await {
+            cmd.stdin(std::process::Stdio::null());
+            let result = tokio::select! {
+                result = super::commands::bounded_output(&mut cmd, 120) => result,
+                _ = &mut cancel_rx => {
+                    active_clone.store(false, Ordering::SeqCst);
+                    return;
+                }
+            };
+            let res_text = match result {
                 Ok(out) => {
                     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
                     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                    if stderr.is_empty() {
+                    if !out.status.success() {
+                        format!("Execution failed (exit {:?})\\n{}\\n{}", out.status.code(), stdout, stderr)
+                    } else if stderr.is_empty() {
                         stdout
                     } else if stdout.is_empty() {
                         format!("[stderr] {stderr}")
@@ -119,17 +132,16 @@ pub fn schedule_task(
         active_clone.store(false, Ordering::SeqCst);
     });
 
-    if let Ok(mut map) = registry().lock() {
+    {
         map.insert(
             id.clone(),
             ScheduledTaskRecord {
                 id: id.clone(),
                 label: if label.trim().is_empty() {
-                    clean_cmd.to_string()
+                    "Scheduled command".to_string()
                 } else {
                     label.trim().to_string()
                 },
-                command: clean_cmd.to_string(),
                 workspace: workspace.to_string(),
                 interval_secs: effective_interval,
                 max_runs: effective_max,
@@ -165,19 +177,18 @@ pub fn list_scheduled_tasks() -> String {
                 let t = s.trim();
                 if t.is_empty() {
                     "(pending)".to_string()
-                } else if t.len() > 160 {
-                    format!("{}...", &t[..160])
+                } else if t.chars().count() > 160 {
+                    format!("{}...", t.chars().take(160).collect::<String>())
                 } else {
                     t.to_string()
                 }
             })
             .unwrap_or_default();
         rows.push(format!(
-            "- {} [{}] '{}' (`{}` · {}/{} runs, every {}s, ws={}) -> {}",
+            "- {} [{}] '{}' ({}/{} runs, every {}s, ws={}) -> {}",
             rec.id,
             if is_active { "active" } else { "finished" },
             rec.label,
-            rec.command,
             done,
             rec.max_runs,
             rec.interval_secs,
