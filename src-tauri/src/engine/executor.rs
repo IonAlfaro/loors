@@ -191,6 +191,11 @@ impl EngineManager {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "default".to_string());
 
+        let nodes: HashMap<String, &GraphNode> = graph.nodes.iter().map(|n| (n.id.clone(), n)).collect();
+        validate_graph_connections(&graph, &nodes)?;
+        if start_node_id.as_deref().is_some_and(|id| !id.trim().is_empty() && !nodes.contains_key(id.trim())) {
+            return Err("Requested start node does not exist".into());
+        }
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let gate_slot: GateSlot = Arc::new(Mutex::new(None));
 
@@ -393,6 +398,10 @@ fn execute_graph_with_depth(
         .filter(|s| !s.is_empty())
         .and_then(|id| node_map.get(id).copied());
 
+    if start_node_id.as_deref().is_some_and(|id| !id.trim().is_empty()) && requested_start.is_none() {
+        emit(EngineEvent::RunFinished { run_id, outcome: RunOutcomeKind::Failed, total_iterations: 0, summary: "Requested start node does not exist".into() });
+        return RunOutcomeKind::Failed;
+    }
     let start_node = requested_start
         .or_else(|| graph.nodes.iter().find(|n| n.data.kind == "trigger"))
         .or_else(|| graph.nodes.iter().find(|n| n.data.kind == "task_input"))
@@ -3373,6 +3382,20 @@ fn validate_graph_connections(
     graph: &WorkflowGraph,
     nodes: &HashMap<String, &GraphNode>,
 ) -> Result<(), String> {
+    if graph.nodes.len() > 512 || graph.edges.len() > 4096 {
+        return Err("Workflow exceeds node or edge limit".into());
+    }
+    let mut config_bytes = 0usize;
+    for node in &graph.nodes {
+        if node.id.is_empty() || node.id.len() > 256 || node.id.chars().any(char::is_control) {
+            return Err("Invalid workflow node identifier".into());
+        }
+        let bytes = serde_json::to_vec(&node.data.config).map_err(|_| "Invalid workflow configuration")?;
+        config_bytes = config_bytes.saturating_add(bytes.len());
+        if config_bytes > 4 * 1024 * 1024 {
+            return Err("Workflow configuration exceeds size limit".into());
+        }
+    }
     if nodes.len() != graph.nodes.len() {
         return Err("El grafo contiene IDs de nodo duplicados.".into());
     }
