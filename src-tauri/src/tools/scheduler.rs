@@ -5,6 +5,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 
 struct ScheduledTaskRecord {
+    owner: String,
     id: String,
     label: String,
     workspace: String,
@@ -23,6 +24,7 @@ fn registry() -> &'static Mutex<HashMap<String, ScheduledTaskRecord>> {
 }
 
 pub fn schedule_task(
+    owner: &str,
     workspace: &str,
     label: &str,
     command: &str,
@@ -30,6 +32,7 @@ pub fn schedule_task(
     interval_secs: u64,
     max_runs: u32,
 ) -> Result<String, String> {
+    if owner.trim().is_empty() { return Err("Missing task owner".into()); }
     let clean_cmd = command.trim();
     if clean_cmd.is_empty() {
         return Err("schedule_task requires a non-empty 'command'.".to_string());
@@ -136,6 +139,7 @@ pub fn schedule_task(
         map.insert(
             id.clone(),
             ScheduledTaskRecord {
+                owner: owner.to_string(),
                 id: id.clone(),
                 label: if label.trim().is_empty() {
                     "Scheduled command".to_string()
@@ -159,7 +163,7 @@ pub fn schedule_task(
     ))
 }
 
-pub fn list_scheduled_tasks() -> String {
+pub fn list_scheduled_tasks(owner: &str) -> String {
     let Ok(map) = registry().lock() else {
         return "Scheduler registry unavailable.".to_string();
     };
@@ -167,7 +171,7 @@ pub fn list_scheduled_tasks() -> String {
         return "No scheduled tasks.".to_string();
     }
     let mut rows = Vec::new();
-    for rec in map.values() {
+    for rec in map.values().filter(|rec| rec.owner == owner) {
         let is_active = rec.active.load(Ordering::SeqCst);
         let done = rec.runs_completed.load(Ordering::SeqCst);
         let preview = rec
@@ -200,12 +204,12 @@ pub fn list_scheduled_tasks() -> String {
     format!("Scheduled tasks ({}):\n{}", rows.len(), rows.join("\n"))
 }
 
-pub fn cancel_scheduled_task(task_id: &str) -> String {
+pub fn cancel_scheduled_task(owner: &str, task_id: &str) -> String {
     let id = task_id.trim();
     let Ok(mut map) = registry().lock() else {
         return "Scheduler registry unavailable.".to_string();
     };
-    let Some(rec) = map.get_mut(id) else {
+    let Some(rec) = map.get_mut(id).filter(|rec| rec.owner == owner) else {
         return format!("Scheduled task '{id}' not found.");
     };
     if let Some(tx) = rec.cancel_tx.take() {
@@ -228,7 +232,7 @@ mod tests {
         } else {
             "echo tick-ok"
         };
-        let msg = schedule_task(".", "quick-tick", cmd, 1, 0, 1).expect("should schedule");
+        let msg = schedule_task("test-owner", ".", "quick-tick", cmd, 1, 0, 1).expect("should schedule");
         let id = msg
             .split("task '")
             .nth(1)
@@ -237,7 +241,9 @@ mod tests {
             .to_string();
 
         tokio::time::sleep(Duration::from_millis(1600)).await;
-        let list = list_scheduled_tasks();
+        assert!(!list_scheduled_tasks("other-owner").contains(&id));
+        assert!(cancel_scheduled_task("other-owner", &id).contains("not found"));
+        let list = list_scheduled_tasks("test-owner");
         assert!(list.contains(&id), "Expected {id} in:\n{list}");
         assert!(list.contains("tick-ok"), "Expected tick-ok in:\n{list}");
     }
