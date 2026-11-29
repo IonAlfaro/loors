@@ -913,10 +913,8 @@ async fn run_node(
                             iter,
                             LogStreamKind::System,
                             format!(
-                                "Conectando servidor MCP '{}' ({} {})...",
-                                mcp_cfg.name,
-                                mcp_cfg.command,
-                                mcp_cfg.args.join(" ")
+                                "Conectando servidor MCP '{}'...",
+                                mcp_cfg.name
                             ),
                         );
                         match McpSession::connect(&mcp_cfg, &node_ws).await {
@@ -930,6 +928,7 @@ async fn run_node(
                                                 &session.server_name,
                                                 &t.name,
                                             );
+                                            if mcp_routes.contains_key(&prefixed) || tool_defs.iter().any(|d| d["function"]["name"].as_str() == Some(prefixed.as_str())) { continue; }
                                             tool_defs.push(serde_json::json!({
                                                 "type": "function",
                                                 "function": {
@@ -1356,9 +1355,10 @@ async fn run_node(
                             log(
                                 iter,
                                 LogStreamKind::System,
-                                format!("Tool call -> {}({})", tc.function.name, truncate(&tc.function.arguments, 160)),
+                                format!("Tool call -> {}", tc.function.name),
                             );
 
+                            if cancel.load(std::sync::atomic::Ordering::SeqCst) { break; }
                             let parsed_res = if tc.function.arguments.trim().is_empty() {
                                 Ok(serde_json::json!({}))
                             } else {
@@ -1371,6 +1371,7 @@ async fn run_node(
                                     tc.function.name,
                                     truncate(&tc.function.arguments, 240)
                                 ),
+                                Ok(parsed_args) if !parsed_args.is_object() => "Tool arguments must be a JSON object".into(),
                                 Ok(parsed_args) => {
                                     if tc.function.name == "load_skill" {
                                         let name = parsed_args
@@ -1427,7 +1428,7 @@ async fn run_node(
                             log(
                                 iter,
                                 LogStreamKind::Stdout,
-                                format!("Tool {} => {}", tc.function.name, truncate(&result, 240)),
+                                format!("Tool {} completed ({} bytes)", tc.function.name, result.len()),
                             );
                             messages.push(ChatMessage {
                                 role: "tool".into(),
