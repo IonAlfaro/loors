@@ -903,8 +903,7 @@ fn send_agent_instruction(instruction: String) -> Result<(), String> {
     if trimmed.is_empty() {
         return Err("La instrucción está vacía.".to_string());
     }
-    engine::executor::push_live_instruction(trimmed.to_string());
-    Ok(())
+    engine::executor::push_live_instruction(trimmed.to_string())
 }
 
 #[tauri::command]
