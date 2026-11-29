@@ -350,6 +350,7 @@ export function AgentWorkspaceView() {
   const [renamingDraft, setRenamingDraft] = useState("");
   const [savedShots, setSavedShots] = useState<Record<string, string>>({});
   type PermissionRequest = {
+    requestId: string;
     callId: string;
     toolName: string;
     summary: string;
