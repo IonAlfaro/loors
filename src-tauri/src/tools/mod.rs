@@ -1436,32 +1436,72 @@ fn apply_fuzzy_edit(content: &str, old_text: &str, new_text: &str) -> Option<(St
     Some((final_txt, start_idx))
 }
 
-async fn fetch_clean_text(url: &str) -> String {
-    let Ok(client) = reqwest::Client::builder()
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Loors/0.1")
-        .timeout(std::time::Duration::from_secs(20))
-        .build()
-    else {
-        return "Error inicializando cliente HTTP.".to_string();
-    };
-
-    match client.get(url).send().await {
-        Ok(resp) => {
-            let status = resp.status().as_u16();
-            let raw = resp.text().await.unwrap_or_default();
-            let meta = docs::extract_html_page_meta(&raw);
-            let cleaned = docs::html_to_clean_markdown(&raw);
-            let combined = format!("{meta}{cleaned}");
-            let truncated = if combined.len() > 16_000 {
-                let end = combined.floor_char_boundary(16_000);
-                format!("{}... [truncado]", &combined[..end])
-            } else {
-                combined
-            };
-            format!("HTTP {status}\n{truncated}")
+fn public_web_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v) => {
+            let [a,b,c,_] = v.octets();
+            !(a == 0 || a == 10 || a == 127 || a >= 224 ||
+              (a == 100 && (64..=127).contains(&b)) ||
+              (a == 169 && b == 254) || (a == 172 && (16..=31).contains(&b)) ||
+              (a == 192 && (b == 168 || b == 0 || (b == 88 && c == 99))) ||
+              (a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100))) ||
+              (a == 203 && b == 0 && c == 113))
         }
-        Err(e) => format!("Error consultando '{url}': {e}"),
+        std::net::IpAddr::V6(v) => {
+            let seg = v.segments();
+            // Only ordinary global unicast; exclude transition and special ranges.
+            (seg[0] & 0xe000) == 0x2000 && seg[0] != 0x2002 &&
+                !(seg[0] == 0x2001 && (seg[1] < 0x0200 || seg[1] == 0x0db8))
+        }
     }
+}
+
+async fn bounded_web_text(mut response: reqwest::Response) -> Result<String, String> {
+    const LIMIT: usize = 2 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "HTTP body read failed")? {
+        if chunk.len() > LIMIT - bytes.len() { return Err("HTTP body exceeds 2 MiB".into()); }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+async fn fetch_clean_text(raw_url: &str) -> String {
+    let url = match reqwest::Url::parse(raw_url) {
+        Ok(u) if matches!(u.scheme(), "http" | "https") && u.username().is_empty() && u.password().is_none() => u,
+        _ => return "Error: invalid public HTTP URL".into(),
+    };
+    let Some(host) = url.host_str() else { return "Error: missing host".into(); };
+    let port = url.port_or_known_default().unwrap_or(0);
+    if !matches!(port, 80 | 443) { return "Error: unsupported web port".into(); }
+    let dns_host = host.trim_matches(&['[', ']'][..]);
+    let addresses = match tokio::time::timeout(std::time::Duration::from_secs(5), tokio::net::lookup_host((dns_host, port))).await {
+        Ok(Ok(addrs)) => addrs.collect::<Vec<_>>(),
+        _ => return "Error: DNS resolution failed".into(),
+    };
+    if addresses.is_empty() || addresses.iter().any(|a| !public_web_ip(a.ip())) {
+        return "Error: non-public destination rejected".into();
+    }
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(dns_host, &addresses)
+        .user_agent("Loors/0.1")
+        .timeout(std::time::Duration::from_secs(20))
+        .build() else { return "Error initializing HTTP client".into(); };
+    let resp = match client.get(url).send().await {
+        Ok(r) => r,
+        Err(_) => return "Error: HTTP request failed".into(),
+    };
+    if !resp.status().is_success() { return format!("Error: HTTP {}", resp.status()); }
+    let raw = match bounded_web_text(resp).await {
+        Ok(s) => s,
+        Err(e) => return format!("Error: {e}"),
+    };
+    let combined = format!("{}{}", docs::extract_html_page_meta(&raw), docs::html_to_clean_markdown(&raw));
+    if combined.len() > 16_000 {
+        format!("{}... [truncado]", &combined[..combined.floor_char_boundary(16_000)])
+    } else { combined }
 }
 
 fn unwrap_bing_news_url(raw: &str) -> String {
@@ -1576,6 +1616,7 @@ fn parse_rss_search_results(xml: &str, max_items: usize) -> Vec<String> {
 async fn web_search_ddg(query: &str) -> String {
     let Ok(client) = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(15))
         .build()
     else {
@@ -1590,7 +1631,7 @@ async fn web_search_ddg(query: &str) -> String {
         .await
     {
         if resp.status().is_success() {
-            let raw = resp.text().await.unwrap_or_default();
+            let raw = bounded_web_text(resp).await.unwrap_or_default();
             let cleaned = docs::html_to_clean_markdown(&raw);
             let low = cleaned.to_lowercase();
             let looks_valid = cleaned.len() >= 150
@@ -1621,7 +1662,7 @@ async fn web_search_ddg(query: &str) -> String {
             .await
         {
             if resp.status().is_success() {
-                if let Ok(xml) = resp.text().await {
+                if let Ok(xml) = bounded_web_text(resp).await {
                     let items = parse_rss_search_results(&xml, 8);
                     if !items.is_empty() {
                         combined.push(format!("### {label}\n{}", items.join("\n")));
@@ -1643,7 +1684,7 @@ async fn web_search_ddg(query: &str) -> String {
         .await
     {
         if resp.status().is_success() {
-            if let Ok(xml) = resp.text().await {
+            if let Ok(xml) = bounded_web_text(resp).await {
                 let items = parse_rss_search_results(&xml, 10);
                 if !items.is_empty() {
                     return format!("### Noticias (Google News)\n{}", items.join("\n"));
