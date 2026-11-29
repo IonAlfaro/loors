@@ -25,6 +25,7 @@ import {
   FolderOpen,
   FolderSearch,
   Globe,
+  Paperclip,
   Pin,
   RefreshCw,
   Search,
@@ -722,8 +723,13 @@ export function MessageQueueTray({
       </div>
       <div className="composer-queue-list">
         {items.map((item, idx) => (
-          <div key={item.id} className="composer-queue-item">
+          <div key={item.id} className={`composer-queue-item${idx === 0 ? ' is-first' : ''}`}>
             <span className="composer-queue-idx">{idx + 1}</span>
+            {item.attachments && item.attachments.length > 0 && (
+              <span className="composer-queue-clip" title={locale === "es" ? `${item.attachments.length} archivo(s) adjunto(s)` : `${item.attachments.length} attached file(s)}`}>
+                <Paperclip size={11} />
+              </span>
+            )}
             <span className="composer-queue-text truncate-text" title={item.text}>
               {item.text ||
                 (locale === "es"
