@@ -10,6 +10,7 @@ use tokio::sync::oneshot;
 const MAX_LOG_LINES: usize = 200;
 
 struct BgTaskRecord {
+    owner: String,
     id: String,
     workspace: String,
     started_at: Instant,
@@ -50,7 +51,8 @@ async fn read_logs<R: AsyncRead + Unpin>(mut reader: R, logs: Arc<Mutex<VecDeque
     if !line.is_empty() { push_log(&logs, format!("{prefix}{}", String::from_utf8_lossy(&line))); }
 }
 
-pub fn start_bg_task(workspace: &str, command_str: &str) -> Result<String, String> {
+pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<String, String> {
+    if owner.trim().is_empty() { return Err("Missing task owner".into()); }
     let trimmed = command_str.trim();
     if trimmed.is_empty() {
         return Err("Command cannot be empty.".to_string());
@@ -121,6 +123,7 @@ pub fn start_bg_task(workspace: &str, command_str: &str) -> Result<String, Strin
         map.insert(
             task_id.clone(),
             BgTaskRecord {
+                owner: owner.to_string(),
                 id: task_id.clone(),
                 workspace: workspace.to_string(),
                 started_at: Instant::now(),
@@ -137,14 +140,14 @@ pub fn start_bg_task(workspace: &str, command_str: &str) -> Result<String, Strin
     ))
 }
 
-pub fn get_bg_task_status(task_id: Option<&str>, tail_lines: usize) -> String {
+pub fn get_bg_task_status(owner: &str, task_id: Option<&str>, tail_lines: usize) -> String {
     let tail = tail_lines.clamp(5, MAX_LOG_LINES);
     let Ok(map) = registry().lock() else {
         return "Background task registry unavailable.".to_string();
     };
 
     if let Some(id) = task_id.map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        let Some(rec) = map.get(id) else {
+        let Some(rec) = map.get(id).filter(|rec| rec.owner == owner) else {
             return format!("Background task '{id}' not found.");
         };
         let is_running = rec.running.load(Ordering::SeqCst);
@@ -179,7 +182,7 @@ pub fn get_bg_task_status(task_id: Option<&str>, tail_lines: usize) -> String {
     }
 
     let mut rows = Vec::new();
-    for rec in map.values() {
+    for rec in map.values().filter(|rec| rec.owner == owner) {
         let is_running = rec.running.load(Ordering::SeqCst);
         let code = rec.exit_code.lock().ok().and_then(|g| *g);
         let elapsed = rec.started_at.elapsed().as_secs();
@@ -194,12 +197,12 @@ pub fn get_bg_task_status(task_id: Option<&str>, tail_lines: usize) -> String {
     format!("Background tasks ({}):\n{}", rows.len(), rows.join("\n"))
 }
 
-pub fn kill_bg_task(task_id: &str) -> String {
+pub fn kill_bg_task(owner: &str, task_id: &str) -> String {
     let id = task_id.trim();
     let Ok(mut map) = registry().lock() else {
         return "Background task registry unavailable.".to_string();
     };
-    let Some(rec) = map.get_mut(id) else {
+    let Some(rec) = map.get_mut(id).filter(|rec| rec.owner == owner) else {
         return format!("Background task '{id}' not found.");
     };
     if let Some(tx) = rec.kill_tx.take() {
@@ -222,7 +225,7 @@ mod tests {
         } else {
             "echo bg-hello; exec sleep 10"
         };
-        let msg = start_bg_task(".", cmd).expect("should spawn bg task");
+        let msg = start_bg_task("test-owner", ".", cmd).expect("should spawn bg task");
         let id = msg
             .split("id='")
             .nth(1)
@@ -231,14 +234,16 @@ mod tests {
             .to_string();
 
         tokio::time::sleep(Duration::from_millis(600)).await;
-        let status = get_bg_task_status(Some(&id), 20);
+        let status = get_bg_task_status("test-owner", Some(&id), 20);
         assert!(status.contains("bg-hello"), "Expected bg-hello in:\n{status}");
         assert!(status.contains("running"), "Expected running state in:\n{status}");
 
-        let killed = kill_bg_task(&id);
+        assert!(get_bg_task_status("other-owner", Some(&id), 20).contains("not found"));
+        assert!(kill_bg_task("other-owner", &id).contains("not found"));
+        let killed = kill_bg_task("test-owner", &id);
         assert!(killed.contains("Stopped"));
         tokio::time::sleep(Duration::from_millis(150)).await;
-        let after = get_bg_task_status(Some(&id), 20);
+        let after = get_bg_task_status("test-owner", Some(&id), 20);
         assert!(after.contains("exited"), "Expected exited after kill:\n{after}");
     }
 }
