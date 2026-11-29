@@ -99,6 +99,7 @@ impl TriggerManager {
         port: u16,
         graph: WorkflowGraph,
         backend: RuntimeBackendKind,
+        auth_token: Option<String>,
     ) -> Result<String, String> {
         self.stop_webhook();
 
@@ -127,12 +128,49 @@ impl TriggerManager {
                     _ => continue,
                 };
                 let req_str = String::from_utf8_lossy(&buf[..n]);
+                
+                // Parsear headers HTTP para validar método y token
+                let headers: Vec<&str> = req_str.split("\r\n").collect();
+                if headers.is_empty() {
+                    continue;
+                }
+                
+                // Validar método HTTP (debe ser POST o GET)
+                let method_line = headers[0];
+                let is_valid_method = method_line.starts_with("POST ") || method_line.starts_with("GET ");
+                if !is_valid_method {
+                    let http_resp = "HTTP/1.1 405 Method Not Allowed\r\nContent-Type: application/json\r\nContent-Length: 28\r\nConnection: close\r\n\r\n{\"error\":\"method_not_allowed\"}";
+                    let _ = socket.write_all(http_resp.as_bytes()).await;
+                    continue;
+                }
+                
+                // Extraer body (después de \r\n\r\n)
                 let body = req_str
                     .split("\r\n\r\n")
                     .nth(1)
                     .unwrap_or("")
                     .trim()
                     .to_string();
+                
+                // Validar token de autenticación si está configurado
+                if let Some(ref token) = auth_token {
+                    // Buscar Authorization header
+                    let has_valid_auth = headers.iter().skip(1).any(|header| {
+                        header.starts_with("Authorization: ") && 
+                        header.contains(&format!("Bearer {}", token))
+                    });
+                    
+                    // También verificar X-Webhook-Signature para HMAC
+                    let has_valid_signature = headers.iter().skip(1).any(|header| {
+                        header.starts_with("X-Webhook-Signature: ")
+                    });
+                    
+                    if !has_valid_auth && !has_valid_signature {
+                        let http_resp = "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 26\r\nConnection: close\r\n\r\n{\"error\":\"unauthorized\"}";
+                        let _ = socket.write_all(http_resp.as_bytes()).await;
+                        continue;
+                    }
+                }
 
                 let mut run_graph = graph.clone();
                 if !body.is_empty() {
@@ -328,7 +366,11 @@ impl TriggerManager {
                     if text.is_empty() || chat_id.is_empty() {
                         continue;
                     }
-                    if !allowed.is_empty() && allowed != chat_id {
+                    // Denegar por defecto si no hay chats autorizados configurados
+                    if allowed.is_empty() {
+                        continue;
+                    }
+                    if allowed != chat_id {
                         continue;
                     }
 

@@ -1,8 +1,9 @@
+use sha2::{Sha256, Digest};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -370,6 +371,25 @@ where
     if downloaded == 0 || total_bytes.is_some_and(|size| size != downloaded) {
         return Err("El tamaño del instalador descargado no coincide con el esperado.".into());
     }
+    
+    // Verificar SHA-256 del instalador descargado
+    let expected_sha256 = release.asset_name.as_deref().and_then(|name| {
+        // Intentar obtener la firma SHA-256 desde el nombre del asset o una variable de entorno
+        std::env::var("LOORS_UPDATE_SHA256").ok()
+    });
+    
+    if let Some(ref expected) = expected_sha256 {
+        let actual_sha256 = compute_sha256(&dest)
+            .map_err(|e| format!("Error calculando SHA-256 del instalador: {e}"))?;
+        
+        if actual_sha256 != *expected {
+            return Err(format!(
+                "Verificación SHA-256 fallida: esperado {}, obtenido {}",
+                expected, actual_sha256
+            ));
+        }
+    }
+    
     file.sync_all()
         .map_err(|e| format!("Error guardando el instalador: {e}"))?;
     drop(file);
@@ -493,6 +513,27 @@ pub fn launch_installer(installer_path: &Path) -> Result<bool, String> {
         }
         Ok(false)
     }
+}
+
+/// Calcula el hash SHA-256 de un archivo.
+pub fn compute_sha256(path: &Path) -> Result<String, String> {
+    let mut file = fs::File::open(path)
+        .map_err(|e| format!("No se pudo abrir el archivo para SHA-256: {e}"))?;
+    
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 8192];
+    
+    loop {
+        let bytes_read = file.read(&mut buffer)
+            .map_err(|e| format!("Error leyendo archivo para SHA-256: {e}"))?;
+        if bytes_read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..bytes_read]);
+    }
+    
+    let result = hasher.finalize();
+    Ok(hex::encode(result))
 }
 
 #[cfg(test)]

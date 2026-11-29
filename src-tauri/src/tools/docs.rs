@@ -4,6 +4,9 @@ use std::io::Read;
 use std::path::Path;
 use zip::ZipArchive;
 
+/// Tamaño máximo de archivo para lectura en memoria (2MB).
+pub const MAX_FILE_SIZE: u64 = 2 * 1024 * 1024;
+
 /// Extracts readable text/Markdown from document formats (.pdf, .docx, .xlsx, .pptx, .odt, .epub)
 /// or reads plain UTF-8 text files directly.
 pub async fn read_document_or_text(path: &Path) -> Result<String, String> {
@@ -20,10 +23,32 @@ pub async fn read_document_or_text(path: &Path) -> Result<String, String> {
         "pptx" => extract_pptx(path),
         "epub" => extract_epub(path),
         "pdf" => extract_pdf(path).await,
-        "csv" => fs::read_to_string(path)
-            .map(|text| text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
-            .map_err(|e| format!("Error leyendo archivo: {e}")),
-        _ => fs::read_to_string(path).map_err(|e| format!("Error leyendo archivo: {e}")),
+        "csv" => {
+            let metadata = fs::metadata(path).map_err(|e| format!("Error leyendo metadata: {e}"))?;
+            if metadata.len() > MAX_FILE_SIZE {
+                return Err(format!(
+                    "Archivo demasiado grande ({} bytes, máximo {}): {}",
+                    metadata.len(),
+                    MAX_FILE_SIZE,
+                    path.display()
+                ));
+            }
+            fs::read_to_string(path)
+                .map(|text| text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
+                .map_err(|e| format!("Error leyendo archivo: {e}"))
+        }
+        _ => {
+            let metadata = fs::metadata(path).map_err(|e| format!("Error leyendo metadata: {e}"))?;
+            if metadata.len() > MAX_FILE_SIZE {
+                return Err(format!(
+                    "Archivo demasiado grande ({} bytes, máximo {}): {}",
+                    metadata.len(),
+                    MAX_FILE_SIZE,
+                    path.display()
+                ));
+            }
+            fs::read_to_string(path).map_err(|e| format!("Error leyendo archivo: {e}"))
+        }
     }
 }
 

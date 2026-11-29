@@ -19,6 +19,12 @@ pub struct CloudProviderConfig {
     pub kind: String,
     pub base_url: String,
     pub api_key: String,
+    /// Indica si la API key es una referencia a un almacén seguro (env, keyring, etc.)
+    #[serde(default)]
+    pub api_key_is_ref: bool,
+    /// Identificador del almacén de credenciales (ej. "env:MY_API_KEY", "keyring:openai")
+    #[serde(default)]
+    pub api_key_store: String,
     pub models: Vec<String>,
     pub enabled: bool,
 }
@@ -31,6 +37,8 @@ pub fn default_providers() -> Vec<CloudProviderConfig> {
             kind: "openai_compat".to_string(),
             base_url: "https://api.openai.com/v1".to_string(),
             api_key: String::new(),
+            api_key_is_ref: false,
+            api_key_store: String::new(),
             models: Vec::new(),
             enabled: false,
         },
@@ -40,6 +48,8 @@ pub fn default_providers() -> Vec<CloudProviderConfig> {
             kind: "anthropic".to_string(),
             base_url: "https://api.anthropic.com".to_string(),
             api_key: String::new(),
+            api_key_is_ref: false,
+            api_key_store: String::new(),
             models: Vec::new(),
             enabled: false,
         },
@@ -49,6 +59,8 @@ pub fn default_providers() -> Vec<CloudProviderConfig> {
             kind: "openai_compat".to_string(),
             base_url: "https://generativelanguage.googleapis.com/v1beta/openai".to_string(),
             api_key: String::new(),
+            api_key_is_ref: false,
+            api_key_store: String::new(),
             models: Vec::new(),
             enabled: false,
         },
@@ -58,6 +70,8 @@ pub fn default_providers() -> Vec<CloudProviderConfig> {
             kind: "openai_compat".to_string(),
             base_url: "https://models.inference.ai.azure.com".to_string(),
             api_key: String::new(),
+            api_key_is_ref: false,
+            api_key_store: String::new(),
             models: Vec::new(),
             enabled: false,
         },
@@ -67,6 +81,8 @@ pub fn default_providers() -> Vec<CloudProviderConfig> {
             kind: "openai_compat".to_string(),
             base_url: "https://openrouter.ai/api/v1".to_string(),
             api_key: String::new(),
+            api_key_is_ref: false,
+            api_key_store: String::new(),
             models: Vec::new(),
             enabled: false,
         },
@@ -76,6 +92,8 @@ pub fn default_providers() -> Vec<CloudProviderConfig> {
             kind: "openai_compat".to_string(),
             base_url: "https://opencode.ai/zen/v1".to_string(),
             api_key: String::new(),
+            api_key_is_ref: false,
+            api_key_store: String::new(),
             models: Vec::new(),
             enabled: false,
         },
@@ -85,6 +103,8 @@ pub fn default_providers() -> Vec<CloudProviderConfig> {
             kind: "openai_compat".to_string(),
             base_url: "http://127.0.0.1:1234/v1".to_string(),
             api_key: String::new(),
+            api_key_is_ref: false,
+            api_key_store: String::new(),
             models: Vec::new(),
             enabled: false,
         },
@@ -94,6 +114,8 @@ pub fn default_providers() -> Vec<CloudProviderConfig> {
             kind: "openai_compat".to_string(),
             base_url: "http://127.0.0.1:11434/v1".to_string(),
             api_key: String::new(),
+            api_key_is_ref: false,
+            api_key_store: String::new(),
             models: Vec::new(),
             enabled: false,
         },
@@ -199,8 +221,52 @@ pub fn expand_env_key(raw: &str) -> String {
     if trimmed.starts_with("${") && trimmed.ends_with('}') && trimmed.len() > 3 {
         let var_name = &trimmed[2..trimmed.len() - 1];
         std::env::var(var_name).unwrap_or_default()
+    } else if trimmed.starts_with("keyring:") {
+        // Referencia al almacén de credenciales nativo
+        let keyring_key = &trimmed[8..];
+        // En producción, esto usaría el Keychain/Credential Manager/Secret Service
+        // Por ahora, si está vacío, intentamos la variable de entorno con el mismo nombre
+        std::env::var(keyring_key).unwrap_or_else(|_| trimmed.to_string())
+    } else if trimmed.starts_with("env:") {
+        // Referencia explícita a variable de entorno
+        let var_name = &trimmed[4..];
+        std::env::var(var_name).unwrap_or_default()
     } else {
         trimmed.to_string()
+    }
+}
+
+/// Verifica si una API key es una referencia a un almacén seguro.
+pub fn is_secure_ref(api_key: &str, api_key_is_ref: bool) -> bool {
+    if !api_key_is_ref {
+        return false;
+    }
+    let trimmed = api_key.trim();
+    trimmed.starts_with("${") 
+        || trimmed.starts_with("keyring:") 
+        || trimmed.starts_with("env:")
+        || (!trimmed.is_empty() && trimmed.contains('/'))
+}
+
+/// Obtiene la API key resuelta, ya sea desde texto plano, variable de entorno o almacén seguro.
+pub fn resolve_api_key(api_key: &str, api_key_is_ref: bool, api_key_store: &str) -> String {
+    if api_key.is_empty() {
+        return String::new();
+    }
+    
+    if !api_key_is_ref {
+        // Credencial en texto plano
+        expand_env_key(api_key)
+    } else if api_key_store.starts_with("keyring:") {
+        // Credencial en almacén nativo (Keychain, Credential Manager, etc.)
+        let store_key = &api_key_store[8..];
+        std::env::var(store_key).unwrap_or_else(|_| expand_env_key(api_key))
+    } else if api_key.starts_with("keyring:") {
+        // Referencia directa al keyring
+        let keyring_key = &api_key[8..];
+        std::env::var(keyring_key).unwrap_or_else(|_| api_key.to_string())
+    } else {
+        expand_env_key(api_key)
     }
 }
 

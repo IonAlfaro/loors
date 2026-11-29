@@ -1,5 +1,6 @@
 pub mod bg_tasks;
 mod browser;
+pub mod commands;
 pub mod docs;
 pub mod scheduler;
 pub(crate) mod report;
@@ -10,6 +11,7 @@ pub use browser::{
     browser_interact, set_browser_frame_listener, set_browser_screencast_listener,
     shutdown_browser, BrowserInteractRequest, BrowserInteractResponse,
 };
+pub use commands::execute_command;
 pub use scheduler::{cancel_scheduled_task, list_scheduled_tasks, schedule_task};
 
 use serde_json::{json, Value};
@@ -17,7 +19,154 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::process::Command;
+
+/// Estado de una herramienta después de su ejecución.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolStatus {
+    /// La herramienta se ejecutó correctamente.
+    Success,
+    /// La herramienta encontró un error (parámetros, archivo no encontrado, etc.).
+    Failed,
+    /// La herramienta fue denegada por políticas de permisos.
+    Denied,
+    /// La herramienta fue cancelada explícitamente.
+    Cancelled,
+    /// La herramienta excedió el tiempo límite.
+    Timeout,
+}
+
+/// Resultado tipado de una herramienta.
+#[derive(Debug, Clone)]
+pub struct ToolResult {
+    pub status: ToolStatus,
+    pub output: String,
+    pub error: Option<String>,
+    pub exit_code: Option<i32>,
+    pub duration_ms: u64,
+}
+
+impl ToolResult {
+    /// Crea un resultado de éxito con la salida especificada.
+    pub fn success(output: impl Into<String>) -> Self {
+        Self {
+            status: ToolStatus::Success,
+            output: output.into(),
+            error: None,
+            exit_code: Some(0),
+            duration_ms: 0,
+        }
+    }
+
+    /// Crea un resultado de fallo con el mensaje de error.
+    pub fn failed(error: impl Into<String>) -> Self {
+        Self {
+            status: ToolStatus::Failed,
+            output: String::new(),
+            error: Some(error.into()),
+            exit_code: Some(1),
+            duration_ms: 0,
+        }
+    }
+
+    /// Crea un resultado denegado por políticas de permisos.
+    pub fn denied(reason: impl Into<String>) -> Self {
+        Self {
+            status: ToolStatus::Denied,
+            output: String::new(),
+            error: Some(reason.into()),
+            exit_code: Some(126),
+            duration_ms: 0,
+        }
+    }
+
+    /// Crea un resultado cancelado.
+    pub fn cancelled() -> Self {
+        Self {
+            status: ToolStatus::Cancelled,
+            output: String::new(),
+            error: Some("Operación cancelada".to_string()),
+            exit_code: Some(128),
+            duration_ms: 0,
+        }
+    }
+
+    /// Crea un resultado con timeout excedido.
+    pub fn timeout() -> Self {
+        Self {
+            status: ToolStatus::Timeout,
+            output: String::new(),
+            error: Some("Tiempo de espera excedido".to_string()),
+            exit_code: Some(-1),
+            duration_ms: 0,
+        }
+    }
+
+    /// Convierte el resultado a una cadena JSON estructurada.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "status": match self.status {
+                ToolStatus::Success => "success",
+                ToolStatus::Failed => "failed",
+                ToolStatus::Denied => "denied",
+                ToolStatus::Cancelled => "cancelled",
+                ToolStatus::Timeout => "timeout",
+            },
+            "output": self.output,
+            "error": self.error,
+            "exit_code": self.exit_code,
+            "duration_ms": self.duration_ms,
+        })
+    }
+
+    /// Convierte el resultado a una cadena legible por el agente.
+    pub fn to_string(&self) -> String {
+        let status_str = match self.status {
+            ToolStatus::Success => "OK",
+            ToolStatus::Failed => "ERROR",
+            ToolStatus::Denied => "DENIED",
+            ToolStatus::Cancelled => "CANCELLED",
+            ToolStatus::Timeout => "TIMEOUT",
+        };
+        
+        if let Some(ref err) = self.error {
+            format!("[{status_str}] {err}")
+        } else if self.output.is_empty() {
+            format!("[{status_str}] (sin salida)")
+        } else {
+            format!("[{status_str}]\n{}", self.output)
+        }
+    }
+}
+
+/// Envuelve una cadena de resultado en un ToolResult con estado inferido.
+pub fn string_to_tool_result(input: String, start: Instant) -> ToolResult {
+    // Inferir el estado basado en el contenido de la cadena
+    let status = if input.starts_with("Error") || input.starts_with("error") {
+        ToolStatus::Failed
+    } else if input.contains("denied") || input.contains("DENIED") {
+        ToolStatus::Denied
+    } else if input.contains("cancelled") || input.contains("CANCELLED") {
+        ToolStatus::Cancelled
+    } else if input.contains("timeout") || input.contains("TIMEOUT") {
+        ToolStatus::Timeout
+    } else {
+        ToolStatus::Success
+    };
+
+    ToolResult {
+        status: status.clone(),
+        output: input.clone(),
+        error: if matches!(status, ToolStatus::Failed) {
+            Some(input)
+        } else {
+            None
+        },
+        exit_code: Some(0),
+        duration_ms: start.elapsed().as_millis() as u64,
+    }
+}
 
 const IGNORED_DIRS: &[&str] = &[
     ".git",
@@ -859,37 +1008,7 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
             }
         }
 
-        "run_cmd" => {
-            let Some(cmd_str) = args.get("command").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'command'.".to_string();
-            };
-            let mut cmd = if cfg!(target_os = "windows") {
-                let mut c = Command::new("powershell");
-                c.args(["-NoProfile", "-Command", cmd_str]);
-                #[cfg(target_os = "windows")]
-                c.creation_flags(0x0800_0000);
-                c
-            } else {
-                let mut c = Command::new("sh");
-                c.args(["-c", cmd_str]);
-                c
-            };
-
-            if !workspace.trim().is_empty() && workspace != "." {
-                cmd.current_dir(workspace);
-            }
-            cmd.kill_on_drop(true);
-
-            match cmd.output().await {
-                Ok(out) => {
-                    let code = out.status.code().unwrap_or(-1);
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    format!("exit_code: {code}\nstdout:\n{stdout}\nstderr:\n{stderr}")
-                }
-                Err(e) => format!("Error ejecutando comando: {e}"),
-            }
-        }
+        "run_cmd" => execute_command(workspace, args).await,
 
         "git_diff" => {
             let target = args.get("path").and_then(|v| v.as_str());
@@ -1078,7 +1197,44 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                 .unwrap_or("summary");
             let filter = args.get("filter").and_then(|v| v.as_str());
             let ghidra_script = args.get("ghidra_script").and_then(|v| v.as_str());
-            run_binary_inspect(workspace, path, mode, filter, ghidra_script).await
+            
+            // Validar que la ruta absoluta esté dentro del workspace
+            let path_for_inspect = if !path.trim().is_empty() {
+                let p = Path::new(path.trim());
+                if p.is_absolute() {
+                    // Para rutas absolutas, verificar que estén dentro del workspace
+                    let base = match workspace_root(workspace) {
+                        Ok(b) => b,
+                        Err(e) => return format!("Error obteniendo directorio de workspace para binary_inspect: {}", e),
+                    };
+                    let abs_base = match base.canonicalize() {
+                        Ok(b) => b,
+                        Err(e) => return format!("Error canonicalizando workspace: {}", e),
+                    };
+                    let abs_target = match p.canonicalize() {
+                        Ok(t) => t,
+                        Err(e) => return format!("Error canonicalizando ruta absoluta: {}", e),
+                    };
+                    if !abs_target.starts_with(&abs_base) {
+                        return format!(
+                            "binary_inspect en modo solo lectura: la ruta '{}' queda fuera del workspace '{}'.",
+                            p.display(),
+                            base.display()
+                        );
+                    }
+                    path.trim().to_string()
+                } else {
+                    path.trim().to_string()
+                }
+            } else {
+                path.trim().to_string()
+            };
+            
+            let mut new_args = args.clone();
+            if let serde_json::Value::Object(ref mut obj) = new_args {
+                obj.insert("path".to_string(), serde_json::Value::String(path_for_inspect));
+            }
+            run_binary_inspect(workspace, &new_args.get("path").unwrap().as_str().unwrap(), mode, filter, ghidra_script).await
         }
 
         "sql_query" => {

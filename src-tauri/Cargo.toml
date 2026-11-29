@@ -37,4 +37,7 @@ base64 = "0.22"
 regex = "1"
 semver = "1"
 tempfile = "3"
-lopdf = { version = "0.42", default-features = false }
+ lopdf = { version = "0.42", default-features = false }
+ sha2 = "0.10"
+ hmac = "0.12"
+ hex = "0.4"

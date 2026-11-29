@@ -928,9 +928,10 @@ async fn start_webhook_trigger(
     port: u16,
     graph: WorkflowGraph,
     backend: Option<RuntimeBackendKind>,
+    auth_token: Option<String>,
 ) -> Result<String, String> {
     triggers
-        .start_webhook(app, port, graph, backend.unwrap_or(RuntimeBackendKind::Auto))
+        .start_webhook(app, port, graph, backend.unwrap_or(RuntimeBackendKind::Auto), auth_token)
         .await
 }
 
