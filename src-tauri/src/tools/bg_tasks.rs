@@ -213,6 +213,16 @@ pub fn kill_bg_task(owner: &str, task_id: &str) -> String {
     }
 }
 
+pub(crate) fn cancel_session_bg_tasks(owner: &str) -> Result<(), String> {
+    let mut map = registry().lock().map_err(|_| "Task registry unavailable")?;
+    for rec in map.values_mut().filter(|rec| rec.owner == owner) {
+        if let Some(tx) = rec.kill_tx.take() { let _ = tx.send(()); }
+    }
+    // Remove records and their sensitive output; workers retain their own cancellation handles.
+    map.retain(|_, rec| rec.owner != owner);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
