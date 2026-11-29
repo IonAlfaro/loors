@@ -1368,63 +1368,7 @@ async fn run_differential_test(workspace: &str, cmd_a: &str, cmd_b: &str) -> Str
 }
 
 async fn run_sql_query(workspace: &str, engine: &str, target: &str, query: &str) -> String {
-    match engine {
-        "postgres" => {
-            let mut cmd = Command::new("psql");
-            cmd.args([target, "-c", query]).kill_on_drop(true);
-            match commands::bounded_output(&mut cmd, 60).await {
-                Ok(out) => {
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    format!("exit_code: {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}", out.status.code())
-                }
-                Err(e) => format!("No se pudo ejecutar psql (instala PostgreSQL client): {e}"),
-            }
-        }
-        _ => {
-            let db_path = match resolve_safe_path(workspace, target) {
-                Ok(p) => p,
-                Err(e) => return e,
-            };
-            // Try sqlite3 CLI first, then fallback to python sqlite3 module
-            if let Ok(out) = Command::new("sqlite3")
-                .args([
-                    "-header",
-                    "-column",
-                    &db_path.to_string_lossy(),
-                    query,
-                ])
-                .kill_on_drop(true)
-                .output()
-                .await
-            {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                return format!(
-                    "exit_code: {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-                    out.status.code()
-                );
-            }
-
-            let py_script = "import sqlite3, json, sys; c=sqlite3.connect(sys.argv[1]); cur=c.execute(sys.argv[2]); rows=cur.fetchmany(200); cols=[d[0] for d in cur.description] if cur.description else []; c.commit(); print(json.dumps({'columns': cols, 'rows': rows[:200]}, default=str))";
-            match Command::new("python")
-                .args(["-c", py_script, &db_path.to_string_lossy(), query])
-                .kill_on_drop(true)
-                .output()
-                .await
-            {
-                Ok(out) => {
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    format!(
-                        "exit_code: {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-                        out.status.code()
-                    )
-                }
-                Err(e) => format!("No se encontró sqlite3 ni python para consultar SQLite: {e}"),
-            }
-        }
-    }
+    commands::run_sql_query(workspace, engine, target, query).await
 }
 
 async fn run_docker_exec(workspace: &str, image: &str, command_str: &str) -> String {
