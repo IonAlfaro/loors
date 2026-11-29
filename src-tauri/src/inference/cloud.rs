@@ -165,6 +165,20 @@ pub fn is_cloud_model(model_path: &str) -> bool {
     model_path.trim().starts_with("cloud::")
 }
 
+pub const DEFAULT_LOCAL_API_CONTEXT: u32 = 8192;
+
+pub fn is_local_api_model(model_path: &str) -> bool {
+    parse_cloud_model(model_path)
+        .is_some_and(|(provider, _)| matches!(provider.as_str(), "ollama" | "lmstudio"))
+}
+
+pub fn local_api_context(override_ctx: Option<u32>, profile_ctx: u32) -> u32 {
+    override_ctx
+        .filter(|&ctx| ctx > 0)
+        .or_else(|| (profile_ctx > 0).then_some(profile_ctx))
+        .unwrap_or(DEFAULT_LOCAL_API_CONTEXT)
+}
+
 pub fn parse_cloud_model(model_path: &str) -> Option<(String, String)> {
     let trimmed = model_path.trim();
     let mut parts = trimmed.splitn(3, "::");
@@ -439,7 +453,7 @@ where
     }
 
     let mut stream = resp.bytes_stream();
-    let mut sse_buf = String::new();
+    let mut sse_buf = Vec::new();
     let mut full_content = String::new();
     let mut finish_reason: Option<String> = None;
     let mut tool_calls_map: BTreeMap<usize, ToolCall> = BTreeMap::new();
@@ -449,11 +463,10 @@ where
             return Err("__CANCELLED__".to_string());
         }
         let chunk = chunk_res.map_err(|e| format!("Error leyendo stream API: {e}"))?;
-        sse_buf.push_str(&String::from_utf8_lossy(&chunk));
+        sse_buf.extend_from_slice(&chunk);
 
-        while let Some(nl_pos) = sse_buf.find('\n') {
-            let line = sse_buf[..nl_pos].trim().to_string();
-            sse_buf.drain(..=nl_pos);
+        while let Some(line) = super::take_sse_line(&mut sse_buf) {
+            let line = line.trim();
 
             if !line.starts_with("data:") {
                 continue;
@@ -747,7 +760,7 @@ where
     }
 
     let mut stream = resp.bytes_stream();
-    let mut sse_buf = String::new();
+    let mut sse_buf = Vec::new();
     let mut full_content = String::new();
     let mut finish_reason: Option<String> = None;
     let mut tool_calls_map: BTreeMap<usize, ToolCall> = BTreeMap::new();
@@ -757,11 +770,10 @@ where
             return Err("__CANCELLED__".to_string());
         }
         let chunk = chunk_res.map_err(|e| format!("Error leyendo stream Anthropic: {e}"))?;
-        sse_buf.push_str(&String::from_utf8_lossy(&chunk));
+        sse_buf.extend_from_slice(&chunk);
 
-        while let Some(nl_pos) = sse_buf.find('\n') {
-            let line = sse_buf[..nl_pos].trim().to_string();
-            sse_buf.drain(..=nl_pos);
+        while let Some(line) = super::take_sse_line(&mut sse_buf) {
+            let line = line.trim();
 
             if !line.starts_with("data:") {
                 continue;
@@ -967,6 +979,16 @@ pub async fn generate_image_cloud(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn local_api_context_uses_override_then_profile_then_default() {
+        assert!(is_local_api_model("cloud::ollama::qwen2.5-coder:14b"));
+        assert!(is_local_api_model("cloud::lmstudio::org/model"));
+        assert!(!is_local_api_model("cloud::openrouter::org/model"));
+        assert_eq!(local_api_context(Some(4096), 16384), 4096);
+        assert_eq!(local_api_context(Some(0), 16384), 16384);
+        assert_eq!(local_api_context(None, 0), DEFAULT_LOCAL_API_CONTEXT);
+    }
 
     #[test]
     fn parses_cloud_model_uris() {
