@@ -286,8 +286,43 @@ where
         .as_deref()
         .zip(release.asset_name.as_deref())
         .ok_or_else(|| "No hay un instalador disponible para este sistema.".to_string())?;
-    if !asset_url.starts_with("https://github.com/") {
-        return Err("La URL de descarga debe usar HTTPS.".to_string());
+    // Re-fetch trusted release metadata rather than trusting caller-supplied URLs or hashes.
+    let trusted_repo = option_env!("LOORS_UPDATE_REPO").unwrap_or("IonAlfaro/loors");
+    if !release.repo.eq_ignore_ascii_case(trusted_repo) {
+        return Err("Untrusted update repository".into());
+    }
+    let fresh = check_for_updates(Some(trusted_repo.to_string())).await?;
+    if !fresh.update_available || fresh.latest_version != release.latest_version
+        || fresh.asset_url.as_deref() != Some(asset_url)
+        || fresh.asset_name.as_deref() != Some(asset_name) {
+        return Err("Update metadata changed or is invalid".into());
+    }
+    let metadata = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("Loors-Updater")
+        .build().map_err(|e| e.to_string())?
+        .get(format!("https://api.github.com/repos/{trusted_repo}/releases/latest"))
+        .send().await.map_err(|e| e.to_string())?
+        .error_for_status().map_err(|e| e.to_string())?
+        .json::<Value>().await.map_err(|e| e.to_string())?;
+    let tag = metadata.get("tag_name").and_then(Value::as_str).ok_or("Missing release tag")?;
+    if parse_semver(tag)?.to_string() != fresh.latest_version {
+        return Err("Release changed during verification".into());
+    }
+    let asset = metadata.get("assets").and_then(Value::as_array)
+        .and_then(|assets| assets.iter().find(|a| a.get("name").and_then(Value::as_str) == Some(asset_name)
+            && a.get("browser_download_url").and_then(Value::as_str) == Some(asset_url)))
+        .ok_or("Missing trusted release asset")?;
+    let expected_sha256 = asset.get("digest").and_then(Value::as_str)
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("Release asset has no valid SHA-256 digest")?.to_ascii_lowercase();
+    let expected_size = asset.get("size").and_then(Value::as_u64)
+        .filter(|s| *s > 0 && *s <= 2 * 1024 * 1024 * 1024)
+        .ok_or("Invalid installer size")?;
+    if !asset_url.starts_with(&format!("https://github.com/{trusted_repo}/releases/download/")) {
+        return Err("Untrusted installer URL".into());
     }
 
     let safe_name: String = asset_name
@@ -332,7 +367,7 @@ where
         .error_for_status()
         .map_err(|e| format!("Error HTTP descargando actualización: {e}"))?;
 
-    let total_bytes = release.asset_size.or_else(|| resp.content_length());
+    let total_bytes = Some(expected_size);
     let mut file = fs::File::create_new(&dest)
         .map_err(|e| format!("No se pudo crear {}: {e}", dest.display()))?;
 
@@ -343,6 +378,9 @@ where
 
     while let Some(chunk_res) = stream.next().await {
         let chunk = chunk_res.map_err(|e| format!("Error leyendo descarga: {e}"))?;
+        if downloaded.saturating_add(chunk.len() as u64) > expected_size {
+            return Err("Installer exceeds trusted size".into());
+        }
         file.write_all(&chunk)
             .map_err(|e| format!("Error escribiendo instalador: {e}"))?;
         downloaded += chunk.len() as u64;
@@ -372,24 +410,12 @@ where
         return Err("El tamaño del instalador descargado no coincide con el esperado.".into());
     }
     
-    // Verificar SHA-256 del instalador descargado
-    let expected_sha256 = release.asset_name.as_deref().and_then(|name| {
-        // Intentar obtener la firma SHA-256 desde el nombre del asset o una variable de entorno
-        std::env::var("LOORS_UPDATE_SHA256").ok()
-    });
-    
-    if let Some(ref expected) = expected_sha256 {
-        let actual_sha256 = compute_sha256(&dest)
-            .map_err(|e| format!("Error calculando SHA-256 del instalador: {e}"))?;
-        
-        if actual_sha256 != *expected {
-            return Err(format!(
-                "Verificación SHA-256 fallida: esperado {}, obtenido {}",
-                expected, actual_sha256
-            ));
-        }
+    let actual_sha256 = compute_sha256(&dest)
+        .map_err(|e| format!("Error calculating installer SHA-256: {e}"))?;
+    if actual_sha256 != expected_sha256 {
+        return Err("Installer SHA-256 verification failed".into());
     }
-    
+
     file.sync_all()
         .map_err(|e| format!("Error guardando el instalador: {e}"))?;
     drop(file);
