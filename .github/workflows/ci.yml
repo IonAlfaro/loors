@@ -1,5 +1,8 @@
 name: CI
 
+permissions:
+  contents: read
+
 on:
   workflow_dispatch:
   push:
@@ -27,6 +30,7 @@ jobs:
   rust:
     name: Backend (Rust & loors-cli)
     runs-on: ubuntu-22.04
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: Install Linux Tauri dependencies
@@ -34,12 +38,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Verify Rust lockfile
+        run: cargo metadata --locked --no-deps --manifest-path src-tauri/Cargo.toml > /dev/null
       - name: Check loors-cli binary
-        run: cargo check --manifest-path src-tauri/Cargo.toml --bin loors-cli
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml --bin loors-cli
       - name: Run Rust unit & headless tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml -- --skip e2e_browser --test-threads=1
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --skip e2e_browser --test-threads=1
       - name: Run Clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml -- -D warnings
       - name: Run cargo audit
         uses: rustsec/audit-check@v1
         with:
