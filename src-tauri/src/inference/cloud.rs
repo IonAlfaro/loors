@@ -180,7 +180,13 @@ pub fn save_cloud_providers_to(
     }
     let json = serde_json::to_string_pretty(providers)
         .map_err(|e| format!("Error serializando proveedores: {e}"))?;
-    fs::write(path, json).map_err(|e| format!("No se pudo guardar providers.json: {e}"))
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    use std::io::Write;
+    temp.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
+    temp.as_file().sync_all().map_err(|e| e.to_string())?;
+    temp.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub fn is_cloud_model(model_path: &str) -> bool {
@@ -218,56 +224,41 @@ pub fn parse_cloud_model(model_path: &str) -> Option<(String, String)> {
 
 pub fn expand_env_key(raw: &str) -> String {
     let trimmed = raw.trim();
-    if trimmed.starts_with("${") && trimmed.ends_with('}') && trimmed.len() > 3 {
-        let var_name = &trimmed[2..trimmed.len() - 1];
-        std::env::var(var_name).unwrap_or_default()
+    if let Some(name) = trimmed.strip_prefix("env:").or_else(|| trimmed.strip_prefix("${").and_then(|s| s.strip_suffix('}'))) {
+        std::env::var(name).unwrap_or_default()
     } else if trimmed.starts_with("keyring:") {
-        // Referencia al almacén de credenciales nativo
-        let keyring_key = &trimmed[8..];
-        // En producción, esto usaría el Keychain/Credential Manager/Secret Service
-        // Por ahora, si está vacío, intentamos la variable de entorno con el mismo nombre
-        std::env::var(keyring_key).unwrap_or_else(|_| trimmed.to_string())
-    } else if trimmed.starts_with("env:") {
-        // Referencia explícita a variable de entorno
-        let var_name = &trimmed[4..];
-        std::env::var(var_name).unwrap_or_default()
+        // Native keyring support is not implemented; never send the reference as a secret.
+        String::new()
     } else {
         trimmed.to_string()
     }
 }
 
-/// Verifica si una API key es una referencia a un almacén seguro.
 pub fn is_secure_ref(api_key: &str, api_key_is_ref: bool) -> bool {
-    if !api_key_is_ref {
-        return false;
-    }
-    let trimmed = api_key.trim();
-    trimmed.starts_with("${") 
-        || trimmed.starts_with("keyring:") 
-        || trimmed.starts_with("env:")
-        || (!trimmed.is_empty() && trimmed.contains('/'))
+    api_key_is_ref && (api_key.starts_with("env:") || (api_key.starts_with("${") && api_key.ends_with('}')))
 }
 
-/// Obtiene la API key resuelta, ya sea desde texto plano, variable de entorno o almacén seguro.
 pub fn resolve_api_key(api_key: &str, api_key_is_ref: bool, api_key_store: &str) -> String {
-    if api_key.is_empty() {
-        return String::new();
+    if api_key_is_ref && !api_key_store.is_empty() {
+        if !is_secure_ref(api_key_store, true) { return String::new(); }
+        return expand_env_key(api_key_store);
     }
-    
-    if !api_key_is_ref {
-        // Credencial en texto plano
-        expand_env_key(api_key)
-    } else if api_key_store.starts_with("keyring:") {
-        // Credencial en almacén nativo (Keychain, Credential Manager, etc.)
-        let store_key = &api_key_store[8..];
-        std::env::var(store_key).unwrap_or_else(|_| expand_env_key(api_key))
-    } else if api_key.starts_with("keyring:") {
-        // Referencia directa al keyring
-        let keyring_key = &api_key[8..];
-        std::env::var(keyring_key).unwrap_or_else(|_| api_key.to_string())
-    } else {
-        expand_env_key(api_key)
+    expand_env_key(api_key)
+}
+
+fn validate_provider_url(raw: &str) -> Result<bool, String> {
+    let url = reqwest::Url::parse(raw).map_err(|_| "Invalid provider URL")?;
+    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
+        return Err("Provider URL must not contain credentials, query or fragment".into());
     }
+    let local = match url.host_str() {
+        Some("localhost" | "127.0.0.1" | "[::1]") => true,
+        _ => false,
+    };
+    if url.scheme() != "https" && !(local && url.scheme() == "http") {
+        return Err("Provider requires HTTPS except on loopback".into());
+    }
+    Ok(local)
 }
 
 pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec<String>, String> {
@@ -279,8 +270,8 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
         ));
     }
 
-    let api_key = expand_env_key(&provider.api_key);
-    let is_local_url = base_url.contains("127.0.0.1") || base_url.contains("localhost");
+    let api_key = resolve_api_key(&provider.api_key, provider.api_key_is_ref, &provider.api_key_store);
+    let is_local_url = validate_provider_url(base_url.as_ref())?;
     if api_key.is_empty() && !is_local_url {
         return Err(format!(
             "Introduce tu API Key para '{}' antes de conectar.",
@@ -301,6 +292,7 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
     };
 
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
@@ -419,8 +411,8 @@ where
         ));
     }
 
-    let api_key = expand_env_key(&provider.api_key);
-    let is_local_url = base_url.contains("127.0.0.1") || base_url.contains("localhost");
+    let api_key = resolve_api_key(&provider.api_key, provider.api_key_is_ref, &provider.api_key_store);
+    let is_local_url = validate_provider_url(base_url.as_ref())?;
     if api_key.is_empty() && !is_local_url {
         return Err(format!(
             "Falta la API Key para '{}'. Configúrala en Modelos -> APIs / Cloud.",
@@ -493,6 +485,7 @@ where
     }
 
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(300))
         .build()
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
@@ -805,6 +798,7 @@ where
     }
 
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(300))
         .build()
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
@@ -967,7 +961,7 @@ pub async fn generate_image_cloud(
             "No enabled OpenAI-compatible image provider found. Configure OpenAI or a local image endpoint in Settings -> APIs / Cloud.".to_string()
         })?;
 
-    let api_key = expand_env_key(&provider.api_key);
+    let api_key = resolve_api_key(&provider.api_key, provider.api_key_is_ref, &provider.api_key_store);
     let url = format!("{}/images/generations", provider.base_url.trim_end_matches('/'));
     let model = model_opt
         .map(|s| s.trim())
@@ -983,6 +977,7 @@ pub async fn generate_image_cloud(
     });
 
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(120))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
