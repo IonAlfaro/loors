@@ -128,6 +128,23 @@ pub async fn run_sql_query(workspace: &str, engine: &str, target: &str, query: &
 }
 
 /// Ejecuta un comando en un contenedor Docker.
+struct ContainerCleanup(Option<String>);
+impl Drop for ContainerCleanup {
+    fn drop(&mut self) {
+        if let Some(name) = self.0.take() {
+            // Cleanup must survive cancellation of the async caller.
+            let _ = std::thread::Builder::new().name("loors-docker-cleanup".into()).spawn(move || {
+                let _ = std::process::Command::new("docker")
+                    .args(["rm", "-f", &name])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            });
+        }
+    }
+}
+
 pub async fn run_docker_exec(workspace: &str, image: &str, command_str: &str) -> String {
     let ws = match workspace_root(workspace).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {
         Ok(p) if p.is_dir() => p,
@@ -146,11 +163,16 @@ pub async fn run_docker_exec(workspace: &str, image: &str, command_str: &str) ->
         "--memory", "512m", "--cpus", "1", "--pids-limit", "128",
         "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m",
         "-v", &mount, "-w", "/workspace", image, "sh", "-c", command_str]);
+    let mut cleanup_guard = ContainerCleanup(Some(name.clone()));
     let result = bounded_output(&mut cmd, 120).await;
     if result.is_err() {
         let mut cleanup = Command::new("docker");
         cleanup.args(["rm", "-f", &name]);
-        let _ = bounded_output(&mut cleanup, 15).await;
+        if matches!(bounded_output(&mut cleanup, 15).await, Ok(out) if out.status.success()) {
+            cleanup_guard.0 = None;
+        }
+    } else {
+        cleanup_guard.0 = None;
     }
     match result {
         Ok(out) => format!("exit_code: {:?}\nstdout:\n{}\nstderr:\n{}", out.status.code(), String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
