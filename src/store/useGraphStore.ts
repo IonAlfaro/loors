@@ -385,6 +385,7 @@ function applyEventToTabState(tab: HarnessTabState, event: EngineEvent): Harness
       return {
         ...tab,
         pendingGate: {
+          requestId: event.request_id,
           runId: event.run_id,
           nodeId: event.node_id,
           nodeTitle: event.node_title,
