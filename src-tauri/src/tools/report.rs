@@ -233,15 +233,20 @@ async fn write_pdf(staged: &mut NamedTempFile, report: &Report) -> Result<(), St
     let html = temp.path().join("report.html");
     let pdf = temp.path().join("report.pdf");
     let profile = temp.path().join("profile");
+    let stderr_path = temp.path().join("browser-stderr.log");
+    let stderr_file = std::fs::File::create(&stderr_path).map_err(|error| error.to_string())?;
     tokio::fs::write(&html, report_html(report))
         .await
         .map_err(|error| error.to_string())?;
     let html_url =
         reqwest::Url::from_file_path(&html).map_err(|_| "Ruta temporal HTML inválida.")?;
 
-    let mut command = tokio::process::Command::new(browser);
+    let mut command = tokio::process::Command::new(&browser);
     command
         .kill_on_drop(true)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(stderr_file)
         .args([
             "--headless",
             "--no-first-run",
@@ -253,19 +258,42 @@ async fn write_pdf(staged: &mut NamedTempFile, report: &Report) -> Result<(), St
         .arg(html_url.as_str());
     #[cfg(windows)]
     command.creation_flags(0x08000000);
-    let output = tokio::time::timeout(Duration::from_secs(45), command.output())
-        .await
-        .map_err(|_| "Se agotó el tiempo al generar el PDF.")?
+    // Chromium subprocesses can keep inherited pipes open after the launcher exits.
+    let mut child = command
+        .spawn()
         .map_err(|error| format!("No se pudo iniciar el navegador para exportar PDF: {error}"))?;
-    if !output.status.success() {
+    drop(command);
+    let diagnostic = || {
+        let stderr_bytes = std::fs::read(&stderr_path).unwrap_or_default();
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
+        let message = stderr
+            .lines()
+            .rev()
+            .find(|line| {
+                let line = line.to_ascii_lowercase();
+                line.contains("print") || line.contains("pdf")
+            })
+            .or_else(|| stderr.lines().rev().find(|line| !line.trim().is_empty()));
+        let detail: String = message
+            .unwrap_or("sin diagnóstico en stderr")
+            .chars()
+            .take(500)
+            .collect();
+        format!("{}: {detail}", browser.display())
+    };
+    let status = tokio::time::timeout(Duration::from_secs(45), child.wait())
+        .await
+        .map_err(|_| format!("Se agotó el tiempo al generar el PDF. {}", diagnostic()))?
+        .map_err(|error| format!("No se pudo esperar al navegador para exportar PDF: {error}"))?;
+    if !status.success() {
         return Err(format!(
-            "El navegador no pudo generar el PDF: {}",
-            output.status
+            "El navegador no pudo generar el PDF ({status}). {}",
+            diagnostic()
         ));
     }
     let bytes = tokio::fs::read(&pdf)
         .await
-        .map_err(|error| format!("El navegador no produjo el PDF: {error}"))?;
+        .map_err(|error| format!("El navegador no produjo el PDF ({status}): {error}. {}", diagnostic()))?;
     if !bytes.starts_with(b"%PDF-") {
         return Err("El navegador no produjo un PDF válido.".into());
     }

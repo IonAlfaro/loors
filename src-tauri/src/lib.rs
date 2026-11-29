@@ -1183,6 +1183,42 @@ async fn read_workspace_file_preview(workspace: String, rel_path: String) -> Res
 }
 
 #[tauri::command]
+async fn read_generated_document(
+    session_id: String,
+    message_id: String,
+    call_id: String,
+) -> Result<String, String> {
+    use base64::Engine as _;
+
+    let session = load_agent_session(session_id)?;
+    let call = session
+        .messages
+        .iter()
+        .find(|message| message.id == message_id)
+        .and_then(|message| message.tool_calls.iter().find(|call| call.id == call_id))
+        .filter(|call| {
+            call.status == "success"
+                && !call.undone
+                && matches!(
+                    call.name.as_str(),
+                    "create_excel" | "create_csv" | "create_word" | "create_pdf"
+                )
+        })
+        .ok_or("El documento generado no está disponible.")?;
+    let rel_path = call
+        .file_path
+        .as_deref()
+        .ok_or("Falta la ruta del documento.")?;
+    let path = tools::resolve_safe_path(&session.workspace, rel_path)?;
+    let metadata = tokio::fs::metadata(&path).await.map_err(|err| err.to_string())?;
+    if !metadata.is_file() {
+        return Err("La ruta no corresponde a un archivo.".into());
+    }
+    let bytes = tokio::fs::read(path).await.map_err(|err| err.to_string())?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+#[tauri::command]
 async fn browser_interact(
     request: tools::BrowserInteractRequest,
 ) -> Result<tools::BrowserInteractResponse, String> {
@@ -1298,6 +1334,7 @@ pub fn run() {
             clear_workspace_memory_file,
             find_workspace_files,
             read_workspace_file_preview,
+            read_generated_document,
             read_screenshot_base64,
             browser_interact
         ])

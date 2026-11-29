@@ -2,10 +2,12 @@ import { AgentContextMeter } from "./AgentContextMeter";
 import { memo, type CSSProperties, type ComponentProps } from "react";
 import { Bot, Check, Copy, RefreshCw } from "lucide-react";
 import { MarkdownContent, ModelLoadInlineBar, ThinkingDisclosure, ToolCallGroup } from "./ChatActivity";
+import { invoke } from "../lib/bridge";
 import type { AgentChatMessage } from "../types/graph";
 
 interface Props {
   msg: AgentChatMessage;
+  sessionId: string;
   active: boolean;
   continuation: boolean;
   deferred: boolean;
@@ -22,7 +24,7 @@ interface Props {
   onUndo: (messageId: string, callId: string) => void;
 }
 
-export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, active, continuation, deferred, locale, modelPath, thinkingOpen, copied, modelLoadProgress, expandedTools, savedShots, onCopy, onToggleThinking, onToggleTool, onUndo }: Props) {
+export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, sessionId, active, continuation, deferred, locale, modelPath, thinkingOpen, copied, modelLoadProgress, expandedTools, savedShots, onCopy, onToggleThinking, onToggleTool, onUndo }: Props) {
   const historyStyle: CSSProperties | undefined = deferred ? { contentVisibility: "auto", containIntrinsicSize: "auto 160px" } : undefined;
                 const isLastMsg = active;
                 const hasRunningTools = msg.toolCalls.some((t) => t.status === "running");
@@ -104,6 +106,22 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, 
                             ? savedShots[call.screenshotPath]
                             : undefined,
                           onUndo: () => void onUndo(msg.id, call.id),
+                          onDownload: async (path) => {
+                            const base64 = await invoke<string>("read_generated_document", {
+                              sessionId,
+                              messageId: msg.id,
+                              callId: call.id,
+                            });
+                            const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+                            const url = URL.createObjectURL(new Blob([bytes]));
+                            const link = document.createElement("a");
+                            link.href = url;
+                            link.download = path.split(/[\\/]/).pop() || "document";
+                            document.body.append(link);
+                            link.click();
+                            link.remove();
+                            setTimeout(() => URL.revokeObjectURL(url), 1000);
+                          },
                         })}
                       />
                     )}
