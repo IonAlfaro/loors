@@ -193,6 +193,9 @@ pub fn save_cloud_providers_to(
     let mut sanitized = providers.to_vec();
     for provider in &mut sanitized {
         if provider.api_key_is_ref && is_secure_ref(&provider.api_key_store, true) {
+            if expand_env_key(&provider.api_key_store).is_empty() && !provider.api_key.is_empty() && !is_secure_ref(&provider.api_key, true) {
+                return Err("Secure credential reference is unavailable; refusing to discard existing key".into());
+            }
             provider.api_key.clear();
         }
     }
@@ -1113,5 +1116,35 @@ mod credential_redaction_tests {
         let mut provider = default_providers().remove(0);
         provider.api_key = "test-secret-not-for-logs".into();
         assert!(!format!("{provider:?}").contains(&provider.api_key));
+    }
+}
+
+#[cfg(test)]
+mod credential_persistence_tests {
+    use super::*;
+    #[test]
+    fn unavailable_reference_does_not_overwrite_existing_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("providers.json");
+        fs::write(&path, "original").unwrap();
+        let mut provider = default_providers().remove(0);
+        provider.api_key = "existing-secret".into();
+        provider.api_key_is_ref = true;
+        provider.api_key_store = "env:LOORS_TEST_NONEXISTENT_CREDENTIAL_8F34A".into();
+        assert!(save_cloud_providers_to(&path, &[provider]).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "original");
+    }
+    #[test]
+    fn reference_only_configuration_does_not_persist_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("providers.json");
+        let mut provider = default_providers().remove(0);
+        provider.api_key_is_ref = true;
+        provider.api_key_store = "env:LOORS_TEST_REFERENCE".into();
+        save_cloud_providers_to(&path, &[provider]).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("env:LOORS_TEST_REFERENCE"));
+        let saved: Vec<CloudProviderConfig> = serde_json::from_str(&raw).unwrap();
+        assert!(saved[0].api_key.is_empty());
     }
 }
