@@ -310,6 +310,15 @@ fn validate_provider_url(raw: &str) -> Result<bool, String> {
     Ok(local)
 }
 
+async fn bounded_provider_json(mut response: reqwest::Response, limit: usize) -> Result<Value, String> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "Provider response read failed")? {
+        if chunk.len() > limit - bytes.len() { return Err("Provider response exceeds size limit".into()); }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "Invalid provider JSON".into())
+}
+
 pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec<String>, String> {
     let base_url = provider.base_url.trim().trim_end_matches('/');
     if base_url.is_empty() {
@@ -362,18 +371,13 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        let brief: String = body.chars().take(240).collect();
         return Err(format!(
-            "Error {status} al consultar modelos de '{}': {brief}",
+            "Error {status} al consultar modelos de '{}'",
             provider.name
         ));
     }
 
-    let val: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Respuesta JSON inválida desde {url}: {e}"))?;
+    let val: Value = bounded_provider_json(resp, 4 * 1024 * 1024).await?;
 
     let raw_items: Vec<&Value> = if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
         arr.iter().collect()
@@ -556,8 +560,7 @@ where
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        return Err(format!("API error {status} ({model_id}): {text}"));
+        return Err(format!("API error {status} ({model_id})"));
     }
 
     let mut stream = resp.bytes_stream();
@@ -864,8 +867,7 @@ where
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        return Err(format!("Anthropic API error {status} ({model_id}): {text}"));
+        return Err(format!("Anthropic API error {status} ({model_id})"));
     }
 
     let mut stream = resp.bytes_stream();
@@ -1042,14 +1044,10 @@ pub async fn generate_image_cloud(
         .map_err(|e| format!("Image generation request failed ({url}): {e}"))?;
     if !resp.status().is_success() {
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        return Err(format!("Image API error {status}: {text}"));
+        return Err(format!("Image API error {status}"));
     }
 
-    let payload: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Invalid image API JSON: {e}"))?;
+    let payload: Value = bounded_provider_json(resp, 32 * 1024 * 1024).await?;
     let first = payload
         .get("data")
         .and_then(|d| d.as_array())
