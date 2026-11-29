@@ -31,23 +31,35 @@ const MAX_SAFETY_STEPS: u32 = 50_000;
 pub type GateSlot = Arc<Mutex<Option<oneshot::Sender<HumanDecision>>>>;
 pub type EventEmitter = Arc<dyn Fn(EngineEvent) + Send + Sync>;
 
-static LIVE_INSTRUCTIONS: std::sync::OnceLock<Mutex<Vec<String>>> = std::sync::OnceLock::new();
+type LiveQueue = Arc<Mutex<Vec<String>>>;
+static LIVE_INSTRUCTIONS: OnceLock<Mutex<HashMap<String, LiveQueue>>> = OnceLock::new();
 
-fn live_instructions_queue() -> &'static Mutex<Vec<String>> {
-    LIVE_INSTRUCTIONS.get_or_init(|| Mutex::new(Vec::new()))
+fn live_instructions_queue() -> &'static Mutex<HashMap<String, LiveQueue>> {
+    LIVE_INSTRUCTIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub fn push_live_instruction(text: String) {
-    if let Ok(mut q) = live_instructions_queue().lock() {
-        q.push(text);
-    }
+pub fn push_live_instruction(text: String) -> Result<(), String> {
+    if text.trim().is_empty() || text.len() > 16384 { return Err("Invalid live instruction size".into()); }
+    let queues = live_instructions_queue().lock().map_err(|_| "Instruction lock poisoned")?;
+    if queues.len() != 1 { return Err("Live instruction requires exactly one active workflow".into()); }
+    let mut queue = queues.values().next().ok_or("No active workflow")?.lock().map_err(|_| "Instruction queue poisoned")?;
+    if queue.len() >= 64 { return Err("Live instruction queue full".into()); }
+    queue.push(text);
+    Ok(())
 }
 
-fn drain_live_instructions() -> Vec<String> {
-    live_instructions_queue()
-        .lock()
-        .map(|mut q| std::mem::take(&mut *q))
+fn drain_live_instructions(run_id: &str) -> Vec<String> {
+    live_instructions_queue().lock().ok()
+        .and_then(|queues| queues.get(run_id).cloned())
+        .and_then(|queue| queue.lock().ok().map(|mut q| std::mem::take(&mut *q)))
         .unwrap_or_default()
+}
+
+struct LiveQueueGuard(String);
+impl Drop for LiveQueueGuard {
+    fn drop(&mut self) {
+        if let Ok(mut queues) = live_instructions_queue().lock() { queues.remove(&self.0); }
+    }
 }
 
 struct ActiveRun {
@@ -220,13 +232,12 @@ impl EngineManager {
             );
         }
 
-        let _ = drain_live_instructions();
 
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
-        let run_id = format!("run-{now_ms}");
+        let run_id = format!("run-{now_ms}-{}", crate::headless::generate_random_token());
         let run_id_clone = run_id.clone();
         let llama = self.llama.clone();
         let runs_map = self.runs.clone();
@@ -305,7 +316,6 @@ impl EngineManager {
                 }
             }
         }
-        let _ = drain_live_instructions();
         Ok(())
     }
 
@@ -375,6 +385,12 @@ fn execute_graph_with_depth(
     start_node_id: Option<String>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKind> + Send>> {
     Box::pin(async move {
+    let _live_guard = if depth == 0 {
+        if let Ok(mut queues) = live_instructions_queue().lock() {
+            queues.insert(run_id.clone(), Arc::new(Mutex::new(Vec::new())));
+        }
+        Some(LiveQueueGuard(run_id.clone()))
+    } else { None };
     emit(EngineEvent::RunStarted {
         run_id: run_id.clone(),
         workflow_name: graph.name.clone(),
@@ -1085,7 +1101,7 @@ async fn run_node(
                         };
 
                         // Inject any live instructions sent by the user from the chat drawer
-                        for inst in drain_live_instructions() {
+                        for inst in drain_live_instructions(run_id) {
                             log(
                                 iter,
                                 LogStreamKind::System,
