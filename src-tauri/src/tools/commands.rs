@@ -3,7 +3,6 @@
 /// del módulo principal tools/mod.rs para reducir su tamaño.
 
 use serde_json::{json, Value};
-use std::path::Path;
 use tokio::process::Command;
 
 use super::{resolve_safe_path, workspace_root};
@@ -196,96 +195,69 @@ pub async fn run_docker_exec(workspace: &str, image: &str, command_str: &str) ->
     }
 }
 
-/// Ejecuta un comando del sistema con aislamiento de workspace.
+/// Drain a pipe without retaining more than the configured byte limit.
+async fn bounded_read<R: tokio::io::AsyncRead + Unpin>(mut reader: R, limit: usize) -> std::io::Result<String> {
+    use tokio::io::AsyncReadExt;
+    let mut kept = Vec::new();
+    let mut buf = [0u8; 8192];
+    let mut truncated = false;
+    loop {
+        let n = reader.read(&mut buf).await?;
+        if n == 0 { break; }
+        let take = n.min(limit.saturating_sub(kept.len()));
+        kept.extend_from_slice(&buf[..take]);
+        truncated |= take < n;
+    }
+    let mut result = String::from_utf8_lossy(&kept).into_owned();
+    if truncated { result.push_str("\n... [truncado]"); }
+    Ok(result)
+}
+
+/// Execute a host command with bounded output and time. This is not a sandbox.
 pub async fn execute_command(workspace: &str, args: &Value) -> String {
     let Some(cmd_str) = args.get("command").and_then(|v| v.as_str()) else {
-        return "Falta el parámetro obligatorio 'command'.".to_string();
+        return "Error: missing command".to_string();
     };
-    
-    // Validar que el workspace esté dentro del directorio actual
-    let workspace_dir = if !workspace.trim().is_empty() && workspace != "." {
-        let resolved = match Path::new(workspace).canonicalize() {
-            Ok(p) => p,
-            Err(e) => return format!("Error canonicalizando workspace para run_cmd: {}", e),
-        };
-        Some(resolved)
-    } else {
-        std::env::current_dir().ok()
+    let workspace_dir = match workspace_root(workspace).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {
+        Ok(p) if p.is_dir() => p,
+        _ => return "Error: invalid workspace directory".to_string(),
     };
-    
     let mut cmd = if cfg!(target_os = "windows") {
         let mut c = Command::new("powershell");
-        c.args(["-NoProfile", "-Command", cmd_str]);
+        c.args(["-NoProfile", "-NonInteractive", "-Command", cmd_str]);
         #[cfg(target_os = "windows")]
-        {
-            // CREATE_NO_WINDOW + CREATE_BREAKAWAY_FROM_JOB para Job Objects
-            c.creation_flags(0x0800_0000 | 0x0000_0100);
-        }
+        c.creation_flags(0x0800_0000);
         c
     } else {
         let mut c = Command::new("sh");
         c.args(["-c", cmd_str]);
-        // En Unix, usar chroot o cambiar directorio con validación
         c
     };
-
-    if let Some(ref wdir) = workspace_dir {
-        cmd.current_dir(wdir);
-        
-        // Limitar la salida del comando al tamaño máximo (1MB por defecto)
-        let max_output: usize = args.get("max_output")
-            .and_then(|v| v.as_u64())
-            .map(|v| v as usize)
-            .unwrap_or(1_048_576); // 1MB
-        
-        cmd.stdout(std::process::Stdio::piped());
-        cmd.stderr(std::process::Stdio::piped());
-        
-        cmd.kill_on_drop(true);
-
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(
-                args.get("timeout")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(300) // 5 minutos por defecto
-            ),
-            cmd.output()
-        ).await {
-            Ok(Ok(out)) => {
-                let code = out.status.code().unwrap_or(-1);
-                let stdout_bytes = out.stdout;
-                let stderr_bytes = out.stderr;
-                
-                // Limitar tamaño de salida
-                let stdout: String = if stdout_bytes.len() > max_output {
-                    String::from_utf8_lossy(&stdout_bytes[..max_output]).to_string()
-                        + "\n... [truncado]"
-                } else {
-                    String::from_utf8_lossy(&stdout_bytes).to_string()
-                };
-                let stderr: String = if stderr_bytes.len() > max_output {
-                    String::from_utf8_lossy(&stderr_bytes[..max_output]).to_string()
-                        + "\n... [truncado]"
-                } else {
-                    String::from_utf8_lossy(&stderr_bytes).to_string()
-                };
-                
-                format!("exit_code: {code}\nstdout:\n{stdout}\nstderr:\n{stderr}")
-            }
-            Ok(Err(e)) => format!("Error ejecutando comando: {e}"),
-            Err(_) => "Timeout excedido (comando cancelado)".to_string(),
+    let limit = args.get("max_output").and_then(Value::as_u64).unwrap_or(1_048_576).clamp(1, 1_048_576) as usize;
+    let timeout = args.get("timeout").and_then(Value::as_u64).unwrap_or(300).clamp(1, 900);
+    cmd.current_dir(workspace_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => return format!("Error executing command: {e}"),
+    };
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let result = tokio::time::timeout(std::time::Duration::from_secs(timeout), async {
+        tokio::try_join!(child.wait(), bounded_read(stdout, limit), bounded_read(stderr, limit))
+    }).await;
+    match result {
+        Ok(Ok((status, stdout, stderr))) => format!("exit_code: {}\nstdout:\n{stdout}\nstderr:\n{stderr}", status.code().unwrap_or(-1)),
+        Ok(Err(e)) => {
+            let _ = child.kill().await;
+            format!("Error executing command: {e}")
         }
-    } else {
-        // Sin directorio de trabajo válido, ejecutar con aislamiento básico
-        cmd.kill_on_drop(true);
-        match cmd.output().await {
-            Ok(out) => {
-                let code = out.status.code().unwrap_or(-1);
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                format!("exit_code: {code}\nstdout:\n{stdout}\nstderr:\n{stderr}")
-            }
-            Err(e) => format!("Error ejecutando comando: {e}"),
+        Err(_) => {
+            let _ = child.kill().await;
+            "Error: timeout executing command".to_string()
         }
     }
 }
