@@ -112,6 +112,7 @@ export type EngineEvent =
     }
   | {
       type: "human_gate_waiting";
+      request_id: string;
       run_id: string;
       node_id: string;
       node_title: string;
@@ -148,6 +149,7 @@ export type EngineEvent =
     };
 
 export interface HumanGatePrompt {
+  requestId: string;
   runId: string;
   nodeId: string;
   nodeTitle: string;
