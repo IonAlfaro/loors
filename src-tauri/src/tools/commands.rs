@@ -30,7 +30,7 @@ pub async fn run_debug_crash(workspace: &str, cmd_str: &str, timeout_sec: u64) -
     .env("UBSAN_OPTIONS", "print_stacktrace=1:halt_on_error=1")
     .kill_on_drop(true);
 
-    match tokio::time::timeout(std::time::Duration::from_secs(timeout_sec.max(1)), cmd.output())
+    match tokio::time::timeout(std::time::Duration::from_secs(timeout_sec.clamp(1, 300)), bounded_output(&mut cmd, 60))
         .await
     {
         Ok(Ok(out)) => {
@@ -76,7 +76,7 @@ pub async fn run_differential_test(workspace: &str, cmd_a: &str, cmd_b: &str) ->
                 cmd.current_dir(&ws);
             }
             cmd.kill_on_drop(true);
-            match tokio::time::timeout(std::time::Duration::from_secs(30), cmd.output()).await {
+            match tokio::time::timeout(std::time::Duration::from_secs(30), bounded_output(&mut cmd, 60)).await {
                 Ok(Ok(out)) => (
                     out.status.code().unwrap_or(-1),
                     String::from_utf8_lossy(&out.stdout).trim().to_string(),
@@ -106,7 +106,7 @@ pub async fn run_sql_query(workspace: &str, engine: &str, target: &str, query: &
         "postgres" => {
             let mut cmd = Command::new("psql");
             cmd.args([target, "-c", query]).kill_on_drop(true);
-            match cmd.output().await {
+            match bounded_output(&mut cmd, 60).await {
                 Ok(out) => {
                     let stdout = String::from_utf8_lossy(&out.stdout);
                     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -140,7 +140,7 @@ pub async fn run_sql_query(workspace: &str, engine: &str, target: &str, query: &
                 );
             }
 
-            let py_script = "import sqlite3, json, sys; c=sqlite3.connect(sys.argv[1]); cur=c.execute(sys.argv[2]); rows=cur.fetchall(); cols=[d[0] for d in cur.description] if cur.description else []; c.commit(); print(json.dumps({'columns': cols, 'rows': rows[:200]}, default=str))";
+            let py_script = "import sqlite3, json, sys; c=sqlite3.connect(sys.argv[1]); cur=c.execute(sys.argv[2]); rows=cur.fetchmany(200); cols=[d[0] for d in cur.description] if cur.description else []; c.commit(); print(json.dumps({'columns': cols, 'rows': rows[:200]}, default=str))";
             match Command::new("python")
                 .args(["-c", py_script, &db_path.to_string_lossy(), query])
                 .kill_on_drop(true)
@@ -183,7 +183,7 @@ pub async fn run_docker_exec(workspace: &str, image: &str, command_str: &str) ->
     ])
     .kill_on_drop(true);
 
-    match tokio::time::timeout(std::time::Duration::from_secs(120), cmd.output()).await {
+    match tokio::time::timeout(std::time::Duration::from_secs(120), bounded_output(&mut cmd, 60)).await {
         Ok(Ok(out)) => {
             let code = out.status.code().unwrap_or(-1);
             let stdout = String::from_utf8_lossy(&out.stdout);
@@ -287,4 +287,23 @@ pub async fn execute_command(workspace: &str, args: &Value) -> String {
             "Error: timeout executing command".to_string()
         }
     }
+}
+
+pub(crate) async fn bounded_output(cmd: &mut Command, seconds: u64) -> std::io::Result<std::process::Output> {
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let mut child = cmd.spawn()?;
+    #[cfg(unix)]
+    let mut group = ProcessGroupGuard(child.id());
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let (status, stdout, stderr) = tokio::time::timeout(
+        std::time::Duration::from_secs(seconds),
+        async { tokio::try_join!(child.wait(), bounded_read(stdout, 1_048_576), bounded_read(stderr, 1_048_576)) }
+    ).await.map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "Command timed out"))??;
+    #[cfg(unix)]
+    { group.0 = None; }
+    Ok(std::process::Output { status, stdout: stdout.into_bytes(), stderr: stderr.into_bytes() })
 }
