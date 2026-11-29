@@ -1277,94 +1277,11 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
 }
 
 async fn run_debug_crash(workspace: &str, cmd_str: &str, timeout_sec: u64) -> String {
-    let mut cmd = if cfg!(target_os = "windows") {
-        let mut c = Command::new("powershell");
-        c.args(["-NoProfile", "-Command", cmd_str]);
-        c
-    } else {
-        let mut c = Command::new("sh");
-        c.args(["-c", cmd_str]);
-        c
-    };
-
-    if !workspace.trim().is_empty() && workspace != "." {
-        cmd.current_dir(workspace);
-    }
-
-    cmd.env(
-        "ASAN_OPTIONS",
-        "symbolize=1:abort_on_error=1:detect_leaks=0:halt_on_error=1",
-    )
-    .env("UBSAN_OPTIONS", "print_stacktrace=1:halt_on_error=1")
-    .kill_on_drop(true);
-
-    match tokio::time::timeout(std::time::Duration::from_secs(timeout_sec.clamp(1, 300)), commands::bounded_output(&mut cmd, 60))
-        .await
-    {
-        Ok(Ok(out)) => {
-            let code = out.status.code().unwrap_or(-1);
-            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-            let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-            let combined_lower = format!("{stdout}\n{stderr}").to_lowercase();
-            let crash_detected = code != 0
-                || combined_lower.contains("addresssanitizer")
-                || combined_lower.contains("undefinedbehaviorsanitizer")
-                || combined_lower.contains("assertion failed")
-                || combined_lower.contains("sigsegv")
-                || combined_lower.contains("segmentation fault");
-            json!({
-                "crash_detected": crash_detected,
-                "exit_code": code,
-                "stdout": stdout.chars().take(6000).collect::<String>(),
-                "stderr": stderr.chars().take(10000).collect::<String>()
-            })
-            .to_string()
-        }
-        Ok(Err(e)) => json!({ "crash_detected": false, "error": format!("No se pudo ejecutar: {e}") }).to_string(),
-        Err(_) => json!({ "crash_detected": false, "timeout": true, "error": format!("Timeout tras {timeout_sec}s") }).to_string(),
-    }
+    commands::run_debug_crash(workspace, cmd_str, timeout_sec).await
 }
 
 async fn run_differential_test(workspace: &str, cmd_a: &str, cmd_b: &str) -> String {
-    let run_one = |command_str: &str| {
-        let ws = workspace.to_string();
-        let cs = command_str.to_string();
-        async move {
-            let mut cmd = if cfg!(target_os = "windows") {
-                let mut c = Command::new("powershell");
-                c.args(["-NoProfile", "-Command", &cs]);
-                c
-            } else {
-                let mut c = Command::new("sh");
-                c.args(["-c", &cs]);
-                c
-            };
-            if !ws.trim().is_empty() && ws != "." {
-                cmd.current_dir(&ws);
-            }
-            cmd.kill_on_drop(true);
-            match tokio::time::timeout(std::time::Duration::from_secs(30), commands::bounded_output(&mut cmd, 60)).await {
-                Ok(Ok(out)) => (
-                    out.status.code().unwrap_or(-1),
-                    String::from_utf8_lossy(&out.stdout).trim().to_string(),
-                    String::from_utf8_lossy(&out.stderr).trim().to_string(),
-                ),
-                Ok(Err(e)) => (-1, String::new(), format!("Error: {e}")),
-                Err(_) => (-2, String::new(), "Timeout 30s".to_string()),
-            }
-        }
-    };
-
-    let (code_a, out_a, err_a) = run_one(cmd_a).await;
-    let (code_b, out_b, err_b) = run_one(cmd_b).await;
-    let mismatch = code_a != code_b || out_a != out_b;
-
-    json!({
-        "mismatch": mismatch,
-        "a": { "cmd": cmd_a, "exit_code": code_a, "stdout": out_a, "stderr": err_a },
-        "b": { "cmd": cmd_b, "exit_code": code_b, "stdout": out_b, "stderr": err_b }
-    })
-    .to_string()
+    commands::run_differential_test(workspace, cmd_a, cmd_b).await
 }
 
 async fn run_sql_query(workspace: &str, engine: &str, target: &str, query: &str) -> String {
