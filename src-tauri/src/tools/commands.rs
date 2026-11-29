@@ -213,6 +213,25 @@ async fn bounded_read<R: tokio::io::AsyncRead + Unpin>(mut reader: R, limit: usi
     Ok(result)
 }
 
+// On Unix, keep each command in its own process group and terminate that
+// group when execution is cancelled or times out. This is not a sandbox.
+#[cfg(unix)]
+struct ProcessGroupGuard(Option<u32>);
+#[cfg(unix)]
+impl Drop for ProcessGroupGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            // Negative PID addresses the dedicated process group.
+            let _ = std::process::Command::new("/bin/kill")
+                .args(["-KILL", "--", &format!("-{pid}")])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+}
+
 /// Execute a host command with bounded output and time. This is not a sandbox.
 pub async fn execute_command(workspace: &str, args: &Value) -> String {
     let Some(cmd_str) = args.get("command").and_then(|v| v.as_str()) else {
@@ -240,17 +259,25 @@ pub async fn execute_command(workspace: &str, args: &Value) -> String {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => return format!("Error executing command: {e}"),
     };
+    #[cfg(unix)]
+    let mut group = ProcessGroupGuard(child.id());
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     let result = tokio::time::timeout(std::time::Duration::from_secs(timeout), async {
         tokio::try_join!(child.wait(), bounded_read(stdout, limit), bounded_read(stderr, limit))
     }).await;
     match result {
-        Ok(Ok((status, stdout, stderr))) => format!("exit_code: {}\nstdout:\n{stdout}\nstderr:\n{stderr}", status.code().unwrap_or(-1)),
+        Ok(Ok((status, stdout, stderr))) => {
+            #[cfg(unix)]
+            { group.0 = None; }
+            format!("exit_code: {}\nstdout:\n{stdout}\nstderr:\n{stderr}", status.code().unwrap_or(-1))
+        },
         Ok(Err(e)) => {
             let _ = child.kill().await;
             format!("Error executing command: {e}")
