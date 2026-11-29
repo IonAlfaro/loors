@@ -1621,6 +1621,9 @@ where
                     let idx = mcp_sessions.len();
                     for t in tools {
                         let prefixed = mcp_prefixed_tool_name(&cfg.name, &t.name);
+                        if mcp_tool_routes.contains_key(&prefixed) || tool_defs.iter().any(|definition| definition["function"]["name"].as_str() == Some(prefixed.as_str())) {
+                            continue;
+                        }
                         tool_defs.push(json!({
                             "type": "function",
                             "function": {
@@ -2195,7 +2198,7 @@ where
                         record.status = "denied".into();
                         tool_output = "Start a ready task with set_execution_plan before using this tool.".into();
                     } else if session.permission_mode == PermissionMode::ReadOnly
-                        && tool_requires_permission(&tc.function.name)
+                        && !(READONLY_TOOLS.contains(&tool_name) || matches!(tool_name, "search_knowledge" | "knowledge_tree" | "set_execution_plan"))
                     {
                         denied = true;
                         record.status = "denied".to_string();
