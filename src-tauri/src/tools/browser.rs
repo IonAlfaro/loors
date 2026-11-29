@@ -1390,10 +1390,11 @@ async fn wait_for_page_target_checked(
 ) -> Result<(String, String), String> {
     let client = reqwest::Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_millis(300))
         .timeout(Duration::from_millis(600))
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+        .map_err(|e| format!("CDP client initialization failed: {e}"))?;
     let list_url = format!("http://127.0.0.1:{port}/json/list");
 
     for _ in 0..35 {
@@ -1405,7 +1406,9 @@ async fn wait_for_page_target_checked(
             }
         }
         if let Ok(resp) = client.get(&list_url).send().await {
-            if let Ok(pages) = resp.json::<Vec<Value>>().await {
+            if !resp.status().is_success() { continue; }
+            if let Ok(raw) = super::bounded_web_text(resp).await {
+                let Ok(pages) = serde_json::from_str::<Vec<Value>>(&raw) else { continue; };
                 if let Some(found) = pages.iter().find_map(|p| {
                     if p.get("type").and_then(|v| v.as_str()) == Some("page") {
                         let id = p.get("id").and_then(|v| v.as_str())?.to_string();
@@ -1413,6 +1416,7 @@ async fn wait_for_page_target_checked(
                             .get("webSocketDebuggerUrl")
                             .and_then(|v| v.as_str())?
                             .to_string();
+                        validate_cdp_endpoint(&ws, port).ok()?;
                         Some((id, ws))
                     } else {
                         None
