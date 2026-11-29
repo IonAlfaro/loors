@@ -32,6 +32,8 @@ pub struct McpSession {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: u64,
+    configured_tools: Vec<String>,
+    discovered_tools: std::collections::HashSet<String>,
 }
 
 impl McpSession {
@@ -79,6 +81,8 @@ impl McpSession {
             stdin,
             stdout: BufReader::new(stdout),
             next_id: 1,
+            configured_tools: config.allowed_tools.clone(),
+            discovered_tools: std::collections::HashSet::new(),
         };
 
         // MCP JSON-RPC 2.0 initialize handshake
@@ -104,6 +108,7 @@ impl McpSession {
     }
 
     pub async fn list_tools(&mut self, allowlist: &[String]) -> Result<Vec<McpToolInfo>, String> {
+        self.discovered_tools.clear();
         let resp = self.request("tools/list", json!({})).await?;
         let tools_arr = resp
             .get("tools")
@@ -112,10 +117,13 @@ impl McpSession {
             .unwrap_or_default();
 
         let mut tools = Vec::new();
+        if tools_arr.len() > 512 { return Err("MCP tool count exceeds limit".into()); }
         for item in tools_arr {
             let Some(name) = item.get("name").and_then(|v| v.as_str()) else {
                 continue;
             };
+            if name.is_empty() || name.len() > 128 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.') { continue; }
+            if !self.configured_tools.is_empty() && !self.configured_tools.iter().any(|a| a == name) { continue; }
             if !allowlist.is_empty() && !allowlist.iter().any(|a| a == name) {
                 continue;
             }
@@ -128,6 +136,7 @@ impl McpSession {
                 .get("inputSchema")
                 .cloned()
                 .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+            if !self.discovered_tools.insert(name.to_owned()) { continue; }
             tools.push(McpToolInfo {
                 name: name.to_string(),
                 description,
@@ -138,6 +147,10 @@ impl McpSession {
     }
 
     pub async fn call_tool(&mut self, name: &str, arguments: Value) -> Result<String, String> {
+        if !self.discovered_tools.contains(name) || (!self.configured_tools.is_empty() && !self.configured_tools.iter().any(|a| a == name)) {
+            return Err("MCP tool is not authorized for this session".into());
+        }
+        if !arguments.is_object() { return Err("MCP arguments must be an object".into()); }
         let resp = self
             .request(
                 "tools/call",
@@ -148,6 +161,7 @@ impl McpSession {
             )
             .await?;
 
+        if resp.get("isError").and_then(Value::as_bool) == Some(true) { return Err("MCP tool reported failure".into()); }
         if let Some(content_arr) = resp.get("content").and_then(|v| v.as_array()) {
             let parts: Vec<String> = content_arr
                 .iter()
