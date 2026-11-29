@@ -2,8 +2,8 @@ use std::collections::{HashMap, VecDeque};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use std::time::{Instant, Duration};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::oneshot;
 
@@ -11,7 +11,6 @@ const MAX_LOG_LINES: usize = 200;
 
 struct BgTaskRecord {
     id: String,
-    command: String,
     workspace: String,
     started_at: Instant,
     running: Arc<AtomicBool>,
@@ -35,15 +34,37 @@ fn push_log(logs: &Arc<Mutex<VecDeque<String>>>, line: String) {
     }
 }
 
+async fn read_logs<R: AsyncRead + Unpin>(mut reader: R, logs: Arc<Mutex<VecDeque<String>>>, prefix: &str) {
+    let mut chunk = [0u8; 4096];
+    let mut line = Vec::with_capacity(4096);
+    while let Ok(n) = reader.read(&mut chunk).await {
+        if n == 0 { break; }
+        for &byte in &chunk[..n] {
+            if byte == b'\n' || line.len() == 4096 {
+                push_log(&logs, format!("{prefix}{}", String::from_utf8_lossy(&line)));
+                line.clear();
+            }
+            if byte != b'\n' { line.push(byte); }
+        }
+    }
+    if !line.is_empty() { push_log(&logs, format!("{prefix}{}", String::from_utf8_lossy(&line))); }
+}
+
 pub fn start_bg_task(workspace: &str, command_str: &str) -> Result<String, String> {
     let trimmed = command_str.trim();
     if trimmed.is_empty() {
         return Err("Command cannot be empty.".to_string());
     }
 
+    if trimmed.len() > 16384 { return Err("Command exceeds size limit".into()); }
+    let root = std::fs::canonicalize(workspace).map_err(|_| "Invalid workspace")?;
+    if !root.is_dir() { return Err("Workspace must be a directory".into()); }
+    let mut map = registry().lock().map_err(|_| "Background registry unavailable")?;
+    map.retain(|_, rec| rec.running.load(Ordering::SeqCst) || rec.started_at.elapsed() < Duration::from_secs(3600));
+    if map.len() >= 32 { return Err("Background task limit reached".into()); }
     let mut cmd = if cfg!(target_os = "windows") {
         let mut c = Command::new("powershell");
-        c.args(["-NoProfile", "-Command", trimmed]);
+        c.args(["-NoProfile", "-NonInteractive", "-Command", trimmed]);
         #[cfg(target_os = "windows")]
         c.creation_flags(0x0800_0000);
         c
@@ -53,48 +74,24 @@ pub fn start_bg_task(workspace: &str, command_str: &str) -> Result<String, Strin
         c
     };
 
-    if !workspace.trim().is_empty() && workspace.trim() != "." {
-        cmd.current_dir(workspace);
-    }
-    cmd.stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    cmd.current_dir(&root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
 
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to start background task: {e}"))?;
 
     let pid = child.id().unwrap_or(0);
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let task_id = format!("bg-{}-{}", ts % 100_000, pid);
+    let task_id = format!("bg-{}", crate::headless::generate_random_token());
 
     let running = Arc::new(AtomicBool::new(true));
     let exit_code = Arc::new(Mutex::new(None));
     let logs = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES)));
     let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
 
-    if let Some(stdout) = child.stdout.take() {
-        let logs_out = logs.clone();
-        tokio::spawn(async move {
-            let mut reader = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
-                push_log(&logs_out, line);
-            }
-        });
-    }
-
-    if let Some(stderr) = child.stderr.take() {
-        let logs_err = logs.clone();
-        tokio::spawn(async move {
-            let mut reader = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
-                push_log(&logs_err, format!("[stderr] {line}"));
-            }
-        });
-    }
+    let stdout_task = child.stdout.take().map(|stdout| tokio::spawn(read_logs(stdout, logs.clone(), "")));
+    let stderr_task = child.stderr.take().map(|stderr| tokio::spawn(read_logs(stderr, logs.clone(), "[stderr] ")));
 
     let run_flag = running.clone();
     let code_slot = exit_code.clone();
@@ -107,20 +104,24 @@ pub fn start_bg_task(workspace: &str, command_str: &str) -> Result<String, Strin
                     }
                 }
             }
-            _ = &mut kill_rx => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-            }
+            _ = &mut kill_rx => {},
+            _ = tokio::time::sleep(Duration::from_secs(3600)) => {},
         }
+        #[cfg(unix)]
+        if pid != 0 {
+            let _ = tokio::process::Command::new("/bin/kill").args(["-KILL", "--", &format!("-{pid}")]).status().await;
+        }
+        let _ = child.kill().await;
+        if let Some(task) = stdout_task { task.abort(); }
+        if let Some(task) = stderr_task { task.abort(); }
         run_flag.store(false, Ordering::SeqCst);
     });
 
-    if let Ok(mut map) = registry().lock() {
+    {
         map.insert(
             task_id.clone(),
             BgTaskRecord {
                 id: task_id.clone(),
-                command: trimmed.to_string(),
                 workspace: workspace.to_string(),
                 started_at: Instant::now(),
                 running,
@@ -168,8 +169,8 @@ pub fn get_bg_task_status(task_id: Option<&str>, tail_lines: usize) -> String {
             lines.join("\n")
         };
         return format!(
-            "Task: {}\nCommand: {}\nWorkspace: {}\nState: {}\n--- Last {} lines ---\n{}",
-            rec.id, rec.command, rec.workspace, state, lines.len(), output
+            "Task: {}\nWorkspace: {}\nState: {}\n--- Last {} lines ---\n{}",
+            rec.id, rec.workspace, state, lines.len(), output
         );
     }
 
@@ -187,7 +188,7 @@ pub fn get_bg_task_status(task_id: Option<&str>, tail_lines: usize) -> String {
         } else {
             format!("exited code={:?}", code)
         };
-        rows.push(format!("- {} [{}] `{}`", rec.id, st, rec.command));
+        rows.push(format!("- {} [{}]", rec.id, st));
     }
     rows.sort();
     format!("Background tasks ({}):\n{}", rows.len(), rows.join("\n"))
@@ -203,7 +204,6 @@ pub fn kill_bg_task(task_id: &str) -> String {
     };
     if let Some(tx) = rec.kill_tx.take() {
         let _ = tx.send(());
-        rec.running.store(false, Ordering::SeqCst);
         format!("Stopped background task '{id}'.")
     } else {
         format!("Background task '{id}' was already stopped.")
