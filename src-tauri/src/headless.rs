@@ -911,6 +911,11 @@ pub async fn run_headless_server(cfg: HeadlessServerConfig) -> Result<(), String
         .await
         .map_err(|e| format!("Failed to bind {bind_addr}: {e}"))?;
 
+    let local = listener.local_addr().map_err(|e| e.to_string())?.ip().is_loopback();
+    if cfg.token.as_ref().is_some_and(|token| !validate_token(token)) || (!local && cfg.token.is_none()) {
+        return Err("Headless server requires a valid token for non-loopback access".into());
+    }
+    let connections = Arc::new(tokio::sync::Semaphore::new(64));
     let state = HeadlessState::new(cfg.token.clone(), cfg.dist_dir.clone());
 
     let display_host = if cfg.host == "0.0.0.0" {
@@ -920,9 +925,9 @@ pub async fn run_headless_server(cfg: HeadlessServerConfig) -> Result<(), String
     };
     println!("Loors Headless Server v{}", env!("CARGO_PKG_VERSION"));
     println!("  Listening : http://{}:{}", cfg.host, cfg.port);
-    if let Some(tok) = &cfg.token {
+    if cfg.token.is_some() {
         println!("  Auth      : Bearer token REQUIRED");
-        println!("  Web Panel : http://{}:{}/?token={}", display_host, cfg.port, tok);
+        println!("  Web Panel : http://{}:{}/", display_host, cfg.port);
     } else {
         println!("  Auth      : Disabled (loopback / --no-auth)");
         println!("  Web Panel : http://{}:{}/", display_host, cfg.port);
@@ -940,8 +945,10 @@ pub async fn run_headless_server(cfg: HeadlessServerConfig) -> Result<(), String
             accept_res = listener.accept() => {
                 match accept_res {
                     Ok((stream, _addr)) => {
+                        let Ok(permit) = connections.clone().try_acquire_owned() else { continue; };
                         let st = state.clone();
                         tokio::spawn(async move {
+                            let _permit = permit;
                             let _ = handle_http_connection(stream, st).await;
                         });
                     }
@@ -992,35 +999,32 @@ async fn read_http_request(stream: &mut TcpStream) -> Option<ParsedRequest> {
         }
     }
 
-    let head_str = String::from_utf8_lossy(&buf[..header_end - 4]);
+    if header_end > 64 * 1024 { return None; }
+    let head_str = std::str::from_utf8(&buf[..header_end - 4]).ok()?;
     let mut lines = head_str.lines();
     let req_line = lines.next()?;
     let mut parts = req_line.split_whitespace();
     let method = parts.next()?.to_string();
     let raw_target = parts.next()?.to_string();
+    if !matches!(parts.next()?, "HTTP/1.1" | "HTTP/1.0") || parts.next().is_some() || !raw_target.starts_with('/') { return None; }
 
     let mut headers = HashMap::new();
     for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
-        }
+        let (k, v) = line.split_once(':')?;
+        if k.is_empty() || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') || headers.insert(k.to_ascii_lowercase(), v.trim().to_string()).is_some() { return None; }
     }
 
-    let content_length: usize = headers
-        .get("content-length")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0)
-        .min(32 * 1024 * 1024);
+    if headers.contains_key("transfer-encoding") { return None; }
+    let content_length: usize = match headers.get("content-length") { Some(v) => v.parse().ok()?, None => 0 };
+    if content_length > 32 * 1024 * 1024 { return None; }
 
     let mut body = buf[header_end..].to_vec();
     while body.len() < content_length {
         let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            break;
-        }
+        if n == 0 { return None; }
         body.extend_from_slice(&tmp[..n]);
     }
-    body.truncate(content_length);
+    if body.len() != content_length { return None; }
 
     let (path, query_str) = match raw_target.split_once('?') {
         Some((p, q)) => (p.to_string(), q),
@@ -1097,9 +1101,9 @@ async fn write_response(
         "HTTP/1.1 {status} {reason}\r\n\
          Content-Type: {content_type}\r\n\
          Content-Length: {}\r\n\
-         Access-Control-Allow-Origin: *\r\n\
-         Access-Control-Allow-Headers: Authorization, Content-Type\r\n\
-         Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
+         Cache-Control: no-store\r\n\
+         Referrer-Policy: no-referrer\r\n\
+         X-Content-Type-Options: nosniff\r\n\
          Connection: close\r\n\r\n",
         body.len()
     );
@@ -1131,7 +1135,7 @@ fn mime_for_path(p: &Path) -> &'static str {
 }
 
 async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>) -> std::io::Result<()> {
-    let Some(req) = read_http_request(&mut stream).await else {
+    let Ok(Some(req)) = tokio::time::timeout(Duration::from_secs(15), read_http_request(&mut stream)).await else {
         return Ok(());
     };
 
@@ -1189,7 +1193,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                         Content-Type: text/event-stream\r\n\
                         Cache-Control: no-cache\r\n\
                         Connection: keep-alive\r\n\
-                        Access-Control-Allow-Origin: *\r\n\r\n\
+                        Referrer-Policy: no-referrer\r\n\r\n\
                         : connected\n\n";
             stream.write_all(head.as_bytes()).await?;
             stream.flush().await?;
@@ -1229,7 +1233,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
             let args: Value = if req.body.is_empty() {
                 json!({})
             } else {
-                serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}))
+                match serde_json::from_slice::<Value>(&req.body) { Ok(v) if v.is_object() => v, _ => return write_json(&mut stream, 400, "Bad Request", &json!({"ok":false,"error":"Invalid JSON object"})).await }
             };
             match dispatch_rpc(state, cmd, args).await {
                 Ok(data) => {
@@ -1253,7 +1257,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
         }
 
         if req.method == "POST" && req.path == "/api/runs" {
-            let body_val: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+            let body_val: Value = match serde_json::from_slice::<Value>(&req.body) { Ok(v) if v.is_object() => v, _ => return write_json(&mut stream, 400, "Bad Request", &json!({"ok":false,"error":"Invalid JSON object"})).await };
             match dispatch_rpc(state, "start_workflow", body_val).await {
                 Ok(run_id) => {
                     return write_json(&mut stream, 200, "OK", &json!({ "ok": true, "runId": run_id })).await;
