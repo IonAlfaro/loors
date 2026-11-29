@@ -195,14 +195,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit "${{ needs.validate-tag.outputs.tag }}" --draft=false --latestles.outputs.dir }}
-
-  finalize-release:
-    needs: [validate-tag, publish-unix, publish-windows]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Publish completed release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
         run: gh release edit "${{ needs.validate-tag.outputs.tag }}" --draft=false --latest
