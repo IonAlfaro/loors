@@ -498,6 +498,8 @@ pub fn save_session_in(dir: &Path, session: &AgentSession) -> Result<(), String>
 
 pub fn delete_session_in(dir: &Path, id: &str) -> Result<(), String> {
     let p = session_file_path(dir, id)?;
+    crate::tools::cancel_session_bg_tasks(id)?;
+    crate::tools::cancel_session_scheduled_tasks(id)?;
     match fs::symlink_metadata(&p) {
         Ok(meta) if meta.is_file() => fs::remove_file(&p).map_err(|_| "Session deletion failed".into()),
         Ok(_) => Err("Invalid session file".into()),
