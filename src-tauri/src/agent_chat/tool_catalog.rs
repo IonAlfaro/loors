@@ -74,7 +74,17 @@ impl ToolCatalog {
         tool: &str,
         args: &Value,
     ) -> Option<Result<String, String>> {
-        let visible = self.visible.as_mut()?;
+        if !args.is_object() {
+            return Some(Err("Tool arguments must be a JSON object.".into()));
+        }
+        let Some(visible) = self.visible.as_mut() else {
+            return if advertised.iter().any(|definition| name(definition) == tool)
+                && self.definitions.iter().any(|definition| name(definition) == tool) {
+                None
+            } else {
+                Some(Err("Tool unavailable in this session.".into()))
+            };
+        };
         let loadable = |tool: &str| {
             self.definitions
                 .iter()
@@ -184,6 +194,9 @@ mod tests {
         let tools = catalog.request_tools();
         assert_eq!(tools.len(), 4);
         assert!(catalog.route(&tools, "run_cmd", &json!({})).is_none());
+        assert!(matches!(catalog.route(&tools, "unknown", &json!({})), Some(Err(_))));
+        assert!(matches!(catalog.route(&tools, "run_cmd", &Value::Null), Some(Err(_))));
+        assert!(matches!(catalog.route(&[], "run_cmd", &json!({})), Some(Err(_))));
     }
 
     #[test]
