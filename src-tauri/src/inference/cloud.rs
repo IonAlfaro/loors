@@ -629,6 +629,7 @@ where
                             .and_then(|v| v.as_u64())
                             .map(|v| v as usize)
                             .unwrap_or(fallback_idx);
+                        if idx >= 128 { return Err("Too many provider tool calls".into()); }
                         let entry = tool_calls_map.entry(idx).or_insert_with(|| ToolCall {
                             id: format!("call_{idx}"),
                             call_type: "function".to_string(),
@@ -644,9 +645,11 @@ where
                         }
                         if let Some(func) = tc.get("function") {
                             if let Some(name) = func.get("name").and_then(|v| v.as_str()) {
+                                if name.len() > 256usize.saturating_sub(entry.function.name.len()) { return Err("Tool name exceeds size limit".into()); }
                                 entry.function.name.push_str(name);
                             }
                             if let Some(args) = func.get("arguments").and_then(|v| v.as_str()) {
+                                if args.len() > (1024usize * 1024).saturating_sub(entry.function.arguments.len()) { return Err("Tool arguments exceed size limit".into()); }
                                 entry.function.arguments.push_str(args);
                             }
                         }
@@ -910,6 +913,7 @@ where
             match ev_type {
                 "content_block_start" => {
                     let idx = parsed.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                    if idx >= 128 { return Err("Provider content block index exceeds limit".into()); }
                     if let Some(block) = parsed.get("content_block") {
                         if block.get("type").and_then(|t| t.as_str()) == Some("tool_use") {
                             let id = block
@@ -938,6 +942,7 @@ where
                 }
                 "content_block_delta" => {
                     let idx = parsed.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                    if idx >= 128 { return Err("Provider content block index exceeds limit".into()); }
                     if let Some(delta) = parsed.get("delta") {
                         let d_type = delta.get("type").and_then(|t| t.as_str()).unwrap_or("");
                         match d_type {
