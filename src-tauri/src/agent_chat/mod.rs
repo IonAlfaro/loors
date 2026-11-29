@@ -426,42 +426,43 @@ pub fn sessions_dir() -> PathBuf {
         .join("agent_sessions")
 }
 
-fn session_file_path(dir: &Path, id: &str) -> PathBuf {
-    let safe_id: String = id
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    dir.join(format!("{safe_id}.json"))
+const MAX_SESSION_BYTES: usize = 32 * 1024 * 1024;
+
+fn session_file_path(dir: &Path, id: &str) -> Result<PathBuf, String> {
+    if id.is_empty() || id.len() > 128 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return Err("Invalid session identifier".into());
+    }
+    Ok(dir.join(format!("{id}.json")))
+}
+
+fn read_session_file(path: &Path) -> Result<AgentSession, String> {
+    use std::io::Read;
+    let meta = fs::symlink_metadata(path).map_err(|_| "Session unavailable")?;
+    if !meta.is_file() || meta.len() > MAX_SESSION_BYTES as u64 {
+        return Err("Invalid session file or size".into());
+    }
+    let mut raw = Vec::new();
+    fs::File::open(path).map_err(|_| "Session unavailable")?
+        .take(MAX_SESSION_BYTES as u64 + 1).read_to_end(&mut raw).map_err(|_| "Session read failed")?;
+    if raw.len() > MAX_SESSION_BYTES { return Err("Session exceeds size limit".into()); }
+    let session: AgentSession = serde_json::from_slice(&raw).map_err(|_| "Invalid session JSON")?;
+    let expected = session_file_path(path.parent().ok_or("Invalid session path")?, &session.id)?;
+    if expected != path { return Err("Session identifier mismatch".into()); }
+    Ok(session)
 }
 
 pub fn list_sessions_in(dir: &Path) -> Vec<AgentSessionSummary> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
+    let Ok(entries) = fs::read_dir(dir) else { return Vec::new(); };
     let mut list = Vec::new();
-    for entry in entries.flatten() {
+    for entry in entries.flatten().take(4096) {
         let p = entry.path();
-        if p.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        if let Ok(raw) = fs::read_to_string(&p) {
-            if let Ok(sess) = serde_json::from_str::<AgentSession>(&raw) {
-                list.push(AgentSessionSummary {
-                    id: sess.id,
-                    title: sess.title,
-                    workspace: sess.workspace,
-                    updated_at: sess.updated_at,
-                    message_count: sess.messages.len(),
-                    permission_mode: sess.permission_mode,
-                    pinned: sess.pinned,
-                });
-            }
+        if p.extension().and_then(|e| e.to_str()) != Some("json") { continue; }
+        if let Ok(sess) = read_session_file(&p) {
+            list.push(AgentSessionSummary {
+                id: sess.id, title: sess.title, workspace: sess.workspace,
+                updated_at: sess.updated_at, message_count: sess.messages.len(),
+                permission_mode: sess.permission_mode, pinned: sess.pinned,
+            });
         }
     }
     list.sort_by_key(|a| (std::cmp::Reverse(a.pinned), std::cmp::Reverse(a.updated_at)));
@@ -469,38 +470,52 @@ pub fn list_sessions_in(dir: &Path) -> Vec<AgentSessionSummary> {
 }
 
 pub fn load_session_in(dir: &Path, id: &str) -> Result<AgentSession, String> {
-    let p = session_file_path(dir, id);
-    let raw = fs::read_to_string(&p)
-        .map_err(|e| format!("No se pudo abrir sesiÃ³n '{}': {e}", p.display()))?;
-    serde_json::from_str::<AgentSession>(&raw)
-        .map_err(|e| format!("SesiÃ³n JSON corrupta: {e}"))
+    read_session_file(&session_file_path(dir, id)?)
 }
 
 pub fn save_session_in(dir: &Path, session: &AgentSession) -> Result<(), String> {
-    fs::create_dir_all(dir)
-        .map_err(|e| format!("Error creando carpeta de sesiones: {e}"))?;
-    let p = session_file_path(dir, &session.id);
-    let json = serde_json::to_string_pretty(session)
-        .map_err(|e| format!("Error serializando sesiÃ³n: {e}"))?;
-    static WRITE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let tmp = p.with_extension(format!(
-        "{}.{}.tmp",
-        std::process::id(),
-        WRITE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ));
-    let result = fs::write(&tmp, json).and_then(|()| fs::rename(&tmp, &p));
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
+    use std::io::Write;
+    let p = session_file_path(dir, &session.id)?;
+    fs::create_dir_all(dir).map_err(|_| "Cannot create session directory")?;
+    match fs::symlink_metadata(&p) {
+        Ok(meta) if !meta.is_file() => return Err("Invalid session destination".into()),
+        Ok(_) => {},
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+        Err(_) => return Err("Cannot inspect session destination".into()),
     }
-    result.map_err(|e| format!("Error escribiendo sesiÃ³n: {e}"))
+    let json = serde_json::to_vec(session).map_err(|_| "Session serialization failed")?;
+    if json.len() > MAX_SESSION_BYTES { return Err("Session exceeds size limit".into()); }
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| "Cannot create temporary session file")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tmp.as_file().set_permissions(fs::Permissions::from_mode(0o600)).map_err(|_| "Cannot protect session file")?;
+    }
+    tmp.write_all(&json).and_then(|_| tmp.as_file().sync_all()).map_err(|_| "Session write failed")?;
+    tmp.persist(&p).map_err(|_| "Session replacement failed")?;
+    Ok(())
 }
 
 pub fn delete_session_in(dir: &Path, id: &str) -> Result<(), String> {
-    let p = session_file_path(dir, id);
-    if p.exists() {
-        fs::remove_file(&p).map_err(|e| format!("Error eliminando sesiÃ³n: {e}"))?;
+    let p = session_file_path(dir, id)?;
+    match fs::symlink_metadata(&p) {
+        Ok(meta) if meta.is_file() => fs::remove_file(&p).map_err(|_| "Session deletion failed".into()),
+        Ok(_) => Err("Invalid session file".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("Cannot inspect session file".into()),
     }
-    Ok(())
+}
+
+#[cfg(test)]
+mod session_storage_security_tests {
+    use super::*;
+    #[test]
+    fn rejects_aliases_and_traversal() {
+        for id in ["", "../other", "a/b", "a.b", "a b"] {
+            assert!(session_file_path(Path::new("."), id).is_err());
+        }
+        assert!(session_file_path(Path::new("."), "session-123").is_ok());
+    }
 }
 
 pub const READONLY_TOOLS: &[&str] = &[
