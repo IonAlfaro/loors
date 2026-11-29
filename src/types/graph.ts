@@ -287,6 +287,11 @@ export function parseCloudModelPath(
   return { providerId, modelId };
 }
 
+export function isLocalApiModelPath(modelPath: string): boolean {
+  const providerId = parseCloudModelPath(modelPath)?.providerId;
+  return providerId === "ollama" || providerId === "lmstudio";
+}
+
 export function formatModelDisplayName(
   modelPath: string,
   providers?: CloudProviderConfig[]

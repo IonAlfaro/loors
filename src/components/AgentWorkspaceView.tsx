@@ -59,6 +59,7 @@ import {
 } from "./ChatActivity";
 import {
   isCloudModelPath,
+  isLocalApiModelPath,
   parseGgufMetadata,
   type AgentArtifactPreview,
   type AgentChatEvent,
@@ -580,7 +581,7 @@ export function AgentWorkspaceView() {
 
   useEffect(() => {
     const modelPath = session.modelPath;
-    if (!modelPath || modelPath.startsWith("cloud::")) return;
+    if (!modelPath || (isCloudModelPath(modelPath) && !isLocalApiModelPath(modelPath))) return;
     let current = true;
     invoke<ModelTuningProfile>("get_model_profile", { modelPath, agentMode: true })
       .then((profile) => {
@@ -1447,7 +1448,8 @@ export function AgentWorkspaceView() {
   const lastUsage = contextUsage[session.id];
   const usage = lastUsage?.model_path === session.modelPath ? lastUsage : null;
   const profile = contextProfile?.modelPath === session.modelPath ? contextProfile.profile : null;
-  const cloudContext = session.modelPath.startsWith("cloud::");
+  const localApiModel = isLocalApiModelPath(session.modelPath);
+  const cloudContext = isCloudModelPath(session.modelPath) && !localApiModel;
   const effectiveMaxTokens = (isCurrentRunning ? usage?.max_tokens : undefined)
     ?? (cloudContext ? 128000 : profile?.effectiveContextSize || usage?.max_tokens || 0);
   const modelDefaultCompact = profile?.compactAtTokens ?? 0;
@@ -2593,7 +2595,7 @@ export function AgentWorkspaceView() {
                           </div>
                         </div>
 
-                        {session.modelPath && !isCloudModelPath(session.modelPath) && (
+                        {session.modelPath && !cloudContext && (
                           <button
                             type="button"
                             className="model-pop-tuning"
@@ -2824,7 +2826,9 @@ export function AgentWorkspaceView() {
                         <p className="context-hint">
                           {cloudContext
                             ? (locale === "es" ? "Entrada estimada · Límite de referencia para la API." : "Estimated input · Reference limit for the API.")
-                            : (locale === "es" ? "Entrada estimada de la última solicitud. Puedes ajustar las peticiones simultáneas y el contexto por petición en las opciones del modelo." : "Estimated input for the latest request. You can adjust parallel requests and the context per request in model settings.")}
+                            : localApiModel
+                              ? (locale === "es" ? "Entrada estimada de la última solicitud. Puedes ajustar el presupuesto de contexto en las opciones del modelo." : "Estimated input for the latest request. You can set the context budget in model settings.")
+                              : (locale === "es" ? "Entrada estimada de la última solicitud. Puedes ajustar las peticiones simultáneas y el contexto por petición en las opciones del modelo." : "Estimated input for the latest request. You can adjust parallel requests and the context per request in model settings.")}
                         </p>
                       </div>
                       {effectiveMaxTokens > 0 && (

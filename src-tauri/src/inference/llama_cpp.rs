@@ -625,7 +625,7 @@ impl LlamaCppManager {
             let chunk = chunk_res.map_err(|e| format!("Error leyendo stream de tokens: {e}"))?;
             line_buf.extend_from_slice(&chunk);
 
-            while let Some(raw_line) = take_sse_line(&mut line_buf) {
+            while let Some(raw_line) = super::take_sse_line(&mut line_buf) {
                 let raw_line = raw_line.trim();
 
                 let Some(data) = raw_line.strip_prefix("data:") else {
@@ -721,13 +721,6 @@ impl LlamaCppManager {
     }
 }
 
-// Decode only complete SSE lines: HTTP chunks may split UTF-8 code points.
-fn take_sse_line(buffer: &mut Vec<u8>) -> Option<String> {
-    let pos = buffer.iter().position(|&byte| byte == b'\n')?;
-    let line: Vec<u8> = buffer.drain(..=pos).collect();
-    Some(String::from_utf8_lossy(&line).into_owned())
-}
-
 async fn reserve_shared_context(
     budget: Arc<Semaphore>,
     capacity: u32,
@@ -810,9 +803,9 @@ mod tests {
         let input = "data: café 🦀\r\n".as_bytes();
         for split in 0..input.len() {
             let mut buffer = input[..split].to_vec();
-            assert!(take_sse_line(&mut buffer).is_none());
+            assert!(super::super::take_sse_line(&mut buffer).is_none());
             buffer.extend_from_slice(&input[split..]);
-            assert_eq!(take_sse_line(&mut buffer).unwrap().trim(), "data: café 🦀");
+            assert_eq!(super::super::take_sse_line(&mut buffer).unwrap().trim(), "data: café 🦀");
             assert!(buffer.is_empty());
         }
     }

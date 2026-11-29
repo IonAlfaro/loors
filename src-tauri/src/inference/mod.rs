@@ -244,6 +244,9 @@ pub fn profiles_file_path() -> PathBuf {
 
 pub fn model_key(model_path: &str) -> String {
     let trimmed = model_path.trim();
+    if cloud::is_local_api_model(trimmed) {
+        return trimmed.to_owned();
+    }
     trimmed
         .rsplit(['/', '\\'])
         .find(|seg| !seg.is_empty())
@@ -296,6 +299,11 @@ pub fn save_model_profile_to(
 
 pub fn load_model_profile(model_path: &str) -> ModelTuningProfile {
     let mut prof = load_model_profile_from(&profiles_file_path(), model_path);
+    if cloud::is_local_api_model(model_path) {
+        prof.auto_context_size = cloud::DEFAULT_LOCAL_API_CONTEXT;
+        prof.effective_context_size = cloud::local_api_context(None, prof.context_size);
+        return prof;
+    }
     prof.effective_context_size = if prof.context_size > 0 {
         prof.context_size
     } else if !model_path.trim().is_empty() {
@@ -308,6 +316,9 @@ pub fn load_model_profile(model_path: &str) -> ModelTuningProfile {
 
 pub fn load_model_profile_for_ui(model_path: &str, agent_mode: bool) -> ModelTuningProfile {
     let mut profile = load_model_profile(model_path);
+    if cloud::is_local_api_model(model_path) {
+        return profile;
+    }
     profile.auto_context_size = if profile.context_size == 0 {
         profile.effective_context_size
     } else {
@@ -419,10 +430,31 @@ pub struct ChatResponse {
     pub finish_reason: Option<String>,
 }
 
+// HTTP chunks can split UTF-8 code points, so decode only complete SSE lines.
+fn take_sse_line(buffer: &mut Vec<u8>) -> Option<String> {
+    let pos = buffer.iter().position(|&byte| byte == b'\n')?;
+    let line = String::from_utf8_lossy(&buffer[..=pos]).into_owned();
+    buffer.drain(..=pos);
+    Some(line)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn local_api_profiles_keep_provider_and_full_model_id() {
+        assert_eq!(model_key("cloud::ollama::org/Model"), "cloud::ollama::org/Model");
+        assert_ne!(
+            model_key("cloud::ollama::org/Model"),
+            model_key("cloud::lmstudio::org/Model")
+        );
+        assert_ne!(
+            model_key("cloud::lmstudio::org/Model"),
+            model_key("cloud::lmstudio::other/Model")
+        );
+    }
 
     #[test]
     fn legacy_model_profiles_default_to_automatic_agent_context() {

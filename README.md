@@ -138,6 +138,20 @@ loors-cli models
 
 The agent asks before running commands or editing files. It prints the session ID and workspace path, and saves the conversation in Agent Mode for desktop review. With `--worktree`, Loors creates an isolated worktree from committed `HEAD` and keeps it after the CLI exits so you can inspect the diff. `--backend` selects `auto`, `cuda`, `vulkan`, `metal`, or `cpu`; `--context` sets the requested token window for each local agent slot. Use `cloud::provider/model` with `--model` for cloud APIs. You can set `LOORS_MODEL` to reuse a model across runs.
 
+#### Local model tool benchmark
+
+Set `LOORS_BENCH_MODEL` to an installed GGUF path, `cloud::ollama::<model-id>`, or `cloud::lmstudio::<model-id>`. Run the benchmark with this command.
+
+```sh
+cargo test --manifest-path src-tauri/Cargo.toml --lib local_model_tool_benchmark -- --ignored --nocapture
+```
+
+GGUF runs use the installed llama.cpp runtime. Ollama and LM Studio runs use the provider configuration saved in Loors. Set `LOORS_BENCH_CONTEXT` to the context budget in tokens when comparing runtimes, and `LOORS_BENCH_REPEATS` to change the default of three trials per tool set. For GGUF runs, `LOORS_BENCH_GPU_LAYERS` can override the saved offload setting for the benchmark.
+
+Each trial uses a fresh temporary workspace. The agent must read the file, edit one setting, and read it again to verify the change. The two tool sets expose either the standard built-in tools or only `read_file` and `edit_file`. Both runs execute only the fixture operations. Each trial prints a JSON result with completion, tool errors, estimated input tokens, and wall-clock time including model startup. Use the JSON `completed` field to score each trial.
+
+Set `LOORS_BENCH_TOOLS=adaptive` to test the tool selection used in local Agent Mode. This trial also requires the agent to load and use `find_files` before editing.
+
 | Exit Code | Meaning |
 | :--- | :--- |
 | `0` | Harness completed successfully |
