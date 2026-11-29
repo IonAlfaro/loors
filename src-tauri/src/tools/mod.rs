@@ -781,12 +781,41 @@ pub async fn execute_tool_cancellable(
         .unwrap_or_else(|message| message)
 }
 
+fn validate_tool_input(name: &str, args: &Value) -> Result<(), String> {
+    if name.is_empty() || name.len() > 256 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+        return Err("Invalid tool name".into());
+    }
+    if !args.is_object() { return Err("Tool arguments must be a JSON object".into()); }
+    let mut pending = vec![(args, 0usize)];
+    let mut nodes = 0usize;
+    let mut bytes = 0usize;
+    while let Some((value, depth)) = pending.pop() {
+        nodes += 1;
+        if depth > 32 || nodes > 16384 { return Err("Tool argument complexity exceeds limit".into()); }
+        match value {
+            Value::String(s) => bytes = bytes.saturating_add(s.len()),
+            Value::Object(map) => {
+                if map.len() > 16384usize.saturating_sub(pending.len()) { return Err("Too many tool arguments".into()); }
+                for (key, child) in map { bytes = bytes.saturating_add(key.len()); pending.push((child, depth + 1)); }
+            }
+            Value::Array(items) => {
+                if items.len() > 16384usize.saturating_sub(pending.len()) { return Err("Too many tool arguments".into()); }
+                pending.extend(items.iter().map(|child| (child, depth + 1)));
+            }
+            _ => {}
+        }
+        if bytes > 1024 * 1024 { return Err("Tool argument size exceeds limit".into()); }
+    }
+    Ok(())
+}
+
 pub(crate) async fn execute_tool_result_cancellable(
     workspace: &str,
     name: &str,
     args: &Value,
     cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<String, String> {
+    validate_tool_input(name, args)?;
     let execute = async {
         if name == "read_file" {
             read_file_result(workspace, args).await
@@ -850,6 +879,7 @@ async fn read_file_result(workspace: &str, args: &Value) -> Result<String, Strin
 }
 
 pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
+    if let Err(error) = validate_tool_input(name, args) { return format!("Error: {error}"); }
     match name {
         "list_files" => {
             let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
@@ -2344,5 +2374,17 @@ mod atomic_write_tests {
         atomic_write_workspace_file(&path, "original").unwrap();
         assert!(atomic_write_workspace_file(&path, &"x".repeat(MAX_EDIT_BYTES + 1)).is_err());
         assert_eq!(fs::read_to_string(path).unwrap(), "original");
+    }
+}
+
+#[cfg(test)]
+mod tool_input_security_tests {
+    use super::*;
+    #[test]
+    fn rejects_invalid_tool_inputs() {
+        assert!(validate_tool_input("read_file", &serde_json::json!({"path":"a.txt"})).is_ok());
+        assert!(validate_tool_input("read_file", &Value::Null).is_err());
+        assert!(validate_tool_input("../read_file", &serde_json::json!({})).is_err());
+        assert!(validate_tool_input("write_file", &serde_json::json!({"content":"a".repeat(1024*1024+1)})).is_err());
     }
 }
