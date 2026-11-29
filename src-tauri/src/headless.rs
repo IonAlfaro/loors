@@ -620,7 +620,7 @@ pub async fn dispatch_rpc(
         "send_agent_instruction" => {
             let text = get_str(&args, &["instruction", "text"]);
             if !text.trim().is_empty() {
-                push_live_instruction(text.trim().to_string());
+                push_live_instruction(text.trim().to_string())?;
             }
             Ok(json!(null))
         }
