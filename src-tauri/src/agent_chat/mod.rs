@@ -909,6 +909,8 @@ where
     let _guard = TurnGuard(state, session.id.clone());
     let cancel = turn.cancel.clone();
     let is_cloud = crate::inference::cloud::is_cloud_model(&session.model_path);
+    let local_api = crate::inference::cloud::is_local_api_model(&session.model_path);
+    let bounded_context = !is_cloud || local_api;
     let dir = sessions_dir();
     let (work_mode, prompt_body) = AgentWorkMode::from_prompt(user_prompt.trim());
     let trimmed_prompt = prompt_body.to_string();
@@ -1004,7 +1006,11 @@ where
     save_session_in(&dir, &session)?;
 
     let state = turn.as_ref();
-    let (context_size, has_mmproj, profile, runtime) = if is_cloud {
+    let (context_size, has_mmproj, profile, runtime) = if local_api {
+        let profile = crate::inference::load_model_profile(&session.model_path);
+        let ctx = crate::inference::cloud::local_api_context(override_ctx, profile.context_size);
+        (ctx, true, profile, None)
+    } else if is_cloud {
         let mut prof = crate::inference::ModelTuningProfile::default();
         prof.max_tokens = 0;
         (128_000u32, true, prof, None)
@@ -1595,7 +1601,7 @@ where
         profile.compact_at_tokens
     };
     let mut effective_compact_budget = compaction_threshold(context_size, target_compact_tokens);
-    if !is_cloud && context_size > 0 {
+    if bounded_context && context_size > 0 {
         let reserve = if profile.max_tokens == 0 {
             context_size / 4
         } else {
@@ -1727,10 +1733,10 @@ where
         let mut request_messages = context::compact_for_request(
             &llm_messages, &session.messages, tool_bytes, effective_compact_budget,
         );
-        if is_cloud {
-            compact_agent_messages(&mut request_messages, tool_bytes, effective_compact_budget);
-        } else {
+        if bounded_context {
             compact_local_agent_messages(&mut request_messages, tool_bytes, effective_compact_budget);
+        } else {
+            compact_agent_messages(&mut request_messages, tool_bytes, effective_compact_budget);
         }
         let prompt_tokens = chat_prompt_tokens(&request_messages, tool_bytes);
         used_chars = request_messages.iter()
@@ -1744,6 +1750,16 @@ where
             max_tokens: context_size,
             compact_at_tokens: effective_compact_budget,
         });
+        if local_api && prompt_tokens >= context_size as usize {
+            execution.finish(TurnOutcome::Error);
+            final_summary = format!(
+                "El contexto estimado ({prompt_tokens} tokens) supera el espacio disponible para la petición y la respuesta ({context_size} tokens). Reduce el contenido del turno o ajusta el presupuesto del agente al contexto activo del servidor."
+            );
+            if let Some(last) = session.messages.last_mut() {
+                last.content = final_summary.clone();
+            }
+            break;
+        }
 
         let sid_clone = session.id.clone();
         let mid_clone = assistant_msg_id.clone();
@@ -1753,7 +1769,7 @@ where
             tools: tool_defs.clone(),
             temperature: profile.temperature,
             top_p: Some(profile.top_p),
-            max_tokens: if !is_cloud && context_size > 0 && prompt_tokens < context_size as usize {
+            max_tokens: if bounded_context && context_size > 0 && prompt_tokens < context_size as usize {
                 let available = context_size - prompt_tokens as u32;
                 Some(if profile.max_tokens == 0 { available } else { profile.max_tokens.min(available) })
             } else if profile.max_tokens > 0 {
@@ -1877,7 +1893,7 @@ where
             last.prefill_ms = resp.prefill_ms;
             last.generation_ms = resp.generation_ms;
             last.prompt_tokens = resp.prompt_tokens;
-            last.context_capacity = if is_cloud { None } else { Some(context_size) };
+            last.context_capacity = bounded_context.then_some(context_size);
         }
         let mut tool_calls = resp.tool_calls.clone();
         if tool_calls.is_empty() && resp.content.contains("<tool_call>") {
