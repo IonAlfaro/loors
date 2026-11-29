@@ -439,17 +439,7 @@ async fn spawn_browser_with_profile(
     if !is_headless_shell {
         cmd.arg("--headless=new");
     }
-    // Aplicar --no-sandbox solo en Linux cuando es headless_shell Y se ejecuta como root
-    // o cuando el entorno lo requiere. Por defecto, mantener el sandbox activo.
-    if cfg!(target_os = "linux") {
-        let should_disable_sandbox = is_headless_shell
-            || std::fs::read_to_string("/proc/self/status")
-                .map(|content| content.contains("Uid:\t0\t0"))
-                .unwrap_or(false);
-        if should_disable_sandbox {
-            cmd.arg("--no-sandbox");
-        }
-    }
+    // Keep Chromium sandbox enabled; fail startup if the host cannot support it.
     cmd.args([
         "--disable-gpu",
         "--disable-extensions",
