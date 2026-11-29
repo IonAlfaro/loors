@@ -2133,8 +2133,8 @@ fn portable_browser_dir() -> PathBuf {
 }
 
 fn find_portable_browser() -> Option<PathBuf> {
-    let root = portable_browser_dir();
-    if !root.exists() {
+    let root = portable_browser_dir().join("complete-v1");
+    if !fs::symlink_metadata(&root).ok()?.is_dir() {
         return None;
     }
     let target_name = if cfg!(target_os = "windows") {
@@ -2142,7 +2142,10 @@ fn find_portable_browser() -> Option<PathBuf> {
     } else {
         "chrome-headless-shell"
     };
-    find_binary_recursive(&root, target_name, 4)
+    let binary = find_binary_recursive(&root, target_name, 4)?;
+    if !fs::symlink_metadata(&binary).ok()?.is_file() { return None; }
+    if !binary.canonicalize().ok()?.starts_with(root.canonicalize().ok()?) { return None; }
+    Some(binary)
 }
 
 fn find_binary_recursive(dir: &Path, filename: &str, depth: usize) -> Option<PathBuf> {
@@ -2243,8 +2246,9 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
     fs::create_dir_all(&target_dir)
         .map_err(|e| format!("No se pudo crear directorio {}: {e}", target_dir.display()))?;
 
-    let dir_clone = target_dir.clone();
     tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let staging = tempfile::Builder::new().prefix(".chrome-stage-").tempdir_in(&target_dir).map_err(|e| e.to_string())?;
+        let dir_clone = staging.path();
         let cursor = std::io::Cursor::new(bytes);
         let mut archive = zip::ZipArchive::new(cursor)
             .map_err(|e| format!("ZIP inválido de chrome-headless-shell: {e}"))?;
@@ -2261,12 +2265,12 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
             if file.size() > remaining { return Err("Chrome extraction limit exceeded".into()); }
             let out_path = dir_clone.join(enclosed);
             if file.is_dir() {
-                let _ = fs::create_dir_all(&out_path);
+                fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
             } else {
                 if let Some(parent) = out_path.parent() {
-                    let _ = fs::create_dir_all(parent);
+                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                 }
-                let mut outfile = fs::File::create(&out_path)
+                let mut outfile = fs::OpenOptions::new().write(true).create_new(true).open(&out_path)
                     .map_err(|e| format!("Error creando {}: {e}", out_path.display()))?;
                 let copied = std::io::copy(&mut std::io::Read::take(&mut file, remaining + 1), &mut outfile)
                     .map_err(|e| format!("Error extrayendo {}: {e}", out_path.display()))?;
@@ -2285,12 +2289,22 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
                             .map(|s| s == "chrome-headless-shell")
                             .unwrap_or(false);
                     if is_exec {
-                        let _ = fs::set_permissions(&out_path, fs::Permissions::from_mode(0o755));
+                        fs::set_permissions(&out_path, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
                     }
                 }
             }
         }
-        Ok(())
+        let name = if cfg!(target_os = "windows") { "chrome-headless-shell.exe" } else { "chrome-headless-shell" };
+        let binary = find_binary_recursive(dir_clone, name, 4).ok_or("Chrome executable missing from archive")?;
+        if !fs::symlink_metadata(&binary).map_err(|e| e.to_string())?.is_file() {
+            return Err("Invalid Chrome executable".into());
+        }
+        let destination = target_dir.join("complete-v1");
+        match fs::rename(dir_clone, &destination) {
+            Ok(()) => Ok(()),
+            Err(_) if find_portable_browser().is_some() => Ok(()),
+            Err(e) => Err(format!("Cannot publish Chrome installation: {e}")),
+        }
     })
     .await
     .map_err(|e| format!("Error en extracción de navegador: {e}"))??;
