@@ -129,35 +129,32 @@ pub async fn run_sql_query(workspace: &str, engine: &str, target: &str, query: &
 
 /// Ejecuta un comando en un contenedor Docker.
 pub async fn run_docker_exec(workspace: &str, image: &str, command_str: &str) -> String {
-    let ws = match workspace_root(workspace) {
-        Ok(p) => p,
-        Err(e) => return e,
+    let ws = match workspace_root(workspace).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {
+        Ok(p) if p.is_dir() => p,
+        _ => return "Error: invalid workspace".into(),
     };
+    if image.is_empty() || image.starts_with('-') || !image.bytes().all(|b| b.is_ascii_alphanumeric() || b"/:._-@".contains(&b)) {
+        return "Error: invalid Docker image reference".into();
+    }
+    let mut random = [0u8; 16];
+    if getrandom::fill(&mut random).is_err() { return "Error: cannot generate container identifier".into(); }
+    let name = format!("loors-{}", hex::encode(random));
     let mount = format!("{}:/workspace", ws.to_string_lossy());
     let mut cmd = Command::new("docker");
-    cmd.args([
-        "run",
-        "--rm",
-        "-v",
-        &mount,
-        "-w",
-        "/workspace",
-        image,
-        "sh",
-        "-c",
-        command_str,
-    ])
-    .kill_on_drop(true);
-
-    match tokio::time::timeout(std::time::Duration::from_secs(120), bounded_output(&mut cmd, 60)).await {
-        Ok(Ok(out)) => {
-            let code = out.status.code().unwrap_or(-1);
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            format!("exit_code: {code}\nstdout:\n{stdout}\nstderr:\n{stderr}")
-        }
-        Ok(Err(e)) => format!("Docker no disponible o error al lanzar contenedor: {e}"),
-        Err(_) => "Timeout de 120s ejecutando comando en Docker.".to_string(),
+    cmd.args(["run", "--rm", "--name", &name, "--network", "none",
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        "--memory", "512m", "--cpus", "1", "--pids-limit", "128",
+        "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m",
+        "-v", &mount, "-w", "/workspace", image, "sh", "-c", command_str]);
+    let result = bounded_output(&mut cmd, 120).await;
+    if result.is_err() {
+        let mut cleanup = Command::new("docker");
+        cleanup.args(["rm", "-f", &name]);
+        let _ = bounded_output(&mut cleanup, 15).await;
+    }
+    match result {
+        Ok(out) => format!("exit_code: {:?}\nstdout:\n{}\nstderr:\n{}", out.status.code(), String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+        Err(e) => format!("Error executing Docker: {e}"),
     }
 }
 
