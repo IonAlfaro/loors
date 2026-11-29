@@ -906,7 +906,7 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                         let Ok(meta) = fs::metadata(&full) else {
                             continue;
                         };
-                        if meta.len() > 1024 * 1024 {
+                        if !meta.is_file() || meta.len() > 1024 * 1024 {
                             continue;
                         }
                         let Ok(content) = fs::read_to_string(&full) else {
@@ -918,7 +918,7 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                                 None => line.to_lowercase().contains(&needle_lower),
                             };
                             if matched {
-                                hits.push(format!("{}:{}: {}", display_name, idx + 1, line.trim()));
+                                hits.push(format!("{}:{}: {}", display_name, idx + 1, line.trim().chars().take(2048).collect::<String>()));
                                 if hits.len() >= 80 {
                                     break;
                                 }
@@ -1059,13 +1059,11 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                 status_cmd.current_dir(workspace);
                 diff_cmd.current_dir(workspace);
             }
-            let status_out = status_cmd
-                .output()
+            let status_out = commands::bounded_output(&mut status_cmd, 30)
                 .await
                 .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
                 .unwrap_or_default();
-            let diff_out = diff_cmd
-                .output()
+            let diff_out = commands::bounded_output(&mut diff_cmd, 30)
                 .await
                 .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
                 .unwrap_or_default();
@@ -1185,7 +1183,7 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                 cmd.current_dir(workspace);
             }
             cmd.kill_on_drop(true);
-            match cmd.output().await {
+            match commands::bounded_output(&mut cmd, 60).await {
                 Ok(out) => {
                     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
                     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
@@ -1889,7 +1887,15 @@ async fn run_binary_inspect(
         return format!("Archivo binario no encontrado: '{}'", target.display());
     }
 
-    let bytes = match fs::read(&target) {
+    let bytes = match (|| -> std::io::Result<Vec<u8>> {
+        use std::io::Read;
+        let file = fs::File::open(&target)?;
+        if !file.metadata()?.is_file() { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Not a regular file")); }
+        let mut bytes = Vec::new();
+        file.take(32 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > 32 * 1024 * 1024 { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Binary exceeds 32 MiB limit")); }
+        Ok(bytes)
+    })() {
         Ok(b) => b,
         Err(e) => return format!("Error leyendo binario '{}': {e}", target.display()),
     };
@@ -1917,7 +1923,7 @@ async fn run_binary_inspect(
             ] {
                 let mut cmd = Command::new(bin);
                 cmd.args(&args_vec).kill_on_drop(true);
-                if let Ok(out) = cmd.output().await {
+                if let Ok(out) = commands::bounded_output(&mut cmd, 60).await {
                     if out.status.success() {
                         let text = String::from_utf8_lossy(&out.stdout).to_string();
                         if let Some(sym) = filter {
