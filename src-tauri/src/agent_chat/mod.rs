@@ -599,6 +599,14 @@ pub fn tool_requires_permission(name: &str) -> bool {
     )
 }
 
+// Automatic review is not an authorization boundary for arbitrary execution.
+fn requires_explicit_approval(name: &str) -> bool {
+    name.starts_with("mcp__") || matches!(name,
+        "run_cmd" | "run_bg_cmd" | "docker_exec" | "sql_query" |
+        "debug_crash" | "differential_test" | "schedule_task" |
+        "cancel_scheduled_task" | "kill_bg_task" | "delete_file" | "browser_action")
+}
+
 fn now_epoch_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2209,7 +2217,7 @@ where
                     } else if reapproval || ((session.permission_mode == PermissionMode::Ask
                         || session.permission_mode == PermissionMode::AutoReview)
                         && tool_requires_permission(&tc.function.name)
-                        && !session.allowed_session_tools.contains(&tc.function.name))
+                        && (requires_explicit_approval(&tc.function.name) || !session.allowed_session_tools.contains(&tc.function.name)))
                     {
                         let mut needs_user_approval = true;
                         let mut summary = if reapproval {
@@ -2219,6 +2227,7 @@ where
                         };
 
                         if !reapproval && session.permission_mode == PermissionMode::AutoReview
+                            && !requires_explicit_approval(&tc.function.name)
                             && !cancel.load(Ordering::SeqCst) && state.reserve_inference() {
                             let (is_safe, reason) = llm_check_tool_safety(
                                 llama,
@@ -2317,6 +2326,7 @@ where
                                 };
                             } else {
                                 if decision.always_allow_tool
+                                    && !requires_explicit_approval(&tc.function.name)
                                     && !session.allowed_session_tools.contains(&tc.function.name)
                                 {
                                     session.allowed_session_tools.push(tc.function.name.clone());
@@ -4155,5 +4165,17 @@ mod e2e_new_tools_tests {
         assert!(evs.iter().any(|e| matches!(e, AgentChatEvent::QuestionRequested { question, .. } if question == "Pick database?")));
 
         let _ = fs::remove_dir_all(&ws);
+    }
+}
+
+#[cfg(test)]
+mod explicit_approval_security_tests {
+    use super::*;
+    #[test]
+    fn critical_tools_cannot_be_automatically_approved() {
+        for name in ["run_cmd", "docker_exec", "sql_query", "delete_file", "mcp__example", "browser_action", "schedule_task"] {
+            assert!(requires_explicit_approval(name));
+        }
+        assert!(!requires_explicit_approval("read_file"));
     }
 }
