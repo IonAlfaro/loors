@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudProviderConfig {
     pub id: String,
@@ -27,6 +27,17 @@ pub struct CloudProviderConfig {
     pub api_key_store: String,
     pub models: Vec<String>,
     pub enabled: bool,
+}
+
+impl std::fmt::Debug for CloudProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CloudProviderConfig")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("enabled", &self.enabled)
+            .field("api_key", &"[REDACTED]")
+            .finish_non_exhaustive()
+    }
 }
 
 pub fn default_providers() -> Vec<CloudProviderConfig> {
@@ -178,7 +189,14 @@ pub fn save_cloud_providers_to(
         fs::create_dir_all(parent)
             .map_err(|e| format!("No se pudo crear carpeta de proveedores: {e}"))?;
     }
-    let json = serde_json::to_string_pretty(providers)
+    // Never persist a literal secret alongside an explicit secure reference.
+    let mut sanitized = providers.to_vec();
+    for provider in &mut sanitized {
+        if provider.api_key_is_ref && is_secure_ref(&provider.api_key_store, true) {
+            provider.api_key.clear();
+        }
+    }
+    let json = serde_json::to_string_pretty(&sanitized)
         .map_err(|e| format!("Error serializando proveedores: {e}"))?;
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
@@ -1084,5 +1102,16 @@ mod tests {
         assert!(loaded[0].enabled);
         assert_eq!(loaded[0].api_key, "${OPENAI_API_KEY}");
         let _ = fs::remove_file(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod credential_redaction_tests {
+    use super::*;
+    #[test]
+    fn debug_does_not_expose_api_key() {
+        let mut provider = default_providers().remove(0);
+        provider.api_key = "test-secret-not-for-logs".into();
+        assert!(!format!("{provider:?}").contains(&provider.api_key));
     }
 }
