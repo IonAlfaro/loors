@@ -2723,7 +2723,7 @@ where
         let delay = parsed_args.get("delay_seconds").and_then(|v| v.as_u64()).unwrap_or(60);
         let interval = parsed_args.get("interval_seconds").and_then(|v| v.as_u64()).unwrap_or(0);
         let max_runs = parsed_args.get("max_runs").and_then(|v| v.as_u64()).unwrap_or(10) as u32;
-        return match schedule_task(workspace, label, cmd, delay, interval, max_runs) {
+        return match schedule_task(session_id, workspace, label, cmd, delay, interval, max_runs) {
             Ok(msg) => msg,
             Err(err) => {
                 record.status = "error".to_string();
@@ -2733,12 +2733,12 @@ where
     }
 
     if name == "list_scheduled_tasks" {
-        return list_scheduled_tasks();
+        return list_scheduled_tasks(session_id);
     }
 
     if name == "cancel_scheduled_task" {
         let id = parsed_args.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
-        return cancel_scheduled_task(id);
+        return cancel_scheduled_task(session_id, id);
     }
 
     if name == "generate_image" {
@@ -2966,7 +2966,7 @@ where
             .get("command")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        return match start_bg_task(workspace, cmd) {
+        return match start_bg_task(session_id, workspace, cmd) {
             Ok(msg) => msg,
             Err(err) => {
                 record.status = "error".to_string();
@@ -2981,7 +2981,7 @@ where
             .get("tail_lines")
             .and_then(|v| v.as_u64())
             .unwrap_or(40) as usize;
-        return get_bg_task_status(task_id, tail);
+        return get_bg_task_status(session_id, task_id, tail);
     }
 
     if name == "kill_bg_task" {
@@ -2989,7 +2989,7 @@ where
             .get("task_id")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        return kill_bg_task(task_id);
+        return kill_bg_task(session_id, task_id);
     }
 
     if let Some((idx, real_tool)) = mcp_tool_routes.get(name) {
