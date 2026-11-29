@@ -779,11 +779,15 @@ async fn read_file_result(workspace: &str, args: &Value) -> Result<String, Strin
     let end = args.get("end_line").and_then(Value::as_u64)
         .map(|line| line as usize);
     let candidate = Path::new(rel);
-    let path = if candidate.is_absolute() && candidate.is_file() {
-        candidate.to_path_buf()
+    let root = workspace_root(workspace)?.canonicalize().map_err(|e| e.to_string())?;
+    let path = if candidate.is_absolute() {
+        candidate.canonicalize().map_err(|e| e.to_string())?
     } else {
-        resolve_safe_path(workspace, rel)?
+        resolve_safe_path(workspace, rel)?.canonicalize().map_err(|e| e.to_string())?
     };
+    if !path.starts_with(&root) || !path.is_file() {
+        return Err("Ruta rechazada: read_file requires a regular file inside the workspace.".into());
+    }
     let content = docs::read_document_or_text(&path).await
         .map_err(|error| format!("Error leyendo '{rel}': {error}"))?;
     let lines: Vec<_> = content.lines().collect();
@@ -2211,5 +2215,25 @@ mod tests {
         assert!(bin_str.contains("https://example.org/c2"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod workspace_read_security_tests {
+    use super::*;
+    #[tokio::test]
+    async fn rejects_absolute_file_outside_workspace() {
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        let args = json!({"path": outside.path().to_str().unwrap()});
+        assert!(read_file_result(workspace.path().to_str().unwrap(), &args).await.is_err());
+    }
+    #[tokio::test]
+    async fn accepts_absolute_file_inside_workspace() {
+        let workspace = tempfile::tempdir().unwrap();
+        let path = workspace.path().join("test.txt");
+        fs::write(&path, "hello").unwrap();
+        let args = json!({"path": path.to_str().unwrap()});
+        assert!(read_file_result(workspace.path().to_str().unwrap(), &args).await.unwrap().contains("hello"));
     }
 }
