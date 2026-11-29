@@ -2388,3 +2388,6 @@ mod tool_input_security_tests {
         assert!(validate_tool_input("write_file", &serde_json::json!({"content":"a".repeat(1024*1024+1)})).is_err());
     }
 }
+
+ pub(crate) use bg_tasks::cancel_session_bg_tasks;
+ pub(crate) use scheduler::cancel_session_scheduled_tasks;
