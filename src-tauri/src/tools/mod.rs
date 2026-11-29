@@ -658,6 +658,45 @@ pub(crate) fn resolve_safe_path(workspace: &str, rel: &str) -> Result<PathBuf, S
     Ok(resolved)
 }
 
+const MAX_EDIT_BYTES: usize = 2 * 1024 * 1024;
+
+fn read_editable_file(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() > MAX_EDIT_BYTES as u64 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Not a regular file or exceeds edit limit"));
+    }
+    let mut content = String::new();
+    fs::File::open(path)?.take(MAX_EDIT_BYTES as u64 + 1).read_to_string(&mut content)?;
+    if content.len() > MAX_EDIT_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "File exceeds edit limit"));
+    }
+    Ok(content)
+}
+
+fn atomic_write_workspace_file(path: &Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if content.len() > MAX_EDIT_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Content exceeds 2 MiB limit"));
+    }
+    let permissions = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Some(meta.permissions()),
+        Ok(_) => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Not a regular file")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let parent = path.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Missing parent"))?;
+    fs::create_dir_all(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(content.as_bytes())?;
+    if let Some(permissions) = permissions {
+        temp.as_file().set_permissions(permissions)?;
+    }
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
 pub fn capture_file_state(workspace: &str, rel_path: &str) -> Result<(PathBuf, Option<String>), String> {
     let abs = resolve_safe_path(workspace, rel_path)?;
     let existing = match fs::metadata(&abs) {
@@ -972,14 +1011,14 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
             };
 
             match resolve_safe_path(workspace, rel) {
-                Ok(path) => match fs::read_to_string(&path) {
+                Ok(path) => match read_editable_file(&path) {
                     Ok(content) => {
                         let Some((updated, match_line)) = apply_fuzzy_edit(&content, old_text, new_text) else {
                             return format!(
                                 "No se encontró el bloque 'old_text' en '{rel}' (ni con normalización CRLF ni por líneas). Lee el archivo primero con read_file."
                             );
                         };
-                        match fs::write(&path, &updated) {
+                        match atomic_write_workspace_file(&path, &updated) {
                             Ok(_) => {
                                 let lines: Vec<&str> = updated.lines().collect();
                                 let new_line_count = new_text.lines().count().max(1);
@@ -1015,10 +1054,7 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
             };
             match resolve_safe_path(workspace, rel) {
                 Ok(path) => {
-                    if let Some(parent) = path.parent() {
-                        let _ = fs::create_dir_all(parent);
-                    }
-                    match fs::write(&path, content) {
+                    match atomic_write_workspace_file(&path, content) {
                         Ok(_) => format!("Archivo '{}' escrito ({} bytes).", rel, content.len()),
                         Err(e) => format!("Error escribiendo '{}': {e}", rel),
                     }
@@ -1032,10 +1068,11 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                 return "Falta el parámetro obligatorio 'path'.".to_string();
             };
             match resolve_safe_path(workspace, rel) {
-                Ok(path) => match fs::remove_file(&path) {
+                Ok(path) if path.is_file() => match fs::remove_file(&path) {
                     Ok(_) => format!("Archivo '{rel}' eliminado."),
                     Err(e) => format!("Error eliminando '{rel}': {e}"),
                 },
+                Ok(_) => "Error: deletion requires a regular file".into(),
                 Err(e) => e,
             }
         }
@@ -2241,5 +2278,18 @@ mod workspace_read_security_tests {
         fs::write(&path, "hello").unwrap();
         let args = json!({"path": path.to_str().unwrap()});
         assert!(read_file_result(workspace.path().to_str().unwrap(), &args).await.unwrap().contains("hello"));
+    }
+}
+
+#[cfg(test)]
+mod atomic_write_tests {
+    use super::*;
+    #[test]
+    fn oversized_write_preserves_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file.txt");
+        atomic_write_workspace_file(&path, "original").unwrap();
+        assert!(atomic_write_workspace_file(&path, &"x".repeat(MAX_EDIT_BYTES + 1)).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "original");
     }
 }
