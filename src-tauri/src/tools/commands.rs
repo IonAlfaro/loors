@@ -102,62 +102,28 @@ pub async fn run_differential_test(workspace: &str, cmd_a: &str, cmd_b: &str) ->
 
 /// Ejecuta una consulta SQL en el motor especificado.
 pub async fn run_sql_query(workspace: &str, engine: &str, target: &str, query: &str) -> String {
-    match engine {
+    let mut cmd = match engine {
         "postgres" => {
             let mut cmd = Command::new("psql");
-            cmd.args([target, "-c", query]).kill_on_drop(true);
-            match bounded_output(&mut cmd, 60).await {
-                Ok(out) => {
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    format!("exit_code: {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}", out.status.code())
-                }
-                Err(e) => format!("No se pudo ejecutar psql (instala PostgreSQL client): {e}"),
-            }
+            cmd.args(["-X", "-w", "-v", "ON_ERROR_STOP=1", "-d", target, "-c", query]);
+            cmd
         }
-        _ => {
-            let db_path = match resolve_safe_path(workspace, target) {
-                Ok(p) => p,
-                Err(e) => return e,
+        "sqlite" => {
+            let db = match resolve_safe_path(workspace, target) {
+                Ok(p) if p.is_file() => p,
+                _ => return "Error: SQLite database must be an existing workspace file".into(),
             };
-            // Try sqlite3 CLI first, then fallback to python sqlite3 module
-            if let Ok(out) = Command::new("sqlite3")
-                .args([
-                    "-header",
-                    "-column",
-                    &db_path.to_string_lossy(),
-                    query,
-                ])
-                .kill_on_drop(true)
-                .output()
-                .await
-            {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                return format!(
-                    "exit_code: {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-                    out.status.code()
-                );
-            }
-
-            let py_script = "import sqlite3, json, sys; c=sqlite3.connect(sys.argv[1]); cur=c.execute(sys.argv[2]); rows=cur.fetchmany(200); cols=[d[0] for d in cur.description] if cur.description else []; c.commit(); print(json.dumps({'columns': cols, 'rows': rows[:200]}, default=str))";
-            match Command::new("python")
-                .args(["-c", py_script, &db_path.to_string_lossy(), query])
-                .kill_on_drop(true)
-                .output()
-                .await
-            {
-                Ok(out) => {
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    format!(
-                        "exit_code: {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-                        out.status.code()
-                    )
-                }
-                Err(e) => format!("No se encontró sqlite3 ni python para consultar SQLite: {e}"),
-            }
+            // Python execute accepts SQL, not SQLite CLI dot commands.
+            let script = "import sqlite3,json,sys; c=sqlite3.connect(sys.argv[1]); cur=c.execute(sys.argv[2]); rows=cur.fetchmany(201); cols=[d[0] for d in cur.description] if cur.description else []; c.commit(); print(json.dumps({'columns':cols,'rows':rows[:200],'truncated':len(rows)>200},default=str))";
+            let mut cmd = Command::new("python");
+            cmd.arg("-I").arg("-c").arg(script).arg(db).arg(query);
+            cmd
         }
+        _ => return "Error: unsupported SQL engine".into(),
+    };
+    match bounded_output(&mut cmd, 60).await {
+        Ok(out) => format!("exit_code: {:?}\nstdout:\n{}\nstderr:\n{}", out.status.code(), String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+        Err(e) => format!("Error executing SQL: {e}"),
     }
 }
 
