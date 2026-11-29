@@ -142,29 +142,52 @@ impl ToolResult {
 
 /// Envuelve una cadena de resultado en un ToolResult con estado inferido.
 pub fn string_to_tool_result(input: String, start: Instant) -> ToolResult {
-    // Inferir el estado basado en el contenido de la cadena
-    let status = if input.starts_with("Error") || input.starts_with("error") {
-        ToolStatus::Failed
-    } else if input.contains("denied") || input.contains("DENIED") {
-        ToolStatus::Denied
-    } else if input.contains("cancelled") || input.contains("CANCELLED") {
+    // Legacy adapter: inspect only the protocol header, never arbitrary stdout.
+    let first = input.lines().next().unwrap_or("").trim();
+    let exit_code = first.strip_prefix("exit_code: ").and_then(|v| {
+        v.parse::<i32>().ok().or_else(|| v.strip_prefix("Some(")?.strip_suffix(')')?.parse().ok())
+    });
+    let status = if let Some(code) = exit_code {
+        if code == 0 { ToolStatus::Success } else { ToolStatus::Failed }
+    } else if matches!(first, "__CANCELLED__" | "Operación cancelada") || first.starts_with("[CANCELLED]") {
         ToolStatus::Cancelled
-    } else if input.contains("timeout") || input.contains("TIMEOUT") {
+    } else if first.starts_with("[DENIED]") || first.starts_with("Ruta rechazada:") {
+        ToolStatus::Denied
+    } else if first.starts_with("[TIMEOUT]") || first.starts_with("Timeout ") || first == "Error: timeout executing command" {
         ToolStatus::Timeout
+    } else if first.starts_with("Error") || first.starts_with("error:") || first.starts_with("Falta el parámetro") || first.starts_with("Herramienta desconocida") || first.starts_with("[ERROR]") {
+        ToolStatus::Failed
     } else {
         ToolStatus::Success
     };
-
     ToolResult {
-        status: status.clone(),
-        output: input.clone(),
-        error: if matches!(status, ToolStatus::Failed) {
-            Some(input)
-        } else {
-            None
-        },
-        exit_code: Some(0),
+        error: if matches!(status, ToolStatus::Success) { None } else { Some(input.clone()) },
+        status,
+        output: input,
+        exit_code,
         duration_ms: start.elapsed().as_millis() as u64,
+    }
+}
+
+#[cfg(test)]
+mod legacy_result_tests {
+    use super::*;
+    #[test]
+    fn nonzero_exit_is_failure() {
+        let result = string_to_tool_result("exit_code: 7\nstdout:\nhello".into(), Instant::now());
+        assert_eq!(result.exit_code, Some(7));
+        assert!(matches!(result.status, ToolStatus::Failed));
+    }
+    #[test]
+    fn stdout_words_do_not_change_status() {
+        let result = string_to_tool_result("exit_code: 0\nstdout:\ndenied timeout cancelled".into(), Instant::now());
+        assert!(matches!(result.status, ToolStatus::Success));
+    }
+    #[test]
+    fn timeout_has_no_fabricated_exit_code() {
+        let result = string_to_tool_result("Error: timeout executing command".into(), Instant::now());
+        assert!(matches!(result.status, ToolStatus::Timeout));
+        assert_eq!(result.exit_code, None);
     }
 }
 
