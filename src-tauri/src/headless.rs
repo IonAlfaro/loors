@@ -96,66 +96,23 @@ impl HeadlessState {
 }
 
 pub fn generate_random_token() -> String {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
-
-    let mut out = String::with_capacity(64);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let pid = std::process::id() as u64;
-    
-    // Generar 8 palabras de entropía combinando nanosegundos, PID y estado aleatorio
-    for i in 0..8u64 {
-        let rs = RandomState::new();
-        let mut h = rs.build_hasher();
-        h.write_u128(nanos.wrapping_add(i as u128 * 0x9E37_79B9_7F4A_7C15));
-        h.write_u64(pid.wrapping_mul(i + 1));
-        h.write_u64(i.wrapping_mul(0x51_7C_C1_B7)); // Entropía adicional
-        out.push_str(&format!("{:016x}", h.finish()));
-    }
-    out.truncate(64);
-    out
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("Operating system random source unavailable");
+    hex::encode(bytes)
 }
 
-/// Verifica si un token es válido (no vacío y con longitud mínima).
 pub fn validate_token(token: &str) -> bool {
-    !token.is_empty() && token.len() >= 16
+    token.len() >= 32 && token.bytes().all(|b| b.is_ascii_graphic())
 }
 
-/// Genera un token criptográficamente seguro usando múltiples fuentes de entropía.
 pub fn generate_secure_token() -> String {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
-
-    let mut out = String::with_capacity(64);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let pid = std::process::id() as u64;
-    
-    // Usar 8 fuentes de entropía para mayor seguridad
-    for i in 0..8u64 {
-        let rs = RandomState::new();
-        let mut h = rs.build_hasher();
-        h.write_u128(nanos.wrapping_add(i as u128 * 0x9E37_79B9_7F4A_7C15));
-        h.write_u64(pid.wrapping_mul(i + 1));
-        h.write_u64(i.wrapping_mul(0x51_7C_C1_B7));
-        h.write_u8((i * 7) as u8); // Entropía adicional por byte
-        out.push_str(&format!("{:016x}", h.finish()));
-    }
-    out.truncate(64);
-    out
+    generate_random_token()
 }
 
-/// Verifica si el token debe ser obligatorio (por defecto en despliegues headless).
 pub fn is_auth_required() -> bool {
-    std::env::var("LOORS_HEADLESS_AUTH_REQUIRED")
-        .ok()
-        .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
-        .unwrap_or(true) // Por defecto, autenticación obligatoria en headless
+    !std::env::var("LOORS_HEADLESS_AUTH_REQUIRED")
+        .map(|v| v.eq_ignore_ascii_case("false") || v == "0")
+        .unwrap_or(false)
 }
 
 pub fn resolve_dist_dir(explicit: Option<PathBuf>) -> Option<PathBuf> {
