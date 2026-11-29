@@ -28,7 +28,7 @@ use tokio::sync::oneshot;
 
 const MAX_SAFETY_STEPS: u32 = 50_000;
 
-pub type GateSlot = Arc<Mutex<Option<oneshot::Sender<HumanDecision>>>>;
+pub type GateSlot = Arc<Mutex<Option<(String, oneshot::Sender<HumanDecision>)>>>;
 pub type EventEmitter = Arc<dyn Fn(EngineEvent) + Send + Sync>;
 
 type LiveQueue = Arc<Mutex<Vec<String>>>;
@@ -362,7 +362,8 @@ impl EngineManager {
                 .pending_gate
                 .lock()
                 .map_err(|_| "Gate lock poisoned".to_string())?;
-            let Some(tx) = gate.take() else {
+            if gate.as_ref().map(|(id, _)| id.as_str()) != Some(decision.request_id.as_str()) { return Err("Human Gate request mismatch".into()); }
+            let Some((_, tx)) = gate.take() else {
                 return Err("No hay ningún Human Gate esperando respuesta.".to_string());
             };
             return tx
@@ -374,7 +375,8 @@ impl EngineManager {
         }
         for run in guard.values() {
             if let Ok(mut gate) = run.pending_gate.lock() {
-                if let Some(tx) = gate.take() {
+                if gate.as_ref().map(|(id, _)| id.as_str()) != Some(decision.request_id.as_str()) { continue; }
+                if let Some((_, tx)) = gate.take() {
                     return tx.send(decision).map_err(|_| "Human Gate is no longer active".into());
                 }
             }
@@ -1889,12 +1891,13 @@ async fn run_node(
             let diff = capture_git_diff(&ctx.workspace).await;
             ctx.last_git_diff = diff.clone();
 
+            let request_id = crate::headless::generate_random_token();
             let (tx, rx) = oneshot::channel::<HumanDecision>();
             if let Ok(mut slot) = gate_slot.lock() {
                 if slot.is_some() {
                     return NodeStepOutcome::Finish(RunOutcomeKind::Failed, "Another Human Gate is already pending".into());
                 }
-                *slot = Some(tx);
+                *slot = Some((request_id.clone(), tx));
             }
 
             emit(EngineEvent::NodeStatus {
@@ -1905,6 +1908,7 @@ async fn run_node(
                 message: Some(prompt_msg.clone()),
             });
             emit(EngineEvent::HumanGateWaiting {
+                request_id: request_id.clone(),
                 run_id: run_id.to_string(),
                 node_id: node.id.clone(),
                 node_title: node.data.title.clone(),
@@ -1919,7 +1923,9 @@ async fn run_node(
             );
 
             let response = tokio::time::timeout(std::time::Duration::from_secs(300), rx).await;
-            if let Ok(mut slot) = gate_slot.lock() { slot.take(); }
+            if let Ok(mut slot) = gate_slot.lock() {
+                if slot.as_ref().map(|(id, _)| id.as_str()) == Some(request_id.as_str()) { slot.take(); }
+            }
             match response {
                 Err(_) => NodeStepOutcome::Finish(RunOutcomeKind::Cancelled, "Human Gate approval expired".into()),
                 Ok(Ok(decision)) => {
