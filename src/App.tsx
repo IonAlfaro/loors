@@ -913,7 +913,7 @@ function LoorsStudioInner() {
 
         <div className="topbar-tools">
           {banner && (
-            <span className="topbar-banner" title={banner}>
+            <span className="topbar-banner" role="status" title={banner}>
               {banner}
             </span>
           )}
@@ -960,13 +960,13 @@ function LoorsStudioInner() {
                   className="model-vram-pill"
                   title={`${loadedLabel}: ${loadedModelName} (${loadedContextSize ?? ""} ctx · ${activeRuntimeLabel})`}
                 >
-                  <span className="live-pulse" />
+                  <span className="model-vram-indicator" aria-hidden="true" />
                   <span className="model-vram-name">{loadedLabel}: {meta.baseName}</span>
                   <span className="runtime-mini-tag">{activeRuntimeLabel}</span>
                   <button
                     type="button"
                     className="vram-unload"
-                    title="Descargar modelo de VRAM"
+                    title={locale === "es" ? "Liberar modelo de la VRAM" : "Unload model from VRAM"}
                     onClick={handleUnloadModel}
                   >
                     <X size={12} />
