@@ -35,7 +35,6 @@ src-tauri/.*.png
 .loors-test-webkit/
 webkit-audit/
 
-
 # OS & IDE files
 .DS_Store
 Thumbs.db
