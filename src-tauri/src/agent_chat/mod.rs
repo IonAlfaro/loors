@@ -407,8 +407,7 @@ impl AgentTurnState {
             .lock()
             .map_err(|_| "Permission lock poisoned".to_string())?;
         if let Some(tx) = perm.take() {
-            let _ = tx.send(decision);
-            Ok(())
+            tx.send(decision).map_err(|_| "Permission request expired".to_string())
         } else {
             Err("No hay ninguna solicitud de permiso pendiente.".to_string())
         }
@@ -2296,12 +2295,16 @@ where
 
                             let response = tokio::select! {
                                 res = rx => res.ok(),
+                                _ = tokio::time::sleep(Duration::from_secs(300)) => None,
                                 _ = async {
                                     while !cancel.load(Ordering::SeqCst) {
                                         tokio::time::sleep(Duration::from_millis(90)).await;
                                     }
                                 } => None,
                             };
+                            if let Ok(mut slot) = state.pending_permission.lock() {
+                                slot.take();
+                            }
                             if response.as_ref().is_some_and(|decision| !decision.approved)
                                 && !cancel.load(Ordering::SeqCst)
                             {
@@ -2319,7 +2322,7 @@ where
                                     "Cancelado por el usuario mientras esperaba aprobaciÃ³n.".to_string()
                                 } else {
                                     format!(
-                                        "El usuario rechazÃ³ ejecutar '{}' ({}). Busca una alternativa o pregunta cÃ³mo proceder.",
+                                        "Permiso no concedido paraÃ³ ejecutar '{}' ({}). Busca una alternativa o pregunta cÃ³mo proceder.",
                                         tc.function.name,
                                         truncate_chars(&tc.function.arguments, 120)
                                     )
