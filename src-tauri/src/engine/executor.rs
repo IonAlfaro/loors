@@ -67,7 +67,11 @@ struct ActiveRun {
     pending_gate: GateSlot,
 }
 
+type ResumeSlot = Arc<Mutex<Option<LastRunSnapshot>>>;
+struct ResumeEntry { fingerprint: [u8; 32], created: std::time::Instant, slot: ResumeSlot }
+
 pub struct EngineManager {
+    resume: Mutex<HashMap<String, ResumeEntry>>,
     runs: Arc<Mutex<HashMap<String, ActiveRun>>>,
     pub llama: LlamaCppManager,
 }
@@ -75,6 +79,7 @@ pub struct EngineManager {
 impl Default for EngineManager {
     fn default() -> Self {
         Self {
+            resume: Mutex::new(HashMap::new()),
             runs: Arc::new(Mutex::new(HashMap::new())),
             llama: LlamaCppManager::new(),
         }
@@ -202,6 +207,12 @@ impl EngineManager {
         if start_node_id.as_deref().is_some_and(|id| !id.trim().is_empty() && !nodes.contains_key(id.trim())) {
             return Err("Requested start node does not exist".into());
         }
+        let fingerprint: [u8; 32] = {
+            use sha2::{Digest, Sha256};
+            let value = serde_json::to_value(&graph).map_err(|_| "Cannot fingerprint workflow")?;
+            Sha256::digest(serde_json::to_vec(&value).map_err(|_| "Cannot fingerprint workflow")?).into()
+        };
+        let resume_slot = Arc::new(Mutex::new(None));
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let gate_slot: GateSlot = Arc::new(Mutex::new(None));
 
@@ -211,11 +222,27 @@ impl EngineManager {
                 .lock()
                 .map_err(|_| "Engine lock poisoned".to_string())?;
             // Cancel only a previous run on this exact tab, leaving all other tabs running in parallel
+            let had_active_run = guard.contains_key(&tab_key);
             if let Some(prev) = guard.remove(&tab_key) {
                 prev.cancel.store(true, Ordering::SeqCst);
                 if let Ok(mut g) = prev.pending_gate.lock() {
                     g.take();
                 }
+            }
+            {
+                let mut cache = self.resume.lock().map_err(|_| "Resume cache poisoned")?;
+                cache.retain(|_, entry| entry.created.elapsed().as_secs() < 1800);
+                if start_node_id.is_some() && !had_active_run {
+                    if let Some(entry) = cache.get(&tab_key).filter(|entry| entry.fingerprint == fingerprint) {
+                        if let Ok(mut old) = entry.slot.lock() {
+                            if let Ok(mut new) = resume_slot.lock() { *new = old.take(); }
+                        }
+                    }
+                }
+                if cache.len() >= 16 && !cache.contains_key(&tab_key) {
+                    if let Some(key) = cache.iter().min_by_key(|(_, e)| e.created).map(|(k, _)| k.clone()) { cache.remove(&key); }
+                }
+                cache.insert(tab_key.clone(), ResumeEntry { fingerprint, created: std::time::Instant::now(), slot: resume_slot.clone() });
             }
             guard.insert(
                 tab_key.clone(),
@@ -279,6 +306,7 @@ impl EngineManager {
                 emitter,
                 0,
                 start_node_id,
+                Some(resume_slot),
             )
             .await;
         });
@@ -364,7 +392,7 @@ pub async fn execute_graph(
     cancel: Arc<AtomicBool>,
     emit: EventEmitter,
 ) -> RunOutcomeKind {
-    execute_graph_with_depth(run_id, graph, backend, llama, gate_slot, cancel, emit, 0, None).await
+    execute_graph_with_depth(run_id, graph, backend, llama, gate_slot, cancel, emit, 0, None, None).await
 }
 
 fn execute_graph_with_depth(
@@ -377,6 +405,7 @@ fn execute_graph_with_depth(
     emit: EventEmitter,
     depth: u8,
     start_node_id: Option<String>,
+    resume_slot: Option<ResumeSlot>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKind> + Send>> {
     Box::pin(async move {
     let _live_guard = if depth == 0 {
@@ -455,7 +484,13 @@ fn execute_graph_with_depth(
         }
     }
 
-    // Never hydrate from a global snapshot shared by unrelated workflows.
+    if requested_start.is_some() {
+        if let Some(slot) = &resume_slot {
+            if let Ok(snapshot) = slot.lock() {
+                if let Some(snapshot) = snapshot.as_ref() { snapshot.hydrate_into(&mut ctx); }
+            }
+        }
+    }
 
     let run_started = tokio::time::Instant::now();
     let run_deadline = (ctx.max_run_secs > 0)
@@ -587,6 +622,15 @@ fn execute_graph_with_depth(
                     iteration: ctx.iteration,
                     message: Some(elapsed_label),
                 });
+                if !cancel.load(Ordering::SeqCst) {
+                    if let Some(slot) = &resume_slot {
+                        if let Ok(mut saved) = slot.lock() {
+                            let size = ctx.node_outputs.iter().fold(0usize, |n,(k,v)| n.saturating_add(k.len()).saturating_add(v.len()));
+                            let extra = [&ctx.last_agent_output,&ctx.last_stdout,&ctx.last_stderr,&ctx.last_custom_output,&ctx.last_http_response,&ctx.last_memory,&ctx.last_rag_context,&ctx.last_git_diff,&ctx.last_judge_reason,&ctx.current_item].iter().fold(0usize, |n,v| n.saturating_add(v.len()));
+                            *saved = if size.saturating_add(extra) <= 4 * 1024 * 1024 { Some(LastRunSnapshot::from_ctx(&ctx)) } else { None };
+                        }
+                    }
+                }
                 current_id = find_next_node(&graph.edges, &node.id, &out_port);
             }
             NodeStepOutcome::Finish(outcome, summary) => {
@@ -2684,6 +2728,7 @@ async fn run_node(
                 sub_emitter,
                 depth + 1,
                 None,
+                None,
             )
             .await;
 
@@ -2810,6 +2855,7 @@ async fn run_node(
                         cancel_clone,
                         sub_emitter,
                         depth + 1,
+                        None,
                         None,
                     )
                     .await;
@@ -5113,6 +5159,7 @@ mod tests {
             emitter,
             0,
             Some("val".into()),
+            None,
         )
         .await;
 
