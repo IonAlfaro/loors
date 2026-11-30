@@ -212,7 +212,40 @@ pub struct LlamaCppManager {
     admission: Arc<Mutex<()>>,
     leases: Arc<RwLock<()>>,
     active: Arc<Mutex<Option<ActiveRuntime>>>,
-    client: reqwest::Client,
+}
+
+// The embedded runtime is a loopback-only service. Never send local prompts
+// or tool payloads through an environment proxy or follow HTTP redirects.
+fn build_local_client() -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .read_timeout(Duration::from_secs(300))
+        .build()
+}
+
+fn local_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT.get_or_init(|| build_local_client().map_err(|e| format!("Cannot initialize local HTTP client: {e}")))
+        .as_ref().map_err(Clone::clone)
+}
+
+async fn bounded_http_error(mut response: reqwest::Response) -> String {
+    const LIMIT: usize = 8192;
+    let mut bytes = Vec::new();
+    while bytes.len() < LIMIT {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let count = (LIMIT - bytes.len()).min(chunk.len());
+                bytes.extend_from_slice(&chunk[..count]);
+            }
+            _ => break,
+        }
+    }
+    let mut message = String::from_utf8_lossy(&bytes).into_owned();
+    if bytes.len() == LIMIT { message.push_str(" [truncated]"); }
+    message
 }
 
 impl LlamaCppManager {
@@ -314,6 +347,7 @@ impl LlamaCppManager {
         cancel: Option<&Arc<AtomicBool>>,
     ) -> Result<u16, String> {
         check_load_cancel(cancel)?;
+        let client = local_client()?;
         let extra_args = validated_extra_args(&config.extra_args)?;
         // Acquire shared file locks before checking paths and keep them while
         // llama.cpp has the model mapped. Deletion/replacement uses exclusive locks.
@@ -533,7 +567,7 @@ impl LlamaCppManager {
             }
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() { break; }
-            let response = wait_or_cancel(self.client.get(&health_url)
+            let response = wait_or_cancel(client.get(&health_url)
                 .timeout(remaining.min(Duration::from_secs(2))).send(), cancel).await;
             match response {
                 Err(_) => break,
@@ -642,7 +676,8 @@ impl LlamaCppManager {
             return None;
         }
         let base = format!("http://127.0.0.1:{port}");
-        let formatted: Value = self.client
+        let client = local_client().ok()?;
+        let formatted: Value = client
             .post(format!("{base}/apply-template"))
             .timeout(Duration::from_secs(5))
             .json(body)
@@ -650,7 +685,7 @@ impl LlamaCppManager {
             .error_for_status().ok()?
             .json().await.ok()?;
         let prompt = formatted["prompt"].as_str()?;
-        let tokenized: Value = self.client
+        let tokenized: Value = client
             .post(format!("{base}/tokenize"))
             .timeout(Duration::from_secs(5))
             .json(&json!({ "content": prompt, "add_special": true }))
@@ -759,7 +794,7 @@ impl LlamaCppManager {
         };
 
         let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
-        let send_fut = self.client.post(&url).json(&body).send();
+        let send_fut = local_client()?.post(&url).json(&body).send();
         let resp = if let Some(flag) = cancel {
             tokio::select! {
                 r = send_fut => r.map_err(|e| format!("Error conectando con llama-server embebido: {e}"))?,
@@ -775,7 +810,9 @@ impl LlamaCppManager {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_body = resp.text().await.unwrap_or_default();
+            let err_body = wait_or_cancel(tokio::time::timeout(
+                Duration::from_secs(5), bounded_http_error(resp)), cancel).await?
+                .unwrap_or_else(|_| "Error response body timed out".to_owned());
             return Err(format!("llama-server devolvió HTTP {status}: {err_body}"));
         }
 
@@ -980,6 +1017,24 @@ fn pick_free_port() -> Result<u16, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn local_http_client_does_not_follow_redirects() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request).await.unwrap();
+            socket.write_all(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{addr}/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        });
+        let response = build_local_client().unwrap()
+            .post(format!("http://{addr}/v1/chat/completions"))
+            .body("local-only").timeout(Duration::from_secs(5)).send().await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
+        server.await.unwrap();
+    }
 
     #[test]
     fn stderr_buffer_limits_unterminated_lines_and_retains_recent_errors() {
