@@ -104,7 +104,7 @@ pub(super) fn macos_key(dir: &std::path::Path, create: bool) -> Result<[u8; 32],
 }
 
 #[cfg(target_os = "linux")]
-fn linux_secret_operation(account: &str, secret: Option<String>) -> Result<String, String> {
+fn linux_secret_operation(account: &str, secret: Option<String>, remove: bool) -> Result<String, String> {
     let binary = ["/usr/bin/secret-tool", "/bin/secret-tool", "/run/current-system/sw/bin/secret-tool"]
         .into_iter().find(|p| std::path::Path::new(p).is_file())
         .ok_or("Linux session encryption requires a running Secret Service and libsecret")?;
@@ -118,13 +118,14 @@ fn linux_secret_operation(account: &str, secret: Option<String>) -> Result<Strin
             for name in ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "HOME", "LANG", "DISPLAY", "WAYLAND_DISPLAY"] {
                 if let Some(value) = std::env::var_os(name) { cmd.env(name, value); }
             }
-            if secret.is_some() { cmd.args(["store", "--label=Loors session encryption"]); }
+            if remove { cmd.arg("clear"); }
+            else if secret.is_some() { cmd.args(["store", "--label=Loors session encryption"]); }
             else { cmd.arg("lookup"); }
             cmd.args(["application", "loors", "purpose", "session-encryption-v1", "key-id", &account]);
             let output = crate::tools::commands::bounded_output_with_input(&mut cmd, 10, secret.as_deref().map(str::as_bytes)).await
                 .map_err(|_| "Secret Service unavailable or timed out")?;
             if !output.status.success() { return Err("Secret Service rejected session key operation"); }
-            if secret.is_some() { return Ok(String::new()); }
+            if remove || secret.is_some() { return Ok(String::new()); }
             let value = String::from_utf8(output.stdout).map_err(|_| "Invalid session key encoding")?;
             Ok(value.trim_end_matches(['\r', '\n']).to_owned())
         }).map_err(str::to_owned)
@@ -147,7 +148,7 @@ pub(super) fn linux_key(dir: &std::path::Path, create: bool) -> Result<[u8; 32],
             if account.len() != 32 || !account.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err("Invalid session key reference".into());
             }
-            let value = linux_secret_operation(&account, None)?;
+            let value = linux_secret_operation(&account, None, false)?;
             return hex::decode(value).map_err(|_| "Invalid session key encoding")?
                 .try_into().map_err(|_| "Invalid session key size".into());
         },
@@ -172,14 +173,31 @@ pub(super) fn linux_key(dir: &std::path::Path, create: bool) -> Result<[u8; 32],
     getrandom::fill(&mut key).map_err(|_| "Cannot generate session key")?;
     let account = hex::encode(id);
     let encoded = hex::encode(key);
-    linux_secret_operation(&account, Some(encoded.clone()))?;
-    if linux_secret_operation(&account, None)? != encoded {
-        return Err("Secret Service session key verification failed".into());
-    }
+    // Prepare the reference before touching the native store. If installation
+    // fails, remove only this newly generated credential, never an old key.
     let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| "Cannot create session key reference")?;
     tmp.write_all(account.as_bytes()).and_then(|_| tmp.as_file().sync_all())
         .map_err(|_| "Cannot persist session key reference")?;
-    tmp.persist_noclobber(&reference).map_err(|_| "Cannot install session key reference")?;
+    let install = (|| -> Result<(), String> {
+        linux_secret_operation(&account, Some(encoded.clone()), false)?;
+        if linux_secret_operation(&account, None, false)? != encoded {
+            return Err("Secret Service session key verification failed".into());
+        }
+        tmp.persist_noclobber(&reference).map_err(|_| "Cannot install session key reference")?;
+        Ok(())
+    })();
+    if let Err(error) = install {
+        // If a reference may already exist, preserve the key rather than
+        // risk making an installed reference unusable.
+        if matches!(std::fs::symlink_metadata(&reference),
+            Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) {
+            if linux_secret_operation(&account, None, true).is_err() {
+                return Err(format!("{error}; cleanup of new credential could not be confirmed"));
+            }
+        }
+        return Err(error);
+    }
+    // After publication never remove the key, even if directory sync fails.
     super::sync_session_directory(dir)?;
     Ok(key)
 }
