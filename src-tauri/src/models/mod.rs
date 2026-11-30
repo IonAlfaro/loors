@@ -563,7 +563,15 @@ where
     }
 
 
-    let url = format!("https://huggingface.co/{repo_id}/resolve/{revision}/{filename}");
+    let mut url = reqwest::Url::parse("https://huggingface.co/")
+        .map_err(|e| e.to_string())?;
+    {
+        let mut segments = url.path_segments_mut().map_err(|_| "Invalid Hugging Face URL")?;
+        segments.pop_if_empty();
+        segments.extend(repo_id.split('/'));
+        segments.push("resolve").push(revision);
+        segments.extend(filename.split('/'));
+    }
     on_progress(ModelDownloadEvent {
         repo_id: repo_id.to_string(),
         filename: filename.to_string(),
@@ -636,7 +644,7 @@ where
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
 
     let response = tokio::select! {
-        response = client.get(&url).send() => response,
+        response = client.get(url).send() => response,
         _ = wait_for_download_cancel(&cancel) => {
             on_progress(ModelDownloadEvent {
                 repo_id: repo_id.to_owned(), filename: filename.to_owned(),
