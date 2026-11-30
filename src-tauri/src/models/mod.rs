@@ -481,6 +481,12 @@ async fn verify_cached_gguf(
     Ok(read == size && format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(hash))
 }
 
+async fn wait_for_download_cancel(cancel: &AtomicBool) {
+    while !cancel.load(Ordering::SeqCst) {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
 async fn download_single_gguf<F>(
     repo_id: &str,
     revision: &str,
@@ -576,7 +582,19 @@ where
         .build()
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
 
-    let resp = match client.get(&url).send().await {
+    let response = tokio::select! {
+        response = client.get(&url).send() => response,
+        _ = wait_for_download_cancel(&cancel) => {
+            on_progress(ModelDownloadEvent {
+                repo_id: repo_id.to_owned(), filename: filename.to_owned(),
+                downloaded_bytes: 0, total_bytes: expected_size, percent: None,
+                speed_bps: None, saved_path: None, stage: "cancelled".into(),
+                message: "Descarga cancelada por el usuario.".into(),
+            });
+            return Err("Descarga cancelada por el usuario.".into());
+        }
+    };
+    let resp = match response {
         Ok(r) => match r.error_for_status() {
             Ok(ok) => ok,
             Err(e) => {
@@ -626,7 +644,19 @@ where
     let mut last_reported_at = Instant::now();
     let started_at = Instant::now();
 
-    while let Some(chunk) = stream.next().await {
+    loop {
+        let chunk = tokio::select! {
+            chunk = stream.next() => match chunk { Some(chunk) => chunk, None => break },
+            _ = wait_for_download_cancel(&cancel) => {
+                on_progress(ModelDownloadEvent {
+                    repo_id: repo_id.to_owned(), filename: filename.to_owned(),
+                    downloaded_bytes: downloaded, total_bytes: total, percent: None,
+                    speed_bps: None, saved_path: None, stage: "cancelled".into(),
+                    message: "Descarga cancelada por el usuario.".into(),
+                });
+                return Err("Descarga cancelada por el usuario.".into());
+            }
+        };
         if cancel.load(Ordering::SeqCst) {
             drop(file);
             let _ = fs::remove_file(&part_path);
