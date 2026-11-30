@@ -213,6 +213,63 @@ pub fn save_cloud_providers(providers: &[CloudProviderConfig]) -> Result<(), Str
     save_cloud_providers_to(&providers_config_path(), providers)
 }
 
+pub(crate) const RETAINED_API_KEY: &str = "__LOORS_SECRET_REDACTED__";
+
+// Expose only a presence marker, never the secret or the credential identifier.
+pub fn public_cloud_providers() -> Vec<CloudProviderConfig> {
+    let mut providers = load_cloud_providers();
+    for p in &mut providers {
+        if !p.api_key.is_empty() || !p.api_key_store.is_empty() {
+            p.api_key = RETAINED_API_KEY.into();
+        }
+        p.api_key_store.clear();
+    }
+    providers
+}
+
+fn restore_public_provider(p: &mut CloudProviderConfig, previous: &[CloudProviderConfig]) -> Result<(), String> {
+    if p.api_key == RETAINED_API_KEY {
+        let old = previous.iter().find(|old| old.id == p.id).ok_or("No saved credential for this provider")?;
+        if p.base_url != old.base_url || p.kind != old.kind {
+            return Err("Enter a new API key after changing the provider URL or API type".into());
+        }
+        p.api_key = old.api_key.clone();
+        p.api_key_is_ref = old.api_key_is_ref;
+        p.api_key_store = old.api_key_store.clone();
+    } else {
+        // A new key or an explicitly empty field replaces the previous key.
+        // Never accept a credential-store reference identifier from the UI.
+        p.api_key_is_ref = false;
+        p.api_key_store.clear();
+        if p.api_key.starts_with("keyring:") {
+            return Err("Enter an API key, not an internal credential reference".into());
+        }
+    }
+    Ok(())
+}
+
+pub fn save_public_cloud_providers(providers: &[CloudProviderConfig]) -> Result<(), String> {
+    let _ = load_cloud_providers();
+    let _guard = PROVIDER_CONFIG_WRITE_LOCK.lock().map_err(|_| "Provider configuration lock unavailable")?;
+    let path = providers_config_path();
+    let previous = load_cloud_providers_from(&path);
+    let mut restored = providers.to_vec();
+    let mut ids = std::collections::HashSet::new();
+    for p in &mut restored {
+        if !ids.insert(p.id.clone()) { return Err("Duplicate provider identifier".into()); }
+        restore_public_provider(p, &previous)?;
+    }
+    save_cloud_providers_unlocked(&path, &restored)
+}
+
+pub async fn fetch_public_provider_models(mut provider: CloudProviderConfig) -> Result<Vec<String>, String> {
+    let previous = tokio::task::spawn_blocking(load_cloud_providers).await
+        .map_err(|_| "Cannot load provider credentials")?;
+    restore_public_provider(&mut provider, &previous)?;
+    fetch_provider_models(&provider).await
+}
+
+
 // Bind credentials to a specific provider and endpoint. Reusing a keyring
 // reference after a URL change must never send the stored key to the new host.
 fn provider_credential_binding(provider: &CloudProviderConfig) -> String {
@@ -1425,6 +1482,23 @@ mod credential_persistence_tests {
         let reference = format!("keyring:loors-v1:{}:{}", provider_credential_binding(&provider), "a".repeat(32));
         assert!(windows_credential_manager("keyring:invalid", None).is_err());
         assert!(windows_credential_manager(&reference, Some(&"x".repeat(4096))).is_err());
+    }
+
+    #[test]
+    fn public_credential_marker_preserves_key_only_for_same_endpoint() {
+        let mut old = default_providers().remove(0);
+        old.api_key = "example-existing-key".into();
+        let mut edited = old.clone();
+        edited.api_key = RETAINED_API_KEY.into();
+        edited.base_url = "https://different.example/v1".into();
+        assert!(restore_public_provider(&mut edited, &[old.clone()]).is_err());
+        edited.base_url = old.base_url.clone();
+        restore_public_provider(&mut edited, &[old.clone()]).unwrap();
+        assert_eq!(edited.api_key, old.api_key);
+        edited.api_key.clear();
+        restore_public_provider(&mut edited, &[old]).unwrap();
+        assert!(edited.api_key_store.is_empty());
+        assert!(!edited.api_key_is_ref);
     }
 
     #[test]
