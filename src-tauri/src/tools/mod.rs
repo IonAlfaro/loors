@@ -1195,7 +1195,7 @@ async fn isolated_mutate_text(workspace: &str, rel: &str, operation: &str, old: 
     let payload = serde_json::to_vec(&json!({"path": rel, "operation": operation, "old": old, "new": new}))
         .map_err(|e| e.to_string())?;
     const HELPER: &str = r#"
-import json, os, stat, sys, secrets
+import json, os, stat, sys, secrets, hashlib
 MAX = 2 * 1024 * 1024
 data = json.loads(sys.stdin.buffer.read(4 * 1024 * 1024 + 1))
 parts = data["path"].split("/")
@@ -1250,7 +1250,11 @@ try:
             raise ValueError("temporary file changed")
         os.replace(temp, name, src_dir_fd=parent, dst_dir_fd=parent)
         temp = None
-    elif data["operation"] == "delete":
+    elif data["operation"] in ("delete", "undo_create"):
+        if data["operation"] == "undo_create":
+            expected = "sha256:" + hashlib.sha256(content).hexdigest()
+            if not secrets.compare_digest(expected, data["old"]):
+                raise ValueError("file changed after creation")
         current, current_bytes = snapshot()
         if identity(original) != identity(current) or content != current_bytes:
             raise ValueError("file changed before removal")
@@ -1274,6 +1278,27 @@ finally:
         return Err("Isolated mutation failed: file unavailable, changed, ambiguous, or sandbox dependency missing".into());
     }
     Ok(())
+}
+
+// The existing desktop/headless Undo APIs are synchronous. Run the bounded
+// asynchronous sandbox command on its own runtime, not on the caller runtime.
+#[cfg(target_os = "linux")]
+pub(crate) fn undo_isolated_creation(workspace: &str, rel: &str, expected: &str) -> Result<(), String> {
+    if !commands::isolated_tools_required() {
+        return Err("Isolated undo requires the restrictive policy".into());
+    }
+    let digest = expected.strip_prefix("sha256:").ok_or("Invalid undo fingerprint")?;
+    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid undo fingerprint".into());
+    }
+    let workspace = workspace.to_owned();
+    let rel = rel.to_owned();
+    let expected = expected.to_owned();
+    std::thread::Builder::new().name("loors-isolated-undo".into()).spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all()
+            .build().map_err(|e| e.to_string())?;
+        runtime.block_on(isolated_mutate_text(&workspace, &rel, "undo_create", &expected, ""))
+    }).map_err(|e| e.to_string())?.join().map_err(|_| "Isolated undo worker failed".to_string())?
 }
 
 // Publish a new file atomically without following an existing destination.
