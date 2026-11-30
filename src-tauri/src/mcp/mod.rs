@@ -79,6 +79,7 @@ pub struct McpSession {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: u64,
+    terminated: bool,
     configured_tools: Vec<String>,
     discovered_tools: std::collections::HashSet<String>,
 }
@@ -157,6 +158,7 @@ impl McpSession {
             stdin,
             stdout: BufReader::new(stdout),
             next_id: 1,
+            terminated: false,
             configured_tools: config.allowed_tools.clone(),
             discovered_tools: std::collections::HashSet::new(),
         };
@@ -255,6 +257,7 @@ impl McpSession {
     }
 
     async fn send_message(&mut self, msg: Value) -> Result<(), String> {
+        if self.terminated { return Err("MCP session has terminated; reconnect required".into()); }
         let line = format!("{}\n", msg);
         if line.len() > 2 * 1024 * 1024 { return Err("MCP request exceeds size limit".into()); }
         let result = tokio::time::timeout(Duration::from_secs(10), async {
@@ -271,6 +274,9 @@ impl McpSession {
     }
 
     fn terminate(&mut self) {
+        if self.terminated { return; }
+        self.terminated = true;
+        self.discovered_tools.clear();
         #[cfg(unix)]
         {
             let group = std::mem::replace(&mut self.process_group, McpProcessGroup(None));
