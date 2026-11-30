@@ -711,7 +711,7 @@ mod windows_appcontainer {
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::Security::{
         FreeSid, GetTokenInformation, PSID, SECURITY_CAPABILITIES, TOKEN_QUERY,
-        TokenIsAppContainer,
+        TokenIsAppContainer, TokenAppContainerSid, TOKEN_APPCONTAINER_INFORMATION, EqualSid,
     };
     use windows_sys::Win32::Security::Isolation::{
         CreateAppContainerProfile, DeleteAppContainerProfile,
@@ -814,7 +814,7 @@ mod windows_appcontainer {
     }
 
     // Call on a suspended child before permitting the primary thread to run.
-    pub(super) fn verify_appcontainer_token(process: &OwnedHandle) -> io::Result<()> {
+    fn verify_appcontainer_token(process: &OwnedHandle, profile: &Profile) -> io::Result<()> {
         let mut raw: HANDLE = null_mut();
         if unsafe { OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut raw) } == 0 {
             return Err(io::Error::last_os_error());
@@ -832,12 +832,123 @@ mod windows_appcontainer {
         if enabled != 1 || returned != std::mem::size_of::<u32>() as u32 {
             return Err(io::Error::other("Process is not running under an AppContainer token"));
         }
+        let mut bytes = 0u32;
+        unsafe { GetTokenInformation(token.as_raw_handle(), TokenAppContainerSid, null_mut(), 0, &mut bytes); }
+        if bytes < std::mem::size_of::<TOKEN_APPCONTAINER_INFORMATION>() as u32 || bytes > 65536 {
+            return Err(io::Error::other("Invalid AppContainer SID buffer size"));
+        }
+        let mut storage = vec![0usize; (bytes as usize).div_ceil(std::mem::size_of::<usize>())];
+        if unsafe { GetTokenInformation(token.as_raw_handle(), TokenAppContainerSid,
+            storage.as_mut_ptr().cast(), bytes, &mut returned) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let info = unsafe { &*storage.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>() };
+        if info.TokenAppContainer.is_null() || unsafe { EqualSid(info.TokenAppContainer, profile.sid) } == 0 {
+            return Err(io::Error::other("Unexpected AppContainer identity"));
+        }
         Ok(())
+    }
+
+    // First launch stage: no inherited handles, no inherited environment,
+    // no project access. This is intentionally not wired to agent commands.
+    pub(super) struct ContainedProcess {
+        job: Option<super::WindowsJob>,
+        process: OwnedHandle,
+        _profile: Profile,
+    }
+
+    impl ContainedProcess {
+        pub(super) fn launch(executable: &std::path::Path, command_line: &str,
+            directory: &std::path::Path) -> io::Result<Self> {
+            use std::os::windows::ffi::OsStrExt;
+            use windows_sys::Win32::System::Threading::{
+                CreateProcessW, PROCESS_INFORMATION, STARTUPINFOEXW,
+                CREATE_SUSPENDED, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
+                EXTENDED_STARTUPINFO_PRESENT, ResumeThread, TerminateProcess,
+            };
+            use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+            fn wide(value: &std::ffi::OsStr) -> io::Result<Vec<u16>> {
+                let mut result: Vec<u16> = value.encode_wide().collect();
+                if result.contains(&0) || result.len() >= 32767 {
+                    return Err(io::Error::other("Invalid process launch string"));
+                }
+                result.push(0);
+                Ok(result)
+            }
+            if !executable.is_absolute() || !directory.is_absolute() || !executable.is_file() || !directory.is_dir() {
+                return Err(io::Error::other("Expected absolute executable and working directory"));
+            }
+            let app = wide(executable.as_os_str())?;
+            let cwd = wide(directory.as_os_str())?;
+            let mut line = wide(std::ffi::OsStr::new(command_line))?;
+            let profile = Profile::create()?;
+            let job = super::WindowsJob::new()?;
+            let attrs = profile.attributes()?;
+            let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+            startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+            startup.lpAttributeList = attrs.as_ptr();
+            let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+            // An explicit empty Unicode environment prevents inheriting secrets.
+            let environment = [0u16; 2];
+            let ok = unsafe { CreateProcessW(app.as_ptr(), line.as_mut_ptr(), null(), null(), 0,
+                CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                environment.as_ptr().cast(), cwd.as_ptr(), &startup.StartupInfo, &mut info) };
+            if ok == 0 { return Err(io::Error::last_os_error()); }
+            let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
+            let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
+            let prepared = verify_appcontainer_token(&process, &profile).and_then(|_| {
+                if unsafe { AssignProcessToJobObject(job.0.as_raw_handle(), process.as_raw_handle()) } == 0 {
+                    Err(io::Error::last_os_error())
+                } else { Ok(()) }
+            });
+            if let Err(error) = prepared {
+                unsafe { TerminateProcess(process.as_raw_handle(), 1); }
+                return Err(error);
+            }
+            if unsafe { ResumeThread(thread.as_raw_handle()) } != 1 {
+                unsafe { TerminateProcess(process.as_raw_handle(), 1); }
+                return Err(io::Error::other("Unexpected AppContainer thread suspension state"));
+            }
+            drop(attrs);
+            Ok(Self { job: Some(job), process, _profile: profile })
+        }
+
+        pub(super) fn wait(&self, milliseconds: u32) -> io::Result<Option<u32>> {
+            use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+            use windows_sys::Win32::System::Threading::{WaitForSingleObject, GetExitCodeProcess};
+            match unsafe { WaitForSingleObject(self.process.as_raw_handle(), milliseconds) } {
+                WAIT_TIMEOUT => Ok(None),
+                WAIT_OBJECT_0 => {
+                    let mut code = 0;
+                    if unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &mut code) } == 0 {
+                        Err(io::Error::last_os_error())
+                    } else { Ok(Some(code)) }
+                }
+                _ => Err(io::Error::last_os_error()),
+            }
+        }
+    }
+
+    impl Drop for ContainedProcess {
+        fn drop(&mut self) {
+            // Close the kill-on-close job before removing the profile.
+            drop(self.job.take());
+            let _ = self.wait(5000);
+        }
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        #[ignore = "requires a Windows user profile with AppContainer support"]
+        fn contained_process_runs_with_verified_token_and_job() {
+            let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot")).join("System32");
+            let cmd = system.join("cmd.exe");
+            let child = ContainedProcess::launch(&cmd, "cmd.exe /d /c exit 37", &system).expect("launch AppContainer");
+            assert_eq!(child.wait(15000).unwrap(), Some(37));
+        }
 
         #[test]
         #[ignore = "requires a Windows user profile with AppContainer support"]
