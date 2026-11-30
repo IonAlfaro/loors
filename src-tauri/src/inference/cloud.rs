@@ -182,19 +182,25 @@ static PROVIDER_CONFIG_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(
 
 pub fn load_cloud_providers() -> Vec<CloudProviderConfig> {
     let path = providers_config_path();
-    // Migrate once per process, under the same lock used for settings writes.
-    // Never replace the old file unless every credential has been stored and verified.
-    static MIGRATION: std::sync::Once = std::sync::Once::new();
-    MIGRATION.call_once(|| {
-        let Ok(_guard) = PROVIDER_CONFIG_WRITE_LOCK.lock() else { return; };
-        let Ok(raw) = read_provider_config(&path) else { return; };
-        let Ok(providers) = serde_json::from_str::<Vec<CloudProviderConfig>>(&raw) else { return; };
-        if providers.iter().any(|p| !p.api_key.is_empty()) {
-            if save_cloud_providers_unlocked(&path, &providers).is_err() {
-                eprintln!("Loors: credential migration could not complete; existing configuration preserved. Check the system credential store.");
+    // Retry transient native-store failures, but avoid repeated prompts
+    // and expensive credential operations on every inference request.
+    static LAST_ATTEMPT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    if let Ok(mut last) = LAST_ATTEMPT.try_lock() {
+        if last.is_none_or(|attempt| attempt.elapsed() >= Duration::from_secs(60)) {
+            if let Ok(_guard) = PROVIDER_CONFIG_WRITE_LOCK.lock() {
+                if let Ok(raw) = read_provider_config(&path) {
+                    if let Ok(providers) = serde_json::from_str::<Vec<CloudProviderConfig>>(&raw) {
+                        if providers.iter().any(|p| !p.api_key.is_empty()) {
+                            if save_cloud_providers_unlocked(&path, &providers).is_err() {
+                                eprintln!("Loors: credential migration could not complete; existing configuration preserved. Check the system credential store.");
+                            }
+                        }
+                    }
+                }
+                *last = Some(std::time::Instant::now());
             }
         }
-    });
+    }
     load_cloud_providers_from(&path)
 }
 
