@@ -261,6 +261,7 @@ pub struct RuntimeMemorySample {
     pub virtual_bytes: u64,
     pub amd_gpu_memory: Option<crate::hardware::AmdProcessMemory>,
     pub nvidia_gpu_memory: Vec<crate::hardware::NvidiaProcessMemory>,
+    pub windows_gpu_memory: Vec<crate::hardware::WindowsGpuProcessMemory>,
     pub context_size: u32,
     pub peaks: RuntimeMemoryPeaks,
 }
@@ -274,18 +275,28 @@ pub struct RuntimeMemoryPeaks {
     pub amd_vram_bytes: Option<u64>,
     pub amd_gtt_bytes: Option<u64>,
     pub nvidia_bytes_by_uuid: BTreeMap<String, u64>,
+    pub windows_gpu_by_adapter: BTreeMap<String, crate::hardware::WindowsGpuProcessMemory>,
 }
 
 impl RuntimeMemoryPeaks {
     fn observe(&mut self, resident: u64, virtual_bytes: u64,
         amd: Option<&crate::hardware::AmdProcessMemory>,
-        nvidia: &[crate::hardware::NvidiaProcessMemory]) {
+        nvidia: &[crate::hardware::NvidiaProcessMemory],
+        windows: &[crate::hardware::WindowsGpuProcessMemory]) {
         self.sample_count = self.sample_count.saturating_add(1);
         self.resident_bytes = self.resident_bytes.max(resident);
         self.virtual_bytes = self.virtual_bytes.max(virtual_bytes);
         if let Some(amd) = amd {
             self.amd_vram_bytes = self.amd_vram_bytes.max(amd.vram_bytes);
             self.amd_gtt_bytes = self.amd_gtt_bytes.max(amd.gtt_bytes);
+        }
+        for gpu in windows {
+            if let Some(peak) = self.windows_gpu_by_adapter.get_mut(&gpu.adapter_id) {
+                peak.dedicated_bytes = peak.dedicated_bytes.max(gpu.dedicated_bytes);
+                peak.shared_bytes = peak.shared_bytes.max(gpu.shared_bytes);
+            } else if self.windows_gpu_by_adapter.len() < 64 {
+                self.windows_gpu_by_adapter.insert(gpu.adapter_id.clone(), gpu.clone());
+            }
         }
         for gpu in nvidia {
             let Some(bytes) = gpu.used_bytes else { continue; };
@@ -969,7 +980,8 @@ impl LlamaCppManager {
                 let measured = tokio::task::spawn_blocking(move || {
                     let memory = sample_process_memory(pid)?;
                     Some((memory, crate::hardware::amd_process_memory(pid),
-                        crate::hardware::nvidia_process_memory(pid)))
+                        crate::hardware::nvidia_process_memory(pid),
+                        crate::hardware::windows_gpu_process_memory(pid)))
                 }).await.ok().flatten();
                 let Some(active) = weak.upgrade() else { break; };
                 {
@@ -977,12 +989,12 @@ impl LlamaCppManager {
                     let Some(runtime) = guard.as_mut() else { break; };
                     if !Arc::ptr_eq(&runtime.identity, &identity) || runtime.child.id() != Some(pid)
                         || !matches!(runtime.child.try_wait(), Ok(None)) { break; }
-                    if let Some(((resident_bytes, virtual_bytes), amd_gpu_memory, nvidia_gpu_memory)) = measured {
+                    if let Some(((resident_bytes, virtual_bytes), amd_gpu_memory, nvidia_gpu_memory, windows_gpu_memory)) = measured {
                         runtime.memory_history.peaks.observe(resident_bytes, virtual_bytes,
-                            amd_gpu_memory.as_ref(), &nvidia_gpu_memory);
+                            amd_gpu_memory.as_ref(), &nvidia_gpu_memory, &windows_gpu_memory);
                         runtime.memory_history.latest = Some((tokio::time::Instant::now(), RuntimeMemorySample {
                             model_path: runtime.config.model_path.clone(), pid, resident_bytes,
-                            virtual_bytes, amd_gpu_memory, nvidia_gpu_memory,
+                            virtual_bytes, amd_gpu_memory, nvidia_gpu_memory, windows_gpu_memory,
                             context_size: runtime.config.context_size,
                             peaks: runtime.memory_history.peaks.clone(),
                         }));
@@ -1837,17 +1849,23 @@ mod tests {
         let mut peaks = RuntimeMemoryPeaks::default();
         let amd = crate::hardware::AmdProcessMemory { vram_bytes: Some(20), gtt_bytes: Some(0) };
         let gpu = |bytes| crate::hardware::NvidiaProcessMemory { gpu_uuid: "GPU-test".into(), used_bytes: bytes };
-        peaks.observe(100, 200, Some(&amd), &[gpu(Some(80))]);
-        peaks.observe(90, 300, None, &[gpu(None)]);
+        let win = |dedicated, shared| crate::hardware::WindowsGpuProcessMemory {
+            adapter_id: "luid_0x0_0x1_phys_0".into(), dedicated_bytes: dedicated, shared_bytes: shared,
+        };
+        peaks.observe(100, 200, Some(&amd), &[gpu(Some(80))], &[win(Some(90), Some(5))]);
+        peaks.observe(90, 300, None, &[gpu(None)], &[win(None, Some(10))]);
         peaks.observe(120, 250, Some(&crate::hardware::AmdProcessMemory {
             vram_bytes: Some(10), gtt_bytes: Some(40),
-        }), &[gpu(Some(60))]);
+        }), &[gpu(Some(60))], &[]);
         assert_eq!(peaks.sample_count, 3);
         assert_eq!(peaks.resident_bytes, 120);
         assert_eq!(peaks.virtual_bytes, 300);
         assert_eq!(peaks.amd_vram_bytes, Some(20));
         assert_eq!(peaks.amd_gtt_bytes, Some(40));
         assert_eq!(peaks.nvidia_bytes_by_uuid.get("GPU-test"), Some(&80));
+        let windows = &peaks.windows_gpu_by_adapter["luid_0x0_0x1_phys_0"];
+        assert_eq!(windows.dedicated_bytes, Some(90));
+        assert_eq!(windows.shared_bytes, Some(10));
         assert_eq!(RuntimeMemoryHistory::default().peaks.sample_count, 0);
     }
 

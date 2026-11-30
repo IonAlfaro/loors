@@ -37,6 +37,12 @@ const DEFAULT_PROFILE: ModelTuningProfile = {
 
 const KV_TYPES = ["f16", "q8_0", "q5_0", "q4_0", "iq4_nl"];
 
+interface WindowsGpuMemory {
+  adapterId: string;
+  dedicatedBytes: number | null;
+  sharedBytes: number | null;
+}
+
 interface RuntimeMemorySample {
   modelPath: string;
   pid: number;
@@ -44,6 +50,7 @@ interface RuntimeMemorySample {
   virtualBytes: number;
   amdGpuMemory?: { vramBytes: number | null; gttBytes: number | null } | null;
   nvidiaGpuMemory?: { gpuUuid: string; usedBytes: number | null }[];
+  windowsGpuMemory?: WindowsGpuMemory[];
   contextSize: number;
   peaks?: {
     sampleCount: number;
@@ -52,6 +59,7 @@ interface RuntimeMemorySample {
     amdVramBytes: number | null;
     amdGttBytes: number | null;
     nvidiaBytesByUuid: Record<string, number>;
+    windowsGpuByAdapter?: Record<string, WindowsGpuMemory>;
   };
 }
 
@@ -435,6 +443,18 @@ export function ModelTuningModal() {
                 {L("Compute-process memory reported by the driver. Windows WDDM and other configurations may not expose it.", "Memoria del proceso de cómputo comunicada por el controlador. Windows WDDM y otras configuraciones pueden no exponerla.")}
               </div>
             )}
+            {runtimeMemory?.modelPath === activePath && (runtimeMemory.windowsGpuMemory?.length ?? 0) > 0 && (
+              <div className="context-hint">
+                <strong>{L("Windows GPU process counters", "Contadores GPU por proceso de Windows")}</strong>
+                {runtimeMemory.windowsGpuMemory?.map((gpu) => (
+                  <div key={gpu.adapterId}>
+                    {gpu.adapterId}: {L("Dedicated", "Dedicada")} {gpu.dedicatedBytes == null ? "—" : `${(gpu.dedicatedBytes / 1073741824).toFixed(2)} GiB`}
+                    {" · "}{L("Shared", "Compartida")} {gpu.sharedBytes == null ? "—" : `${(gpu.sharedBytes / 1073741824).toFixed(2)} GiB`}
+                  </div>
+                ))}
+                {L("OS counters may overlap NVIDIA measurements and resident process memory. Do not add them.", "Los contadores del sistema pueden solaparse con las mediciones de NVIDIA y la memoria residente. No se suman.")}
+              </div>
+            )}
             {runtimeMemory?.modelPath === activePath && runtimeMemory.peaks && (
               <div className="context-hint">
                 <strong>{L("Observed peaks since runtime startup", "Picos observados desde el inicio del runtime")}</strong>
@@ -444,6 +464,10 @@ export function ModelTuningModal() {
                 {runtimeMemory.peaks.amdGttBytes != null && <div>AMD GTT: {(runtimeMemory.peaks.amdGttBytes / 1073741824).toFixed(2)} GiB</div>}
                 {Object.entries(runtimeMemory.peaks.nvidiaBytesByUuid).map(([uuid, bytes]) => (
                   <div key={uuid} title={uuid}>NVIDIA {uuid.slice(0, 20)}…: {(bytes / 1073741824).toFixed(2)} GiB</div>
+                ))}
+                {Object.values(runtimeMemory.peaks.windowsGpuByAdapter ?? {}).map((gpu) => (
+                  <div key={gpu.adapterId}>Windows {gpu.adapterId}: {L("Dedicated", "Dedicada")} {gpu.dedicatedBytes == null ? "—" : `${(gpu.dedicatedBytes / 1073741824).toFixed(2)} GiB`}
+                    {" · "}{L("Shared", "Compartida")} {gpu.sharedBytes == null ? "—" : `${(gpu.sharedBytes / 1073741824).toFixed(2)} GiB`}</div>
                 ))}
                 {runtimeMemory.peaks.sampleCount.toLocaleString()} {L("samples. Independent maxima, not simultaneous or additive. Short spikes may be missed.", "muestras. Máximos independientes, no simultáneos ni sumables. Pueden omitirse picos breves.")}
               </div>

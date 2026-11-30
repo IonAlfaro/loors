@@ -446,6 +446,62 @@ pub(crate) fn nvidia_process_memory(pid: u32) -> Vec<NvidiaProcessMemory> {
         .map_or_else(Vec::new, |stdout| parse_nvidia_process_memory(&stdout, pid))
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowsGpuProcessMemory {
+    pub adapter_id: String,
+    pub dedicated_bytes: Option<u64>,
+    pub shared_bytes: Option<u64>,
+}
+
+#[cfg(any(windows, test))]
+fn parse_windows_gpu_process_memory(stdout: &str, pid: u32) -> Vec<WindowsGpuProcessMemory> {
+    use std::collections::BTreeMap;
+    let prefix = format!("pid_{pid}_");
+    let mut devices: BTreeMap<String, WindowsGpuProcessMemory> = BTreeMap::new();
+    for line in stdout.lines() {
+        let mut columns = line.trim().split(',').map(str::trim);
+        let Some(id) = columns.next().and_then(|name| name.strip_prefix(&prefix)) else { continue; };
+        let fields: Vec<_> = id.split('_').collect();
+        if fields.len() != 5 || fields[0] != "luid" || fields[3] != "phys" ||
+            !fields[1..3].iter().all(|field| field.strip_prefix("0x")
+                .is_some_and(|hex| u32::from_str_radix(hex, 16).is_ok())) ||
+            fields[4].parse::<u32>().is_err() { continue; }
+        let dedicated_bytes = columns.next().and_then(|v| v.parse::<u64>().ok());
+        let shared_bytes = columns.next().and_then(|v| v.parse::<u64>().ok());
+        if columns.next().is_some() { continue; }
+        if devices.len() >= 64 && !devices.contains_key(id) { return Vec::new(); }
+        devices.entry(id.to_owned()).and_modify(|previous| {
+            // Duplicate counter instances are ambiguous, not additive.
+            previous.dedicated_bytes = None;
+            previous.shared_bytes = None;
+        }).or_insert(WindowsGpuProcessMemory { adapter_id: id.to_owned(), dedicated_bytes, shared_bytes });
+    }
+    devices.into_values().collect()
+}
+
+pub(crate) fn windows_gpu_process_memory(pid: u32) -> Vec<WindowsGpuProcessMemory> {
+    #[cfg(windows)]
+    {
+        // WMI property names are independent of localized PerfMon names.
+        // Only a numeric child PID is interpolated into the fixed query.
+        let script = format!(r#"
+$ErrorActionPreference = 'Stop'
+$rows = Get-CimInstance -ClassName Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory -Filter "Name LIKE 'pid_{pid}_%'" -Property Name,DedicatedUsage,SharedUsage
+foreach ($row in $rows) {{
+  [Console]::WriteLine(('{{0}},{{1}},{{2}}') -f $row.Name, $row.DedicatedUsage, $row.SharedUsage)
+}}
+"#);
+        let mut command = Command::new("powershell.exe");
+        command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+        command.creation_flags(CREATE_NO_WINDOW);
+        probe_output(&mut command, Duration::from_secs(3))
+            .map_or_else(Vec::new, |stdout| parse_windows_gpu_process_memory(&stdout, pid))
+    }
+    #[cfg(not(windows))]
+    { let _ = pid; Vec::new() }
+}
+
 fn largest_nvidia_free_vram() -> Option<u64> {
     let mut command = Command::new("nvidia-smi");
     command.args(["--query-gpu=memory.total,memory.free", "--format=csv,noheader,nounits"]);
@@ -578,6 +634,20 @@ mod memory_tests {
         std::fs::remove_dir_all(root.join("card0")).unwrap();
         std::fs::remove_dir_all(root.join("card1")).unwrap();
         assert_eq!(largest_linux_free_vram(root), Some(0));
+    }
+
+    #[test]
+    fn windows_gpu_memory_matches_exact_pid_and_preserves_unknowns() {
+        let rows = parse_windows_gpu_process_memory(
+            "pid_42_luid_0x00000000_0x00000001_phys_0,1024,2048\npid_420_luid_0x0_0x2_phys_0,99,99\npid_42_luid_0x0_0x3_phys_0,,0\npid_42_luid_0x0_0x4_phys_0,1,2\npid_42_luid_0x0_0x4_phys_0,1,2\n", 42);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].dedicated_bytes, Some(1024));
+        assert_eq!(rows[0].shared_bytes, Some(2048));
+        assert_eq!(rows[1].dedicated_bytes, None);
+        assert_eq!(rows[1].shared_bytes, Some(0));
+        assert_eq!(rows[2].dedicated_bytes, None);
+        assert_eq!(rows[2].shared_bytes, None);
+        assert!(parse_windows_gpu_process_memory("pid_42_bad,1,2", 42).is_empty());
     }
 
     #[test]
