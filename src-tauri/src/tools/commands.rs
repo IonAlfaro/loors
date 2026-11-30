@@ -5946,6 +5946,17 @@ mod windows_appcontainer {
         Ok(BrokerReply::Lifecycle(output, original.changes(after)?))
     }
 
+    fn validate_broker_exit(code: u32, reply: Option<BrokerReply>) -> io::Result<BrokerReply> {
+        match (code, reply) {
+            (0, Some(reply @ BrokerReply::Diagnostic(true))) |
+            (0, Some(reply @ BrokerReply::Execution(_))) |
+            (0, Some(reply @ BrokerReply::Proposals(_, _))) |
+            (0, Some(reply @ BrokerReply::Lifecycle(_, _))) => Ok(reply),
+            (1, Some(BrokerReply::Diagnostic(false))) => Err(io::Error::other("AppContainer broker operation failed")),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidData, "Broker exit status does not match reply")),
+        }
+    }
+
     fn decode_broker_reply(operation: BrokerOperation, reply: &[u8]) -> io::Result<BrokerReply> {
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid broker response");
         if reply == b"{\"version\":1,\"ok\":false}\n" { return Ok(BrokerReply::Diagnostic(false)); }
@@ -6443,14 +6454,7 @@ mod windows_appcontainer {
                 if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } == 0 {
                     break Err(io::Error::last_os_error());
                 }
-                break match (code, decoded.take()) {
-                    (0, Some(reply @ BrokerReply::Diagnostic(true))) |
-                    (0, Some(reply @ BrokerReply::Execution(_))) |
-                    (0, Some(reply @ BrokerReply::Proposals(_, _))) |
-                    (0, Some(reply @ BrokerReply::Lifecycle(_, _))) => Ok(reply),
-                    (1, Some(BrokerReply::Diagnostic(false))) => Err(io::Error::other("AppContainer broker operation failed")),
-                    _ => Err(io::Error::new(io::ErrorKind::InvalidData, "Broker exit status does not match reply")),
-                };
+                break validate_broker_exit(code, decoded.take());
             }
             if receiving_progress {
                 tokio::task::yield_now().await;
@@ -7626,6 +7630,26 @@ mod windows_appcontainer {
         }
 
         #[test]
+        fn broker_success_requires_matching_status_and_exact_frame() {
+            let decode = |bytes: &[u8]| decode_broker_reply(BrokerOperation::SelfTest, bytes);
+            let good = b"{\"version\":1,\"ok\":true}\n";
+            let failed = b"{\"version\":1,\"ok\":false}\n";
+            assert!(validate_broker_exit(0, Some(decode(good).unwrap())).is_ok());
+            assert!(matches!(validate_broker_exit(1, Some(decode(failed).unwrap())),
+                Err(ref error) if error.kind() == io::ErrorKind::Other));
+            for (code, bytes) in [(1, good.as_slice()), (0, failed.as_slice()), (2, good.as_slice())] {
+                assert!(matches!(validate_broker_exit(code, Some(decode(bytes).unwrap())),
+                    Err(ref error) if error.kind() == io::ErrorKind::InvalidData));
+            }
+            assert!(matches!(validate_broker_exit(0, None),
+                Err(ref error) if error.kind() == io::ErrorKind::InvalidData));
+            for bytes in [b"".as_slice(), b"{\"version\":2,\"ok\":true}\n".as_slice(),
+                b"{\"version\":1,\"ok\":true}\nextra".as_slice()] {
+                assert!(matches!(decode(bytes), Err(ref error) if error.kind() == io::ErrorKind::InvalidData));
+            }
+        }
+
+        #[test]
         fn typed_broker_frames_reject_unknown_version_operation_and_flags() {
             for op in [BrokerOperation::SelfTest, BrokerOperation::StagedReadTest, BrokerOperation::TransferReadTest, BrokerOperation::VerifySnapshot, BrokerOperation::ExecuteSnapshot, BrokerOperation::ExecuteAndPropose, BrokerOperation::ExecuteLifecycle] {
                 assert_eq!(BrokerOperation::parse(op.frame()).unwrap(), op);
@@ -7820,18 +7844,6 @@ pub(crate) fn windows_appcontainer_self_test() -> std::io::Result<()> {
 #[ignore = "requires a Windows user profile with AppContainer support"]
 fn windows_broker_fixed_diagnostic_succeeds() {
     windows_appcontainer_self_test().expect("AppContainer broker diagnostic");
-}
-
-// Strict response validation: the broker only emits these fixed version-one
-// frames. A successful process exit alone is never evidence of isolation.
-#[cfg(any(windows, test))]
-fn validate_broker_diagnostic_response(code: Option<i32>, bytes: &[u8]) -> std::io::Result<()> {
-    match (code, bytes) {
-        (Some(0), b"{\"version\":1,\"ok\":true}\n") => Ok(()),
-        (Some(1), b"{\"version\":1,\"ok\":false}\n") =>
-            Err(std::io::Error::other("AppContainer broker diagnostic failed")),
-        _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Invalid AppContainer broker response")),
-    }
 }
 
 // Only call from the desktop executable; current_exe() in a test harness
@@ -8696,26 +8708,6 @@ pub(crate) async fn propose_appcontainer_lifecycle(
 
 #[cfg(test)]
 mod broker_supervisor_tests {
-    use super::validate_broker_diagnostic_response as validate;
-
-    #[test]
-    fn broker_success_requires_matching_status_and_exact_frame() {
-        let good = b"{\"version\":1,\"ok\":true}\n";
-        let failed = b"{\"version\":1,\"ok\":false}\n";
-        assert!(validate(Some(0), good).is_ok());
-        assert_eq!(validate(Some(1), failed).unwrap_err().kind(), std::io::ErrorKind::Other);
-        for (code, bytes) in [
-            (Some(1), good.as_slice()),
-            (Some(0), failed.as_slice()),
-            (None, good.as_slice()),
-            (Some(0), b"".as_slice()),
-            (Some(0), b"{\"version\":2,\"ok\":true}\n".as_slice()),
-            (Some(0), b"{\"version\":1,\"ok\":true}\nextra".as_slice()),
-        ] {
-            assert_eq!(validate(code, bytes).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
-        }
-    }
-
     #[cfg(windows)]
     #[test]
     fn pending_replacement_requires_review_and_journals_before_apply() {
