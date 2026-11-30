@@ -1381,6 +1381,92 @@ async fn list_appcontainer_recovery_records() -> Result<serde_json::Value, Strin
     }
 }
 
+// A dedicated picker accepts no path from IPC. The journal's stored path
+// is compared only after the user has selected a project.
+#[cfg(windows)]
+async fn pick_recovery_project() -> Result<Option<std::path::PathBuf>, String> {
+    use std::os::windows::ffi::OsStringExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
+    }
+    let mut buffer = vec![0u16; 32768];
+    let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
+    if len == 0 || len as usize >= buffer.len() {
+        return Err("Windows system directory unavailable".into());
+    }
+    let system = std::path::PathBuf::from(std::ffi::OsString::from_wide(&buffer[..len as usize]));
+    let windows = system.parent().ok_or("Windows directory unavailable")?;
+    let executable = system.join(r"WindowsPowerShell\v1.0\powershell.exe");
+    if !executable.is_file() { return Err("Recovery folder picker unavailable".into()); }
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+Add-Type -AssemblyName System.Windows.Forms
+$d = New-Object System.Windows.Forms.FolderBrowserDialog
+$d.Description = 'Select the original project for recovery review / Selecciona el proyecto original'
+$d.ShowNewFolderButton = $false
+$f = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }
+try {
+    if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {
+        [Console]::Write($d.SelectedPath)
+    }
+} finally { $d.Dispose(); $f.Dispose() }
+"#;
+    let mut cmd = tokio::process::Command::new(executable);
+    cmd.args(["-NoProfile", "-STA", "-Command", script])
+        .current_dir(&system)
+        .env_clear()
+        .env("SystemRoot", windows)
+        .env("WINDIR", windows)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .creation_flags(0x0800_0000);
+    for key in ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"] {
+        if let Some(value) = std::env::var_os(key) { cmd.env(key, value); }
+    }
+    let output = cmd.output().await.map_err(|_| "Recovery folder picker unavailable".to_owned())?;
+    if !output.status.success() || output.stdout.len() > 131072 {
+        return Err("Recovery folder picker failed".into());
+    }
+    if output.stdout.is_empty() { return Ok(None); }
+    let path = std::path::PathBuf::from(String::from_utf8(output.stdout)
+        .map_err(|_| "Invalid recovery project path")?);
+    if !path.is_absolute() { return Err("Invalid recovery project path".into()); }
+    Ok(Some(path))
+}
+
+#[tauri::command]
+async fn inspect_appcontainer_recovery(id: String) -> Result<Option<&'static str>, String> {
+    #[cfg(windows)]
+    {
+        if !tools::commands::valid_appcontainer_recovery_id(&id) {
+            return Err("Invalid recovery record ID".into());
+        }
+        // Prevent overlapping picker requests, including from repeated clicks.
+        static PICKER_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        use std::sync::atomic::Ordering;
+        if PICKER_ACTIVE.swap(true, Ordering::AcqRel) {
+            return Err("Recovery review already in progress".into());
+        }
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) { PICKER_ACTIVE.store(false, Ordering::Release); }
+        }
+        let _reset = Reset;
+        let Some(project) = pick_recovery_project().await? else { return Ok(None); };
+        tauri::async_runtime::spawn_blocking(move || {
+            tools::commands::inspect_appcontainer_recovery(&id, &project).map(Some)
+        }).await.map_err(|_| "Recovery review unavailable".to_owned())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = id;
+        Ok(None)
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -1420,6 +1506,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_appcontainer_recovery_inventory,
             list_appcontainer_recovery_records,
+            inspect_appcontainer_recovery,
             detect_hardware,
             get_runtime_status,
             check_runtime_updates,
