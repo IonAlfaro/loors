@@ -794,18 +794,73 @@ mod broker_workspace {
     // The caller must pass a project root chosen by trusted policy/UI, not
     // by the sandbox or model. Only explicitly approved relative names are
     // read; the broker itself never receives unrestricted filesystem access.
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     pub(super) struct ApprovedSnapshot {
         files: Vec<(String, Vec<u8>)>,
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     impl ApprovedSnapshot {
         pub(super) fn files(&self) -> Vec<ApprovedFile<'_>> {
             self.files.iter().map(|(relative, bytes)| ApprovedFile {
                 relative: relative.as_str(), bytes: bytes.as_slice(),
             }).collect()
         }
+    }
+
+    // A proposal contains only replacements of previously approved files.
+    // No implicit creations, deletions, or writes to the original project.
+    pub(super) struct ProposedReplacement {
+        pub(super) relative: String,
+        pub(super) original_sha256: [u8; 32],
+        pub(super) replacement: Vec<u8>,
+    }
+
+    fn digest(bytes: &[u8]) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(bytes).into()
+    }
+
+    pub(super) fn propose(
+        original: &ApprovedSnapshot, modified: ApprovedSnapshot,
+    ) -> io::Result<Vec<ProposedReplacement>> {
+        validate(&original.files())?;
+        validate(&modified.files())?;
+        if original.files.len() != modified.files.len() { return Err(invalid()); }
+        let mut proposals = Vec::new();
+        // Both snapshots are read in the order of the approved manifest.
+        for ((name, before), (after_name, after)) in original.files.iter().zip(modified.files) {
+            if *name != after_name { return Err(invalid()); }
+            if *before != after {
+                proposals.push(ProposedReplacement {
+                    relative: name.clone(),
+                    original_sha256: digest(before),
+                    replacement: after,
+                });
+            }
+        }
+        Ok(proposals)
+    }
+
+    // Preflight only. The eventual writer must recheck the original bytes
+    // under an exclusive write protocol, not rely on this check alone.
+    pub(super) fn verify_originals(
+        proposals: &[ProposedReplacement], current: &ApprovedSnapshot,
+    ) -> io::Result<()> {
+        if proposals.len() > MAX_FILES { return Err(invalid()); }
+        validate(&current.files())?;
+        let manifest: Vec<_> = proposals.iter().map(|p| ApprovedFile {
+            relative: &p.relative, bytes: &p.replacement,
+        }).collect();
+        validate(&manifest)?;
+        for proposal in proposals {
+            let (_, bytes) = current.files.iter().find(|(name, _)| name == &proposal.relative)
+                .ok_or_else(invalid)?;
+            if digest(bytes) != proposal.original_sha256 {
+                return Err(io::Error::other("Original project file changed since approval"));
+            }
+        }
+        Ok(())
     }
 
     #[cfg(windows)]
@@ -871,6 +926,19 @@ mod broker_workspace {
                 .map_err(|_| invalid())?;
             super::super::check_workspace_containment(&root, &root)
                 .map_err(|_| invalid())?;
+            read_verified_root(&root, names)
+        }
+
+        // Private sandbox roots do not pass project authorization; this
+        // entry point accepts only a previously recorded trusted root.
+        pub(in super::super) fn read_verified_root(
+            root: &Path, names: &[&str],
+        ) -> io::Result<ApprovedSnapshot> {
+            if names.len() > MAX_FILES { return Err(invalid()); }
+            let manifest: Vec<_> = names.iter().map(|&relative| ApprovedFile {
+                relative, bytes: &[],
+            }).collect();
+            validate(&manifest)?;
             // Require a verbatim DOS drive path; reject UNC/device prefixes.
             // A drive letter alone is not proof of a local physical volume.
             if !matches!(root.components().next(),
@@ -879,11 +947,11 @@ mod broker_workspace {
             }
             // Keep each directory in the path open without delete sharing
             // while reading. The trusted root must not be a mutable alias.
-            let _root_handle = open_checked(&root, true)?;
+            let _root_handle = open_checked(root, true)?;
             let mut files = Vec::with_capacity(names.len());
             let mut remaining = MAX_TOTAL_BYTES;
             for &relative in names {
-                let mut path = root.clone();
+                let mut path = root.to_path_buf();
                 let mut parents = Vec::new();
                 let mut parts = relative.split('/').peekable();
                 while let Some(part) = parts.next() {
@@ -908,7 +976,7 @@ mod broker_workspace {
     }
 
     #[cfg(windows)]
-    pub(super) use source::read_approved;
+    pub(super) use source::{read_approved, read_verified_root};
 
     // The root must be a fresh, private, OS-provisioned directory owned by
     // this launch, before any sandbox child starts. Do not use this routine
@@ -1008,6 +1076,39 @@ mod broker_workspace {
             symlink_dir(&outside, root.join("linked")).unwrap();
             assert!(read_approved(&root, &["alias.txt"]).is_err());
             assert!(read_approved(&root, &["linked/input.txt"]).is_err());
+        }
+
+        #[test]
+        fn proposals_only_include_changed_approved_files() {
+            let before = ApprovedSnapshot { files: vec![
+                ("src/a.rs".into(), b"old".to_vec()),
+                ("src/b.rs".into(), b"unchanged".to_vec()),
+            ] };
+            let after = ApprovedSnapshot { files: vec![
+                ("src/a.rs".into(), b"new".to_vec()),
+                ("src/b.rs".into(), b"unchanged".to_vec()),
+            ] };
+            let proposed = propose(&before, after).unwrap();
+            assert_eq!(proposed.len(), 1);
+            assert_eq!(proposed[0].relative, "src/a.rs");
+            assert_eq!(proposed[0].replacement, b"new");
+            assert!(verify_originals(&proposed, &before).is_ok());
+            let conflict = ApprovedSnapshot { files: vec![("src/a.rs".into(), b"user edit".to_vec())] };
+            assert!(verify_originals(&proposed, &conflict).is_err());
+            let missing = ApprovedSnapshot { files: vec![] };
+            assert!(verify_originals(&proposed, &missing).is_err());
+        }
+
+        #[test]
+        fn proposals_reject_new_missing_or_reordered_files() {
+            let before = ApprovedSnapshot { files: vec![("a.rs".into(), b"old".to_vec())] };
+            for files in [
+                vec![],
+                vec![("b.rs".into(), b"new".to_vec())],
+                vec![("a.rs".into(), b"new".to_vec()), ("b.rs".into(), b"x".to_vec())],
+            ] {
+                assert!(propose(&before, ApprovedSnapshot { files }).is_err());
+            }
         }
 
         #[test]
@@ -1388,6 +1489,8 @@ mod windows_appcontainer {
             let profile = Profile::create()?;
             let workspace = profile.private_workspace()?;
             super::broker_workspace::stage(&workspace, files)?;
+            // Record the resolved root before untrusted code can run.
+            let workspace = workspace.canonicalize()?;
             Self::launch_with_profile(profile, executable, command_line, &workspace, Some(workspace.clone()))
         }
 
@@ -1463,6 +1566,28 @@ mod windows_appcontainer {
         // reached. Always enforce a deadline; never wait for pipe EOF from
         // descendants that may keep a writer open.
         pub(super) fn capture(mut self, timeout: std::time::Duration) -> io::Result<CapturedOutput> {
+            self.capture_inner(timeout)
+        }
+
+        // Export only after every process in the job is confirmed dead.
+        // Keep the profile alive until the verified reads are complete.
+        pub(super) fn capture_with_proposals(
+            mut self, timeout: std::time::Duration,
+            original: &super::broker_workspace::ApprovedSnapshot,
+        ) -> io::Result<(CapturedOutput, Vec<super::broker_workspace::ProposedReplacement>)> {
+            let output = self.capture_inner(timeout)?;
+            if output.exit_code != 0 || !self._profile.cleanup_safe || self.job.is_some() {
+                return Err(io::Error::other("Cannot export unsuccessful AppContainer execution"));
+            }
+            let root = self.workspace.as_deref().ok_or_else(|| io::Error::other("Missing private workspace"))?;
+            let approved = original.files();
+            let names: Vec<_> = approved.iter().map(|file| file.relative).collect();
+            let modified = super::broker_workspace::read_verified_root(root, &names)?;
+            let proposals = super::broker_workspace::propose(original, modified)?;
+            Ok((output, proposals))
+        }
+
+        fn capture_inner(&mut self, timeout: std::time::Duration) -> io::Result<CapturedOutput> {
             use std::time::{Duration, Instant};
             let started = Instant::now();
             let exit_code = loop {
