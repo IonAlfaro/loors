@@ -110,12 +110,8 @@ fn linux_secret_operation(account: &str, secret: Option<String>, remove: bool) -
 
 #[cfg(target_os = "linux")]
 fn linux_secret_operation_for(purpose: &'static str, account: &str, secret: Option<String>, remove: bool) -> Result<String, String> {
-    linux_secret::operate(purpose, account, secret.as_deref(), remove)
+    crate::linux_secret::operate(crate::linux_secret::CredentialScope::Session, purpose, account, secret.as_deref(), remove)
 }
-
-#[cfg(target_os = "linux")]
-#[path = "linux_secret.rs"]
-mod linux_secret;
 
 #[cfg(target_os = "linux")]
 pub(super) fn linux_key(dir: &std::path::Path, create: bool) -> Result<[u8; 32], String> {

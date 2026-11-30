@@ -5,6 +5,9 @@ mod engine;
 mod hardware;
 pub mod headless;
 mod inference;
+#[cfg(target_os = "linux")]
+#[path = "agent_chat/linux_secret.rs"]
+mod linux_secret;
 mod knowledge;
 mod mcp;
 mod models;

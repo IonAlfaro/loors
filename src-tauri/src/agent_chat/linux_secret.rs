@@ -28,7 +28,27 @@ fn symbol<T: Copy>(lib: &Library, name: &[u8]) -> Result<T, String> {
         .map_err(|_| "Native credential library symbol unavailable".into())
 }
 
-pub(super) fn operate(purpose: &str, account: &str, secret: Option<&str>, remove: bool) -> Result<String, String> {
+#[derive(Clone, Copy)]
+pub(crate) enum CredentialScope {
+    Session,
+    // Preserve the attributes historically shared by cloud and MCP.
+    Provider,
+}
+
+impl CredentialScope {
+    fn attributes(self) -> (&'static [u8], &'static [u8], &'static [u8]) {
+        match self {
+            Self::Session => (b"purpose\0", b"key-id\0", b"Loors session storage\0"),
+            Self::Provider => (b"provider-binding\0", b"credential-id\0", b"Loors cloud provider\0"),
+        }
+    }
+}
+
+pub(crate) fn operate(scope: CredentialScope, purpose: &str, account: &str, secret: Option<&str>, remove: bool) -> Result<String, String> {
+    if remove && secret.is_some() { return Err("Conflicting native credential operation".into()); }
+    if secret.is_some_and(|value| value.is_empty() || value.len() > 4096) {
+        return Err("Invalid native credential size".into());
+    }
     let lib = library()?;
     let schema_new: SchemaNew = symbol(lib, b"secret_schema_new\0")?;
     let schema_unref: Free = symbol(lib, b"secret_schema_unref\0")?;
@@ -45,8 +65,9 @@ pub(super) fn operate(purpose: &str, account: &str, secret: Option<&str>, remove
     let secret = secret.map(CString::new).transpose().map_err(|_| "Invalid credential value")?;
     let null: Text = std::ptr::null();
     let app = b"application\0".as_ptr().cast::<c_char>();
-    let purpose_attr = b"purpose\0".as_ptr().cast::<c_char>();
-    let key_id = b"key-id\0".as_ptr().cast::<c_char>();
+    let (first, second, label) = scope.attributes();
+    let purpose_attr = first.as_ptr().cast::<c_char>();
+    let key_id = second.as_ptr().cast::<c_char>();
     let loors = b"loors\0".as_ptr().cast::<c_char>();
     // DONT_MATCH_NAME (1 << 1) preserves compatibility with secret-tool's
     // existing attributes. Attribute type STRING is zero.
@@ -77,7 +98,7 @@ pub(super) fn operate(purpose: &str, account: &str, secret: Option<&str>, remove
                 purpose_attr, purpose.as_ptr(), key_id, account.as_ptr(), null);
             if ok != 0 { Ok(String::new()) } else { Err("Native credential clear failed") }
         } else if let Some(secret) = &secret {
-            let ok = store(schema.0, null, b"Loors session storage\0".as_ptr().cast::<c_char>(),
+            let ok = store(schema.0, null, label.as_ptr().cast::<c_char>(),
                 secret.as_ptr(), cancellable.0, &mut error, app, loors,
                 purpose_attr, purpose.as_ptr(), key_id, account.as_ptr(), null);
             if ok != 0 { Ok(String::new()) } else { Err("Native credential store failed") }
@@ -102,4 +123,17 @@ pub(super) fn operate(purpose: &str, account: &str, secret: Option<&str>, remove
         return Err("Secret Service rejected or cancelled native credential operation".into());
     }
     result.map_err(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn legacy_credential_attributes_are_preserved_and_separated() {
+        let session = CredentialScope::Session.attributes();
+        let provider = CredentialScope::Provider.attributes();
+        assert_eq!((session.0, session.1), (&b"purpose\0"[..], &b"key-id\0"[..]));
+        assert_eq!((provider.0, provider.1), (&b"provider-binding\0"[..], &b"credential-id\0"[..]));
+        assert_ne!(session.0, provider.0);
+    }
 }

@@ -361,36 +361,15 @@ fn linux_secret_service(reference: &str, secret: Option<&str>) -> Result<String,
 #[cfg(target_os = "linux")]
 fn linux_secret_service_operation(reference: &str, secret: Option<&str>, remove: bool) -> Result<String, String> {
     let (binding, nonce) = keyring_reference_parts(reference).ok_or("Invalid native credential reference")?;
-    let binary = ["/usr/bin/secret-tool", "/bin/secret-tool", "/run/current-system/sw/bin/secret-tool"].into_iter()
-        .find(|p| Path::new(p).is_file()).ok_or("Native credentials require libsecret secret-tool and a running Secret Service")?;
-    let binding = binding.to_owned();
-    let nonce = nonce.to_owned();
-    let secret = secret.map(str::to_owned);
-    std::thread::Builder::new().name("loors-secret-service".into()).spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
-            .map_err(|_| "Cannot initialize credential worker")?;
-        runtime.block_on(async move {
-            let mut cmd = tokio::process::Command::new(binary);
-            cmd.env_clear();
-            for name in ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "HOME", "LANG", "DISPLAY", "WAYLAND_DISPLAY"] {
-                if let Some(value) = std::env::var_os(name) { cmd.env(name, value); }
-            }
-            if remove { cmd.arg("clear"); }
-            else if secret.is_some() {
-                cmd.args(["store", "--label=Loors cloud provider"]);
-            } else { cmd.arg("lookup"); }
-            cmd.args(["application", "loors", "provider-binding", &binding, "credential-id", &nonce]);
-            let output = crate::tools::commands::bounded_output_with_input(&mut cmd, 10, secret.as_deref().map(str::as_bytes)).await
-                .map_err(|_| "Secret Service unavailable or timed out")?;
-            if !output.status.success() { return Err("Secret Service rejected credential operation"); }
-            if remove || secret.is_some() { return Ok(String::new()); }
-            let text = String::from_utf8(output.stdout).map_err(|_| "Invalid native credential encoding")?;
-            let text = text.trim_end_matches(['\r', '\n']);
-            if !valid_native_secret(text) { return Err("Invalid native credential"); }
-            Ok(text.to_owned())
-        }).map_err(str::to_owned)
-    }).map_err(|_| "Cannot start credential worker".to_string())?
-        .join().map_err(|_| "Credential worker failed".to_string())?
+    if let Some(value) = secret {
+        if !valid_native_secret(value) { return Err("Invalid native credential".into()); }
+    }
+    let value = crate::linux_secret::operate(
+        crate::linux_secret::CredentialScope::Provider, binding, nonce, secret, remove)?;
+    if !remove && secret.is_none() && !valid_native_secret(&value) {
+        return Err("Invalid native credential".into());
+    }
+    Ok(value)
 }
 
 #[cfg(windows)]
