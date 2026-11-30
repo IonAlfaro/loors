@@ -42,7 +42,26 @@ pub struct McpToolInfo {
     pub input_schema: Value,
 }
 
+// Best-effort cleanup of descendants remaining in the dedicated Unix group.
+// This is lifecycle management, not a sandbox.
+#[cfg(unix)]
+struct McpProcessGroup(Option<u32>);
+
+#[cfg(unix)]
+impl Drop for McpProcessGroup {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0.take() {
+            let _ = std::process::Command::new("/bin/kill")
+                .args(["-KILL", "--", &format!("-{pid}")])
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
 pub struct McpSession {
+    #[cfg(unix)]
+    process_group: McpProcessGroup,
     pub server_name: String,
     _child: Child,
     stdin: ChildStdin,
@@ -73,6 +92,8 @@ impl McpSession {
         }
         #[cfg(target_os = "windows")]
         cmd.creation_flags(0x0800_0000);
+        #[cfg(unix)]
+        cmd.process_group(0);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -105,6 +126,8 @@ impl McpSession {
             )
         })?;
 
+        #[cfg(unix)]
+        let process_group = McpProcessGroup(child.id());
         let stdin = child
             .stdin
             .take()
@@ -115,6 +138,8 @@ impl McpSession {
             .ok_or_else(|| "MCP stdout no disponible".to_string())?;
 
         let mut session = Self {
+            #[cfg(unix)]
+            process_group,
             server_name: sanitize_server_name(&config.name),
             _child: child,
             stdin,
@@ -227,10 +252,19 @@ impl McpSession {
         match result {
             Ok(Ok(())) => Ok(()),
             _ => {
-                let _ = self._child.start_kill();
+                self.terminate();
                 Err("MCP write failed or timed out".into())
             }
         }
+    }
+
+    fn terminate(&mut self) {
+        #[cfg(unix)]
+        {
+            let group = std::mem::replace(&mut self.process_group, McpProcessGroup(None));
+            drop(group);
+        }
+        let _ = self._child.start_kill();
     }
 
     async fn notify(&mut self, method: &str, params: Value) -> Result<(), String> {
@@ -268,8 +302,8 @@ impl McpSession {
         };
         match tokio::time::timeout(Duration::from_secs(20), read_fut).await {
             Ok(Ok(value)) => Ok(value),
-            Ok(Err(error)) => { let _ = self._child.start_kill(); Err(error) }
-            Err(_) => { let _ = self._child.start_kill(); Err("MCP response timed out".into()) }
+            Ok(Err(error)) => { self.terminate(); Err(error) }
+            Err(_) => { self.terminate(); Err("MCP response timed out".into()) }
         }
     }
 
