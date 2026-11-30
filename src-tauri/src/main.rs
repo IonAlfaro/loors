@@ -1,5 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    #[cfg(windows)]
+    {
+        let mut args = std::env::args_os().skip(1);
+        if args.next().as_deref() == Some(std::ffi::OsStr::new("--appcontainer-self-test")) {
+            // No additional arguments are accepted. Do not initialize the
+            // GUI, WebView, agent runtime or any concurrent launch path.
+            if args.next().is_some() {
+                std::process::exit(2);
+            }
+            std::process::exit(loors_lib::run_appcontainer_broker_diagnostic());
+        }
+    }
     loors_lib::run();
 }
