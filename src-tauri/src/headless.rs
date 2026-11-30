@@ -854,8 +854,8 @@ pub async fn dispatch_rpc(
             let current_graph_json = get_str(&args, &["currentGraphJson", "current_graph_json"]);
 
             let is_cloud = inference::cloud::is_cloud_model(&model_path);
-            let (port, has_mmproj, cloud_opt) = if is_cloud {
-                (0u16, true, Some(model_path.as_str()))
+            let (port, has_mmproj, cloud_opt, _runtime_lease) = if is_cloud {
+                (0u16, true, Some(model_path.as_str()), None)
             } else {
                 let rt = crate::runtime::find_installed_binary(backend)
                     .ok_or_else(|| "No llama.cpp runtime installed.".to_string())?;
@@ -866,8 +866,8 @@ pub async fn dispatch_rpc(
                     None,
                 );
                 let has_mm = cfg.mmproj_path.is_some();
-                let p = state.engine.llama.ensure_loaded(cfg).await?;
-                (p, has_mm, None)
+                let lease = state.engine.llama.lease_for_request(cfg, None).await?;
+                (lease.port, has_mm, None, Some(lease))
             };
 
             let cancel = state.architect.start_turn();
