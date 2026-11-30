@@ -2026,6 +2026,23 @@ fn parse_runtime_capabilities(help: &str) -> RuntimeCapabilities {
 // Automatic GPU mode may recover from a failed default-sized compute
 // buffer allocation. Never change context, quantization, GPU layers, or a
 // non-default batch setting; never persist the reduced microbatch.
+// Use a single memory pool; never sum host RAM and shared GPU memory.
+fn initial_available_memory_mb(shared: bool, gpu_count: usize, host_mb: Option<u64>, gpu_mb: Option<u64>) -> Option<u64> {
+    if gpu_count != 1 { return None; }
+    let available = if shared { host_mb } else { gpu_mb };
+    available.filter(|mb| *mb > 0)
+}
+
+#[cfg(test)]
+#[test]
+fn initial_memory_pool_does_not_double_count_shared_memory() {
+    assert_eq!(initial_available_memory_mb(true, 1, Some(32768), Some(16384)), Some(32768));
+    assert_eq!(initial_available_memory_mb(false, 1, Some(32768), Some(8192)), Some(8192));
+    assert_eq!(initial_available_memory_mb(false, 2, Some(32768), Some(8192)), None);
+    assert_eq!(initial_available_memory_mb(true, 1, None, Some(8192)), None);
+    assert_eq!(initial_available_memory_mb(false, 1, Some(32768), Some(0)), None);
+}
+
 // Conservative storage-pressure signal, not a resident-memory estimate.
 fn initial_storage_pressure(model_bytes: u64, available_mb: u64) -> Option<bool> {
     if model_bytes == 0 || available_mb == 0 { return None; }
