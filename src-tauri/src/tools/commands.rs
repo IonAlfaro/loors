@@ -1126,6 +1126,27 @@ mod broker_workspace {
         // Version 3 deletion records preserve native file timestamps.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         original_times: Option<RecoveryTimes>,
+        // Version 4 also retains the security descriptor returned by the
+        // operating system. Never pass decoded journal bytes to native APIs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        original_security: Option<String>,
+    }
+
+    const MAX_RECOVERY_SECURITY_BYTES: usize = 128 * 1024;
+
+    fn decode_recovery_security(encoded: &str) -> io::Result<Vec<u8>> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        if encoded.len() > MAX_RECOVERY_SECURITY_BYTES.div_ceil(3) * 4 {
+            return Err(invalid());
+        }
+        let bytes = STANDARD.decode(encoded).map_err(|_| invalid())?;
+        // SECURITY_DESCRIPTOR_RELATIVE has a 20-byte header. Require
+        // revision 1 and SE_SELF_RELATIVE. Only compare opaque bytes.
+        if bytes.len() < 20 || bytes.len() > MAX_RECOVERY_SECURITY_BYTES
+            || bytes[0] != 1 || bytes[3] & 0x80 == 0 {
+            return Err(invalid());
+        }
+        Ok(bytes)
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1175,6 +1196,7 @@ mod broker_workspace {
                 original_absent: false,
                 replacement_absent: false,
                 original_times: None,
+                original_security: None,
             })
         }
 
@@ -1196,6 +1218,7 @@ mod broker_workspace {
                 original_absent: before.is_none(),
                 replacement_absent: after.is_none(),
                 original_times: None,
+                original_security: None,
             };
             record.original_state()?;
             Ok(record)
@@ -1211,11 +1234,24 @@ mod broker_workspace {
             Ok(record)
         }
 
+        #[cfg(windows)]
+        fn new_secured_deletion(project: &Path, relative: &str, before: &[u8],
+            times: RecoveryTimes, security: &[u8]) -> io::Result<Self> {
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            let mut record = Self::new_timed_deletion(project, relative, before, times)?;
+            if security.len() > MAX_RECOVERY_SECURITY_BYTES { return Err(invalid()); }
+            record.version = 4;
+            record.original_security = Some(STANDARD.encode(security));
+            record.original_state()?;
+            Ok(record)
+        }
+
         fn original_state(&self) -> io::Result<Option<Vec<u8>>> {
             use base64::{engine::general_purpose::STANDARD, Engine};
             if !matches!((self.version, self.original_absent, self.replacement_absent),
-                (1, false, false) | (2, true, false) | (2, false, true) | (3, false, true))
-                || (self.version == 3) != self.original_times.is_some()
+                (1, false, false) | (2, true, false) | (2, false, true) | (3, false, true) | (4, false, true))
+                || (self.version >= 3) != self.original_times.is_some()
+                || (self.version == 4) != self.original_security.is_some()
                 || (self.replacement_absent && self.replacement_sha256 != [0; 32])
                 || self.project.is_empty()
                 || self.project.len() > 131072
@@ -1223,6 +1259,7 @@ mod broker_workspace {
                 return Err(invalid());
             }
             if let Some(times) = self.original_times { times.validate()?; }
+            if let Some(security) = &self.original_security { decode_recovery_security(security)?; }
             validate_path(&self.relative)?;
             if self.original_absent {
                 if !self.original_base64.is_empty() || self.original_sha256 != [0; 32] {
@@ -1588,6 +1625,44 @@ mod broker_workspace {
             Ok(())
         }
 
+        // Query by handle, not by pathname. The ordinary access-control
+        // descriptor includes owner, group, DACL, integrity label, resource
+        // attributes and central access policy. Audit SACLs require a
+        // separate privilege and are not backed up by this implementation.
+        pub(super) fn recovery_security(file: &File) -> io::Result<Vec<u8>> {
+            use windows_sys::Win32::Security::GetKernelObjectSecurity;
+            use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+            const QUERY: u32 = 0x01 | 0x02 | 0x04 | 0x10 | 0x20 | 0x40;
+            let mut needed = 0u32;
+            let result = unsafe { GetKernelObjectSecurity(file.as_raw_handle(), QUERY,
+                std::ptr::null_mut(), 0, &mut needed) };
+            if result != 0 { return Err(invalid()); }
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) { return Err(error); }
+            if needed < 20 || needed as usize > MAX_RECOVERY_SECURITY_BYTES { return Err(invalid()); }
+            // Use an aligned, zeroed buffer for the native descriptor.
+            let mut buffer = vec![0u32; (needed as usize).div_ceil(4)];
+            let capacity = (buffer.len() * 4) as u32;
+            if unsafe { GetKernelObjectSecurity(file.as_raw_handle(), QUERY,
+                buffer.as_mut_ptr().cast(), capacity, &mut needed) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if needed < 20 || needed > capacity { return Err(invalid()); }
+            let bytes = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), needed as usize) }.to_vec();
+            if bytes[0] != 1 || bytes[3] & 0x80 == 0 { return Err(invalid()); }
+            Ok(bytes)
+        }
+
+        pub(super) fn verify_recovery_security(file: &File, expected: &[u8]) -> io::Result<()> {
+            // Byte equality is intentionally conservative. An equivalent
+            // descriptor with a different layout may require manual recovery.
+            if recovery_security(file)? != expected {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied,
+                    "Restored file access controls differ; manual recovery required"));
+            }
+            Ok(())
+        }
+
         // Internal lifecycle writer. Never expose a filesystem path or
         // a caller-provided approval flag over IPC. The caller must present
         // the operation and full original/replacement content for approval.
@@ -1595,12 +1670,13 @@ mod broker_workspace {
             trusted_project: &Path, pinned_root: &File, recovery_directory: &Path,
             original: &LifecycleSnapshot, change: &LifecycleChange,
         ) -> io::Result<PathBuf> {
-            apply_lifecycle_with_times(trusted_project, pinned_root, recovery_directory, original, change, None)
+            apply_lifecycle_with_metadata(trusted_project, pinned_root, recovery_directory, original, change, None, None)
         }
 
-        fn apply_lifecycle_with_times(
+        fn apply_lifecycle_with_metadata(
             trusted_project: &Path, pinned_root: &File, recovery_directory: &Path,
             original: &LifecycleSnapshot, change: &LifecycleChange, times: Option<RecoveryTimes>,
+            security: Option<&[u8]>,
         ) -> io::Result<PathBuf> {
             use windows_sys::Win32::Storage::FileSystem::{
                 SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO,
@@ -1609,6 +1685,9 @@ mod broker_workspace {
             if let Some(times) = times {
                 times.validate()?;
                 if !matches!(change, LifecycleChange::Create { .. }) { return Err(invalid()); }
+            }
+            if security.is_some() && (times.is_none() || !matches!(change, LifecycleChange::Create { .. })) {
+                return Err(invalid());
             }
             original.validate()?;
             let relative = match change {
@@ -1684,6 +1763,10 @@ mod broker_workspace {
                         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path)?;
                     let result = (|| -> io::Result<()> {
                         verify_handle(&file, &path, false)?;
+                        // Never write recovered plaintext into an object
+                        // whose inherited access controls differ. The newly
+                        // created empty object is removed by handle on error.
+                        if let Some(expected) = security { verify_recovery_security(&file, expected)?; }
                         file.write_all(bytes)?;
                         file.sync_all()?;
                         file.seek(SeekFrom::Start(0))?;
@@ -1692,6 +1775,7 @@ mod broker_workspace {
                         if check != *bytes { return Err(invalid()); }
                         // Apply timestamps last, after all content verification reads.
                         if let Some(times) = times { restore_times(&file, times)?; }
+                        if let Some(expected) = security { verify_recovery_security(&file, expected)?; }
                         Ok(())
                     })();
                     if let Err(error) = result {
@@ -1738,9 +1822,12 @@ mod broker_workspace {
                     let mut current = Vec::new();
                     (&mut file).take((MAX_FILE_BYTES + 1) as u64).read_to_end(&mut current)?;
                     if current != before { return Err(io::Error::other("Original file changed since approval")); }
-                    let record = RecoveryRecord::new_timed_deletion(&root, relative, &current, recovery_times(&info)?)?;
+                    let security = recovery_security(&file)?;
+                    let record = RecoveryRecord::new_secured_deletion(&root, relative, &current,
+                        recovery_times(&info)?, &security)?;
                     let journal_path = journal::persist(&recovery, &record)?;
                     verify_handle(&file, &path, false)?;
+                    verify_recovery_security(&file, &security)?;
                     mark_deleted(&file)?;
                     drop(file);
                     Ok(journal_path)
@@ -1943,7 +2030,7 @@ mod broker_workspace {
         ) -> io::Result<&'static str> {
             if !selected_project.is_absolute() { return Err(invalid()); }
             let (recovery, _directory, _journal, record) = open_recovery_record(directory, id, false)?;
-            if !matches!(record.version, 2 | 3) { return Ok("unavailable"); }
+            if !matches!(record.version, 2 | 3 | 4) { return Ok("unavailable"); }
             let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
             super::super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
             if root.as_os_str() != std::ffi::OsStr::new(&record.project) {
@@ -1995,7 +2082,9 @@ mod broker_workspace {
             // approved snapshot under exclusive handles (or CREATE_NEW),
             // rejects unsupported metadata on deletion, and persists the
             // inverse journal before mutation. Keep the original journal too.
-            apply_lifecycle_with_times(&root, &pinned_root, &recovery, &snapshot, &change, record.original_times)?;
+            let security = record.original_security.as_deref().map(decode_recovery_security).transpose()?;
+            apply_lifecycle_with_metadata(&root, &pinned_root, &recovery, &snapshot, &change,
+                record.original_times, security.as_deref())?;
             drop(parents);
             Ok("restored")
         }
@@ -2887,7 +2976,8 @@ mod broker_workspace {
             let journal_path = apply_lifecycle(&root, &pinned, &recovery, &original, &change).unwrap();
             let id = journal_path.file_name().unwrap().to_str().unwrap();
             let record = journal::decode(&std::fs::read(&journal_path).unwrap()).unwrap();
-            assert_eq!(record.version, 3);
+            assert_eq!(record.version, 4);
+            let saved_security = decode_recovery_security(record.original_security.as_deref().unwrap()).unwrap();
             let saved = record.original_times.unwrap();
             assert_eq!(saved.created, times.created);
             assert_eq!(saved.modified, times.modified);
@@ -2896,7 +2986,38 @@ mod broker_workspace {
             assert_eq!(metadata.creation_time(), saved.created);
             assert_eq!(metadata.last_write_time(), saved.modified);
             assert_eq!(metadata.last_access_time(), saved.accessed);
+            let restored = std::fs::File::open(&target).unwrap();
+            assert_eq!(source::recovery_security(&restored).unwrap(), saved_security);
             assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn lifecycle_recovery_rejects_mismatched_security_before_writing() {
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let target = root.join("a.txt");
+            let times = RecoveryTimes { created: 132537600000000000,
+                accessed: 132538464000000000, modified: 132539328000000000 };
+            // Structurally bounded but intentionally different opaque bytes.
+            // These bytes are never supplied to a native security API.
+            let mut security = vec![0u8; 20];
+            security[0] = 1;
+            security[3] = 0x80;
+            let mut record = RecoveryRecord::new_timed_deletion(&root, "a.txt", b"secret", times).unwrap();
+            record.version = 4;
+            record.original_security = Some(STANDARD.encode(&security));
+            let journal_path = journal::persist(&recovery, &record).unwrap();
+            let id = journal_path.file_name().unwrap().to_str().unwrap();
+            assert!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| true).is_err());
+            assert!(!target.exists());
+            assert!(journal_path.exists());
+            assert_eq!(inspect(&recovery, id, &root).unwrap(), "replacement_present");
         }
 
         #[cfg(windows)]
@@ -3052,6 +3173,7 @@ mod broker_workspace {
             assert!(json.get("original_absent").is_none());
             assert!(json.get("replacement_absent").is_none());
             assert!(json.get("original_times").is_none());
+            assert!(json.get("original_security").is_none());
             let decoded: RecoveryRecord = serde_json::from_value(json.clone()).unwrap();
             assert_eq!(decoded.original_bytes().unwrap(), b"old");
             assert_eq!(decoded.classify_state(None).unwrap(), RecoveryState::NeedsReview);
