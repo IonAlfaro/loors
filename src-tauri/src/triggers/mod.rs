@@ -99,7 +99,10 @@ impl TriggerManager {
         port: u16,
         graph: WorkflowGraph,
         backend: RuntimeBackendKind,
+        auth_token: Option<String>,
     ) -> Result<String, String> {
+        let auth_token = auth_token.filter(|t| t.len() >= 32 && t.bytes().all(|b| b.is_ascii_graphic()))
+            .ok_or("Webhook requires an authentication token of at least 32 characters")?;
         self.stop_webhook();
 
         let listener = TcpListener::bind(("127.0.0.1", port))
@@ -122,17 +125,50 @@ impl TriggerManager {
                 };
 
                 let mut buf = vec![0u8; 32_768];
-                let n = match socket.read(&mut buf).await {
-                    Ok(n) if n > 0 => n,
+                let n = match tokio::time::timeout(Duration::from_secs(5), socket.read(&mut buf)).await {
+                    Ok(Ok(n)) if n > 0 => n,
                     _ => continue,
                 };
                 let req_str = String::from_utf8_lossy(&buf[..n]);
-                let body = req_str
-                    .split("\r\n\r\n")
-                    .nth(1)
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
+                
+                let Some((header_block, body)) = req_str.split_once("\r\n\r\n") else {
+                    continue;
+                };
+                let mut headers = header_block.split("\r\n");
+                let method_line = headers.next().unwrap_or_default();
+                if method_line != "POST /trigger HTTP/1.1" && method_line != "POST /trigger HTTP/1.0" {
+                    let _ = socket.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                    continue;
+                }
+                let mut authorization = None;
+                let mut length = None;
+                let mut invalid = false;
+                for line in headers {
+                    let Some((name, value)) = line.split_once(':') else { invalid = true; break; };
+                    if name.eq_ignore_ascii_case("authorization") {
+                        if authorization.replace(value.trim()).is_some() { invalid = true; }
+                    } else if name.eq_ignore_ascii_case("content-length") {
+                        if length.is_some() { invalid = true; }
+                        length = value.trim().parse::<usize>().ok();
+                        if length.is_none() { invalid = true; }
+                    } else if name.eq_ignore_ascii_case("transfer-encoding") {
+                        invalid = true;
+                    }
+                }
+                if invalid || length.unwrap_or(0) != body.len() {
+                    let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                    continue;
+                }
+                use hmac::{Hmac, Mac};
+                let mut expected = Hmac::<sha2::Sha256>::new_from_slice(auth_token.as_bytes()).expect("HMAC accepts any key length");
+                expected.update(auth_token.as_bytes());
+                let mut actual = Hmac::<sha2::Sha256>::new_from_slice(auth_token.as_bytes()).expect("HMAC accepts any key length");
+                actual.update(authorization.and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default().as_bytes());
+                if actual.verify_slice(&expected.finalize().into_bytes()).is_err() {
+                    let _ = socket.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                    continue;
+                }
+                let body = body.to_string();
 
                 let mut run_graph = graph.clone();
                 if !body.is_empty() {
@@ -328,7 +364,11 @@ impl TriggerManager {
                     if text.is_empty() || chat_id.is_empty() {
                         continue;
                     }
-                    if !allowed.is_empty() && allowed != chat_id {
+                    // Denegar por defecto si no hay chats autorizados configurados
+                    if allowed.is_empty() {
+                        continue;
+                    }
+                    if allowed != chat_id {
                         continue;
                     }
 

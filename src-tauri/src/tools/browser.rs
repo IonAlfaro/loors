@@ -128,6 +128,18 @@ pub struct BrowserInteractResponse {
     pub tabs: Vec<BrowserTabInfo>,
 }
 
+fn validate_cdp_endpoint(raw: &str, expected_port: u16) -> Result<(), String> {
+    let url = reqwest::Url::parse(raw).map_err(|_| "Invalid CDP endpoint")?;
+    if url.scheme() != "ws" || url.host_str() != Some("127.0.0.1")
+        || url.port() != Some(expected_port) || expected_port == 0
+        || !url.username().is_empty() || url.password().is_some()
+        || url.query().is_some() || url.fragment().is_some()
+        || !url.path().starts_with("/devtools/page/") {
+        return Err("Untrusted CDP endpoint".into());
+    }
+    Ok(())
+}
+
 struct CdpReq {
     method: String,
     params: Value,
@@ -138,7 +150,7 @@ struct CdpActor {
     ws_url: String,
     session_key: String,
     screencast_dims: Option<(u32, u32)>,
-    tx: tokio::sync::mpsc::UnboundedSender<CdpReq>,
+    tx: tokio::sync::mpsc::Sender<CdpReq>,
     handle: tokio::task::JoinHandle<()>,
 }
 
@@ -149,11 +161,12 @@ impl Drop for CdpActor {
 }
 
 impl CdpActor {
-    async fn connect(ws_url: String, session_key: String) -> Result<Self, String> {
+    async fn connect(ws_url: String, session_key: String, port: u16) -> Result<Self, String> {
+        validate_cdp_endpoint(&ws_url, port)?;
         let (mut ws, _) = connect_async(&ws_url)
             .await
             .map_err(|e| format!("CDP WebSocket error: {e}"))?;
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<CdpReq>();
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<CdpReq>(64);
         let sk = session_key.clone();
 
         let handle = tokio::spawn(async move {
@@ -172,10 +185,11 @@ impl CdpActor {
                             "method": req.method,
                             "params": req.params
                         });
-                        if let Err(e) = ws.send(Message::Text(payload.to_string().into())).await {
+                        if let Err(e) = ws.send(Message::Text(payload.to_string())).await {
                             let _ = req.reply.send(Err(format!("Error enviando CDP '{}': {e}", req.method)));
                             break;
                         }
+                        pending.retain(|_, reply| !reply.is_closed());
                         pending.insert(id, req.reply);
                     }
                     maybe_msg = ws.next() => {
@@ -207,7 +221,7 @@ impl CdpActor {
                                         "method": "Page.screencastFrameAck",
                                         "params": { "sessionId": frame_sid }
                                     });
-                                    if ws.send(Message::Text(ack.to_string().into())).await.is_err() {
+                                    if ws.send(Message::Text(ack.to_string())).await.is_err() {
                                         break;
                                     }
                                     let meta = params.get("metadata");
@@ -258,7 +272,7 @@ impl CdpActor {
     async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
         self.tx
-            .send(CdpReq {
+            .try_send(CdpReq {
                 method: method.to_string(),
                 params,
                 reply: reply_tx,
@@ -320,7 +334,7 @@ async fn ensure_actor<'a>(
         .unwrap_or(false);
     if !alive {
         session.actor = None;
-        let actor = CdpActor::connect(session.ws_url.clone(), session_key.to_string()).await?;
+        let actor = CdpActor::connect(session.ws_url.clone(), session_key.to_string(), session.port).await?;
         let _ = actor.call("Page.enable", json!({})).await;
         session.actor = Some(actor);
         return Ok((session.actor.as_mut().unwrap(), true));
@@ -336,6 +350,7 @@ fn http_client() -> &'static reqwest::Client {
     HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_millis(500))
             .timeout(Duration::from_secs(3))
             .build()
@@ -439,9 +454,7 @@ async fn spawn_browser_with_profile(
     if !is_headless_shell {
         cmd.arg("--headless=new");
     }
-    if is_headless_shell && cfg!(target_os = "linux") {
-        cmd.arg("--no-sandbox");
-    }
+    // Keep Chromium sandbox enabled; fail startup if the host cannot support it.
     cmd.args([
         "--disable-gpu",
         "--disable-extensions",
@@ -832,7 +845,7 @@ pub async fn browser_interact(req: BrowserInteractRequest) -> Result<BrowserInte
                                     .unwrap_or("about:blank")
                                     .to_string();
                                 let _ = client
-                                    .get(&format!("http://127.0.0.1:{}/json/activate/{}", session.port, tid))
+                                    .get(format!("http://127.0.0.1:{}/json/activate/{}", session.port, tid))
                                     .send()
                                     .await;
                             }
@@ -861,13 +874,15 @@ pub async fn browser_interact(req: BrowserInteractRequest) -> Result<BrowserInte
                 let all_pages = list_cdp_tabs(session.port, &session.active_target_id).await;
                 if all_pages.len() > 1 {
                     let _ = client
-                        .get(&format!("http://127.0.0.1:{}/json/close/{}", session.port, tid))
+                        .get(format!("http://127.0.0.1:{}/json/close/{}", session.port, tid))
                         .send()
                         .await;
-                } else if let Ok((mut cws, _)) = connect_async(&session.ws_url).await {
+                } else if validate_cdp_endpoint(&session.ws_url, session.port).is_ok() {
+                    if let Ok((mut cws, _)) = connect_async(&session.ws_url).await {
                     let mut cid: u64 = 1;
                     let _ = cdp_call(&mut cws, &mut cid, "Page.navigate", json!({ "url": "about:blank" })).await;
                     session.current_url = "about:blank".to_string();
+                    }
                 }
                 if let Some(owned) = session.session_tabs.get_mut(&session_key) {
                     owned.retain(|id| id != &tid);
@@ -1230,6 +1245,36 @@ pub async fn browser_interact(req: BrowserInteractRequest) -> Result<BrowserInte
 /// Pure-Rust embedded browser driver using Chrome DevTools Protocol (CDP).
 /// Zero Node.js or Playwright dependencies: compiles directly into loors.exe
 /// and keeps a persistent Edge/Chrome session alive across steps with live mouse cursor overlay.
+// Test-only escape hatch so end-to-end tests can drive a loopback fixture.
+// It does not exist in non-test builds.
+#[cfg(test)]
+static ALLOW_LOOPBACK_NAVIGATION_FOR_TESTS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+async fn validate_agent_navigation(raw: &str) -> Result<(), String> {
+    if raw == "about:blank" { return Ok(()); }
+    let url = reqwest::Url::parse(raw).map_err(|_| "Invalid browser URL")?;
+    #[cfg(test)]
+    if ALLOW_LOOPBACK_NAVIGATION_FOR_TESTS.load(std::sync::atomic::Ordering::SeqCst)
+        && url.scheme() == "http" && url.host_str() == Some("127.0.0.1") {
+        return Ok(());
+    }
+    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
+        return Err("Agent navigation requires HTTP(S) without embedded credentials".into());
+    }
+    let host = url.host_str().ok_or("Missing browser host")?;
+    let port = url.port_or_known_default().ok_or("Missing browser port")?;
+    if !matches!(port, 80 | 443) { return Err("Agent navigation requires port 80 or 443".into()); }
+    let host = host.trim_matches(&['[', ']'][..]);
+    let addresses = tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host, port)))
+        .await.map_err(|_| "Browser DNS timeout")?.map_err(|_| "Browser DNS resolution failed")?
+        .collect::<Vec<_>>();
+    if addresses.is_empty() || addresses.iter().any(|a| !super::public_web_ip(a.ip())) {
+        return Err("Agent navigation to non-public destinations is blocked".into());
+    }
+    Ok(())
+}
+
 pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
     let action = args
         .get("action")
@@ -1287,6 +1332,11 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
         None
     };
     let req_url = req_url.or(restored_url.as_deref());
+    if let Some(raw) = req_url {
+        if let Err(error) = validate_agent_navigation(raw).await {
+            return json!({ "ok": false, "error": error }).to_string();
+        }
+    }
 
     if needs_restart {
         if let Some(mut old) = guard.take() {
@@ -1351,10 +1401,11 @@ async fn wait_for_page_target_checked(
 ) -> Result<(String, String), String> {
     let client = reqwest::Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_millis(300))
         .timeout(Duration::from_millis(600))
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+        .map_err(|e| format!("CDP client initialization failed: {e}"))?;
     let list_url = format!("http://127.0.0.1:{port}/json/list");
 
     for _ in 0..35 {
@@ -1366,7 +1417,9 @@ async fn wait_for_page_target_checked(
             }
         }
         if let Ok(resp) = client.get(&list_url).send().await {
-            if let Ok(pages) = resp.json::<Vec<Value>>().await {
+            if !resp.status().is_success() { continue; }
+            if let Ok(raw) = super::bounded_web_text(resp).await {
+                let Ok(pages) = serde_json::from_str::<Vec<Value>>(&raw) else { continue; };
                 if let Some(found) = pages.iter().find_map(|p| {
                     if p.get("type").and_then(|v| v.as_str()) == Some("page") {
                         let id = p.get("id").and_then(|v| v.as_str())?.to_string();
@@ -1374,6 +1427,7 @@ async fn wait_for_page_target_checked(
                             .get("webSocketDebuggerUrl")
                             .and_then(|v| v.as_str())?
                             .to_string();
+                        validate_cdp_endpoint(&ws, port).ok()?;
                         Some((id, ws))
                     } else {
                         None
@@ -1449,6 +1503,7 @@ async fn drive_cdp_action(
 ) -> Result<Value, String> {
     // Release any UI screencast actor before the AI agent opens its exclusive CDP connection
     session.actor = None;
+    validate_cdp_endpoint(&session.ws_url, session.port)?;
     let (mut ws, _) = connect_async(&session.ws_url)
         .await
         .map_err(|e| format!("Error WebSocket CDP: {e}"))?;
@@ -2055,8 +2110,8 @@ where
         "params": params
     });
 
-    ws.send(Message::Text(payload.to_string().into()))
-        .await
+    tokio::time::timeout(Duration::from_secs(5), ws.send(Message::Text(payload.to_string())))
+        .await.map_err(|_| "CDP send timeout".to_string())?
         .map_err(|e| format!("Error enviando CDP '{method}': {e}"))?;
 
     let fut = async {
@@ -2089,8 +2144,8 @@ fn portable_browser_dir() -> PathBuf {
 }
 
 fn find_portable_browser() -> Option<PathBuf> {
-    let root = portable_browser_dir();
-    if !root.exists() {
+    let root = portable_browser_dir().join("complete-v1");
+    if !fs::symlink_metadata(&root).ok()?.is_dir() {
         return None;
     }
     let target_name = if cfg!(target_os = "windows") {
@@ -2098,7 +2153,10 @@ fn find_portable_browser() -> Option<PathBuf> {
     } else {
         "chrome-headless-shell"
     };
-    find_binary_recursive(&root, target_name, 4)
+    let binary = find_binary_recursive(&root, target_name, 4)?;
+    if !fs::symlink_metadata(&binary).ok()?.is_file() { return None; }
+    if !binary.canonicalize().ok()?.starts_with(root.canonicalize().ok()?) { return None; }
+    Some(binary)
 }
 
 fn find_binary_recursive(dir: &Path, filename: &str, depth: usize) -> Option<PathBuf> {
@@ -2144,22 +2202,23 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
     };
 
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(300))
         .user_agent("Loors-Desktop/0.1")
         .build()
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
 
     let meta_url = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json";
-    let meta: Value = client
+    let meta_response = client
         .get(meta_url)
         .send()
         .await
         .map_err(|e| format!("No se pudo consultar Chrome for Testing: {e}"))?
         .error_for_status()
         .map_err(|e| format!("Error HTTP consultando Chrome for Testing: {e}"))?
-        .json()
-        .await
-        .map_err(|e| format!("JSON inválido de Chrome for Testing: {e}"))?;
+        ;
+    let meta: Value = serde_json::from_str(&super::bounded_web_text(meta_response).await?)
+        .map_err(|e| format!("Invalid Chrome metadata: {e}"))?;
 
     let download_url = meta
         .pointer("/channels/Stable/downloads/chrome-headless-shell")
@@ -2175,7 +2234,11 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
         })?
         .to_string();
 
-    let resp = client
+    let parsed = reqwest::Url::parse(&download_url).map_err(|_| "Invalid Chrome download URL")?;
+    if parsed.scheme() != "https" || parsed.host_str() != Some("storage.googleapis.com") || parsed.port_or_known_default() != Some(443) || !parsed.username().is_empty() || parsed.password().is_some() || !parsed.path().starts_with("/chrome-for-testing-public/") {
+        return Err("Untrusted Chrome download URL".into());
+    }
+    let mut resp = client
         .get(&download_url)
         .send()
         .await
@@ -2183,38 +2246,47 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
         .error_for_status()
         .map_err(|e| format!("Error HTTP descargando chrome-headless-shell: {e}"))?;
 
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("Error leyendo ZIP de chrome-headless-shell: {e}"))?;
+    const MAX_ZIP: usize = 256 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        if chunk.len() > MAX_ZIP - bytes.len() { return Err("Chrome archive exceeds 256 MiB".into()); }
+        bytes.extend_from_slice(&chunk);
+    }
 
     let target_dir = portable_browser_dir();
     fs::create_dir_all(&target_dir)
         .map_err(|e| format!("No se pudo crear directorio {}: {e}", target_dir.display()))?;
 
-    let dir_clone = target_dir.clone();
     tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let staging = tempfile::Builder::new().prefix(".chrome-stage-").tempdir_in(&target_dir).map_err(|e| e.to_string())?;
+        let dir_clone = staging.path();
         let cursor = std::io::Cursor::new(bytes);
         let mut archive = zip::ZipArchive::new(cursor)
             .map_err(|e| format!("ZIP inválido de chrome-headless-shell: {e}"))?;
+        if archive.len() > 4096 { return Err("Too many Chrome archive entries".into()); }
+        let mut remaining = 1024u64 * 1024 * 1024;
         for i in 0..archive.len() {
             let mut file = archive
                 .by_index(i)
                 .map_err(|e| format!("Error leyendo entrada ZIP: {e}"))?;
             let Some(enclosed) = file.enclosed_name().map(|p| p.to_path_buf()) else {
-                continue;
+                return Err("Unsafe Chrome archive path".into());
             };
+            if file.unix_mode().map(|m| m & 0o170000 == 0o120000).unwrap_or(false) { return Err("Symlink in Chrome archive".into()); }
+            if file.size() > remaining { return Err("Chrome extraction limit exceeded".into()); }
             let out_path = dir_clone.join(enclosed);
             if file.is_dir() {
-                let _ = fs::create_dir_all(&out_path);
+                fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
             } else {
                 if let Some(parent) = out_path.parent() {
-                    let _ = fs::create_dir_all(parent);
+                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                 }
-                let mut outfile = fs::File::create(&out_path)
+                let mut outfile = fs::OpenOptions::new().write(true).create_new(true).open(&out_path)
                     .map_err(|e| format!("Error creando {}: {e}", out_path.display()))?;
-                std::io::copy(&mut file, &mut outfile)
+                let copied = std::io::copy(&mut std::io::Read::take(&mut file, remaining + 1), &mut outfile)
                     .map_err(|e| format!("Error extrayendo {}: {e}", out_path.display()))?;
+                if copied > remaining { return Err("Chrome extraction limit exceeded".into()); }
+                remaining -= copied;
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
@@ -2228,12 +2300,22 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
                             .map(|s| s == "chrome-headless-shell")
                             .unwrap_or(false);
                     if is_exec {
-                        let _ = fs::set_permissions(&out_path, fs::Permissions::from_mode(0o755));
+                        fs::set_permissions(&out_path, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
                     }
                 }
             }
         }
-        Ok(())
+        let name = if cfg!(target_os = "windows") { "chrome-headless-shell.exe" } else { "chrome-headless-shell" };
+        let binary = find_binary_recursive(dir_clone, name, 4).ok_or("Chrome executable missing from archive")?;
+        if !fs::symlink_metadata(&binary).map_err(|e| e.to_string())?.is_file() {
+            return Err("Invalid Chrome executable".into());
+        }
+        let destination = target_dir.join("complete-v1");
+        match fs::rename(dir_clone, &destination) {
+            Ok(()) => Ok(()),
+            Err(_) if find_portable_browser().is_some() => Ok(()),
+            Err(e) => Err(format!("Cannot publish Chrome installation: {e}")),
+        }
     })
     .await
     .map_err(|e| format!("Error en extracción de navegador: {e}"))??;
@@ -2288,6 +2370,7 @@ fn pick_free_port() -> Result<u16, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
     use std::time::{SystemTime, UNIX_EPOCH};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -2311,8 +2394,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agent_navigation_blocks_loopback_and_nonstandard_ports_by_default() {
+        let _browser = BROWSER_TEST_LOCK.lock().await;
+        assert!(!ALLOW_LOOPBACK_NAVIGATION_FOR_TESTS.load(Ordering::SeqCst));
+        assert!(validate_agent_navigation("http://127.0.0.1:8080/").await.is_err());
+        assert!(validate_agent_navigation("http://127.0.0.1/").await.is_err());
+        assert!(validate_agent_navigation("file:///C:/Windows/win.ini").await.is_err());
+        assert!(validate_agent_navigation("https://user:pw@example.com/").await.is_err());
+        assert!(validate_agent_navigation("about:blank").await.is_ok());
+    }
+
+    struct LoopbackNavigationForTest;
+    impl LoopbackNavigationForTest {
+        fn enable() -> Self {
+            ALLOW_LOOPBACK_NAVIGATION_FOR_TESTS.store(true, Ordering::SeqCst);
+            Self
+        }
+    }
+    impl Drop for LoopbackNavigationForTest {
+        fn drop(&mut self) { ALLOW_LOOPBACK_NAVIGATION_FOR_TESTS.store(false, Ordering::SeqCst); }
+    }
+
+    #[tokio::test]
     async fn e2e_browser_goto_type_click_and_screenshot() {
         let _browser = BROWSER_TEST_LOCK.lock().await;
+        let _loopback = LoopbackNavigationForTest::enable();
         // Spin up a local test page on 127.0.0.1 with an input and clickable button
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -2432,7 +2538,7 @@ mod tests {
 
     #[tokio::test]
     async fn e2e_browser_interact_screencast_navigate_click_scroll_and_tabs() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::atomic::AtomicUsize;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
@@ -2596,5 +2702,17 @@ mod tests {
 
         shutdown_browser().await;
         server_task.abort();
+    }
+}
+
+#[cfg(test)]
+mod cdp_endpoint_security_tests {
+    use super::*;
+    #[test]
+    fn restricts_debugger_to_expected_local_port() {
+        assert!(validate_cdp_endpoint("ws://127.0.0.1:9222/devtools/page/abc", 9222).is_ok());
+        for url in ["ws://example.com:9222/devtools/page/abc", "ws://127.0.0.1:9223/devtools/page/abc", "ws://127.0.0.1:9222/other"] {
+            assert!(validate_cdp_endpoint(url, 9222).is_err());
+        }
     }
 }

@@ -107,6 +107,7 @@ pub enum EngineEvent {
         context_size: Option<u32>,
     },
     HumanGateWaiting {
+        request_id: String,
         run_id: String,
         node_id: String,
         node_title: String,
@@ -142,6 +143,7 @@ pub enum EngineEvent {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HumanDecision {
+    pub request_id: String,
     pub approved: bool,
     pub feedback: Option<String>,
 }

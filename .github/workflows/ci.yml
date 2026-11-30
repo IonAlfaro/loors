@@ -1,11 +1,14 @@
 name: CI
 
+permissions:
+  contents: read
+
 on:
   workflow_dispatch:
   push:
-    branches: [main, master]
+    branches: [main, master, 'develop', 'release/**', 'integration/**']
   pull_request:
-    branches: [main, master]
+    branches: [main, master, 'develop', 'release/**', 'integration/**']
 
 jobs:
   frontend:
@@ -19,10 +22,15 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - name: TypeScript type check
+        run: npx tsc --noEmit
+      - name: Verify lockfile
+        run: test -f package-lock.json && echo "package-lock.json exists" || exit 1
 
   rust:
     name: Backend (Rust & loors-cli)
     runs-on: ubuntu-22.04
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: Install Linux Tauri dependencies
@@ -30,7 +38,47 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Verify Rust lockfile
+        run: cargo metadata --locked --no-deps --manifest-path src-tauri/Cargo.toml > /dev/null
       - name: Check loors-cli binary
-        run: cargo check --manifest-path src-tauri/Cargo.toml --bin loors-cli
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml --bin loors-cli
       - name: Run Rust unit & headless tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml -- --skip e2e_browser --test-threads=1
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --skip e2e_browser --test-threads=1
+      - name: Run Clippy
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml -- -D warnings
+      - name: Run cargo audit
+        uses: rustsec/audit-check@v1
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  # DPAPI session storage, Credential Manager anchors, AppContainer isolation
+  # and the PowerShell host shell compile and run only on Windows.
+  rust-windows:
+    name: Backend (Rust on Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Run Clippy
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: Run Rust unit tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --skip e2e_browser --test-threads=1
+
+  npm-audit:
+    name: NPM Security Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Run npm audit
+        run: npm audit --production --audit-level=moderate
+

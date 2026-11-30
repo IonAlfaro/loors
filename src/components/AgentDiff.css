@@ -19,7 +19,7 @@
   gap: 8px;
   color: var(--muted);
   background: var(--panel);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   padding: 6px 0;
 }
 
@@ -33,7 +33,7 @@
   min-width: 0;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--r-md);
   background: var(--panel);
 }
 
@@ -80,7 +80,7 @@
   align-items: baseline;
   min-width: 0;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .agent-diff-path > span,
@@ -105,18 +105,18 @@
 
 .agent-diff-stats > :first-child,
 .agent-diff-row--add .agent-diff-marker {
-  color: #75d6a0;
+  color: var(--success);
 }
 
 .agent-diff-stats > :last-child,
 .agent-diff-row--remove .agent-diff-marker {
-  color: #f59aa3;
+  color: var(--danger-fg);
 }
 
 .agent-diff-code {
   overflow: auto;
   max-height: 65vh;
-  background: color-mix(in srgb, #000 16%, var(--panel));
+  background: color-mix(in srgb, var(--bg) 16%, var(--panel));
   color: var(--text);
   font: 11.5px / 1.65 ui-monospace, Consolas, monospace;
   tab-size: 4;
@@ -165,11 +165,11 @@
 }
 
 .agent-diff-row--add {
-  background: rgba(48, 174, 104, 0.14);
+  background: color-mix(in srgb, var(--success) 14%, transparent);
 }
 
 .agent-diff-row--remove {
-  background: rgba(227, 81, 99, 0.15);
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
 }
 
 .agent-diff-row--hunk {

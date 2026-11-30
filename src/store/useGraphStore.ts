@@ -9,6 +9,9 @@ import {
 } from "@xyflow/react";
 import {
   NODE_BLUEPRINTS,
+  isResourceKind,
+  parseGgufMetadata,
+  type LocalModelFile,
   type AppMode,
   type CustomNodeDef,
   type EngineEvent,
@@ -232,6 +235,8 @@ interface GraphStoreState {
   tuningModalModelPath: string | null;
   editingCustomNode: CustomNodeDef | null;
   architectSeedPrompt: string | null;
+  /** Send the seed prompt as soon as the Architect opens instead of only pre-filling it. */
+  architectSeedAutoSend: boolean;
   agentRunning: boolean;
   agentActiveTitle: string | null;
   activeModelPath: string;
@@ -243,7 +248,7 @@ interface GraphStoreState {
   setModelLoadProgress: (ev: ModelLoadProgressEvent | null) => void;
   setDownloadsDockOpen: (open: boolean) => void;
   upsertModelDownload: (ev: ModelDownloadEvent) => void;
-  startModelDownload: (repoId: string, filename: string, totalBytesHint?: number | null) => Promise<string | null>;
+  startModelDownload: (repoId: string, filename: string, totalBytesHint?: number | null, revision?: string) => Promise<string | null>;
   cancelModelDownload: (repoId: string, filename: string) => Promise<void>;
   dismissModelDownload: (key: string) => void;
   clearFinishedDownloads: () => void;
@@ -251,7 +256,7 @@ interface GraphStoreState {
   setDimResourceEdges: (dim: boolean) => void;
   openTuningModal: (modelPath: string | null) => void;
   setEditingCustomNode: (def: CustomNodeDef | null) => void;
-  setArchitectSeedPrompt: (prompt: string | null) => void;
+  setArchitectSeedPrompt: (prompt: string | null, autoSend?: boolean) => void;
   setAgentStatus: (running: boolean, title?: string | null) => void;
   syncAgentContextToHarness: (workspace: string, modelPath: string) => void;
   setCustomNodes: (defs: CustomNodeDef[]) => void;
@@ -275,6 +280,11 @@ interface GraphStoreState {
   onEdgesChange: (changes: EdgeChange<LoorsFlowEdge>[]) => void;
   onConnect: (connection: Connection) => void;
   addNode: (kind: LoorsNodeKind, position?: { x: number; y: number }) => void;
+  /**
+   * Adds a node linked to an anchor node (the selection by default): steps go to its
+   * right on its first free flow output; resources attach to it when it accepts them.
+   */
+  addNodeConnected: (kind: LoorsNodeKind, anchorId?: string | null) => void;
   autoLayout: () => void;
   updateNodeTitle: (id: string, title: string) => void;
   updateNodeConfig: (id: string, patch: Record<string, unknown>) => void;
@@ -385,6 +395,7 @@ function applyEventToTabState(tab: HarnessTabState, event: EngineEvent): Harness
       return {
         ...tab,
         pendingGate: {
+          requestId: event.request_id,
           runId: event.run_id,
           nodeId: event.node_id,
           nodeTitle: event.node_title,
@@ -800,6 +811,7 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
   tuningModalModelPath: null,
   editingCustomNode: null,
   architectSeedPrompt: null,
+  architectSeedAutoSend: false,
   agentRunning: false,
   agentActiveTitle: null,
   activeModelPath:
@@ -852,7 +864,7 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
       };
     });
   },
-  startModelDownload: async (repoId, filename, totalBytesHint = null) => {
+  startModelDownload: async (repoId, filename, totalBytesHint = null, revision) => {
     const key = `${repoId}::${filename}`;
     const existing = get().modelDownloads[key];
     if (existing && (existing.stage === "starting" || existing.stage === "downloading")) {
@@ -884,6 +896,7 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
       const savedPath = await invoke<string>("download_hf_model", {
         repoId,
         filename,
+        revision: revision ?? null,
       });
       set((s) => {
         const cur = s.modelDownloads[key];
@@ -914,8 +927,18 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("loors:models-changed"));
       }
+      // A vision projector is an auxiliary weight file, never a standalone LLM.
       if (!get().activeModelPath) {
-        get().setActiveModelPath(savedPath);
+        // Auto-select only after discovery confirms the downloaded file is a model.
+        try {
+          const models = await invoke<LocalModelFile[]>("scan_local_models");
+          const downloaded = models.find((m) => m.path.replace(/\\/g, "/") === savedPath.replace(/\\/g, "/"));
+          if (downloaded && !parseGgufMetadata(downloaded.path, undefined, downloaded.architecture).isMmproj && !get().activeModelPath) {
+            get().setActiveModelPath(savedPath);
+          }
+        } catch {
+          // A discovery failure must not turn a completed download into an error.
+        }
       }
       return savedPath;
     } catch (err) {
@@ -975,7 +998,10 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
     if (typeof window !== "undefined") {
       window.localStorage.setItem("loors_active_model_path", modelPath);
     }
-    const shortName = modelPath.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || "";
+    // Cloud URIs are "cloud::provider::model"; local models are file paths.
+    const shortName = modelPath.startsWith("cloud::")
+      ? modelPath.split("::").slice(2).join("::")
+      : modelPath.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || "";
     set({
       activeModelPath: modelPath,
       nodes: get().nodes.map((n) =>
@@ -996,7 +1022,8 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
   setDimResourceEdges: (dimResourceEdges) => set({ dimResourceEdges }),
   openTuningModal: (tuningModalModelPath) => set({ tuningModalModelPath }),
   setEditingCustomNode: (editingCustomNode) => set({ editingCustomNode }),
-  setArchitectSeedPrompt: (architectSeedPrompt) => set({ architectSeedPrompt }),
+  setArchitectSeedPrompt: (architectSeedPrompt, autoSend = false) =>
+    set({ architectSeedPrompt, architectSeedAutoSend: Boolean(architectSeedPrompt) && autoSend }),
   setAgentStatus: (agentRunning, agentActiveTitle = null) =>
     set({ agentRunning, agentActiveTitle }),
   syncAgentContextToHarness: (workspace, modelPath) =>
@@ -1326,7 +1353,7 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
       currentIteration: 1,
       maxIterations: null,
       runSummary: null,
-      activeActivity: "Iniciando arnés...",
+      activeActivity: s.locale === "es" ? "Iniciando arnés…" : "Starting harness…",
       logs: [],
       consoleOpen: true,
       pendingGate: null,
@@ -1339,7 +1366,7 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
               currentIteration: 1,
               maxIterations: null,
               runSummary: null,
-              activeActivity: "Iniciando arnés...",
+              activeActivity: s.locale === "es" ? "Iniciando arnés…" : "Starting harness…",
               logs: [],
               pendingGate: null,
               nodes: resetNodes,
@@ -1529,6 +1556,65 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
       nodes: [...get().nodes, newNode],
       selectedNodeId: id,
     });
+  },
+
+  addNodeConnected: (kind, anchorId) => {
+    const state = get();
+    const anchor = state.nodes.find((n) => n.id === (anchorId ?? state.selectedNodeId));
+    if (!anchor || isResourceKind(anchor.data.kind)) {
+      state.addNode(kind);
+      return;
+    }
+
+    const anchorPorts = NODE_BLUEPRINTS[anchor.data.kind];
+    if (isResourceKind(kind)) {
+      const refPort = { local_model: "model_ref", skill: "skill_ref", mcp_server: "mcp_ref",
+        knowledge_rag: "knowledge_ref", workspace: "workspace_ref" } as const;
+      const port = refPort[kind as keyof typeof refPort];
+      if (port && anchorPorts.inputs.some((input) => input.id === port)) {
+        state.attachResourceToNode(anchor.id, kind as keyof typeof refPort);
+      } else {
+        state.addNode(kind);
+      }
+      return;
+    }
+
+    // Place the step to the right of the anchor, below any node already there.
+    const width = anchor.measured?.width ?? 228;
+    const x = anchor.position.x + width + 90;
+    let y = anchor.position.y;
+    const occupied = (py: number) => state.nodes.some((n) =>
+      Math.abs(n.position.x - x) < 200 && Math.abs(n.position.y - py) < 110);
+    while (occupied(y)) y += 140;
+
+    const bp = NODE_BLUEPRINTS[kind];
+    const id = `${kind}-${Date.now().toString(36)}`;
+    const newNode: LoorsFlowNode = {
+      id,
+      type: "loorsNode",
+      position: { x, y },
+      data: { kind, title: bp.label, status: "idle", config: { ...bp.defaultConfig } },
+    };
+
+    const usedOutputs = new Set(state.edges
+      .filter((edge) => edge.source === anchor.id)
+      .map((edge) => edge.sourceHandle ?? "exec"));
+    const flowOutputs = anchorPorts.outputs.filter((port) =>
+      !port.id.endsWith("_ref") && port.kind !== "retry" && port.kind !== "data" && !usedOutputs.has(port.id));
+    const sourcePort = flowOutputs.find((port) => port.id === "exec") ?? flowOutputs[0];
+    const targetPort = bp.inputs.find((port) => port.id === "exec");
+
+    const edges = sourcePort && targetPort
+      ? [...state.edges, {
+          id: `e-${anchor.id}-${sourcePort.id}-${id}-exec-${Date.now()}`,
+          source: anchor.id,
+          sourceHandle: sourcePort.id,
+          target: id,
+          targetHandle: targetPort.id,
+        }]
+      : state.edges;
+
+    editGraph({ nodes: [...state.nodes, newNode], edges, selectedNodeId: id });
   },
 
   autoLayout: () => {

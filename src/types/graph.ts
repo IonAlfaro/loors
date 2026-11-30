@@ -112,6 +112,7 @@ export type EngineEvent =
     }
   | {
       type: "human_gate_waiting";
+      request_id: string;
       run_id: string;
       node_id: string;
       node_title: string;
@@ -148,6 +149,7 @@ export type EngineEvent =
     };
 
 export interface HumanGatePrompt {
+  requestId: string;
   runId: string;
   nodeId: string;
   nodeTitle: string;
@@ -186,10 +188,16 @@ export interface SwarmBoardLiveMessage {
   timestamp: string;
 }
 
+export function isLocalProjector(file: LocalModelFile): boolean {
+  return file.is_projector ?? parseGgufMetadata(file.path, undefined, file.architecture).isMmproj;
+}
+
 export interface LocalModelFile {
   name: string;
   path: string;
   size_mb: number;
+  architecture?: string | null;
+  is_projector?: boolean;
 }
 
 export interface ModelDownloadEvent {
@@ -336,6 +344,7 @@ export interface AgentToolCallRecord {
   status: string;
   outputPreview: string;
   durationMs: number;
+  exitCode?: number | null;
   filePath?: string | null;
   previousContent?: string | null;
   fileExisted?: boolean;
@@ -390,6 +399,7 @@ export interface AgentSession {
   allowedSessionTools: string[];
   messages: AgentChatMessage[];
   executionCheckpoint?: unknown;
+  revision?: number;
   updatedAt: number;
 }
 
@@ -399,6 +409,7 @@ export interface AgentSessionSummary {
   workspace: string;
   updatedAt: number;
   messageCount: number;
+  recoveryAvailable?: boolean;
   permissionMode: PermissionMode;
   pinned?: boolean;
 }
@@ -427,6 +438,7 @@ export interface AgentArtifactPreview {
 
 export interface PendingAgentQuestion {
   callId: string;
+  requestId: string;
   question: string;
   options: string[];
   allowMultiple: boolean;
@@ -457,6 +469,7 @@ export type AgentChatEvent = { turn_id?: string | null } & (
       type: "question_requested";
       session_id: string;
       call_id: string;
+      request_id: string;
       question: string;
       options: string[];
       allow_multiple: boolean;
@@ -483,6 +496,7 @@ export type AgentChatEvent = { turn_id?: string | null } & (
     }
   | {
       type: "permission_requested";
+      request_id: string;
       session_id: string;
       message_id: string;
       call_id: string;
@@ -574,10 +588,17 @@ export function workflowRevision({ name, nodes, edges }: LoorsWorkflowFile): str
   });
 }
 
+/** UI language saved by the app, for messages produced outside React components. */
+function uiSpanish(): boolean {
+  return typeof window !== "undefined" && window.localStorage?.getItem("loors_locale") === "es";
+}
+
 export function parseWorkflowJson(raw: string): LoorsWorkflowFile {
   const parsed = JSON.parse(raw) as Partial<LoorsWorkflowFile>;
   if (!Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) {
-    throw new Error("El JSON no contiene arrays válidos de 'nodes' y 'edges'.");
+    throw new Error(uiSpanish()
+      ? "El JSON no contiene arrays válidos de 'nodes' y 'edges'."
+      : "The JSON has no valid 'nodes' and 'edges' arrays.");
   }
   return {
     schemaVersion: 1,
@@ -840,12 +861,26 @@ export interface GpuInfo {
   vram_mb: number | null;
 }
 
+export interface DxgiMemoryBudget {
+  name: string;
+  local_budget_mb: number | null;
+  local_usage_mb: number | null;
+  nonlocal_budget_mb: number | null;
+  nonlocal_usage_mb: number | null;
+}
+
 export interface HardwareProfile {
   os: string;
   arch: string;
   cpu_brand: string;
   cpu_cores: number;
   total_ram_mb: number;
+  available_ram_mb?: number | null;
+  largest_free_vram_mb?: number | null;
+  largest_free_gtt_mb?: number | null;
+  metal_recommended_working_set_mb?: number | null;
+  dxgi_memory_budgets?: DxgiMemoryBudget[];
+  shared_memory_likely?: boolean;
   gpus: GpuInfo[];
   recommended_backend: RuntimeBackendKind;
   available_backends: RuntimeBackendKind[];
@@ -1424,16 +1459,18 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
 
 export function validateGraphBeforeRun(
   nodes: LoorsFlowNode[],
-  edges: LoorsFlowEdge[]
+  edges: LoorsFlowEdge[],
+  locale: "en" | "es" = "en",
 ): GraphValidationIssue[] {
+  const L = (en: string, es: string) => (locale === "es" ? es : en);
   const issues: GraphValidationIssue[] = [];
   const taskInput = nodes.find((n) => n.data.kind === "task_input");
   const triggerNode = nodes.find((n) => n.data.kind === "trigger");
   if (!taskInput && !triggerNode) {
     issues.push({
       nodeId: nodes[0]?.id ?? "",
-      title: "Flujo",
-      message: "Falta un nodo de entrada (Task Input o Trigger).",
+      title: L("Flow", "Flujo"),
+      message: L("Add an input node (Task Input or Trigger).", "Falta un nodo de entrada (Task Input o Trigger)."),
     });
   }
   if (triggerNode) {
@@ -1442,7 +1479,7 @@ export function validateGraphBeforeRun(
       issues.push({
         nodeId: triggerNode.id,
         title: triggerNode.data.title,
-        message: "Conecta la salida 'exec' del Trigger al siguiente paso.",
+        message: L("Connect the Trigger's 'exec' output to the next step.", "Conecta la salida 'exec' del Trigger al siguiente paso."),
         port: { direction: "output", id: "exec" },
       });
     }
@@ -1453,7 +1490,7 @@ export function validateGraphBeforeRun(
       issues.push({
         nodeId: triggerNode.id,
         title: triggerNode.data.title,
-        message: "Introduce el Bot Token de Telegram (@BotFather) o ${TELEGRAM_BOT_TOKEN}.",
+        message: L("Enter the Telegram bot token (@BotFather) or ${TELEGRAM_BOT_TOKEN}.", "Introduce el Bot Token de Telegram (@BotFather) o ${TELEGRAM_BOT_TOKEN}."),
         field: "botToken",
       });
     }
@@ -1464,7 +1501,7 @@ export function validateGraphBeforeRun(
       issues.push({
         nodeId: taskInput.id,
         title: taskInput.data.title,
-        message: "Elige una carpeta de proyecto (Workspace) válida.",
+        message: L("Choose a valid project folder (Workspace).", "Elige una carpeta de proyecto (Workspace) válida."),
         field: "workspace",
       });
     }
@@ -1473,7 +1510,7 @@ export function validateGraphBeforeRun(
       issues.push({
         nodeId: taskInput.id,
         title: taskInput.data.title,
-        message: "Conecta la salida 'exec' de Task Input al primer paso.",
+        message: L("Connect Task Input's 'exec' output to the first step.", "Conecta la salida 'exec' de Task Input al primer paso."),
         port: { direction: "output", id: "exec" },
       });
     }
@@ -1486,7 +1523,7 @@ export function validateGraphBeforeRun(
         issues.push({
           nodeId: n.id,
           title: n.data.title,
-          message: "Selecciona un modelo GGUF local o un modelo Cloud/API en este nodo.",
+          message: L("Select a local GGUF model or a cloud/API model in this node.", "Selecciona un modelo GGUF local o un modelo Cloud/API en este nodo."),
           field: "modelPath",
         });
       }
@@ -1499,7 +1536,7 @@ export function validateGraphBeforeRun(
         issues.push({
           nodeId: n.id,
           title: n.data.title,
-          message: "Falta conectar un nodo Local Model al puerto 'model'.",
+          message: L("Connect a Model node to the 'model' port.", "Falta conectar un nodo Local Model al puerto 'model'."),
           port: { direction: "input", id: "model_ref" },
         });
       }
@@ -1512,7 +1549,7 @@ export function validateGraphBeforeRun(
         issues.push({
           nodeId: n.id,
           title: n.data.title,
-          message: "Conecta el puerto 'retry' del Loop Guard hacia atrás para cerrar el bucle.",
+          message: L("Connect the Loop Guard's 'retry' port back to an earlier step to close the loop.", "Conecta el puerto 'retry' del Loop Guard hacia atrás para cerrar el bucle."),
           port: { direction: "output", id: "retry" },
         });
       }
@@ -1538,7 +1575,9 @@ export interface ParsedGgufMeta {
 
 export function parseGgufMetadata(
   filenameOrPath: string,
-  sizeBytes?: number
+  sizeBytes?: number,
+  architecture?: string | null,
+  isProjector?: boolean
 ): ParsedGgufMeta {
   const norm = filenameOrPath.replace(/\\/g, "/");
   const lowerPath = norm.toLowerCase();
@@ -1556,7 +1595,7 @@ export function parseGgufMetadata(
   let stem = filename.replace(/\.gguf$/i, "");
   stem = stem.replace(/-\d{5}-of-\d{5}$/i, "");
 
-  const isMmproj = /mmproj/i.test(stem);
+  const isMmproj = isProjector ?? (architecture != null ? architecture === "clip" : /mmproj/i.test(stem));
 
   const quantRegex =
     /(?:^|[-._])((?:UD-)?(?:IQ[1-4]_[A-Z0-9_]+|Q[2-8](?:_[A-Z0-9]+)*|BF16|F16|FP16|F32|MXFP4(?:_MOE)?))$/i;
@@ -1584,7 +1623,7 @@ export function parseGgufMetadata(
 
   const lowName = baseName.toLowerCase();
   let family = "GGUF";
-  if (isMmproj) family = "Visión / mmproj";
+  if (isMmproj) family = "Vision / mmproj";
   else if (lowName.includes("qwen")) family = "Qwen";
   else if (lowName.includes("gemma")) family = "Gemma";
   else if (lowName.includes("deepseek")) family = "DeepSeek";

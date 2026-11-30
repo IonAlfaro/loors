@@ -49,21 +49,21 @@ pub fn load_custom_runtime_path() -> Option<String> {
     }
 }
 
-pub fn save_custom_runtime_path(path: &str) -> Result<(), String> {
+pub fn save_custom_runtime_path(path: &str, spanish: bool) -> Result<(), String> {
     let trimmed = path.trim();
     if !trimmed.is_empty() && !Path::new(trimmed).exists() {
-        return Err(format!("El binario especificado no existe: {trimmed}"));
+        return Err(if spanish { format!("El binario especificado no existe: {trimmed}") } else { format!("The specified binary does not exist: {trimmed}") });
     }
     let cfg_path = custom_runtime_config_path();
     if let Some(parent) = cfg_path.parent() {
         fs::create_dir_all(parent)
-            .map_err(|e| format!("No se pudo crear carpeta de configuración: {e}"))?;
+            .map_err(|e| if spanish { format!("No se pudo crear carpeta de configuración: {e}") } else { format!("Could not create configuration directory: {e}") })?;
     }
     let json = serde_json::to_string_pretty(&CustomRuntimeConfig {
         binary_path: trimmed.to_string(),
     })
     .map_err(|e| e.to_string())?;
-    fs::write(cfg_path, json).map_err(|e| format!("No se pudo guardar runtime personalizado: {e}"))
+    fs::write(cfg_path, json).map_err(|e| if spanish { format!("No se pudo guardar runtime personalizado: {e}") } else { format!("Could not save custom runtime: {e}") })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -169,33 +169,33 @@ pub fn find_installed_binary(requested: RuntimeBackendKind) -> Option<RuntimeIns
         .or_else(|| status.installed.into_iter().next())
 }
 
-pub fn uninstall_runtime(backend: RuntimeBackendKind) -> Result<(), String> {
+pub fn uninstall_runtime(backend: RuntimeBackendKind, spanish: bool) -> Result<(), String> {
     let resolved = resolve_backend(backend);
     let dir = runtimes_base_dir().join(backend_key(&resolved));
     if dir.exists() {
-        fs::remove_dir_all(&dir).map_err(|e| format!("No se pudo eliminar el runtime: {e}"))?;
+        fs::remove_dir_all(&dir).map_err(|e| if spanish { format!("No se pudo eliminar el runtime: {e}") } else { format!("Could not remove the runtime: {e}") })?;
     }
     Ok(())
 }
 
-fn release_client() -> Result<reqwest::Client, String> {
+fn release_client(spanish: bool) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent("loors-studio/0.1")
         .build()
-        .map_err(|e| format!("Error creando cliente HTTP: {e}"))
+        .map_err(|e| if spanish { format!("Error creando cliente HTTP: {e}") } else { format!("Error creating HTTP client: {e}") })
 }
 
-async fn fetch_releases(client: &reqwest::Client) -> Result<Vec<GithubRelease>, String> {
+async fn fetch_releases(client: &reqwest::Client, spanish: bool) -> Result<Vec<GithubRelease>, String> {
     client.get(GITHUB_RELEASES_URL)
         .timeout(Duration::from_secs(10))
         .send()
         .await
-        .map_err(|e| format!("Error consultando GitHub Releases: {e}"))?
+        .map_err(|e| if spanish { format!("Error consultando GitHub Releases: {e}") } else { format!("Error fetching GitHub releases: {e}") })?
         .error_for_status()
-        .map_err(|e| format!("GitHub devolvió un error HTTP: {e}"))?
+        .map_err(|e| if spanish { format!("GitHub devolvió un error HTTP: {e}") } else { format!("GitHub returned an HTTP error: {e}") })?
         .json()
         .await
-        .map_err(|e| format!("No se pudo parsear la lista de releases de llama.cpp: {e}"))
+        .map_err(|e| if spanish { format!("No se pudo parsear la lista de releases de llama.cpp: {e}") } else { format!("Could not parse the llama.cpp release list: {e}") })
 }
 
 fn compatible_release<'a>(
@@ -211,13 +211,13 @@ fn build_number(tag: &str) -> Option<u64> {
     tag.strip_prefix('b')?.parse().ok()
 }
 
-pub async fn check_runtime_updates() -> Result<BTreeMap<String, String>, String> {
+pub async fn check_runtime_updates(spanish: bool) -> Result<BTreeMap<String, String>, String> {
     let installed = get_runtime_status().installed;
     if installed.is_empty() {
         return Ok(BTreeMap::new());
     }
 
-    let releases = fetch_releases(&release_client()?).await?;
+    let releases = fetch_releases(&release_client(spanish)?, spanish).await?;
     Ok(available_runtime_updates(&installed, &releases))
 }
 
@@ -235,6 +235,7 @@ fn available_runtime_updates(
 
 pub async fn install_runtime<F>(
     requested: RuntimeBackendKind,
+    spanish: bool,
     on_progress: F,
 ) -> Result<RuntimeInstallInfo, String>
 where
@@ -247,21 +248,29 @@ where
         downloaded_bytes: 0,
         total_bytes: None,
         percent: None,
-        message: format!(
+        message: if spanish { format!(
             "Consultando última release oficial de llama.cpp para {}...",
             backend_key(&backend)
-        ),
+        ) } else { format!(
+            "Checking the latest official llama.cpp release for {}...",
+            backend_key(&backend)
+        ) },
     });
 
-    let client = release_client()?;
-    let releases = fetch_releases(&client).await?;
+    let client = release_client(spanish)?;
+    let releases = fetch_releases(&client, spanish).await?;
     let (release, assets_to_download) = compatible_release(&releases, &backend).ok_or_else(|| {
-        format!(
+        if spanish { format!(
             "No se encontró un paquete compatible en las últimas 10 releases de llama.cpp para {} ({}-{}).",
             backend_key(&backend),
             std::env::consts::OS,
             std::env::consts::ARCH
-        )
+        ) } else { format!(
+            "No compatible package was found in the last 10 llama.cpp releases for {} ({}-{}).",
+            backend_key(&backend),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ) }
     })?;
 
     let target_dir = runtimes_base_dir().join(backend_key(&backend));
@@ -269,13 +278,13 @@ where
         let _ = fs::remove_dir_all(&target_dir);
     }
     fs::create_dir_all(&target_dir)
-        .map_err(|e| format!("No se pudo crear el directorio de runtime: {e}"))?;
+        .map_err(|e| if spanish { format!("No se pudo crear el directorio de runtime: {e}") } else { format!("Could not create the runtime directory: {e}") })?;
 
     let primary_name = assets_to_download[0].name.clone();
 
     for asset in &assets_to_download {
         let zip_path = target_dir.join(&asset.name);
-        download_asset(&client, asset, &zip_path, &backend, &on_progress).await?;
+        download_asset(&client, asset, &zip_path, &backend, spanish, &on_progress).await?;
 
         on_progress(RuntimeDownloadEvent {
             backend: backend.clone(),
@@ -283,10 +292,10 @@ where
             downloaded_bytes: asset.size,
             total_bytes: Some(asset.size),
             percent: Some(100.0),
-            message: format!("Extrayendo {}...", asset.name),
+            message: if spanish { format!("Extrayendo {}...", asset.name) } else { format!("Extracting {}...", asset.name) },
         });
 
-        extract_zip(&zip_path, &target_dir)?;
+        extract_zip(&zip_path, &target_dir, spanish)?;
         let _ = fs::remove_file(&zip_path);
     }
 
@@ -297,7 +306,7 @@ where
     };
 
     let binary_path = find_file_recursive(&target_dir, binary_name).ok_or_else(|| {
-        format!("Se extrajo el paquete pero no se encontró '{binary_name}' dentro de {target_dir:?}.")
+        if spanish { format!("Se extrajo el paquete pero no se encontró '{binary_name}' dentro de {target_dir:?}.") } else { format!("The package was extracted, but '{binary_name}' was not found inside {target_dir:?}.") }
     })?;
 
     let info = RuntimeInstallInfo {
@@ -308,9 +317,9 @@ where
     };
 
     let manifest_raw =
-        serde_json::to_string_pretty(&info).map_err(|e| format!("Error serializando manifest: {e}"))?;
+        serde_json::to_string_pretty(&info).map_err(|e| if spanish { format!("Error serializando manifest: {e}") } else { format!("Error serializing manifest: {e}") })?;
     fs::write(target_dir.join("manifest.json"), manifest_raw)
-        .map_err(|e| format!("Error guardando manifest.json: {e}"))?;
+        .map_err(|e| if spanish { format!("Error guardando manifest.json: {e}") } else { format!("Error saving manifest.json: {e}") })?;
 
     on_progress(RuntimeDownloadEvent {
         backend,
@@ -318,7 +327,7 @@ where
         downloaded_bytes: 0,
         total_bytes: None,
         percent: Some(100.0),
-        message: format!("llama.cpp {} instalado correctamente.", info.version),
+        message: if spanish { format!("llama.cpp {} instalado correctamente.", info.version) } else { format!("llama.cpp {} installed successfully.", info.version) },
     });
 
     Ok(info)
@@ -391,6 +400,105 @@ fn select_release_assets(
     }
 }
 
+async fn download_asset<F>(
+    client: &reqwest::Client,
+    asset: &GithubAsset,
+    dest: &Path,
+    backend: &RuntimeBackendKind,
+    spanish: bool,
+    on_progress: &F,
+) -> Result<(), String>
+where
+    F: Fn(RuntimeDownloadEvent),
+{
+    let resp = client
+        .get(&asset.browser_download_url)
+        .send()
+        .await
+        .map_err(|e| if spanish { format!("Error descargando {}: {e}", asset.name) } else { format!("Error downloading {}: {e}", asset.name) })?
+        .error_for_status()
+        .map_err(|e| if spanish { format!("Error HTTP descargando {}: {e}", asset.name) } else { format!("HTTP error downloading {}: {e}", asset.name) })?;
+
+    let total = resp.content_length().or(Some(asset.size));
+    let mut file =
+        File::create(dest).map_err(|e| if spanish { format!("No se pudo crear {}: {e}", dest.display()) } else { format!("Could not create {}: {e}", dest.display()) })?;
+    let mut stream = resp.bytes_stream();
+    let mut downloaded: u64 = 0;
+    let mut last_reported: u64 = 0;
+
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|e| if spanish { format!("Error leyendo descarga: {e}") } else { format!("Error reading download: {e}") })?;
+        file.write_all(&bytes)
+            .map_err(|e| if spanish { format!("Error escribiendo archivo: {e}") } else { format!("Error writing file: {e}") })?;
+        downloaded += bytes.len() as u64;
+
+        if downloaded - last_reported >= 512 * 1024 || total == Some(downloaded) {
+            last_reported = downloaded;
+            let pct = total.map(|t| if t > 0 { (downloaded as f32 / t as f32) * 100.0 } else { 0.0 });
+            on_progress(RuntimeDownloadEvent {
+                backend: backend.clone(),
+                stage: "downloading".into(),
+                downloaded_bytes: downloaded,
+                total_bytes: total,
+                percent: pct,
+                message: if spanish { format!("Descargando {}...", asset.name) } else { format!("Downloading {}...", asset.name) },
+            });
+        }
+    }
+
+    Ok(())
+}
+
+fn extract_zip(zip_path: &Path, dest_dir: &Path, spanish: bool) -> Result<(), String> {
+    let file = File::open(zip_path).map_err(|e| if spanish { format!("Error abriendo zip: {e}") } else { format!("Error opening ZIP file: {e}") })?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| if spanish { format!("Archivo zip inválido: {e}") } else { format!("Invalid ZIP file: {e}") })?;
+
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| if spanish { format!("Error leyendo entrada zip: {e}") } else { format!("Error reading ZIP entry: {e}") })?;
+        let Some(enclosed) = entry.enclosed_name() else {
+            continue;
+        };
+        let out_path = dest_dir.join(enclosed);
+        if entry.is_dir() {
+            fs::create_dir_all(&out_path).map_err(|e| if spanish { format!("Error creando carpeta: {e}") } else { format!("Error creating directory: {e}") })?;
+        } else {
+            if let Some(parent) = out_path.parent() {
+                fs::create_dir_all(parent).map_err(|e| if spanish { format!("Error creando carpeta: {e}") } else { format!("Error creating directory: {e}") })?;
+            }
+            let mut outfile =
+                File::create(&out_path).map_err(|e| if spanish { format!("Error creando archivo: {e}") } else { format!("Error creating file: {e}") })?;
+            io::copy(&mut entry, &mut outfile)
+                .map_err(|e| if spanish { format!("Error extrayendo archivo: {e}") } else { format!("Error extracting file: {e}") })?;
+        }
+    }
+    Ok(())
+}
+
+fn find_file_recursive(dir: &Path, target_name: &str) -> Option<PathBuf> {
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.eq_ignore_ascii_case(target_name))
+                .unwrap_or(false)
+            {
+                return Some(path);
+            }
+        } else if path.is_dir() {
+            if let Some(found) = find_file_recursive(&path, target_name) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,102 +544,4 @@ mod tests {
             assert!(available_runtime_updates(&[runtime(version)], &releases).is_empty());
         }
     }
-}
-
-async fn download_asset<F>(
-    client: &reqwest::Client,
-    asset: &GithubAsset,
-    dest: &Path,
-    backend: &RuntimeBackendKind,
-    on_progress: &F,
-) -> Result<(), String>
-where
-    F: Fn(RuntimeDownloadEvent),
-{
-    let resp = client
-        .get(&asset.browser_download_url)
-        .send()
-        .await
-        .map_err(|e| format!("Error descargando {}: {e}", asset.name))?
-        .error_for_status()
-        .map_err(|e| format!("Error HTTP descargando {}: {e}", asset.name))?;
-
-    let total = resp.content_length().or(Some(asset.size));
-    let mut file =
-        File::create(dest).map_err(|e| format!("No se pudo crear {}: {e}", dest.display()))?;
-    let mut stream = resp.bytes_stream();
-    let mut downloaded: u64 = 0;
-    let mut last_reported: u64 = 0;
-
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| format!("Error leyendo descarga: {e}"))?;
-        file.write_all(&bytes)
-            .map_err(|e| format!("Error escribiendo archivo: {e}"))?;
-        downloaded += bytes.len() as u64;
-
-        if downloaded - last_reported >= 512 * 1024 || total == Some(downloaded) {
-            last_reported = downloaded;
-            let pct = total.map(|t| if t > 0 { (downloaded as f32 / t as f32) * 100.0 } else { 0.0 });
-            on_progress(RuntimeDownloadEvent {
-                backend: backend.clone(),
-                stage: "downloading".into(),
-                downloaded_bytes: downloaded,
-                total_bytes: total,
-                percent: pct,
-                message: format!("Descargando {}...", asset.name),
-            });
-        }
-    }
-
-    Ok(())
-}
-
-fn extract_zip(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
-    let file = File::open(zip_path).map_err(|e| format!("Error abriendo zip: {e}"))?;
-    let mut archive =
-        zip::ZipArchive::new(file).map_err(|e| format!("Archivo zip inválido: {e}"))?;
-
-    for i in 0..archive.len() {
-        let mut entry = archive
-            .by_index(i)
-            .map_err(|e| format!("Error leyendo entrada zip: {e}"))?;
-        let Some(enclosed) = entry.enclosed_name() else {
-            continue;
-        };
-        let out_path = dest_dir.join(enclosed);
-        if entry.is_dir() {
-            fs::create_dir_all(&out_path).map_err(|e| format!("Error creando carpeta: {e}"))?;
-        } else {
-            if let Some(parent) = out_path.parent() {
-                fs::create_dir_all(parent).map_err(|e| format!("Error creando carpeta: {e}"))?;
-            }
-            let mut outfile =
-                File::create(&out_path).map_err(|e| format!("Error creando archivo: {e}"))?;
-            io::copy(&mut entry, &mut outfile)
-                .map_err(|e| format!("Error extrayendo archivo: {e}"))?;
-        }
-    }
-    Ok(())
-}
-
-fn find_file_recursive(dir: &Path, target_name: &str) -> Option<PathBuf> {
-    let entries = fs::read_dir(dir).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_file() {
-            if path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .map(|n| n.eq_ignore_ascii_case(target_name))
-                .unwrap_or(false)
-            {
-                return Some(path);
-            }
-        } else if path.is_dir() {
-            if let Some(found) = find_file_recursive(&path, target_name) {
-                return Some(found);
-            }
-        }
-    }
-    None
 }

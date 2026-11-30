@@ -2,6 +2,16 @@ use super::{truncate_chars, AgentChatMessage};
 use crate::engine::executor::{chat_prompt_tokens, local_tool_preview};
 use crate::inference::ChatMessage;
 
+/// Translate a measured token overrun back into the heuristic's units for
+/// one stricter projection. Do not retry if the original estimate is unknown
+/// or there is no smaller nonzero threshold.
+pub(super) fn measured_compaction_threshold(estimated: usize, measured: u32, target: u32) -> Option<u32> {
+    if estimated == 0 || target <= 1 || measured <= target { return None; }
+    let scaled = (estimated as u128 * u128::from(target) / u128::from(measured))
+        .min(u128::from(target - 1));
+    Some(scaled.max(1) as u32)
+}
+
 /// Build a bounded view of the persisted transcript for inference. The same
 /// transcript can be projected again after reload or after increasing context.
 pub(super) fn compact_for_request(
@@ -157,6 +167,14 @@ mod tests {
     use super::*;
     use crate::inference::{ToolCall, ToolCallFunction};
     use serde_json::json;
+
+    #[test]
+    fn measured_overrun_lowers_heuristic_threshold() {
+        assert_eq!(measured_compaction_threshold(6000, 10000, 8000), Some(4800));
+        assert_eq!(measured_compaction_threshold(8000, 8000, 8000), None);
+        assert_eq!(measured_compaction_threshold(0, 10000, 8000), None);
+        assert_eq!(measured_compaction_threshold(usize::MAX, u32::MAX, 8000), Some(7999));
+    }
 
     fn message(role: &str, content: &str) -> ChatMessage {
         ChatMessage {

@@ -1,0 +1,52 @@
+import {
+  validateGraphBeforeRun,
+  type GraphValidationIssue,
+  type LoorsFlowEdge,
+  type LoorsFlowNode,
+} from "../types/graph";
+
+export interface HarnessReadiness {
+  taskNode?: LoorsFlowNode;
+  modelNode?: LoorsFlowNode;
+  /** Model node without a model, or an agent/judge with no model connected. */
+  modelIssueNode?: LoorsFlowNode;
+  hasProject: boolean;
+  hasTask: boolean;
+  issues: GraphValidationIssue[];
+  /** First problem outside the project / task / model checklist. */
+  otherIssue?: GraphValidationIssue;
+  /** Number of setup steps still open (checklist steps + other issues). */
+  missing: number;
+  ready: boolean;
+}
+
+/** What still has to be set up before a harness can run. */
+export function getHarnessReadiness(
+  nodes: LoorsFlowNode[],
+  edges: LoorsFlowEdge[],
+  locale: "en" | "es" = "en",
+): HarnessReadiness {
+  const issues = validateGraphBeforeRun(nodes, edges, locale);
+  const taskNode = nodes.find((item) => item.data.kind === "task_input");
+  const modelNode = nodes.find((item) => item.data.kind === "local_model");
+  const project = String(taskNode?.data.config.workspace ?? "").trim();
+  const hasProject = !taskNode || Boolean(project && project !== ".");
+  const hasTask = !taskNode || Boolean(String(taskNode.data.config.prompt ?? "").trim());
+  const modelIssueNode = nodes.find((item) => issues.some((problem) => problem.nodeId === item.id) &&
+    (item.data.kind === "local_model" || ((item.data.kind === "agent" || item.data.kind === "llm_judge")
+      && !edges.some((edge) => edge.target === item.id && edge.targetHandle === "model_ref"))));
+  const checklistIds = new Set([taskNode?.id, modelIssueNode?.id].filter(Boolean));
+  const otherIssues = issues.filter((problem) => !checklistIds.has(problem.nodeId));
+  const missing = Number(!hasProject) + Number(!hasTask) + Number(Boolean(modelIssueNode)) + otherIssues.length;
+  return {
+    taskNode,
+    modelNode,
+    modelIssueNode,
+    hasProject,
+    hasTask,
+    issues,
+    otherIssue: otherIssues[0],
+    missing,
+    ready: missing === 0,
+  };
+}

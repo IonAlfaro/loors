@@ -1,5 +1,6 @@
 pub mod bg_tasks;
 mod browser;
+pub mod commands;
 pub mod docs;
 pub mod scheduler;
 pub(crate) mod report;
@@ -17,7 +18,116 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::process::Command;
+
+/// Estado de una herramienta después de su ejecución.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolStatus {
+    /// La herramienta se ejecutó correctamente.
+    Success,
+    /// La herramienta encontró un error (parámetros, archivo no encontrado, etc.).
+    Failed,
+    /// La herramienta fue denegada por políticas de permisos.
+    Denied,
+    /// La herramienta fue cancelada explícitamente.
+    Cancelled,
+    /// La herramienta excedió el tiempo límite.
+    Timeout,
+}
+
+/// Resultado tipado de una herramienta.
+#[derive(Debug, Clone)]
+pub struct ToolResult {
+    pub status: ToolStatus,
+    pub output: String,
+    pub error: Option<String>,
+    pub exit_code: Option<i32>,
+    pub duration_ms: u64,
+}
+
+impl ToolStatus {
+    pub fn record_status(&self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Failed => "error",
+            Self::Denied => "denied",
+            Self::Cancelled => "cancelled",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
+impl ToolResult {
+    pub fn success(output: impl Into<String>) -> Self {
+        Self { status: ToolStatus::Success, output: output.into(), error: None, exit_code: None, duration_ms: 0 }
+    }
+
+    fn failure(status: ToolStatus, message: impl Into<String>) -> Self {
+        Self { status, output: String::new(), error: Some(message.into()), exit_code: None, duration_ms: 0 }
+    }
+
+    pub fn failed(error: impl Into<String>) -> Self { Self::failure(ToolStatus::Failed, error) }
+    pub fn denied(reason: impl Into<String>) -> Self { Self::failure(ToolStatus::Denied, reason) }
+    pub fn cancelled(reason: impl Into<String>) -> Self { Self::failure(ToolStatus::Cancelled, reason) }
+    pub fn timeout(reason: impl Into<String>) -> Self { Self::failure(ToolStatus::Timeout, reason) }
+
+    pub fn command(exit_code: Option<i32>, output: String) -> Self {
+        let mut result = Self::success(output);
+        result.exit_code = exit_code;
+        if exit_code != Some(0) {
+            result.status = ToolStatus::Failed;
+            result.error = Some("Command did not exit successfully".into());
+        }
+        result
+    }
+
+    pub fn from_io_error(context: &str, error: std::io::Error) -> Self {
+        let message = format!("{context}: {error}");
+        if error.kind() == std::io::ErrorKind::TimedOut { Self::timeout(message) }
+        else { Self::failed(message) }
+    }
+
+    pub fn with_output(mut self, output: String) -> Self {
+        self.output = output;
+        self
+    }
+
+    pub fn elapsed(mut self, start: Instant) -> Self {
+        self.duration_ms = start.elapsed().as_millis() as u64;
+        self
+    }
+
+    pub fn into_message(self) -> String {
+        if self.output.is_empty() { self.error.unwrap_or_default() } else { self.output }
+    }
+
+    pub fn into_model_message(self) -> String {
+        let status = self.status.record_status();
+        let body = self.into_message();
+        format!("[Tool status: {status}]\n{body}")
+    }
+}
+
+#[cfg(test)]
+mod typed_result_tests {
+    use super::*;
+    #[test]
+    fn native_exit_status_is_independent_of_stdout() {
+        let result = ToolResult::command(Some(7), "exit_code: 0\nstdout:\nhello".into());
+        assert_eq!(result.exit_code, Some(7));
+        assert_eq!(result.status, ToolStatus::Failed);
+        let result = ToolResult::command(Some(0), "Error: denied timeout cancelled".into());
+        assert_eq!(result.status, ToolStatus::Success);
+        assert_eq!(ToolResult::command(None, "exit_code: 0".into()).status, ToolStatus::Failed);
+    }
+    #[test]
+    fn timeout_and_non_process_success_have_no_fabricated_exit_code() {
+        assert_eq!(ToolResult::timeout("timeout").exit_code, None);
+        assert_eq!(ToolResult::success("data").exit_code, None);
+        assert_eq!(ToolResult::cancelled("cancelled").exit_code, None);
+    }
+}
 
 const IGNORED_DIRS: &[&str] = &[
     ".git",
@@ -448,11 +558,16 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
     defs
 }
 
-fn workspace_root(workspace: &str) -> Result<PathBuf, String> {
-    if workspace.trim().is_empty() || workspace == "." {
-        std::env::current_dir().map_err(|e| format!("Error obteniendo directorio actual: {e}"))
+pub(crate) fn workspace_root(workspace: &str) -> Result<PathBuf, String> {
+    let root = if workspace.trim().is_empty() || workspace == "." {
+        std::env::current_dir().map_err(|e| format!("Error obteniendo directorio actual: {e}"))?
     } else {
-        Ok(PathBuf::from(workspace))
+        PathBuf::from(workspace)
+    };
+    if commands::isolated_tools_required() {
+        commands::authorize_workspace(&root)
+    } else {
+        Ok(root)
     }
 }
 
@@ -486,10 +601,143 @@ pub(crate) fn resolve_safe_path(workspace: &str, rel: &str) -> Result<PathBuf, S
     Ok(resolved)
 }
 
+const MAX_EDIT_BYTES: usize = 2 * 1024 * 1024;
+// Serialize native file mutations made by this Loors process. External writers
+// do not participate; this is not a cross-process locking guarantee.
+static WORKSPACE_MUTATIONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn read_editable_file(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() > MAX_EDIT_BYTES as u64 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Not a regular file or exceeds edit limit"));
+    }
+    let mut content = String::new();
+    fs::File::open(path)?.take(MAX_EDIT_BYTES as u64 + 1).read_to_string(&mut content)?;
+    if content.len() > MAX_EDIT_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "File exceeds edit limit"));
+    }
+    Ok(content)
+}
+
+fn atomic_write_workspace_file(path: &Path, content: &str) -> std::io::Result<()> {
+    atomic_write_workspace_file_checked(path, content, None)
+}
+
+fn atomic_write_workspace_file_checked(path: &Path, content: &str, expected: Option<&str>) -> std::io::Result<()> {
+    use std::io::Write;
+    if content.len() > MAX_EDIT_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Content exceeds 2 MiB limit"));
+    }
+    let permissions = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Some(meta.permissions()),
+        Ok(_) => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Not a regular file")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let parent = path.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Missing parent"))?;
+    fs::create_dir_all(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(content.as_bytes())?;
+    if let Some(permissions) = permissions {
+        #[cfg(unix)]
+        let permissions = {
+            use std::os::unix::fs::PermissionsExt;
+            // Do not copy setuid, setgid or sticky bits to replacement files.
+            fs::Permissions::from_mode(permissions.mode() & 0o777)
+        };
+        temp.as_file().set_permissions(permissions)?;
+    }
+    temp.as_file().sync_all()?;
+    if let Some(expected) = expected {
+        // Detect changes made since edit_file read the original. There is
+        // still a small race with writers outside Loors before persist.
+        if read_editable_file(path)? != expected {
+            return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock,
+                "File changed during edit; read it again before retrying"));
+        }
+    }
+    temp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn checked_atomic_edit_rejects_stale_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file.txt");
+    fs::write(&path, "newer external content").unwrap();
+    assert!(atomic_write_workspace_file_checked(&path, "replacement", Some("stale")).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "newer external content");
+    atomic_write_workspace_file_checked(&path, "replacement", Some("newer external content")).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "replacement");
+}
+
 pub fn capture_file_state(workspace: &str, rel_path: &str) -> Result<(PathBuf, Option<String>), String> {
+    if commands::isolated_tools_required() { return Err("Direct snapshots disabled in isolated tools mode".into()); }
     let abs = resolve_safe_path(workspace, rel_path)?;
-    let existing = fs::read_to_string(&abs).ok();
+    let existing = match fs::metadata(&abs) {
+        Ok(m) if m.is_file() && m.len() <= 2 * 1024 * 1024 => Some(read_editable_file(&abs).map_err(|e| e.to_string())?),
+        Ok(_) => return Err("Cannot snapshot non-regular or oversized file".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.to_string()),
+    };
     Ok((abs, existing))
+}
+
+// An absent file has a distinct fingerprint from an empty file.
+pub(crate) fn file_state_fingerprint(content: Option<&str>) -> String {
+    use sha2::{Digest, Sha256};
+    match content {
+        Some(text) => format!("sha256:{}", hex::encode(Sha256::digest(text.as_bytes()))),
+        None => "missing".into(),
+    }
+}
+
+pub(crate) fn restore_file_state(workspace: &str, rel: &str, expected: &str, previous: Option<&str>) -> Result<(), String> {
+    use std::io::Write;
+    if commands::isolated_tools_required() {
+        return Err("Direct restoration disabled in isolated mode".into());
+    }
+    let _guard = WORKSPACE_MUTATIONS.lock().map_err(|_| "File mutation lock poisoned")?;
+    let (path, current) = capture_file_state(workspace, rel)?;
+    if file_state_fingerprint(current.as_deref()) != expected {
+        return Err("Cannot undo: the file changed after this operation".into());
+    }
+    match (current.as_deref(), previous) {
+        (Some(current), Some(previous)) => atomic_write_workspace_file_checked(&path, previous, Some(current)).map_err(|e| e.to_string()),
+        (None, Some(previous)) => {
+            if previous.len() > MAX_EDIT_BYTES { return Err("Snapshot exceeds size limit".into()); }
+            let parent = path.parent().ok_or("Missing file parent")?;
+            // No parent creation and no overwriting a newly created file.
+            let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+            temp.write_all(previous.as_bytes()).map_err(|e| e.to_string())?;
+            temp.as_file().sync_all().map_err(|e| e.to_string())?;
+            temp.persist_noclobber(&path).map_err(|e| e.error.to_string())?;
+            Ok(())
+        }
+        (Some(current), None) => {
+            if read_editable_file(&path).map_err(|e| e.to_string())? != current {
+                return Err("Cannot undo: file changed during restoration".into());
+            }
+            fs::remove_file(&path).map_err(|e| e.to_string())
+        }
+        (None, None) => Err("No file change to undo".into()),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn restore_file_state_rejects_newer_content_and_recreated_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().to_str().unwrap();
+    let path = dir.path().join("file.txt");
+    fs::write(&path, "newer").unwrap();
+    assert!(restore_file_state(workspace, "file.txt", &file_state_fingerprint(Some("old edit")), Some("original")).is_err());
+    assert!(restore_file_state(workspace, "file.txt", "missing", Some("original")).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "newer");
+    restore_file_state(workspace, "file.txt", &file_state_fingerprint(Some("newer")), Some("original")).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "original");
 }
 
 pub fn compute_compact_diff(
@@ -561,8 +809,71 @@ pub async fn execute_tool_cancellable(
     args: &Value,
     cancel: Option<&Arc<AtomicBool>>,
 ) -> String {
-    execute_tool_result_cancellable(workspace, name, args, cancel).await
-        .unwrap_or_else(|message| message)
+    execute_tool_result_cancellable(workspace, name, args, cancel).await.into_message()
+}
+
+fn validate_tool_input(name: &str, args: &Value) -> Result<(), String> {
+    if name.is_empty() || name.len() > 256 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+        return Err("Invalid tool name".into());
+    }
+    if !args.is_object() { return Err("Tool arguments must be a JSON object".into()); }
+    let mut pending = vec![(args, 0usize)];
+    let mut nodes = 0usize;
+    let mut bytes = 0usize;
+    while let Some((value, depth)) = pending.pop() {
+        nodes += 1;
+        if depth > 32 || nodes > 16384 { return Err("Tool argument complexity exceeds limit".into()); }
+        match value {
+            Value::String(s) => bytes = bytes.saturating_add(s.len()),
+            Value::Object(map) => {
+                if map.len() > 16384usize.saturating_sub(pending.len()) { return Err("Too many tool arguments".into()); }
+                for (key, child) in map { bytes = bytes.saturating_add(key.len()); pending.push((child, depth + 1)); }
+            }
+            Value::Array(items) => {
+                if items.len() > 16384usize.saturating_sub(pending.len()) { return Err("Too many tool arguments".into()); }
+                pending.extend(items.iter().map(|child| (child, depth + 1)));
+            }
+            _ => {}
+        }
+        if bytes > 1024 * 1024 { return Err("Tool argument size exceeds limit".into()); }
+    }
+    Ok(())
+}
+
+pub(crate) fn isolated_dispatch_allowed(name: &str) -> bool {
+    // Windows host Job Objects are not a filesystem sandbox. Its broker is
+    // exposed separately by the desktop agent and never by generic dispatch.
+    (cfg!(any(target_os = "linux", target_os = "macos"))
+        && matches!(name, "run_cmd" | "debug_crash" | "differential_test"))
+        || (cfg!(target_os = "linux") && matches!(name, "read_file" | "write_file" | "list_files" | "find_files" | "grep_search" | "edit_file" | "delete_file"))
+        || (cfg!(windows) && matches!(name, "read_file" | "list_files" | "find_files" | "grep_search"))
+}
+
+fn enforce_isolated_dispatch(name: &str) -> Result<(), String> {
+    if commands::isolated_tools_required() && !isolated_dispatch_allowed(name) {
+        return Err("Tool disabled by isolated tools policy".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn isolated_dispatch_rejects_alternative_host_tools() {
+    for name in ["sql_query", "docker_exec", "browser_action", "binary_inspect",
+        "git_diff", "git_log", "fetch_url", "web_search", "unknown"] {
+        assert!(!isolated_dispatch_allowed(name));
+    }
+    assert_eq!(isolated_dispatch_allowed("run_cmd"), cfg!(any(target_os = "linux", target_os = "macos")));
+    assert!(!isolated_dispatch_allowed("run_isolated_cmd"));
+    assert_eq!(isolated_dispatch_allowed("debug_crash"), cfg!(any(target_os = "linux", target_os = "macos")));
+    assert_eq!(isolated_dispatch_allowed("differential_test"), cfg!(any(target_os = "linux", target_os = "macos")));
+    assert_eq!(isolated_dispatch_allowed("read_file"), cfg!(any(target_os = "linux", windows)));
+    for name in ["list_files", "find_files", "grep_search"] {
+        assert_eq!(isolated_dispatch_allowed(name), cfg!(any(target_os = "linux", windows)));
+    }
+    assert_eq!(isolated_dispatch_allowed("write_file"), cfg!(target_os = "linux"));
+    assert_eq!(isolated_dispatch_allowed("edit_file"), cfg!(target_os = "linux"));
+    assert_eq!(isolated_dispatch_allowed("delete_file"), cfg!(target_os = "linux"));
 }
 
 pub(crate) async fn execute_tool_result_cancellable(
@@ -570,66 +881,55 @@ pub(crate) async fn execute_tool_result_cancellable(
     name: &str,
     args: &Value,
     cancel: Option<&Arc<AtomicBool>>,
-) -> Result<String, String> {
-    let execute = async {
-        if name == "read_file" {
-            read_file_result(workspace, args).await
-        } else {
-            Ok(execute_tool(workspace, name, args).await)
+) -> ToolResult {
+    let start = Instant::now();
+    if let Err(error) = enforce_isolated_dispatch(name) {
+        return ToolResult::denied(format!("Error: {error}")).elapsed(start);
+    }
+    if commands::isolated_tools_required() {
+        if let Err(error) = workspace_root(workspace) {
+            return ToolResult::denied(format!("Error: {error}")).elapsed(start);
         }
-    };
-    let Some(flag) = cancel else {
-        return execute.await;
-    };
-    if flag.load(Ordering::SeqCst) {
-        return Err(format!("Herramienta '{name}' cancelada por el usuario."));
     }
-    tokio::select! {
-        res = execute => res,
-        _ = async {
-            while !flag.load(Ordering::SeqCst) {
-                tokio::time::sleep(std::time::Duration::from_millis(90)).await;
-            }
-        } => Err(format!("Herramienta '{name}' cancelada por el usuario."))
+    if let Err(error) = validate_tool_input(name, args) {
+        return ToolResult::failed(format!("Error: {error}")).elapsed(start);
+    }
+    let execute = execute_tool_typed(workspace, name, args);
+    let result = if let Some(flag) = cancel {
+        if flag.load(Ordering::SeqCst) {
+            return ToolResult::cancelled(format!("Herramienta '{name}' cancelada por el usuario.")).elapsed(start);
+        }
+        tokio::select! {
+            biased;
+            res = execute => res,
+            _ = async {
+                while !flag.load(Ordering::SeqCst) {
+                    tokio::time::sleep(std::time::Duration::from_millis(90)).await;
+                }
+            } => ToolResult::cancelled(format!("Herramienta '{name}' cancelada; comprueba el estado antes de reintentar.")),
+        }
+    } else { execute.await };
+    result.elapsed(start)
+}
+
+fn typed_read(result: Result<String, String>) -> ToolResult {
+    match result {
+        Ok(output) => ToolResult::success(output),
+        Err(error) if error.starts_with("Ruta rechazada:") => ToolResult::denied(error),
+        Err(error) => ToolResult::failed(error),
     }
 }
 
-async fn read_file_result(workspace: &str, args: &Value) -> Result<String, String> {
-    let rel = args.get("path").and_then(Value::as_str)
-        .ok_or("Falta el parámetro obligatorio 'path'.")?;
-    let start = args.get("start_line").and_then(Value::as_u64)
-        .map(|line| line.max(1) as usize);
-    let end = args.get("end_line").and_then(Value::as_u64)
-        .map(|line| line as usize);
-    let candidate = Path::new(rel);
-    let path = if candidate.is_absolute() && candidate.is_file() {
-        candidate.to_path_buf()
-    } else {
-        resolve_safe_path(workspace, rel)?
-    };
-    let content = docs::read_document_or_text(&path).await
-        .map_err(|error| format!("Error leyendo '{rel}': {error}"))?;
-    let lines: Vec<_> = content.lines().collect();
-    let total = lines.len();
-    let start = start.unwrap_or(1).saturating_sub(1).min(total);
-    let end = end.unwrap_or_else(|| (start + 200).min(total)).min(total).max(start);
-    let mut output = lines[start..end].iter().enumerate()
-        .map(|(index, line)| format!("{:>4} | {line}", start + index + 1))
-        .collect::<Vec<_>>().join("\n");
-    if end < total {
-        output.push_str(&format!(
-            "\n... [Mostrando líneas {}..{} de {} totales; usa start_line/end_line para leer más]",
-            start + 1, end, total,
-        ));
-    }
-    if output.len() > 18_000 {
-        output.truncate(output.floor_char_boundary(18_000));
-        output.push_str("\n... [truncado a 18KB; usa start_line/end_line]");
-    }
-    Ok(output)
+fn typed_json_result(output: String, success_key: &str) -> ToolResult {
+    let success = serde_json::from_str::<Value>(&output).ok().is_some_and(|value| {
+        if success_key == "ok" { value.get("ok").and_then(Value::as_bool) == Some(true) }
+        else { value.get(success_key).and_then(Value::as_str).is_some_and(|path| !path.is_empty()) }
+    });
+    if success { ToolResult::success(output) }
+    else { ToolResult::failed(output) }
 }
 
-pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
+async fn execute_file_tool(workspace: &str, name: &str, args: &Value) -> ToolResult {
     match name {
         "list_files" => {
             let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
@@ -637,13 +937,20 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                 .get("recursive")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
+            #[cfg(any(target_os = "linux", windows))]
+            if commands::isolated_tools_required() {
+                return match workspace_root(workspace).and_then(|root| isolated_list_paths(&root, Path::new(rel), recursive, if recursive { 250 } else { 200 })) {
+                    Ok((names, partial)) => ToolResult::success(isolated_listing_output(names, partial)),
+                    Err(e) => ToolResult::failed(format!("Error: {e}")),
+                };
+            }
             match resolve_safe_path(workspace, rel) {
                 Ok(dir) => {
                     if recursive {
                         let mut out = Vec::new();
                         walk_files(&dir, &dir, &mut out, 0, 250);
                         out.sort();
-                        out.join("\n")
+                        ToolResult::success(out.join("\n"))
                     } else {
                         match fs::read_dir(&dir) {
                             Ok(entries) => {
@@ -656,21 +963,33 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                                     .collect();
                                 names.sort();
                                 names.truncate(200);
-                                names.join("\n")
+                                ToolResult::success(names.join("\n"))
                             }
-                            Err(e) => format!("Error listando '{}': {e}", rel),
+                            Err(e) => ToolResult::failed(format!("Error listando '{}': {e}", rel)),
                         }
                     }
                 }
-                Err(e) => e,
+                Err(e) => typed_read(Err(e)),
             }
         }
 
         "find_files" => {
             let Some(pattern) = args.get("pattern").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'pattern'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'pattern'.");
             };
             let needle = pattern.to_lowercase();
+            #[cfg(any(target_os = "linux", windows))]
+            if commands::isolated_tools_required() {
+                return match workspace_root(workspace).and_then(|root| isolated_list_paths(&root, Path::new("."), true, 1500)) {
+                    Ok((names, partial)) => {
+                        let mut matches: Vec<_> = names.into_iter().filter(|name| name.to_lowercase().contains(&needle)).collect();
+                        let partial = partial || matches.len() > 100;
+                        matches.truncate(100);
+                        ToolResult::success(isolated_listing_output(matches, partial))
+                    }
+                    Err(e) => ToolResult::failed(format!("Error: {e}")),
+                };
+            }
             match workspace_root(workspace) {
                 Ok(root) => {
                     let mut all = Vec::new();
@@ -681,20 +1000,34 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                         .take(100)
                         .collect();
                     if matches.is_empty() {
-                        format!("No se encontraron archivos que coincidan con '{pattern}'.")
+                        ToolResult::success(format!("No se encontraron archivos que coincidan con '{pattern}'.") )
                     } else {
-                        matches.join("\n")
+                        ToolResult::success(matches.join("\n"))
                     }
                 }
-                Err(e) => e,
+                Err(e) => typed_read(Err(e)),
             }
         }
 
         "grep_search" => {
             let Some(pattern) = args.get("pattern").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'pattern'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'pattern'.");
             };
             let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            #[cfg(any(target_os = "linux", windows))]
+            if commands::isolated_tools_required() {
+                let root = match workspace_root(workspace) {
+                    Ok(root) => root,
+                    Err(e) => return ToolResult::failed(format!("Error: {e}")),
+                };
+                let path = PathBuf::from(rel);
+                let pattern = pattern.to_owned();
+                return match tokio::task::spawn_blocking(move || isolated_grep(&root, &path, &pattern)).await {
+                    Ok(Ok(output)) => ToolResult::success(output),
+                    Ok(Err(e)) => ToolResult::failed(format!("Error: {e}")),
+                    Err(_) => ToolResult::failed("Error: isolated search worker failed"),
+                };
+            }
             let compiled_re = regex::RegexBuilder::new(pattern)
                 .case_insensitive(true)
                 .build()
@@ -725,7 +1058,7 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                         let Ok(meta) = fs::metadata(&full) else {
                             continue;
                         };
-                        if meta.len() > 1024 * 1024 {
+                        if !meta.is_file() || meta.len() > 1024 * 1024 {
                             continue;
                         }
                         let Ok(content) = fs::read_to_string(&full) else {
@@ -737,7 +1070,7 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                                 None => line.to_lowercase().contains(&needle_lower),
                             };
                             if matched {
-                                hits.push(format!("{}:{}: {}", display_name, idx + 1, line.trim()));
+                                hits.push(format!("{}:{}: {}", display_name, idx + 1, line.trim().chars().take(2048).collect::<String>()));
                                 if hits.len() >= 80 {
                                     break;
                                 }
@@ -745,60 +1078,47 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                         }
                     }
                     if hits.is_empty() {
-                        format!("Sin coincidencias para '{pattern}'.")
+                        ToolResult::success(format!("Sin coincidencias para '{pattern}'.") )
                     } else {
-                        hits.join("\n")
+                        ToolResult::success(hits.join("\n"))
                     }
                 }
-                Err(e) => e,
+                Err(e) => typed_read(Err(e)),
             }
         }
-
-        "create_excel" | "create_csv" => {
-            let path = args.get("path").and_then(Value::as_str).unwrap_or_default();
-            let rows = args.get("rows").cloned().unwrap_or(Value::Null);
-            let columns = args.get("columns").cloned();
-            let format = if name == "create_csv" {
-                spreadsheet::TableFormat::Csv
-            } else {
-                spreadsheet::TableFormat::Excel
-            };
-            match spreadsheet::create_table(workspace, path, rows, columns, format).await {
-                Ok(path) => json!({ "path": path }).to_string(),
-                Err(error) => json!({ "error": error }).to_string(),
-            }
-        }
-        "create_word" | "create_pdf" => {
-            let path = args.get("path").and_then(Value::as_str).unwrap_or_default();
-            let content = args.get("content").cloned().unwrap_or(Value::Null);
-            let format = if name == "create_word" { "docx" } else { "pdf" };
-            match report::create_report(workspace, path, format, content).await {
-                Ok(path) => json!({ "path": path }).to_string(),
-                Err(error) => json!({ "error": error }).to_string(),
-            }
-        }
-        "read_file" => read_file_result(workspace, args).await.unwrap_or_else(|message| message),
 
         "edit_file" => {
             let Some(rel) = args.get("path").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'path'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'path'.");
             };
             let Some(old_text) = args.get("old_text").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'old_text'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'old_text'.");
             };
             let Some(new_text) = args.get("new_text").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'new_text'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'new_text'.");
             };
 
+            #[cfg(target_os = "linux")]
+            if commands::isolated_tools_required() {
+                return match isolated_mutate_text(workspace, rel, "edit", old_text, new_text).await {
+                    Ok(_) => ToolResult::success(format!("Archivo '{rel}' editado correctamente.")),
+                    Err(e) => ToolResult::failed(format!("Error: {e}")),
+                };
+            }
+            let _mutation = match WORKSPACE_MUTATIONS.lock() {
+                Ok(guard) => guard,
+                Err(_) => return ToolResult::failed("Error: file mutation lock poisoned"),
+            };
+            if old_text.is_empty() { return ToolResult::failed("Error: old_text must not be empty"); }
             match resolve_safe_path(workspace, rel) {
-                Ok(path) => match fs::read_to_string(&path) {
+                Ok(path) => match read_editable_file(&path) {
                     Ok(content) => {
                         let Some((updated, match_line)) = apply_fuzzy_edit(&content, old_text, new_text) else {
-                            return format!(
+                            return ToolResult::failed(format!(
                                 "No se encontró el bloque 'old_text' en '{rel}' (ni con normalización CRLF ni por líneas). Lee el archivo primero con read_file."
-                            );
+                            ));
                         };
-                        match fs::write(&path, &updated) {
+                        match atomic_write_workspace_file_checked(&path, &updated, Some(&content)) {
                             Ok(_) => {
                                 let lines: Vec<&str> = updated.lines().collect();
                                 let new_line_count = new_text.lines().count().max(1);
@@ -810,136 +1130,714 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                                     .map(|(i, l)| format!("{:>4} | {l}", snippet_start + i + 1))
                                     .collect::<Vec<_>>()
                                     .join("\n");
-                                format!(
+                                ToolResult::success(format!(
                                     "Archivo '{rel}' editado correctamente.\nLíneas actualizadas ({}..{}):\n{snippet}",
                                     snippet_start + 1,
                                     snippet_end
-                                )
+                                ))
                             }
-                            Err(e) => format!("Error guardando '{rel}': {e}"),
+                            Err(e) => ToolResult::failed(format!("Error guardando '{rel}': {e}")),
                         }
                     }
-                    Err(e) => format!("Error leyendo '{}': {e}", rel),
+                    Err(e) => ToolResult::failed(format!("Error leyendo '{}': {e}", rel)),
                 },
-                Err(e) => e,
+                Err(e) => typed_read(Err(e)),
             }
         }
 
         "write_file" => {
             let Some(rel) = args.get("path").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'path'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'path'.");
             };
             let Some(content) = args.get("content").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'content'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'content'.");
             };
+            let _mutation = match WORKSPACE_MUTATIONS.lock() {
+                Ok(guard) => guard,
+                Err(_) => return ToolResult::failed("Error: file mutation lock poisoned"),
+            };
+            #[cfg(target_os = "linux")]
+            if commands::isolated_tools_required() {
+                let result = workspace_root(workspace)
+                    .and_then(|root| isolated_create_text(&root, Path::new(rel), content));
+                return match result {
+                    Ok(()) => ToolResult::success(format!("Archivo '{rel}' creado ({} bytes).", content.len())),
+                    Err(e) => ToolResult::failed(format!("Error: {e}")),
+                };
+            }
             match resolve_safe_path(workspace, rel) {
                 Ok(path) => {
-                    if let Some(parent) = path.parent() {
-                        let _ = fs::create_dir_all(parent);
-                    }
-                    match fs::write(&path, content) {
-                        Ok(_) => format!("Archivo '{}' escrito ({} bytes).", rel, content.len()),
-                        Err(e) => format!("Error escribiendo '{}': {e}", rel),
+                    match atomic_write_workspace_file(&path, content) {
+                        Ok(_) => ToolResult::success(format!("Archivo '{}' escrito ({} bytes).", rel, content.len())),
+                        Err(e) => ToolResult::failed(format!("Error escribiendo '{}': {e}", rel)),
                     }
                 }
-                Err(e) => e,
+                Err(e) => typed_read(Err(e)),
             }
         }
 
         "delete_file" => {
             let Some(rel) = args.get("path").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'path'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'path'.");
+            };
+            #[cfg(target_os = "linux")]
+            if commands::isolated_tools_required() {
+                return match isolated_mutate_text(workspace, rel, "delete", "", "").await {
+                    Ok(_) => ToolResult::success(format!("Archivo '{rel}' eliminado.")),
+                    Err(e) => ToolResult::failed(format!("Error: {e}")),
+                };
+            }
+            let _mutation = match WORKSPACE_MUTATIONS.lock() {
+                Ok(guard) => guard,
+                Err(_) => return ToolResult::failed("Error: file mutation lock poisoned"),
             };
             match resolve_safe_path(workspace, rel) {
-                Ok(path) => match fs::remove_file(&path) {
-                    Ok(_) => format!("Archivo '{rel}' eliminado."),
-                    Err(e) => format!("Error eliminando '{rel}': {e}"),
+                Ok(path) if path.is_file() => match fs::remove_file(&path) {
+                    Ok(_) => ToolResult::success(format!("Archivo '{rel}' eliminado.")),
+                    Err(e) => ToolResult::failed(format!("Error eliminando '{rel}': {e}")),
                 },
-                Err(e) => e,
+                Ok(_) => ToolResult::failed("Error: deletion requires a regular file"),
+                Err(e) => typed_read(Err(e)),
             }
         }
 
-        "run_cmd" => {
-            let Some(cmd_str) = args.get("command").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'command'.".to_string();
-            };
-            let mut cmd = if cfg!(target_os = "windows") {
-                let mut c = Command::new("powershell");
-                c.args(["-NoProfile", "-Command", cmd_str]);
-                #[cfg(target_os = "windows")]
-                c.creation_flags(0x0800_0000);
-                c
-            } else {
-                let mut c = Command::new("sh");
-                c.args(["-c", cmd_str]);
-                c
-            };
+        _ => ToolResult::failed("Unknown file tool"),
+    }
+}
 
-            if !workspace.trim().is_empty() && workspace != "." {
-                cmd.current_dir(workspace);
-            }
-            cmd.kill_on_drop(true);
+#[cfg(windows)]
+pub(crate) fn isolated_list_paths(root: &Path, requested: &Path, recursive: bool, limit: usize) -> Result<(Vec<String>, bool), String> {
+    commands::windows_readonly_list(root, requested, recursive, limit)
+}
 
-            match cmd.output().await {
-                Ok(out) => {
-                    let code = out.status.code().unwrap_or(-1);
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    format!("exit_code: {code}\nstdout:\n{stdout}\nstderr:\n{stderr}")
+#[cfg(windows)]
+pub(crate) fn isolated_read_text_with_limit(root: &Path, requested: &Path, limit: u64) -> Result<String, String> {
+    commands::windows_readonly_text(root, requested, limit)
+}
+
+// All descendants are reopened relative to the workspace descriptor, never
+// relative to a process current directory or a previously listed absolute path.
+#[cfg(target_os = "linux")]
+pub(crate) fn isolated_list_paths(root: &Path, requested: &Path, recursive: bool, limit: usize) -> Result<(Vec<String>, bool), String> {
+    use rustix::fs::{open, openat2, Dir, FileType, Mode, OFlags, ResolveFlags};
+    if requested.is_absolute() || requested.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_))) {
+        return Err("Invalid isolated directory path".into());
+    }
+    let flags = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
+    let sys = open("/", OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).map_err(|e| e.to_string())?;
+    let root_relative = root.strip_prefix("/").map_err(|_| "Expected absolute workspace")?;
+    let directory = openat2(&sys, root_relative, OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(), flags).map_err(|e| format!("Cannot securely open workspace: {e}"))?;
+    let flags = flags | ResolveFlags::NO_XDEV;
+    let start = if requested.as_os_str().is_empty() { Path::new(".") } else { requested };
+    let mut pending = vec![(PathBuf::from("."), 0usize)];
+    let mut names = Vec::new();
+    let mut scanned = 0usize;
+    let mut partial = false;
+    'walk: while let Some((sub, depth)) = pending.pop() {
+        let path = start.join(&sub);
+        let fd = match openat2(&directory, &path, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(), flags) {
+            Ok(fd) => fd,
+            Err(e) if depth == 0 => return Err(format!("Cannot list isolated directory: {e}")),
+            Err(_) => { partial = true; continue; }
+        };
+        let dir = Dir::read_from(&fd).map_err(|e| e.to_string())?;
+        for entry in dir {
+            scanned += 1;
+            if scanned > 8192 || names.len() >= limit { partial = true; break 'walk; }
+            let entry = match entry { Ok(e) => e, Err(_) => { partial = true; break; } };
+            let Ok(name) = entry.file_name().to_str() else { partial = true; continue; };
+            if name == "." || name == ".." { continue; }
+            if name.chars().any(char::is_control) { partial = true; continue; }
+            let relative = if sub == Path::new(".") { PathBuf::from(name) } else { sub.join(name) };
+            match entry.file_type() {
+                FileType::Directory => {
+                    // Check the directory itself before advertising it.
+                    if openat2(&directory, start.join(&relative), OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                        Mode::empty(), flags).is_err() { partial = true; continue; }
+                    if recursive {
+                        if IGNORED_DIRS.contains(&name) { continue; }
+                        if depth < 8 { pending.push((relative, depth + 1)); }
+                        else { partial = true; }
+                    } else {
+                        names.push(format!("{name}/"));
+                    }
                 }
-                Err(e) => format!("Error ejecutando comando: {e}"),
+                FileType::RegularFile => {
+                    // O_PATH does not open a device or FIFO for I/O.
+                    let Ok(file) = openat2(&directory, start.join(&relative), OFlags::PATH | OFlags::CLOEXEC,
+                        Mode::empty(), flags) else { partial = true; continue; };
+                    use std::os::unix::fs::MetadataExt;
+                    let Ok(meta) = fs::File::from(file).metadata() else { partial = true; continue; };
+                    if meta.is_file() && meta.nlink() == 1 {
+                        names.push(relative.to_string_lossy().into_owned());
+                    }
+                }
+                _ => {}
             }
         }
+    }
+    names.sort();
+    Ok((names, partial))
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn isolated_listing_output(mut names: Vec<String>, partial: bool) -> String {
+    if partial { names.push("[Partial listing: traversal limit or inaccessible entries]".into()); }
+    names.join("\n")
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn isolated_listing_skips_symlinks_and_hardlinks() {
+    use std::os::unix::fs::symlink;
+    let project = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    fs::create_dir(root.join("nested")).unwrap();
+    fs::write(root.join("nested/visible.txt"), "visible").unwrap();
+    fs::write(outside.path().join("secret.txt"), "secret").unwrap();
+    symlink(outside.path(), root.join("escape")).unwrap();
+    fs::hard_link(outside.path().join("secret.txt"), root.join("alias")).unwrap();
+    let (names, _) = isolated_list_paths(&root, Path::new("."), true, 250).unwrap();
+    assert_eq!(names, vec!["nested/visible.txt".to_string()]);
+    assert!(isolated_list_paths(&root, Path::new("escape"), true, 250).is_err());
+    assert!(isolated_list_paths(&root, Path::new(".."), true, 250).is_err());
+    let (names, _) = isolated_list_paths(&root, Path::new("."), false, 250).unwrap();
+    assert_eq!(names, vec!["nested/".to_string()]);
+}
+
+// Read the already-open descriptor. No second path lookup by a document parser.
+#[cfg(any(target_os = "linux", windows))]
+fn isolated_read_text(root: &Path, requested: &Path) -> Result<String, String> {
+    isolated_read_text_with_limit(root, requested, docs::MAX_FILE_SIZE)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn isolated_read_text_with_limit(root: &Path, requested: &Path, limit: u64) -> Result<String, String> {
+    use rustix::fs::{open, openat2, Mode, OFlags, ResolveFlags};
+    use std::os::fd::AsRawFd;
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    let relative = if requested.is_absolute() {
+        requested.strip_prefix(root).map_err(|_| "File outside workspace")?
+    } else { requested };
+    if relative.as_os_str().is_empty() || relative.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_))) {
+        return Err("Invalid isolated file path".into());
+    }
+    let flags = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
+    let system_root = open("/", OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())
+        .map_err(|e| e.to_string())?;
+    let root_relative = root.strip_prefix("/").map_err(|_| "Expected absolute workspace")?;
+    let directory = openat2(&system_root, root_relative,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty(), flags)
+        .map_err(|e| format!("Cannot securely open workspace: {e}"))?;
+    let fd = openat2(&directory, relative, OFlags::PATH | OFlags::CLOEXEC,
+        Mode::empty(), flags | ResolveFlags::NO_XDEV)
+        .map_err(|e| format!("Cannot securely open workspace file: {e}"))?;
+    // Inspect with O_PATH first: do not perform I/O on a device or FIFO.
+    let pinned = fs::File::from(fd);
+    let metadata = pinned.metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > limit {
+        return Err("Isolated reads require a regular, singly linked file within the byte limit".into());
+    }
+    // Reopen only the inode already pinned by our descriptor, not the workspace path.
+    let file = fs::File::from(open(format!("/proc/self/fd/{}", pinned.as_raw_fd()),
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
+        Mode::empty()).map_err(|e| e.to_string())?);
+    let opened = file.metadata().map_err(|e| e.to_string())?;
+    if !opened.is_file() || opened.dev() != metadata.dev() || opened.ino() != metadata.ino()
+        || opened.nlink() != 1 || opened.len() > limit {
+        return Err("File changed during isolated open".into());
+    }
+    let mut text = String::new();
+    file.take(limit + 1).read_to_string(&mut text).map_err(|e| e.to_string())?;
+    if text.len() as u64 > limit { return Err("File exceeds read limit".into()); }
+    Ok(text)
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn isolated_grep(root: &Path, requested: &Path, pattern: &str) -> Result<String, String> {
+    const MAX_FILES: usize = 256;
+    const MAX_ATTEMPTED_BYTES: u64 = 32 * 1024 * 1024;
+    const MAX_FILE_BYTES: u64 = 1024 * 1024;
+    const MAX_HITS: usize = 80;
+    if pattern.is_empty() || pattern.len() > 4096 {
+        return Err("Search pattern must contain 1 to 4096 bytes".into());
+    }
+    if requested.is_absolute() || requested.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_))) {
+        return Err("Invalid isolated search path".into());
+    }
+    let re = regex::RegexBuilder::new(pattern).case_insensitive(true)
+        .size_limit(1024 * 1024).dfa_size_limit(1024 * 1024)
+        .nest_limit(64).build().map_err(|_| "Invalid or overly complex search regex")?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let (files, mut partial) = match isolated_list_paths(root, requested, true, MAX_FILES) {
+        Ok((names, partial)) => (names.into_iter().map(|name| requested.join(name)).collect::<Vec<_>>(), partial),
+        Err(_) => (vec![requested.to_owned()], false),
+    };
+    let mut attempted = 0u64;
+    let mut hits = Vec::new();
+    for path in files {
+        if attempted >= MAX_ATTEMPTED_BYTES || hits.len() >= MAX_HITS || std::time::Instant::now() >= deadline {
+            partial = true;
+            break;
+        }
+        // Charge the full read allowance even on errors (e.g. invalid UTF-8).
+        attempted += MAX_FILE_BYTES;
+        let content = match isolated_read_text_with_limit(root, &path, MAX_FILE_BYTES - 1) {
+            Ok(text) => text,
+            Err(_) => { partial = true; continue; }
+        };
+        if content.contains('\0') { partial = true; continue; }
+        for (i, line) in content.lines().enumerate() {
+            if std::time::Instant::now() >= deadline {
+                partial = true;
+                break;
+            }
+            if re.is_match(line) {
+                let display: String = path.to_string_lossy().chars().filter(|c| !c.is_control()).take(1024).collect();
+                let preview: String = line.trim().chars().filter(|c| !c.is_control()).take(1024).collect();
+                hits.push(format!("{display}:{}: {preview}", i + 1));
+                if hits.len() >= MAX_HITS {
+                    partial = true;
+                    break;
+                }
+            }
+        }
+    }
+    if hits.is_empty() { hits.push("No matches in scanned files.".into()); }
+    if partial { hits.push("[Partial search: resource limit or inaccessible/unsupported files]".into()); }
+    Ok(hits.join("\n"))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn isolated_grep_matches_nested_text_but_not_linked_external_content() {
+    use std::os::unix::fs::symlink;
+    let project = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    fs::create_dir(root.join("nested")).unwrap();
+    fs::write(root.join("nested/local.txt"), "needle visible").unwrap();
+    fs::write(outside.path().join("secret.txt"), "needle external").unwrap();
+    symlink(outside.path().join("secret.txt"), root.join("escape.txt")).unwrap();
+    let output = isolated_grep(&root, Path::new("."), "NEEDLE").unwrap();
+    assert!(output.contains("needle visible"));
+    assert!(!output.contains("needle external"));
+    assert!(isolated_grep(&root, Path::new("nested/local.txt"), "visible").unwrap().contains("needle visible"));
+    assert!(isolated_grep(&root, Path::new(".."), "needle").is_err());
+    assert!(isolated_grep(&root, Path::new("."), "[").is_err());
+}
+
+// Mutations of existing files run inside the Linux sandbox, not the host.
+// Fixed code receives untrusted data over bounded stdin, never shell interpolation.
+#[cfg(target_os = "linux")]
+#[derive(serde::Deserialize)]
+pub(crate) struct IsolatedMutationSnapshot {
+    pub previous: Option<String>,
+    pub expected: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn isolated_mutate_text(workspace: &str, rel: &str, operation: &str, old: &str, new: &str) -> Result<IsolatedMutationSnapshot, String> {
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let root = workspace_root(workspace)?;
+    let path = Path::new(rel);
+    if path.is_absolute() || path.file_name().is_none()
+        || path.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+        || rel.chars().any(char::is_control) {
+        return Err("Invalid isolated mutation path".into());
+    }
+    if operation == "edit" && old.is_empty() { return Err("old_text must not be empty".into()); }
+    let payload = serde_json::to_vec(&json!({"path": rel, "operation": operation, "old": old, "new": new}))
+        .map_err(|e| e.to_string())?;
+    const HELPER: &str = r#"
+import json, os, stat, sys, secrets, hashlib
+MAX = 2 * 1024 * 1024
+data = json.loads(sys.stdin.buffer.read(4 * 1024 * 1024 + 1))
+parts = data["path"].split("/")
+if not parts or any(p in ("", ".", "..") for p in parts):
+    raise ValueError("invalid path")
+flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+parent = os.open("/workspace", flags)
+device = os.fstat(parent).st_dev
+temp = None
+try:
+    for part in parts[:-1]:
+        child = os.open(part, flags, dir_fd=parent)
+        os.close(parent)
+        parent = child
+        if os.fstat(parent).st_dev != device:
+            raise ValueError("mount crossing")
+    name = parts[-1]
+    def snapshot():
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
+        with os.fdopen(fd, "rb") as f:
+            before = os.fstat(f.fileno())
+            if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_dev != device or before.st_size > MAX:
+                raise ValueError("unsupported file")
+            content = f.read(MAX + 1)
+            after = os.fstat(f.fileno())
+            if len(content) > MAX or identity(before) != identity(after):
+                raise ValueError("file changed while reading")
+        return after, content
+    def identity(s):
+        return (s.st_dev, s.st_ino, s.st_mode, s.st_nlink, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+    def digest(content):
+        return "sha256:" + hashlib.sha256(content).hexdigest()
+    def emit_snapshot(previous, expected):
+        # Bound JSON expansion below the runner's 1 MiB output cap.
+        if len(previous) > 128 * 1024:
+            print('{"previous":null,"expected":null}')
+            return
+        try:
+            record = json.dumps({"previous": previous.decode("utf-8"), "expected": expected}, ensure_ascii=False)
+        except UnicodeDecodeError:
+            print('{"previous":null,"expected":null}')
+            return
+        if len(record.encode("utf-8")) > 900000:
+            print('{"previous":null,"expected":null}')
+        else:
+            print(record)
+    if data["operation"] == "undo_delete":
+        updated = data["new"].encode("utf-8")
+        if len(updated) > MAX:
+            raise ValueError("restoration exceeds limit")
+        temp = ".loors-restore-" + secrets.token_hex(16)
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
+        with os.fdopen(fd, "wb") as f:
+            f.write(updated)
+            f.flush()
+            os.fsync(f.fileno())
+            # Publish the pinned inode only if the original filename is absent.
+            os.link("/proc/self/fd/" + str(f.fileno()), name, dst_dir_fd=parent, follow_symlinks=True)
+        os.unlink(temp, dir_fd=parent)
+        temp = None
+        print('{"previous":null,"expected":null}')
+    else:
+        original, content = snapshot()
+    if data["operation"] in ("edit", "undo_edit"):
+        text = content.decode("utf-8")
+        old, new = data["old"], data["new"]
+        if data["operation"] == "undo_edit":
+            if not secrets.compare_digest(digest(content), old):
+                raise ValueError("file changed after editing")
+            updated = new.encode("utf-8")
+        else:
+            if not old or text.count(old) != 1:
+                raise ValueError("old_text must match exactly once")
+            updated = text.replace(old, new, 1).encode("utf-8")
+        if len(updated) > MAX:
+            raise ValueError("replacement exceeds limit")
+        temp = ".loors-edit-" + secrets.token_hex(16)
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
+        with os.fdopen(fd, "wb") as f:
+            f.write(updated)
+            f.flush()
+            os.fchmod(f.fileno(), stat.S_IMODE(original.st_mode) & 0o777)
+            os.fsync(f.fileno())
+            staged = os.fstat(f.fileno())
+        current, current_bytes = snapshot()
+        if identity(original) != identity(current) or content != current_bytes:
+            raise ValueError("file changed before replacement")
+        if identity(staged) != identity(os.stat(temp, dir_fd=parent, follow_symlinks=False)):
+            raise ValueError("temporary file changed")
+        os.replace(temp, name, src_dir_fd=parent, dst_dir_fd=parent)
+        temp = None
+        if data["operation"] == "edit":
+            emit_snapshot(content, digest(updated))
+        else:
+            print('{"previous":null,"expected":null}')
+    elif data["operation"] in ("delete", "undo_create"):
+        if data["operation"] == "undo_create":
+            expected = "sha256:" + hashlib.sha256(content).hexdigest()
+            if not secrets.compare_digest(expected, data["old"]):
+                raise ValueError("file changed after creation")
+        current, current_bytes = snapshot()
+        if identity(original) != identity(current) or content != current_bytes:
+            raise ValueError("file changed before removal")
+        os.unlink(name, dir_fd=parent)
+        if data["operation"] == "delete":
+            emit_snapshot(content, "missing")
+        else:
+            print('{"previous":null,"expected":null}')
+    elif data["operation"] != "undo_delete":
+        raise ValueError("unsupported operation")
+finally:
+    if temp is not None:
+        try:
+            os.unlink(temp, dir_fd=parent)
+        except FileNotFoundError:
+            pass
+    os.close(parent)
+"#;
+    let _guard = LOCK.lock().await;
+    // Only a fixed trusted script is quoted into the shell invocation.
+    let script = format!("exec /usr/bin/python3 -I -S -c '{}'", HELPER.replace('\'', "'\\''"));
+    let mut cmd = commands::shell_command(&root, &script)?;
+    let output = commands::bounded_output_with_input(&mut cmd, 20, Some(&payload)).await.map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err("Isolated mutation failed: file unavailable, changed, ambiguous, or sandbox dependency missing".into());
+    }
+    serde_json::from_slice(&output.stdout).map_err(|_| "Invalid isolated mutation receipt".into())
+}
+
+// The existing desktop/headless Undo APIs are synchronous. Run the bounded
+// asynchronous sandbox command on its own runtime, not on the caller runtime.
+#[cfg(target_os = "linux")]
+pub(crate) fn undo_isolated_mutation(workspace: &str, rel: &str, expected: &str, previous: Option<&str>) -> Result<(), String> {
+    if !commands::isolated_tools_required() {
+        return Err("Isolated undo requires the restrictive policy".into());
+    }
+    let operation = if expected == "missing" && previous.is_some() {
+        "undo_delete"
+    } else {
+        let digest = expected.strip_prefix("sha256:").ok_or("Invalid undo fingerprint")?;
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Invalid undo fingerprint".into());
+        }
+        if previous.is_some() { "undo_edit" } else { "undo_create" }
+    };
+    let previous = previous.unwrap_or("").to_owned();
+    let workspace = workspace.to_owned();
+    let rel = rel.to_owned();
+    let expected = expected.to_owned();
+    std::thread::Builder::new().name("loors-isolated-undo".into()).spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all()
+            .build().map_err(|e| e.to_string())?;
+        runtime.block_on(isolated_mutate_text(&workspace, &rel, operation, &expected, &previous)).map(|_| ())
+    }).map_err(|e| e.to_string())?.join().map_err(|_| "Isolated undo worker failed".to_string())?
+}
+
+// Publish a new file atomically without following an existing destination.
+// Existing-file mutations use the sandboxed helper above.
+#[cfg(target_os = "linux")]
+fn isolated_create_text(root: &Path, requested: &Path, content: &str) -> Result<(), String> {
+    use rustix::fs::{linkat, open, openat, openat2, AtFlags, Mode, OFlags, ResolveFlags, CWD};
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    if content.len() > MAX_EDIT_BYTES {
+        return Err("Content exceeds 2 MiB limit".into());
+    }
+    if requested.is_absolute() || requested.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_))) {
+        return Err("Invalid isolated destination".into());
+    }
+    let name = requested.file_name().ok_or("Expected a file name")?;
+    let parent = requested.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let flags = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
+    let system_root = open("/", OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())
+        .map_err(|e| e.to_string())?;
+    let root_relative = root.strip_prefix("/").map_err(|_| "Expected absolute workspace")?;
+    let directory = openat2(&system_root, root_relative,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty(), flags)
+        .map_err(|e| format!("Cannot securely open workspace: {e}"))?;
+    let parent_fd = openat2(&directory, parent, OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(), flags | ResolveFlags::NO_XDEV)
+        .map_err(|e| format!("Cannot securely open destination directory: {e}"))?;
+    // O_TMPFILE has no name that another process can exchange for a symlink.
+    let fd = openat(&parent_fd, ".", OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR)
+        .map_err(|e| format!("Filesystem does not permit anonymous temporary file: {e}"))?;
+    let mut file = fs::File::from(fd);
+    file.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())?;
+    // Linking through our own live descriptor works without CAP_DAC_READ_SEARCH.
+    // The destination is a single filename relative to the already-open parent.
+    // linkat refuses existing entries, including symlinks, without overwriting.
+    let source = format!("/proc/self/fd/{}", file.as_raw_fd());
+    linkat(CWD, source.as_str(), &parent_fd, name, AtFlags::SYMLINK_FOLLOW)
+        .map_err(|e| format!("Cannot publish new file (overwriting is disabled): {e}"))?;
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn isolated_create_never_overwrites_existing_files_or_follows_symlinks() {
+    use std::os::unix::fs::symlink;
+    let project = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    fs::create_dir(root.join("nested")).unwrap();
+    fs::write(outside.path().join("secret"), "original").unwrap();
+    symlink(outside.path(), root.join("escape")).unwrap();
+    symlink(outside.path().join("secret"), root.join("alias")).unwrap();
+    isolated_create_text(&root, Path::new("nested/new.txt"), "created").unwrap();
+    assert_eq!(fs::read_to_string(root.join("nested/new.txt")).unwrap(), "created");
+    assert!(isolated_create_text(&root, Path::new("nested/new.txt"), "overwrite").is_err());
+    assert!(isolated_create_text(&root, Path::new("escape/new.txt"), "escape").is_err());
+    assert!(isolated_create_text(&root, Path::new("alias"), "overwrite").is_err());
+    assert!(isolated_create_text(&root, Path::new("../new.txt"), "escape").is_err());
+    assert_eq!(fs::read_to_string(root.join("nested/new.txt")).unwrap(), "created");
+    assert_eq!(fs::read_to_string(outside.path().join("secret")).unwrap(), "original");
+    assert!(!outside.path().join("new.txt").exists());
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn isolated_read_rejects_symlinks_hardlinks_and_parent_paths() {
+    use std::os::unix::fs::symlink;
+    let project = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    fs::write(root.join("safe.txt"), "safe").unwrap();
+    fs::write(other.path().join("secret.txt"), "secret").unwrap();
+    symlink(other.path(), root.join("escape")).unwrap();
+    symlink(root.join("safe.txt"), root.join("internal")).unwrap();
+    assert_eq!(isolated_read_text(&root, Path::new("safe.txt")).unwrap(), "safe");
+    assert!(isolated_read_text(&root, Path::new("escape/secret.txt")).is_err());
+    assert!(isolated_read_text(&root, Path::new("internal")).is_err());
+    assert!(isolated_read_text(&root, Path::new("../secret.txt")).is_err());
+    fs::hard_link(root.join("safe.txt"), root.join("alias")).unwrap();
+    assert!(isolated_read_text(&root, Path::new("alias")).is_err());
+}
+
+async fn read_file_result(workspace: &str, args: &Value) -> Result<String, String> {
+    let rel = args.get("path").and_then(Value::as_str)
+        .ok_or("Falta el parámetro obligatorio 'path'.")?;
+    let start = args.get("start_line").and_then(Value::as_u64)
+        .map(|line| line.max(1) as usize);
+    let end = args.get("end_line").and_then(Value::as_u64)
+        .map(|line| line as usize);
+    let candidate = Path::new(rel);
+    let root = workspace_root(workspace)?.canonicalize().map_err(|e| e.to_string())?;
+    let content = if commands::isolated_tools_required() {
+        #[cfg(any(target_os = "linux", windows))]
+        { isolated_read_text(&root, candidate)? }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        { return Err("Secure direct file reads are unavailable on this platform; use an isolated shell".into()); }
+    } else {
+    let path = if candidate.is_absolute() {
+        candidate.canonicalize().map_err(|e| e.to_string())?
+    } else {
+        resolve_safe_path(workspace, rel)?.canonicalize().map_err(|e| e.to_string())?
+    };
+    if !path.starts_with(&root) || !path.is_file() {
+        return Err("Ruta rechazada: read_file requires a regular file inside the workspace.".into());
+    }
+    docs::read_document_or_text(&path).await
+        .map_err(|error| format!("Error leyendo '{rel}': {error}"))?
+
+    };
+    let lines: Vec<_> = content.lines().collect();
+    let total = lines.len();
+    let start = start.unwrap_or(1).saturating_sub(1).min(total);
+    let end = end.unwrap_or_else(|| (start + 200).min(total)).min(total).max(start);
+    let mut output = lines[start..end].iter().enumerate()
+        .map(|(index, line)| format!("{:>4} | {line}", start + index + 1))
+        .collect::<Vec<_>>().join("\n");
+    if end < total {
+        output.push_str(&format!(
+            "\n... [Mostrando líneas {}..{} de {} totales; usa start_line/end_line para leer más]",
+            start + 1, end, total,
+        ));
+    }
+    if output.len() > 18_000 {
+        output.truncate(output.floor_char_boundary(18_000));
+        output.push_str("\n... [truncado a 18KB; usa start_line/end_line]");
+    }
+    Ok(output)
+}
+
+pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
+    execute_tool_result_cancellable(workspace, name, args, None).await.into_message()
+}
+
+async fn execute_tool_typed(workspace: &str, name: &str, args: &Value) -> ToolResult {
+    match name {
+        "list_files" | "find_files" | "grep_search" =>
+            execute_file_tool(workspace, name, args).await,
+
+        "create_excel" | "create_csv" => {
+            let path = args.get("path").and_then(Value::as_str).unwrap_or_default();
+            let rows = args.get("rows").cloned().unwrap_or(Value::Null);
+            let columns = args.get("columns").cloned();
+            let format = if name == "create_csv" {
+                spreadsheet::TableFormat::Csv
+            } else {
+                spreadsheet::TableFormat::Excel
+            };
+            match spreadsheet::create_table(workspace, path, rows, columns, format).await {
+                Ok(path) => ToolResult::success(json!({ "path": path }).to_string()),
+                Err(error) => ToolResult::failed(json!({ "error": error }).to_string()),
+            }
+        }
+        "create_word" | "create_pdf" => {
+            let path = args.get("path").and_then(Value::as_str).unwrap_or_default();
+            let content = args.get("content").cloned().unwrap_or(Value::Null);
+            let format = if name == "create_word" { "docx" } else { "pdf" };
+            match report::create_report(workspace, path, format, content).await {
+                Ok(path) => ToolResult::success(json!({ "path": path }).to_string()),
+                Err(error) => ToolResult::failed(json!({ "error": error }).to_string()),
+            }
+        }
+        "read_file" => typed_read(read_file_result(workspace, args).await),
+
+        "edit_file" | "write_file" | "delete_file" =>
+            execute_file_tool(workspace, name, args).await,
+
+        "run_cmd" => commands::execute_command_result(workspace, args).await,
 
         "git_diff" => {
             let target = args.get("path").and_then(|v| v.as_str());
+            let root = match workspace_root(workspace).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {
+                Ok(p) if p.is_dir() => p,
+                _ => return ToolResult::failed("Error: invalid workspace"),
+            };
+            if let Some(p) = target {
+                if let Err(e) = resolve_safe_path(workspace, p) { return ToolResult::failed(format!("Error: {e}")); }
+            }
             let mut status_cmd = Command::new("git");
-            status_cmd.args(["status", "--short"]).kill_on_drop(true);
-            #[cfg(target_os = "windows")]
-            status_cmd.creation_flags(0x0800_0000);
             let mut diff_cmd = Command::new("git");
-            diff_cmd.args(["diff", "--no-color"]).kill_on_drop(true);
-            #[cfg(target_os = "windows")]
-            diff_cmd.creation_flags(0x0800_0000);
+            for cmd in [&mut status_cmd, &mut diff_cmd] {
+                cmd.current_dir(&root)
+                    .env_remove("GIT_DIR").env_remove("GIT_WORK_TREE")
+                    .env_remove("GIT_INDEX_FILE").env_remove("GIT_EXTERNAL_DIFF")
+                    .env_remove("GIT_CONFIG_COUNT").env_remove("GIT_CONFIG_PARAMETERS")
+                    .env("GIT_OPTIONAL_LOCKS", "0")
+                    .env("GIT_TERMINAL_PROMPT", "0")
+                    .args(["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=", "-c", "diff.external=", "-c", "submodule.recurse=false"]);
+                #[cfg(target_os = "windows")]
+                cmd.creation_flags(0x0800_0000);
+            }
+            status_cmd.args(["status", "--short", "--ignore-submodules=all"]);
+            diff_cmd.args(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all"]);
             if let Some(p) = target {
                 diff_cmd.arg("--").arg(p);
             }
-            if !workspace.trim().is_empty() && workspace != "." {
-                status_cmd.current_dir(workspace);
-                diff_cmd.current_dir(workspace);
-            }
-            let status_out = status_cmd
-                .output()
-                .await
-                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-                .unwrap_or_default();
-            let diff_out = diff_cmd
-                .output()
-                .await
-                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-                .unwrap_or_default();
-            format!("STATUS:\n{status_out}\nDIFF:\n{diff_out}")
+            let status_out = match commands::bounded_output(&mut status_cmd, 30).await {
+                Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
+                Ok(o) => return ToolResult::failed(format!("Error: git status exited with {:?}", o.status.code())),
+                Err(e) => return ToolResult::from_io_error("Error: git status", e),
+            };
+            let diff_out = match commands::bounded_output(&mut diff_cmd, 30).await {
+                Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
+                Ok(o) => return ToolResult::failed(format!("Error: git diff exited with {:?}", o.status.code())),
+                Err(e) => return ToolResult::from_io_error("Error: git diff", e),
+            };
+            ToolResult::success(format!("STATUS:\n{status_out}\nDIFF:\n{diff_out}"))
         }
 
         "fetch_url" => {
             let Some(url) = args.get("url").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'url'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'url'.");
             };
-            fetch_clean_text(url).await
+            typed_read(fetch_clean_text(url).await)
         }
 
         "web_search" => {
             let Some(query) = args.get("query").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'query'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'query'.");
             };
-            web_search_ddg(query).await
+            typed_read(web_search_ddg(query).await)
         }
 
-        "browser_action" => browser::run_browser_action(workspace, args).await,
+        "browser_action" => typed_json_result(browser::run_browser_action(workspace, args).await, "ok"),
 
         "code_symbols" => {
             let Some(symbol) = args.get("symbol").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'symbol'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'symbol'.");
             };
             let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
             match resolve_safe_path(workspace, rel) {
@@ -986,7 +1884,7 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                         }
                     }
 
-                    format!(
+                    ToolResult::success(format!(
                         "DEFINITIONS ({}):\n{}\n\nREFERENCES / CALLERS ({}):\n{}",
                         defs_found.len(),
                         if defs_found.is_empty() {
@@ -1000,9 +1898,9 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                         } else {
                             refs_found.join("\n")
                         }
-                    )
+                    ))
                 }
-                Err(e) => e,
+                Err(e) => typed_read(Err(e)),
             }
         }
 
@@ -1034,43 +1932,44 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                 cmd.current_dir(workspace);
             }
             cmd.kill_on_drop(true);
-            match cmd.output().await {
+            match commands::bounded_output(&mut cmd, 60).await {
                 Ok(out) => {
                     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
                     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
                     let combined = if stdout.trim().is_empty() { stderr } else { stdout };
-                    if combined.len() > 16_000 {
+                    let output = if combined.len() > 16_000 {
                         let end = combined.floor_char_boundary(16_000);
                         format!("{}... [truncado]", &combined[..end])
                     } else {
                         combined
-                    }
+                    };
+                    ToolResult::command(out.status.code(), output)
                 }
-                Err(e) => format!("Error ejecutando git log: {e}"),
+                Err(e) => ToolResult::from_io_error("Error ejecutando git log", e),
             }
         }
 
         "debug_crash" => {
             let Some(cmd_str) = args.get("command").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'command'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'command'.");
             };
             let timeout_sec = args.get("timeout_sec").and_then(|v| v.as_u64()).unwrap_or(30);
-            run_debug_crash(workspace, cmd_str, timeout_sec).await
+            commands::run_debug_crash(workspace, cmd_str, timeout_sec).await
         }
 
         "differential_test" => {
             let Some(cmd_a) = args.get("cmd_a").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'cmd_a'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'cmd_a'.");
             };
             let Some(cmd_b) = args.get("cmd_b").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'cmd_b'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'cmd_b'.");
             };
-            run_differential_test(workspace, cmd_a, cmd_b).await
+            commands::run_differential_test(workspace, cmd_a, cmd_b).await
         }
 
         "binary_inspect" => {
             let Some(path) = args.get("path").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'path'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'path'.");
             };
             let mode = args
                 .get("mode")
@@ -1078,7 +1977,27 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                 .unwrap_or("summary");
             let filter = args.get("filter").and_then(|v| v.as_str());
             let ghidra_script = args.get("ghidra_script").and_then(|v| v.as_str());
-            run_binary_inspect(workspace, path, mode, filter, ghidra_script).await
+            
+            let root = match workspace_root(workspace).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {
+                Ok(p) => p,
+                Err(e) => return ToolResult::failed(format!("Error: {e}")),
+            };
+            let candidate = if Path::new(path).is_absolute() {
+                PathBuf::from(path).canonicalize().map_err(|e| e.to_string())
+            } else {
+                resolve_safe_path(workspace, path).and_then(|p| p.canonicalize().map_err(|e| e.to_string()))
+            };
+            let target = match candidate {
+                Ok(p) if p.starts_with(&root) && p.is_file() => p,
+                _ => return ToolResult::failed("Error: binary path must be a regular file inside the workspace"),
+            };
+            if ghidra_script.is_some() {
+                return ToolResult::failed("Error: custom Ghidra scripts are not permitted by this tool");
+            }
+            let Some(target) = target.to_str() else {
+                return ToolResult::failed("Error: invalid binary path encoding");
+            };
+            run_binary_inspect(workspace, target, mode, filter, None).await
         }
 
         "sql_query" => {
@@ -1087,209 +2006,25 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                 .and_then(|v| v.as_str())
                 .unwrap_or("sqlite");
             let Some(target) = args.get("target").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'target'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'target'.");
             };
             let Some(query) = args.get("query").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'query'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'query'.");
             };
-            run_sql_query(workspace, engine, target, query).await
+            commands::run_sql_query(workspace, engine, target, query).await
         }
 
         "docker_exec" => {
             let Some(image) = args.get("image").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'image'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'image'.");
             };
             let Some(command) = args.get("command").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'command'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'command'.");
             };
-            run_docker_exec(workspace, image, command).await
+            commands::run_docker_exec(workspace, image, command).await
         }
 
-        other => format!("Herramienta desconocida: '{other}'"),
-    }
-}
-
-async fn run_debug_crash(workspace: &str, cmd_str: &str, timeout_sec: u64) -> String {
-    let mut cmd = if cfg!(target_os = "windows") {
-        let mut c = Command::new("powershell");
-        c.args(["-NoProfile", "-Command", cmd_str]);
-        c
-    } else {
-        let mut c = Command::new("sh");
-        c.args(["-c", cmd_str]);
-        c
-    };
-
-    if !workspace.trim().is_empty() && workspace != "." {
-        cmd.current_dir(workspace);
-    }
-
-    cmd.env(
-        "ASAN_OPTIONS",
-        "symbolize=1:abort_on_error=1:detect_leaks=0:halt_on_error=1",
-    )
-    .env("UBSAN_OPTIONS", "print_stacktrace=1:halt_on_error=1")
-    .kill_on_drop(true);
-
-    match tokio::time::timeout(std::time::Duration::from_secs(timeout_sec.max(1)), cmd.output())
-        .await
-    {
-        Ok(Ok(out)) => {
-            let code = out.status.code().unwrap_or(-1);
-            let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-            let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-            let combined_lower = format!("{stdout}\n{stderr}").to_lowercase();
-            let crash_detected = code != 0
-                || combined_lower.contains("addresssanitizer")
-                || combined_lower.contains("undefinedbehaviorsanitizer")
-                || combined_lower.contains("assertion failed")
-                || combined_lower.contains("sigsegv")
-                || combined_lower.contains("segmentation fault");
-            json!({
-                "crash_detected": crash_detected,
-                "exit_code": code,
-                "stdout": stdout.chars().take(6000).collect::<String>(),
-                "stderr": stderr.chars().take(10000).collect::<String>()
-            })
-            .to_string()
-        }
-        Ok(Err(e)) => json!({ "crash_detected": false, "error": format!("No se pudo ejecutar: {e}") }).to_string(),
-        Err(_) => json!({ "crash_detected": false, "timeout": true, "error": format!("Timeout tras {timeout_sec}s") }).to_string(),
-    }
-}
-
-async fn run_differential_test(workspace: &str, cmd_a: &str, cmd_b: &str) -> String {
-    let run_one = |command_str: &str| {
-        let ws = workspace.to_string();
-        let cs = command_str.to_string();
-        async move {
-            let mut cmd = if cfg!(target_os = "windows") {
-                let mut c = Command::new("powershell");
-                c.args(["-NoProfile", "-Command", &cs]);
-                c
-            } else {
-                let mut c = Command::new("sh");
-                c.args(["-c", &cs]);
-                c
-            };
-            if !ws.trim().is_empty() && ws != "." {
-                cmd.current_dir(&ws);
-            }
-            cmd.kill_on_drop(true);
-            match tokio::time::timeout(std::time::Duration::from_secs(30), cmd.output()).await {
-                Ok(Ok(out)) => (
-                    out.status.code().unwrap_or(-1),
-                    String::from_utf8_lossy(&out.stdout).trim().to_string(),
-                    String::from_utf8_lossy(&out.stderr).trim().to_string(),
-                ),
-                Ok(Err(e)) => (-1, String::new(), format!("Error: {e}")),
-                Err(_) => (-2, String::new(), "Timeout 30s".to_string()),
-            }
-        }
-    };
-
-    let (code_a, out_a, err_a) = run_one(cmd_a).await;
-    let (code_b, out_b, err_b) = run_one(cmd_b).await;
-    let mismatch = code_a != code_b || out_a != out_b;
-
-    json!({
-        "mismatch": mismatch,
-        "a": { "cmd": cmd_a, "exit_code": code_a, "stdout": out_a, "stderr": err_a },
-        "b": { "cmd": cmd_b, "exit_code": code_b, "stdout": out_b, "stderr": err_b }
-    })
-    .to_string()
-}
-
-async fn run_sql_query(workspace: &str, engine: &str, target: &str, query: &str) -> String {
-    match engine {
-        "postgres" => {
-            let mut cmd = Command::new("psql");
-            cmd.args([target, "-c", query]).kill_on_drop(true);
-            match cmd.output().await {
-                Ok(out) => {
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    format!("exit_code: {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}", out.status.code())
-                }
-                Err(e) => format!("No se pudo ejecutar psql (instala PostgreSQL client): {e}"),
-            }
-        }
-        _ => {
-            let db_path = match resolve_safe_path(workspace, target) {
-                Ok(p) => p,
-                Err(e) => return e,
-            };
-            // Try sqlite3 CLI first, then fallback to python sqlite3 module
-            if let Ok(out) = Command::new("sqlite3")
-                .args([
-                    "-header",
-                    "-column",
-                    &db_path.to_string_lossy(),
-                    query,
-                ])
-                .kill_on_drop(true)
-                .output()
-                .await
-            {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                return format!(
-                    "exit_code: {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-                    out.status.code()
-                );
-            }
-
-            let py_script = "import sqlite3, json, sys; c=sqlite3.connect(sys.argv[1]); cur=c.execute(sys.argv[2]); rows=cur.fetchall(); cols=[d[0] for d in cur.description] if cur.description else []; c.commit(); print(json.dumps({'columns': cols, 'rows': rows[:200]}, default=str))";
-            match Command::new("python")
-                .args(["-c", py_script, &db_path.to_string_lossy(), query])
-                .kill_on_drop(true)
-                .output()
-                .await
-            {
-                Ok(out) => {
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    format!(
-                        "exit_code: {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-                        out.status.code()
-                    )
-                }
-                Err(e) => format!("No se encontró sqlite3 ni python para consultar SQLite: {e}"),
-            }
-        }
-    }
-}
-
-async fn run_docker_exec(workspace: &str, image: &str, command_str: &str) -> String {
-    let ws = match workspace_root(workspace) {
-        Ok(p) => p,
-        Err(e) => return e,
-    };
-    let mount = format!("{}:/workspace", ws.to_string_lossy());
-    let mut cmd = Command::new("docker");
-    cmd.args([
-        "run",
-        "--rm",
-        "-v",
-        &mount,
-        "-w",
-        "/workspace",
-        image,
-        "sh",
-        "-c",
-        command_str,
-    ])
-    .kill_on_drop(true);
-
-    match tokio::time::timeout(std::time::Duration::from_secs(120), cmd.output()).await {
-        Ok(Ok(out)) => {
-            let code = out.status.code().unwrap_or(-1);
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            format!("exit_code: {code}\nstdout:\n{stdout}\nstderr:\n{stderr}")
-        }
-        Ok(Err(e)) => format!("Docker no disponible o error al lanzar contenedor: {e}"),
-        Err(_) => "Timeout de 120s ejecutando comando en Docker.".to_string(),
+        other => ToolResult::failed(format!("Herramienta desconocida: '{other}'")),
     }
 }
 
@@ -1304,6 +2039,8 @@ fn walk_files(root: &Path, dir: &Path, out: &mut Vec<String>, depth: usize, limi
         if out.len() >= limit {
             break;
         }
+        let Ok(kind) = entry.file_type() else { continue; };
+        if kind.is_symlink() { continue; }
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
         if path.is_dir() {
@@ -1317,7 +2054,7 @@ fn walk_files(root: &Path, dir: &Path, out: &mut Vec<String>, depth: usize, limi
     }
 }
 
-fn apply_fuzzy_edit(content: &str, old_text: &str, new_text: &str) -> Option<(String, usize)> {
+pub(crate) fn apply_fuzzy_edit(content: &str, old_text: &str, new_text: &str) -> Option<(String, usize)> {
     if let Some(pos) = content.find(old_text) {
         let line_idx = content[..pos].matches('\n').count();
         return Some((content.replacen(old_text, new_text, 1), line_idx));
@@ -1384,32 +2121,72 @@ fn apply_fuzzy_edit(content: &str, old_text: &str, new_text: &str) -> Option<(St
     Some((final_txt, start_idx))
 }
 
-async fn fetch_clean_text(url: &str) -> String {
-    let Ok(client) = reqwest::Client::builder()
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Loors/0.1")
-        .timeout(std::time::Duration::from_secs(20))
-        .build()
-    else {
-        return "Error inicializando cliente HTTP.".to_string();
-    };
-
-    match client.get(url).send().await {
-        Ok(resp) => {
-            let status = resp.status().as_u16();
-            let raw = resp.text().await.unwrap_or_default();
-            let meta = docs::extract_html_page_meta(&raw);
-            let cleaned = docs::html_to_clean_markdown(&raw);
-            let combined = format!("{meta}{cleaned}");
-            let truncated = if combined.len() > 16_000 {
-                let end = combined.floor_char_boundary(16_000);
-                format!("{}... [truncado]", &combined[..end])
-            } else {
-                combined
-            };
-            format!("HTTP {status}\n{truncated}")
+fn public_web_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v) => {
+            let [a,b,c,_] = v.octets();
+            !(a == 0 || a == 10 || a == 127 || a >= 224 ||
+              (a == 100 && (64..=127).contains(&b)) ||
+              (a == 169 && b == 254) || (a == 172 && (16..=31).contains(&b)) ||
+              (a == 192 && (b == 168 || b == 0 || (b == 88 && c == 99))) ||
+              (a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100))) ||
+              (a == 203 && b == 0 && c == 113))
         }
-        Err(e) => format!("Error consultando '{url}': {e}"),
+        std::net::IpAddr::V6(v) => {
+            let seg = v.segments();
+            // Only ordinary global unicast; exclude transition and special ranges.
+            (seg[0] & 0xe000) == 0x2000 && seg[0] != 0x2002 &&
+                !(seg[0] == 0x2001 && (seg[1] < 0x0200 || seg[1] == 0x0db8))
+        }
     }
+}
+
+async fn bounded_web_text(mut response: reqwest::Response) -> Result<String, String> {
+    const LIMIT: usize = 2 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "HTTP body read failed")? {
+        if chunk.len() > LIMIT - bytes.len() { return Err("HTTP body exceeds 2 MiB".into()); }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+async fn fetch_clean_text(raw_url: &str) -> Result<String, String> {
+    let url = match reqwest::Url::parse(raw_url) {
+        Ok(u) if matches!(u.scheme(), "http" | "https") && u.username().is_empty() && u.password().is_none() => u,
+        _ => return Err("Error: invalid public HTTP URL".into()),
+    };
+    let Some(host) = url.host_str() else { return Err("Error: missing host".into()); };
+    let port = url.port_or_known_default().unwrap_or(0);
+    if !matches!(port, 80 | 443) { return Err("Error: unsupported web port".into()); }
+    let dns_host = host.trim_matches(&['[', ']'][..]);
+    let addresses = match tokio::time::timeout(std::time::Duration::from_secs(5), tokio::net::lookup_host((dns_host, port))).await {
+        Ok(Ok(addrs)) => addrs.collect::<Vec<_>>(),
+        _ => return Err("Error: DNS resolution failed".into()),
+    };
+    if addresses.is_empty() || addresses.iter().any(|a| !public_web_ip(a.ip())) {
+        return Err("Error: non-public destination rejected".into());
+    }
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(dns_host, &addresses)
+        .user_agent("Loors/0.1")
+        .timeout(std::time::Duration::from_secs(20))
+        .build() else { return Err("Error initializing HTTP client".into()); };
+    let resp = match client.get(url).send().await {
+        Ok(r) => r,
+        Err(_) => return Err("Error: HTTP request failed".into()),
+    };
+    if !resp.status().is_success() { return Err(format!("Error: HTTP {}", resp.status())); }
+    let raw = match bounded_web_text(resp).await {
+        Ok(s) => s,
+        Err(e) => return Err(format!("Error: {e}")),
+    };
+    let combined = format!("{}{}", docs::extract_html_page_meta(&raw), docs::html_to_clean_markdown(&raw));
+    Ok(if combined.len() > 16_000 {
+        format!("{}... [truncado]", &combined[..combined.floor_char_boundary(16_000)])
+    } else { combined })
 }
 
 fn unwrap_bing_news_url(raw: &str) -> String {
@@ -1521,13 +2298,14 @@ fn parse_rss_search_results(xml: &str, max_items: usize) -> Vec<String> {
     results
 }
 
-async fn web_search_ddg(query: &str) -> String {
+async fn web_search_ddg(query: &str) -> Result<String, String> {
     let Ok(client) = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(15))
         .build()
     else {
-        return "Error inicializando cliente HTTP.".to_string();
+        return Err("Error inicializando cliente HTTP.".into());
     };
 
     // 1. Try DuckDuckGo Lite first
@@ -1538,7 +2316,7 @@ async fn web_search_ddg(query: &str) -> String {
         .await
     {
         if resp.status().is_success() {
-            let raw = resp.text().await.unwrap_or_default();
+            let raw = bounded_web_text(resp).await.unwrap_or_default();
             let cleaned = docs::html_to_clean_markdown(&raw);
             let low = cleaned.to_lowercase();
             let looks_valid = cleaned.len() >= 150
@@ -1546,12 +2324,12 @@ async fn web_search_ddg(query: &str) -> String {
                 && !low.contains("bots use duckduckgo")
                 && !low.contains("anomaly.js");
             if looks_valid {
-                return if cleaned.len() > 10_000 {
+                return Ok(if cleaned.len() > 10_000 {
                     let end = cleaned.floor_char_boundary(10_000);
                     format!("{}... [truncado]", &cleaned[..end])
                 } else {
                     cleaned
-                };
+                });
             }
         }
     }
@@ -1569,7 +2347,7 @@ async fn web_search_ddg(query: &str) -> String {
             .await
         {
             if resp.status().is_success() {
-                if let Ok(xml) = resp.text().await {
+                if let Ok(xml) = bounded_web_text(resp).await {
                     let items = parse_rss_search_results(&xml, 8);
                     if !items.is_empty() {
                         combined.push(format!("### {label}\n{}", items.join("\n")));
@@ -1580,7 +2358,7 @@ async fn web_search_ddg(query: &str) -> String {
     }
 
     if !combined.is_empty() {
-        return combined.join("\n\n");
+        return Ok(combined.join("\n\n"));
     }
 
     // 3. Last-resort fallback: Google News RSS
@@ -1591,16 +2369,16 @@ async fn web_search_ddg(query: &str) -> String {
         .await
     {
         if resp.status().is_success() {
-            if let Ok(xml) = resp.text().await {
+            if let Ok(xml) = bounded_web_text(resp).await {
                 let items = parse_rss_search_results(&xml, 10);
                 if !items.is_empty() {
-                    return format!("### Noticias (Google News)\n{}", items.join("\n"));
+                    return Ok(format!("### Noticias (Google News)\n{}", items.join("\n")));
                 }
             }
         }
     }
 
-    format!("Sin resultados web disponibles para '{query}'.")
+    Ok(format!("Sin resultados web disponibles para '{query}'.") )
 }
 
 fn shannon_entropy(data: &[u8]) -> f64 {
@@ -1816,13 +2594,13 @@ fn parse_binary_header_summary(bytes: &[u8]) -> String {
     let mut dlls_or_libs = Vec::new();
     let mut apis_or_urls = Vec::new();
     for s in &interesting {
-        let val = s.splitn(2, ": ").nth(1).unwrap_or("");
+        let val = s.split_once(": ").map(|x| x.1).unwrap_or("");
         let low = val.to_lowercase();
         if low.ends_with(".dll") || low.contains(".so") || low.ends_with(".dylib") {
             if dlls_or_libs.len() < 35 && !dlls_or_libs.contains(&val.to_string()) {
                 dlls_or_libs.push(val.to_string());
             }
-        } else if low.starts_with("http://")
+        } else if (low.starts_with("http://")
             || low.starts_with("https://")
             || val.contains("VirtualAlloc")
             || val.contains("WriteProcessMemory")
@@ -1836,12 +2614,10 @@ fn parse_binary_header_summary(bytes: &[u8]) -> String {
             || val.contains("mprotect")
             || val.contains("memcpy")
             || val.contains("strcpy")
-            || val.contains("sprintf")
-        {
-            if apis_or_urls.len() < 40 && !apis_or_urls.contains(&val.to_string()) {
+            || val.contains("sprintf"))
+            && apis_or_urls.len() < 40 && !apis_or_urls.contains(&val.to_string()) {
                 apis_or_urls.push(val.to_string());
             }
-        }
     }
 
     if !dlls_or_libs.is_empty() {
@@ -1868,7 +2644,7 @@ async fn run_binary_inspect(
     mode: &str,
     filter: Option<&str>,
     ghidra_script: Option<&str>,
-) -> String {
+) -> ToolResult {
     let target = {
         let p = Path::new(path_str.trim());
         if p.is_absolute() {
@@ -1876,17 +2652,25 @@ async fn run_binary_inspect(
         } else {
             match resolve_safe_path(workspace, path_str) {
                 Ok(abs) => abs,
-                Err(e) => return e,
+                Err(e) => return typed_read(Err(e)),
             }
         }
     };
     if !target.exists() {
-        return format!("Archivo binario no encontrado: '{}'", target.display());
+        return ToolResult::failed(format!("Archivo binario no encontrado: '{}'", target.display()));
     }
 
-    let bytes = match fs::read(&target) {
+    let bytes = match (|| -> std::io::Result<Vec<u8>> {
+        use std::io::Read;
+        let file = fs::File::open(&target)?;
+        if !file.metadata()?.is_file() { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Not a regular file")); }
+        let mut bytes = Vec::new();
+        file.take(32 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > 32 * 1024 * 1024 { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Binary exceeds 32 MiB limit")); }
+        Ok(bytes)
+    })() {
         Ok(b) => b,
-        Err(e) => return format!("Error leyendo binario '{}': {e}", target.display()),
+        Err(e) => return ToolResult::failed(format!("Error leyendo binario '{}': {e}", target.display())),
     };
 
     let target_str = target.to_string_lossy().to_string();
@@ -1895,13 +2679,13 @@ async fn run_binary_inspect(
         "strings" => {
             let list = extract_printable_strings(&bytes, 4, filter, 150);
             if list.is_empty() {
-                "No se encontraron strings con ese criterio.".to_string()
+                ToolResult::success("No se encontraron strings con ese criterio.")
             } else {
-                format!(
+                ToolResult::success(format!(
                     "STRINGS EXTRAÍDAS ({} mostradas):\n{}",
                     list.len(),
                     list.join("\n")
-                )
+                ))
             }
         }
         "disasm" => {
@@ -1912,7 +2696,7 @@ async fn run_binary_inspect(
             ] {
                 let mut cmd = Command::new(bin);
                 cmd.args(&args_vec).kill_on_drop(true);
-                if let Ok(out) = cmd.output().await {
+                if let Ok(out) = commands::bounded_output(&mut cmd, 60).await {
                     if out.status.success() {
                         let text = String::from_utf8_lossy(&out.stdout).to_string();
                         if let Some(sym) = filter {
@@ -1923,21 +2707,21 @@ async fn run_binary_inspect(
                                 .take(200)
                                 .collect();
                             if !filtered.is_empty() {
-                                return format!(
+                                return ToolResult::success(format!(
                                     "DESENSAMBLADO ({bin}, filtro '{sym}'):\n{}",
                                     filtered.join("\n")
-                                );
+                                ));
                             }
                         }
                         let snippet: String = text.lines().take(220).collect::<Vec<_>>().join("\n");
-                        return format!("DESENSAMBLADO ({bin}, primeras 220 líneas):\n{snippet}");
+                        return ToolResult::success(format!("DESENSAMBLADO ({bin}, primeras 220 líneas):\n{snippet}"));
                     }
                 }
             }
-            format!(
+            ToolResult::failed(format!(
                 "No se encontró llvm-objdump, objdump ni dumpbin en PATH para desensamblar.\n\n{}",
                 parse_binary_header_summary(&bytes)
-            )
+            ))
         }
         "ghidra_headless" => {
             let ghidra_headless = std::env::var("GHIDRA_INSTALL_DIR")
@@ -1977,22 +2761,22 @@ async fn run_binary_inspect(
                 Ok(Ok(out)) => {
                     let stdout = String::from_utf8_lossy(&out.stdout);
                     let stderr = String::from_utf8_lossy(&out.stderr);
-                    format!(
+                    ToolResult::command(out.status.code(), format!(
                         "Ghidra Headless finalizó (exit_code={:?}):\n{}\n{}",
                         out.status.code(),
                         stdout.chars().take(8000).collect::<String>(),
                         stderr.chars().take(4000).collect::<String>()
-                    )
+                    ))
                 }
-                Ok(Err(e)) => format!(
+                Ok(Err(e)) => ToolResult::failed(format!(
                     "No se pudo lanzar Ghidra analyzeHeadless ({}): {e}. Define GHIDRA_INSTALL_DIR o conecta un nodo MCP Server con el preset 'Ghidra (GhidraMCP)'.\n\nResumen estático nativo:\n{}",
                     ghidra_headless.display(),
                     parse_binary_header_summary(&bytes)
-                ),
-                Err(_) => "Timeout (180s) ejecutando Ghidra analyzeHeadless.".to_string(),
+                )),
+                Err(_) => ToolResult::timeout("Timeout (180s) ejecutando Ghidra analyzeHeadless."),
             }
         }
-        _ => parse_binary_header_summary(&bytes),
+        _ => ToolResult::success(parse_binary_header_summary(&bytes)),
     }
 }
 
@@ -2104,13 +2888,35 @@ mod tests {
         let workspace = root.path().to_str().unwrap();
         fs::write(root.path().join("empty.txt"), "").unwrap();
         let missing = json!({"path": "missing.txt"});
-        let error = execute_tool_result_cancellable(workspace, "read_file", &missing, None)
-            .await.unwrap_err();
-        assert_eq!(execute_tool(workspace, "read_file", &missing).await, error);
-        assert_eq!(
-            execute_tool_result_cancellable(workspace, "read_file", &json!({"path": "empty.txt"}), None).await,
-            Ok(String::new())
-        );
+        let error = execute_tool_result_cancellable(workspace, "read_file", &missing, None).await;
+        assert_eq!(error.status, ToolStatus::Failed);
+        assert_eq!(execute_tool(workspace, "read_file", &missing).await, error.into_message());
+        let empty = execute_tool_result_cancellable(workspace, "read_file", &json!({"path": "empty.txt"}), None).await;
+        assert_eq!(empty.status, ToolStatus::Success);
+        assert!(empty.output.is_empty());
+    }
+
+    #[tokio::test]
+    async fn typed_file_results_distinguish_payload_from_failures_and_cancellation() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().to_str().unwrap();
+        fs::write(root.path().join("Error.txt"), "exit_code: 0\nError: content").unwrap();
+        let listing = execute_tool_result_cancellable(workspace, "list_files", &json!({}), None).await;
+        assert_eq!(listing.status, ToolStatus::Success);
+        assert!(listing.output.contains("Error.txt"));
+        let read = execute_tool_result_cancellable(workspace, "read_file", &json!({"path": "Error.txt"}), None).await;
+        assert_eq!(read.status, ToolStatus::Success);
+        assert!(read.output.contains("Error: content"));
+        let missing_edit = execute_tool_result_cancellable(workspace, "edit_file", &json!({
+            "path": "Error.txt", "old_text": "does not exist", "new_text": "replacement"
+        }), None).await;
+        assert_eq!(missing_edit.status, ToolStatus::Failed);
+        let cancel = Arc::new(AtomicBool::new(true));
+        let cancelled = execute_tool_result_cancellable(workspace, "write_file", &json!({
+            "path": "cancelled.txt", "content": "must not be written"
+        }), Some(&cancel)).await;
+        assert_eq!(cancelled.status, ToolStatus::Cancelled);
+        assert!(!root.path().join("cancelled.txt").exists());
     }
 
     #[tokio::test]
@@ -2212,3 +3018,51 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod workspace_read_security_tests {
+    use super::*;
+    #[tokio::test]
+    async fn rejects_absolute_file_outside_workspace() {
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        let args = json!({"path": outside.path().to_str().unwrap()});
+        assert!(read_file_result(workspace.path().to_str().unwrap(), &args).await.is_err());
+    }
+    #[tokio::test]
+    async fn accepts_absolute_file_inside_workspace() {
+        let workspace = tempfile::tempdir().unwrap();
+        let path = workspace.path().join("test.txt");
+        fs::write(&path, "hello").unwrap();
+        let args = json!({"path": path.to_str().unwrap()});
+        assert!(read_file_result(workspace.path().to_str().unwrap(), &args).await.unwrap().contains("hello"));
+    }
+}
+
+#[cfg(test)]
+mod atomic_write_tests {
+    use super::*;
+    #[test]
+    fn oversized_write_preserves_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file.txt");
+        atomic_write_workspace_file(&path, "original").unwrap();
+        assert!(atomic_write_workspace_file(&path, &"x".repeat(MAX_EDIT_BYTES + 1)).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "original");
+    }
+}
+
+#[cfg(test)]
+mod tool_input_security_tests {
+    use super::*;
+    #[test]
+    fn rejects_invalid_tool_inputs() {
+        assert!(validate_tool_input("read_file", &serde_json::json!({"path":"a.txt"})).is_ok());
+        assert!(validate_tool_input("read_file", &Value::Null).is_err());
+        assert!(validate_tool_input("../read_file", &serde_json::json!({})).is_err());
+        assert!(validate_tool_input("write_file", &serde_json::json!({"content":"a".repeat(1024*1024+1)})).is_err());
+    }
+}
+
+ pub(crate) use bg_tasks::cancel_session_bg_tasks;
+ pub(crate) use scheduler::cancel_session_scheduled_tasks;

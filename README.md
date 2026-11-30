@@ -1,279 +1,296 @@
 <div align="center">
-  <img src="docs/logo.png" alt="Loors Logo" width="88" height="88" />
+  <img src="docs/logo.png" alt="Loors logo" width="80" height="80" />
   <h1>Loors</h1>
-  <p><strong>Local-first AI Agent, Visual Cyclic Harness Studio &amp; Headless Server</strong></p>
+  <p><strong>A local-first desktop studio for AI agents and repeatable agent workflows.</strong></p>
   <p>
-    Run autonomous coding &amp; research agents, design cyclic multi-step AI workflows, browse interactively alongside your agent, and deploy headlessly on any server — powered by 100% local GGUF models (embedded <code>llama.cpp</code>) or your favorite cloud APIs.
+    Work with a coding agent on your projects, turn the tasks you repeat into visual <em>harnesses</em> that loop until the job is done,
+    and run them on your own hardware with embedded <code>llama.cpp</code> — or with the cloud models you already use.
   </p>
 
   <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-FSL--1.1--MIT-blue.svg" alt="FSL-1.1-MIT License" /></a>
+    <a href="https://github.com/IonAlfaro/loors/releases/latest"><img src="https://img.shields.io/github/v/release/IonAlfaro/loors?label=Download&color=3ecf72" alt="Download the latest release" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-FSL--1.1--MIT-blue.svg" alt="FSL-1.1-MIT license" /></a>
+    <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Windows, macOS and Linux" />
     <img src="https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white" alt="Tauri v2" />
-    <img src="https://img.shields.io/badge/Rust-Backend-orange?logo=rust&logoColor=white" alt="Rust" />
-    <img src="https://img.shields.io/badge/React-TypeScript-61DAFB?logo=react&logoColor=black" alt="React + TypeScript" />
-    <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platforms" />
+    <img src="https://img.shields.io/badge/Rust-backend-orange?logo=rust&logoColor=white" alt="Rust backend" />
     <a href="https://github.com/sponsors/IonAlfaro"><img src="https://img.shields.io/badge/Sponsor-Loors-ea4aaa?logo=githubsponsors&amp;logoColor=white" alt="Sponsor Loors" /></a>
   </p>
 
   <p>
-    <a href="https://github.com/IonAlfaro/loors/releases/latest">Download</a> ·
-    <a href="#features">Features</a> ·
-    <a href="#screenshots">Screenshots</a> ·
-    <a href="#harness-templates">Templates</a> ·
-    <a href="#headless-cli--web-server">Headless CLI &amp; Server</a> ·
-    <a href="#installation">Installation</a> ·
-    <a href="#architecture">Architecture</a> ·
-    <a href="#building-from-source">Build from Source</a> ·
-    <a href="CONTRIBUTING.md">Contributing</a> ·
-    <a href="#support-loors">Support Loors</a>
+    <a href="#get-started">Get started</a> ·
+    <a href="#agent-mode">Agent Mode</a> ·
+    <a href="#harness-studio">Harness Studio</a> ·
+    <a href="#models">Models</a> ·
+    <a href="#headless-cli-and-web-server">CLI &amp; server</a> ·
+    <a href="#build-from-source">Build from source</a> ·
+    <a href="#support-loors">Support</a>
   </p>
 </div>
 
----
-
 <p align="center">
-  <img src="docs/screenshots/harness-studio.jpg" alt="Loors Visual Harness Studio" width="100%" />
+  <img src="docs/screenshots/harness-studio.jpg" alt="Harness Studio: node palette, a fix-the-tests loop on the canvas, and the setup checklist" width="100%" />
 </p>
+
+## What Loors does
+
+| | |
+| :--- | :--- |
+| **Agent Mode** | Chat with an agent that reads, edits and tests your project, with file tree, live Git diff, a browser you share with the agent, subagents and four permission levels. |
+| **Harness Studio** | Build workflows on a visual canvas — *Coder → Tests → Judge → Loop Guard → Done* — that retry until a check passes, then run them again with one click. |
+| **AI Architect** | Describe a workflow in plain language and get a harness, or ask for a review of the one you have. You see every proposed change before it is applied. |
+| **Your models** | Local GGUF models on an embedded `llama.cpp` (CUDA, Vulkan, Metal or CPU), or OpenAI, Anthropic, Gemini, GitHub Models, OpenRouter, LM Studio, Ollama and custom endpoints. |
+| **Headless** | `loors-cli` runs agents and harnesses from a terminal, CI or cron, and can serve the full web panel over HTTP. |
+
+Loors is local-first: with a local model, prompts and files stay on your machine. Cloud providers and web tools are optional, and using them sends data to those services.
 
 ## Get started
 
-1. Download the latest desktop installer from [GitHub Releases](https://github.com/IonAlfaro/loors/releases/latest).
-2. Choose a local GGUF model or connect an existing local or cloud API in Settings.
-3. Open **Agent Mode** to work with a project, or **Harness Studio** to build a repeatable workflow from a template or an empty canvas.
+1. **Install** the latest release for your system from [GitHub Releases](https://github.com/IonAlfaro/loors/releases/latest):
 
-Loors is designed for local-first operation. Cloud providers are optional; using external APIs or web tools may transmit data to those services. The project is source-available under FSL-1.1-MIT (see [License](#license)).
+   | System | File |
+   | :--- | :--- |
+   | Windows | `Loors_*_x64-setup.exe` or `.msi` |
+   | macOS (Apple silicon) | `Loors_*_aarch64.dmg` |
+   | Linux | `Loors_*.AppImage` or `.deb` |
 
-## Why Loors?
+2. **Choose a model.** The welcome screen offers two paths:
+   - **Local:** install `llama.cpp` in one click (your GPU is detected automatically), then download a GGUF model from the built-in Hugging Face browser or reuse one you already have.
+   - **API:** open **Settings → APIs / Cloud**, pick a provider, paste your key or server URL, and load its models.
+3. **Start working.** Open **Agent Mode** (`Ctrl+1`) to work on a project, or **Harness Studio** (`Ctrl+2`) and press **+** to create a harness.
 
-Most AI tools force you to choose between a simple chat window and brittle CLI scripts — or lock you into a single cloud provider. **Loors** brings desktop polish, visual cyclic harnesses, an interactive shared browser, and a headless server binary together in a native Rust and Tauri stack:
+> **Windows:** check the digital signature of the installer you download. Unsigned builds can trigger SmartScreen warnings or be blocked by Smart App Control on Windows 11.
 
-- **Agent Mode** — A clean, Codex/Cursor-inspired workspace with file tree, live Git diff, **interactive embedded browser**, subagents, live checklists, persistent artifacts, global MCP servers, 4-tier safety permissions, live model-context usage, structured task verification and bounded recovery.
-- **Visual Harness Studio** — Build repeatable, **cyclic** agent loops (e.g., *Coder → Tests → LLM Judge → Loop Guard → Human Gate → Done*) with `For Each` iterators, `JSON Validator`, JSON transformation, document generation, swarm coordination, global run budgets, *Run from here* resume, webhooks, cron, and Telegram triggers.
-- **AI Architect** — Built-in assistant that inspects your workspace and designs or refactors `.loors.json` harnesses for you, with safeguards around applying and saving workflow changes.
-- **Headless Agent, CLI & Self-Hosted Web Panel (`loors-cli`)** — Run an agent from a terminal, optionally in an isolated Git worktree, select a local inference backend and context size, then review the saved session in the desktop app. Also execute harnesses in CI/CD, cron, or SSH, or launch the web panel with Bearer token auth and SSE streaming.
-- **Local AI or Cloud APIs — Your Choice** — Run 100% private local GGUF models with 1-click `llama.cpp` GPU installation (CUDA, Vulkan, Metal, CPU), dynamic Hugging Face discovery, or connect OpenAI, Anthropic (Claude), Google Gemini, GitHub Models/Copilot, OpenRouter, LM Studio, Ollama, or any custom endpoint.
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/agent-mode.jpg" alt="Agent Mode with a project, a model and a task in the composer" /></td>
+    <td width="50%"><img src="docs/screenshots/new-harness.jpg" alt="New harness dialog: describe it, start from a template, or create a basic harness" /></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Agent Mode</sub></td>
+    <td align="center"><sub>Creating a harness</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/ai-architect.jpg" alt="AI Architect panel with suggested starting points" /></td>
+    <td width="50%"><img src="docs/screenshots/harness-studio-light.jpg" alt="Harness Studio in the light theme" /></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>AI Architect</sub></td>
+    <td align="center"><sub>Light theme</sub></td>
+  </tr>
+</table>
 
----
+## Agent Mode
 
-## Features
+A workspace for longer coding and research tasks.
 
-| Area | Capabilities |
+- **Project context:** file tree, live Git diff, pinned files, attachments and screenshots, and a context meter that shows how much of the model's window is in use. Older turns are compacted automatically to stay within it.
+- **Shared browser:** a Chrome DevTools Protocol browser built in Rust, with tabs and an address bar. You and the agent use the same profile, so you can sign in to a site and let the agent continue on that page.
+- **Planning and verification:** a live task list, subagents that work in parallel, background processes, scheduled tasks, and questions back to you when something is unclear. The agent runs checks after its changes and records whether they passed; denied permissions and failing checks count as blockers, not as success.
+- **Limits you control:** per-session caps on iterations, model calls (including subagents and reviews), recovery attempts and reviews per task.
+- **Extensible:** global MCP servers, skills, and Markdown/HTML artifacts that persist with the session.
+
+### Permission levels
+
+| Level | Behaviour |
 | :--- | :--- |
-| **Local Inference (`llama.cpp`)** | Automatic GPU detection (CUDA / Vulkan / Metal / CPU), 1-click runtime download, **dynamic Hugging Face GGUF explorer** (Trending, Most Downloaded, Most Liked, Most Recent), automatic LM Studio local model detection, custom `llama-server` binary support, KV-cache & context tuning, and live VRAM load/unload progress. |
-| **Cloud & Local API Providers** | Native streaming SSE for **OpenAI / ChatGPT**, **Anthropic / Claude** (including extended thinking & tool use), **Google Gemini**, **GitHub Models / Copilot**, **OpenRouter / OpenCode**, dedicated **LM Studio** (`:1234`) & **Ollama** (`:11434`) with selectable OpenAI/Anthropic compatibility & optional server secret, and custom endpoints. Automatic `/models` discovery + `${ENV_VAR}` secret expansion. |
-| **Autonomous Agent Mode** | 4-tier safety permissions (**Read-only**, **Ask**, **Auto** with AI safety reviewer, **Turbo**), isolated & parallel subagents, live todo checklist, background process manager, scheduled tasks, interactive user questions, persistent Markdown/HTML artifacts, global MCP servers, Thinking/Effort selector, live context counter for local-model context tracking, task reviews, persisted execution outcomes and configurable agent limits. |
-| **Interactive Embedded Browser** | Pure-Rust Chrome DevTools Protocol (CDP) browser with Chrome-style tabs, editable omnibox, direct click/type/scroll forwarding, and a persistent profile shared live between you and the AI Agent (log in manually and let the agent continue on the same authenticated page). Zero Node.js or Playwright dependencies. |
-| **Cyclic Visual Harnesses** | Drag-and-drop React Flow canvas with `Agent`, `Shell / Test`, `For Each / Iterator`, `JSON Validator`, `Data Transform`, document creation and reading (Excel, CSV, Word, PDF), `Swarm`, `LLM Judge`, `Loop Guard`, `Human Gate`, `Git Checkpoint`, `Context Compactor`, `Knowledge / RAG`, `Memory / State`, `HTTP Request`, `Notify`, `Trigger` (Webhook / Cron / Telegram), `MCP Server`, `Skills`, `Parallel Fan-Out`, `Subgraph`, and `Custom Nodes` — plus global run budgets, per-node latency badges, 1-click resource wiring, undo/redo, template catalog, and *Run from here* resume. |
-| **Headless Agent, CLI & Web Server** | Dedicated `loors-cli` binary sharing 100% of the Rust engine: run an agent with a GGUF or cloud model, choose `--backend` and per-slot `--context`, optionally isolate changes in a Git worktree, and review the saved conversation in desktop Agent Mode. It also runs harnesses one-shot (`run --jsonl` / `--quiet`), hosts the React Web Panel over HTTP + SSE, and exposes run-control REST APIs. |
+| **Read-only** | Inspects and searches; never edits files or runs commands. |
+| **Ask** | Asks before every edit or command. *(default)* |
+| **Auto** | An AI reviewer checks each command and asks you only when it looks risky. |
+| **Turbo** | Runs edits and commands immediately. |
 
----
+### Shell isolation
 
-## Agent execution and verification
+On Linux and macOS, commands run inside a sandbox (`bubblewrap` or `sandbox-exec`). Choose the policy in **Settings → General**:
 
-For multi-step software engineering tasks, Loors supports structured planning, task tracking, tool execution and review. The agent can work through ready tasks, run relevant checks and record their results before marking work complete. Independent task reviews, stagnation detection and bounded recovery attempts help it revisit unsuccessful approaches rather than repeat them indefinitely.
+- **Sandbox** *(default)* — commands can read the system and your home folder and use the network, but can only write to the project, temporary folders and package caches.
+- **Strict** — system binaries only, no network and no home folder.
+- **Host** — no sandbox.
 
-- **Verification:** run checks after changes and distinguish observed test results from manual inspection. Permission denials and unsuccessful checks are treated as blockers rather than successful verification.
-- **Execution state:** session-scoped progress, active task, recovery phase and persisted execution outcomes help users understand where a run stopped.
-- **Configurable limits:** per-session limits for agent iterations, total model calls (including subagents and automated reviews), recovery attempts, identical results, reviews per task and verifier steps.
-- **Permissions:** select the appropriate permission mode for the workspace. Review tool requests and changes before approving operations that affect important files or systems.
+The `LOORS_SHELL_ISOLATION` environment variable overrides this setting.
 
-These mechanisms improve controllability; they do not guarantee that generated changes are correct. Review diffs and verification results before using them in production.
+These controls make the agent easier to supervise; they do not guarantee that its changes are correct. Review the diff and the check results before you rely on them.
 
-## Screenshots
+## Harness Studio
 
-### Agent Mode
-A focused workspace for starting agent conversations, choosing a model, and opening a project.
-<p align="center">
-  <img src="docs/screenshots/agent-mode.jpg" alt="Loors Agent Mode" width="100%" />
-</p>
+A harness is a workflow you can run again: a task, the steps that work on it, and the checks that decide whether to finish, retry or stop.
 
-### Visual Harness Studio
-Build cyclic workflows on a visual canvas, connect agent and test nodes, and inspect the harness setup.
-<p align="center">
-  <img src="docs/screenshots/harness-studio.jpg" alt="Loors Visual Harness Studio" width="100%" />
-</p>
+### Creating a harness
 
----
+Press **+** next to the harness tabs and choose how to start:
 
-## Harness templates
+- **Describe it** — write what you want; the AI Architect builds the graph in a new tab.
+- **Start from a template** — each card shows the steps and what the harness produces.
+- **Basic harness** — *Task → Agent → Output*, ready to edit.
 
-The built-in bilingual template catalog describes the required inputs and expected outputs of each workflow. Templates open in a separate editor tab, and templates with demo variants can be tried using sample inputs. The visual editor supports undo/redo, node navigation and inspection of execution results.
+The right panel then shows a **setup checklist** — project folder, task and model, editable in place — and **Run** tells you how many steps are still missing until everything is ready.
 
-| Template | Input | Output |
+### Building on the canvas
+
+- Click a node in the palette to add it **after the selected step**, already connected; drag it to place it anywhere.
+- Hover a node and press its **+** to choose the next step from a searchable menu, or double-click empty canvas to add a node there.
+- Use the toolbar under the canvas to zoom, fit the view, arrange the graph automatically, or dim resource connections.
+- Edit any node in the **Inspector**, undo and redo changes, run from any node with **Run from here**, and keep several harnesses open in tabs, running at the same time.
+
+### Nodes
+
+| Group | Nodes |
+| :--- | :--- |
+| **Essentials** | Task Input, Trigger (webhook, cron, Telegram), Agent, Shell / Test, LLM Judge / Router, Loop Guard, For Each, JSON Validator, Transform Data, Output |
+| **Documents** | Read Document, Create Excel, Create CSV, Create Word, Create PDF |
+| **Context & resources** | Model (GGUF or API), Knowledge / RAG, Memory / State File, Workspace |
+| **Advanced** | Condition, Human Gate, Git Checkpoint, Context Compactor, HTTP Request, Notify, Skill, MCP Server, Parallel Fan-Out, Swarm, Subgraph |
+| **Custom** | Your own nodes, created from the palette |
+
+Harnesses can also set global run budgets (time and model calls), transform JSON with JSON Pointer paths, and write files with `{{run_id}}` in the path so each run keeps its own output.
+
+### Templates
+
+| Template | You provide | You get |
 | :--- | :--- | :--- |
-| **Invoices to Excel and PDF** | Workspace, tool-capable model and PDF paths (selectable text required) | Excel spreadsheet and PDF summary with totals by currency and exceptions |
-| **Fix a failing check** | Git workspace, bug description and verification command | Check results and Git diff for approval; up to three repair attempts |
-| **Inspect a binary** | Local PE, ELF or Mach-O file and tool-capable model | PDF inventory of format, architecture, sections, available symbols and relevant strings |
-| **Review a repository with a swarm** | Repository and optional area of focus | Prioritized PDF report with file references and swarm-board transcript |
+| **Fix a failing check** | A Git project, a bug description and a verification command | Check results and a Git diff to approve, after up to three repair attempts |
+| **Invoices to Excel and PDF** | Invoice PDFs with selectable text and a tool-capable model | An Excel sheet with one row per file and a PDF with totals by currency and exceptions |
+| **Inspect a binary** | A local PE, ELF or Mach-O file | A PDF inventory of format, architecture, sections, symbols and relevant strings |
+| **Review a repository with a swarm** | A repository and an optional focus area | A prioritised PDF report with file references and the swarm board transcript |
 
-### Data and document workflows
+### AI Architect
 
-Harnesses can also transform JSON using JSON Pointer paths, select or rename fields, generate Excel (.xlsx), CSV, Word (.docx) and PDF files, and read text from supported document formats. Document nodes work with workspace-relative paths and can pass generated file paths to downstream nodes. Use `{{run_id}}` in output paths to distinguish files created by different runs.
+The **AI Architect** tab next to the Inspector designs and edits harnesses with you. It can inspect your workspace with read-only tools, propose a new harness or a patch to the current one, and show each proposal as a list of changes that you apply — and undo — with one click.
 
-## Headless CLI & Web Server
+## Models
 
-Loors ships with a dedicated headless binary (`loors-cli`) for servers, SSH, cron jobs, and CI/CD pipelines:
+### Local with `llama.cpp`
+
+- One-click runtime install with GPU detection: **CUDA**, **Vulkan**, **Metal** or **CPU**. You can also point Loors at your own `llama-server` binary.
+- Browse GGUF models on Hugging Face (trending, most downloaded, most liked, newest) and download the quantization that fits your hardware. Models already downloaded by LM Studio are detected.
+- Tune context size, KV cache, GPU layers, temperature and compaction per model, and watch load and unload progress in VRAM.
+
+### APIs
+
+Streaming support for **OpenAI**, **Anthropic** (including extended thinking and tool use), **Google Gemini**, **GitHub Models / Copilot**, **OpenRouter**, **OpenCode**, **LM Studio** (`:1234`), **Ollama** (`:11434`) and any OpenAI- or Anthropic-compatible endpoint. Model lists are discovered automatically, and keys can reference environment variables as `${ENV_VAR}`.
+
+## Headless CLI and web server
+
+`loors-cli` shares the desktop app's Rust engine. Use it over SSH, in CI/CD or from cron.
 
 ```bash
-# Start an agent from committed HEAD in an isolated worktree, using llama.cpp Vulkan
+# Run an agent in an isolated Git worktree with a local model on Vulkan
 loors-cli agent --worktree --model /path/to/model.gguf --backend vulkan --context 16384 "Fix the failing test"
 
-# Run a harness once (with optional overrides & structured JSONL output)
+# Run a harness once, with overrides and structured JSONL events
 loors-cli run ./my-harness.loors.json --workspace ./repo --prompt "Fix failing tests" --jsonl
 
-# Print only the final output (great for Unix pipes)
+# Print only the final output, for pipes
 loors-cli run ./my-harness.loors.json --quiet
 
-# Start the headless HTTP/SSE server + full Web Panel (localhost by default)
-loors-cli serve --port 7700
+# Serve the web panel on localhost (default port 7700)
+loors-cli serve
 
-# Expose on a server / LAN (automatically enforces Bearer token authentication)
+# Serve on the network; a Bearer token is required off localhost
 loors-cli serve --host 0.0.0.0 --port 7700 --token "$LOORS_TOKEN"
 
-# Inspect server state
+# Inspect the installation
 loors-cli status
 loors-cli workflows
 loors-cli models
 ```
 
-The agent asks before running commands or editing files. It prints the session ID and workspace path, and saves the conversation in Agent Mode for desktop review. With `--worktree`, Loors creates an isolated worktree from committed `HEAD` and keeps it after the CLI exits so you can inspect the diff. `--backend` selects `auto`, `cuda`, `vulkan`, `metal`, or `cpu`; `--context` sets the requested token window for each local agent slot. Use `cloud::provider/model` with `--model` for cloud APIs. You can set `LOORS_MODEL` to reuse a model across runs.
+- `agent` asks before running commands or editing files, prints the session ID, and saves the conversation so you can continue it in the desktop app. With `--worktree`, it works in a new worktree created from the committed `HEAD` and leaves it in place for review.
+- `--backend` accepts `auto`, `cuda`, `vulkan`, `metal` or `cpu`. Use `cloud::provider::model` with `--model` for an API model, or set `LOORS_MODEL` to reuse one.
+- `run` also accepts `--model`, `--timeout <secs>` and `--max-llm-calls <n>`. `loors-cli help` lists every command and option.
 
-#### Local model tool benchmark
-
-Set `LOORS_BENCH_MODEL` to an installed GGUF path, `cloud::ollama::<model-id>`, or `cloud::lmstudio::<model-id>`. Run the benchmark with this command.
-
-```sh
-cargo test --manifest-path src-tauri/Cargo.toml --lib local_model_tool_benchmark -- --ignored --nocapture
-```
-
-GGUF runs use the installed llama.cpp runtime. Ollama and LM Studio runs use the provider configuration saved in Loors. Set `LOORS_BENCH_CONTEXT` to the context budget in tokens when comparing runtimes, and `LOORS_BENCH_REPEATS` to change the default of three trials per tool set. For GGUF runs, `LOORS_BENCH_GPU_LAYERS` can override the saved offload setting for the benchmark.
-
-Each trial uses a fresh temporary workspace. The agent must read the file, edit one setting, and read it again to verify the change. The two tool sets expose either the standard built-in tools or only `read_file` and `edit_file`. Both runs execute only the fixture operations. Each trial prints a JSON result with completion, tool errors, estimated input tokens, and wall-clock time including model startup. Use the JSON `completed` field to score each trial.
-
-Set `LOORS_BENCH_TOOLS=adaptive` to test the tool selection used in local Agent Mode. This trial also requires the agent to load and use `find_files` before editing.
-
-| Exit Code | Meaning |
+| Exit code | Meaning |
 | :--- | :--- |
-| `0` | Harness completed successfully |
-| `1` | Harness failed or configuration error |
-| `2` | Run budget (`--timeout` / `--max-llm-calls`) or Loop Guard exhausted |
-| `130` | Interrupted (`Ctrl+C`) with clean `llama-server` and browser shutdown |
+| `0` | The harness completed |
+| `1` | The harness failed, or the configuration is invalid |
+| `2` | A run budget (`--timeout`, `--max-llm-calls`) or a Loop Guard was exhausted |
+| `130` | Interrupted with `Ctrl+C`; `llama-server` and the browser are shut down cleanly |
 
----
-
-## Installation
-
-### Prebuilt Installers
-Download the latest installer for your operating system from [**GitHub Releases**](../../releases):
-- **Windows**: `Loors_*_x64-setup.exe` (branded NSIS installer) or `.msi`
-- **macOS**: `Loors_*_aarch64.dmg`
-- **Linux**: `Loors_*.AppImage` or `.deb`
-
-> **Windows signing notice:** The release pipeline supports SignPath signing when configured. Check the digital signature of the installer you download. Unsigned builds may trigger Microsoft Defender SmartScreen warnings or be blocked by Smart App Control on Windows 11.
-
-On first launch, choose either:
-1. **100% Local AI** — Click **"Install llama.cpp automatically (1 click)"** to detect your GPU and download the inference engine, then download or reuse any GGUF model.
-2. **External / Local API** — Open **Settings → APIs / Cloud**, expand a provider (OpenAI, Anthropic, Gemini, GitHub, OpenRouter, LM Studio, Ollama, or Custom), enter your key/URL, and click **"Connect & load models"**.
-
----
-
-## Building from Source
-
-### Prerequisites
-- **Node.js** 20+
-- **Rust** stable toolchain (`cargo`, `rustc`)
-- [Tauri v2 platform prerequisites](https://v2.tauri.app/start/prerequisites/)
-
-### Development
-```bash
-npm ci
-npm run tauri dev
-```
-
-### Production Build, CLI & Installers
-```bash
-# Type-check & build frontend (dist/)
-npm run build
-
-# Build headless CLI & server binary
-cargo build --release --bin loors-cli --manifest-path src-tauri/Cargo.toml
-
-# Run Rust test suite
-cargo test --manifest-path src-tauri/Cargo.toml
-
-# Build native desktop installer for your OS
-npm run tauri build
-```
-
----
-
-## Architecture
-
-```text
-loors/
-├── src/                                  # React 19 + TypeScript + React Flow + Zustand UI
-│   ├── lib/bridge.ts                     # Unified Tauri IPC / Web HTTP+SSE transport adapter
-│   ├── components/
-│   │   ├── AgentWorkspaceView.tsx        # Autonomous Agent Mode UI
-│   │   ├── InteractiveBrowserPane.tsx    # Chrome-style interactive embedded CDP browser
-│   │   ├── WebAuthGate.tsx               # Bearer token login modal for headless web mode
-│   │   ├── SettingsModal.tsx             # Unified General, Models, APIs, MCP, Runtime & Updates
-│   │   ├── ModelsModal.tsx               # Local GGUF, dynamic HF explorer & API provider drawer
-│   │   ├── ArchitectChat.tsx             # AI Architect visual workflow assistant
-│   │   └── Inspector.tsx                 # Node inspector, tool presets & 1-click wiring
-│   ├── store/useGraphStore.ts            # Reactive canvas, layout, model & i18n state
-│   └── i18n.ts                           # English (default) & Spanish translations
-├── src-tauri/                            # Rust + Tauri v2 native backend
-│   └── src/
-│       ├── bin/loors-cli.rs              # Headless CLI & self-hosted web server entrypoint
-│       ├── headless.rs                   # Unified RPC dispatcher, HTTP/SSE server & CLI runner
-│       ├── agent_chat/                   # Autonomous agent loop, subagents, permissions & artifacts
-│       ├── architect/                    # AI Architect graph designer + read-only workspace tools
-│       ├── engine/                       # Cyclic harness executor, For Each, Validator, Judge & RAG
-│       ├── inference/                    # Embedded llama.cpp manager + Cloud/Anthropic/OpenAI SSE
-│       ├── mcp/                          # Global & per-node Model Context Protocol (stdio) client
-│       ├── runtime/                      # GPU detection, llama.cpp auto-installer & custom binary
-│       ├── tools/                        # File ops, shell, pure-Rust interactive CDP browser, bg tasks
-│       ├── triggers/                     # Webhook HTTP, Cron interval & Telegram Bot triggers
-│       └── updater.rs                    # Native GitHub Releases auto-updater
-├── .github/workflows/
-│   ├── ci.yml                            # PR & push CI (frontend build + Rust tests + loors-cli)
-│   └── release.yml                       # Multi-OS release builds + SignPath Windows code signing
-└── docs/                                 # Logo & showcase screenshots
-```
-
----
-
-## Keyboard Shortcuts
+## Keyboard shortcuts
 
 | Shortcut | Action |
 | :--- | :--- |
-| `Ctrl + 1` | Switch to **Agent** mode |
-| `Ctrl + 2` | Switch to **Harnesses** studio |
-| `Ctrl + B` | Toggle left sidebar |
-| `Ctrl + Shift + B` | Toggle right panel |
-| `Ctrl + J` | Toggle bottom console (Harnesses) |
+| `Ctrl+1` / `Ctrl+2` | Agent Mode / Harness Studio |
+| `Ctrl+S` | Save the current harness |
+| `Ctrl+B` | Show or hide the left panel |
+| `Ctrl+Shift+B` | Show or hide the right panel |
+| `Ctrl+J` | Show or hide the harness console |
+| `Ctrl+Enter` | Build a described harness in the **New harness** dialog |
 
----
+Use `Cmd` instead of `Ctrl` on macOS. Language (English or Spanish) and theme (dark, light or system) are in **Settings → General**.
 
-## Contributing, Security & Code Signing
+## Build from source
 
-- Read [CONTRIBUTING.md](CONTRIBUTING.md) to get started with pull requests.
-- Please follow our [Code of Conduct](CODE_OF_CONDUCT.md).
-- To report a security issue or review our privacy & signing policy, see [SECURITY.md](SECURITY.md).
+You need **Node.js 20+**, a stable **Rust** toolchain and the [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform.
+
+```bash
+npm ci
+npm run tauri dev          # desktop app with hot reload
+
+npm run build              # type-check and build the frontend into dist/
+npm run tauri build        # native installer for your platform
+cargo build --release --bin loors-cli --manifest-path src-tauri/Cargo.toml
+cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+<details>
+<summary><strong>Local model tool benchmark</strong></summary>
+
+Measures how reliably a model uses the agent's tools. Set `LOORS_BENCH_MODEL` to an installed GGUF path, `cloud::ollama::<model-id>` or `cloud::lmstudio::<model-id>`, then run:
+
+```bash
+cargo test --manifest-path src-tauri/Cargo.toml --lib local_model_tool_benchmark -- --ignored --nocapture
+```
+
+Each trial uses a fresh temporary workspace: the agent must read a file, change one setting and read it again to verify. It runs once with the standard tools and once with only `read_file` and `edit_file`, and prints a JSON result per trial with completion, tool errors, estimated input tokens and wall-clock time. Score trials by the `completed` field.
+
+| Variable | Purpose |
+| :--- | :--- |
+| `LOORS_BENCH_CONTEXT` | Context budget in tokens, to compare runtimes |
+| `LOORS_BENCH_REPEATS` | Trials per tool set (default `3`) |
+| `LOORS_BENCH_GPU_LAYERS` | Override GPU offload for GGUF runs |
+| `LOORS_BENCH_TOOLS=adaptive` | Use Agent Mode's adaptive tool selection; the agent must also load and use `find_files` |
+
+GGUF runs use the installed `llama.cpp` runtime; Ollama and LM Studio runs use the provider settings saved in Loors.
+
+</details>
+
+## Project layout
+
+```text
+loors/
+├── src/                          React 19 + TypeScript UI (React Flow, Zustand)
+│   ├── App.tsx                   App shell, harness canvas and run controls
+│   ├── components/               Agent Mode, Inspector, AI Architect, Settings, dialogs
+│   ├── lib/                      Desktop/web transport, theme, harness readiness
+│   ├── store/useGraphStore.ts    Canvas, tabs, models and settings state
+│   ├── templates/harnesses.ts    Built-in harness templates
+│   └── i18n.ts                   English and Spanish strings
+├── src-tauri/src/                Rust backend (Tauri v2)
+│   ├── agent_chat/               Agent loop, subagents, permissions, artifacts
+│   ├── architect/                AI Architect and its read-only workspace tools
+│   ├── engine/                   Harness executor, judges, loops, RAG, swarm
+│   ├── inference/                llama.cpp manager and streaming API clients
+│   ├── runtime/                  GPU detection and llama.cpp installer
+│   ├── tools/                    Files, shell sandbox, CDP browser, background tasks
+│   ├── triggers/                 Webhook, cron and Telegram triggers
+│   ├── mcp/                      Model Context Protocol client
+│   ├── headless.rs               HTTP/SSE server and CLI runner
+│   └── bin/loors-cli.rs          Headless CLI entry point
+└── .github/workflows/            CI and multi-platform releases
+```
+
+## Contributing and security
+
+- Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md).
+- Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+- See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
 ## Support Loors
 
-Loors is an independent, local-first AI project. If it helps you build software, automate workflows, or run AI on your own hardware, consider supporting its development through GitHub Sponsors.
+Loors is an independent project. If it helps you build software, automate work or run AI on your own hardware, you can fund its development — local model support, agent reliability, cross-platform testing and documentation — through [**GitHub Sponsors**](https://github.com/sponsors/IonAlfaro).
 
-Your sponsorship helps fund ongoing development, local model integrations, agent reliability, cross-platform testing, documentation, and maintenance.
-
-[**Become a sponsor on GitHub**](https://github.com/sponsors/IonAlfaro)
-
-You can also support Loors for free by starring the repository, reporting bugs, contributing improvements, or sharing the project with others. Thank you!
+Starring the repository, reporting bugs and sharing Loors help too. Thank you!
 
 ## License
 
-Loors is licensed under the [Functional Source License, Version 1.1, MIT Future License (FSL-1.1-MIT)](LICENSE).
-
-Loors is **source-available**, not currently distributed under an unrestricted open-source license. The FSL permits use, modification, self-hosting and redistribution for non-competing purposes, subject to its terms, including internal business use and specified educational, research and professional-service uses. Competing commercial products or services are restricted under the FSL. Each version is additionally available under the MIT License starting two years after that version is made available. See the full [LICENSE](LICENSE) for the governing terms.
+Loors is **source-available** under the [Functional Source License 1.1, MIT Future License (FSL-1.1-MIT)](LICENSE). You may use, modify, self-host and redistribute it for any purpose that does not compete with Loors, including internal business use, education, research and professional services. Each version also becomes available under the MIT License two years after its release. The [LICENSE](LICENSE) file is the governing text.
