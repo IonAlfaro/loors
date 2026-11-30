@@ -3323,11 +3323,12 @@ where
         }
         let parallelism = state.subagent_parallelism.load(Ordering::Acquire).clamp(1, 4);
         use futures_util::StreamExt;
-        let reports: Vec<String> = futures_util::stream::iter(futs)
+        let reports: Vec<SubagentReport> = futures_util::stream::iter(futs)
             .buffered(parallelism)
             .collect().await;
         if cancel.load(Ordering::Acquire) { record.status = "cancelled".into(); }
-        return reports.join("\n\n---\n\n");
+        else if reports.iter().any(|report| !report.completed) { record.status = "error".into(); }
+        return reports.into_iter().map(|report| report.text).collect::<Vec<_>>().join("\n\n---\n\n");
     }
 
     if name == "set_execution_plan" {
@@ -3408,9 +3409,9 @@ where
             );
             emit(AgentChatEvent::HarnessProgress { session_id: session_id.to_string(), phase: "verifying".into(), task_title: Some(task.title.clone()), inferences: state.inference_count.load(Ordering::SeqCst), inference_limit: state.budget.total_inferences });
             let report = run_subagent_loop(workspace, model_path, llama, port, "verifier", &review_prompt, state.budget.verifier_steps, rag_index, cancel, state).await;
-            if cancel.load(Ordering::SeqCst) || !verifier_passed(&report) {
+            if cancel.load(Ordering::SeqCst) || !report.completed || !verifier_passed(&report.text) {
                 record.status = "error".into();
-                return format!("Independent verification rejected task {} (attempt {}/{}): {}. Repair the defects and retry completion, or mark the task failed if blocked.", task.id, attempt, state.budget.review_attempts, truncate_chars(&report, 3000));
+                return format!("Independent verification rejected task {} (attempt {}/{}): {}. Repair the defects and retry completion, or mark the task failed if blocked.", task.id, attempt, state.budget.review_attempts, truncate_chars(&report.text, 3000));
             }
         }
         match state.execution_plan.lock() {
@@ -3557,7 +3558,7 @@ where
             record.status = "error".to_string();
             return "spawn_subagent requires a non-empty 'task'.".to_string();
         }
-        return run_subagent_loop(
+        let report = run_subagent_loop(
             workspace,
             model_path,
             llama,
@@ -3570,6 +3571,9 @@ where
             state,
         )
         .await;
+        if cancel.load(Ordering::Acquire) { record.status = "cancelled".into(); }
+        else if !report.completed { record.status = "error".into(); }
+        return report.text;
     }
 
     let browser_args_owned;
@@ -3604,6 +3608,11 @@ mod verifier_report_tests {
     }
 }
 
+struct SubagentReport {
+    completed: bool,
+    text: String,
+}
+
 async fn run_subagent_loop(
     workspace: &str,
     model_path: &str,
@@ -3615,10 +3624,10 @@ async fn run_subagent_loop(
     rag_index: &Option<KnowledgeIndex>,
     cancel: &Arc<AtomicBool>,
     state: &AgentTurnState,
-) -> String {
+) -> SubagentReport {
     let strict_isolation = crate::tools::commands::isolated_tools_required();
     if strict_isolation && !cfg!(target_os = "linux") {
-        return format!("[Subagent: {role}] Independent workspace verification unavailable under strict isolation on this platform.");
+        return SubagentReport { completed: false, text: format!("[Subagent: {role}] Independent workspace verification unavailable under strict isolation on this platform.") };
     }
     let ro_names: Vec<String> = READONLY_TOOLS.iter().filter(|name|
         !strict_isolation || isolated_subagent_tool_allowed(name)).map(|s| s.to_string()).collect();
@@ -3676,10 +3685,10 @@ async fn run_subagent_loop(
 
     for _step in 0..max_steps {
         if cancel.load(Ordering::SeqCst) {
-            return format!("[Subagent: {role}] Cancelled.");
+            return SubagentReport { completed: false, text: format!("[Subagent: {role}] Cancelled.") };
         }
         if !state.reserve_inference() {
-            return format!("[Subagent: {role}] Global inference budget exhausted.");
+            return SubagentReport { completed: false, text: format!("[Subagent: {role}] Global inference budget exhausted.") };
         }
         let req = ChatRequest {
             messages: messages.clone(),
@@ -3699,7 +3708,7 @@ async fn run_subagent_loop(
         };
 
         if cancel.load(Ordering::SeqCst) {
-            return format!("[Subagent: {role}] Cancelled.");
+            return SubagentReport { completed: false, text: format!("[Subagent: {role}] Cancelled.") };
         }
         let resp = match res {
             Ok(r) => r,
@@ -3712,7 +3721,7 @@ async fn run_subagent_loop(
         }
         if tcs.is_empty() {
             if resp.finish_reason.as_deref() == Some("length") {
-                return format!("[Subagent: {role}] Truncated response.");
+                return SubagentReport { completed: false, text: format!("[Subagent: {role}] Truncated response.") };
             }
             final_reply = resp.content;
             break;
@@ -3728,7 +3737,7 @@ async fn run_subagent_loop(
 
         for tc in tcs {
             if cancel.load(Ordering::SeqCst) {
-                return format!("[Subagent: {role}] Cancelled.");
+                return SubagentReport { completed: false, text: format!("[Subagent: {role}] Cancelled.") };
             }
             if (strict_isolation && !isolated_subagent_tool_allowed(&tc.function.name))
                 || (!READONLY_TOOLS.contains(&tc.function.name.as_str())
@@ -3775,9 +3784,9 @@ async fn run_subagent_loop(
     }
 
     if final_reply.trim().is_empty() {
-        format!("[Subagent: {role}] Finished {max_steps} steps without a final text summary.")
+        SubagentReport { completed: false, text: format!("[Subagent: {role}] Finished {max_steps} steps without a final text summary.") }
     } else {
-        format!("[Subagent: {role}]\n{}", truncate_chars(&final_reply, 6000))
+        SubagentReport { completed: true, text: format!("[Subagent: {role}]\n{}", truncate_chars(&final_reply, 6000)) }
     }
 }
 
