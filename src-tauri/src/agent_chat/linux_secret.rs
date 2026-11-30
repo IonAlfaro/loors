@@ -1,0 +1,105 @@
+//! Native libsecret integration. No password is passed to a child process.
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::sync::{OnceLock, mpsc};
+use std::time::Duration;
+use libloading::Library;
+
+type Ptr = *mut c_void;
+type Text = *const c_char;
+type SchemaNew = unsafe extern "C" fn(Text, c_int, ...) -> Ptr;
+type Lookup = unsafe extern "C" fn(Ptr, Ptr, *mut Ptr, ...) -> *mut c_char;
+type Store = unsafe extern "C" fn(Ptr, Text, Text, Text, Ptr, *mut Ptr, ...) -> c_int;
+type Clear = unsafe extern "C" fn(Ptr, Ptr, *mut Ptr, ...) -> c_int;
+type New = unsafe extern "C" fn() -> Ptr;
+type Free = unsafe extern "C" fn(Ptr);
+type PasswordFree = unsafe extern "C" fn(*mut c_char);
+
+fn library() -> Result<&'static Library, String> {
+    static LIB: OnceLock<Result<Library, String>> = OnceLock::new();
+    LIB.get_or_init(|| unsafe { Library::new("libsecret-1.so.0") }
+        .map_err(|_| "Native libsecret library unavailable".into()))
+        .as_ref().map_err(Clone::clone)
+}
+
+fn symbol<T: Copy>(lib: &Library, name: &[u8]) -> Result<T, String> {
+    // All signatures match the libsecret/GLib C ABI. Keep the library loaded
+    // for the process lifetime, including any outstanding native callbacks.
+    unsafe { lib.get::<T>(name) }.map(|s| *s)
+        .map_err(|_| "Native credential library symbol unavailable".into())
+}
+
+pub(super) fn operate(purpose: &str, account: &str, secret: Option<&str>, remove: bool) -> Result<String, String> {
+    let lib = library()?;
+    let schema_new: SchemaNew = symbol(lib, b"secret_schema_new\0")?;
+    let schema_unref: Free = symbol(lib, b"secret_schema_unref\0")?;
+    let lookup: Lookup = symbol(lib, b"secret_password_lookup_sync\0")?;
+    let store: Store = symbol(lib, b"secret_password_store_sync\0")?;
+    let clear: Clear = symbol(lib, b"secret_password_clear_sync\0")?;
+    let password_free: PasswordFree = symbol(lib, b"secret_password_free\0")?;
+    let error_free: Free = symbol(lib, b"g_error_free\0")?;
+    let cancellable_new: New = symbol(lib, b"g_cancellable_new\0")?;
+    let cancel: Free = symbol(lib, b"g_cancellable_cancel\0")?;
+    let unref: Free = symbol(lib, b"g_object_unref\0")?;
+    let purpose = CString::new(purpose).map_err(|_| "Invalid credential purpose")?;
+    let account = CString::new(account).map_err(|_| "Invalid credential identifier")?;
+    let secret = secret.map(CString::new).transpose().map_err(|_| "Invalid credential value")?;
+    let null: Text = std::ptr::null();
+    let app = b"application\0".as_ptr().cast::<c_char>();
+    let purpose_attr = b"purpose\0".as_ptr().cast::<c_char>();
+    let key_id = b"key-id\0".as_ptr().cast::<c_char>();
+    let loors = b"loors\0".as_ptr().cast::<c_char>();
+    // DONT_MATCH_NAME (1 << 1) preserves compatibility with secret-tool's
+    // existing attributes. Attribute type STRING is zero.
+    let schema = unsafe { schema_new(b"dev.loors.studio.session\0".as_ptr().cast::<c_char>(),
+        2, app, 0 as c_int, purpose_attr, 0 as c_int, key_id, 0 as c_int, null) };
+    if schema.is_null() { return Err("Cannot initialize native credential schema".into()); }
+    struct Guard(Ptr, Free);
+    impl Drop for Guard {
+        fn drop(&mut self) { unsafe { (self.1)(self.0) }; }
+    }
+    let schema = Guard(schema, schema_unref);
+    let cancellable = unsafe { cancellable_new() };
+    if cancellable.is_null() { return Err("Cannot initialize native credential cancellation".into()); }
+    let cancellable = Guard(cancellable, unref);
+    let (done, wait) = mpsc::channel::<()>();
+    // GCancellable is thread-safe. The watchdog is joined before unref,
+    // so the address cannot outlive the GObject.
+    let address = cancellable.0 as usize;
+    let watchdog = std::thread::Builder::new().name("loors-secret-timeout".into()).spawn(move || {
+        if matches!(wait.recv_timeout(Duration::from_secs(10)), Err(mpsc::RecvTimeoutError::Timeout)) {
+            unsafe { cancel(address as Ptr) };
+        }
+    }).map_err(|_| "Cannot start native credential timeout")?;
+    let mut error: Ptr = std::ptr::null_mut();
+    let result = unsafe {
+        if remove {
+            let ok = clear(schema.0, cancellable.0, &mut error, app, loors,
+                purpose_attr, purpose.as_ptr(), key_id, account.as_ptr(), null);
+            if ok != 0 { Ok(String::new()) } else { Err("Native credential clear failed") }
+        } else if let Some(secret) = &secret {
+            let ok = store(schema.0, null, b"Loors session storage\0".as_ptr().cast::<c_char>(),
+                secret.as_ptr(), cancellable.0, &mut error, app, loors,
+                purpose_attr, purpose.as_ptr(), key_id, account.as_ptr(), null);
+            if ok != 0 { Ok(String::new()) } else { Err("Native credential store failed") }
+        } else {
+            let value = lookup(schema.0, cancellable.0, &mut error, app, loors,
+                purpose_attr, purpose.as_ptr(), key_id, account.as_ptr(), null);
+            if value.is_null() { Err("Native credential unavailable") }
+            else {
+                let bytes = CStr::from_ptr(value).to_bytes();
+                let result = if bytes.len() <= 4096 {
+                    std::str::from_utf8(bytes).map(str::to_owned).map_err(|_| "Invalid native credential encoding")
+                } else { Err("Native credential exceeds size limit") };
+                password_free(value);
+                result
+            }
+        }
+    };
+    let _ = done.send(());
+    let _ = watchdog.join();
+    if !error.is_null() {
+        unsafe { error_free(error) };
+        return Err("Secret Service rejected or cancelled native credential operation".into());
+    }
+    result.map_err(str::to_owned)
+}

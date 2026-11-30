@@ -110,33 +110,12 @@ fn linux_secret_operation(account: &str, secret: Option<String>, remove: bool) -
 
 #[cfg(target_os = "linux")]
 fn linux_secret_operation_for(purpose: &'static str, account: &str, secret: Option<String>, remove: bool) -> Result<String, String> {
-    let binary = ["/usr/bin/secret-tool", "/bin/secret-tool", "/run/current-system/sw/bin/secret-tool"]
-        .into_iter().find(|p| std::path::Path::new(p).is_file())
-        .ok_or("Linux session encryption requires a running Secret Service and libsecret")?;
-    let account = account.to_owned();
-    std::thread::Builder::new().name("loors-session-key".into()).spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
-            .map_err(|_| "Cannot initialize session key worker")?;
-        runtime.block_on(async move {
-            let mut cmd = tokio::process::Command::new(binary);
-            cmd.env_clear();
-            for name in ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "HOME", "LANG", "DISPLAY", "WAYLAND_DISPLAY"] {
-                if let Some(value) = std::env::var_os(name) { cmd.env(name, value); }
-            }
-            if remove { cmd.arg("clear"); }
-            else if secret.is_some() { cmd.args(["store", "--label=Loors session encryption"]); }
-            else { cmd.arg("lookup"); }
-            cmd.args(["application", "loors", "purpose", purpose, "key-id", &account]);
-            let output = crate::tools::commands::bounded_output_with_input(&mut cmd, 10, secret.as_deref().map(str::as_bytes)).await
-                .map_err(|_| "Secret Service unavailable or timed out")?;
-            if !output.status.success() { return Err("Secret Service rejected session key operation"); }
-            if remove || secret.is_some() { return Ok(String::new()); }
-            let value = String::from_utf8(output.stdout).map_err(|_| "Invalid session key encoding")?;
-            Ok(value.trim_end_matches(['\r', '\n']).to_owned())
-        }).map_err(str::to_owned)
-    }).map_err(|_| "Cannot start session key worker".to_string())?
-        .join().map_err(|_| "Session key worker failed".to_string())?
+    linux_secret::operate(purpose, account, secret.as_deref(), remove)
 }
+
+#[cfg(target_os = "linux")]
+#[path = "linux_secret.rs"]
+mod linux_secret;
 
 #[cfg(target_os = "linux")]
 pub(super) fn linux_key(dir: &std::path::Path, create: bool) -> Result<[u8; 32], String> {

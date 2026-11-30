@@ -2135,6 +2135,7 @@ dependencies = [
  "hex",
  "hmac",
  "libc",
+ "libloading",
  "lopdf",
  "objc2",
  "regex",
