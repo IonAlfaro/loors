@@ -58,6 +58,8 @@ interface ModelsModalProps {
   onNotice: (msg: string) => void;
 }
 
+const STORED_API_KEY = "__LOORS_SECRET_REDACTED__";
+
 const DEFAULT_CLOUD_PROVIDERS: CloudProviderConfig[] = [
   {
     id: "openai",
@@ -302,16 +304,13 @@ export function ModelsModal({
       .catch(() => setLocalModels([]));
   }, [initialTab]);
 
-  const refreshCloudProviders = useCallback(() => {
-    invoke<CloudProviderConfig[]>("get_cloud_providers")
-      .then((list) =>
-        setCloudProviders(list.length > 0 ? list : DEFAULT_CLOUD_PROVIDERS)
-      )
-      .catch(() =>
-        setCloudProviders((prev) =>
-          prev.length > 0 ? prev : DEFAULT_CLOUD_PROVIDERS
-        )
-      );
+  const refreshCloudProviders = useCallback(async () => {
+    try {
+      const list = await invoke<CloudProviderConfig[]>("get_cloud_providers");
+      setCloudProviders(list);
+    } catch (err) {
+      setError(typeof err === "string" ? err : String(err));
+    }
   }, []);
 
   const openRepoFiles = useCallback(async (repoId: string) => {
@@ -526,8 +525,8 @@ export function ModelsModal({
       const updated = cloudProviders.map((p, idx) =>
         idx === index ? { ...p, models, enabled: true } : p
       );
-      setCloudProviders(updated);
       await invoke("save_cloud_providers", { providers: updated });
+      await refreshCloudProviders();
       window.dispatchEvent(new CustomEvent("loors:providers-changed"));
       onNotice(`${prov.name}: ${models.length} modelos cargados`);
     } catch (err) {
@@ -549,6 +548,7 @@ export function ModelsModal({
     setError(null);
     try {
       await invoke("save_cloud_providers", { providers: cloudProviders });
+      await refreshCloudProviders();
       window.dispatchEvent(new CustomEvent("loors:providers-changed"));
       if (!silent) {
         onNotice("Proveedores Cloud / API guardados");
@@ -564,14 +564,14 @@ export function ModelsModal({
     const updated = cloudProviders.map((p) =>
       p.id === provider.id ? { ...p, enabled: true } : p
     );
-    setCloudProviders(updated);
     try {
       await invoke("save_cloud_providers", { providers: updated });
+      await refreshCloudProviders();
       window.dispatchEvent(new CustomEvent("loors:providers-changed"));
-    } catch {
-      // ignore
+      selectModel(`cloud::${provider.id}::${modelId}`);
+    } catch (err) {
+      setError(typeof err === "string" ? err : String(err));
     }
-    selectModel(`cloud::${provider.id}::${modelId}`);
   };
 
   const enabledCloudCount = cloudProviders.filter((p) => p.enabled).length;
@@ -894,10 +894,14 @@ export function ModelsModal({
                                 <KeyRound size={13} className="cloud-key-icon" />
                                 <input
                                   type={showKeyIds[prov.id] ? "text" : "password"}
-                                  value={prov.apiKey}
+                                  value={prov.apiKey === STORED_API_KEY ? "" : prov.apiKey}
+                                  autoComplete="off"
+                                  spellCheck={false}
                                   onChange={(e) => updateProvider(idx, { apiKey: e.target.value })}
                                   placeholder={
-                                    isLocalApi
+                                    prov.apiKey === STORED_API_KEY
+                                      ? locale === "es" ? "Clave guardada — escribe para sustituirla" : "Saved key — type to replace"
+                                      : isLocalApi
                                       ? locale === "es"
                                         ? "Opcional — Bearer token o ${ENV_VAR}"
                                         : "Optional — Bearer token or ${ENV_VAR}"
@@ -916,6 +920,16 @@ export function ModelsModal({
                                   {showKeyIds[prov.id] ? <EyeOff size={13} /> : <Eye size={13} />}
                                 </button>
                               </div>
+                              {prov.apiKey === STORED_API_KEY && (
+                                <button
+                                  type="button"
+                                  className="cloud-key-link"
+                                  disabled={savingCloud || fetchingProviderId !== null}
+                                  onClick={() => updateProvider(idx, { apiKey: "" })}
+                                >
+                                  {locale === "es" ? "Quitar clave guardada (al guardar)" : "Remove saved key (on save)"}
+                                </button>
+                              )}
                             </label>
 
                             {isCustom && (
