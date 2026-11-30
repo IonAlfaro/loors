@@ -747,7 +747,7 @@ mod broker_workspace {
         Ok(path.to_ascii_lowercase())
     }
 
-    fn validate(files: &[ApprovedFile<'_>]) -> io::Result<()> {
+    pub(super) fn validate(files: &[ApprovedFile<'_>]) -> io::Result<()> {
         if files.len() > MAX_FILES { return Err(invalid()); }
         let mut total = 0usize;
         let mut names = HashSet::new();
@@ -778,6 +778,57 @@ mod broker_workspace {
             }
         }
         Ok(())
+    }
+
+    // Binary wire manifest. All lengths are little-endian and checked before
+    // allocation. Digest protects against accidental transfer corruption;
+    // authorization comes from the supervisor, not from this digest.
+    pub(super) const MAX_WIRE_BYTES: usize = MAX_TOTAL_BYTES + 2 + MAX_FILES * (2 + 4 + 32 + 240);
+
+    pub(super) fn encode_wire(files: &[ApprovedFile<'_>]) -> io::Result<Vec<u8>> {
+        validate(files)?;
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&(files.len() as u16).to_le_bytes());
+        for file in files {
+            frame.extend_from_slice(&(file.relative.len() as u16).to_le_bytes());
+            frame.extend_from_slice(&(file.bytes.len() as u32).to_le_bytes());
+            frame.extend_from_slice(&digest(file.bytes));
+            frame.extend_from_slice(file.relative.as_bytes());
+            frame.extend_from_slice(file.bytes);
+        }
+        Ok(frame)
+    }
+
+    pub(super) fn decode_wire(frame: &[u8]) -> io::Result<ApprovedSnapshot> {
+        if frame.len() > MAX_WIRE_BYTES { return Err(invalid()); }
+        fn take<'a>(input: &mut &'a [u8], count: usize) -> io::Result<&'a [u8]> {
+            if count > input.len() { return Err(invalid()); }
+            let (head, rest) = input.split_at(count);
+            *input = rest;
+            Ok(head)
+        }
+        let mut input = frame;
+        let count = u16::from_le_bytes(take(&mut input, 2)?.try_into().map_err(|_| invalid())?) as usize;
+        if count > MAX_FILES { return Err(invalid()); }
+        let mut files = Vec::with_capacity(count);
+        let mut total = 0usize;
+        for _ in 0..count {
+            let name_len = u16::from_le_bytes(take(&mut input, 2)?.try_into().map_err(|_| invalid())?) as usize;
+            let data_len = u32::from_le_bytes(take(&mut input, 4)?.try_into().map_err(|_| invalid())?) as usize;
+            if name_len == 0 || name_len > 240 || data_len > MAX_FILE_BYTES { return Err(invalid()); }
+            total = total.checked_add(data_len).ok_or_else(invalid)?;
+            if total > MAX_TOTAL_BYTES { return Err(invalid()); }
+            let expected = take(&mut input, 32)?;
+            let name = std::str::from_utf8(take(&mut input, name_len)?).map_err(|_| invalid())?;
+            validate_path(name)?;
+            let bytes = take(&mut input, data_len)?;
+            if digest(bytes).as_slice() != expected { return Err(invalid()); }
+            files.push((name.to_owned(), bytes.to_vec()));
+        }
+        if !input.is_empty() { return Err(invalid()); }
+        let snapshot = ApprovedSnapshot { files };
+        validate(&snapshot.files())?;
+        Ok(snapshot)
     }
 
     fn plain_directory(path: &Path) -> io::Result<()> {
@@ -2729,6 +2780,7 @@ mod windows_appcontainer {
     enum BrokerOperation {
         SelfTest,
         StagedReadTest,
+        TransferReadTest,
     }
 
     impl BrokerOperation {
@@ -2736,6 +2788,7 @@ mod windows_appcontainer {
             [b'L', b'O', b'O', b'R', 1, match self {
                 Self::SelfTest => 1,
                 Self::StagedReadTest => 2,
+                Self::TransferReadTest => 3,
             }, 0, 0]
         }
 
@@ -2743,6 +2796,7 @@ mod windows_appcontainer {
             match frame {
                 [b'L', b'O', b'O', b'R', 1, 1, 0, 0] => Ok(Self::SelfTest),
                 [b'L', b'O', b'O', b'R', 1, 2, 0, 0] => Ok(Self::StagedReadTest),
+                [b'L', b'O', b'O', b'R', 1, 3, 0, 0] => Ok(Self::TransferReadTest),
                 _ => Err(io::Error::new(io::ErrorKind::InvalidData, "Unknown broker request")),
             }
         }
@@ -2751,6 +2805,7 @@ mod windows_appcontainer {
             match self {
                 Self::SelfTest => super::windows_appcontainer_self_test(),
                 Self::StagedReadTest => staged_read_test(),
+                Self::TransferReadTest => Err(io::Error::other("Missing transferred manifest")),
             }
         }
     }
@@ -2758,14 +2813,18 @@ mod windows_appcontainer {
     fn staged_read_test() -> io::Result<()> {
         // The entire manifest is trusted, fixed data; no real user file is
         // read by the broker or made accessible to the isolated process.
-        let executable = native_powershell()?.parent()
-            .and_then(|path| path.parent()).and_then(|path| path.parent())
-            .ok_or_else(|| io::Error::other("Missing system directory"))?.join("cmd.exe");
         let files = [super::broker_workspace::ApprovedFile {
             relative: "fixture.txt", bytes: b"loors-staged-read-v1",
         }];
+        staged_read_files(&files)
+    }
+
+    fn staged_read_files(files: &[super::broker_workspace::ApprovedFile<'_>]) -> io::Result<()> {
+        let executable = native_powershell()?.parent()
+            .and_then(|path| path.parent()).and_then(|path| path.parent())
+            .ok_or_else(|| io::Error::other("Missing system directory"))?.join("cmd.exe");
         let child = ContainedProcess::launch_with_staged_files(
-            &executable, "cmd.exe /d /c type fixture.txt", &files)?;
+            &executable, "cmd.exe /d /c type fixture.txt", files)?;
         let output = child.capture(std::time::Duration::from_secs(15))?;
         if output.exit_code != 0 || output.stdout_truncated || output.stderr_truncated
             || output.stdout != b"loors-staged-read-v1" || !output.stderr.is_empty() {
@@ -2793,7 +2852,27 @@ mod windows_appcontainer {
         let mut request = [0u8; REQUEST_BYTES];
         if pipe.read_exact(&mut request).is_err() { return 2; }
         let Ok(operation) = BrokerOperation::parse(request) else { return 2; };
-        let (status, response): (i32, &[u8]) = match operation.run() {
+        let result = if operation == BrokerOperation::TransferReadTest {
+            let mut length = [0u8; 4];
+            if pipe.read_exact(&mut length).is_err() { return 2; }
+            let length = u32::from_le_bytes(length) as usize;
+            if length > super::broker_workspace::MAX_WIRE_BYTES { return 2; }
+            let mut manifest = vec![0u8; length];
+            if pipe.read_exact(&mut manifest).is_err() { return 2; }
+            super::broker_workspace::decode_wire(&manifest).and_then(|snapshot| {
+                // Initial transport operation is deliberately limited to
+                // a fixed read fixture, not arbitrary executable arguments.
+                let files = snapshot.files();
+                if files.len() != 1 || files[0].relative != "fixture.txt"
+                    || files[0].bytes != b"loors-staged-read-v1" {
+                    return Err(io::Error::other("Unexpected transfer test fixture"));
+                }
+                staged_read_files(&files)
+            })
+        } else {
+            operation.run()
+        };
+        let (status, response): (i32, &[u8]) = match result {
             Ok(()) => (0, b"{\"version\":1,\"ok\":true}\n"),
             Err(_) => (1, b"{\"version\":1,\"ok\":false}\n"),
         };
@@ -2948,6 +3027,11 @@ mod windows_appcontainer {
         supervise_broker_operation(BrokerOperation::StagedReadTest, cancelled).await
     }
 
+    #[allow(dead_code)]
+    pub(super) async fn supervise_transfer_read(cancelled: &std::sync::atomic::AtomicBool) -> io::Result<()> {
+        supervise_broker_operation(BrokerOperation::TransferReadTest, cancelled).await
+    }
+
     async fn supervise_broker_operation(operation: BrokerOperation,
         cancelled: &std::sync::atomic::AtomicBool) -> io::Result<()> {
         use std::sync::atomic::Ordering;
@@ -2966,6 +3050,15 @@ mod windows_appcontainer {
         let (job, process, pipe) = launch_pipe_broker(&hex::encode(nonce))?;
         let expected_pid = unsafe { GetProcessId(process.as_raw_handle()) };
         if expected_pid == 0 { return Err(io::Error::last_os_error()); }
+        let mut request = operation.frame().to_vec();
+        if operation == BrokerOperation::TransferReadTest {
+            let manifest = super::broker_workspace::encode_wire(&[super::broker_workspace::ApprovedFile {
+                relative: "fixture.txt", bytes: b"loors-staged-read-v1",
+            }])?;
+            request.extend_from_slice(&(manifest.len() as u32).to_le_bytes());
+            request.extend_from_slice(&manifest);
+        }
+        let mut request_offset = 0usize;
         let mut connected = false;
         let mut acknowledged = false;
         let mut response = Vec::new();
@@ -2997,13 +3090,22 @@ mod windows_appcontainer {
                     || peer != expected_pid {
                     break Err(io::Error::new(io::ErrorKind::PermissionDenied, "Unverified diagnostic pipe peer"));
                 }
-                let request = operation.frame();
+                connected = true;
+            }
+            if request_offset < request.len() {
+                let end = (request_offset + 4096).min(request.len());
                 let mut written = 0u32;
-                if unsafe { WriteFile(pipe.as_raw_handle(), request.as_ptr(), request.len() as u32,
-                    &mut written, null_mut()) } == 0 || written as usize != request.len() {
+                if unsafe { WriteFile(pipe.as_raw_handle(), request[request_offset..end].as_ptr(),
+                    (end - request_offset) as u32, &mut written, null_mut()) } == 0
+                    || written as usize > end - request_offset {
                     break Err(io::Error::other("Broker request write failed"));
                 }
-                connected = true;
+                request_offset += written as usize;
+                if process_has_exited(&process, 0) {
+                    break Err(io::Error::other("Broker exited during request transfer"));
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                continue;
             }
             if !acknowledged {
                 let mut available = 0u32;
@@ -3886,7 +3988,7 @@ mod windows_appcontainer {
 
         #[test]
         fn typed_broker_frames_reject_unknown_version_operation_and_flags() {
-            for op in [BrokerOperation::SelfTest, BrokerOperation::StagedReadTest] {
+            for op in [BrokerOperation::SelfTest, BrokerOperation::StagedReadTest, BrokerOperation::TransferReadTest] {
                 assert_eq!(BrokerOperation::parse(op.frame()).unwrap(), op);
             }
             let valid = BrokerOperation::SelfTest.frame();
