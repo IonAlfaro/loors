@@ -308,7 +308,7 @@ pub fn load_model_profile(model_path: &str) -> ModelTuningProfile {
     prof.effective_context_size = if prof.context_size > 0 {
         prof.context_size
     } else if !model_path.trim().is_empty() {
-        compute_auto_context_size(model_path)
+        compute_auto_context_size_for_cache(model_path, &prof.cache_type_k, &prof.cache_type_v)
     } else {
         32768
     };
@@ -323,7 +323,7 @@ pub fn load_model_profile_for_ui(model_path: &str, agent_mode: bool) -> ModelTun
     profile.auto_context_size = if profile.context_size == 0 {
         profile.effective_context_size
     } else {
-        compute_auto_context_size(model_path)
+        compute_auto_context_size_for_cache(model_path, &profile.cache_type_k, &profile.cache_type_v)
     };
     if agent_mode {
         profile.effective_context_size /= profile.agent_parallelism.max(1);
@@ -347,7 +347,7 @@ pub fn resolve_load_config_with_profile(
         _ => profile.context_size,
     };
     let effective_ctx = if raw_ctx == 0 {
-        compute_auto_context_size(model_path)
+        compute_auto_context_size_for_cache(model_path, &profile.cache_type_k, &profile.cache_type_v)
     } else {
         raw_ctx
     };
@@ -387,6 +387,11 @@ pub fn resolve_load_config_with_profile(
 }
 
 pub fn compute_auto_context_size(model_path: &str) -> u32 {
+    let profile = load_model_profile_from(&profiles_file_path(), model_path);
+    compute_auto_context_size_for_cache(model_path, &profile.cache_type_k, &profile.cache_type_v)
+}
+
+fn compute_auto_context_size_for_cache(model_path: &str, cache_k: &str, cache_v: &str) -> u32 {
     let mut sys = sysinfo::System::new();
     sys.refresh_memory();
     let total_ram_gb = sys.total_memory() as f64 / (1024.0 * 1024.0 * 1024.0);
@@ -407,9 +412,20 @@ pub fn compute_auto_context_size(model_path: &str) -> u32 {
     } else {
         8192
     };
-    gguf_metadata::read_metadata(Path::new(model_path))
-        .and_then(|metadata| metadata.context_length)
-        .map_or(suggested, |limit| suggested.min(limit))
+    let Some(metadata) = gguf_metadata::read_metadata(Path::new(model_path)) else {
+        return suggested;
+    };
+    let suggested = metadata.context_length.map_or(suggested, |limit| suggested.min(limit));
+    if let Some(per_token) = metadata.kv_bytes_per_token(cache_k, cache_v) {
+        // Reserve another 20% of the remaining budget for cache alignment,
+        // graph buffers and runtime allocations. Never increase the previous
+        // heuristic based solely on this estimate.
+        let budget = (headroom_gb * (1024.0 * 1024.0 * 1024.0) * 0.8) as u64;
+        let tokens = budget.checked_div(per_token).unwrap_or(0);
+        let aligned = (tokens / 256 * 256).max(512);
+        return suggested.min(aligned.min(u32::MAX as u64) as u32);
+    }
+    suggested
 }
 
 #[derive(Debug, Clone)]

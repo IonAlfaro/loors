@@ -19,6 +19,7 @@ pub(super) struct GgufMetadata {
     pub head_count_kv: Option<u64>,
     pub key_length: Option<u64>,
     pub value_length: Option<u64>,
+    pub uniform_attention: bool,
 }
 
 struct Header {
@@ -136,7 +137,56 @@ pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
         head_count_kv: get("attention.head_count_kv"),
         key_length: get("attention.key_length"),
         value_length: get("attention.value_length"),
+        uniform_attention: ["block_count", "embedding_length", "attention.head_count",
+            "attention.head_count_kv", "attention.key_length", "attention.value_length"]
+            .iter().all(|suffix| {
+                let key = format!("{architecture}.{suffix}");
+                !seen.contains(&key) || values.get(&key).is_some_and(|value| *value > 0)
+            }),
     })
+}
+
+// GGML block storage sizes include the quantization scale(s).
+fn cache_row_bytes(elements: u64, cache_type: &str) -> Option<u64> {
+    let (block, bytes): (u64, u64) = match cache_type.trim().to_ascii_lowercase().as_str() {
+        "" | "f16" | "bf16" => (1, 2),
+        "f32" => (1, 4),
+        "q8_0" => (32, 34),
+        "q5_0" => (32, 22),
+        "q5_1" => (32, 24),
+        "q4_0" | "iq4_nl" => (32, 18),
+        "q4_1" => (32, 20),
+        _ => return None,
+    };
+    elements.checked_add(block - 1)?.checked_div(block)?.checked_mul(bytes)
+}
+
+impl GgufMetadata {
+    /// Approximate KV tensor storage only, excluding padding between tensors,
+    /// execution buffers, recurrent state, projectors and allocator overhead.
+    pub(super) fn kv_bytes_per_token(&self, cache_k: &str, cache_v: &str) -> Option<u64> {
+        // Do not apply dense-attention assumptions to hybrid/MLA/recurrent
+        // architectures or metadata containing per-layer attention arrays.
+        if !self.uniform_attention || !matches!(self.architecture.as_str(),
+            "llama" | "qwen2" | "qwen3" | "qwen2moe" | "qwen3moe") {
+            return None;
+        }
+        let layers = self.block_count?;
+        let heads = self.head_count?;
+        let kv_heads = self.head_count_kv?;
+        if layers == 0 || heads == 0 || kv_heads == 0 || kv_heads > heads || heads % kv_heads != 0 {
+            return None;
+        }
+        let default_dim = self.embedding_length
+            .filter(|n| *n > 0 && *n % heads == 0).map(|n| n / heads);
+        let k = self.key_length.or(default_dim)?;
+        let v = self.value_length.or(default_dim)?;
+        if k == 0 || v == 0 { return None; }
+        // Round each head independently, rather than underestimate block padding.
+        let k_bytes = cache_row_bytes(k, cache_k)?;
+        let v_bytes = cache_row_bytes(v, cache_v)?;
+        layers.checked_mul(kv_heads)?.checked_mul(k_bytes.checked_add(v_bytes)?)
+    }
 }
 
 #[cfg(test)]
@@ -174,6 +224,27 @@ mod tests {
         assert_eq!(metadata.head_count_kv, Some(8));
         file.as_file().set_len((bytes.len() - 1) as u64).unwrap();
         assert!(read_metadata(file.path()).is_none());
+    }
+
+    #[test]
+    fn estimates_uniform_gqa_cache_with_independent_quantization() {
+        let mut meta = GgufMetadata {
+            architecture: "llama".into(),
+            block_count: Some(32),
+            embedding_length: Some(4096),
+            head_count: Some(32),
+            head_count_kv: Some(8),
+            uniform_attention: true,
+            ..Default::default()
+        };
+        assert_eq!(meta.kv_bytes_per_token("f16", "f16"), Some(131072));
+        assert_eq!(meta.kv_bytes_per_token("q8_0", "q4_0"), Some(53248));
+        assert_eq!(meta.kv_bytes_per_token("unknown", "f16"), None);
+        meta.uniform_attention = false;
+        assert_eq!(meta.kv_bytes_per_token("f16", "f16"), None);
+        meta.uniform_attention = true;
+        meta.architecture = "qwen35".into();
+        assert_eq!(meta.kv_bytes_per_token("f16", "f16"), None);
     }
 
     #[test]
