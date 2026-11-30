@@ -519,6 +519,16 @@ impl LlamaCppManager {
         Ok(self.lease(config, None, cancel).await?.port)
     }
 
+    /// Hold a runtime lease for the full lifetime of a non-agent request or
+    /// workflow node. A bare port from ensure_loaded is not a lifetime guard.
+    pub(crate) async fn lease_for_request(
+        &self,
+        config: ModelLoadConfig,
+        cancel: Option<&Arc<AtomicBool>>,
+    ) -> Result<RuntimeLease<'_>, String> {
+        self.lease(config, None, cancel).await
+    }
+
     pub async fn lease_for_agent(
         &self,
         config: ModelLoadConfig,

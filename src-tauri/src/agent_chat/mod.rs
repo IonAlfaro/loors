@@ -6,7 +6,7 @@ mod local_model_benchmark;
 use crate::engine::executor::{compact_agent_messages, parse_inline_tool_calls};
 use crate::engine::executor::{
     chat_prompt_tokens, chat_tool_bytes, compact_local_agent_messages, compaction_threshold,
-    local_tool_preview,
+    local_compaction_threshold, local_tool_preview,
 };
 use crate::inference::llama_cpp::LlamaCppManager;
 use crate::inference::{resolve_load_config_with_profile, ChatMessage, ChatRequest};
@@ -1643,15 +1643,11 @@ where
     } else {
         profile.compact_at_tokens
     };
-    let mut effective_compact_budget = compaction_threshold(context_size, target_compact_tokens);
-    if bounded_context && context_size > 0 {
-        let reserve = if profile.max_tokens == 0 {
-            context_size / 4
-        } else {
-            profile.max_tokens.min(context_size / 4)
-        };
-        effective_compact_budget = effective_compact_budget.min(context_size - reserve);
-    }
+    let effective_compact_budget = if bounded_context {
+        local_compaction_threshold(context_size, target_compact_tokens, Some(profile.max_tokens))
+    } else {
+        compaction_threshold(context_size, target_compact_tokens)
+    };
     tool_defs.retain(|tool| tool["function"]["name"].as_str().map_or(false, |name| work_mode.allows_tool(name)));
     #[cfg(test)]
     if benchmark.is_some_and(|config| config.reduced_tools) {
