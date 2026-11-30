@@ -527,6 +527,59 @@ fn session_file_path(dir: &Path, id: &str) -> Result<PathBuf, String> {
     Ok(dir.join(format!("{id}.json")))
 }
 
+// Validate the immediate storage directory without following a final symlink.
+// Ancestor identity still requires directory-relative operations.
+fn validate_session_directory(dir: &Path) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(dir).map_err(|_| "Session directory unavailable")?;
+    if !metadata.is_dir() {
+        return Err("Invalid session directory".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err("Session directory is a reparse point".into());
+        }
+    }
+    Ok(())
+}
+
+fn ensure_session_directory(dir: &Path) -> Result<(), String> {
+    // Refuse an existing redirected immediate parent before creating anything.
+    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+        match fs::symlink_metadata(parent) {
+            Ok(_) => validate_session_directory(parent)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            Err(_) => return Err("Cannot inspect session directory parent".into()),
+        }
+    }
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir).map_err(|_| "Cannot create session directory")?;
+    validate_session_directory(dir)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        #[cfg(target_os = "linux")]
+        let flags = (rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::NOFOLLOW).bits() as i32;
+        #[cfg(target_os = "macos")]
+        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let handle = fs::OpenOptions::new().read(true).custom_flags(flags).open(dir)
+            .map_err(|_| "Cannot open session directory safely")?;
+        let permissions = handle.metadata().map_err(|_| "Cannot inspect session directory")?.permissions();
+        if permissions.mode() & 0o077 != 0 {
+            handle.set_permissions(fs::Permissions::from_mode(0o700))
+                .map_err(|_| "Cannot restrict session directory permissions")?;
+        }
+    }
+    Ok(())
+}
+
 fn open_session_storage_file(path: &Path, mut options: fs::OpenOptions) -> Result<fs::File, String> {
     #[cfg(target_os = "linux")]
     {
@@ -546,7 +599,7 @@ fn open_session_storage_file(path: &Path, mut options: fs::OpenOptions) -> Resul
     }
     let file = options.open(path).map_err(|_| "Cannot open session storage file")?;
     let metadata = file.metadata().map_err(|_| "Cannot inspect session storage file")?;
-    if !metadata.is_file() { return Err("Invalid session storage file file".into()); }
+    if !metadata.is_file() { return Err("Invalid session storage file".into()); }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -562,6 +615,7 @@ fn open_session_storage_file(path: &Path, mut options: fs::OpenOptions) -> Resul
 
 fn read_session_file(path: &Path) -> Result<AgentSession, String> {
     use std::io::Read;
+    validate_session_directory(path.parent().ok_or("Invalid session path")?)?;
     let mut options = fs::OpenOptions::new();
     options.read(true);
     let file = open_session_storage_file(path, options)?;
@@ -579,6 +633,7 @@ fn read_session_file(path: &Path) -> Result<AgentSession, String> {
 }
 
 pub fn list_sessions_in(dir: &Path) -> Vec<AgentSessionSummary> {
+    if validate_session_directory(dir).is_err() { return Vec::new(); }
     let Ok(entries) = fs::read_dir(dir) else { return Vec::new(); };
     let mut list = Vec::new();
     for entry in entries.flatten().take(4096) {
@@ -604,7 +659,7 @@ pub fn load_session_in(dir: &Path, id: &str) -> Result<AgentSession, String> {
 // lock a different inode while the original lock is still held.
 fn lock_session_storage(dir: &Path, id: &str) -> Result<fs::File, String> {
     let path = session_file_path(dir, id)?.with_extension("lock");
-    fs::create_dir_all(dir).map_err(|_| "Cannot create session directory")?;
+    ensure_session_directory(dir)?;
     let mut options = fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -672,6 +727,38 @@ mod session_storage_security_tests {
             assert!(session_file_path(Path::new("."), id).is_err());
         }
         assert!(session_file_path(Path::new("."), "session-123").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_redirected_session_directory_and_storage_files() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let actual = root.path().join("actual");
+        ensure_session_directory(&actual).unwrap();
+        let alias = root.path().join("alias");
+        symlink(&actual, &alias).unwrap();
+        assert!(validate_session_directory(&alias).is_err());
+        assert!(lock_session_storage(&alias, "session-123").is_err());
+        let target = actual.join("target");
+        fs::write(&target, b"unchanged").unwrap();
+        symlink(&target, actual.join("session-123.lock")).unwrap();
+        assert!(lock_session_storage(&actual, "session-123").is_err());
+        symlink(&target, actual.join("session-123.json")).unwrap();
+        assert!(load_session_in(&actual, "session-123").is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"unchanged");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn restricts_existing_session_directory_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sessions");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_session_directory(&dir).unwrap();
+        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
     }
 }
 
