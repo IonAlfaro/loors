@@ -2839,6 +2839,7 @@ mod windows_appcontainer {
         SelfTest,
         StagedReadTest,
         TransferReadTest,
+        VerifySnapshot,
     }
 
     impl BrokerOperation {
@@ -2847,6 +2848,7 @@ mod windows_appcontainer {
                 Self::SelfTest => 1,
                 Self::StagedReadTest => 2,
                 Self::TransferReadTest => 3,
+                Self::VerifySnapshot => 4,
             }, 0, 0]
         }
 
@@ -2855,15 +2857,20 @@ mod windows_appcontainer {
                 [b'L', b'O', b'O', b'R', 1, 1, 0, 0] => Ok(Self::SelfTest),
                 [b'L', b'O', b'O', b'R', 1, 2, 0, 0] => Ok(Self::StagedReadTest),
                 [b'L', b'O', b'O', b'R', 1, 3, 0, 0] => Ok(Self::TransferReadTest),
+                [b'L', b'O', b'O', b'R', 1, 4, 0, 0] => Ok(Self::VerifySnapshot),
                 _ => Err(io::Error::new(io::ErrorKind::InvalidData, "Unknown broker request")),
             }
+        }
+
+        fn requires_manifest(self) -> bool {
+            matches!(self, Self::TransferReadTest | Self::VerifySnapshot)
         }
 
         fn run(self) -> io::Result<()> {
             match self {
                 Self::SelfTest => super::windows_appcontainer_self_test(),
                 Self::StagedReadTest => staged_read_test(),
-                Self::TransferReadTest => Err(io::Error::other("Missing transferred manifest")),
+                Self::TransferReadTest | Self::VerifySnapshot => Err(io::Error::other("Missing transferred manifest")),
             }
         }
     }
@@ -2891,6 +2898,23 @@ mod windows_appcontainer {
         Ok(())
     }
 
+    // Broker-side verification only: no project content is executed.
+    fn verify_staged_snapshot(snapshot: &super::broker_workspace::ApprovedSnapshot) -> io::Result<()> {
+        let files = snapshot.files();
+        if files.is_empty() { return Err(io::Error::other("Empty approved snapshot")); }
+        let profile = Profile::create()?;
+        let root = profile.private_workspace()?;
+        super::broker_workspace::stage(&root, &files)?;
+        let names: Vec<_> = files.iter().map(|file| file.relative).collect();
+        let reread = super::broker_workspace::read_verified_root(&root.canonicalize()?, &names)?;
+        let actual = reread.files();
+        if actual.len() != files.len() || actual.iter().zip(&files).any(|(a, b)|
+            a.relative != b.relative || a.bytes != b.bytes) {
+            return Err(io::Error::other("Private workspace verification failed"));
+        }
+        Ok(())
+    }
+
     pub(super) fn run_pipe_diagnostic(nonce: &str, parent_pid: u32) -> i32 {
         use std::io::{Read, Write};
         use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
@@ -2910,7 +2934,7 @@ mod windows_appcontainer {
         let mut request = [0u8; REQUEST_BYTES];
         if pipe.read_exact(&mut request).is_err() { return 2; }
         let Ok(operation) = BrokerOperation::parse(request) else { return 2; };
-        let result = if operation == BrokerOperation::TransferReadTest {
+        let result = if operation.requires_manifest() {
             let mut length = [0u8; 4];
             if pipe.read_exact(&mut length).is_err() { return 2; }
             let length = u32::from_le_bytes(length) as usize;
@@ -2918,8 +2942,10 @@ mod windows_appcontainer {
             let mut manifest = vec![0u8; length];
             if pipe.read_exact(&mut manifest).is_err() { return 2; }
             super::broker_workspace::decode_wire(&manifest).and_then(|snapshot| {
-                // Initial transport operation is deliberately limited to
-                // a fixed read fixture, not arbitrary executable arguments.
+                if operation == BrokerOperation::VerifySnapshot {
+                    return verify_staged_snapshot(&snapshot);
+                }
+                // The original transport test remains fixture-only.
                 let files = snapshot.files();
                 if files.len() != 1 || files[0].relative != "fixture.txt"
                     || files[0].bytes != b"loors-staged-read-v1" {
@@ -2959,7 +2985,7 @@ mod windows_appcontainer {
         let raw = unsafe { CreateNamedPipeW(name.as_ptr(),
             PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            1, 4096, 4096, 0, null()) };
+            1, 4096, 65536, 0, null()) };
         if raw == INVALID_HANDLE_VALUE { return Err(io::Error::last_os_error()); }
         let pipe = unsafe { OwnedHandle::from_raw_handle(raw) };
         let executable = std::env::current_exe()?;
@@ -3077,20 +3103,46 @@ mod windows_appcontainer {
     }
 
     pub(super) async fn supervise_fixed_broker(cancelled: &std::sync::atomic::AtomicBool) -> io::Result<()> {
-        supervise_broker_operation(BrokerOperation::SelfTest, cancelled).await
+        supervise_broker_operation(BrokerOperation::SelfTest, None, cancelled).await
     }
 
     #[allow(dead_code)]
     pub(super) async fn supervise_staged_read(cancelled: &std::sync::atomic::AtomicBool) -> io::Result<()> {
-        supervise_broker_operation(BrokerOperation::StagedReadTest, cancelled).await
+        supervise_broker_operation(BrokerOperation::StagedReadTest, None, cancelled).await
     }
 
     #[allow(dead_code)]
     pub(super) async fn supervise_transfer_read(cancelled: &std::sync::atomic::AtomicBool) -> io::Result<()> {
-        supervise_broker_operation(BrokerOperation::TransferReadTest, cancelled).await
+        let files = [super::broker_workspace::ApprovedFile {
+            relative: "fixture.txt", bytes: b"loors-staged-read-v1",
+        }];
+        supervise_broker_operation(BrokerOperation::TransferReadTest, Some(&files), cancelled).await
+    }
+
+    pub(super) async fn supervise_approved_snapshot(
+        snapshot: &super::broker_workspace::ApprovedSnapshot,
+        cancelled: &std::sync::atomic::AtomicBool) -> io::Result<()> {
+        let files = snapshot.files();
+        supervise_broker_operation(BrokerOperation::VerifySnapshot, Some(&files), cancelled).await
+    }
+
+    fn broker_request(operation: BrokerOperation, files: Option<&[super::broker_workspace::ApprovedFile<'_>]>)
+        -> io::Result<Vec<u8>> {
+        if operation.requires_manifest() != files.is_some() {
+            return Err(io::Error::other("Broker manifest does not match operation"));
+        }
+        let mut request = operation.frame().to_vec();
+        if let Some(files) = files {
+            if files.is_empty() { return Err(io::Error::other("Empty broker manifest")); }
+            let manifest = super::broker_workspace::encode_wire(files)?;
+            request.extend_from_slice(&(manifest.len() as u32).to_le_bytes());
+            request.extend_from_slice(&manifest);
+        }
+        Ok(request)
     }
 
     async fn supervise_broker_operation(operation: BrokerOperation,
+        files: Option<&[super::broker_workspace::ApprovedFile<'_>]>,
         cancelled: &std::sync::atomic::AtomicBool) -> io::Result<()> {
         use std::sync::atomic::Ordering;
         use std::time::{Duration, Instant};
@@ -3103,19 +3155,13 @@ mod windows_appcontainer {
         if cancelled.load(Ordering::Acquire) {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "AppContainer broker cancelled"));
         }
+        // Validate and serialize before starting a broker process.
+        let request = broker_request(operation, files)?;
         let mut nonce = [0u8; 16];
         getrandom::fill(&mut nonce).map_err(|_| io::Error::other("Cannot generate diagnostic pipe identity"))?;
         let (job, process, pipe) = launch_pipe_broker(&hex::encode(nonce))?;
         let expected_pid = unsafe { GetProcessId(process.as_raw_handle()) };
         if expected_pid == 0 { return Err(io::Error::last_os_error()); }
-        let mut request = operation.frame().to_vec();
-        if operation == BrokerOperation::TransferReadTest {
-            let manifest = super::broker_workspace::encode_wire(&[super::broker_workspace::ApprovedFile {
-                relative: "fixture.txt", bytes: b"loors-staged-read-v1",
-            }])?;
-            request.extend_from_slice(&(manifest.len() as u32).to_le_bytes());
-            request.extend_from_slice(&manifest);
-        }
         let mut request_offset = 0usize;
         let mut connected = false;
         let mut acknowledged = false;
@@ -3151,7 +3197,7 @@ mod windows_appcontainer {
                 connected = true;
             }
             if request_offset < request.len() {
-                let end = (request_offset + 4096).min(request.len());
+                let end = (request_offset + 16384).min(request.len());
                 let mut written = 0u32;
                 if unsafe { WriteFile(pipe.as_raw_handle(), request[request_offset..end].as_ptr(),
                     (end - request_offset) as u32, &mut written, null_mut()) } == 0
@@ -3162,7 +3208,11 @@ mod windows_appcontainer {
                 if process_has_exited(&process, 0) {
                     break Err(io::Error::other("Broker exited during request transfer"));
                 }
-                tokio::time::sleep(Duration::from_millis(1)).await;
+                if written == 0 {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                } else {
+                    tokio::task::yield_now().await;
+                }
                 continue;
             }
             if !acknowledged {
@@ -4045,8 +4095,37 @@ mod windows_appcontainer {
         }
 
         #[test]
+        fn snapshot_request_requires_valid_nonempty_manifest_and_no_other_payload() {
+            let files = [super::super::broker_workspace::ApprovedFile {
+                relative: "src/a.txt", bytes: b"test\0bytes",
+            }];
+            let request = broker_request(BrokerOperation::VerifySnapshot, Some(&files)).unwrap();
+            assert_eq!(&request[..REQUEST_BYTES], &BrokerOperation::VerifySnapshot.frame());
+            let manifest_len = u32::from_le_bytes(request[8..12].try_into().unwrap()) as usize;
+            assert_eq!(manifest_len, request.len() - 12);
+            let decoded = super::super::broker_workspace::decode_wire(&request[12..]).unwrap();
+            assert_eq!(decoded.files()[0].relative, "src/a.txt");
+            assert_eq!(decoded.files()[0].bytes, b"test\0bytes");
+            assert!(broker_request(BrokerOperation::VerifySnapshot, None).is_err());
+            assert!(broker_request(BrokerOperation::VerifySnapshot, Some(&[])).is_err());
+            assert!(broker_request(BrokerOperation::SelfTest, Some(&files)).is_err());
+        }
+
+        #[test]
+        #[ignore = "requires a Windows user profile with AppContainer support"]
+        fn verified_snapshot_staging_preserves_binary_data() {
+            let input = [
+                super::super::broker_workspace::ApprovedFile { relative: "src/a.bin", bytes: b"\0\xff" },
+                super::super::broker_workspace::ApprovedFile { relative: "src/b.txt", bytes: b"" },
+            ];
+            let wire = super::super::broker_workspace::encode_wire(&input).unwrap();
+            let snapshot = super::super::broker_workspace::decode_wire(&wire).unwrap();
+            verify_staged_snapshot(&snapshot).unwrap();
+        }
+
+        #[test]
         fn typed_broker_frames_reject_unknown_version_operation_and_flags() {
-            for op in [BrokerOperation::SelfTest, BrokerOperation::StagedReadTest, BrokerOperation::TransferReadTest] {
+            for op in [BrokerOperation::SelfTest, BrokerOperation::StagedReadTest, BrokerOperation::TransferReadTest, BrokerOperation::VerifySnapshot] {
                 assert_eq!(BrokerOperation::parse(op.frame()).unwrap(), op);
             }
             let valid = BrokerOperation::SelfTest.frame();
