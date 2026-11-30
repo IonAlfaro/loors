@@ -42,7 +42,7 @@ export function McpSettingsPanel({ onNotice }: McpSettingsPanelProps) {
     setError(null);
     try {
       await invoke("save_mcp_servers", { servers: next });
-      setServers(next);
+      setServers(await invoke<SavedMcpServer[]>("get_mcp_servers"));
       if (toast) onNotice?.(toast);
       return true;
     } catch (err) {
