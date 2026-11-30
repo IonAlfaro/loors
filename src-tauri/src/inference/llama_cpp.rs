@@ -918,6 +918,8 @@ impl LlamaCppManager {
             let sequences = slots.map(|n| if n == 0 && capabilities.unified_context { 2 } else { u64::from(n.max(1)) });
             let cache_k = config.cache_type_k.trim().to_owned();
             let cache_v = config.cache_type_v.trim().to_owned();
+            let can_suggest_experts = preventive_config.is_some()
+                && capabilities.n_cpu_moe && config.mmproj_path.is_none();
             let pressure = wait_or_cancel(async move {
                 tokio::task::spawn_blocking(move || {
                     let bytes = super::gguf_metadata::model_file_storage_bytes(&path)?;
@@ -938,12 +940,26 @@ impl LlamaCppManager {
                     let available = initial_available_memory_mb(
                         hardware.shared_memory_likely, hardware.gpus.len(),
                         hardware.available_ram_mb, hardware.largest_free_vram_mb)?;
-                    initial_storage_pressure(bytes, available)
+                    let pressure = initial_storage_pressure(bytes, available)?;
+                    let suggested = if pressure && can_suggest_experts
+                        && !hardware.shared_memory_likely && context.is_some() {
+                        (|| {
+                            let host = hardware.available_ram_mb?;
+                            let shortfall = initial_storage_shortfall(bytes, available)?;
+                            let layers = super::gguf_metadata::aggregate_expert_storage(&path)?;
+                            suggested_expert_prefix(&layers, shortfall, host)
+                        })()
+                    } else { None };
+                    Some((pressure, suggested))
                 }).await.ok().flatten()
             }, cancel).await?;
-            if pressure == Some(true) {
+            if let Some((true, suggested)) = pressure {
                 emit_load_progress("starting", &short_model_name(&config.model_path), Some(5),
                     "Model and estimated context storage may approach available memory. Automatic placement may be needed.");
+                if let Some(layers) = suggested {
+                    emit_load_progress("starting", &short_model_name(&config.model_path), Some(5),
+                        format!("Estimated CPU expert placement candidate: {layers} initial layers. Native automatic fitting remains enabled."));
+                }
                 if let Some(effective) = preventive_config {
                     if let Some(reduced) = memory_retry_config(&config, true) {
                         emit_load_progress("starting", &short_model_name(&config.model_path), Some(5),
@@ -2106,12 +2122,44 @@ fn initial_memory_pool_does_not_double_count_shared_memory() {
 }
 
 // Conservative storage-pressure signal, not a resident-memory estimate.
-fn initial_storage_pressure(model_bytes: u64, available_mb: u64) -> Option<bool> {
+fn initial_storage_shortfall(model_bytes: u64, available_mb: u64) -> Option<u64> {
     if model_bytes == 0 || available_mb == 0 { return None; }
     let available = available_mb.checked_mul(1024 * 1024)?;
     // Reserve at least 1 GiB and 15% for runtime allocations.
     let reserve = (available / 100 * 15).max(1024 * 1024 * 1024);
-    Some(model_bytes > available.saturating_sub(reserve))
+    Some(model_bytes.saturating_sub(available.saturating_sub(reserve)))
+}
+
+fn initial_storage_pressure(model_bytes: u64, available_mb: u64) -> Option<bool> {
+    initial_storage_shortfall(model_bytes, available_mb).map(|bytes| bytes > 0)
+}
+
+// Advisory only: disk tensor bytes do not guarantee an equivalent VRAM saving.
+fn suggested_expert_prefix(
+    layers: &std::collections::HashMap<u64, u64>, shortfall: u64, host_mb: u64,
+) -> Option<u64> {
+    if shortfall == 0 { return None; }
+    let fit = super::gguf_metadata::routed_layers_within_host_budget(layers, host_mb, false)?;
+    let mut total = 0u64;
+    for layer in 0..fit {
+        total = total.checked_add(*layers.get(&layer)?)?;
+        if total >= shortfall { return Some(layer + 1); }
+    }
+    None
+}
+
+#[cfg(test)]
+#[test]
+fn preventive_expert_prefix_requires_enough_host_budget_and_storage() {
+    use std::collections::HashMap;
+    let gib = 1024u64 * 1024 * 1024;
+    let layers = HashMap::from([(0, gib), (1, gib), (2, gib), (3, gib)]);
+    assert_eq!(suggested_expert_prefix(&layers, gib, 8192), Some(1));
+    assert_eq!(suggested_expert_prefix(&layers, gib + 1, 8192), Some(2));
+    assert_eq!(suggested_expert_prefix(&layers, 4 * gib, 8192), None);
+    assert_eq!(suggested_expert_prefix(&layers, gib, 2048), None);
+    assert_eq!(suggested_expert_prefix(&layers, 0, 8192), None);
+    assert_eq!(suggested_expert_prefix(&HashMap::from([(1, gib)]), gib, 8192), None);
 }
 
 #[cfg(test)]
