@@ -90,7 +90,9 @@ impl McpSession {
             for (key, value) in &credential_config.env {
                 validate_mcp_env(key, value)?;
                 let value = resolve_mcp_env(&credential_config, key, value)?;
-                resolved.insert(key.clone(), expand_env_vars(&value));
+                let expanded = expand_env_vars(&value)?;
+                validate_mcp_env(key, &expanded)?;
+                resolved.insert(key.clone(), expanded);
             }
             Ok::<_, String>((credential_config.args, resolved))
         }).await.map_err(|_| "Cannot resolve MCP credentials")??;
@@ -296,21 +298,33 @@ pub fn sanitize_server_name(name: &str) -> String {
     }
 }
 
-fn expand_env_vars(input: &str) -> String {
-    let mut out = input.to_string();
-    let mut cursor = 0;
-    while let Some(offset) = out[cursor..].find("${") {
-        let start = cursor + offset;
-        let Some(rel_end) = out[start + 2..].find('}') else {
-            break;
-        };
-        let end = start + 2 + rel_end;
-        let var_name = &out[start + 2..end];
-        let val = std::env::var(var_name).unwrap_or_default();
-        out.replace_range(start..=end, &val);
-        cursor = start + val.len();
+fn expand_env_vars(input: &str) -> Result<String, String> {
+    expand_env_vars_with(input, |name| std::env::var(name).ok())
+}
+
+fn expand_env_vars_with(input: &str, lookup: impl Fn(&str) -> Option<String>) -> Result<String, String> {
+    let mut out = String::new();
+    let mut remaining = input;
+    while let Some(start) = remaining.find("${") {
+        out.push_str(&remaining[..start]);
+        let rest = &remaining[start + 2..];
+        let end = rest.find('}').ok_or("Malformed MCP environment reference")?;
+        let name = &rest[..end];
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Err("Invalid MCP environment reference".into());
+        }
+        let value = lookup(name).ok_or("Configured MCP environment variable is unavailable")?;
+        if value.len() > 4096usize.saturating_sub(out.len()) || value.contains('\0') {
+            return Err("Invalid or oversized MCP environment expansion".into());
+        }
+        out.push_str(&value);
+        remaining = &rest[end + 1..];
     }
-    out
+    out.push_str(remaining);
+    if out.len() > 4096 || out.contains('\0') {
+        return Err("Invalid or oversized MCP environment expansion".into());
+    }
+    Ok(out)
 }
 
 pub async fn probe_mcp_server(
@@ -624,6 +638,14 @@ fn save_mcp_servers_to(path: &std::path::Path, servers: &[SavedMcpServer]) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn environment_expansion_is_bounded_and_non_recursive() {
+        assert_eq!(expand_env_vars_with("a${TOKEN}b", |_| Some("${OTHER}".into())).unwrap(), "a${OTHER}b");
+        assert!(expand_env_vars_with("${MISSING}", |_| None).is_err());
+        assert!(expand_env_vars_with("${TOKEN", |_| None).is_err());
+        assert!(expand_env_vars_with("${TOKEN}", |_| Some("x".repeat(4097))).is_err());
+    }
 
     #[cfg(unix)]
     #[test]
