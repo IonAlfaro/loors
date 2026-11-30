@@ -741,8 +741,29 @@ fn open_session_storage_file(path: &Path, mut options: fs::OpenOptions) -> Resul
     Ok(file)
 }
 
+fn validate_session_revision_pair(primary: u64, backup: u64) -> Result<(), String> {
+    // Equal revisions are legitimate after an interrupted save: the backup
+    // is published before its successor. A newer backup is never legitimate.
+    if primary < backup {
+        return Err("Session revision is older than its backup; explicit recovery required".into());
+    }
+    Ok(())
+}
+
 fn read_session_file(path: &Path) -> Result<AgentSession, String> {
-    read_session_storage(path, false)
+    read_session_primary_checked(path, &mut SessionReadKey::default())
+}
+
+fn read_session_primary_checked(path: &Path, cache: &mut SessionReadKey) -> Result<AgentSession, String> {
+    // Read the backup first to avoid mistaking a concurrent successful save
+    // for a rollback. A damaged backup does not invalidate a readable primary.
+    let backup = read_session_storage_with_key(&path.with_extension("backup"), true, cache).ok();
+    if let Some(error) = cache.error() { return Err(error); }
+    let primary = read_session_storage_with_key(path, false, cache)?;
+    if let Some(backup) = backup {
+        validate_session_revision_pair(primary.revision, backup.revision)?;
+    }
+    Ok(primary)
 }
 
 fn read_session_storage(path: &Path, backup: bool) -> Result<AgentSession, String> {
@@ -852,8 +873,12 @@ pub fn list_sessions_checked(dir: &Path) -> Result<Vec<AgentSessionSummary>, Str
         let p = entry.path();
         if p.extension().and_then(|e| e.to_str()) != Some("json") { continue; }
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-        migrate_legacy_session_pair(dir, &p)?;
-        let (session, recovery_available) = match read_session_storage_with_key(&p, false, &mut cache) {
+        if let Err(error) = migrate_legacy_session_pair(dir, &p) {
+            // Migration is opportunistic; a busy or damaged file must not
+            // prevent access to other conversations or their backups.
+            eprintln!("Session migration deferred: {error}");
+        }
+        let (session, recovery_available) = match read_session_primary_checked(&p, &mut cache) {
             Ok(session) => (Ok(session), false),
             Err(_) => {
                 if let Some(error) = cache.error() { return Err(error); }
@@ -945,7 +970,12 @@ pub fn save_session_in(dir: &Path, session: &mut AgentSession) -> Result<(), Str
             if previous.revision != session.revision { return Err("Session changed; reload before saving.".into()); }
             Some(previous)
         },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && session.revision == 0 => None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && session.revision == 0 => {
+            match fs::symlink_metadata(session_backup_path(dir, &session.id)?) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                _ => return Err("Existing session backup requires explicit recovery; cannot reuse identifier".into()),
+            }
+        },
         Err(_) => return Err("Cannot inspect session destination or session was deleted".into()),
     };
     let mut next = session.clone();
@@ -1023,6 +1053,14 @@ pub fn delete_session_in(dir: &Path, id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod session_storage_security_tests {
     use super::*;
+    #[test]
+    fn revision_pair_rejects_older_primary_but_allows_interrupted_save() {
+        assert!(validate_session_revision_pair(3, 2).is_ok());
+        assert!(validate_session_revision_pair(2, 2).is_ok());
+        assert!(validate_session_revision_pair(1, 2).is_err());
+        assert!(validate_session_revision_pair(0, 1).is_err());
+    }
+
     #[test]
     fn rejects_aliases_and_traversal() {
         for id in ["", "../other", "a/b", "a.b", "a b"] {
