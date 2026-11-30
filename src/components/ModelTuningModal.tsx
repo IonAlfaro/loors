@@ -60,6 +60,7 @@ interface RuntimeMemorySample {
   lastSpeculative?: { drafted: number; accepted: number } | null;
   speculativeTotals?: { measuredGenerations: number; drafted: number; accepted: number };
   generationTotals?: { measuredGenerations: number; tokens: number; milliseconds: number };
+  prefillTotals?: { measuredGenerations: number; tokens: number; milliseconds: number };
   peaks?: {
     sampleCount: number;
     residentBytes: number;
@@ -435,6 +436,14 @@ export function ModelTuningModal() {
               <p className="context-hint">
                 <strong>{L("macOS physical footprint", "Huella física de macOS")}: {(runtimeMemory.macosPhysicalFootprintBytes / 1073741824).toFixed(2)} GiB.</strong>
                 {" "}{L("Memory charged to the runtime by macOS, not a separate Metal-only counter. Do not add to resident memory.", "Memoria atribuida al runtime por macOS, no un contador exclusivo de Metal. No se suma a la memoria residente.")}
+              </p>
+            )}
+            {runtimeMemory?.modelPath === activePath && runtimeMemory.prefillTotals != null && runtimeMemory.prefillTotals.milliseconds > 0 && (
+              <p className="context-hint">
+                <strong>{L("Session prompt evaluation throughput", "Velocidad de procesamiento del prompt en la sesión")}:</strong>{" "}
+                {(1000 * runtimeMemory.prefillTotals.tokens / runtimeMemory.prefillTotals.milliseconds).toFixed(2)} t/s.
+                {" "}{L("Measured generations", "Generaciones medidas")}: {runtimeMemory.prefillTotals.measuredGenerations.toLocaleString()}.
+                {" "}{L("Uses evaluated tokens reported by the runtime, not total conversation length.", "Utiliza los tokens evaluados comunicados por el runtime, no la longitud total de la conversación.")}
               </p>
             )}
             {runtimeMemory?.modelPath === activePath && runtimeMemory.generationTotals != null && runtimeMemory.generationTotals.milliseconds > 0 && (
