@@ -91,6 +91,32 @@ impl Header {
     }
 }
 
+// GGML storage layout for common float and quantized tensor types.
+fn tensor_storage_bytes(ty: u32, dims: &[u64]) -> Option<u64> {
+    let (block, bytes): (u64, u64) = match ty {
+        0 => (1, 4), 1 | 30 => (1, 2),
+        2 => (32, 18), 3 => (32, 20),
+        6 => (32, 22), 7 => (32, 24), 8 => (32, 34),
+        10 => (256, 84), 11 => (256, 110), 12 => (256, 144),
+        13 => (256, 176), 14 => (256, 210),
+        _ => return None,
+    };
+    let (&row, rest) = dims.split_first()?;
+    if row == 0 || row % block != 0 || rest.contains(&0) { return None; }
+    rest.iter().try_fold(row.checked_div(block)?.checked_mul(bytes)?, |size, dim| size.checked_mul(*dim))
+}
+
+#[cfg(test)]
+#[test]
+fn tensor_storage_checks_quantization_and_dimensions() {
+    assert_eq!(tensor_storage_bytes(12, &[256, 512, 8]), Some(589824));
+    assert_eq!(tensor_storage_bytes(1, &[32, 8]), Some(512));
+    assert_eq!(tensor_storage_bytes(12, &[255, 8]), None);
+    assert_eq!(tensor_storage_bytes(999, &[256]), None);
+    assert_eq!(tensor_storage_bytes(0, &[u64::MAX, 2]), None);
+    assert_eq!(tensor_storage_bytes(0, &[32, 0]), None);
+}
+
 fn scalar_width(ty: u32) -> Option<u64> {
     match ty {
         0 | 1 | 7 => Some(1),
