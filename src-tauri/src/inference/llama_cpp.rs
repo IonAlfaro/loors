@@ -275,6 +275,7 @@ pub struct RuntimeMemorySample {
     pub mtp_enabled: bool,
     pub moe_offload_mode: &'static str,
     pub moe_requested_cpu_layers: Option<u64>,
+    pub moe_requested_expert_weight_bytes: Option<u64>,
     pub last_speculative: Option<SpeculativeSample>,
     pub speculative_totals: SpeculativeTotals,
     pub generation_totals: GenerationTotals,
@@ -416,6 +417,7 @@ struct ActiveRuntime {
     retry_original: Option<ModelLoadConfig>,
     moe_offload: MoeOffload,
     moe_requested_cpu_layers: Option<u64>,
+    moe_requested_expert_weight_bytes: Option<u64>,
     mtp_enabled: bool,
     slots: Option<u32>,
     shared_context: Option<Arc<Semaphore>>,
@@ -878,6 +880,20 @@ impl LlamaCppManager {
             moe_args.windows(2).find(|pair| pair[0] == "--n-cpu-moe")
                 .and_then(|pair| pair[1].parse::<u64>().ok())
         };
+        let moe_requested_expert_weight_bytes = if cpu_moe_retry == MoeOffload::None {
+            Some(0)
+        } else {
+            let path = std::path::PathBuf::from(&model_file);
+            let requested = moe_requested_cpu_layers;
+            let full = cpu_moe_retry == MoeOffload::Full;
+            wait_or_cancel(async move {
+                tokio::task::spawn_blocking(move || {
+                    let layers = super::gguf_metadata::aggregate_expert_storage(&path)?;
+                    let count = if full { layers.len() as u64 } else { requested? };
+                    super::gguf_metadata::routed_prefix_storage_bytes(&layers, count)
+                }).await.ok().flatten()
+            }, cancel).await?
+        };
         let mut guard = self.active.lock().await;
         check_load_cancel(cancel)?;
         let target_name = short_model_name(&config.model_path);
@@ -1167,6 +1183,7 @@ impl LlamaCppManager {
             retry_original: None,
             moe_offload: cpu_moe_retry,
             moe_requested_cpu_layers,
+            moe_requested_expert_weight_bytes,
             mtp_enabled: *mtp_attempted,
             memory_history: RuntimeMemoryHistory::default(),
         });
@@ -1216,6 +1233,7 @@ impl LlamaCppManager {
                             mtp_enabled: runtime.mtp_enabled,
                             moe_offload_mode: runtime.moe_offload.label(),
                             moe_requested_cpu_layers: runtime.moe_requested_cpu_layers,
+                            moe_requested_expert_weight_bytes: runtime.moe_requested_expert_weight_bytes,
                             last_speculative: runtime.memory_history.last_speculative.clone(),
                             speculative_totals: runtime.memory_history.speculative_totals.clone(),
                             generation_totals: runtime.memory_history.generation_totals.clone(),
@@ -2556,6 +2574,7 @@ mod tests {
             retry_original: None,
             moe_offload: MoeOffload::None,
             moe_requested_cpu_layers: Some(0),
+            moe_requested_expert_weight_bytes: Some(0),
             mtp_enabled: false,
             memory_history: RuntimeMemoryHistory::default(),
         });
@@ -2605,6 +2624,7 @@ mod tests {
             retry_original: None,
             moe_offload: MoeOffload::None,
             moe_requested_cpu_layers: Some(0),
+            moe_requested_expert_weight_bytes: Some(0),
             mtp_enabled: false,
             memory_history: RuntimeMemoryHistory::default(),
         });
@@ -2655,6 +2675,7 @@ mod tests {
             retry_original: None,
             moe_offload: MoeOffload::None,
             moe_requested_cpu_layers: Some(0),
+            moe_requested_expert_weight_bytes: Some(0),
             mtp_enabled: false,
             memory_history: RuntimeMemoryHistory::default(),
         });
