@@ -702,7 +702,11 @@ impl LlamaCppManager {
                         if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
                             return Err("__CANCELLED__".into());
                         }
+                        let unsupported = retry_error == "Requested CPU expert offload unavailable for this model or runtime";
                         error = format!("{error}\nCPU expert offload retry: {retry_error}");
+                        // Only escalate placement after another GPU OOM, or when
+                        // the current mode is unsupported (full-only runtimes).
+                        if !retry_oom && !unsupported { break; }
                     }
                 }
             }
