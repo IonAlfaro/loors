@@ -40,6 +40,7 @@ const KV_TYPES = ["f16", "q8_0", "q5_0", "q4_0", "iq4_nl"];
 interface ModelMemoryEstimate {
   weightBytes: number | null;
   kvBytesPerToken: number | null;
+  hybridAttentionKvBytesPerToken?: number | null;
   contextLimit: number | null;
   hostKvContextBudget?: number | null;
   autoContextSize: number;
@@ -176,6 +177,8 @@ export function ModelTuningModal() {
     : currentModelInfo ? currentModelInfo.size_mb / 1024 : null;
   const estimatedKvGb = memory?.kvBytesPerToken != null
     ? memory.kvBytesPerToken * maxModelCtx / 1073741824 : null;
+  const hybridAttentionKvGb = memory?.hybridAttentionKvBytesPerToken != null
+    ? memory.hybridAttentionKvBytesPerToken * maxModelCtx / 1073741824 : null;
   const weightsPct = totalRamGb && weightsGb != null ? Math.min(100, weightsGb / totalRamGb * 100) : 0;
   const kvPct = totalRamGb && estimatedKvGb != null ? Math.min(100 - weightsPct, estimatedKvGb / totalRamGb * 100) : 0;
   const vForcedFa = profile.cacheTypeV !== "f16";
@@ -344,7 +347,9 @@ export function ModelTuningModal() {
               <span>{L("Estimated memory", "Memoria estimada")}</span>
               <span>
                 {weightsGb == null ? "—" : `${weightsGb.toFixed(2)} GiB ${L("weights", "pesos")}`} ·{" "}
-                {estimatedKvGb == null ? L("KV unknown", "KV sin estimación") : `${estimatedKvGb.toFixed(2)} GiB KV`}
+                {estimatedKvGb != null ? `${estimatedKvGb.toFixed(2)} GiB KV`
+                  : hybridAttentionKvGb != null ? `${hybridAttentionKvGb.toFixed(2)} GiB ${L("attention KV only", "solo KV de atención")}`
+                  : L("KV unknown", "KV sin estimación")}
               </span>
             </div>
             <div className="vram-bar-track">
@@ -352,6 +357,9 @@ export function ModelTuningModal() {
               <div className="vram-seg-kv" style={{ width: `${kvPct}%` }} />
             </div>
             <p className="context-hint">{L("Estimated storage only, compared with total system RAM. Excludes runtime buffers and GPU allocation limits.", "Solo almacenamiento estimado, comparado con la RAM total. No incluye buffers de ejecución ni límites de asignación GPU.")}</p>
+            {hybridAttentionKvGb != null && (
+              <p className="context-hint">{L("Hybrid model: only full-attention KV is estimated. Recurrent state is additional and excluded from the memory bar and automatic context budget.", "Modelo híbrido: solo se estima la KV de atención completa. El estado recurrente es adicional y se excluye de la barra y del presupuesto automático de contexto.")}</p>
+            )}
             {hostContextEstimate != null && (
               <p className="context-hint">
                 {hostContextEstimate === 0

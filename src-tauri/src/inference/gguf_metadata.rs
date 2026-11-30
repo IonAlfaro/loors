@@ -20,6 +20,8 @@ pub(super) struct GgufMetadata {
     pub key_length: Option<u64>,
     pub value_length: Option<u64>,
     pub uniform_attention: bool,
+    // Number of full-attention layers in a known hybrid layout, if verified.
+    pub hybrid_attention_layers: Option<u64>,
 }
 
 struct Header {
@@ -105,16 +107,43 @@ pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
     let mut architecture = None;
     let mut values = HashMap::new();
     let mut seen = std::collections::HashSet::new();
+    let mut recurrent_layouts = HashMap::new();
     for _ in 0..fields {
         let key = header.text()?;
         let ty = header.u32()?;
         if key == "general.architecture" {
             if ty != 8 || architecture.is_some() { return None; }
             architecture = Some(header.text()?);
+        } else if key.split_once('.').is_some_and(|(_, suffix)| suffix == "attention.recurrent_layers") {
+            if !seen.insert(key.clone()) { return None; }
+            if ty == 9 {
+                let element = header.u32()?;
+                let count = header.u64()?;
+                if count > MAX_ARRAY_ITEMS { return None; }
+                if element == 7 {
+                    let mut full = 0u64;
+                    let mut valid = true;
+                    for _ in 0..count {
+                        match header.read::<1>()?[0] {
+                            0 => full += 1,
+                            1 => {},
+                            _ => valid = false,
+                        }
+                    }
+                    if valid { recurrent_layouts.insert(key, (count, full)); }
+                } else if let Some(width) = scalar_width(element) {
+                    header.skip(width.checked_mul(count)?)?;
+                } else if element == 8 {
+                    for _ in 0..count { header.skip_string()?; }
+                } else { return None; }
+            } else {
+                header.skip_value(ty)?;
+            }
         } else if matches!(key.split_once('.').map(|(_, suffix)| suffix),
             Some("context_length" | "block_count" | "embedding_length" |
                  "attention.head_count" | "attention.head_count_kv" |
-                 "attention.key_length" | "attention.value_length")) {
+                 "attention.key_length" | "attention.value_length" |
+                 "full_attention_interval" | "nextn_predict_layers")) {
             if !seen.insert(key.clone()) { return None; }
             if matches!(ty, 0 | 2 | 4 | 10) {
                 values.insert(key, header.unsigned(ty)?);
@@ -128,8 +157,27 @@ pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
     let architecture = architecture?;
     if architecture.is_empty() { return None; }
     let get = |suffix: &str| values.get(&format!("{architecture}.{suffix}")).copied().filter(|n| *n > 0);
+    let hybrid_attention_layers = (|| {
+        if !matches!(architecture.as_str(), "qwen3next" | "qwen35" | "qwen35moe") { return None; }
+        let layers = get("block_count")?;
+        if layers > MAX_ARRAY_ITEMS { return None; }
+        // MTP layouts can include extra prediction layers. Do not guess their
+        // contribution without accounting for the runtime's MTP configuration.
+        let nextn = format!("{architecture}.nextn_predict_layers");
+        if seen.contains(&nextn) && values.get(&nextn) != Some(&0) { return None; }
+        let layout = format!("{architecture}.attention.recurrent_layers");
+        if seen.contains(&layout) {
+            let &(count, full) = recurrent_layouts.get(&layout)?;
+            return (count == layers && full > 0).then_some(full);
+        }
+        let interval = format!("{architecture}.full_attention_interval");
+        let interval = if seen.contains(&interval) { get("full_attention_interval")? } else { 4 };
+        let full = layers.checked_div(interval)?;
+        (full > 0).then_some(full)
+    })();
     Some(GgufMetadata {
         architecture: architecture.clone(),
+        hybrid_attention_layers,
         context_length: get("context_length").and_then(|v| u32::try_from(v).ok()),
         block_count: get("block_count"),
         embedding_length: get("embedding_length"),
@@ -171,7 +219,17 @@ impl GgufMetadata {
             "llama" | "qwen2" | "qwen3" | "qwen2moe" | "qwen3moe") {
             return None;
         }
-        let layers = self.block_count?;
+        self.attention_cache_bytes(self.block_count?, cache_k, cache_v)
+    }
+
+    /// Partial estimate for hybrid Qwen models: only full-attention KV.
+    /// Recurrent state and runtime overhead must not be inferred from this.
+    pub(super) fn hybrid_attention_kv_bytes_per_token(&self, cache_k: &str, cache_v: &str) -> Option<u64> {
+        if !self.uniform_attention { return None; }
+        self.attention_cache_bytes(self.hybrid_attention_layers?, cache_k, cache_v)
+    }
+
+    fn attention_cache_bytes(&self, layers: u64, cache_k: &str, cache_v: &str) -> Option<u64> {
         let heads = self.head_count?;
         let kv_heads = self.head_count_kv?;
         if layers == 0 || heads == 0 || kv_heads == 0 || kv_heads > heads || heads % kv_heads != 0 {
@@ -245,6 +303,50 @@ mod tests {
         meta.uniform_attention = true;
         meta.architecture = "qwen35".into();
         assert_eq!(meta.kv_bytes_per_token("f16", "f16"), None);
+    }
+
+    #[test]
+    fn hybrid_attention_layout_prefers_explicit_flags_and_rejects_mtp() {
+        fn hybrid_header(layout: Option<&[u8]>, nextn: u32) -> Vec<u8> {
+            let mut bytes = b"GGUF".to_vec();
+            bytes.extend_from_slice(&3u32.to_le_bytes());
+            bytes.extend_from_slice(&0u64.to_le_bytes());
+            bytes.extend_from_slice(&(8u64 + u64::from(layout.is_some())).to_le_bytes());
+            text(&mut bytes, "general.architecture");
+            bytes.extend_from_slice(&8u32.to_le_bytes());
+            text(&mut bytes, "qwen35");
+            for (key, value) in [
+                ("block_count", 8u32), ("embedding_length", 4096),
+                ("attention.head_count", 32), ("attention.head_count_kv", 8),
+                ("attention.key_length", 128), ("full_attention_interval", 4),
+                ("nextn_predict_layers", nextn),
+            ] {
+                text(&mut bytes, &format!("qwen35.{key}"));
+                bytes.extend_from_slice(&4u32.to_le_bytes());
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            if let Some(layout) = layout {
+                text(&mut bytes, "qwen35.attention.recurrent_layers");
+                bytes.extend_from_slice(&9u32.to_le_bytes());
+                bytes.extend_from_slice(&7u32.to_le_bytes());
+                bytes.extend_from_slice(&(layout.len() as u64).to_le_bytes());
+                bytes.extend_from_slice(layout);
+            }
+            bytes
+        }
+        let read = |layout: Option<&[u8]>, nextn| {
+            let mut file = tempfile::NamedTempFile::new().unwrap();
+            file.write_all(&hybrid_header(layout, nextn)).unwrap();
+            read_metadata(file.path()).unwrap()
+        };
+        let meta = read(None, 0);
+        assert_eq!(meta.hybrid_attention_layers, Some(2));
+        assert_eq!(meta.hybrid_attention_kv_bytes_per_token("f16", "f16"), Some(8192));
+        assert_eq!(meta.kv_bytes_per_token("f16", "f16"), None);
+        assert_eq!(read(Some(&[0, 1, 0, 1, 0, 1, 1, 1]), 0).hybrid_attention_layers, Some(3));
+        assert_eq!(read(Some(&[0, 1]), 0).hybrid_attention_layers, None);
+        assert_eq!(read(Some(&[0, 1, 0, 1, 0, 1, 1, 2]), 0).hybrid_attention_layers, None);
+        assert_eq!(read(None, 1).hybrid_attention_layers, None);
     }
 
     #[test]
