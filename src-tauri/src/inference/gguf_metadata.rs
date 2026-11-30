@@ -646,6 +646,37 @@ mod tests {
         b
     }
 
+    fn shard_with_declared_total(index: u16, suffixes: &[&str], total: i32) -> Vec<u8> {
+        let original = expert_shard_fixture(index, 2, suffixes);
+        let mut bytes = original[..24].to_vec();
+        bytes[16..24].copy_from_slice(&9u64.to_le_bytes());
+        text(&mut bytes, "split.tensors.count");
+        bytes.extend(5u32.to_le_bytes());
+        bytes.extend(total.to_le_bytes());
+        // Retain descriptors, but rebuild alignment rather than shifting tensor data.
+        let marker = b"split.count";
+        let end = original.windows(marker.len()).position(|w| w == marker).unwrap()
+            + marker.len() + 4 + 2
+            + suffixes.iter().map(|suffix| 8 + format!("blk.0.{suffix}.weight").len() + 4 + 24 + 4 + 8).sum::<usize>();
+        bytes.extend_from_slice(&original[24..end]);
+        let aligned = (bytes.len() + 31) & !31;
+        bytes.resize(aligned + suffixes.len() * 4096, 0);
+        bytes
+    }
+
+    #[test]
+    fn split_tensor_total_matches_all_shard_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("model-00001-of-00002.gguf");
+        let b = dir.path().join("model-00002-of-00002.gguf");
+        for (first, second, valid) in [(3, 3, true), (4, 4, false),
+            (3, 4, false), (0, 0, false), (-1, -1, false)] {
+            std::fs::write(&a, shard_with_declared_total(0, &["ffn_gate_exps"], first)).unwrap();
+            std::fs::write(&b, shard_with_declared_total(1, &["ffn_up_exps", "ffn_down_exps"], second)).unwrap();
+            assert_eq!(aggregate_expert_storage(&a).is_some(), valid, "totals: {first}, {second}");
+        }
+    }
+
     #[test]
     fn secondary_shard_inherits_layout_but_rejects_conflicts() {
         let dir = tempfile::tempdir().unwrap();
