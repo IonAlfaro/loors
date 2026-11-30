@@ -172,22 +172,7 @@ pub fn list_workflows_json() -> Value {
 const SECRET_PLACEHOLDER: &str = "__LOORS_SECRET_REDACTED__";
 
 fn public_cloud_providers() -> Vec<inference::cloud::CloudProviderConfig> {
-    let mut providers = inference::cloud::load_cloud_providers();
-    for p in &mut providers {
-        if !p.api_key.is_empty() { p.api_key = SECRET_PLACEHOLDER.into(); }
-        if !p.api_key_store.is_empty() { p.api_key_store = SECRET_PLACEHOLDER.into(); }
-    }
-    providers
-}
-
-fn restore_cloud_secrets(p: &mut inference::cloud::CloudProviderConfig, previous: &[inference::cloud::CloudProviderConfig]) -> Result<(), String> {
-    if p.api_key == SECRET_PLACEHOLDER || p.api_key_store == SECRET_PLACEHOLDER {
-        let old = previous.iter().find(|old| old.id == p.id).ok_or("Unknown provider for retained credential")?;
-        if old.base_url != p.base_url || old.kind != p.kind { return Err("Re-enter credentials when changing provider endpoint or kind".into()); }
-        if p.api_key == SECRET_PLACEHOLDER { p.api_key = old.api_key.clone(); }
-        if p.api_key_store == SECRET_PLACEHOLDER { p.api_key_store = old.api_key_store.clone(); }
-    }
-    Ok(())
+    inference::cloud::public_cloud_providers()
 }
 
 fn public_mcp_servers() -> Vec<SavedMcpServer> {
@@ -608,22 +593,19 @@ pub async fn dispatch_rpc(
         }
         "get_cloud_providers" => Ok(json!(public_cloud_providers())),
         "save_cloud_providers" => {
-            let mut providers: Vec<inference::cloud::CloudProviderConfig> = serde_json::from_value(
+            let providers: Vec<inference::cloud::CloudProviderConfig> = serde_json::from_value(
                 args.get("providers").cloned().unwrap_or(json!([])),
             )
             .map_err(|e| format!("Invalid providers: {e}"))?;
-            let previous = inference::cloud::load_cloud_providers();
-            for p in &mut providers { restore_cloud_secrets(p, &previous)?; }
-            inference::cloud::save_cloud_providers(&providers)?;
+            inference::cloud::save_public_cloud_providers(&providers)?;
             Ok(json!(null))
         }
         "fetch_cloud_provider_models" => {
-            let mut provider: inference::cloud::CloudProviderConfig = serde_json::from_value(
+            let provider: inference::cloud::CloudProviderConfig = serde_json::from_value(
                 args.get("provider").cloned().unwrap_or(Value::Null),
             )
             .map_err(|e| format!("Invalid provider: {e}"))?;
-            restore_cloud_secrets(&mut provider, &inference::cloud::load_cloud_providers())?;
-            let models = inference::cloud::fetch_provider_models(&provider).await?;
+            let models = inference::cloud::fetch_public_provider_models(provider).await?;
             Ok(json!(models))
         }
         "get_mcp_servers" => Ok(json!(public_mcp_servers())),
