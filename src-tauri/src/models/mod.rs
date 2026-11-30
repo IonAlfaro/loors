@@ -1,3 +1,4 @@
+use sha2::{Digest, Sha256};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -21,6 +22,8 @@ pub struct HfGgufFile {
     pub filename: String,
     pub size_bytes: u64,
     pub download_url: String,
+    #[serde(default)]
+    pub sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -146,6 +149,7 @@ struct HfTreeEntry {
 #[derive(Debug, Deserialize)]
 struct HfLfsInfo {
     size: u64,
+    oid: Option<String>,
 }
 
 pub fn models_dir() -> PathBuf {
@@ -296,7 +300,8 @@ async fn list_hf_raw_gguf_files(repo_id: &str, revision: &str) -> Result<Vec<HfG
             e.entry_type == "file" && e.path.to_lowercase().ends_with(".gguf")
         })
         .map(|e| {
-            let size_bytes = e.lfs.map(|l| l.size).unwrap_or(e.size);
+            let size_bytes = e.lfs.as_ref().map(|l| l.size).unwrap_or(e.size);
+            let sha256 = e.lfs.and_then(|l| l.oid);
             let download_url = format!(
                 "https://huggingface.co/{repo_id}/resolve/{revision}/{}",
                 e.path
@@ -305,6 +310,7 @@ async fn list_hf_raw_gguf_files(repo_id: &str, revision: &str) -> Result<Vec<HfG
                 filename: e.path,
                 size_bytes,
                 download_url,
+                sha256,
             }
         })
         .collect();
@@ -355,6 +361,7 @@ pub async fn list_hf_gguf_files(repo_id: &str) -> Result<Vec<HfGgufFile>, String
         .into_iter().map(|group| {
             let mut first = group[0].clone();
             first.size_bytes = group.iter().map(|f| f.size_bytes).sum();
+            if group.len() > 1 { first.sha256 = None; }
             first
         }).collect();
     files.sort_by_key(|f| f.size_bytes);
@@ -403,7 +410,7 @@ where
             if cancel.load(Ordering::SeqCst) {
                 return Err("Descarga cancelada por el usuario.".into());
             }
-            let path = download_single_gguf(repo_id, &revision, &part.filename, Some(part.size_bytes), cancel.clone(), |mut ev| {
+            let path = download_single_gguf(repo_id, &revision, &part.filename, Some(part.size_bytes), part.sha256.as_deref(), cancel.clone(), |mut ev| {
                 ev.filename = filename.to_owned();
                 ev.downloaded_bytes = completed.saturating_add(ev.downloaded_bytes.min(part.size_bytes));
                 ev.total_bytes = Some(total);
@@ -432,7 +439,7 @@ where
     }
     let file = files.iter().find(|f| f.filename == filename)
         .ok_or_else(|| "GGUF file not found in pinned revision".to_string())?;
-    download_single_gguf(repo_id, &revision, filename, Some(file.size_bytes), cancel, on_progress).await
+    download_single_gguf(repo_id, &revision, filename, Some(file.size_bytes), file.sha256.as_deref(), cancel, on_progress).await
 }
 
 async fn download_single_gguf<F>(
@@ -440,6 +447,7 @@ async fn download_single_gguf<F>(
     revision: &str,
     filename: &str,
     expected_size: Option<u64>,
+    expected_hash: Option<&str>,
     cancel: Arc<AtomicBool>,
     on_progress: F,
 ) -> Result<String, String>
@@ -534,6 +542,7 @@ where
         .map_err(|e| format!("No se pudo crear archivo temporal: {e}"))?;
     let part_path = file.path().to_path_buf();
     let mut stream = resp.bytes_stream();
+    let mut hasher = Sha256::new();
     let mut downloaded: u64 = 0;
     let mut last_reported_bytes: u64 = 0;
     let mut last_reported_at = Instant::now();
@@ -595,6 +604,7 @@ where
             });
             return Err(msg);
         }
+        hasher.update(&bytes);
         downloaded += bytes.len() as u64;
 
         let elapsed_since_report = last_reported_at.elapsed().as_millis();
@@ -646,6 +656,19 @@ where
         });
         return Err(message.into());
     }
+    if let Some(expected) = expected_hash {
+        let actual = format!("{:x}", hasher.finalize());
+        if !actual.eq_ignore_ascii_case(expected) {
+            let message = format!("SHA-256 mismatch for {filename}");
+            on_progress(ModelDownloadEvent {
+                repo_id: repo_id.to_owned(), filename: filename.to_owned(),
+                downloaded_bytes: downloaded, total_bytes: total, percent: None,
+                speed_bps: None, saved_path: None, stage: "error".into(),
+                message: message.clone(),
+            });
+            return Err(message);
+        }
+    }
     file.as_file().sync_all().map_err(|e| format!("Error syncing GGUF: {e}"))?;
     file.persist(&final_path)
         .map_err(|e| format!("Error finalizando archivo GGUF: {e}"))?;
@@ -671,7 +694,7 @@ mod split_gguf_tests {
     use super::*;
 
     fn file(name: &str, size: u64) -> HfGgufFile {
-        HfGgufFile { filename: name.into(), size_bytes: size, download_url: String::new() }
+        HfGgufFile { filename: name.into(), size_bytes: size, download_url: String::new(), sha256: None }
     }
 
     #[test]
