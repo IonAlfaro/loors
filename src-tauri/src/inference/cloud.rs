@@ -279,7 +279,7 @@ fn provider_credential_binding(provider: &CloudProviderConfig) -> String {
     hex::encode(Sha256::digest(identity))
 }
 
-fn keyring_reference_parts(reference: &str) -> Option<(&str, &str)> {
+pub(crate) fn keyring_reference_parts(reference: &str) -> Option<(&str, &str)> {
     let rest = reference.strip_prefix("keyring:loors-v1:")?;
     let (binding, nonce) = rest.split_once(':')?;
     if binding.len() == 64 && nonce.len() == 32
@@ -403,7 +403,7 @@ fn valid_native_secret(secret: &str) -> bool {
         && secret.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 
-fn remove_native_credential(reference: &str) -> Result<(), String> {
+pub(crate) fn remove_native_credential(reference: &str) -> Result<(), String> {
     let (_binding, _nonce) = keyring_reference_parts(reference).ok_or("Invalid native credential reference")?;
     #[cfg(target_os = "linux")]
     { linux_secret_service_operation(reference, None, true).map(|_| ()) }
@@ -442,16 +442,21 @@ fn native_references(providers: &[CloudProviderConfig]) -> std::collections::Has
 // Newly allocated credentials are discarded on ordinary save failures. Never
 // remove old entries until the replacement config is successfully published.
 #[derive(Default)]
-struct NativeCredentialTransaction {
+pub(crate) struct NativeCredentialTransaction {
     created: Vec<String>,
     committed: bool,
 }
 impl NativeCredentialTransaction {
     fn store(&mut self, provider: &CloudProviderConfig, secret: &str) -> Result<String, String> {
-        let reference = store_native_credential(provider, secret)?;
+        validate_provider_url(&provider.base_url)?;
+        self.store_bound(&provider_credential_binding(provider), secret)
+    }
+    pub(crate) fn store_bound(&mut self, binding: &str, secret: &str) -> Result<String, String> {
+        let reference = store_bound_native_credential(binding, secret)?;
         self.created.push(reference.clone());
         Ok(reference)
     }
+    pub(crate) fn commit(&mut self) { self.committed = true; }
 }
 impl Drop for NativeCredentialTransaction {
     fn drop(&mut self) {
@@ -465,12 +470,12 @@ impl Drop for NativeCredentialTransaction {
     }
 }
 
-fn store_native_credential(provider: &CloudProviderConfig, secret: &str) -> Result<String, String> {
-    if !valid_native_secret(secret) { return Err("Native API keys must be printable ASCII, 1 to 4096 bytes".into()); }
-    validate_provider_url(&provider.base_url)?;
+fn store_bound_native_credential(binding: &str, secret: &str) -> Result<String, String> {
+    if !valid_native_secret(secret) { return Err("Native credentials must be printable ASCII, 1 to 4096 bytes".into()); }
+    if binding.len() != 64 || !binding.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("Invalid credential binding".into()); }
     let mut nonce = [0u8; 16];
     getrandom::fill(&mut nonce).map_err(|_| "Cannot generate credential identifier")?;
-    let reference = format!("keyring:loors-v1:{}:{}", provider_credential_binding(provider), hex::encode(nonce));
+    let reference = format!("keyring:loors-v1:{}:{}", binding, hex::encode(nonce));
     #[cfg(target_os = "linux")]
     {
         linux_secret_service(&reference, Some(secret))?;
@@ -497,6 +502,19 @@ fn store_native_credential(provider: &CloudProviderConfig, secret: &str) -> Resu
     }
     #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     { let _ = reference; Err("Native credential storage is not supported on this platform".into()) }
+}
+
+pub(crate) fn read_bound_native_credential(binding: &str, reference: &str) -> Result<String, String> {
+    let (actual, _) = keyring_reference_parts(reference).ok_or("Invalid native credential reference")?;
+    if actual != binding { return Err("Credential binding mismatch".into()); }
+    #[cfg(target_os = "linux")]
+    { linux_secret_service(reference, None) }
+    #[cfg(windows)]
+    { windows_credential_manager(reference, None) }
+    #[cfg(target_os = "macos")]
+    { macos_keychain(reference, None) }
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+    { Err("Native credential storage unsupported".into()) }
 }
 
 fn resolve_provider_api_key(provider: &CloudProviderConfig) -> String {
@@ -596,7 +614,7 @@ fn save_cloud_providers_unlocked(path: &Path, providers: &[CloudProviderConfig])
     temp.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
     temp.as_file().sync_all().map_err(|e| e.to_string())?;
     temp.persist(path).map_err(|e| e.to_string())?;
-    transaction.committed = true;
+    transaction.commit();
     // Configuration is committed. Cleanup failure must not report the save
     // itself as failed, or the UI may retry with now-invalid retained markers.
     let active = native_references(&sanitized);
