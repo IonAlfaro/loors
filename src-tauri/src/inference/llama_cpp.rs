@@ -224,41 +224,27 @@ impl LlamaCppManager {
         slots: Option<u32>,
         cancel: Option<&Arc<AtomicBool>>,
     ) -> Result<RuntimeLease<'_>, String> {
-        // Serialize admission so simultaneous cold starts can reuse the first load.
-        let acquire = async {
-            let _admission = self.admission.lock().await;
-            let shared = self.leases.read().await;
-            let compatible_port = self.active.lock().await.as_mut().and_then(|current| {
-                (current.config == config
-                    && current.slots == slots
-                    && matches!(current.child.try_wait(), Ok(None)))
-                .then_some(current.port)
-            });
-            if let Some(port) = compatible_port {
-                return Ok(RuntimeLease {
-                    port,
-                    _guard: shared,
-                });
-            }
-
-            drop(shared);
-            let exclusive = self.leases.write().await;
-            let port = self.load_runtime(config, slots, cancel).await?;
-            Ok(RuntimeLease {
-                port,
-                _guard: RwLockWriteGuard::downgrade(exclusive),
-            })
-        };
-
-        if let Some(flag) = cancel {
-            tokio::select! {
-                biased;
-                _ = wait_until_cancelled(flag) => Err("__CANCELLED__".into()),
-                result = acquire => result,
-            }
-        } else {
-            acquire.await
+        // Cancellation is safe while waiting for locks, but must not drop the
+        // load future once it starts changing the child process.
+        let _admission = wait_or_cancel(self.admission.lock(), cancel).await?;
+        let shared = wait_or_cancel(self.leases.read(), cancel).await?;
+        let compatible_port = self.active.lock().await.as_mut().and_then(|current| {
+            (current.config == config
+                && current.slots == slots
+                && matches!(current.child.try_wait(), Ok(None)))
+            .then_some(current.port)
+        });
+        check_load_cancel(cancel)?;
+        if let Some(port) = compatible_port {
+            return Ok(RuntimeLease { port, _guard: shared });
         }
+        drop(shared);
+        let exclusive = wait_or_cancel(self.leases.write(), cancel).await?;
+        let port = self.load_runtime(config, slots, cancel).await?;
+        Ok(RuntimeLease {
+            port,
+            _guard: RwLockWriteGuard::downgrade(exclusive),
+        })
     }
 
     async fn load_runtime(
@@ -267,6 +253,7 @@ impl LlamaCppManager {
         slots: Option<u32>,
         cancel: Option<&Arc<AtomicBool>>,
     ) -> Result<u16, String> {
+        check_load_cancel(cancel)?;
         let extra_args = validated_extra_args(&config.extra_args)?;
         // Acquire shared file locks before checking paths and keep them while
         // llama.cpp has the model mapped. Deletion/replacement uses exclusive locks.
@@ -279,7 +266,13 @@ impl LlamaCppManager {
         // Reserve a candidate port before disrupting the current runtime.
         let port = pick_free_port()?;
 
+        // Capability discovery is read-only and can be cancelled before the old
+        // runtime is disturbed.
+        let shared_context = if slots == Some(0) {
+            wait_or_cancel(supports_unified_context(&config.binary_path), cancel).await?
+        } else { false };
         let mut guard = self.active.lock().await;
+        check_load_cancel(cancel)?;
         let target_name = short_model_name(&config.model_path);
 
         if let Some(ref mut current) = *guard {
@@ -295,6 +288,10 @@ impl LlamaCppManager {
             *guard = None;
         }
 
+        if check_load_cancel(cancel).is_err() {
+            emit_load_progress("cancelled", &target_name, None, "Model loading cancelled");
+            return Err("__CANCELLED__".into());
+        }
         emit_load_progress(
             "starting",
             &target_name,
@@ -345,7 +342,6 @@ impl LlamaCppManager {
             cmd.arg("--no-mmap");
         }
         cmd.args(extra_args);
-        let shared_context = slots == Some(0) && supports_unified_context(&config.binary_path).await;
         if slots == Some(0) {
             let message = if shared_context {
                 "Using a shared context window for concurrent agent requests"
@@ -369,6 +365,7 @@ impl LlamaCppManager {
             .kill_on_drop(true);
 
         let mut child = cmd.spawn().map_err(|e| {
+            emit_load_progress("error", &target_name, None, "Could not start llama-server");
             format!(
                 "No se pudo arrancar llama-server ({}): {e}",
                 config.binary_path
@@ -470,17 +467,7 @@ impl LlamaCppManager {
         // polling every 100ms so user cancellation stops loading immediately.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
         while tokio::time::Instant::now() < deadline {
-            if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                emit_load_progress(
-                    "cancelled",
-                    &target_name,
-                    None,
-                    format!("Cancelled loading {target_name}"),
-                );
-                return Err("__CANCELLED__".to_string());
-            }
+            if check_load_cancel(cancel).is_err() { break; }
             if let Ok(Some(status)) = child.try_wait() {
                 let tail = stderr_tail
                     .lock()
@@ -502,18 +489,31 @@ impl LlamaCppManager {
             }
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() { break; }
-            if let Ok(resp) = self.client.get(&health_url)
-                .timeout(remaining.min(Duration::from_secs(2))).send().await {
-                if resp.status().is_success() {
+            let response = wait_or_cancel(self.client.get(&health_url)
+                .timeout(remaining.min(Duration::from_secs(2))).send(), cancel).await;
+            match response {
+                Err(_) => break,
+                Ok(Ok(resp)) if resp.status().is_success() => {
                     ready = true;
                     break;
                 }
+                _ => {}
             }
-            tokio::time::sleep_until((tokio::time::Instant::now() + Duration::from_millis(100)).min(deadline)).await;
+            if wait_or_cancel(tokio::time::sleep_until(
+                (tokio::time::Instant::now() + Duration::from_millis(100)).min(deadline)), cancel).await.is_err() {
+                break;
+            }
         }
 
+        if check_load_cancel(cancel).is_err() {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            emit_load_progress("cancelled", &target_name, None, format!("Cancelled loading {target_name}"));
+            return Err("__CANCELLED__".into());
+        }
         if !ready {
             let _ = child.kill().await;
+            let _ = child.wait().await;
             let tail = stderr_tail
                 .lock()
                 .map(|b| b.join("\n"))
@@ -866,6 +866,29 @@ async fn supports_unified_context(binary: &str) -> bool {
         })
 }
 
+fn check_load_cancel(cancel: Option<&Arc<AtomicBool>>) -> Result<(), String> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+        Err("__CANCELLED__".into())
+    } else { Ok(()) }
+}
+
+// Use only for read-only/cancellation-safe futures, not child termination or
+// the complete runtime replacement transaction.
+async fn wait_or_cancel<T>(
+    future: impl std::future::Future<Output = T>,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> Result<T, String> {
+    if let Some(flag) = cancel {
+        tokio::select! {
+            biased;
+            _ = wait_until_cancelled(flag) => Err("__CANCELLED__".into()),
+            value = future => Ok(value),
+        }
+    } else {
+        Ok(future.await)
+    }
+}
+
 async fn wait_until_cancelled(flag: &std::sync::Arc<std::sync::atomic::AtomicBool>) {
     loop {
         if flag.load(std::sync::atomic::Ordering::SeqCst) {
@@ -887,6 +910,19 @@ fn pick_free_port() -> Result<u16, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancellation_while_waiting_for_admission_does_not_acquire_lock() {
+        let mutex = Mutex::new(());
+        let held = mutex.lock().await;
+        let flag = Arc::new(AtomicBool::new(true));
+        assert!(wait_or_cancel(mutex.lock(), Some(&flag)).await.is_err());
+        drop(held);
+        assert!(mutex.try_lock().is_ok());
+        assert!(wait_or_cancel(std::future::ready(7), Some(&flag)).await.is_err());
+        flag.store(false, Ordering::SeqCst);
+        assert_eq!(wait_or_cancel(std::future::ready(7), Some(&flag)).await.unwrap(), 7);
+    }
 
     #[test]
     fn extra_args_allow_only_validated_rope_and_yarn_tuning() {
