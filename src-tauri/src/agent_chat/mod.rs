@@ -1,4 +1,6 @@
 mod context;
+#[cfg(any(test, target_os = "macos", target_os = "linux"))]
+mod storage_crypto;
 mod tool_catalog;
 #[cfg(test)]
 mod local_model_benchmark;
