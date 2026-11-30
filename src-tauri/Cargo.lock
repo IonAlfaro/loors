@@ -2136,6 +2136,7 @@ dependencies = [
  "lopdf",
  "regex",
  "reqwest 0.12.28",
+ "rustix",
  "semver",
  "serde",
  "serde_json",
