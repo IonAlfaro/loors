@@ -811,6 +811,8 @@ fn read_session_storage(path: &Path, backup: bool) -> Result<AgentSession, Strin
 fn read_session_storage_with_key(path: &Path, backup: bool, cache: &mut SessionReadKey) -> Result<AgentSession, String> {
     use std::io::Read;
     validate_session_directory(path.parent().ok_or("Invalid session path")?)?;
+    #[cfg(target_os = "macos")]
+    let native_anchor = if backup { None } else { storage_crypto::read_anchor(path)? };
     let mut options = fs::OpenOptions::new();
     options.read(true);
     let file = open_session_storage_file(path, options)?;
@@ -821,6 +823,12 @@ fn read_session_storage_with_key(path: &Path, backup: bool, cache: &mut SessionR
     let mut raw = Vec::new();
     file.take(MAX_SESSION_STORAGE_BYTES as u64 + 1).read_to_end(&mut raw).map_err(|_| "Session read failed")?;
     if raw.len() > MAX_SESSION_STORAGE_BYTES { return Err("Session exceeds size limit".into()); }
+    #[cfg(target_os = "macos")]
+    let anchor_input = if !backup {
+        use sha2::{Digest, Sha256};
+        // Read the anchor before opening the primary (see below).
+        Some((<[u8; 32]>::from(Sha256::digest(&raw)), raw.starts_with(storage_crypto::MAGIC)))
+    } else { None };
     let raw = decode_session_storage_with_key(path, raw, cache)?;
     if raw.len() > MAX_SESSION_BYTES { return Err("Session exceeds size limit".into()); }
     let session: AgentSession = serde_json::from_slice(&raw).map_err(|_| "Invalid session JSON")?;
@@ -828,6 +836,10 @@ fn read_session_storage_with_key(path: &Path, backup: bool, cache: &mut SessionR
     let expected = if backup { session_backup_path(dir, &session.id)? }
         else { session_file_path(dir, &session.id)? };
     if expected != path { return Err("Session identifier mismatch".into()); }
+    #[cfg(target_os = "macos")]
+    if let (Some(anchor), Some((digest, authenticated))) = (native_anchor, anchor_input) {
+        anchor.validate(session.revision, &digest, authenticated)?;
+    }
     Ok(session)
 }
 
@@ -858,6 +870,10 @@ fn migrate_legacy_session_file(dir: &Path, path: &Path, backup: bool) -> Result<
     let remaining = MAX_SESSION_BYTES.saturating_sub(raw.len()) + 1;
     file.take(remaining as u64).read_to_end(&mut raw).map_err(|_| "Cannot read legacy session")?;
     if raw.len() > MAX_SESSION_BYTES { return Err("Legacy session exceeds size limit".into()); }
+    #[cfg(target_os = "macos")]
+    if !backup && storage_crypto::read_anchor(path)?.is_some() {
+        return Err("Cannot migrate plaintext replacement of an anchored session".into());
+    }
     let session: AgentSession = match serde_json::from_slice(&raw) {
         Ok(session) => session,
         Err(_) => return Ok(()), // Preserve damaged data for explicit recovery.
@@ -964,7 +980,8 @@ fn session_backup_path(dir: &Path, id: &str) -> Result<PathBuf, String> {
     Ok(session_file_path(dir, id)?.with_extension("backup"))
 }
 
-fn replace_session_storage_file(dir: &Path, path: &Path, json: &[u8]) -> Result<(), String> {
+fn replace_session_storage_file(dir: &Path, path: &Path, json: &[u8]) -> Result<[u8; 32], String> {
+    use sha2::{Digest, Sha256};
     use std::io::Write;
     if json.len() > MAX_SESSION_BYTES { return Err("Session exceeds size limit".into()); }
     match fs::symlink_metadata(path) {
@@ -986,7 +1003,7 @@ fn replace_session_storage_file(dir: &Path, path: &Path, json: &[u8]) -> Result<
     let encoded = encode_session_storage(path, json)?;
     tmp.write_all(&encoded).and_then(|_| tmp.as_file().sync_all()).map_err(|_| "Session write failed")?;
     tmp.persist(path).map_err(|_| "Session replacement failed")?;
-    Ok(())
+    Ok(Sha256::digest(&encoded).into())
 }
 
 fn sync_session_directory(dir: &Path) -> Result<(), String> {
@@ -1010,6 +1027,10 @@ pub fn save_session_in(dir: &Path, session: &mut AgentSession) -> Result<(), Str
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && session.revision == 0 => {
             observe_session_revision(&p, 0)?;
+            #[cfg(target_os = "macos")]
+            if storage_crypto::read_anchor(&p)?.is_some() {
+                return Err("Native revision anchor exists; cannot reuse session identifier".into());
+            }
             match fs::symlink_metadata(session_backup_path(dir, &session.id)?) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                 _ => return Err("Existing session backup requires explicit recovery; cannot reuse identifier".into()),
@@ -1027,10 +1048,14 @@ pub fn save_session_in(dir: &Path, session: &mut AgentSession) -> Result<(), Str
         replace_session_storage_file(dir, &backup, &bytes)?;
         sync_session_directory(dir)?;
     }
-    replace_session_storage_file(dir, &p, &json)?;
+    let _digest = replace_session_storage_file(dir, &p, &json)?;
     session.revision = next.revision;
     observe_session_revision(&p, session.revision)?;
     sync_session_directory(dir)?;
+    #[cfg(target_os = "macos")]
+    storage_crypto::write_anchor(&p, &storage_crypto::RevisionAnchor {
+        revision: session.revision, digest: _digest,
+    }).map_err(|error| format!("Session saved, but native revision anchor update failed; reload before retrying: {error}"))?;
     Ok(())
 }
 

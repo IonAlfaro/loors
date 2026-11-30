@@ -201,3 +201,88 @@ pub(super) fn linux_key(dir: &std::path::Path, create: bool) -> Result<[u8; 32],
     super::sync_session_directory(dir)?;
     Ok(key)
 }
+
+#[cfg(any(test, target_os = "macos"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RevisionAnchor {
+    pub revision: u64,
+    pub digest: [u8; 32],
+}
+
+#[cfg(any(test, target_os = "macos"))]
+impl RevisionAnchor {
+    pub fn encode(&self) -> [u8; 40] {
+        let mut bytes = [0; 40];
+        bytes[..8].copy_from_slice(&self.revision.to_be_bytes());
+        bytes[8..].copy_from_slice(&self.digest);
+        bytes
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() != 40 { return Err("Invalid native session revision anchor".into()); }
+        let revision = u64::from_be_bytes(bytes[..8].try_into().map_err(|_| "Invalid revision")?);
+        let digest = bytes[8..].try_into().map_err(|_| "Invalid session digest")?;
+        Ok(Self { revision, digest })
+    }
+
+    pub fn validate(&self, revision: u64, digest: &[u8; 32], authenticated: bool) -> Result<(), String> {
+        if !authenticated {
+            return Err("Unencrypted replacement of an anchored session rejected".into());
+        }
+        if revision < self.revision || (revision == self.revision && digest != &self.digest) {
+            return Err("Session does not match its native revision anchor; explicit recovery required".into());
+        }
+        // A newer authenticated file is legitimate if publication succeeded
+        // before the native anchor update. Never advance an anchor on a read.
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+const ANCHOR_SERVICE: &str = "dev.loors.studio.session-revisions.v1";
+
+#[cfg(target_os = "macos")]
+fn anchor_account(path: &std::path::Path) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(path.as_os_str().as_encoded_bytes()))
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn read_anchor(path: &std::path::Path) -> Result<Option<RevisionAnchor>, String> {
+    use security_framework::passwords::get_generic_password;
+    match get_generic_password(ANCHOR_SERVICE, &anchor_account(path)) {
+        Ok(bytes) => RevisionAnchor::decode(&bytes).map(Some),
+        Err(error) if error.code() == -25300 => Ok(None),
+        Err(_) => Err("Native session revision anchor unavailable".into()),
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn write_anchor(path: &std::path::Path, anchor: &RevisionAnchor) -> Result<(), String> {
+    use security_framework::passwords::set_generic_password;
+    if let Some(previous) = read_anchor(path)? {
+        previous.validate(anchor.revision, &anchor.digest, true)?;
+    }
+    set_generic_password(ANCHOR_SERVICE, &anchor_account(path), &anchor.encode())
+        .map_err(|_| "Cannot persist native session revision anchor")?;
+    if read_anchor(path)?.as_ref() != Some(anchor) {
+        return Err("Cannot verify native session revision anchor".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod anchor_tests {
+    use super::*;
+    #[test]
+    fn native_anchor_detects_rollback_and_same_revision_replacement() {
+        let anchor = RevisionAnchor { revision: 5, digest: [9; 32] };
+        assert_eq!(RevisionAnchor::decode(&anchor.encode()).unwrap(), anchor);
+        assert!(RevisionAnchor::decode(&[0; 39]).is_err());
+        assert!(anchor.validate(4, &[9; 32], true).is_err());
+        assert!(anchor.validate(5, &[8; 32], true).is_err());
+        assert!(anchor.validate(5, &[9; 32], true).is_ok());
+        assert!(anchor.validate(6, &[8; 32], true).is_ok());
+        assert!(anchor.validate(6, &[8; 32], false).is_err());
+    }
+}
