@@ -294,6 +294,38 @@ fn local_client() -> Result<&'static reqwest::Client, String> {
 const MAX_SSE_LINE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_GENERATED_BYTES: usize = 32 * 1024 * 1024;
 const MAX_TOOL_CALLS: usize = 64;
+const GENERATION_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
+// Transport keepalives and repeated metadata do not count as model progress.
+struct GenerationWatchdog {
+    deadline: tokio::time::Instant,
+}
+
+impl GenerationWatchdog {
+    fn new(now: tokio::time::Instant) -> Self {
+        Self { deadline: now + GENERATION_IDLE_TIMEOUT }
+    }
+
+    fn progress(&mut self, now: tokio::time::Instant) {
+        self.deadline = now + GENERATION_IDLE_TIMEOUT;
+    }
+
+    fn check(&self, now: tokio::time::Instant) -> Result<(), String> {
+        if now >= self.deadline {
+            Err("llama-server produced no generation progress for 300 seconds. The request was interrupted; try a shorter context or check the runtime.".into())
+        } else { Ok(()) }
+    }
+
+    async fn next<T>(&self, future: impl std::future::Future<Output = T>, cancel: Option<&Arc<AtomicBool>>) -> Result<T, String> {
+        check_load_cancel(cancel)?;
+        self.check(tokio::time::Instant::now())?;
+        let result = wait_or_cancel(tokio::time::timeout_at(self.deadline, future), cancel).await?;
+        match result {
+            Ok(value) => Ok(value),
+            Err(_) => Err("llama-server produced no generation progress for 300 seconds. The request was interrupted; try a shorter context or check the runtime.".into()),
+        }
+    }
+}
 
 fn append_sse_piece(buffer: &mut Vec<u8>, piece: &[u8]) -> Result<(), String> {
     if piece.len() > MAX_SSE_LINE_BYTES.saturating_sub(buffer.len()) {
@@ -1056,6 +1088,7 @@ impl LlamaCppManager {
         let mut finish_reason: Option<String> = None;
         let mut received_done = false;
         let mut generated_bytes = 0usize;
+        let mut watchdog = GenerationWatchdog::new(tokio::time::Instant::now());
         let (mut tokens_per_second, mut prefill_ms, mut generation_ms, mut prompt_tokens) = (None, None, None, None);
 
         'stream: loop {
@@ -1065,16 +1098,7 @@ impl LlamaCppManager {
                 }
             }
 
-            let next_item = if let Some(flag) = cancel {
-                tokio::select! {
-                    item = stream.next() => item,
-                    _ = wait_until_cancelled(flag) => {
-                        return Err("__CANCELLED__".to_string());
-                    }
-                }
-            } else {
-                stream.next().await
-            };
+            let next_item = watchdog.next(stream.next(), cancel).await?;
 
             let Some(chunk_res) = next_item else {
                 break;
@@ -1083,6 +1107,8 @@ impl LlamaCppManager {
             // Process one line at a time, even if a transport chunk contains
             // many events. Never accumulate an unbounded unterminated line.
             for piece in chunk.split_inclusive(|&byte| byte == b'\n') {
+                check_load_cancel(cancel)?;
+                watchdog.check(tokio::time::Instant::now())?;
                 append_sse_piece(&mut line_buf, piece)?;
                 if !piece.ends_with(b"\n") { continue; }
                 let raw = std::mem::take(&mut line_buf);
@@ -1115,6 +1141,9 @@ impl LlamaCppManager {
                 };
                 if let Some(fr) = choice0.get("finish_reason").and_then(|v| v.as_str()) {
                     if !fr.is_empty() {
+                        if finish_reason.is_none() {
+                            watchdog.progress(tokio::time::Instant::now());
+                        }
                         finish_reason = Some(fr.to_string());
                     }
                 }
@@ -1130,6 +1159,7 @@ impl LlamaCppManager {
                 {
                     if !thinking.is_empty() {
                         count_generated_bytes(&mut generated_bytes, thinking.len())?;
+                        watchdog.progress(tokio::time::Instant::now());
                         on_token(true, thinking);
                     }
                 }
@@ -1137,6 +1167,7 @@ impl LlamaCppManager {
                 if let Some(text) = delta.get("content").and_then(|v| v.as_str()) {
                     if !text.is_empty() {
                         count_generated_bytes(&mut generated_bytes, text.len())?;
+                        watchdog.progress(tokio::time::Instant::now());
                         full_content.push_str(text);
                         on_token(false, text);
                     }
@@ -1172,6 +1203,7 @@ impl LlamaCppManager {
                             if let Some(name) = func.get("name").filter(|v| !v.is_null()) {
                                 let name = name.as_str().ok_or("Invalid llama-server tool name")?;
                                 count_generated_bytes(&mut generated_bytes, name.len())?;
+                                if !name.is_empty() { watchdog.progress(tokio::time::Instant::now()); }
                                 if entry.name.is_empty() && !name.is_empty() {
                                     on_token(true, &format!("\n[Preparando llamada a herramienta: {name}...]\n"));
                                 }
@@ -1180,6 +1212,7 @@ impl LlamaCppManager {
                             if let Some(args) = func.get("arguments").filter(|v| !v.is_null()) {
                                 let args = args.as_str().ok_or("Invalid llama-server tool argument fragment")?;
                                 count_generated_bytes(&mut generated_bytes, args.len())?;
+                                if !args.is_empty() { watchdog.progress(tokio::time::Instant::now()); }
                                 entry.arguments.push_str(args);
                             }
                         }
@@ -1325,6 +1358,25 @@ mod tests {
         let legacy = parse_runtime_capabilities("--n-gpu-layers N\n--fit-ctx N");
         assert_eq!(gpu_layer_args(-2, &legacy).unwrap(), vec!["--n-gpu-layers", "-1"]);
         assert!(gpu_layer_args(-3, &caps).is_err());
+    }
+
+    #[test]
+    fn generation_watchdog_requires_semantic_progress_before_deadline() {
+        let start = tokio::time::Instant::now();
+        let mut watchdog = GenerationWatchdog::new(start);
+        assert!(watchdog.check(start + Duration::from_secs(299)).is_ok());
+        assert!(watchdog.check(start + GENERATION_IDLE_TIMEOUT).is_err());
+        watchdog.progress(start + Duration::from_secs(200));
+        assert!(watchdog.check(start + Duration::from_secs(301)).is_ok());
+        assert!(watchdog.check(start + Duration::from_secs(500)).is_err());
+    }
+
+    #[tokio::test]
+    async fn generation_watchdog_interrupts_pending_reads_and_respects_cancel() {
+        let watchdog = GenerationWatchdog { deadline: tokio::time::Instant::now() + Duration::from_millis(20) };
+        assert!(watchdog.next(std::future::pending::<()>(), None).await.is_err());
+        let cancel = Arc::new(AtomicBool::new(true));
+        assert_eq!(watchdog.next(std::future::ready(()), Some(&cancel)).await.unwrap_err(), "__CANCELLED__");
     }
 
     #[tokio::test]
