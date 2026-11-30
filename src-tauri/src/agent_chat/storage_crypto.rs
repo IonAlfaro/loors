@@ -118,11 +118,87 @@ fn linux_secret_operation_for(purpose: &'static str, account: &str, secret: Opti
     crate::linux_secret::operate(crate::linux_secret::CredentialScope::Session, purpose, account, secret.as_deref(), remove)
 }
 
+// Without a Secret Service (servers, minimal desktops, CI), the session key is
+// stored in this file, readable only by the user, like many CLI tools store
+// their credentials. Revision anchors are skipped in that mode: anchors kept
+// next to the files they protect would not detect a rollback.
+#[cfg(target_os = "linux")]
+const LINUX_LOCAL_KEY: &str = "session-key.local";
+
+#[cfg(target_os = "linux")]
+const LINUX_KEY_REFERENCE: &str = "session-key.ref";
+
+/// Whether a Secret Service provider is running or can be activated on the
+/// session bus and libsecret is installed.
+#[cfg(target_os = "linux")]
+fn linux_secret_service_available() -> bool {
+    use std::time::Duration;
+    if !crate::linux_secret::library_available() {
+        return false;
+    }
+    let Ok(connection) = dbus::blocking::Connection::new_session() else {
+        return false;
+    };
+    let proxy = connection.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", Duration::from_secs(2));
+    let owned: Result<(bool,), dbus::Error> =
+        proxy.method_call("org.freedesktop.DBus", "NameHasOwner", ("org.freedesktop.secrets",));
+    if matches!(owned, Ok((true,))) {
+        return true;
+    }
+    let activatable: Result<(Vec<String>,), dbus::Error> =
+        proxy.method_call("org.freedesktop.DBus", "ListActivatableNames", ());
+    activatable.is_ok_and(|(names,)| names.iter().any(|name| name == "org.freedesktop.secrets"))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn linux_secret_service_available_for_tests() -> bool {
+    linux_secret_service_available()
+}
+
+/// Native anchors are used when the storage already uses the keyring, or when
+/// no key exists yet and a keyring is available. An installation that uses
+/// the keyring never silently downgrades to the file backend.
+#[cfg(target_os = "linux")]
+fn linux_native_anchors(session_path: &std::path::Path) -> bool {
+    let Some(dir) = session_path.parent() else { return true };
+    if std::fs::symlink_metadata(dir.join(LINUX_KEY_REFERENCE)).is_ok() {
+        return true;
+    }
+    if std::fs::symlink_metadata(dir.join(LINUX_LOCAL_KEY)).is_ok() {
+        return false;
+    }
+    linux_secret_service_available()
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_local_key(path: &std::path::Path) -> Result<[u8; 32], String> {
+    use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    let file = super::open_session_storage_file(path, options)?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = file.metadata().map_err(|_| "Cannot inspect session key file")?.permissions().mode();
+        if mode & 0o077 != 0 {
+            return Err("Session key file must be readable only by its owner".into());
+        }
+    }
+    let mut encoded = String::new();
+    file.take(65).read_to_string(&mut encoded).map_err(|_| "Invalid session key file")?;
+    hex::decode(encoded.trim()).ok()
+        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+        .ok_or_else(|| "Invalid session key file".into())
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn linux_key(dir: &std::path::Path, create: bool) -> Result<[u8; 32], String> {
     use std::io::{Read, Write};
     let _lock = super::lock_session_storage(dir, "_session_crypto_key")?;
-    let reference = dir.join("session-key.ref");
+    let reference = dir.join(LINUX_KEY_REFERENCE);
+    let local = dir.join(LINUX_LOCAL_KEY);
+    if std::fs::symlink_metadata(&reference).is_err() && std::fs::symlink_metadata(&local).is_ok() {
+        return read_linux_local_key(&local);
+    }
     match std::fs::symlink_metadata(&reference) {
         Ok(_) => {
             let mut options = std::fs::OpenOptions::new();
@@ -151,6 +227,18 @@ pub(super) fn linux_key(dir: &std::path::Path, create: bool) -> Result<[u8; 32],
         file.take(MAGIC.len() as u64).read_to_end(&mut prefix)
             .map_err(|_| "Cannot inspect existing session encryption")?;
         if prefix == MAGIC { return Err("Existing encrypted sessions require their original key reference".into()); }
+    }
+    if !linux_secret_service_available() {
+        let mut key = [0u8; 32];
+        getrandom::fill(&mut key).map_err(|_| "Cannot generate session key")?;
+        // NamedTempFile is created with mode 0600 on Unix.
+        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| "Cannot create session key file")?;
+        tmp.write_all(hex::encode(key).as_bytes()).and_then(|_| tmp.as_file().sync_all())
+            .map_err(|_| "Cannot write session key file")?;
+        tmp.persist_noclobber(&local).map_err(|_| "Cannot install session key file")?;
+        super::sync_session_directory(dir)?;
+        eprintln!("No Secret Service available; session key stored in a user-only file");
+        return Ok(key);
     }
     let mut id = [0u8; 16];
     let mut key = [0u8; 32];
@@ -355,6 +443,9 @@ fn linux_anchor_exists(account: &str) -> Result<bool, String> {
 
 #[cfg(target_os = "linux")]
 pub(super) fn read_anchor(path: &std::path::Path) -> Result<Option<RevisionAnchor>, String> {
+    if !linux_native_anchors(path) {
+        return Ok(None);
+    }
     let account = anchor_account(path);
     if !linux_anchor_exists(&account)? { return Ok(None); }
     let encoded = linux_secret_operation_for(LINUX_ANCHOR_PURPOSE, &account, None, false)?;
@@ -365,6 +456,9 @@ pub(super) fn read_anchor(path: &std::path::Path) -> Result<Option<RevisionAncho
 
 #[cfg(target_os = "linux")]
 pub(super) fn write_anchor(path: &std::path::Path, anchor: &RevisionAnchor) -> Result<(), String> {
+    if !linux_native_anchors(path) {
+        return Ok(());
+    }
     if let Some(previous) = read_anchor(path)? {
         previous.validate_successor(anchor)?;
     }

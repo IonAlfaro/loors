@@ -21,6 +21,11 @@ fn library() -> Result<&'static Library, String> {
         .as_ref().map_err(Clone::clone)
 }
 
+/// Whether the native libsecret library can be loaded.
+pub(crate) fn library_available() -> bool {
+    library().is_ok()
+}
+
 fn symbol<T: Copy>(lib: &Library, name: &[u8]) -> Result<T, String> {
     // All signatures match the libsecret/GLib C ABI. Keep the library loaded
     // for the process lifetime, including any outstanding native callbacks.
