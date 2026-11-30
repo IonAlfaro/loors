@@ -704,7 +704,8 @@ pub fn estimate_model_memory(model_path: &str, cache_k: &str, cache_v: &str) -> 
     let total_ram_gb = total_ram_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
     let weight_bytes = crate::models::gguf_weight_bytes(Path::new(model_path));
     let metadata = if weight_bytes.is_some() {
-        gguf_metadata::read_metadata(Path::new(model_path))
+        gguf_metadata::expert_shard_paths(Path::new(model_path))
+            .and_then(|paths| gguf_metadata::read_metadata(paths.first()?))
     } else { None };
     let context_limit = metadata.as_ref().and_then(|m| m.context_length);
     let kv_bytes_per_token = metadata.as_ref().and_then(|m| m.kv_bytes_per_token(cache_k, cache_v));
