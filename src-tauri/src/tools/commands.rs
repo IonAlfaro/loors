@@ -907,6 +907,9 @@ mod broker_workspace {
         Delete { relative: String, original_sha256: [u8; 32] },
     }
 
+    pub(super) const MAX_ABSENT_WIRE_BYTES: usize = 2 + MAX_FILES * (2 + 4 + 32 + 240);
+    pub(super) const MAX_LIFECYCLE_BYTES: usize = 8 + MAX_WIRE_BYTES + MAX_ABSENT_WIRE_BYTES;
+
     impl LifecycleSnapshot {
         pub(super) fn paths(&self) -> Vec<&str> {
             self.entries.iter().map(|(relative, _)| relative.as_str()).collect()
@@ -942,12 +945,12 @@ mod broker_workspace {
         }
 
         pub(super) fn decode(wire: &[u8]) -> io::Result<Self> {
-            const MAX_LIFECYCLE_BYTES: usize = 8 + MAX_WIRE_BYTES + 2 + MAX_FILES * (2 + 4 + 32 + 240);
             if wire.len() < 12 || wire.len() > MAX_LIFECYCLE_BYTES || &wire[..4] != b"LOL1" {
                 return Err(invalid());
             }
             let length = u32::from_le_bytes(wire[4..8].try_into().map_err(|_| invalid())?) as usize;
-            if length > MAX_WIRE_BYTES || length > wire.len() - 8 { return Err(invalid()); }
+            if length > MAX_WIRE_BYTES || length > wire.len() - 8
+                || wire.len() - 8 - length > MAX_ABSENT_WIRE_BYTES { return Err(invalid()); }
             let present = decode_wire(&wire[8..8+length])?;
             let absent = decode_wire(&wire[8+length..])?;
             if present.files.len() + absent.files.len() > MAX_FILES
@@ -3251,6 +3254,7 @@ mod windows_appcontainer {
         VerifySnapshot,
         ExecuteSnapshot,
         ExecuteAndPropose,
+        ExecuteLifecycle,
     }
 
     impl BrokerOperation {
@@ -3262,6 +3266,7 @@ mod windows_appcontainer {
                 Self::VerifySnapshot => 4,
                 Self::ExecuteSnapshot => 5,
                 Self::ExecuteAndPropose => 6,
+                Self::ExecuteLifecycle => 7,
             }, 0, 0]
         }
 
@@ -3273,6 +3278,7 @@ mod windows_appcontainer {
                 [b'L', b'O', b'O', b'R', 1, 4, 0, 0] => Ok(Self::VerifySnapshot),
                 [b'L', b'O', b'O', b'R', 1, 5, 0, 0] => Ok(Self::ExecuteSnapshot),
                 [b'L', b'O', b'O', b'R', 1, 6, 0, 0] => Ok(Self::ExecuteAndPropose),
+                [b'L', b'O', b'O', b'R', 1, 7, 0, 0] => Ok(Self::ExecuteLifecycle),
                 _ => Err(io::Error::new(io::ErrorKind::InvalidData, "Unknown broker request")),
             }
         }
@@ -3282,14 +3288,14 @@ mod windows_appcontainer {
         }
 
         fn requires_script(self) -> bool {
-            matches!(self, Self::ExecuteSnapshot | Self::ExecuteAndPropose)
+            matches!(self, Self::ExecuteSnapshot | Self::ExecuteAndPropose | Self::ExecuteLifecycle)
         }
 
         fn run(self) -> io::Result<()> {
             match self {
                 Self::SelfTest => super::windows_appcontainer_self_test(),
                 Self::StagedReadTest => staged_read_test(),
-                Self::TransferReadTest | Self::VerifySnapshot | Self::ExecuteSnapshot | Self::ExecuteAndPropose => Err(io::Error::other("Missing transferred manifest")),
+                Self::TransferReadTest | Self::VerifySnapshot | Self::ExecuteSnapshot | Self::ExecuteAndPropose | Self::ExecuteLifecycle => Err(io::Error::other("Missing transferred manifest")),
             }
         }
     }
@@ -3337,6 +3343,7 @@ mod windows_appcontainer {
     const MAX_SCRIPT_BYTES: usize = 8192;
     const MAX_EXEC_REPLY: usize = 20 + 2 * CAPTURE_LIMIT;
     const MAX_PROPOSAL_REPLY: usize = MAX_EXEC_REPLY + 4 + super::broker_workspace::MAX_WIRE_BYTES;
+    const MAX_LIFECYCLE_REPLY: usize = MAX_EXEC_REPLY + 4 + super::broker_workspace::MAX_LIFECYCLE_BYTES;
 
     pub(super) fn isolated_script_line(script: &str) -> io::Result<String> {
         use base64::{engine::general_purpose::STANDARD, Engine};
@@ -3390,7 +3397,22 @@ mod windows_appcontainer {
         Ok(reply)
     }
 
+    fn execute_lifecycle(snapshot: &super::broker_workspace::LifecycleSnapshot, script: &str)
+        -> io::Result<Vec<u8>> {
+        if snapshot.paths().is_empty() { return Err(io::Error::other("Empty lifecycle snapshot")); }
+        let line = isolated_script_line(script)?;
+        let (output, after) = ContainedProcess::launch_with_lifecycle(
+            &native_powershell()?, &line, snapshot)?
+            .capture_lifecycle_snapshot(std::time::Duration::from_secs(15), snapshot)?;
+        let wire = after.encode()?;
+        let mut reply = encode_execution_reply(&output)?;
+        reply.extend_from_slice(&(wire.len() as u32).to_le_bytes());
+        reply.extend_from_slice(&wire);
+        Ok(reply)
+    }
+
     enum BrokerReply {
+        Lifecycle(super::AppContainerCommandResult, Vec<super::broker_workspace::LifecycleChange>),
         Diagnostic(bool),
         Execution(super::AppContainerCommandResult),
         Proposals(super::AppContainerCommandResult, Vec<super::broker_workspace::ProposedReplacement>),
@@ -3417,6 +3439,27 @@ mod windows_appcontainer {
         }
         let proposals = super::broker_workspace::proposals_from_wire(original.ok_or_else(invalid)?, &reply[end+4..])?;
         Ok(BrokerReply::Proposals(output, proposals))
+    }
+
+    fn decode_lifecycle_reply(original: &super::broker_workspace::LifecycleSnapshot,
+        reply: &[u8]) -> io::Result<BrokerReply> {
+        if reply == b"{\"version\":1,\"ok\":false}\n" { return Ok(BrokerReply::Diagnostic(false)); }
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid lifecycle response");
+        if reply.len() < 24 || reply.len() > MAX_LIFECYCLE_REPLY { return Err(invalid()); }
+        let out = u32::from_le_bytes(reply[12..16].try_into().map_err(|_| invalid())?) as usize;
+        let err = u32::from_le_bytes(reply[16..20].try_into().map_err(|_| invalid())?) as usize;
+        if out > CAPTURE_LIMIT || err > CAPTURE_LIMIT { return Err(invalid()); }
+        let end = 20 + out + err;
+        if reply.len() < end + 4 { return Err(invalid()); }
+        let BrokerReply::Execution(output) = decode_broker_reply(BrokerOperation::ExecuteSnapshot, &reply[..end])?
+            else { return Err(invalid()); };
+        if output.exit_code != 0 { return Err(invalid()); }
+        let length = u32::from_le_bytes(reply[end..end+4].try_into().map_err(|_| invalid())?) as usize;
+        if length > super::broker_workspace::MAX_LIFECYCLE_BYTES || reply.len() - end - 4 != length {
+            return Err(invalid());
+        }
+        let after = super::broker_workspace::LifecycleSnapshot::decode(&reply[end+4..])?;
+        Ok(BrokerReply::Lifecycle(output, original.changes(after)?))
     }
 
     fn decode_broker_reply(operation: BrokerOperation, reply: &[u8]) -> io::Result<BrokerReply> {
@@ -3464,7 +3507,27 @@ mod windows_appcontainer {
         let mut request = [0u8; REQUEST_BYTES];
         if pipe.read_exact(&mut request).is_err() { return 2; }
         let Ok(operation) = BrokerOperation::parse(request) else { return 2; };
-        let result: io::Result<Vec<u8>> = if operation.requires_manifest() {
+        let result: io::Result<Vec<u8>> = if operation == BrokerOperation::ExecuteLifecycle {
+            (|| {
+                let mut length = [0u8; 4];
+                pipe.read_exact(&mut length)?;
+                let length = u32::from_le_bytes(length) as usize;
+                if length > super::broker_workspace::MAX_LIFECYCLE_BYTES {
+                    return Err(io::Error::other("Oversized lifecycle manifest"));
+                }
+                let mut manifest = vec![0u8; length];
+                pipe.read_exact(&mut manifest)?;
+                let snapshot = super::broker_workspace::LifecycleSnapshot::decode(&manifest)?;
+                let mut size = [0u8; 4];
+                pipe.read_exact(&mut size)?;
+                let size = u32::from_le_bytes(size) as usize;
+                if size == 0 || size > MAX_SCRIPT_BYTES { return Err(io::Error::other("Invalid script length")); }
+                let mut script = vec![0u8; size];
+                pipe.read_exact(&mut script)?;
+                let script = std::str::from_utf8(&script).map_err(|_| io::Error::other("Invalid script encoding"))?;
+                execute_lifecycle(&snapshot, script)
+            })()
+        } else if operation.requires_manifest() {
             let mut length = [0u8; 4];
             if pipe.read_exact(&mut length).is_err() { return 2; }
             let length = u32::from_le_bytes(length) as usize;
@@ -3706,6 +3769,9 @@ mod windows_appcontainer {
     fn broker_request_with_script(operation: BrokerOperation,
         files: Option<&[super::broker_workspace::ApprovedFile<'_>]>, script: Option<&str>)
         -> io::Result<Vec<u8>> {
+        if operation == BrokerOperation::ExecuteLifecycle {
+            return Err(io::Error::other("Lifecycle requires its own manifest format"));
+        }
         if operation.requires_script() != script.is_some() {
             return Err(io::Error::other("Script does not match broker operation"));
         }
@@ -3727,26 +3793,65 @@ mod windows_appcontainer {
         Ok(request)
     }
 
+    fn lifecycle_request(snapshot: &super::broker_workspace::LifecycleSnapshot, script: &str)
+        -> io::Result<Vec<u8>> {
+        isolated_script_line(script)?;
+        if snapshot.paths().is_empty() { return Err(io::Error::other("Empty lifecycle manifest")); }
+        let manifest = snapshot.encode()?;
+        let mut request = BrokerOperation::ExecuteLifecycle.frame().to_vec();
+        request.extend_from_slice(&(manifest.len() as u32).to_le_bytes());
+        request.extend_from_slice(&manifest);
+        request.extend_from_slice(&(script.len() as u32).to_le_bytes());
+        request.extend_from_slice(script.as_bytes());
+        Ok(request)
+    }
+
+    pub(super) async fn supervise_lifecycle(
+        snapshot: &super::broker_workspace::LifecycleSnapshot, script: &str,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> io::Result<(super::AppContainerCommandResult, Vec<super::broker_workspace::LifecycleChange>)> {
+        if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "AppContainer broker cancelled"));
+        }
+        let request = lifecycle_request(snapshot, script)?;
+        match supervise_broker_request(request, MAX_LIFECYCLE_REPLY, cancelled,
+            |reply| decode_lifecycle_reply(snapshot, reply)).await? {
+            BrokerReply::Lifecycle(output, changes) => Ok((output, changes)),
+            _ => Err(io::Error::other("Missing lifecycle result")),
+        }
+    }
+
     async fn supervise_broker_operation(operation: BrokerOperation,
         files: Option<&[super::broker_workspace::ApprovedFile<'_>]>, script: Option<&str>,
         cancelled: &std::sync::atomic::AtomicBool) -> io::Result<BrokerReply> {
+        if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "AppContainer broker cancelled"));
+        }
+        let max_response = match operation {
+            BrokerOperation::ExecuteSnapshot => MAX_EXEC_REPLY,
+            BrokerOperation::ExecuteAndPropose => MAX_PROPOSAL_REPLY,
+            _ => 256,
+        };
+        let request = broker_request_with_script(operation, files, script)?;
+        supervise_broker_request(request, max_response, cancelled,
+            |reply| decode_supervised_reply(operation, reply, files)).await
+    }
+
+    async fn supervise_broker_request(request: Vec<u8>, max_response: usize,
+        cancelled: &std::sync::atomic::AtomicBool,
+        decode: impl Fn(&[u8]) -> io::Result<BrokerReply>,
+    ) -> io::Result<BrokerReply> {
         use std::sync::atomic::Ordering;
         use std::time::{Duration, Instant};
         use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING};
         use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
         use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, PeekNamedPipe};
         use windows_sys::Win32::System::Threading::{GetExitCodeProcess, GetProcessId};
-        let max_response = match operation {
-            BrokerOperation::ExecuteSnapshot => MAX_EXEC_REPLY,
-            BrokerOperation::ExecuteAndPropose => MAX_PROPOSAL_REPLY,
-            _ => 256,
-        };
         let start = Instant::now();
         if cancelled.load(Ordering::Acquire) {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "AppContainer broker cancelled"));
         }
-        // Validate and serialize before starting a broker process.
-        let request = broker_request_with_script(operation, files, script)?;
+        // The request is already validated and serialized.
         let mut nonce = [0u8; 16];
         getrandom::fill(&mut nonce).map_err(|_| io::Error::other("Cannot generate diagnostic pipe identity"))?;
         let (job, process, pipe) = launch_pipe_broker(&hex::encode(nonce))?;
@@ -3836,7 +3941,7 @@ mod windows_appcontainer {
                     response.len() == length + 4
                 } else { false };
                 if complete {
-                    decoded = match decode_supervised_reply(operation, &response[4..], files) {
+                    decoded = match decode(&response[4..]) {
                         Ok(reply) => Some(reply),
                         Err(error) => break Err(error),
                     };
@@ -3857,7 +3962,8 @@ mod windows_appcontainer {
                 break match (code, decoded.take()) {
                     (0, Some(reply @ BrokerReply::Diagnostic(true))) |
                     (0, Some(reply @ BrokerReply::Execution(_))) |
-                    (0, Some(reply @ BrokerReply::Proposals(_, _))) => Ok(reply),
+                    (0, Some(reply @ BrokerReply::Proposals(_, _))) |
+                    (0, Some(reply @ BrokerReply::Lifecycle(_, _))) => Ok(reply),
                     (1, Some(BrokerReply::Diagnostic(false))) => Err(io::Error::other("AppContainer broker operation failed")),
                     _ => Err(io::Error::new(io::ErrorKind::InvalidData, "Broker exit status does not match reply")),
                 };
@@ -4370,9 +4476,17 @@ mod windows_appcontainer {
         }
 
         pub(super) fn capture_lifecycle_changes(
-            mut self, timeout: std::time::Duration,
+            self, timeout: std::time::Duration,
             original: &super::broker_workspace::LifecycleSnapshot,
         ) -> io::Result<(CapturedOutput, Vec<super::broker_workspace::LifecycleChange>)> {
+            let (output, modified) = self.capture_lifecycle_snapshot(timeout, original)?;
+            Ok((output, original.changes(modified)?))
+        }
+
+        fn capture_lifecycle_snapshot(
+            mut self, timeout: std::time::Duration,
+            original: &super::broker_workspace::LifecycleSnapshot,
+        ) -> io::Result<(CapturedOutput, super::broker_workspace::LifecycleSnapshot)> {
             let output = self.capture_inner(timeout)?;
             if output.exit_code != 0 || !self._profile.cleanup_safe || self.job.is_some() {
                 return Err(io::Error::other("Cannot export unsuccessful lifecycle execution"));
@@ -4383,7 +4497,7 @@ mod windows_appcontainer {
                 .ok_or_else(|| io::Error::other("Missing pinned private workspace"))?;
             super::broker_workspace::verify_native_handle(pinned, root, true)?;
             let modified = super::broker_workspace::read_lifecycle_root(root, &original.paths(), true)?;
-            Ok((output, original.changes(modified)?))
+            Ok((output, modified))
         }
 
         fn capture_inner(&mut self, timeout: std::time::Duration) -> io::Result<CapturedOutput> {
@@ -4925,7 +5039,7 @@ mod windows_appcontainer {
 
         #[test]
         fn typed_broker_frames_reject_unknown_version_operation_and_flags() {
-            for op in [BrokerOperation::SelfTest, BrokerOperation::StagedReadTest, BrokerOperation::TransferReadTest, BrokerOperation::VerifySnapshot, BrokerOperation::ExecuteSnapshot, BrokerOperation::ExecuteAndPropose] {
+            for op in [BrokerOperation::SelfTest, BrokerOperation::StagedReadTest, BrokerOperation::TransferReadTest, BrokerOperation::VerifySnapshot, BrokerOperation::ExecuteSnapshot, BrokerOperation::ExecuteAndPropose, BrokerOperation::ExecuteLifecycle] {
                 assert_eq!(BrokerOperation::parse(op.frame()).unwrap(), op);
             }
             let valid = BrokerOperation::SelfTest.frame();
