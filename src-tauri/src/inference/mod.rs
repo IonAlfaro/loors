@@ -285,6 +285,33 @@ pub fn load_model_profile_from(path: &Path, model_path: &str) -> ModelTuningProf
     profile
 }
 
+// Serialize the complete read/modify/write transaction using a stable lock file.
+fn lock_model_profiles(path: &Path) -> Result<fs::File, String> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| format!("Cannot create profiles directory: {e}"))?;
+    let name = path.file_name().ok_or("Invalid profiles filename")?;
+    let mut lock_name = name.to_os_string();
+    lock_name.push(".lock");
+    let lock_path = parent.join(lock_name);
+    match fs::symlink_metadata(&lock_path) {
+        Ok(meta) if !meta.is_file() => return Err("Invalid profiles lock file".into()),
+        Ok(_) => {},
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+        Err(e) => return Err(e.to_string()),
+    }
+    let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(&lock_path).map_err(|e| format!("Cannot open profiles lock: {e}"))?;
+    if !lock.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("Invalid profiles lock handle".into());
+    }
+    // Fail promptly rather than block a Tauri command indefinitely.
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(fs::TryLockError::WouldBlock) => Err("Model profiles are being saved by another operation. Try again.".into()),
+        Err(fs::TryLockError::Error(e)) => Err(format!("Cannot lock model profiles: {e}")),
+    }
+}
+
 pub fn save_model_profile_to(
     path: &Path,
     model_path: &str,
@@ -294,6 +321,7 @@ pub fn save_model_profile_to(
     if key.is_empty() {
         return Err("Ruta de modelo vacía al guardar perfil.".to_string());
     }
+    let _lock = lock_model_profiles(path)?;
     let mut map: HashMap<String, ModelTuningProfile> = match fs::read_to_string(path) {
         Ok(raw) => serde_json::from_str(&raw).map_err(|e| format!("Invalid model profiles JSON: {e}"))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
@@ -307,10 +335,6 @@ pub fn save_model_profile_to(
         normalized.flash_attn = true;
     }
     map.insert(key, normalized);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Error creando carpeta de perfiles: {e}"))?;
-    }
     let json_str = serde_json::to_string_pretty(&map)
         .map_err(|e| format!("Error serializando perfiles de modelo: {e}"))?;
     use std::io::Write;
@@ -525,6 +549,22 @@ mod tests {
         assert_eq!(load_model_profile_from(&profiles, second.to_str().unwrap()).context_size, 16384);
         assert_eq!(load_model_profile_from(&profiles, other.to_str().unwrap()).context_size, 0);
         assert!(fs::read_to_string(&profiles).unwrap().contains("\"model-00001-of-00002.gguf\""));
+    }
+
+    #[test]
+    fn profile_writes_respect_lock_and_preserve_existing_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.json");
+        let profile = ModelTuningProfile { context_size: 4096, ..Default::default() };
+        save_model_profile_to(&path, "first.gguf", &profile).unwrap();
+        let original = fs::read(&path).unwrap();
+        let lock = lock_model_profiles(&path).unwrap();
+        assert!(save_model_profile_to(&path, "second.gguf", &profile).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        drop(lock);
+        save_model_profile_to(&path, "second.gguf", &profile).unwrap();
+        assert_eq!(load_model_profile_from(&path, "first.gguf").context_size, 4096);
+        assert_eq!(load_model_profile_from(&path, "second.gguf").context_size, 4096);
     }
 
     #[test]
