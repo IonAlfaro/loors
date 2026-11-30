@@ -705,7 +705,7 @@ impl Drop for ProcessGroupGuard {
 #[cfg(any(windows, test))]
 #[allow(dead_code)]
 mod broker_workspace {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::io::{self, Write};
     use std::path::Path;
 
@@ -751,11 +751,23 @@ mod broker_workspace {
         if files.len() > MAX_FILES { return Err(invalid()); }
         let mut total = 0usize;
         let mut names = HashSet::new();
+        let mut directories = HashMap::<String, &str>::new();
         for file in files {
             if file.bytes.len() > MAX_FILE_BYTES { return Err(invalid()); }
             total = total.checked_add(file.bytes.len()).ok_or_else(invalid)?;
             if total > MAX_TOTAL_BYTES || !names.insert(validate_path(file.relative)?) {
                 return Err(invalid());
+            }
+            // Reject inconsistent directory spelling, not just duplicate
+            // filenames. Windows and case-sensitive test hosts must stage
+            // the same directory structure.
+            let mut prefix = file.relative;
+            while let Some((parent, _)) = prefix.rsplit_once('/') {
+                let key = parent.to_ascii_lowercase();
+                if let Some(previous) = directories.insert(key, parent) {
+                    if previous != parent { return Err(invalid()); }
+                }
+                prefix = parent;
             }
         }
         for name in &names {
@@ -821,7 +833,7 @@ mod broker_workspace {
                 assert!(validate_path(path).is_err(), "{path}");
             }
             assert_eq!(validate_path("src/Main.rs").unwrap(), "src/main.rs");
-            for paths in [["src/A.rs", "SRC/a.rs"], ["src", "src/a.rs"]] {
+            for paths in [["src/A.rs", "SRC/a.rs"], ["src/A.rs", "SRC/b.rs"], ["src", "src/a.rs"]] {
                 let files = paths.map(|relative| ApprovedFile { relative, bytes: b"x" });
                 assert!(validate(&files).is_err());
             }
@@ -1420,6 +1432,26 @@ mod windows_appcontainer {
             let result = child.workspace().unwrap().join("result.txt");
             assert_eq!(std::fs::read_to_string(result).unwrap().trim(), "isolated");
             assert_eq!(std::fs::read_to_string(original).unwrap(), "original");
+        }
+
+        #[test]
+        #[ignore = "requires a Windows user profile with AppContainer support"]
+        fn contained_process_reads_only_staged_input_and_changes_private_copy() {
+            let original = tempfile::tempdir().unwrap();
+            let source = original.path().join("input.txt");
+            std::fs::write(&source, b"approved-input").unwrap();
+            let bytes = std::fs::read(&source).unwrap();
+            let files = [super::super::broker_workspace::ApprovedFile {
+                relative: "src/input.txt", bytes: &bytes,
+            }];
+            let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot")).join("System32");
+            let cmd = system.join("cmd.exe");
+            let child = ContainedProcess::launch_with_staged_files(&cmd,
+                r#"cmd.exe /d /c "type src\input.txt&&echo changed>src\input.txt""#, &files).unwrap();
+            let output = child.capture(std::time::Duration::from_secs(15)).unwrap();
+            assert_eq!(output.exit_code, 0);
+            assert_eq!(output.stdout, b"approved-input");
+            assert_eq!(std::fs::read(source).unwrap(), b"approved-input");
         }
 
         #[test]
