@@ -587,16 +587,48 @@ fn encode_session_storage(path: &Path, json: &[u8]) -> Result<Vec<u8>, String> {
     Ok(json.to_vec())
 }
 
+// A key is reused only for a single storage operation, never globally.
+#[derive(Default)]
+struct SessionReadKey {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    value: Option<Result<[u8; 32], String>>,
+}
+
+impl SessionReadKey {
+    fn error(&self) -> Option<String> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(Err(error)) = &self.value { return Some(error.clone()); }
+        None
+    }
+}
+
+impl Drop for SessionReadKey {
+    fn drop(&mut self) {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(Ok(key)) = &mut self.value {
+            for byte in key { unsafe { std::ptr::write_volatile(byte, 0) }; }
+        }
+    }
+}
+
 fn decode_session_storage(path: &Path, raw: Vec<u8>) -> Result<Vec<u8>, String> {
+    decode_session_storage_with_key(path, raw, &mut SessionReadKey::default())
+}
+
+fn decode_session_storage_with_key(path: &Path, raw: Vec<u8>, cache: &mut SessionReadKey) -> Result<Vec<u8>, String> {
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let _ = cache;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if raw.starts_with(storage_crypto::MAGIC) {
         let dir = path.parent().ok_or("Invalid session path")?;
         let binding = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid session filename")?;
-        #[cfg(target_os = "macos")]
-        let key = storage_crypto::macos_key(dir, false)?;
-        #[cfg(target_os = "linux")]
-        let key = storage_crypto::linux_key(dir, false)?;
-        return storage_crypto::open(&key, binding, &raw);
+        let key = cache.value.get_or_insert_with(|| {
+            #[cfg(target_os = "macos")]
+            { storage_crypto::macos_key(dir, false) }
+            #[cfg(target_os = "linux")]
+            { storage_crypto::linux_key(dir, false) }
+        }).as_ref().map_err(Clone::clone)?;
+        return storage_crypto::open(key, binding, &raw);
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let _ = path;
@@ -714,6 +746,10 @@ fn read_session_file(path: &Path) -> Result<AgentSession, String> {
 }
 
 fn read_session_storage(path: &Path, backup: bool) -> Result<AgentSession, String> {
+    read_session_storage_with_key(path, backup, &mut SessionReadKey::default())
+}
+
+fn read_session_storage_with_key(path: &Path, backup: bool, cache: &mut SessionReadKey) -> Result<AgentSession, String> {
     use std::io::Read;
     validate_session_directory(path.parent().ok_or("Invalid session path")?)?;
     let mut options = fs::OpenOptions::new();
@@ -726,7 +762,7 @@ fn read_session_storage(path: &Path, backup: bool) -> Result<AgentSession, Strin
     let mut raw = Vec::new();
     file.take(MAX_SESSION_STORAGE_BYTES as u64 + 1).read_to_end(&mut raw).map_err(|_| "Session read failed")?;
     if raw.len() > MAX_SESSION_STORAGE_BYTES { return Err("Session exceeds size limit".into()); }
-    let raw = decode_session_storage(path, raw)?;
+    let raw = decode_session_storage_with_key(path, raw, cache)?;
     if raw.len() > MAX_SESSION_BYTES { return Err("Session exceeds size limit".into()); }
     let session: AgentSession = serde_json::from_slice(&raw).map_err(|_| "Invalid session JSON")?;
     let dir = path.parent().ok_or("Invalid session path")?;
@@ -736,17 +772,32 @@ fn read_session_storage(path: &Path, backup: bool) -> Result<AgentSession, Strin
     Ok(session)
 }
 
+#[cfg(test)]
 pub fn list_sessions_in(dir: &Path) -> Vec<AgentSessionSummary> {
-    if validate_session_directory(dir).is_err() { return Vec::new(); }
-    let Ok(entries) = fs::read_dir(dir) else { return Vec::new(); };
+    list_sessions_checked(dir).unwrap_or_default()
+}
+
+pub fn list_sessions_checked(dir: &Path) -> Result<Vec<AgentSessionSummary>, String> {
+    match fs::symlink_metadata(dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err("Cannot inspect session directory".into()),
+        Ok(_) => validate_session_directory(dir)?,
+    }
+    let entries = fs::read_dir(dir).map_err(|_| "Cannot list sessions")?;
     let mut list = Vec::new();
-    for entry in entries.flatten().take(4096) {
+    let mut cache = SessionReadKey::default();
+    for entry in entries.flatten().take(16384) {
+        if list.len() >= 4096 { break; }
         let p = entry.path();
         if p.extension().and_then(|e| e.to_str()) != Some("json") { continue; }
-        let (session, recovery_available) = match read_session_file(&p) {
+        let (session, recovery_available) = match read_session_storage_with_key(&p, false, &mut cache) {
             Ok(session) => (Ok(session), false),
-            Err(_) => (read_session_storage(&p.with_extension("backup"), true), true),
+            Err(_) => {
+                if let Some(error) = cache.error() { return Err(error); }
+                (read_session_storage_with_key(&p.with_extension("backup"), true, &mut cache), true)
+            },
         };
+        if let Some(error) = cache.error() { return Err(error); }
         if let Ok(sess) = session {
             list.push(AgentSessionSummary {
                 id: sess.id, title: sess.title, workspace: sess.workspace,
@@ -757,7 +808,7 @@ pub fn list_sessions_in(dir: &Path) -> Vec<AgentSessionSummary> {
         }
     }
     list.sort_by_key(|a| (std::cmp::Reverse(a.pinned), std::cmp::Reverse(a.updated_at)));
-    list
+    Ok(list)
 }
 
 pub fn load_session_in(dir: &Path, id: &str) -> Result<AgentSession, String> {

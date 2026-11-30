@@ -138,7 +138,7 @@ pub fn run_appcontainer_broker_request(argument: Option<&std::ffi::OsStr>) -> i3
 
 use agent_chat::{
     clear_workspace_memory_file as do_clear_workspace_memory_file, delete_session_in,
-    list_sessions_in, load_session_in, recover_session_in, read_workspace_memory_files as do_read_workspace_memory_files,
+    list_sessions_checked, load_session_in, recover_session_in, read_workspace_memory_files as do_read_workspace_memory_files,
     run_agent_turn as do_run_agent_turn, save_session_in, sessions_dir, undo_tool_call_in_dir,
     AgentChatState, AgentSession, AgentSessionSummary, PermissionDecision, QuestionDecision,
     WorkspaceMemoryFileInfo,
@@ -1176,8 +1176,9 @@ fn stop_telegram_trigger(triggers: State<'_, TriggerManager>) -> Result<(), Stri
 }
 
 #[tauri::command]
-fn list_agent_sessions() -> Vec<AgentSessionSummary> {
-    list_sessions_in(&sessions_dir())
+async fn list_agent_sessions() -> Result<Vec<AgentSessionSummary>, String> {
+    tokio::task::spawn_blocking(|| list_sessions_checked(&sessions_dir()))
+        .await.map_err(|_| "Session listing worker failed".to_string())?
 }
 
 #[tauri::command]

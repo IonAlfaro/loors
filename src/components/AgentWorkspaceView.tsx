@@ -448,7 +448,9 @@ export function AgentWorkspaceView() {
           }
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (request === sessionRefresh.current) setError(String(err));
+      });
   }, [registerProject]);
 
   const [cloudProviders, setCloudProviders] = useState<CloudProviderConfig[]>([]);
