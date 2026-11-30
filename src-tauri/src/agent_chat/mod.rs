@@ -930,6 +930,16 @@ pub async fn run_agent_turn<F>(
 where
     F: Fn(AgentChatEvent) + Send + Sync + 'static,
 {
+    if crate::tools::commands::isolated_tools_required() {
+        let root = crate::tools::workspace_root(&session.workspace)?;
+        session.workspace = root.to_str().ok_or("Authorized workspace is not valid UTF-8")?.to_owned();
+        // These features use separate file discovery or attachment readers.
+        // Until audited, reject them rather than reading outside the project.
+        if session.use_rag || !session.enabled_skills.is_empty() || !session.pinned_files.is_empty()
+            || !attachments.is_empty() || session.messages.iter().any(|m| !m.attachments.is_empty()) {
+            return Err("RAG, skills, pinned files and attachments are disabled in isolated tools mode".into());
+        }
+    }
     let budget = HarnessBudget::resolve(session.agent_limits.unwrap_or_default());
     let turn = state.begin_turn(&session.id, budget)?;
     struct TurnGuard<'a>(&'a AgentChatState, String);
@@ -3689,6 +3699,9 @@ pub fn undo_tool_call_in_dir(
     message_id: &str,
     call_id: &str,
 ) -> Result<AgentSession, String> {
+    if crate::tools::commands::isolated_tools_required() {
+        return Err("Undo disabled by isolated tools policy pending safe snapshot validation".into());
+    }
     let mut session = load_session_in(dir, session_id)?;
     let ws = session.workspace.clone();
     let msg = session
@@ -3731,6 +3744,7 @@ pub fn undo_tool_call_in_dir(
 }
 
 pub fn read_workspace_memory_files(workspace: &str) -> Vec<WorkspaceMemoryFileInfo> {
+    if crate::tools::commands::isolated_tools_required() { return Vec::new(); }
     let base = if workspace.trim().is_empty() || workspace == "." {
         std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
     } else {
@@ -3772,6 +3786,7 @@ pub fn read_workspace_memory_files(workspace: &str) -> Vec<WorkspaceMemoryFileIn
 }
 
 pub fn clear_workspace_memory_file(workspace: &str, rel_path: &str) -> Result<(), String> {
+    if crate::tools::commands::isolated_tools_required() { return Err("Direct memory editing disabled by isolated tools policy".into()); }
     let (abs, _) = capture_file_state(workspace, rel_path)?;
     if abs.exists() {
         fs::write(&abs, "").map_err(|e| format!("Error vaciando '{rel_path}': {e}"))?;
