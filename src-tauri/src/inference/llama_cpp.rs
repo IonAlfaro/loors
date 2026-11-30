@@ -722,9 +722,7 @@ impl LlamaCppManager {
 
         // Capability discovery is read-only and can be cancelled before the old
         // runtime is disturbed.
-        let capabilities = if slots == Some(0) || config.gpu_layers < 0 {
-            wait_or_cancel(runtime_capabilities(&config.binary_path), cancel).await?
-        } else { RuntimeCapabilities::default() };
+        let capabilities = wait_or_cancel(runtime_capabilities(&config.binary_path), cancel).await?;
         let shared_context = slots == Some(0) && capabilities.unified_context;
         let gpu_args = gpu_layer_args(config.gpu_layers, &capabilities)?;
         let mut guard = self.active.lock().await;
@@ -1586,16 +1584,30 @@ struct RuntimeCapabilities {
 }
 
 fn parse_runtime_capabilities(help: &str) -> RuntimeCapabilities {
-    let has_flag = |flag: &str| help.split_whitespace()
-        .any(|word| word.trim_end_matches(',') == flag);
-    RuntimeCapabilities {
-        unified_context: has_flag("--kv-unified"),
-        auto_gpu_layers: help.lines().any(|line| {
-            line.split_whitespace().any(|word| word.trim_end_matches(',') == "--n-gpu-layers")
-                && line.contains("auto") && line.contains("all")
-        }),
-        fit: has_flag("--fit"),
+    let mut caps = RuntimeCapabilities::default();
+    let mut gpu_option = false;
+    let (mut mentions_auto, mut mentions_all) = (false, false);
+    for line in help.lines() {
+        let line = line.trim_start();
+        if line.starts_with('-') {
+            let has_flag = |flag: &str| line.split_whitespace()
+                .take_while(|word| word.starts_with('-'))
+                .any(|word| word.trim_end_matches(',') == flag);
+            caps.unified_context |= has_flag("--kv-unified");
+            caps.fit |= has_flag("--fit");
+            gpu_option = has_flag("--n-gpu-layers") || has_flag("--gpu-layers") || has_flag("-ngl");
+            mentions_auto = false;
+            mentions_all = false;
+        }
+        if gpu_option {
+            for word in line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+                mentions_auto |= word == "auto";
+                mentions_all |= word == "all";
+            }
+            caps.auto_gpu_layers |= mentions_auto && mentions_all;
+        }
     }
+    caps
 }
 
 // Automatic GPU mode may recover from a failed default-sized compute
@@ -1621,8 +1633,11 @@ fn gpu_layer_args(layers: i32, caps: &RuntimeCapabilities) -> Result<Vec<String>
         _ => return Err("Invalid GPU layer setting".into()),
     };
     let mut args = vec!["--n-gpu-layers".to_owned(), value];
-    if layers == super::GPU_LAYERS_AUTO && caps.auto_gpu_layers && caps.fit {
-        args.extend(["--fit".to_owned(), "on".to_owned()]);
+    if caps.fit {
+        // Upstream defaults to fitting unset parameters. In explicit GPU
+        // modes, do not allow that mechanism to change the requested setup.
+        let fit = if layers == super::GPU_LAYERS_AUTO { "on" } else { "off" };
+        args.extend(["--fit".to_owned(), fit.to_owned()]);
     }
     Ok(args)
 }
@@ -1631,13 +1646,26 @@ async fn runtime_capabilities(binary: &str) -> RuntimeCapabilities {
     let mut command = Command::new(binary);
     #[cfg(target_os = "windows")]
     command.creation_flags(0x0800_0000);
-    command.arg("--help").kill_on_drop(true);
-    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(5), command.output()).await else {
+    use tokio::io::AsyncReadExt;
+    const MAX_HELP_BYTES: u64 = 512 * 1024;
+    command.arg("--help").stdin(Stdio::null()).stdout(Stdio::piped())
+        .stderr(Stdio::piped()).kill_on_drop(true);
+    let Ok(mut child) = command.spawn() else { return RuntimeCapabilities::default(); };
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         return RuntimeCapabilities::default();
     };
-    if !output.status.success() { return RuntimeCapabilities::default(); }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut stdout = stdout.take(MAX_HELP_BYTES + 1);
+    let mut stderr = stderr.take(MAX_HELP_BYTES + 1);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::try_join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err), child.wait())
+    }).await;
+    let Ok(Ok((_, _, status))) = result else { return RuntimeCapabilities::default(); };
+    if !status.success() || out.len() as u64 > MAX_HELP_BYTES || err.len() as u64 > MAX_HELP_BYTES {
+        return RuntimeCapabilities::default();
+    }
+    let stdout = String::from_utf8_lossy(&out);
+    let stderr = String::from_utf8_lossy(&err);
     parse_runtime_capabilities(&format!("{stdout}\n{stderr}"))
 }
 
@@ -1712,12 +1740,25 @@ mod tests {
         let caps = parse_runtime_capabilities("-ngl, --n-gpu-layers N  exact number, 'auto', or 'all'\n-fit, --fit [on|off]\n--kv-unified");
         assert!(caps.unified_context);
         assert_eq!(gpu_layer_args(-2, &caps).unwrap(), vec!["--n-gpu-layers", "auto", "--fit", "on"]);
-        assert_eq!(gpu_layer_args(-1, &caps).unwrap(), vec!["--n-gpu-layers", "all"]);
-        assert_eq!(gpu_layer_args(0, &caps).unwrap(), vec!["--n-gpu-layers", "0"]);
-        assert_eq!(gpu_layer_args(24, &caps).unwrap(), vec!["--n-gpu-layers", "24"]);
+        assert_eq!(gpu_layer_args(-1, &caps).unwrap(), vec!["--n-gpu-layers", "all", "--fit", "off"]);
+        assert_eq!(gpu_layer_args(0, &caps).unwrap(), vec!["--n-gpu-layers", "0", "--fit", "off"]);
+        assert_eq!(gpu_layer_args(24, &caps).unwrap(), vec!["--n-gpu-layers", "24", "--fit", "off"]);
         let legacy = parse_runtime_capabilities("--n-gpu-layers N\n--fit-ctx N");
         assert_eq!(gpu_layer_args(-2, &legacy).unwrap(), vec!["--n-gpu-layers", "-1"]);
         assert!(gpu_layer_args(-3, &caps).is_err());
+    }
+
+    #[test]
+    fn runtime_capabilities_handle_wrapped_help_and_ignore_unrelated_options() {
+        let wrapped = parse_runtime_capabilities(
+            "-ngl, --gpu-layers, --n-gpu-layers N\n    maximum GPU layers: 'auto',\n    or 'all'\n-fit, --fit [on|off]\n--kv-unified");
+        assert!(wrapped.auto_gpu_layers && wrapped.fit && wrapped.unified_context);
+        let unrelated = parse_runtime_capabilities(
+            "--n-gpu-layers N\n    maximum GPU layers\n--other auto all\n--fit-ctx N");
+        assert!(!unrelated.auto_gpu_layers && !unrelated.fit);
+        let alias = parse_runtime_capabilities("--gpu-layers N  auto or all\n--fit [on|off]");
+        assert!(alias.auto_gpu_layers && alias.fit);
+        assert_eq!(gpu_layer_args(8, &unrelated).unwrap(), vec!["--n-gpu-layers", "8"]);
     }
 
     #[test]
