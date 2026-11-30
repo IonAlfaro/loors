@@ -4918,6 +4918,58 @@ impl PendingAppContainerChanges {
     pub(crate) fn changed_paths(&self) -> Vec<&str> {
         self.proposals.iter().map(|proposal| proposal.relative.as_str()).collect()
     }
+
+    // Borrow the exact before/after bytes for review, not a reconstruction
+    // from stdout or a mutable path supplied by the UI.
+    pub(crate) fn review(&self, relative: &str) -> Option<(&[u8], &[u8])> {
+        let proposal = self.proposals.iter().find(|p| p.relative == relative)?;
+        let before = self.original.files().into_iter()
+            .find(|f| f.relative == relative)?;
+        Some((before.bytes, &proposal.replacement))
+    }
+
+    // Intentionally apply one file at a time: a multi-file in-place write
+    // is not a crash-atomic transaction. No IPC exposure and no auto-apply.
+    // The caller must supply a trusted, explicit confirmation callback.
+    pub(crate) fn apply_one(&mut self, relative: &str,
+        cancelled: &std::sync::atomic::AtomicBool,
+        approve: impl FnOnce(&std::path::Path, &[u8], &[u8]) -> bool,
+    ) -> std::io::Result<std::path::PathBuf> {
+        let base = dirs::data_local_dir()
+            .ok_or_else(|| std::io::Error::other("Local application data unavailable"))?;
+        self.apply_one_in(&base, relative, cancelled, approve)
+    }
+
+    fn apply_one_in(&mut self, base: &std::path::Path, relative: &str,
+        cancelled: &std::sync::atomic::AtomicBool,
+        approve: impl FnOnce(&std::path::Path, &[u8], &[u8]) -> bool,
+    ) -> std::io::Result<std::path::PathBuf> {
+        use std::io::{Error, ErrorKind};
+        use std::sync::atomic::Ordering;
+        let interrupted = || Error::new(ErrorKind::Interrupted, "Proposal application cancelled");
+        if cancelled.load(Ordering::Acquire) { return Err(interrupted()); }
+        let index = self.proposals.iter().position(|p| p.relative == relative)
+            .ok_or_else(|| Error::new(ErrorKind::NotFound, "No pending proposal for this file"))?;
+        let (before, after) = self.review(relative)
+            .ok_or_else(|| Error::other("Missing approved original"))?;
+        broker_workspace::verify_native_handle(&self.pinned_root, &self.project, true)?;
+        // The confirmation receives both complete byte sequences and the
+        // exact canonical target. A display layer must render them safely.
+        if !approve(&self.project.join(relative), before, after) {
+            return Err(Error::new(ErrorKind::PermissionDenied, "Replacement not approved"));
+        }
+        if cancelled.load(Ordering::Acquire) { return Err(interrupted()); }
+        let (recovery, _handles) = broker_workspace::prepare_recovery_directory(base, &self.project)?;
+        if cancelled.load(Ordering::Acquire) { return Err(interrupted()); }
+        // Once the synchronous journal/write operation starts it must
+        // finish or roll back. Never interrupt a partially written file.
+        let journal = broker_workspace::apply_pinned_replacement(
+            &self.project, Some(&self.pinned_root), &recovery, &self.original,
+            &self.proposals[index])?
+            .ok_or_else(|| Error::other("Unexpected empty replacement"))?;
+        self.proposals.remove(index);
+        Ok(journal)
+    }
 }
 
 // This is an internal backend operation, not a frontend IPC command.
@@ -4979,6 +5031,68 @@ mod broker_supervisor_tests {
             (Some(0), b"{\"version\":1,\"ok\":true}\nextra".as_slice()),
         ] {
             assert_eq!(validate(code, bytes).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pending_replacement_requires_review_and_journals_before_apply() {
+        use super::*;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let outer = tempfile::tempdir().unwrap();
+        let project = outer.path().join("project");
+        let base = outer.path().join("data");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir(&base).unwrap();
+        let path = project.join("a.txt");
+        std::fs::write(&path, b"before").unwrap();
+        let project = project.canonicalize().unwrap();
+        let original = broker_workspace::read_approved(&project, &["a.txt"]).unwrap();
+        let wire = broker_workspace::encode_wire(&[broker_workspace::ApprovedFile {
+            relative: "a.txt", bytes: b"after",
+        }]).unwrap();
+        let proposals = broker_workspace::proposals_from_wire(&original.files(), &wire).unwrap();
+        let pinned_root = broker_workspace::open_native_directory(&project).unwrap();
+        let mut pending = PendingAppContainerChanges {
+            output: AppContainerCommandResult {
+                exit_code: 0, stdout: Vec::new(), stderr: Vec::new(),
+                stdout_truncated: false, stderr_truncated: false,
+            },
+            project, pinned_root, original, proposals,
+        };
+        let cancelled = AtomicBool::new(false);
+        assert!(pending.apply_one_in(&base, "missing.txt", &cancelled, |_,_,_| panic!("unknown file")).is_err());
+        let denied = pending.apply_one_in(&base, "a.txt", &cancelled, |target, before, after| {
+            assert_eq!(target, pending_path(&path));
+            assert_eq!(before, b"before");
+            assert_eq!(after, b"after");
+            false
+        }).unwrap_err();
+        assert_eq!(denied.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(!base.join("loors").exists());
+        assert_eq!(std::fs::read(&path).unwrap(), b"before");
+        let interrupted = pending.apply_one_in(&base, "a.txt", &cancelled, |_,_,_| {
+            cancelled.store(true, Ordering::Release);
+            true
+        }).unwrap_err();
+        assert_eq!(interrupted.kind(), std::io::ErrorKind::Interrupted);
+        cancelled.store(false, Ordering::Release);
+        // Changes made while reviewing invalidate the pending replacement.
+        assert!(pending.apply_one_in(&base, "a.txt", &cancelled, |_,_,_| {
+            std::fs::write(&path, b"user edit").unwrap();
+            true
+        }).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"user edit");
+        assert_eq!(pending.changed_paths(), vec!["a.txt"]);
+        std::fs::write(&path, b"before").unwrap();
+        let journal = pending.apply_one_in(&base, "a.txt", &cancelled, |_,_,_| true).unwrap();
+        assert!(journal.is_file());
+        assert_eq!(std::fs::read(&path).unwrap(), b"after");
+        assert!(pending.changed_paths().is_empty());
+        assert!(pending.apply_one_in(&base, "a.txt", &cancelled, |_,_,_| panic!("already applied")).is_err());
+
+        fn pending_path(path: &std::path::Path) -> std::path::PathBuf {
+            path.parent().unwrap().canonicalize().unwrap().join(path.file_name().unwrap())
         }
     }
 
