@@ -1436,9 +1436,9 @@ impl LlamaCppManager {
                     return Err("llama-server reported an error during generation".into());
                 }
                 if let Some(t) = parsed.get("timings") {
-                    tokens_per_second = t.get("predicted_per_second").and_then(Value::as_f64).or(tokens_per_second);
-                    prefill_ms = t.get("prompt_ms").and_then(Value::as_f64).or(prefill_ms);
-                    generation_ms = t.get("predicted_ms").and_then(Value::as_f64).or(generation_ms);
+                    tokens_per_second = valid_timing(t.get("predicted_per_second")).or(tokens_per_second);
+                    prefill_ms = valid_timing(t.get("prompt_ms")).or(prefill_ms);
+                    generation_ms = valid_timing(t.get("predicted_ms")).or(generation_ms);
                 }
                 prompt_tokens = parsed.get("usage").and_then(|u| u.get("prompt_tokens")).and_then(Value::as_u64).or(prompt_tokens);
                 let Some(choice0) = parsed.get("choices").and_then(|c| c.get(0)) else {
@@ -1541,6 +1541,22 @@ impl LlamaCppManager {
             finish_reason,
         })
     }
+}
+
+// Ignore invalid runtime measurements instead of replacing a valid sample.
+fn valid_timing(value: Option<&Value>) -> Option<f64> {
+    value.and_then(Value::as_f64).filter(|n| n.is_finite() && *n >= 0.0)
+}
+
+#[cfg(test)]
+#[test]
+fn runtime_timing_rejects_invalid_values() {
+    assert_eq!(valid_timing(Some(&serde_json::json!(12.5))), Some(12.5));
+    assert_eq!(valid_timing(Some(&serde_json::json!(0))), Some(0.0));
+    assert_eq!(valid_timing(Some(&serde_json::json!(-1))), None);
+    assert_eq!(valid_timing(Some(&serde_json::json!("12.5"))), None);
+    assert_eq!(valid_timing(Some(&Value::Null)), None);
+    assert_eq!(valid_timing(None), None);
 }
 
 // Tokenizer endpoints are auxiliary, not a reason to accept unbounded
