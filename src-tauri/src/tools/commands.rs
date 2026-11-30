@@ -926,6 +926,27 @@ mod broker_workspace {
         Ok(proposals)
     }
 
+    // The broker returns changed file bytes, not authority to write a path
+    // or a claimed original digest. Reconstruct proposals using the exact
+    // snapshot retained by the supervisor.
+    pub(super) fn proposals_from_wire(original: &[ApprovedFile<'_>], wire: &[u8])
+        -> io::Result<Vec<ProposedReplacement>> {
+        validate(original)?;
+        let modified = decode_wire(wire)?;
+        let mut proposals = Vec::new();
+        for file in modified.files() {
+            let before = original.iter().find(|entry| entry.relative == file.relative)
+                .ok_or_else(invalid)?;
+            if before.bytes == file.bytes { return Err(invalid()); }
+            proposals.push(ProposedReplacement {
+                relative: file.relative.to_owned(),
+                original_sha256: digest(before.bytes),
+                replacement: file.bytes.to_vec(),
+            });
+        }
+        Ok(proposals)
+    }
+
     // Preflight only. The eventual writer must recheck the original bytes
     // under an exclusive write protocol, not rely on this check alone.
     pub(super) fn verify_originals(
@@ -2906,6 +2927,7 @@ mod windows_appcontainer {
         TransferReadTest,
         VerifySnapshot,
         ExecuteSnapshot,
+        ExecuteAndPropose,
     }
 
     impl BrokerOperation {
@@ -2916,6 +2938,7 @@ mod windows_appcontainer {
                 Self::TransferReadTest => 3,
                 Self::VerifySnapshot => 4,
                 Self::ExecuteSnapshot => 5,
+                Self::ExecuteAndPropose => 6,
             }, 0, 0]
         }
 
@@ -2926,19 +2949,24 @@ mod windows_appcontainer {
                 [b'L', b'O', b'O', b'R', 1, 3, 0, 0] => Ok(Self::TransferReadTest),
                 [b'L', b'O', b'O', b'R', 1, 4, 0, 0] => Ok(Self::VerifySnapshot),
                 [b'L', b'O', b'O', b'R', 1, 5, 0, 0] => Ok(Self::ExecuteSnapshot),
+                [b'L', b'O', b'O', b'R', 1, 6, 0, 0] => Ok(Self::ExecuteAndPropose),
                 _ => Err(io::Error::new(io::ErrorKind::InvalidData, "Unknown broker request")),
             }
         }
 
         fn requires_manifest(self) -> bool {
-            matches!(self, Self::TransferReadTest | Self::VerifySnapshot | Self::ExecuteSnapshot)
+            matches!(self, Self::TransferReadTest | Self::VerifySnapshot | Self::ExecuteSnapshot | Self::ExecuteAndPropose)
+        }
+
+        fn requires_script(self) -> bool {
+            matches!(self, Self::ExecuteSnapshot | Self::ExecuteAndPropose)
         }
 
         fn run(self) -> io::Result<()> {
             match self {
                 Self::SelfTest => super::windows_appcontainer_self_test(),
                 Self::StagedReadTest => staged_read_test(),
-                Self::TransferReadTest | Self::VerifySnapshot | Self::ExecuteSnapshot => Err(io::Error::other("Missing transferred manifest")),
+                Self::TransferReadTest | Self::VerifySnapshot | Self::ExecuteSnapshot | Self::ExecuteAndPropose => Err(io::Error::other("Missing transferred manifest")),
             }
         }
     }
@@ -2985,6 +3013,7 @@ mod windows_appcontainer {
 
     const MAX_SCRIPT_BYTES: usize = 8192;
     const MAX_EXEC_REPLY: usize = 20 + 2 * CAPTURE_LIMIT;
+    const MAX_PROPOSAL_REPLY: usize = MAX_EXEC_REPLY + 4 + super::broker_workspace::MAX_WIRE_BYTES;
 
     pub(super) fn isolated_script_line(script: &str) -> io::Result<String> {
         use base64::{engine::general_purpose::STANDARD, Engine};
@@ -3020,9 +3049,51 @@ mod windows_appcontainer {
         Ok(reply)
     }
 
+    fn execute_and_propose(snapshot: &super::broker_workspace::ApprovedSnapshot, script: &str)
+        -> io::Result<Vec<u8>> {
+        let files = snapshot.files();
+        if files.is_empty() { return Err(io::Error::other("Empty execution snapshot")); }
+        let line = isolated_script_line(script)?;
+        let (output, proposals) = ContainedProcess::launch_with_staged_files(
+            &native_powershell()?, &line, &files)?
+            .capture_with_proposals(std::time::Duration::from_secs(15), snapshot)?;
+        let changed: Vec<_> = proposals.iter().map(|p| super::broker_workspace::ApprovedFile {
+            relative: &p.relative, bytes: &p.replacement,
+        }).collect();
+        let wire = super::broker_workspace::encode_wire(&changed)?;
+        let mut reply = encode_execution_reply(&output)?;
+        reply.extend_from_slice(&(wire.len() as u32).to_le_bytes());
+        reply.extend_from_slice(&wire);
+        Ok(reply)
+    }
+
     enum BrokerReply {
         Diagnostic(bool),
         Execution(super::AppContainerCommandResult),
+        Proposals(super::AppContainerCommandResult, Vec<super::broker_workspace::ProposedReplacement>),
+    }
+
+    fn decode_supervised_reply(operation: BrokerOperation, reply: &[u8],
+        original: Option<&[super::broker_workspace::ApprovedFile<'_>]>) -> io::Result<BrokerReply> {
+        if operation != BrokerOperation::ExecuteAndPropose || reply == b"{\"version\":1,\"ok\":false}\n" {
+            return decode_broker_reply(operation, reply);
+        }
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid broker proposal response");
+        if reply.len() < 24 || reply.len() > MAX_PROPOSAL_REPLY { return Err(invalid()); }
+        let out = u32::from_le_bytes(reply[12..16].try_into().map_err(|_| invalid())?) as usize;
+        let err = u32::from_le_bytes(reply[16..20].try_into().map_err(|_| invalid())?) as usize;
+        if out > CAPTURE_LIMIT || err > CAPTURE_LIMIT { return Err(invalid()); }
+        let end = 20 + out + err;
+        if reply.len() < end + 4 { return Err(invalid()); }
+        let BrokerReply::Execution(output) = decode_broker_reply(BrokerOperation::ExecuteSnapshot, &reply[..end])?
+            else { return Err(invalid()); };
+        if output.exit_code != 0 { return Err(invalid()); }
+        let length = u32::from_le_bytes(reply[end..end+4].try_into().map_err(|_| invalid())?) as usize;
+        if length > super::broker_workspace::MAX_WIRE_BYTES || reply.len() - end - 4 != length {
+            return Err(invalid());
+        }
+        let proposals = super::broker_workspace::proposals_from_wire(original.ok_or_else(invalid)?, &reply[end+4..])?;
+        Ok(BrokerReply::Proposals(output, proposals))
     }
 
     fn decode_broker_reply(operation: BrokerOperation, reply: &[u8]) -> io::Result<BrokerReply> {
@@ -3078,7 +3149,7 @@ mod windows_appcontainer {
             let mut manifest = vec![0u8; length];
             if pipe.read_exact(&mut manifest).is_err() { return 2; }
             super::broker_workspace::decode_wire(&manifest).and_then(|snapshot| {
-                if operation == BrokerOperation::ExecuteSnapshot {
+                if operation.requires_script() {
                     let mut size = [0u8; 4];
                     pipe.read_exact(&mut size)?;
                     let size = u32::from_le_bytes(size) as usize;
@@ -3089,7 +3160,11 @@ mod windows_appcontainer {
                     pipe.read_exact(&mut script)?;
                     let script = std::str::from_utf8(&script)
                         .map_err(|_| io::Error::other("Invalid execution script encoding"))?;
-                    return execute_snapshot(&snapshot, script).and_then(|output| encode_execution_reply(&output));
+                    return if operation == BrokerOperation::ExecuteAndPropose {
+                        execute_and_propose(&snapshot, script)
+                    } else {
+                        execute_snapshot(&snapshot, script).and_then(|output| encode_execution_reply(&output))
+                    };
                 }
                 if operation == BrokerOperation::VerifySnapshot {
                     return verify_staged_snapshot(&snapshot).map(|_| b"{\"version\":1,\"ok\":true}\n".to_vec());
@@ -3289,6 +3364,17 @@ mod windows_appcontainer {
         }
     }
 
+    pub(super) async fn supervise_snapshot_proposals(
+        snapshot: &super::broker_workspace::ApprovedSnapshot, script: &str,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> io::Result<(super::AppContainerCommandResult, Vec<super::broker_workspace::ProposedReplacement>)> {
+        let files = snapshot.files();
+        match supervise_broker_operation(BrokerOperation::ExecuteAndPropose, Some(&files), Some(script), cancelled).await? {
+            BrokerReply::Proposals(output, proposals) => Ok((output, proposals)),
+            _ => Err(io::Error::other("Missing isolated proposals")),
+        }
+    }
+
     fn broker_request(operation: BrokerOperation, files: Option<&[super::broker_workspace::ApprovedFile<'_>]>)
         -> io::Result<Vec<u8>> {
         broker_request_with_script(operation, files, None)
@@ -3297,7 +3383,7 @@ mod windows_appcontainer {
     fn broker_request_with_script(operation: BrokerOperation,
         files: Option<&[super::broker_workspace::ApprovedFile<'_>]>, script: Option<&str>)
         -> io::Result<Vec<u8>> {
-        if (operation == BrokerOperation::ExecuteSnapshot) != script.is_some() {
+        if operation.requires_script() != script.is_some() {
             return Err(io::Error::other("Script does not match broker operation"));
         }
         if let Some(script) = script { isolated_script_line(script)?; }
@@ -3327,7 +3413,11 @@ mod windows_appcontainer {
         use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
         use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, PeekNamedPipe};
         use windows_sys::Win32::System::Threading::{GetExitCodeProcess, GetProcessId};
-        let max_response = if operation == BrokerOperation::ExecuteSnapshot { MAX_EXEC_REPLY } else { 256 };
+        let max_response = match operation {
+            BrokerOperation::ExecuteSnapshot => MAX_EXEC_REPLY,
+            BrokerOperation::ExecuteAndPropose => MAX_PROPOSAL_REPLY,
+            _ => 256,
+        };
         let start = Instant::now();
         if cancelled.load(Ordering::Acquire) {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "AppContainer broker cancelled"));
@@ -3393,6 +3483,7 @@ mod windows_appcontainer {
                 }
                 continue;
             }
+            let mut receiving_progress = false;
             if !acknowledged {
                 let mut available = 0u32;
                 if unsafe { PeekNamedPipe(pipe.as_raw_handle(), null_mut(), 0, null_mut(), &mut available, null_mut()) } == 0 {
@@ -3412,6 +3503,7 @@ mod windows_appcontainer {
                         break Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid broker pipe read"));
                     }
                     response.extend_from_slice(&buffer[..read as usize]);
+                    receiving_progress = true;
                 }
                 let complete = if response.len() >= 4 {
                     let length = u32::from_le_bytes(response[..4].try_into().unwrap()) as usize;
@@ -3421,7 +3513,7 @@ mod windows_appcontainer {
                     response.len() == length + 4
                 } else { false };
                 if complete {
-                    decoded = match decode_broker_reply(operation, &response[4..]) {
+                    decoded = match decode_supervised_reply(operation, &response[4..], files) {
                         Ok(reply) => Some(reply),
                         Err(error) => break Err(error),
                     };
@@ -3441,12 +3533,17 @@ mod windows_appcontainer {
                 }
                 break match (code, decoded.take()) {
                     (0, Some(reply @ BrokerReply::Diagnostic(true))) |
-                    (0, Some(reply @ BrokerReply::Execution(_))) => Ok(reply),
+                    (0, Some(reply @ BrokerReply::Execution(_))) |
+                    (0, Some(reply @ BrokerReply::Proposals(_, _))) => Ok(reply),
                     (1, Some(BrokerReply::Diagnostic(false))) => Err(io::Error::other("AppContainer broker operation failed")),
                     _ => Err(io::Error::new(io::ErrorKind::InvalidData, "Broker exit status does not match reply")),
                 };
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            if receiving_progress {
+                tokio::task::yield_now().await;
+            } else {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
         };
         drop(job);
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -4382,7 +4479,7 @@ mod windows_appcontainer {
 
         #[test]
         fn typed_broker_frames_reject_unknown_version_operation_and_flags() {
-            for op in [BrokerOperation::SelfTest, BrokerOperation::StagedReadTest, BrokerOperation::TransferReadTest, BrokerOperation::VerifySnapshot, BrokerOperation::ExecuteSnapshot] {
+            for op in [BrokerOperation::SelfTest, BrokerOperation::StagedReadTest, BrokerOperation::TransferReadTest, BrokerOperation::VerifySnapshot, BrokerOperation::ExecuteSnapshot, BrokerOperation::ExecuteAndPropose] {
                 assert_eq!(BrokerOperation::parse(op.frame()).unwrap(), op);
             }
             let valid = BrokerOperation::SelfTest.frame();
