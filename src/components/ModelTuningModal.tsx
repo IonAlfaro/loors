@@ -55,6 +55,8 @@ interface RuntimeMemorySample {
   contextSize: number;
   effectiveUbatchSize?: number;
   memoryRetryUsed?: boolean;
+  mtpEnabled?: boolean;
+  moeOffloadMode?: string;
   peaks?: {
     sampleCount: number;
     residentBytes: number;
@@ -430,6 +432,22 @@ export function ModelTuningModal() {
               <p className="context-hint">
                 <strong>{L("macOS physical footprint", "Huella física de macOS")}: {(runtimeMemory.macosPhysicalFootprintBytes / 1073741824).toFixed(2)} GiB.</strong>
                 {" "}{L("Memory charged to the runtime by macOS, not a separate Metal-only counter. Do not add to resident memory.", "Memoria atribuida al runtime por macOS, no un contador exclusivo de Metal. No se suma a la memoria residente.")}
+              </p>
+            )}
+            {runtimeMemory?.modelPath === activePath && runtimeMemory.mtpEnabled != null && (
+              <p className="context-hint">
+                <strong>MTP:</strong>{" "}
+                {runtimeMemory.mtpEnabled ? L("Enabled at startup", "Habilitado al arrancar") : L("Not enabled", "No habilitado")}.
+                {" "}{L("Startup configuration, not measured speculative acceptance.", "Configuración de arranque, no una medición de aceptación especulativa.")}
+              </p>
+            )}
+            {runtimeMemory?.modelPath === activePath && runtimeMemory.moeOffloadMode != null && runtimeMemory.moeOffloadMode !== "none" && (
+              <p className="context-hint">
+                <strong>{L("MoE expert CPU placement", "Distribución de expertos MoE en CPU")}:</strong>{" "}
+                {runtimeMemory.moeOffloadMode === "small_partial" ? L("Small partial offload", "Traslado parcial reducido")
+                  : runtimeMemory.moeOffloadMode === "partial" ? L("Partial offload", "Traslado parcial")
+                  : runtimeMemory.moeOffloadMode === "full" ? L("Full expert offload", "Traslado completo de expertos")
+                  : L("Unknown", "Desconocido")}.
               </p>
             )}
             {runtimeMemory?.modelPath === activePath && runtimeMemory.memoryRetryUsed && (
