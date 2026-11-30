@@ -845,6 +845,14 @@ export interface GpuInfo {
   vram_mb: number | null;
 }
 
+export interface DxgiMemoryBudget {
+  name: string;
+  local_budget_mb: number | null;
+  local_usage_mb: number | null;
+  nonlocal_budget_mb: number | null;
+  nonlocal_usage_mb: number | null;
+}
+
 export interface HardwareProfile {
   os: string;
   arch: string;
@@ -855,6 +863,7 @@ export interface HardwareProfile {
   largest_free_vram_mb?: number | null;
   largest_free_gtt_mb?: number | null;
   metal_recommended_working_set_mb?: number | null;
+  dxgi_memory_budgets?: DxgiMemoryBudget[];
   shared_memory_likely?: boolean;
   gpus: GpuInfo[];
   recommended_backend: RuntimeBackendKind;

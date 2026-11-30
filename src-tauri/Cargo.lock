@@ -2134,6 +2134,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "windows 0.62.2",
  "zip",
 ]
 

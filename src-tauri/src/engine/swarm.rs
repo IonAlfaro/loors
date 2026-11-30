@@ -1768,6 +1768,7 @@ mod tests {
             largest_free_vram_mb: None,
             largest_free_gtt_mb: None,
             metal_recommended_working_set_mb: None,
+            dxgi_memory_budgets: Vec::new(),
             shared_memory_likely: false,
             gpus: vec![crate::hardware::GpuInfo {
                 name: "RTX 4090".into(),

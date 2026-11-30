@@ -29,6 +29,7 @@ import {
   detectModelModalities,
   parseGgufMetadata,
   type CloudProviderConfig,
+  type DxgiMemoryBudget,
   type LocalModelFile,
 } from "../types/graph";
 
@@ -51,6 +52,7 @@ interface HardwareSnapshot {
   largest_free_vram_mb?: number | null;
   largest_free_gtt_mb?: number | null;
   metal_recommended_working_set_mb?: number | null;
+  dxgi_memory_budgets?: DxgiMemoryBudget[];
   shared_memory_likely?: boolean;
   gpus: { name: string; vendor: string; vram_mb: number | null }[];
 }
@@ -735,6 +737,12 @@ export function ModelsModal({
   const metalLabel = memoryBudget.metalWorkingSet != null
     ? `${memoryBudget.metalWorkingSet.toFixed(1)} GiB Metal ${locale === "es" ? "recomendados" : "recommended"}` : null;
 
+  const dxgi = hardware?.dxgi_memory_budgets ?? [];
+  const fmtBudget = (value: number | null) => value == null ? "—" : `${(value / 1024).toFixed(1)} GiB`;
+  const dxgiDetails = dxgi.map((adapter) =>
+    `${adapter.name}: ${locale === "es" ? "local uso/presupuesto" : "local usage/budget"} ${fmtBudget(adapter.local_usage_mb)} / ${fmtBudget(adapter.local_budget_mb)}; ${locale === "es" ? "no local" : "non-local"} ${fmtBudget(adapter.nonlocal_usage_mb)} / ${fmtBudget(adapter.nonlocal_budget_mb)}`
+  ).join("\n");
+
   const content = (
     <>
       {!embedded ? (
@@ -748,6 +756,12 @@ export function ModelsModal({
               <div className="hub-hw-pill" title={locale === "es" ? "GTT y el umbral recomendado por Metal no se suman a RAM o VRAM ni garantizan asignación." : "GTT and Metal's recommended working set are not additive with RAM or VRAM and do not guarantee allocation."}>
                 <Cpu size={12} />
                 <span>{[gpuLabel, ramLabel, gttLabel, metalLabel].filter(Boolean).join(" · ")}</span>
+              </div>
+            )}
+            {dxgi.length > 0 && (
+              <div className="hub-hw-pill" title={dxgiDetails + "\n" + (locale === "es" ? "Presupuesto del proceso Loors; no es VRAM libre global ni un límite del runtime." : "Loors process budget; not global free VRAM or the runtime's allocation limit.")}>
+                <Cpu size={12} />
+                <span>{locale === "es" ? "Presupuestos DXGI" : "DXGI budgets"}: {dxgi.map((adapter) => `${adapter.name} ${fmtBudget(adapter.local_budget_mb)}`).join(" · ")}</span>
               </div>
             )}
           </div>

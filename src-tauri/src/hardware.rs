@@ -30,6 +30,15 @@ pub struct GpuInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DxgiMemoryBudget {
+    pub name: String,
+    pub local_budget_mb: Option<u64>,
+    pub local_usage_mb: Option<u64>,
+    pub nonlocal_budget_mb: Option<u64>,
+    pub nonlocal_usage_mb: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HardwareProfile {
     pub os: String,
     pub arch: String,
@@ -49,6 +58,9 @@ pub struct HardwareProfile {
     /// Metal's recommended resource working-set size, not free memory.
     #[serde(default)]
     pub metal_recommended_working_set_mb: Option<u64>,
+    /// Per-adapter, per-process DXGI budgets. Not system-wide free VRAM.
+    #[serde(default)]
+    pub dxgi_memory_budgets: Vec<DxgiMemoryBudget>,
     #[serde(default)]
     pub shared_memory_likely: bool,
     pub gpus: Vec<GpuInfo>,
@@ -71,7 +83,46 @@ pub fn detect_hardware_profile() -> HardwareProfile {
     if profile.gpus.iter().any(|gpu| gpu.vendor.eq_ignore_ascii_case("nvidia")) {
         profile.largest_free_vram_mb = profile.largest_free_vram_mb.max(largest_nvidia_free_vram());
     }
+    #[cfg(windows)]
+    { profile.dxgi_memory_budgets = detect_dxgi_memory_budgets(); }
     profile
+}
+
+#[cfg(windows)]
+fn detect_dxgi_memory_budgets() -> Vec<DxgiMemoryBudget> {
+    use windows::core::Interface;
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, IDXGIFactory1, IDXGIAdapter3, DXGI_ADAPTER_FLAG_SOFTWARE,
+        DXGI_MEMORY_SEGMENT_GROUP, DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
+        DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
+    };
+    const MIB: u64 = 1024 * 1024;
+    let mut budgets = Vec::new();
+    // DXGI objects are scoped to this probe and released by the bindings.
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return budgets; };
+        for index in 0..64u32 {
+            let Ok(adapter) = factory.EnumAdapters1(index) else { break; };
+            let Ok(desc) = adapter.GetDesc1() else { continue; };
+            if desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 { continue; }
+            let Ok(adapter3) = adapter.cast::<IDXGIAdapter3>() else { continue; };
+            let query = |segment: DXGI_MEMORY_SEGMENT_GROUP| -> (Option<u64>, Option<u64>) {
+                let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+                if adapter3.QueryVideoMemoryInfo(0, segment, &mut info).is_ok() {
+                    (Some(info.Budget / MIB), Some(info.CurrentUsage / MIB))
+                } else { (None, None) }
+            };
+            let (local_budget_mb, local_usage_mb) = query(DXGI_MEMORY_SEGMENT_GROUP_LOCAL);
+            let (nonlocal_budget_mb, nonlocal_usage_mb) = query(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL);
+            if local_budget_mb.is_none() && nonlocal_budget_mb.is_none() { continue; }
+            let end = desc.Description.iter().position(|&unit| unit == 0).unwrap_or(desc.Description.len());
+            budgets.push(DxgiMemoryBudget {
+                name: String::from_utf16_lossy(&desc.Description[..end]),
+                local_budget_mb, local_usage_mb, nonlocal_budget_mb, nonlocal_usage_mb,
+            });
+        }
+    }
+    budgets
 }
 
 fn detect_hardware_profile_uncached() -> HardwareProfile {
@@ -133,6 +184,7 @@ fn detect_hardware_profile_uncached() -> HardwareProfile {
             #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
             { None }
         },
+        dxgi_memory_budgets: Vec::new(),
         shared_memory_likely,
         gpus,
         recommended_backend,
