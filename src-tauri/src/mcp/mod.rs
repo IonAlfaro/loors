@@ -73,8 +73,7 @@ impl McpSession {
         }
         #[cfg(target_os = "windows")]
         cmd.creation_flags(0x0800_0000);
-        cmd.args(&config.args)
-            .stdin(Stdio::piped())
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
@@ -84,16 +83,18 @@ impl McpSession {
         }
 
         let credential_config = config.clone();
-        let environment = tokio::task::spawn_blocking(move || {
+        let (arguments, environment) = tokio::task::spawn_blocking(move || {
+            let mut credential_config = credential_config;
+            credential_config.args = resolve_mcp_arguments(&credential_config)?;
             let mut resolved = HashMap::new();
             for (key, value) in &credential_config.env {
                 validate_mcp_env(key, value)?;
                 let value = resolve_mcp_env(&credential_config, key, value)?;
                 resolved.insert(key.clone(), expand_env_vars(&value));
             }
-            Ok::<_, String>(resolved)
-        }).await.map_err(|_| "Cannot resolve MCP environment credentials")??;
-        cmd.envs(environment);
+            Ok::<_, String>((credential_config.args, resolved))
+        }).await.map_err(|_| "Cannot resolve MCP credentials")??;
+        cmd.args(arguments).envs(environment);
 
         let mut child = cmd.spawn().map_err(|e| {
             format!(
@@ -381,6 +382,31 @@ fn mcp_env_binding(config: &McpServerConfig, key: &str) -> String {
     hex::encode(Sha256::digest(identity))
 }
 
+// Bind each stored argument to the executable, server name, vector length,
+// and position. Environment bindings continue to use the resolved argument
+// vector so changing an executable argument invalidates retained secrets.
+fn mcp_arg_binding(config: &McpServerConfig, index: usize) -> String {
+    use sha2::{Digest, Sha256};
+    let identity = serde_json::to_vec(&("loors-mcp-arg-v1", &config.name, &config.command, config.args.len(), index))
+        .expect("serializing argument identity");
+    hex::encode(Sha256::digest(identity))
+}
+
+fn resolve_mcp_arguments(config: &McpServerConfig) -> Result<Vec<String>, String> {
+    if config.args.len() > 128 { return Err("Too many MCP arguments".into()); }
+    config.args.iter().enumerate().map(|(index, value)| {
+        if value == RETAINED_API_KEY { return Err("Unresolved MCP argument placeholder".into()); }
+        let decoded = if value.starts_with("keyring:") {
+            let encoded = read_bound_native_credential(&mcp_arg_binding(config, index), value)?;
+            let encoded = encoded.strip_prefix("mcp-arg-v1:").ok_or("Invalid MCP argument format")?;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|_| "Invalid MCP argument encoding")?;
+            String::from_utf8(bytes).map_err(|_| "Invalid MCP argument text")?
+        } else { value.clone() };
+        if decoded.len() > 4096 || decoded.contains('\0') { return Err("Invalid or oversized MCP argument".into()); }
+        Ok(decoded)
+    }).collect()
+}
+
 fn validate_mcp_env(key: &str, value: &str) -> Result<(), String> {
     if key.is_empty() || key.len() > 256 || key.contains('=') || key.contains('\0')
         || value.contains('\0') || value.len() > 4096 {
@@ -405,10 +431,18 @@ fn resolve_mcp_env(config: &McpServerConfig, key: &str, value: &str) -> Result<S
 fn mcp_native_references(servers: &[SavedMcpServer]) -> std::collections::HashSet<String> {
     let mut refs = std::collections::HashSet::new();
     for server in servers {
-        let config = server.to_config();
-        for (key, value) in &server.env {
-            if keyring_reference_parts(value).is_some_and(|(binding, _)| binding == mcp_env_binding(&config, key)) {
+        let mut config = server.to_config();
+        for (index, value) in config.args.iter().enumerate() {
+            if keyring_reference_parts(value).is_some_and(|(binding, _)| binding == mcp_arg_binding(&config, index)) {
                 refs.insert(value.clone());
+            }
+        }
+        if let Ok(arguments) = resolve_mcp_arguments(&config) {
+            config.args = arguments;
+            for (key, value) in &server.env {
+                if keyring_reference_parts(value).is_some_and(|(binding, _)| binding == mcp_env_binding(&config, key)) {
+                    refs.insert(value.clone());
+                }
             }
         }
     }
@@ -421,7 +455,7 @@ pub fn load_saved_mcp_servers() -> Vec<SavedMcpServer> {
     MIGRATION.call_once(|| {
         let Ok(_guard) = MCP_CONFIG_LOCK.lock() else { return; };
         let old = load_mcp_servers_from(&path);
-        if old.iter().any(|server| server.env.values().any(|v| !v.is_empty() && !v.starts_with("keyring:"))) {
+        if old.iter().any(|server| server.env.values().chain(server.args.iter()).any(|v| !v.is_empty() && !v.starts_with("keyring:"))) {
             if save_mcp_servers_to(&path, &old).is_err() {
                 eprintln!("Loors: MCP credential migration failed; previous settings preserved");
             }
@@ -447,6 +481,9 @@ pub fn public_mcp_servers() -> Vec<SavedMcpServer> {
 }
 
 fn restore_mcp_public_config(config: &mut McpServerConfig, old: Option<&SavedMcpServer>) -> Result<(), String> {
+    if config.args.iter().any(|a| a.starts_with("keyring:")) {
+        return Err("Internal MCP argument references cannot be supplied directly".into());
+    }
     let retains_args = config.args.iter().any(|a| a == RETAINED_API_KEY);
     let retains_env = config.env.values().any(|v| v == RETAINED_API_KEY);
     if retains_args || retains_env {
@@ -528,7 +565,15 @@ fn save_mcp_servers_to(path: &std::path::Path, servers: &[SavedMcpServer]) -> Re
     let mut transaction = NativeCredentialTransaction::default();
     let mut sanitized = servers.to_vec();
     for server in &mut sanitized {
-        let config = server.to_config();
+        let mut config = server.to_config();
+        let resolved_args = resolve_mcp_arguments(&config)?;
+        for (index, value) in server.args.iter_mut().enumerate() {
+            if value.is_empty() || value.starts_with("keyring:") { continue; }
+            let binding = mcp_arg_binding(&config, index);
+            let encoded = format!("mcp-arg-v1:{}", base64::engine::general_purpose::STANDARD.encode(value.as_bytes()));
+            *value = transaction.store_bound(&binding, &encoded)?;
+        }
+        config.args = resolved_args;
         for (key, value) in &mut server.env {
             validate_mcp_env(key, value)?;
             if value.is_empty() { continue; }
@@ -585,6 +630,25 @@ mod tests {
     }
 
     #[test]
+    fn mcp_argument_binding_rejects_position_command_and_vector_changes() {
+        let mut config = McpServerConfig {
+            name: "test".into(), command: "npx".into(), args: vec!["a".into(), "b".into()],
+            env: HashMap::new(), allowed_tools: vec![],
+        };
+        let binding = mcp_arg_binding(&config, 0);
+        assert_ne!(binding, mcp_arg_binding(&config, 1));
+        config.command = "python".into();
+        assert_ne!(binding, mcp_arg_binding(&config, 0));
+        config.command = "npx".into();
+        config.args.push("c".into());
+        assert_ne!(binding, mcp_arg_binding(&config, 0));
+        config.args = vec![format!("keyring:loors-v1:{binding}:{}", "a".repeat(32))];
+        assert!(resolve_mcp_arguments(&config).is_err());
+        config.args = vec![RETAINED_API_KEY.into()];
+        assert!(resolve_mcp_arguments(&config).is_err());
+    }
+
+    #[test]
     fn mcp_binding_changes_with_command_arguments_and_environment_name() {
         let mut config = McpServerConfig {
             name: "test".into(), command: "npx".into(), args: vec!["server-a".into()],
@@ -624,7 +688,8 @@ mod tests {
             name: "filesystem".into(),
             enabled: true,
             command: "npx".into(),
-            args: vec!["-y".into(), "@modelcontextprotocol/server-filesystem".into(), ".".into()],
+            // Persistence test must not require a real OS keyring in CI.
+            args: vec![],
             env: HashMap::new(),
             allowed_tools: vec![],
         }];
