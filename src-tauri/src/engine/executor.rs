@@ -18,11 +18,9 @@ use crate::tools::{execute_tool_cancellable, tool_definitions};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::oneshot;
 
@@ -709,6 +707,10 @@ async fn run_node(
             text,
         });
     };
+
+    if let Err(reason) = isolated_workflow_node_policy(node) {
+        return NodeStepOutcome::Finish(RunOutcomeKind::Failed, reason);
+    }
 
     match node.data.kind.as_str() {
         "trigger" => {
@@ -3279,133 +3281,55 @@ async fn run_shell_command<F>(
 where
     F: Fn(LogStreamKind, String),
 {
-    let mut cmd = if cfg!(target_os = "windows") {
-        let mut c = Command::new("powershell");
-        c.args(["-NoProfile", "-Command", command_str]);
-        #[cfg(target_os = "windows")]
-        c.creation_flags(0x0800_0000);
-        c
-    } else {
-        let mut c = Command::new("sh");
-        c.args(["-c", command_str]);
-        c
-    };
-
-    if !workspace.trim().is_empty() && workspace != "." {
-        cmd.current_dir(workspace);
+    if cancel.load(Ordering::SeqCst) {
+        return Err(ShellRunError::Cancelled);
     }
-
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| ShellRunError::Failed(format!("No se pudo lanzar el proceso: {e}")))?;
-
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(LogStreamKind, String)>();
-
-    if let Some(out) = stdout_pipe {
-        let tx_out = tx.clone();
-        tokio::spawn(async move {
-            let mut reader = BufReader::new(out).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
-                if tx_out.send((LogStreamKind::Stdout, line)).is_err() {
-                    break;
-                }
-            }
-        });
+    let workspace_path = if workspace.trim().is_empty() { "." } else { workspace };
+    let root = Path::new(workspace_path).canonicalize()
+        .map_err(|_| ShellRunError::Failed("Invalid workflow workspace".into()))?;
+    if !root.is_dir() {
+        return Err(ShellRunError::Failed("Workflow workspace is not a directory".into()));
     }
-
-    if let Some(err) = stderr_pipe {
-        let tx_err = tx.clone();
-        tokio::spawn(async move {
-            let mut reader = BufReader::new(err).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
-                if tx_err.send((LogStreamKind::Stderr, line)).is_err() {
-                    break;
-                }
-            }
-        });
-    }
-    drop(tx);
-
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_sec.max(1));
-    let mut stdout_buf = String::new();
-    let mut stderr_buf = String::new();
-    let mut exit_code: Option<i32> = None;
-
-    loop {
-        if cancel.load(Ordering::SeqCst) {
-            let _ = child.kill().await;
-            return Err(ShellRunError::Cancelled);
+    if crate::tools::commands::isolated_tools_required() {
+        let configured = std::env::var_os("LOORS_ISOLATED_WORKSPACE")
+            .ok_or_else(|| ShellRunError::Failed("LOORS_ISOLATED_WORKSPACE is required for isolated workflow shell nodes".into()))?;
+        let configured = std::path::PathBuf::from(configured);
+        if !configured.is_absolute() {
+            return Err(ShellRunError::Failed("LOORS_ISOLATED_WORKSPACE must be absolute".into()));
         }
-
-        if tokio::time::Instant::now() >= deadline {
-            let _ = child.kill().await;
-            return Err(ShellRunError::Failed(format!(
-                "Timeout tras {timeout_sec}s ejecutando '{command_str}'."
-            )));
-        }
-
+        let allowed = configured.canonicalize()
+            .map_err(|_| ShellRunError::Failed("Invalid operator-authorized workspace".into()))?;
+        isolated_workflow_workspace(&root, &allowed).map_err(ShellRunError::Failed)?;
+    }
+    let mut cmd = crate::tools::commands::shell_command(&root, command_str)
+        .map_err(ShellRunError::Failed)?;
+    let output = crate::tools::commands::bounded_output(&mut cmd, timeout_sec.clamp(1, 900));
+    tokio::pin!(output);
+    let result = loop {
         tokio::select! {
-            maybe_line = rx.recv() => {
-                match maybe_line {
-                    Some((stream, line)) => {
-                        match stream {
-                            LogStreamKind::Stdout => {
-                                if !stdout_buf.is_empty() { stdout_buf.push('\n'); }
-                                stdout_buf.push_str(&line);
-                            }
-                            LogStreamKind::Stderr => {
-                                if !stderr_buf.is_empty() { stderr_buf.push('\n'); }
-                                stderr_buf.push_str(&line);
-                            }
-                            _ => {}
-                        }
-                        on_line(stream, line);
-                    }
-                    None => {
-                        if exit_code.is_some() {
-                            break;
-                        }
-                        match child.wait().await {
-                            Ok(status) => {
-                                exit_code = Some(status.code().unwrap_or(-1));
-                                break;
-                            }
-                            Err(e) => {
-                                return Err(ShellRunError::Failed(format!("Error esperando proceso: {e}")));
-                            }
-                        }
-                    }
-                }
-            }
+            result = &mut output => break result,
             _ = tokio::time::sleep(Duration::from_millis(80)) => {
-                if let Ok(Some(status)) = child.try_wait() {
-                    exit_code = Some(status.code().unwrap_or(-1));
-                    while let Ok((stream, line)) = rx.try_recv() {
-                        match stream {
-                            LogStreamKind::Stdout => {
-                                if !stdout_buf.is_empty() { stdout_buf.push('\n'); }
-                                stdout_buf.push_str(&line);
-                            }
-                            LogStreamKind::Stderr => {
-                                if !stderr_buf.is_empty() { stderr_buf.push('\n'); }
-                                stderr_buf.push_str(&line);
-                            }
-                            _ => {}
-                        }
-                        on_line(stream, line);
-                    }
-                    break;
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(ShellRunError::Cancelled);
                 }
             }
         }
+    }.map_err(|e| ShellRunError::Failed(format!("Workflow command failed: {e}")))?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err(ShellRunError::Cancelled);
     }
-
-    Ok((exit_code.unwrap_or(-1), stdout_buf, stderr_buf))
+    let stdout = String::from_utf8_lossy(&result.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
+    // Keep event output bounded as well as the captured process output.
+    for (stream, text) in [(LogStreamKind::Stdout, &stdout), (LogStreamKind::Stderr, &stderr)] {
+        for line in text.lines().take(256) {
+            on_line(stream.clone(), truncate(line, 2048));
+        }
+        if text.lines().nth(256).is_some() {
+            on_line(stream, "[Further lines omitted from workflow log]".into());
+        }
+    }
+    Ok((result.status.code().unwrap_or(-1), stdout, stderr))
 }
 
 pub fn evaluate_condition(expr: &str, ctx: &ExecutionContext) -> bool {
@@ -3453,6 +3377,57 @@ pub fn evaluate_condition(expr: &str, ctx: &ExecutionContext) -> bool {
     code == 0
 }
 
+// In isolated mode, only audited node kinds may run. In particular,
+// Human Gate performs a host git diff, and parallel/subgraph can launch
+// additional operations, so they are not admitted by this initial policy.
+fn isolated_workflow_node_allowed(kind: &str) -> bool {
+    matches!(kind, "trigger" | "task_input" | "shell" | "condition" |
+        "loop_guard" | "for_each" | "data_transform" | "json_validator" | "output")
+}
+
+fn isolated_workflow_node_policy(node: &GraphNode) -> Result<(), String> {
+    if !crate::tools::commands::isolated_tools_required() {
+        return Ok(());
+    }
+    if !isolated_workflow_node_allowed(&node.data.kind) {
+        return Err(format!("Workflow node '{}' disabled by isolated tools policy", node.data.kind));
+    }
+    if node.data.kind == "shell" && !config_str(node, "dockerImage", "").trim().is_empty() {
+        return Err("Docker shell nodes are disabled by isolated tools policy".into());
+    }
+    Ok(())
+}
+
+fn isolated_workflow_workspace(root: &Path, allowed: &Path) -> Result<(), String> {
+    if !allowed.is_absolute() || allowed.parent().is_none() || !allowed.is_dir()
+        || dirs::home_dir().and_then(|p| p.canonicalize().ok())
+            .is_some_and(|home| home.starts_with(allowed)) {
+        return Err("LOORS_ISOLATED_WORKSPACE must identify a specific project directory".into());
+    }
+    if !root.starts_with(allowed) {
+        return Err("Workflow workspace is outside the operator-authorized project directory".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn isolated_workflow_policy_rejects_unreviewed_nodes_and_workspace_escape() {
+    for kind in ["agent", "custom", "http_request", "git_checkpoint", "human_gate",
+        "notify", "parallel_fanout", "subgraph", "swarm", "memory_file", "unknown"] {
+        assert!(!isolated_workflow_node_allowed(kind));
+    }
+    assert!(isolated_workflow_node_allowed("shell"));
+    assert!(isolated_workflow_node_allowed("data_transform"));
+    let project = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let subdir = root.join("nested");
+    std::fs::create_dir(&subdir).unwrap();
+    assert!(isolated_workflow_workspace(&subdir, &root).is_ok());
+    assert!(isolated_workflow_workspace(&other.path().canonicalize().unwrap(), &root).is_err());
+}
+
 fn validate_graph_connections(
     graph: &WorkflowGraph,
     nodes: &HashMap<String, &GraphNode>,
@@ -3462,6 +3437,7 @@ fn validate_graph_connections(
     }
     let mut config_bytes = 0usize;
     for node in &graph.nodes {
+        isolated_workflow_node_policy(node)?;
         if node.id.is_empty() || node.id.len() > 256 || node.id.chars().any(char::is_control) {
             return Err("Invalid workflow node identifier".into());
         }
