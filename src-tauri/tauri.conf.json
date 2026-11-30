@@ -39,6 +39,14 @@
       "icons/128x128@2x.png",
       "icons/icon.ico"
     ],
+    "linux": {
+      "deb": {
+        "depends": ["libsecret-tools"]
+      },
+      "rpm": {
+        "depends": ["libsecret"]
+      }
+    },
     "windows": {
       "nsis": {
         "installMode": "currentUser",
