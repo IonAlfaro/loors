@@ -3117,6 +3117,73 @@ dialog.loors-dialog::backdrop {
   gap: 8px;
 }
 
+.isolated-change-review {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.isolated-change-review p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.isolated-review-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.isolated-review-list button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: left;
+}
+
+.isolated-review-list button[aria-pressed="true"] {
+  outline: 1px solid currentColor;
+}
+
+.isolated-review-hashes {
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  margin: 8px 0;
+}
+
+.isolated-review-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.isolated-review-text {
+  min-width: 0;
+}
+
+.isolated-review-text strong {
+  font-size: 12px;
+}
+
+.isolated-review-text pre {
+  max-height: 320px;
+  min-height: 80px;
+  overflow: auto;
+  margin: 4px 0 0;
+  padding: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  font: 11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre;
+  unicode-bidi: isolate;
+}
+
 .agent-diff-drawer {
   width: 360px;
   flex-shrink: 0;
