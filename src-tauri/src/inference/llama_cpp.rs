@@ -565,7 +565,8 @@ impl LlamaCppManager {
                 .then(|| (current.config.clone(), current.slots, current.retry_original.clone()))
         });
         let mut gpu_oom = false;
-        let mut error = match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom).await {
+        let mut mtp_attempted = false;
+        let mut error = match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom, true, &mut mtp_attempted).await {
             Ok(port) => return Ok(port),
             Err(error) => error,
         };
@@ -577,13 +578,28 @@ impl LlamaCppManager {
         if self.active_model().await.is_some() {
             return Err(error);
         }
+        if mtp_attempted {
+            check_load_cancel(cancel)?;
+            emit_load_progress("starting", &short_model_name(&config.model_path), Some(10),
+                "MTP startup failed. Retrying without speculative decoding.");
+            let mut ignored_mtp = false;
+            match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom, false, &mut ignored_mtp).await {
+                Ok(port) => return Ok(port),
+                Err(retry_error) => {
+                    if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
+                        return Err("__CANCELLED__".into());
+                    }
+                    error = format!("{error}\nNon-MTP retry failed: {retry_error}");
+                }
+            }
+        }
         if let Some(retry) = memory_retry_config(&config, gpu_oom) {
             check_load_cancel(cancel)?;
             emit_load_progress("starting", &short_model_name(&config.model_path), Some(10),
                 format!("GPU memory exhausted. Retrying once with microbatch {} instead of {}.",
                     retry.ubatch_size, config.ubatch_size));
             let mut ignored = false;
-            match self.load_runtime(retry, slots, cancel, &mut ignored).await {
+            match self.load_runtime(retry, slots, cancel, &mut ignored, false, &mut false).await {
                 Ok(port) => {
                     if let Some(runtime) = self.active.lock().await.as_mut() {
                         runtime.retry_original = Some(config);
@@ -604,7 +620,7 @@ impl LlamaCppManager {
         check_load_cancel(cancel)?;
         // Attempt recovery once only; don't recurse into replace_runtime.
         let mut ignored = false;
-        match self.load_runtime(previous_config, previous_slots, cancel, &mut ignored).await {
+        match self.load_runtime(previous_config, previous_slots, cancel, &mut ignored, false, &mut false).await {
             Ok(_) => {
                 if let Some(runtime) = self.active.lock().await.as_mut() {
                     runtime.retry_original = previous_original;
@@ -707,8 +723,11 @@ impl LlamaCppManager {
         slots: Option<u32>,
         cancel: Option<&Arc<AtomicBool>>,
         gpu_oom: &mut bool,
+        allow_mtp: bool,
+        mtp_attempted: &mut bool,
     ) -> Result<u16, String> {
         *gpu_oom = false;
+        *mtp_attempted = false;
         check_load_cancel(cancel)?;
         let client = local_client()?;
         let extra_args = validated_extra_args(&config.extra_args)?;
@@ -771,6 +790,14 @@ impl LlamaCppManager {
             "--jinja",
         ]);
         cmd.args(gpu_args);
+        if allow_mtp && capabilities.mtp && config.mmproj_path.is_none()
+            && slots.map_or(true, |n| n == 1)
+            && super::gguf_metadata::read_metadata(Path::new(&model_file)).is_some_and(|m|
+                matches!(m.architecture.as_str(), "qwen35" | "qwen35moe") && m.nextn_predict_layers.is_some()) {
+            cmd.args(["--spec-type", "draft-mtp"]);
+            *mtp_attempted = true;
+            emit_load_progress("starting", &target_name, Some(10), "Enabling native MTP speculative decoding");
+        }
         if config.gpu_layers == super::GPU_LAYERS_AUTO {
             let message = if capabilities.auto_gpu_layers && capabilities.fit {
                 "Automatically fitting GPU layers using llama.cpp"
