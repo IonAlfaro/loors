@@ -72,12 +72,11 @@ pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<
 
     #[cfg(windows)]
     let job = super::commands::WindowsJob::new().map_err(|e| format!("Failed to create Windows process job: {e}"))?;
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to start background task: {e}"))?;
-
     #[cfg(windows)]
-    job.assign(&mut child).map_err(|e| format!("Failed to assign Windows process job: {e}"))?;
+    let spawned = job.spawn(&mut cmd);
+    #[cfg(not(windows))]
+    let spawned = cmd.spawn();
+    let mut child = spawned.map_err(|e| format!("Failed to start background task: {e}"))?;
     let pid = child.id().unwrap_or(0);
     let task_id = format!("bg-{}", crate::headless::generate_random_token());
 
