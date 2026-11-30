@@ -1141,6 +1141,46 @@ where
     })
 }
 
+const MAX_GENERATED_IMAGE: usize = 32 * 1024 * 1024;
+const MAX_IMAGE_JSON: usize = 48 * 1024 * 1024;
+
+async fn bounded_image_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
+    if response.content_length().is_some_and(|length| length > limit as u64) {
+        return Err("Image API response exceeds size limit".into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "Failed reading image response")? {
+        if chunk.len() > limit.saturating_sub(bytes.len()) {
+            return Err("Image API response exceeds size limit".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+// Provider-returned URLs are untrusted. Only fetch from the already
+// configured origin, without credentials or redirects. Signed queries are OK.
+fn validate_image_url(base: &reqwest::Url, raw: &str) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(raw).map_err(|_| "Invalid generated image URL")?;
+    if url.origin() != base.origin() || !url.username().is_empty()
+        || url.password().is_some() || url.fragment().is_some() {
+        return Err("Generated image URL must use the configured provider origin; request base64 output instead".into());
+    }
+    Ok(url)
+}
+
+fn generated_image_extension(bytes: &[u8]) -> Result<&'static str, String> {
+    if bytes.len() >= 33 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") && &bytes[12..16] == b"IHDR" {
+        Ok("png")
+    } else if bytes.len() >= 4 && bytes.starts_with(&[0xff, 0xd8, 0xff]) && bytes.ends_with(&[0xff, 0xd9]) {
+        Ok("jpg")
+    } else if bytes.len() >= 16 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        Ok("webp")
+    } else {
+        Err("Generated image is not a supported PNG, JPEG or WebP payload".into())
+    }
+}
+
 pub async fn generate_image_cloud(
     prompt: &str,
     size: &str,
@@ -1160,8 +1200,9 @@ pub async fn generate_image_cloud(
             "No enabled OpenAI-compatible image provider found. Configure OpenAI or a local image endpoint in Settings -> APIs / Cloud.".to_string()
         })?;
 
+    let base = validate_provider_url(&provider.base_url)?;
     let api_key = expand_env_key(&provider.api_key);
-    let url = format!("{}/images/generations", provider.base_url.trim_end_matches('/'));
+    let url = format!("{}/images/generations", provider.base_url.trim().trim_end_matches('/'));
     let model = model_opt
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
@@ -1191,14 +1232,15 @@ pub async fn generate_image_cloud(
         .map_err(|e| format!("Image generation request failed ({url}): {e}"))?;
     if !resp.status().is_success() {
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let text = tokio::time::timeout(Duration::from_secs(5), cloud_error_body(resp))
+            .await.unwrap_or_else(|_| "Error response body timed out".into());
         return Err(format!("Image API error {status}: {text}"));
     }
 
-    let payload: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Invalid image API JSON: {e}"))?;
+    let raw = bounded_image_body(resp, MAX_IMAGE_JSON).await?;
+    let payload: Value = serde_json::from_slice(&raw)
+        .map_err(|_| "Invalid image API JSON")?;
+    drop(raw);
     let first = payload
         .get("data")
         .and_then(|d| d.as_array())
@@ -1207,30 +1249,35 @@ pub async fn generate_image_cloud(
 
     let bytes = if let Some(b64) = first.get("b64_json").and_then(|v| v.as_str()) {
         use base64::Engine;
+        if b64.len() > MAX_GENERATED_IMAGE.div_ceil(3) * 4 {
+            return Err("Encoded generated image exceeds size limit".into());
+        }
         base64::engine::general_purpose::STANDARD
             .decode(b64)
             .map_err(|e| format!("Failed to decode base64 image: {e}"))?
     } else if let Some(img_url) = first.get("url").and_then(|v| v.as_str()) {
-        client
-            .get(img_url)
-            .send()
-            .await
-            .map_err(|e| format!("Failed downloading generated image: {e}"))?
-            .bytes()
-            .await
-            .map_err(|e| format!("Failed reading image bytes: {e}"))?
-            .to_vec()
+        let download_url = validate_image_url(&base, img_url)?;
+        let response = client.get(download_url).send().await
+            .map_err(|_| "Failed downloading generated image")?;
+        if !response.status().is_success() {
+            return Err(format!("Generated image download returned HTTP {}", response.status()));
+        }
+        bounded_image_body(response, MAX_GENERATED_IMAGE).await?
     } else {
         return Err("Image API response contained neither b64_json nor url.".to_string());
     };
 
+    if bytes.len() > MAX_GENERATED_IMAGE {
+        return Err("Generated image exceeds size limit".into());
+    }
+    let extension = generated_image_extension(&bytes)?;
+    use std::io::Write;
     fs::create_dir_all(out_dir).map_err(|e| format!("Failed creating output dir: {e}"))?;
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let dest = out_dir.join(format!("img-{ts}.png"));
-    fs::write(&dest, bytes).map_err(|e| format!("Failed writing generated image: {e}"))?;
+    let mut temporary = tempfile::Builder::new().prefix("img-")
+        .suffix(&format!(".{extension}")).tempfile_in(out_dir).map_err(|e| e.to_string())?;
+    temporary.write_all(&bytes).map_err(|e| e.to_string())?;
+    temporary.as_file().sync_all().map_err(|e| e.to_string())?;
+    let (_, dest) = temporary.keep().map_err(|e| format!("Failed saving generated image: {e}"))?;
     Ok(dest.to_string_lossy().to_string())
 }
 
@@ -1238,6 +1285,29 @@ pub async fn generate_image_cloud(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn generated_image_downloads_cannot_change_origin() {
+        let base = validate_provider_url("https://example.com/v1").unwrap();
+        assert!(validate_image_url(&base, "https://example.com/image.png?signature=test").is_ok());
+        for url in ["https://other.example/img.png", "http://example.com/image.png",
+            "http://127.0.0.1/private", "https://example.com:444/image.png",
+            "https://user@example.com/image.png", "file:///tmp/image.png"] {
+            assert!(validate_image_url(&base, url).is_err());
+        }
+    }
+
+    #[test]
+    fn generated_image_extension_rejects_non_image_payloads() {
+        let mut png = vec![0; 33];
+        png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        png[12..16].copy_from_slice(b"IHDR");
+        assert_eq!(generated_image_extension(&png).unwrap(), "png");
+        assert_eq!(generated_image_extension(&[0xff, 0xd8, 0xff, 0xff, 0xd9]).unwrap(), "jpg");
+        assert!(generated_image_extension(b"<html>error</html>").is_err());
+        assert!(generated_image_extension(b"<svg/>").is_err());
+        assert!(generated_image_extension(b"").is_err());
+    }
 
     #[test]
     fn provider_url_validation_uses_host_and_requires_remote_tls() {
