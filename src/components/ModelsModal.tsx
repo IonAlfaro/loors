@@ -48,6 +48,7 @@ interface HfGgufFile {
 interface HardwareSnapshot {
   total_ram_mb: number;
   available_ram_mb?: number | null;
+  largest_free_vram_mb?: number | null;
   shared_memory_likely?: boolean;
   gpus: { name: string; vendor: string; vram_mb: number | null }[];
 }
@@ -248,17 +249,20 @@ function getHardwareFit(
   return { label: locale === "es" ? "Pesado" : "Heavy", cls: "fit-heavy" };
 }
 
-function getExecutionFit(sizeGb: number, budget: { host: number; gpu: number; sharedLikely: boolean }, locale: "en" | "es") {
+function getExecutionFit(sizeGb: number, budget: { host: number; gpu: number; gpuMeasured: boolean; sharedLikely: boolean }, locale: "en" | "es") {
   const gpu = getHardwareFit(sizeGb, budget.gpu, locale);
   if (budget.sharedLikely && getHardwareFit(sizeGb, budget.host, locale).cls === "fit-good") {
     return { cls: "fit-good" as const, label: locale === "es" ? "Pesos en memoria compartida" : "Weights fit shared memory" };
   }
   const host = getHardwareFit(sizeGb, budget.host, locale);
-  if (gpu.cls === "fit-good") {
-    return { ...gpu, label: locale === "es" ? "Pesos en VRAM" : "Weights fit VRAM" };
+  if (gpu.cls === "fit-good" && budget.gpuMeasured) {
+    return { ...gpu, label: locale === "es" ? "Pesos en VRAM libre" : "Weights fit free VRAM" };
   }
   if (host.cls === "fit-good") {
     return { ...host, label: locale === "es" ? "Pesos en RAM" : "Weights fit RAM" };
+  }
+  if (!budget.gpuMeasured && gpu.cls === "fit-good") {
+    return { cls: "fit-warn" as const, label: locale === "es" ? "VRAM libre desconocida" : "Free VRAM unknown" };
   }
   return getHardwareFit(sizeGb, Math.max(budget.host, budget.gpu), locale);
 }
@@ -394,14 +398,29 @@ export function ModelsModal({
     setError(null);
     refreshLocal();
     refreshCloudProviders();
-    invoke<HardwareSnapshot>("detect_hardware")
-      .then(setHardware)
-      .catch(() => setHardware(null));
+    let stopped = false;
+    let pendingHardware = false;
+    const refreshHardware = async () => {
+      if (pendingHardware || stopped) return;
+      pendingHardware = true;
+      try {
+        const snapshot = await invoke<HardwareSnapshot>("detect_hardware");
+        if (!stopped) setHardware(snapshot);
+      } catch {
+        if (!stopped) setHardware(null);
+      } finally {
+        pendingHardware = false;
+      }
+    };
+    void refreshHardware();
+    const hardwareTimer = window.setInterval(() => void refreshHardware(), 15000);
 
     const onModelsChanged = () => refreshLocal();
     window.addEventListener("loors:models-changed", onModelsChanged);
 
     return () => {
+      stopped = true;
+      window.clearInterval(hardwareTimer);
       window.removeEventListener("loors:models-changed", onModelsChanged);
     };
   }, [open, initialTab, refreshLocal, refreshCloudProviders]);
@@ -413,7 +432,7 @@ export function ModelsModal({
   }, [open, hubTab, repos.length, searching, query, runSearch]);
 
   const memoryBudget = useMemo(() => {
-    if (!hardware) return { host: 0, gpu: 0, sharedLikely: false };
+    if (!hardware) return { host: 0, gpu: 0, gpuMeasured: false, sharedLikely: false };
     const gpuVram = Math.max(0, ...hardware.gpus.map((g) =>
       Number.isFinite(g.vram_mb) ? Math.max(0, g.vram_mb ?? 0) : 0));
     const ramGb = Number.isFinite(hardware.total_ram_mb)
@@ -427,7 +446,9 @@ export function ModelsModal({
       : hostBudget;
     // Backend classification is a hint, not a guarantee of GPU allocatable memory.
     const sharedLikely = hardware.shared_memory_likely ?? false;
-    return { host: currentHostBudget, gpu: gpuVram / 1024, sharedLikely };
+    const free = hardware.largest_free_vram_mb;
+    const gpuMeasured = typeof free === "number" && Number.isFinite(free) && free >= 0;
+    return { host: currentHostBudget, gpu: (gpuMeasured ? free : gpuVram) / 1024, gpuMeasured, sharedLikely };
   }, [hardware]);
 
   const localFamilies = useMemo(() => {
@@ -1201,7 +1222,7 @@ export function ModelsModal({
                                 <div className="local-model-row-meta">
                                   <code>{meta.quant}</code>
                                   <span className="tabular-nums">{sizeGb >= 1 ? `${sizeGb.toFixed(2)} GB` : `${file.size_mb} MB`}</span>
-                                  {!meta.isMmproj && <span className={`local-model-fit ${fit.cls}`} title={locale === "es" ? `Presupuesto RAM: ${memoryBudget.host.toFixed(1)} GiB; VRAM detectada: ${memoryBudget.gpu.toFixed(1)} GiB. No se suman. No incluye contexto ni garantiza ejecución en GPU.` : `Host budget: ${memoryBudget.host.toFixed(1)} GiB; detected VRAM: ${memoryBudget.gpu.toFixed(1)} GiB. Not additive. Excludes context and does not guarantee GPU offload.`}>{fit.label}</span>}
+                                  {!meta.isMmproj && <span className={`local-model-fit ${fit.cls}`} title={locale === "es" ? `Presupuesto RAM: ${memoryBudget.host.toFixed(1)} GiB; VRAM ${memoryBudget.gpuMeasured ? "libre medida" : "total; libre desconocida"}: ${memoryBudget.gpu.toFixed(1)} GiB. No se suman. No incluye contexto ni garantiza ejecución en GPU.` : `Host budget: ${memoryBudget.host.toFixed(1)} GiB; ${memoryBudget.gpuMeasured ? "measured free VRAM" : "total VRAM; free unknown"}: ${memoryBudget.gpu.toFixed(1)} GiB. Not additive. Excludes context and does not guarantee GPU offload.`}>{fit.label}</span>}
                                 </div>
                               </div>
                               <div className="local-model-row-actions">

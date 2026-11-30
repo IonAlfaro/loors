@@ -37,6 +37,10 @@ pub struct HardwareProfile {
     pub total_ram_mb: u64,
     #[serde(default)]
     pub available_ram_mb: Option<u64>,
+    /// Largest measured free VRAM on a single adapter, not a sum.
+    /// None means the driver did not expose usable counters.
+    #[serde(default)]
+    pub largest_free_vram_mb: Option<u64>,
     #[serde(default)]
     pub shared_memory_likely: bool,
     pub gpus: Vec<GpuInfo>,
@@ -50,6 +54,8 @@ pub fn detect_hardware_profile() -> HardwareProfile {
     let mut sys = System::new();
     sys.refresh_memory();
     profile.available_ram_mb = Some(sys.available_memory() / (1024 * 1024));
+    #[cfg(target_os = "linux")]
+    { profile.largest_free_vram_mb = largest_linux_free_vram(std::path::Path::new("/sys/class/drm")); }
     profile
 }
 
@@ -104,6 +110,7 @@ fn detect_hardware_profile_uncached() -> HardwareProfile {
         cpu_cores,
         total_ram_mb,
         available_ram_mb: Some(sys.available_memory() / (1024 * 1024)),
+        largest_free_vram_mb: None,
         shared_memory_likely,
         gpus,
         recommended_backend,
@@ -120,6 +127,30 @@ fn likely_shared_memory(cpu: &str, gpus: &[GpuInfo], os: &str, arch: &str) -> bo
             (cpu.contains("ryzen ai max") || name.contains("strix halo")
              || ["radeon 8060s", "radeon 8050s", "radeon 8040s"].iter().any(|hint| name.contains(*hint)))
     })
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn largest_linux_free_vram(root: &std::path::Path) -> Option<u64> {
+    use std::fs;
+    let mut seen = std::collections::HashSet::new();
+    let mut largest = None;
+    for entry in fs::read_dir(root).ok()?.flatten() {
+        let name = entry.file_name();
+        let Some(card) = name.to_str().and_then(|name| name.strip_prefix("card")) else { continue; };
+        if card.is_empty() || !card.bytes().all(|b| b.is_ascii_digit()) { continue; }
+        let device = entry.path().join("device");
+        let Ok(canonical) = fs::canonicalize(&device) else { continue; };
+        if !seen.insert(canonical) { continue; }
+        let read = |name: &str| -> Option<u64> {
+            fs::read_to_string(device.join(name)).ok()?.trim().parse().ok()
+        };
+        let (Some(total), Some(used)) = (read("mem_info_vram_total"), read("mem_info_vram_used")) else { continue; };
+        if total == 0 { continue; }
+        // Usage can temporarily exceed total, so clamp rather than underflow.
+        let free = total.saturating_sub(used) / (1024 * 1024);
+        largest = Some(largest.map_or(free, |previous: u64| previous.max(free)));
+    }
+    largest
 }
 
 #[cfg(target_os = "linux")]
@@ -243,6 +274,28 @@ fn detect_gpus() -> Vec<GpuInfo> {
 #[cfg(test)]
 mod memory_tests {
     use super::*;
+    #[test]
+    fn free_vram_uses_largest_measured_adapter_and_preserves_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(largest_linux_free_vram(root), None);
+        let adapter = |name: &str, total: u64, used: u64| {
+            let device = root.join(name).join("device");
+            std::fs::create_dir_all(&device).unwrap();
+            std::fs::write(device.join("mem_info_vram_total"), total.to_string()).unwrap();
+            std::fs::write(device.join("mem_info_vram_used"), used.to_string()).unwrap();
+        };
+        let mib = 1024 * 1024;
+        adapter("card0", 16 * mib, 8 * mib);
+        adapter("card1", 32 * mib, 20 * mib);
+        adapter("card1-DP-1", 100 * mib, 0);
+        adapter("card2", 4 * mib, 5 * mib);
+        assert_eq!(largest_linux_free_vram(root), Some(12));
+        std::fs::remove_dir_all(root.join("card0")).unwrap();
+        std::fs::remove_dir_all(root.join("card1")).unwrap();
+        assert_eq!(largest_linux_free_vram(root), Some(0));
+    }
+
     #[test]
     fn shared_memory_is_a_platform_hint_not_a_vram_limit() {
         let amd = GpuInfo { name: "AMD GPU".into(), vendor: "AMD".into(), vram_mb: None };
