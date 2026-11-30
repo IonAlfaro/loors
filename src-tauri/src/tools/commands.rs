@@ -1490,8 +1490,8 @@ mod windows_appcontainer {
             let workspace = profile.private_workspace()?;
             super::broker_workspace::stage(&workspace, files)?;
             // Record the resolved root before untrusted code can run.
-            let workspace = workspace.canonicalize()?;
-            Self::launch_with_profile(profile, executable, command_line, &workspace, Some(workspace.clone()))
+            let verified_root = workspace.canonicalize()?;
+            Self::launch_with_profile(profile, executable, command_line, &workspace, Some(verified_root))
         }
 
         pub(super) fn workspace(&self) -> Option<&std::path::Path> {
@@ -1732,6 +1732,33 @@ mod windows_appcontainer {
             assert_eq!(output.exit_code, 0);
             assert_eq!(output.stdout, b"approved-input");
             assert_eq!(std::fs::read(source).unwrap(), b"approved-input");
+        }
+
+        #[test]
+        #[ignore = "requires a Windows user profile with AppContainer support"]
+        fn exports_replacements_without_touching_original_project() {
+            use super::super::broker_workspace::{read_approved, verify_originals};
+            let outer = tempfile::tempdir().unwrap();
+            let root = outer.path().join("project");
+            std::fs::create_dir(&root).unwrap();
+            let source = root.join("input.txt");
+            std::fs::write(&source, b"before").unwrap();
+            let original = read_approved(&root, &["input.txt"]).unwrap();
+            let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot")).join("System32");
+            let cmd = system.join("cmd.exe");
+            let child = ContainedProcess::launch_with_staged_files(&cmd,
+                r#"cmd.exe /d /c "echo after>input.txt&echo ignored>new.txt""#, &original.files()).unwrap();
+            let (output, proposals) = child.capture_with_proposals(
+                std::time::Duration::from_secs(15), &original).unwrap();
+            assert_eq!(output.exit_code, 0);
+            assert_eq!(proposals.len(), 1);
+            assert_eq!(proposals[0].relative, "input.txt");
+            assert_eq!(String::from_utf8_lossy(&proposals[0].replacement).trim(), "after");
+            assert_eq!(std::fs::read(&source).unwrap(), b"before");
+            assert!(!root.join("new.txt").exists());
+            assert!(verify_originals(&proposals, &read_approved(&root, &["input.txt"]).unwrap()).is_ok());
+            std::fs::write(&source, b"user edit").unwrap();
+            assert!(verify_originals(&proposals, &read_approved(&root, &["input.txt"]).unwrap()).is_err());
         }
 
         #[test]
