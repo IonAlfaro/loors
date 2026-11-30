@@ -1109,9 +1109,6 @@ where
         session.workspace = root.to_str().ok_or("Authorized workspace is not valid UTF-8")?.to_owned();
         // These features use separate file discovery or attachment readers.
         // Until audited, reject them rather than reading outside the project.
-        if session.use_rag && !cfg!(target_os = "linux") {
-            return Err("Isolated RAG is currently available only on Linux".into());
-        }
         if !session.enabled_skills.is_empty() && !cfg!(target_os = "linux") {
             return Err("Isolated skills are currently available only on Linux".into());
         }
@@ -1400,7 +1397,14 @@ where
         );
     }
 
-    if has_workspace && session.use_rag {
+    // RAG is enabled by default in saved sessions. On platforms without
+    // an audited isolated indexer, suppress it for this turn rather than
+    // requiring the user to modify their saved settings or allowing a host
+    // indexer. Explicitly selected unsupported references still fail closed.
+    if has_workspace && session.use_rag && strict_isolation && !cfg!(target_os = "linux") {
+        system_prompt.push_str("\n\nRepository indexing is unavailable under strict isolation on this platform. Do not assume a repository index exists.");
+    }
+    if has_workspace && session.use_rag && (!strict_isolation || cfg!(target_os = "linux")) {
         let index_workspace = session.workspace.clone();
         let index_result = tokio::task::spawn_blocking(move || build_or_update_index(&index_workspace, "")).await;
         if let Ok(Ok((idx, stats))) = index_result {
@@ -2001,6 +2005,9 @@ where
         TurnCommandVerification::from_prompt(&trimmed_prompt)
     };
     let mut initial_tools = Vec::new();
+    if desktop_broker && session.permission_mode != PermissionMode::ReadOnly && work_mode == AgentWorkMode::Agent {
+        initial_tools.push("run_isolated_cmd");
+    }
     if resume_requested {
         initial_tools.push("set_execution_plan");
     }
