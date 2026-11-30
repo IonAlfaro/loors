@@ -1490,22 +1490,32 @@ mod broker_workspace {
     // The writer must repeat all checks against live handles.
     #[derive(Debug, PartialEq, Eq, serde::Serialize)]
     pub(crate) struct RecoveryBatchStep {
-        id: String,
-        relative: String,
-        ordinal: usize,
-        inverse: &'static str,
-        status: &'static str,
-        current_sha256: Option<String>,
-        restored_sha256: Option<String>,
+        pub(crate) id: String,
+        pub(crate) relative: String,
+        pub(crate) ordinal: usize,
+        pub(crate) inverse: &'static str,
+        pub(crate) status: &'static str,
+        pub(crate) current_sha256: Option<String>,
+        pub(crate) restored_sha256: Option<String>,
         inverse_record: Option<String>,
+        // Bind review to all validated journal metadata, not just hashes
+        // of the file endpoints displayed to the user.
+        record_digest: String,
     }
 
     #[derive(Debug, PartialEq, Eq, serde::Serialize)]
     pub(crate) struct RecoveryBatchPlan {
-        group_id: String,
-        proposed: usize,
-        status: &'static str,
-        steps: Vec<RecoveryBatchStep>,
+        pub(crate) group_id: String,
+        pub(crate) proposed: usize,
+        pub(crate) status: &'static str,
+        pub(crate) steps: Vec<RecoveryBatchStep>,
+    }
+
+    impl RecoveryBatchPlan {
+        pub(super) fn fingerprint(&self) -> io::Result<String> {
+            let bytes = serde_json::to_vec(self).map_err(|_| invalid())?;
+            Ok(hex::encode(digest(&bytes)))
+        }
     }
 
     #[derive(Debug, serde::Serialize)]
@@ -2545,11 +2555,12 @@ mod broker_workspace {
                     } else { status = "needs_review"; }
                 }
                 if !matches!(status, "replacement_present" | "already_restored") { blocked = true; }
+                let record_digest = hex::encode(digest(&serde_json::to_vec(&record).map_err(|_| invalid())?));
                 plan.steps.push(RecoveryBatchStep {
                     id: entry.id, relative: record.relative, ordinal: group.ordinal, inverse, status,
                     current_sha256: (!record.replacement_absent).then(|| hex::encode(record.replacement_sha256)),
                     restored_sha256: (!record.original_absent).then(|| hex::encode(record.original_sha256)),
-                    inverse_record,
+                    inverse_record, record_digest,
                 });
                 journal_handles.push((directory_handle, journal_handle));
             }
@@ -2604,9 +2615,15 @@ mod broker_workspace {
         // ordered plan and its endpoint hashes. No atomicity is promised.
         pub(in super::super) fn execute_recovery_batch(
             directory: &Path, group_id: &str, selected_project: &Path,
+            expected_fingerprint: Option<&str>,
             confirm: impl FnOnce(&RecoveryBatchPlan) -> bool,
         ) -> io::Result<RecoveryBatchResult> {
             let plan = preflight_recovery_batch(directory, group_id, selected_project)?;
+            if let Some(expected) = expected_fingerprint {
+                if plan.fingerprint()? != expected {
+                    return Ok(RecoveryBatchResult { status: "plan_changed", steps: plan.steps });
+                }
+            }
             if plan.status != "ready_for_recheck" {
                 return Ok(RecoveryBatchResult { status: plan.status, steps: plan.steps });
             }
@@ -2641,7 +2658,8 @@ mod broker_workspace {
                     || record.relative != step.relative || inverse != step.inverse
                     || root.as_os_str() != std::ffi::OsStr::new(&record.project)
                     || (!record.replacement_absent).then(|| hex::encode(record.replacement_sha256)) != step.current_sha256
-                    || (!record.original_absent).then(|| hex::encode(record.original_sha256)) != step.restored_sha256 {
+                    || (!record.original_absent).then(|| hex::encode(record.original_sha256)) != step.restored_sha256
+                    || hex::encode(digest(&serde_json::to_vec(&record).map_err(|_| invalid())?)) != step.record_digest {
                     return Err(invalid());
                 }
                 let (pinned, parents, path) = pin_recovery_directories(&root, &record)?;
@@ -3255,7 +3273,13 @@ mod broker_workspace {
     #[allow(dead_code)]
     pub(crate) fn execute_batch(directory: &Path, group_id: &str, project: &Path,
         confirm: impl FnOnce(&RecoveryBatchPlan) -> bool) -> io::Result<RecoveryBatchResult> {
-        source::execute_recovery_batch(directory, group_id, project, confirm)
+        source::execute_recovery_batch(directory, group_id, project, None, confirm)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn execute_reviewed_batch(directory: &Path, group_id: &str, project: &Path,
+        expected_fingerprint: &str, confirm: impl FnOnce(&RecoveryBatchPlan) -> bool) -> io::Result<RecoveryBatchResult> {
+        source::execute_recovery_batch(directory, group_id, project, Some(expected_fingerprint), confirm)
     }
 
     #[cfg(windows)]
@@ -4804,6 +4828,34 @@ pub(crate) fn restore_appcontainer_recovery(id: &str, selected_project: &std::pa
         .join("loors").join("appcontainer-recovery");
     broker_workspace::restore(&directory, id, selected_project, confirm)
         .map_err(|_| "Recovery refused or failed; recovery records retained".to_owned())
+}
+
+#[cfg(windows)]
+pub(crate) use broker_workspace::RecoveryBatchPlan;
+
+#[cfg(windows)]
+pub(crate) fn preflight_appcontainer_recovery_batch(group_id: &str, project: &std::path::Path)
+    -> Result<serde_json::Value, String> {
+    let directory = dirs::data_local_dir().ok_or("Recovery directory unavailable")?
+        .join("loors").join("appcontainer-recovery");
+    let plan = broker_workspace::preflight_batch(&directory, group_id, project)
+        .map_err(|_| "Recovery batch could not be verified")?;
+    let fingerprint = plan.fingerprint().map_err(|_| "Recovery plan unavailable")?;
+    Ok(serde_json::json!({"plan": plan, "fingerprint": fingerprint}))
+}
+
+#[cfg(windows)]
+pub(crate) fn execute_appcontainer_recovery_batch(group_id: &str, project: &std::path::Path,
+    expected_fingerprint: &str, confirm: impl FnOnce(&RecoveryBatchPlan) -> bool)
+    -> Result<serde_json::Value, String> {
+    if expected_fingerprint.len() != 64 || !expected_fingerprint.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err("Invalid recovery plan fingerprint".into());
+    }
+    let directory = dirs::data_local_dir().ok_or("Recovery directory unavailable")?
+        .join("loors").join("appcontainer-recovery");
+    let result = broker_workspace::execute_reviewed_batch(&directory, group_id, project, expected_fingerprint, confirm)
+        .map_err(|_| "Recovery batch stopped; inspect recovery records before retrying")?;
+    serde_json::to_value(result).map_err(|_| "Recovery result unavailable".to_owned())
 }
 
 #[cfg(windows)]
