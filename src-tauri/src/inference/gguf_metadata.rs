@@ -22,6 +22,7 @@ pub(super) struct GgufMetadata {
     pub uniform_attention: bool,
     // Number of full-attention layers in a known hybrid layout, if verified.
     pub hybrid_attention_layers: Option<u64>,
+    pub recurrent_bytes_per_sequence: Option<u64>,
 }
 
 struct Header {
@@ -143,7 +144,8 @@ pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
             Some("context_length" | "block_count" | "embedding_length" |
                  "attention.head_count" | "attention.head_count_kv" |
                  "attention.key_length" | "attention.value_length" |
-                 "full_attention_interval" | "nextn_predict_layers")) {
+                 "full_attention_interval" | "nextn_predict_layers" |
+                 "ssm.conv_kernel" | "ssm.inner_size" | "ssm.state_size" | "ssm.group_count")) {
             if !seen.insert(key.clone()) { return None; }
             if matches!(ty, 0 | 2 | 4 | 10) {
                 values.insert(key, header.unsigned(ty)?);
@@ -175,9 +177,16 @@ pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
         let full = layers.checked_div(interval)?;
         (full > 0).then_some(full)
     })();
+    let recurrent_bytes_per_sequence = (|| {
+        let layers = get("block_count")?.checked_sub(hybrid_attention_layers?)?;
+        if layers == 0 { return None; }
+        qwen_recurrent_bytes(layers, get("ssm.conv_kernel")?, get("ssm.inner_size")?,
+            get("ssm.state_size")?, get("ssm.group_count")?)
+    })();
     Some(GgufMetadata {
         architecture: architecture.clone(),
         hybrid_attention_layers,
+        recurrent_bytes_per_sequence,
         context_length: get("context_length").and_then(|v| u32::try_from(v).ok()),
         block_count: get("block_count"),
         embedding_length: get("embedding_length"),
@@ -192,6 +201,17 @@ pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
                 !seen.contains(&key) || values.get(&key).is_some_and(|value| *value > 0)
             }),
     })
+}
+
+// Qwen hybrid convolution history and recurrent matrix storage, based on
+// llama.cpp n_embd_r/n_embd_s and its F32 recurrent buffers. This estimates
+// one sequence's base state, excluding padding and speculative snapshots.
+fn qwen_recurrent_bytes(layers: u64, kernel: u64, inner: u64, state: u64, groups: u64) -> Option<u64> {
+    if [layers, kernel, inner, state, groups].contains(&0) { return None; }
+    let channels = inner.checked_add(groups.checked_mul(state)?.checked_mul(2)?)?;
+    let history = kernel.checked_sub(1)?.checked_mul(channels)?;
+    let matrix = inner.checked_mul(state)?;
+    history.checked_add(matrix)?.checked_mul(layers)?.checked_mul(4)
 }
 
 // GGML block storage sizes include the quantization scale(s).
@@ -306,12 +326,19 @@ mod tests {
     }
 
     #[test]
+    fn recurrent_state_is_fixed_per_sequence_and_checked() {
+        assert_eq!(qwen_recurrent_bytes(6, 4, 4096, 128, 16), Some(13_172_736));
+        assert_eq!(qwen_recurrent_bytes(6, 0, 4096, 128, 16), None);
+        assert_eq!(qwen_recurrent_bytes(u64::MAX, 4, 4096, 128, 16), None);
+    }
+
+    #[test]
     fn hybrid_attention_layout_prefers_explicit_flags_and_rejects_mtp() {
         fn hybrid_header(layout: Option<&[u8]>, nextn: u32) -> Vec<u8> {
             let mut bytes = b"GGUF".to_vec();
             bytes.extend_from_slice(&3u32.to_le_bytes());
             bytes.extend_from_slice(&0u64.to_le_bytes());
-            bytes.extend_from_slice(&(8u64 + u64::from(layout.is_some())).to_le_bytes());
+            bytes.extend_from_slice(&(12u64 + u64::from(layout.is_some())).to_le_bytes());
             text(&mut bytes, "general.architecture");
             bytes.extend_from_slice(&8u32.to_le_bytes());
             text(&mut bytes, "qwen35");
@@ -319,7 +346,8 @@ mod tests {
                 ("block_count", 8u32), ("embedding_length", 4096),
                 ("attention.head_count", 32), ("attention.head_count_kv", 8),
                 ("attention.key_length", 128), ("full_attention_interval", 4),
-                ("nextn_predict_layers", nextn),
+                ("nextn_predict_layers", nextn), ("ssm.conv_kernel", 4),
+                ("ssm.inner_size", 4096), ("ssm.state_size", 128), ("ssm.group_count", 16),
             ] {
                 text(&mut bytes, &format!("qwen35.{key}"));
                 bytes.extend_from_slice(&4u32.to_le_bytes());
@@ -341,6 +369,8 @@ mod tests {
         };
         let meta = read(None, 0);
         assert_eq!(meta.hybrid_attention_layers, Some(2));
+        assert_eq!(meta.recurrent_bytes_per_sequence, Some(13_172_736));
+        assert_eq!(read(None, 1).recurrent_bytes_per_sequence, None);
         assert_eq!(meta.hybrid_attention_kv_bytes_per_token("f16", "f16"), Some(8192));
         assert_eq!(meta.kv_bytes_per_token("f16", "f16"), None);
         assert_eq!(read(Some(&[0, 1, 0, 1, 0, 1, 1, 1]), 0).hybrid_attention_layers, Some(3));

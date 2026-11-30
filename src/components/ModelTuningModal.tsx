@@ -41,6 +41,7 @@ interface ModelMemoryEstimate {
   weightBytes: number | null;
   kvBytesPerToken: number | null;
   hybridAttentionKvBytesPerToken?: number | null;
+  recurrentBytesPerSequence?: number | null;
   contextLimit: number | null;
   hostKvContextBudget?: number | null;
   autoContextSize: number;
@@ -359,6 +360,13 @@ export function ModelTuningModal() {
             <p className="context-hint">{L("Estimated storage only, compared with total system RAM. Excludes runtime buffers and GPU allocation limits.", "Solo almacenamiento estimado, comparado con la RAM total. No incluye buffers de ejecución ni límites de asignación GPU.")}</p>
             {hybridAttentionKvGb != null && (
               <p className="context-hint">{L("Hybrid model: only full-attention KV is estimated. Recurrent state is additional and excluded from the memory bar and automatic context budget.", "Modelo híbrido: solo se estima la KV de atención completa. El estado recurrente es adicional y se excluye de la barra y del presupuesto automático de contexto.")}</p>
+            )}
+            {memory?.recurrentBytesPerSequence != null && (
+              <p className="context-hint">
+                {L("Base recurrent state (F32) per sequence: ", "Estado recurrente base (F32) por secuencia: ")}
+                {(memory.recurrentBytesPerSequence / 1048576).toFixed(1)} MiB.
+                {" "}{L("Additional sequences and rollback snapshots may increase consumption. Not included in automatic context sizing.", "Las secuencias adicionales y las copias para restauración pueden aumentar el consumo. No se incluye en el cálculo automático de contexto.")}
+              </p>
             )}
             {hostContextEstimate != null && (
               <p className="context-hint">

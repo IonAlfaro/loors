@@ -667,6 +667,7 @@ pub struct ModelMemoryEstimate {
     pub weight_bytes: Option<u64>,
     pub kv_bytes_per_token: Option<u64>,
     pub hybrid_attention_kv_bytes_per_token: Option<u64>,
+    pub recurrent_bytes_per_sequence: Option<u64>,
     pub context_limit: Option<u32>,
     /// Conservative KV capacity based on total host RAM, not GPU allocation.
     /// Some(0) means even the minimum aligned context does not fit this budget.
@@ -697,6 +698,7 @@ pub fn estimate_model_memory(model_path: &str, cache_k: &str, cache_v: &str) -> 
     let kv_bytes_per_token = metadata.as_ref().and_then(|m| m.kv_bytes_per_token(cache_k, cache_v));
     let hybrid_attention_kv_bytes_per_token = metadata.as_ref()
         .and_then(|m| m.hybrid_attention_kv_bytes_per_token(cache_k, cache_v));
+    let recurrent_bytes_per_sequence = metadata.as_ref().and_then(|m| m.recurrent_bytes_per_sequence);
     let host_kv_context_budget = if total_ram_bytes == 0 { None } else {
         weight_bytes.zip(kv_bytes_per_token)
             .and_then(|(weights, per_token)| host_kv_context_budget(total_ram_bytes, weights, per_token))
@@ -718,7 +720,7 @@ pub fn estimate_model_memory(model_path: &str, cache_k: &str, cache_v: &str) -> 
     if let Some(limit) = context_limit {
         auto_context_size = auto_context_size.min(limit);
     }
-    ModelMemoryEstimate { weight_bytes, kv_bytes_per_token, hybrid_attention_kv_bytes_per_token, context_limit, host_kv_context_budget, auto_context_size }
+    ModelMemoryEstimate { weight_bytes, kv_bytes_per_token, hybrid_attention_kv_bytes_per_token, recurrent_bytes_per_sequence, context_limit, host_kv_context_budget, auto_context_size }
 }
 
 fn compute_auto_context_size_for_cache(model_path: &str, cache_k: &str, cache_v: &str) -> u32 {
