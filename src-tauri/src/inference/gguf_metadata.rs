@@ -18,6 +18,7 @@ pub(super) struct GgufMetadata {
     pub nextn_predict_layers: Option<u64>,
     pub expert_count: Option<u64>,
     pub expert_used_count: Option<u64>,
+    pub expert_feed_forward_length: Option<u64>,
     pub embedding_length: Option<u64>,
     pub head_count: Option<u64>,
     pub head_count_kv: Option<u64>,
@@ -149,7 +150,7 @@ pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
                  "attention.head_count" | "attention.head_count_kv" |
                  "attention.key_length" | "attention.value_length" |
                  "full_attention_interval" | "nextn_predict_layers" |
-                 "expert_count" | "expert_used_count" |
+                 "expert_count" | "expert_used_count" | "expert_feed_forward_length" |
                  "ssm.conv_kernel" | "ssm.inner_size" | "ssm.state_size" | "ssm.group_count")) {
             if !seen.insert(key.clone()) { return None; }
             if matches!(ty, 0 | 2 | 4 | 10) {
@@ -196,6 +197,7 @@ pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
         block_count: get("block_count"),
         nextn_predict_layers: get("nextn_predict_layers"),
         expert_count: get("expert_count"),
+        expert_feed_forward_length: get("expert_feed_forward_length"),
         expert_used_count: get("expert_used_count").filter(|used| get("expert_count").is_some_and(|total| *used <= total)),
         embedding_length: get("embedding_length"),
         head_count: get("attention.head_count"),
@@ -238,6 +240,20 @@ fn cache_row_bytes(elements: u64, cache_type: &str) -> Option<u64> {
 }
 
 impl GgufMetadata {
+    /// Logical routed expert matrix elements per standard gated FFN layer.
+    /// Not a byte estimate: quantization, padding and shared experts differ.
+    pub(super) fn routed_expert_elements_per_layer(&self) -> Option<u64> {
+        if !matches!(self.architecture.as_str(), "qwen2moe" | "qwen3moe" | "qwen35moe") {
+            return None;
+        }
+        let experts = self.expert_count?;
+        let used = self.expert_used_count?;
+        let embedding = self.embedding_length?;
+        let hidden = self.expert_feed_forward_length?;
+        if used > experts || [experts, used, embedding, hidden].contains(&0) { return None; }
+        experts.checked_mul(embedding)?.checked_mul(hidden)?.checked_mul(3)
+    }
+
     /// Approximate KV tensor storage only, excluding padding between tensors,
     /// execution buffers, recurrent state, projectors and allocator overhead.
     pub(super) fn kv_bytes_per_token(&self, cache_k: &str, cache_v: &str) -> Option<u64> {
@@ -279,6 +295,24 @@ impl GgufMetadata {
 mod tests {
     use super::*;
     use std::io::Write;
+    #[test]
+    fn routed_expert_elements_are_checked_and_architecture_scoped() {
+        let mut metadata = GgufMetadata {
+            architecture: "qwen35moe".into(),
+            expert_count: Some(256),
+            expert_used_count: Some(8),
+            embedding_length: Some(2048),
+            expert_feed_forward_length: Some(512),
+            ..Default::default()
+        };
+        assert_eq!(metadata.routed_expert_elements_per_layer(), Some(805306368));
+        metadata.expert_feed_forward_length = Some(u64::MAX);
+        assert!(metadata.routed_expert_elements_per_layer().is_none());
+        metadata.expert_feed_forward_length = Some(512);
+        metadata.architecture = "unknown".into();
+        assert!(metadata.routed_expert_elements_per_layer().is_none());
+    }
+
     fn text(buf: &mut Vec<u8>, s: &str) {
         buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
         buf.extend_from_slice(s.as_bytes());
