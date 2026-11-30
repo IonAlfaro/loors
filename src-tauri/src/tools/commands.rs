@@ -2672,13 +2672,20 @@ mod windows_appcontainer {
 
     // The supervisor is trusted desktop code, not an AppContainer. It
     // receives only fixed diagnostic arguments and the allowlisted environment.
+    const FIXED_BROKER_COMMAND_LINE: &str =
+        r#"loors --appcontainer-broker "{\"version\":1,\"operation\":\"self_test\"}""#;
+
     fn broker_environment() -> io::Result<Vec<u16>> {
+        broker_environment_from(|key| std::env::var_os(key))
+    }
+
+    fn broker_environment_from(mut get: impl FnMut(&str) -> Option<std::ffi::OsString>) -> io::Result<Vec<u16>> {
         use std::os::windows::ffi::OsStrExt;
         // Windows environment blocks require case-insensitive sorted names.
         let mut block = Vec::new();
         for key in ["APPDATA", "LOCALAPPDATA", "LOORS_WINDOWS_JOB_CPU_PERCENT",
             "LOORS_WINDOWS_JOB_MEMORY_MIB", "SystemRoot", "TEMP", "TMP", "USERPROFILE", "WINDIR"] {
-            if let Some(value) = std::env::var_os(key) {
+            if let Some(value) = get(key) {
                 let value: Vec<u16> = value.encode_wide().collect();
                 if value.contains(&0) { return Err(io::Error::other("Invalid broker environment")); }
                 block.extend(key.encode_utf16());
@@ -2718,8 +2725,7 @@ mod windows_appcontainer {
         let cwd = wide(directory.as_os_str())?;
         // lpApplicationName selects the executable. argv[0] is fixed; the
         // quoted JSON is a single argv element under Windows CRT parsing.
-        let mut command: Vec<u16> = r#"loors --appcontainer-broker "{\"version\":1,\"operation\":\"self_test\"}""#
-            .encode_utf16().chain(Some(0)).collect();
+        let mut command: Vec<u16> = FIXED_BROKER_COMMAND_LINE.encode_utf16().chain(Some(0)).collect();
         let environment = broker_environment()?;
         let job = super::WindowsJob::new_broker_supervisor()?;
         let (child_stdio, capture) = ChildStdio::create()?;
@@ -2770,8 +2776,9 @@ mod windows_appcontainer {
             if start.elapsed() >= Duration::from_secs(30) {
                 break Err(io::Error::new(io::ErrorKind::TimedOut, "AppContainer broker timed out"));
             }
-            capture.stdout.drain_chunk()?;
-            capture.stderr.drain_chunk()?;
+            if let Err(error) = capture.stdout.drain_chunk().and_then(|_| capture.stderr.drain_chunk()) {
+                break Err(error);
+            }
             if capture.stdout.truncated || capture.stdout.bytes.len() > MAX_RESPONSE {
                 break Err(io::Error::new(io::ErrorKind::InvalidData, "Oversized AppContainer broker response"));
             }
@@ -3183,6 +3190,47 @@ mod windows_appcontainer {
             assert_eq!(output.exit_code, 0);
             assert_eq!(output.stdout.len(), CAPTURE_LIMIT);
             assert!(output.stdout_truncated);
+        }
+
+        #[test]
+        fn broker_environment_is_sorted_and_only_requests_allowed_names() {
+            let mut keys = Vec::new();
+            let block = broker_environment_from(|key| {
+                keys.push(key.to_owned());
+                match key {
+                    "APPDATA" => Some("C:\\Users\\Test\\AppData\\Roaming".into()),
+                    "LOORS_WINDOWS_JOB_CPU_PERCENT" => Some("50".into()),
+                    "SystemRoot" => Some("C:\\Windows".into()),
+                    _ => None,
+                }
+            }).unwrap();
+            assert!(keys.windows(2).all(|pair| pair[0].to_ascii_lowercase() < pair[1].to_ascii_lowercase()));
+            assert!(!keys.iter().any(|key| key == "OPENAI_API_KEY" || key == "PATH"));
+            let expected: Vec<u16> = "APPDATA=C:\\Users\\Test\\AppData\\Roaming\0LOORS_WINDOWS_JOB_CPU_PERCENT=50\0SystemRoot=C:\\Windows\0\0"
+                .encode_utf16().collect();
+            assert_eq!(block, expected);
+            assert_eq!(broker_environment_from(|_| None).unwrap(), vec![0, 0]);
+        }
+
+        #[test]
+        fn fixed_broker_command_line_parses_as_single_json_argument() {
+            use windows_sys::Win32::Foundation::LocalFree;
+            #[link(name = "shell32")]
+            extern "system" {
+                fn CommandLineToArgvW(command: *const u16, count: *mut i32) -> *mut *mut u16;
+            }
+            let command: Vec<u16> = FIXED_BROKER_COMMAND_LINE.encode_utf16().chain(Some(0)).collect();
+            let mut count = 0;
+            let raw = unsafe { CommandLineToArgvW(command.as_ptr(), &mut count) };
+            assert!(!raw.is_null());
+            let args = (|| -> io::Result<Vec<std::ffi::OsString>> {
+                if count != 3 { return Err(io::Error::other("Unexpected broker argument count")); }
+                (0..count as usize).map(|index| read_native_wide(unsafe { *raw.add(index) })).collect()
+            })();
+            unsafe { LocalFree(raw.cast()); }
+            let args = args.unwrap();
+            assert_eq!(args[1], std::ffi::OsStr::new("--appcontainer-broker"));
+            assert_eq!(args[2], std::ffi::OsStr::new(r#"{"version":1,"operation":"self_test"}"#));
         }
 
         // Exercise the actual native creation path without ever resuming the
