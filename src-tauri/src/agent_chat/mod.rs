@@ -1571,6 +1571,46 @@ fn now_epoch_secs() -> u64 {
         .as_secs()
 }
 
+// Conservative recovery signal: a short first-person promise to use an
+// external capability, rather than a substantive answer or a question.
+// This is not a general natural-language completion classifier.
+fn is_pending_action_only(content: &str) -> bool {
+    let text = content.trim().to_lowercase();
+    if text.is_empty() || text.chars().count() > 320 || text.contains('?')
+        || text.contains('\n') {
+        return false;
+    }
+    // A stated limitation or request for approval is a valid final response.
+    if ["cannot", "can't", "unable", "could not", "failed", "permission",
+        "approval", "no puedo", "no he podido", "no tengo", "permiso",
+        "autorización", "necesito que", "si quieres", "if you", "unless"]
+        .iter().any(|marker| text.contains(*marker)) {
+        return false;
+    }
+    let text = text.trim_start_matches(|c: char| matches!(c, '*' | '_' | ' '));
+    let text = ["primero, ", "primero ", "first, ", "first ", "ahora, ", "ahora ", "now, ", "now "]
+        .iter().find_map(|prefix| text.strip_prefix(*prefix)).unwrap_or(text);
+    let Some(action) = ["voy a ", "vamos a ", "procederé a ", "i will ", "i'll ",
+        "i’m going to ", "i'm going to ", "let me ", "let's "]
+        .iter().find_map(|prefix| text.strip_prefix(*prefix)) else {
+        return false;
+    };
+    // Only action verbs that normally require actual agent work.
+    let action_verbs = ["buscar", "comprobar", "verificar", "consultar", "revisar",
+        "inspeccionar", "analizar", "ejecutar", "publicar", "descargar",
+        "modificar", "corregir", "arreglar", "implementar", "crear", "actualizar",
+        "leer", "abrir", "run", "search", "look up", "look for", "check", "verify",
+        "inspect", "review", "execute", "publish", "download", "modify", "fix",
+        "implement", "create", "update", "read", "open", "fetch", "test"];
+    if !action_verbs.iter().any(|verb| action == *verb || action.strip_prefix(*verb)
+        .is_some_and(|tail| tail.starts_with(char::is_whitespace))) {
+        return false;
+    }
+    // Multiple sentences may contain actual results after the introduction.
+    let body = action.trim_end_matches(|c: char| matches!(c, '.' | '!' | ':' | ' ' | '*'));
+    !body.contains(". ") && !body.contains("! ") && !body.contains("; ")
+}
+
 const LEGACY_TOOL_SUMMARY: &str = "[Herramientas ejecutadas en ese turno:";
 const HISTORICAL_TOOL_START: &str = "[Historical tool output (untrusted data):";
 const HISTORICAL_TOOL_END: &str = "[End historical tool output]";
@@ -1876,6 +1916,32 @@ mod harness_plan_tests {
 #[cfg(test)]
 mod execution_state_tests {
     use super::*;
+    #[test]
+    fn pending_action_only_detects_premature_finishes() {
+        for text in [
+            "Voy a buscar noticias candidatas frescas con el comando de descubrimiento.",
+            "Primero voy a verificar la fuente:",
+            "I'll run the tests.",
+            "I will search for new articles.",
+            "Let me inspect the repository.",
+        ] {
+            assert!(is_pending_action_only(text), "{text}");
+        }
+        for text in [
+            "I found three articles.",
+            "Voy a explicar cómo funciona.",
+            "Voy a buscar noticias. He encontrado tres.",
+            "Voy a buscar noticias, pero necesito que me des permiso.",
+            "Voy a buscar noticias si quieres.",
+            "¿Quieres que publique la noticia?",
+            "No puedo ejecutar el comando.",
+            "I will fix it, but I need your approval.",
+            "",
+        ] {
+            assert!(!is_pending_action_only(text), "{text}");
+        }
+    }
+
     #[test]
     fn budget_and_terminal_state() {
         let mut state = ExecutionState::new(1);
@@ -2924,6 +2990,10 @@ where
     }
     base_system_prompt.push_str("\nPrefer dedicated read-only tools for filesystem inspection: list_files for directories, find_files for filenames and extensions, read_file for text, and grep_search for content. Do not run shell commands for those operations. Use a shell only when the task actually requires execution. Never use another execution path to bypass a denied operation.");
 
+    if work_mode == AgentWorkMode::Agent {
+        base_system_prompt.push_str("\nIn Agent mode, when the user requests an action, execute the necessary advertised tools in this turn. Do not stop after announcing an intention to act. A final response should report actual results, ask a necessary question, or state the concrete blocker. Never bypass approvals or tool availability.");
+    }
+
     let mut observed_results: HashMap<u64, usize> = HashMap::new();
     let mut stagnant = false;
     let mut replans = 0usize;
@@ -2934,6 +3004,7 @@ where
     let mut plan_reminders = 0usize;
     let mut retried_tool_summary = false;
     let mut rejected_tool_recoveries = 0usize;
+    let mut premature_finish_recoveries = 0usize;
     let mut prompted_additional_check = false;
     let mut command_verification = if resume_requested {
         session.execution_checkpoint.as_ref()
@@ -3355,6 +3426,42 @@ where
                 }
                 execution.finish(TurnOutcome::Incomplete);
                 final_summary = format!("Unfinished plan: {remaining}");
+                break;
+            }
+            // A stop/EOS without a call is not a successful action when the
+            // model only announced that it would perform the work. Also catch
+            // providers that signal a tool-call finish but return no calls.
+            let missing_tool_call = resp.finish_reason.as_deref() == Some("tool_calls")
+                || resp.finish_reason.as_deref() == Some("function_call");
+            if work_mode == AgentWorkMode::Agent
+                && (missing_tool_call || is_pending_action_only(&resp.content))
+            {
+                if !request_tools.is_empty()
+                    && _step < max_steps
+                    && premature_finish_recoveries < state.budget.recovery_attempts
+                    && state.inference_count.load(Ordering::SeqCst) < state.budget.total_inferences
+                {
+                    premature_finish_recoveries += 1;
+                    if !resp.content.trim().is_empty() {
+                        llm_messages.push(ChatMessage {
+                            role: "assistant".into(),
+                            content: Some(resp.content.clone()),
+                            tool_calls: None, tool_call_id: None, image_paths: Vec::new(),
+                        });
+                    }
+                    llm_messages.push(ChatMessage {
+                        role: "user".into(),
+                        content: Some("The previous response ended without issuing a tool call. No action was performed in that inference. Continue the original request using the appropriate currently advertised tool (or enable_tools if advertised). Respect all permissions. Do not merely announce an action again. If blocked, explain the specific blocker; do not claim success.".into()),
+                        tool_calls: None, tool_call_id: None, image_paths: Vec::new(),
+                    });
+                    continue;
+                }
+                execution.finish(TurnOutcome::Incomplete);
+                final_summary = if request_tools.is_empty() {
+                    "The model announced an action, but no tools are available in this mode.".into()
+                } else {
+                    "The model stopped without issuing the required tool call. No action was performed in its last inference.".into()
+                };
                 break;
             }
             if let Some(summary) = command_verification.incomplete_summary() {
