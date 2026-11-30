@@ -240,8 +240,11 @@ function getHardwareFit(
   return { label: locale === "es" ? "Pesado" : "Heavy", cls: "fit-heavy" };
 }
 
-function getExecutionFit(sizeGb: number, budget: { host: number; gpu: number }, locale: "en" | "es") {
+function getExecutionFit(sizeGb: number, budget: { host: number; gpu: number; sharedLikely: boolean }, locale: "en" | "es") {
   const gpu = getHardwareFit(sizeGb, budget.gpu, locale);
+  if (budget.sharedLikely && getHardwareFit(sizeGb, budget.host, locale).cls === "fit-good") {
+    return { cls: "fit-good" as const, label: locale === "es" ? "Pesos en memoria compartida" : "Weights fit shared memory" };
+  }
   const host = getHardwareFit(sizeGb, budget.host, locale);
   if (gpu.cls === "fit-good") {
     return { ...gpu, label: locale === "es" ? "Pesos en VRAM" : "Weights fit VRAM" };
@@ -401,7 +404,7 @@ export function ModelsModal({
   }, [open, hubTab, repos.length, searching, query, runSearch]);
 
   const memoryBudget = useMemo(() => {
-    if (!hardware) return { host: 0, gpu: 0 };
+    if (!hardware) return { host: 0, gpu: 0, sharedLikely: false };
     const gpuVram = Math.max(0, ...hardware.gpus.map((g) =>
       Number.isFinite(g.vram_mb) ? Math.max(0, g.vram_mb ?? 0) : 0));
     const ramGb = Number.isFinite(hardware.total_ram_mb)
@@ -409,7 +412,10 @@ export function ModelsModal({
     // CPU/hybrid capacity is not a guarantee of full GPU offload.
     // Never add RAM and VRAM: integrated GPUs may share the same physical memory.
     const hostBudget = Math.max(0, ramGb - Math.max(4, ramGb * 0.28));
-    return { host: hostBudget, gpu: gpuVram / 1024 };
+    // Names are hints only; the driver-reported VRAM is not an allocation limit.
+    const sharedLikely = hardware.gpus.some((g) =>
+      /apple|radeon\s+80[456]0s|strix halo/i.test(g.name));
+    return { host: hostBudget, gpu: gpuVram / 1024, sharedLikely };
   }, [hardware]);
 
   const localFamilies = useMemo(() => {
