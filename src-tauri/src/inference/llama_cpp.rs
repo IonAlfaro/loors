@@ -970,6 +970,34 @@ impl LlamaCppManager {
         u32::try_from(tokens.len()).ok()
     }
 
+    /// Ask the running model to render its chat template and tokenize the
+    /// resulting text, including tool definitions and reasoning options.
+    /// Image embeddings and unsupported tokenizer endpoints remain unknown.
+    /// The caller must retain its runtime lease during this request.
+    pub(crate) async fn count_chat_prompt(
+        &self,
+        port: u16,
+        messages: &[super::ChatMessage],
+        tools: &[Value],
+        effort: Option<&str>,
+        cancel: Option<&Arc<AtomicBool>>,
+    ) -> Result<Option<u32>, String> {
+        check_load_cancel(cancel)?;
+        if messages.iter().any(|message| !message.image_paths.is_empty()) {
+            return Ok(None);
+        }
+        let mut body = json!({
+            "model": "local-gguf",
+            "messages": messages.iter().map(|message| message.to_openai_json()).collect::<Vec<_>>(),
+        });
+        if !tools.is_empty() {
+            body["tools"] = json!(tools);
+            body["tool_choice"] = json!("auto");
+        }
+        apply_reasoning_options(&mut body, effort);
+        wait_or_cancel(self.shared_prompt_tokens(port, &body), cancel).await
+    }
+
     pub async fn chat_stream<F>(
         &self,
         port: u16,
@@ -1013,31 +1041,7 @@ impl LlamaCppManager {
                 body["max_tokens"] = json!(max_t);
             }
         }
-        if let Some(ref effort) = request.reasoning_effort {
-            match effort.as_str() {
-                "off" => {
-                    body["chat_template_kwargs"] = json!({ "enable_thinking": false });
-                    body["reasoning_effort"] = json!("none");
-                    body["reasoning_budget"] = json!(0);
-                }
-                "low" => {
-                    body["chat_template_kwargs"] = json!({ "enable_thinking": true });
-                    body["reasoning_effort"] = json!("low");
-                    body["reasoning_budget"] = json!(1024);
-                }
-                "medium" => {
-                    body["chat_template_kwargs"] = json!({ "enable_thinking": true });
-                    body["reasoning_effort"] = json!("medium");
-                    body["reasoning_budget"] = json!(4096);
-                }
-                "high" => {
-                    body["chat_template_kwargs"] = json!({ "enable_thinking": true });
-                    body["reasoning_effort"] = json!("high");
-                    body["reasoning_budget"] = json!(-1);
-                }
-                _ => {}
-            }
-        }
+        apply_reasoning_options(&mut body, request.reasoning_effort.as_deref());
 
         if !request.tools.is_empty() {
             body["tools"] = Value::Array(request.tools);
@@ -1285,6 +1289,34 @@ fn required_context_permits(capacity: u32, prompt: Option<u32>, output: Option<u
         (Some(prompt), Some(output)) => prompt.saturating_add(output).min(capacity).max(1),
         _ => capacity,
     })
+}
+
+fn apply_reasoning_options(body: &mut Value, effort: Option<&str>) {
+    if let Some(effort) = effort {
+        match effort {
+            "off" => {
+                body["chat_template_kwargs"] = json!({ "enable_thinking": false });
+                body["reasoning_effort"] = json!("none");
+                body["reasoning_budget"] = json!(0);
+            }
+            "low" => {
+                body["chat_template_kwargs"] = json!({ "enable_thinking": true });
+                body["reasoning_effort"] = json!("low");
+                body["reasoning_budget"] = json!(1024);
+            }
+            "medium" => {
+                body["chat_template_kwargs"] = json!({ "enable_thinking": true });
+                body["reasoning_effort"] = json!("medium");
+                body["reasoning_budget"] = json!(4096);
+            }
+            "high" => {
+                body["chat_template_kwargs"] = json!({ "enable_thinking": true });
+                body["reasoning_effort"] = json!("high");
+                body["reasoning_budget"] = json!(-1);
+            }
+            _ => {}
+        }
+    }
 }
 
 async fn reserve_shared_context(
