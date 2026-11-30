@@ -520,6 +520,75 @@ pub fn sessions_dir() -> PathBuf {
 }
 
 const MAX_SESSION_BYTES: usize = 32 * 1024 * 1024;
+// Reserve bounded space for native encryption framing.
+const MAX_SESSION_STORAGE_BYTES: usize = MAX_SESSION_BYTES + 64 * 1024;
+const SESSION_DPAPI_MAGIC: &[u8] = b"LOORS-SESSION-DPAPI-V1\0";
+
+#[cfg(windows)]
+fn transform_session_dpapi(bytes: &[u8], protect: bool) -> Result<Vec<u8>, String> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN,
+    };
+    if bytes.is_empty() || bytes.len() > MAX_SESSION_STORAGE_BYTES {
+        return Err("Invalid encrypted session size".into());
+    }
+    let mut input = bytes.to_vec();
+    let input_blob = CRYPT_INTEGER_BLOB { cbData: input.len() as u32, pbData: input.as_mut_ptr() };
+    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: null_mut() };
+    let ok = unsafe {
+        if protect {
+            CryptProtectData(&input_blob, null(), null(), null(), null(),
+                CRYPTPROTECT_UI_FORBIDDEN, &mut output)
+        } else {
+            CryptUnprotectData(&input_blob, null_mut(), null(), null(), null(),
+                CRYPTPROTECT_UI_FORBIDDEN, &mut output)
+        }
+    };
+    let result = if ok != 0 && !output.pbData.is_null() && output.cbData != 0
+        && output.cbData as usize <= MAX_SESSION_STORAGE_BYTES {
+        Ok(unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() })
+    } else {
+        Err("Windows session encryption or decryption failed".into())
+    };
+    if !output.pbData.is_null() {
+        unsafe { LocalFree(output.pbData.cast()); }
+    }
+    result
+}
+
+fn encode_session_storage(json: &[u8]) -> Result<Vec<u8>, String> {
+    #[cfg(windows)]
+    {
+        let encrypted = transform_session_dpapi(json, true)?;
+        let mut framed = SESSION_DPAPI_MAGIC.to_vec();
+        framed.extend_from_slice(&encrypted);
+        if framed.len() > MAX_SESSION_STORAGE_BYTES {
+            return Err("Encrypted session exceeds size limit".into());
+        }
+        Ok(framed)
+    }
+    #[cfg(not(windows))]
+    Ok(json.to_vec())
+}
+
+fn decode_session_storage(raw: Vec<u8>) -> Result<Vec<u8>, String> {
+    if let Some(encrypted) = raw.strip_prefix(SESSION_DPAPI_MAGIC) {
+        #[cfg(windows)]
+        {
+            return transform_session_dpapi(encrypted, false);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = encrypted;
+            return Err("This session is protected by Windows user encryption".into());
+        }
+    }
+    // Existing plaintext sessions remain readable and are encrypted on the
+    // next successful Windows save. New Windows writes never fall back.
+    Ok(raw)
+}
 
 fn session_file_path(dir: &Path, id: &str) -> Result<PathBuf, String> {
     if id.is_empty() || id.len() > 128 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
@@ -625,11 +694,13 @@ fn read_session_storage(path: &Path, backup: bool) -> Result<AgentSession, Strin
     options.read(true);
     let file = open_session_storage_file(path, options)?;
     let meta = file.metadata().map_err(|_| "Session unavailable")?;
-    if meta.len() > MAX_SESSION_BYTES as u64 {
+    if meta.len() > MAX_SESSION_STORAGE_BYTES as u64 {
         return Err("Invalid session file or size".into());
     }
     let mut raw = Vec::new();
-    file.take(MAX_SESSION_BYTES as u64 + 1).read_to_end(&mut raw).map_err(|_| "Session read failed")?;
+    file.take(MAX_SESSION_STORAGE_BYTES as u64 + 1).read_to_end(&mut raw).map_err(|_| "Session read failed")?;
+    if raw.len() > MAX_SESSION_STORAGE_BYTES { return Err("Session exceeds size limit".into()); }
+    let raw = decode_session_storage(raw)?;
     if raw.len() > MAX_SESSION_BYTES { return Err("Session exceeds size limit".into()); }
     let session: AgentSession = serde_json::from_slice(&raw).map_err(|_| "Invalid session JSON")?;
     let dir = path.parent().ok_or("Invalid session path")?;
@@ -709,7 +780,8 @@ fn replace_session_storage_file(dir: &Path, path: &Path, json: &[u8]) -> Result<
         use std::os::unix::fs::PermissionsExt;
         tmp.as_file().set_permissions(fs::Permissions::from_mode(0o600)).map_err(|_| "Cannot protect session file")?;
     }
-    tmp.write_all(json).and_then(|_| tmp.as_file().sync_all()).map_err(|_| "Session write failed")?;
+    let encoded = encode_session_storage(json)?;
+    tmp.write_all(&encoded).and_then(|_| tmp.as_file().sync_all()).map_err(|_| "Session write failed")?;
     tmp.persist(path).map_err(|_| "Session replacement failed")?;
     Ok(())
 }
@@ -819,6 +891,19 @@ mod session_storage_security_tests {
         assert!(session_file_path(Path::new("."), "session-123").is_ok());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_session_storage_encrypts_and_authenticates_payload() {
+        let plaintext = b"{\"private\":\"session content\"}";
+        let encoded = encode_session_storage(plaintext).unwrap();
+        assert!(encoded.starts_with(SESSION_DPAPI_MAGIC));
+        assert_eq!(decode_session_storage(encoded.clone()).unwrap(), plaintext);
+        assert_eq!(decode_session_storage(plaintext.to_vec()).unwrap(), plaintext);
+        let mut damaged = encoded;
+        damaged.truncate(SESSION_DPAPI_MAGIC.len() + 1);
+        assert!(decode_session_storage(damaged).is_err());
+    }
+
     #[test]
     fn backup_retains_only_the_previous_revision() {
         let root = tempfile::tempdir().unwrap();
@@ -830,12 +915,12 @@ mod session_storage_security_tests {
         assert!(!backup.exists());
         session.title = "second".into();
         save_session_in(root.path(), &mut session).unwrap();
-        let previous: AgentSession = serde_json::from_slice(&fs::read(&backup).unwrap()).unwrap();
+        let previous = read_session_storage(&backup, true).unwrap();
         assert_eq!(previous.revision, 1);
         assert_eq!(previous.title, "first");
         session.title = "third".into();
         save_session_in(root.path(), &mut session).unwrap();
-        let previous: AgentSession = serde_json::from_slice(&fs::read(&backup).unwrap()).unwrap();
+        let previous = read_session_storage(&backup, true).unwrap();
         assert_eq!(previous.revision, 2);
         assert_eq!(previous.title, "second");
         assert_eq!(list_sessions_in(root.path()).len(), 1);
