@@ -1408,6 +1408,11 @@ mod broker_workspace {
             if let Some(times) = self.original_times { times.validate()?; }
             if let Some(security) = &self.original_security {
                 let bytes = decode_recovery_security(security)?;
+                // A v9 record must carry the protected DACL if its
+                // native descriptor says that inheritance is disabled.
+                if self.version == 9 && (bytes[3] & 0x10 != 0) != self.original_protected_dacl.is_some() {
+                    return Err(invalid());
+                }
                 if let Some(dacl) = &self.original_protected_dacl {
                     validate_protected_dacl(dacl)?;
                     if bytes[3] & 0x10 == 0 || bytes[2] & 0x04 == 0
@@ -1964,7 +1969,7 @@ mod broker_workspace {
 
         fn recovery_security_with_dacl(file: &File, capture_dacl: bool)
             -> io::Result<(Vec<u8>, Option<String>)> {
-            use windows_sys::Win32::Security::GetKernelObjectSecurity;
+            use windows_sys::Win32::Security::{GetKernelObjectSecurity, IsValidSecurityDescriptor};
             use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
             const QUERY: u32 = 0x01 | 0x02 | 0x04 | 0x10 | 0x20 | 0x40;
             let mut needed = 0u32;
@@ -1982,6 +1987,11 @@ mod broker_workspace {
                 return Err(io::Error::last_os_error());
             }
             if needed < 20 || needed > capacity { return Err(invalid()); }
+            // Validate only the aligned native output, never a descriptor
+            // reconstructed from the encrypted journal.
+            if unsafe { IsValidSecurityDescriptor(buffer.as_mut_ptr().cast()) } == 0 {
+                return Err(invalid());
+            }
             let bytes = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), needed as usize) }.to_vec();
             if bytes[0] != 1 || bytes[3] & 0x80 == 0 { return Err(invalid()); }
             let dacl = if capture_dacl && bytes[3] & 0x10 != 0 {
@@ -2020,7 +2030,8 @@ mod broker_workspace {
             use std::os::windows::ffi::OsStrExt;
             use std::os::windows::io::FromRawHandle;
             use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree};
-            use windows_sys::Win32::Security::{SECURITY_ATTRIBUTES, PSECURITY_DESCRIPTOR};
+            use windows_sys::Win32::Security::{SECURITY_ATTRIBUTES, PSECURITY_DESCRIPTOR,
+                IsValidSecurityDescriptor, GetSecurityDescriptorLength};
             use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
             use windows_sys::Win32::Storage::FileSystem::{CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL};
             validate_protected_dacl(sddl)?;
@@ -2032,6 +2043,28 @@ mod broker_workspace {
                 return Err(io::Error::last_os_error());
             }
             if descriptor.is_null() { return Err(invalid()); }
+            // The parser, not the journal's string filter, is authoritative.
+            // Only a self-relative, protected, non-null discretionary ACL
+            // with no owner, primary group or system ACL may reach CreateFileW.
+            let descriptor_valid = unsafe {
+                if IsValidSecurityDescriptor(descriptor) == 0 {
+                    false
+                } else {
+                    let len = GetSecurityDescriptorLength(descriptor) as usize;
+                    if !(20..=MAX_RECOVERY_SECURITY_BYTES).contains(&len) {
+                        false
+                    } else {
+                        let bytes = std::slice::from_raw_parts(descriptor.cast::<u8>(), len);
+                        bytes[0] == 1 && bytes[3] & 0x90 == 0x90
+                            && bytes[2] & 0x14 == 0x04
+                            && bytes[4..16] == [0; 12] && bytes[16..20] != [0; 4]
+                    }
+                }
+            };
+            if !descriptor_valid {
+                unsafe { LocalFree(descriptor.cast()); }
+                return Err(invalid());
+            }
             let attributes = SECURITY_ATTRIBUTES {
                 nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
                 lpSecurityDescriptor: descriptor,
@@ -2951,7 +2984,14 @@ mod broker_workspace {
                 SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO,
             };
             if !selected_project.is_absolute() { return Err(invalid()); }
-            let (recovery, _directory, journal_file, record) = open_recovery_record(directory, id, true)?;
+            // All discard operations share the same nonblocking journal
+            // lock as writers and batch execution. Acquire it before the
+            // exclusive journal handle to avoid inverted lock ordering.
+            plain_directory(directory)?;
+            let recovery_root = directory.canonicalize()?;
+            let _recovery_root = open_checked(&recovery_root, true)?;
+            let _lock = journal::lock(&recovery_root)?;
+            let (recovery, _directory, journal_file, record) = open_recovery_record(&recovery_root, id, true)?;
             // A legacy or pending creation contains no original bytes and
             // cannot authorize mutation. It can be explicitly discarded.
             let unbound_creation = record.original_absent && record.replacement_directories.is_none();
@@ -2964,9 +3004,8 @@ mod broker_workspace {
             if root.starts_with(&recovery) || recovery.starts_with(&root) { return Err(invalid()); }
             let _root = open_checked(&root, true)?;
             if unbound_creation {
-                // Refuse to discard while a cooperating creation holds
-                // the reservation. No project file is opened or changed.
-                let _lock = journal::lock(&recovery)?;
+                // The shared journal lock is already held. No project
+                // file is opened or changed.
                 if !confirm(&root.join(&record.relative)) { return Ok("cancelled"); }
                 verify_handle(&journal_file, &recovery.join(id), false)?;
                 let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 as _ };
@@ -4269,6 +4308,19 @@ mod broker_workspace {
 
         #[cfg(windows)]
         #[test]
+        fn native_dacl_validation_rejects_non_dacl_sections_before_creation() {
+            let outer = tempfile::tempdir().unwrap();
+            let root = outer.path().canonicalize().unwrap();
+            let target = root.join("private.txt");
+            for sddl in ["D:P(A;;FA;;;OW)D:(A;;FA;;;WD)", "D:PNO_ACCESS_CONTROL",
+                "D:P(A;;FA;;;OW)S:(AU;SA;FA;;;WD)"] {
+                assert!(source::create_with_protected_dacl(&target, sddl).is_err());
+                assert!(!target.exists());
+            }
+        }
+
+        #[cfg(windows)]
+        #[test]
         fn lifecycle_recreates_protected_dacl_before_content() {
             let outer = tempfile::tempdir().unwrap();
             let project = outer.path().join("project");
@@ -4455,6 +4507,28 @@ mod broker_workspace {
             assert_eq!(discard(&recovery, id, &root, |_| true).unwrap(), "discarded");
             assert!(!journal_path.exists());
             assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn discard_cannot_remove_a_record_during_batch_reservation() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let snapshot = read_lifecycle_root(&root, &["a.txt"], true).unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let path = apply_lifecycle(&root, &pinned, &recovery, &snapshot,
+                &LifecycleChange::Create { relative: "a.txt".into(), bytes: b"new".to_vec() }).unwrap();
+            let id = path.file_name().unwrap().to_str().unwrap();
+            let lock = journal::lock(&recovery).unwrap();
+            assert!(discard(&recovery, id, &root, |_| panic!("active reservation")).is_err());
+            assert!(path.exists());
+            drop(lock);
+            assert_eq!(discard(&recovery, id, &root, |_| true).unwrap(), "discarded");
+            assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"new");
         }
 
         #[cfg(windows)]
