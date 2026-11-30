@@ -538,6 +538,32 @@ where
         }
     }
 
+    // Check the filesystem containing the destination, not system-wide free space.
+    if let Some(required) = expected_size {
+        let target = fs::canonicalize(dest_dir)
+            .map_err(|e| format!("Error resolving model directory: {e}"))?;
+        let disks = sysinfo::Disks::new_with_refreshed_list();
+        if let Some(disk) = disks.list().iter()
+            .filter(|disk| target.starts_with(disk.mount_point()))
+            .max_by_key(|disk| disk.mount_point().components().count())
+        {
+            let available = disk.available_space();
+            if available < required {
+                let message = format!(
+                    "Insufficient disk space for {filename}: need {} bytes, available {} bytes",
+                    required, available
+                );
+                on_progress(ModelDownloadEvent {
+                    repo_id: repo_id.to_owned(), filename: filename.to_owned(),
+                    downloaded_bytes: 0, total_bytes: Some(required), percent: None,
+                    speed_bps: None, saved_path: None, stage: "error".into(),
+                    message: message.clone(),
+                });
+                return Err(message);
+            }
+        }
+    }
+
     let client = reqwest::Client::builder()
         .user_agent("loors-studio/0.1")
         .build()
