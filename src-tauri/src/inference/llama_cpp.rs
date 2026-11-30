@@ -822,7 +822,11 @@ impl LlamaCppManager {
                         let budgeted = available_ram.and_then(|ram| {
                             super::gguf_metadata::routed_layers_within_host_budget(expert_storage.as_ref()?, ram, shared)
                         });
-                        let modes = prioritized_moe_recovery_modes(shared, available_ram, budgeted, suggested_experts);
+                        let caps = wait_or_cancel(runtime_capabilities(&config.binary_path), cancel).await?;
+                        let total_layers = expert_storage.as_ref().and_then(|layers| u64::try_from(layers.len()).ok());
+                        let modes = compatible_moe_recovery_modes(
+                            &caps, shared, available_ram, budgeted, total_layers, suggested_experts,
+                        );
                         if !modes.is_empty() {
                             emit_load_progress("starting", &short_model_name(&config.model_path), Some(10),
                                 "GPU memory exhausted. Retrying with CPU expert offload.");
@@ -1363,8 +1367,9 @@ impl LlamaCppManager {
                             .timeout(remaining.min(Duration::from_secs(2))).send().await.ok()?;
                         let models = bounded_tokenizer_json(response).await?;
                         Some(runtime_model_matches(&models, &model_id, capabilities.model_alias))
-                    }, cancel).await?;
-                    if matched == Some(true) && matches!(child.try_wait(), Ok(None)) {
+                    }, cancel).await;
+                    if matched.is_err() { break; }
+                    if matches!(matched, Ok(Some(true))) && matches!(child.try_wait(), Ok(None)) {
                         ready = true;
                         break;
                     }
@@ -2252,6 +2257,31 @@ fn budgeted_moe_recovery_is_bounded_and_preserves_fallback() {
     assert!(budgeted_moe_recovery_modes(true, None, None).is_empty());
     assert!(budgeted_moe_recovery_modes(true, None, Some(7)).is_empty());
     assert!(budgeted_moe_recovery_modes(false, Some(1024), Some(7)).is_empty());
+}
+
+// Full-only runtimes may offload all experts only with complete verified
+// coverage and a fresh host budget sufficient for every routed layer.
+fn compatible_moe_recovery_modes(caps: &RuntimeCapabilities, shared: bool, available_ram: Option<u64>,
+    budgeted: Option<u64>, total_layers: Option<u64>, suggested: Option<u64>) -> Vec<MoeOffload> {
+    if caps.n_cpu_moe {
+        return prioritized_moe_recovery_modes(shared, available_ram, budgeted, suggested);
+    }
+    if caps.cpu_moe && available_ram.is_some_and(|mb| mb >= 2048)
+        && total_layers.is_some_and(|n| (1..=4096).contains(&n) && budgeted == Some(n)) {
+        return vec![MoeOffload::Full];
+    }
+    vec![]
+}
+
+#[cfg(test)]
+#[test]
+fn full_only_moe_requires_verified_complete_host_budget() {
+    let caps = parse_runtime_capabilities("--cpu-moe");
+    assert!(compatible_moe_recovery_modes(&caps, false, Some(8192), Some(4), Some(4), None) == vec![MoeOffload::Full]);
+    assert!(compatible_moe_recovery_modes(&caps, false, Some(8192), Some(3), Some(4), None).is_empty());
+    assert!(compatible_moe_recovery_modes(&caps, false, None, Some(4), Some(4), None).is_empty());
+    assert!(compatible_moe_recovery_modes(&caps, false, Some(8192), None, Some(4), None).is_empty());
+    assert!(compatible_moe_recovery_modes(&RuntimeCapabilities::default(), false, Some(8192), Some(4), Some(4), None).is_empty());
 }
 
 fn moe_offload_args(mode: MoeOffload, caps: &RuntimeCapabilities,
