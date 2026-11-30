@@ -863,6 +863,147 @@ mod broker_workspace {
         Ok(())
     }
 
+    // Journal records are authenticated and encrypted using user-scoped
+    // DPAPI on Windows. Do not persist the original bytes in plaintext.
+    #[derive(serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct RecoveryRecord {
+        version: u32,
+        project: String,
+        relative: String,
+        original_sha256: [u8; 32],
+        replacement_sha256: [u8; 32],
+        original_base64: String,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum RecoveryState {
+        OriginalIntact,
+        ReplacementPresent,
+        NeedsReview,
+    }
+
+    impl RecoveryRecord {
+        fn new(project: &Path, proposal: &ProposedReplacement, before: &[u8]) -> io::Result<Self> {
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            validate_path(&proposal.relative)?;
+            if before.len() > MAX_FILE_BYTES || proposal.replacement.len() > MAX_FILE_BYTES
+                || digest(before) != proposal.original_sha256 {
+                return Err(invalid());
+            }
+            Ok(Self {
+                version: 1,
+                project: project.to_str().ok_or_else(invalid)?.to_owned(),
+                relative: proposal.relative.clone(),
+                original_sha256: proposal.original_sha256,
+                replacement_sha256: digest(&proposal.replacement),
+                original_base64: STANDARD.encode(before),
+            })
+        }
+
+        fn original_bytes(&self) -> io::Result<Vec<u8>> {
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            if self.version != 1 || self.project.is_empty()
+                || self.project.len() > 131072
+                || self.original_base64.len() > MAX_FILE_BYTES.div_ceil(3) * 4 {
+                return Err(invalid());
+            }
+            validate_path(&self.relative)?;
+            let bytes = STANDARD.decode(&self.original_base64).map_err(|_| invalid())?;
+            if bytes.len() > MAX_FILE_BYTES || digest(&bytes) != self.original_sha256 {
+                return Err(invalid());
+            }
+            Ok(bytes)
+        }
+
+        fn classify(&self, current: &[u8]) -> io::Result<RecoveryState> {
+            self.original_bytes()?;
+            if current.len() > MAX_FILE_BYTES { return Ok(RecoveryState::NeedsReview); }
+            let hash = digest(current);
+            if hash == self.original_sha256 {
+                Ok(RecoveryState::OriginalIntact)
+            } else if hash == self.replacement_sha256 {
+                Ok(RecoveryState::ReplacementPresent)
+            } else {
+                // A partial write and a later user edit cannot be reliably
+                // distinguished. Never restore automatically in this case.
+                Ok(RecoveryState::NeedsReview)
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    mod journal {
+        use super::*;
+        use std::path::PathBuf;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Cryptography::{
+            CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN,
+        };
+        use std::ptr::{null, null_mut};
+
+        const MAX_JOURNAL_BYTES: usize = 8 * 1024 * 1024;
+
+        fn transform(bytes: &[u8], protect: bool) -> io::Result<Vec<u8>> {
+            if bytes.is_empty() || bytes.len() > MAX_JOURNAL_BYTES { return Err(invalid()); }
+            let mut input = bytes.to_vec();
+            let input_blob = CRYPT_INTEGER_BLOB {
+                cbData: input.len() as u32, pbData: input.as_mut_ptr(),
+            };
+            let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: null_mut() };
+            // No machine-wide flag: protection is scoped to the current
+            // Windows user. No UI prompts and no plaintext fallback.
+            let ok = unsafe {
+                if protect {
+                    CryptProtectData(&input_blob, null(), null(), null(), null(),
+                        CRYPTPROTECT_UI_FORBIDDEN, &mut output)
+                } else {
+                    CryptUnprotectData(&input_blob, null_mut(), null(), null(), null(),
+                        CRYPTPROTECT_UI_FORBIDDEN, &mut output)
+                }
+            };
+            if ok == 0 { return Err(io::Error::last_os_error()); }
+            if output.pbData.is_null() || output.cbData == 0
+                || output.cbData as usize > MAX_JOURNAL_BYTES {
+                if !output.pbData.is_null() {
+                    unsafe { LocalFree(output.pbData.cast()); }
+                }
+                return Err(invalid());
+            }
+            let result = unsafe {
+                let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+                LocalFree(output.pbData.cast());
+                bytes
+            };
+            Ok(result)
+        }
+
+        pub(super) fn persist(directory: &Path, record: &RecoveryRecord) -> io::Result<PathBuf> {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+            record.original_bytes()?;
+            let payload = serde_json::to_vec(record).map_err(|_| invalid())?;
+            let encrypted = transform(&payload, true)?;
+            let mut nonce = [0u8; 16];
+            getrandom::fill(&mut nonce).map_err(|_| io::Error::other("Cannot generate recovery journal name"))?;
+            let path = directory.join(format!("loors-recovery-{}.bin", hex::encode(nonce)));
+            let mut file = std::fs::OpenOptions::new().write(true).create_new(true)
+                .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path)?;
+            file.write_all(&encrypted)?;
+            file.sync_all()?;
+            // Keep records until an authorized recovery/cleanup operation.
+            // A crash before sync cannot cause a subsequent project write.
+            Ok(path)
+        }
+
+        pub(super) fn decode(encrypted: &[u8]) -> io::Result<RecoveryRecord> {
+            let payload = transform(encrypted, false)?;
+            let record: RecoveryRecord = serde_json::from_slice(&payload).map_err(|_| invalid())?;
+            record.original_bytes()?;
+            Ok(record)
+        }
+    }
+
     #[cfg(windows)]
     mod source {
         use super::*;
@@ -921,12 +1062,15 @@ mod broker_workspace {
         // for this exact replacement. Never expose it as a sandbox operation.
         // In-place writes preserve the verified handle and prevent a
         // check/rename race, but are NOT crash-atomic. Keep disabled until
-        // persistent recovery and the approval workflow are implemented.
+        // recovery review and the approval workflow are implemented.
+        // recovery_directory must come from trusted application state, never
+        // a sandbox request. It must exist outside the project.
         pub(in super::super) fn apply_approved_replacement(
             trusted_project: &Path,
+            recovery_directory: &Path,
             original: &ApprovedSnapshot,
             proposal: &ProposedReplacement,
-        ) -> io::Result<()> {
+        ) -> io::Result<Option<PathBuf>> {
             verify_originals(std::slice::from_ref(proposal), original)?;
             let root = super::super::authorize_workspace(trusted_project)
                 .map_err(|_| invalid())?;
@@ -936,6 +1080,15 @@ mod broker_workspace {
                 Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_))) {
                 return Err(invalid());
             }
+            let recovery = recovery_directory.canonicalize()?;
+            if recovery.starts_with(&root) || root.starts_with(&recovery)
+                || !matches!(recovery.components().next(),
+                    Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_))) {
+                return Err(invalid());
+            }
+            // Verify the journal directory before writing into it and
+            // retain its handle without delete sharing for the transaction.
+            let _recovery = open_checked(&recovery, true)?;
             let _root = open_checked(&root, true)?;
             let mut path = root.clone();
             let mut parents = Vec::new();
@@ -962,7 +1115,13 @@ mod broker_workspace {
             }
             // Revalidate the live handle just before mutating it.
             verify_handle(&file, &path, false)?;
-            if before == proposal.replacement { return Ok(()); }
+            if before == proposal.replacement { return Ok(None); }
+
+            // A recovery record is mandatory and must reach sync_all
+            // before the original file can be mutated.
+            let record = RecoveryRecord::new(&root, proposal, &before)?;
+            let journal_path = journal::persist(&recovery, &record)?;
+            verify_handle(&file, &path, false)?;
 
             fn write_bytes(file: &mut File, bytes: &[u8]) -> io::Result<()> {
                 file.seek(SeekFrom::Start(0))?;
@@ -977,7 +1136,7 @@ mod broker_workspace {
                 }
                 return Err(error);
             }
-            Ok(())
+            Ok(Some(journal_path))
         }
 
         pub(in super::super) fn read_approved(
@@ -1160,15 +1319,20 @@ mod broker_workspace {
             let after = ApprovedSnapshot { files: vec![("a.txt".into(), b"new".to_vec())] };
             let mut changes = propose(&before, after).unwrap();
             let proposal = changes.pop().unwrap();
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&recovery).unwrap();
 
             std::fs::write(&path, b"user edit").unwrap();
-            assert!(apply_approved_replacement(&root, &before, &proposal).is_err());
+            assert!(apply_approved_replacement(&root, &recovery, &before, &proposal).is_err());
             assert_eq!(std::fs::read(&path).unwrap(), b"user edit");
             std::fs::write(&path, b"original-long").unwrap();
-            apply_approved_replacement(&root, &before, &proposal).unwrap();
+            let journal_path = apply_approved_replacement(&root, &recovery, &before, &proposal).unwrap().unwrap();
+            let record = journal::decode(&std::fs::read(journal_path).unwrap()).unwrap();
+            assert_eq!(record.original_bytes().unwrap(), b"original-long");
+            assert_eq!(record.classify(b"new").unwrap(), RecoveryState::ReplacementPresent);
             assert_eq!(std::fs::read(&path).unwrap(), b"new");
             assert_eq!(std::fs::read(&other).unwrap(), b"unapproved");
-            assert!(apply_approved_replacement(&root, &before, &proposal).is_err());
+            assert!(apply_approved_replacement(&root, &recovery, &before, &proposal).is_err());
         }
 
         #[cfg(windows)]
@@ -1182,13 +1346,46 @@ mod broker_workspace {
             let before = read_approved(&root, &["a.txt"]).unwrap();
             let after = ApprovedSnapshot { files: vec![("a.txt".into(), b"new".to_vec())] };
             let changes = propose(&before, after).unwrap();
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&recovery).unwrap();
             let held = std::fs::File::open(&path).unwrap();
-            assert!(apply_approved_replacement(&root, &before, &changes[0]).is_err());
+            assert!(apply_approved_replacement(&root, &recovery, &before, &changes[0]).is_err());
             drop(held);
             let alias = outer.path().join("alias.txt");
             std::fs::hard_link(&path, &alias).unwrap();
-            assert!(apply_approved_replacement(&root, &before, &changes[0]).is_err());
+            assert!(apply_approved_replacement(&root, &recovery, &before, &changes[0]).is_err());
             assert_eq!(std::fs::read(&alias).unwrap(), b"old");
+        }
+
+        #[test]
+        fn recovery_does_not_confuse_later_edits_with_completed_writes() {
+            let proposal = ProposedReplacement {
+                relative: "a.txt".into(),
+                original_sha256: digest(b"before"),
+                replacement: b"after".to_vec(),
+            };
+            let mut record = RecoveryRecord::new(Path::new("trusted-project"), &proposal, b"before").unwrap();
+            assert_eq!(record.classify(b"before").unwrap(), RecoveryState::OriginalIntact);
+            assert_eq!(record.classify(b"after").unwrap(), RecoveryState::ReplacementPresent);
+            assert_eq!(record.classify(b"partial-or-user-edit").unwrap(), RecoveryState::NeedsReview);
+            record.original_sha256 = [0; 32];
+            assert!(record.original_bytes().is_err());
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn journal_failure_prevents_project_write() {
+            let outer = tempfile::tempdir().unwrap();
+            let root = outer.path().join("project");
+            std::fs::create_dir(&root).unwrap();
+            let path = root.join("a.txt");
+            std::fs::write(&path, b"old").unwrap();
+            let before = read_approved(&root, &["a.txt"]).unwrap();
+            let after = ApprovedSnapshot { files: vec![("a.txt".into(), b"new".to_vec())] };
+            let changes = propose(&before, after).unwrap();
+            assert!(apply_approved_replacement(&root, &outer.path().join("missing"), &before, &changes[0]).is_err());
+            assert!(apply_approved_replacement(&root, &root, &before, &changes[0]).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), b"old");
         }
 
         #[test]
