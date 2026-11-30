@@ -2414,8 +2414,9 @@ mod windows_appcontainer {
             Ok(workspace)
         }
 
-        fn attributes<'a>(&'a self, stdio: &'a ChildStdio) -> io::Result<Attributes<'a>> {
-            Attributes::new(self, stdio)
+        fn attributes<'a>(&'a self, stdio: &'a ChildStdio,
+            job: &'a super::WindowsJob) -> io::Result<Attributes<'a>> {
+            Attributes::new(self, stdio, job)
         }
     }
 
@@ -2450,19 +2451,22 @@ mod windows_appcontainer {
         _capabilities: Box<SECURITY_CAPABILITIES>,
         _profile: &'a Profile,
         _stdio: &'a ChildStdio,
+        _job: &'a super::WindowsJob,
         handles: Box<[HANDLE; 3]>,
+        jobs: Box<[HANDLE; 1]>,
     }
 
     impl<'a> Attributes<'a> {
-        fn new(profile: &'a Profile, stdio: &'a ChildStdio) -> io::Result<Self> {
+        fn new(profile: &'a Profile, stdio: &'a ChildStdio,
+            job: &'a super::WindowsJob) -> io::Result<Self> {
             let mut bytes = 0usize;
-            unsafe { InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut bytes); }
+            unsafe { InitializeProcThreadAttributeList(null_mut(), 3, 0, &mut bytes); }
             if bytes == 0 || bytes > 64 * 1024 {
                 return Err(io::Error::other("Invalid AppContainer attribute allocation size"));
             }
             let mut storage = vec![0usize; bytes.div_ceil(std::mem::size_of::<usize>())];
             let list: LPPROC_THREAD_ATTRIBUTE_LIST = storage.as_mut_ptr().cast();
-            if unsafe { InitializeProcThreadAttributeList(list, 2, 0, &mut bytes) } == 0 {
+            if unsafe { InitializeProcThreadAttributeList(list, 3, 0, &mut bytes) } == 0 {
                 return Err(io::Error::last_os_error());
             }
             let capabilities = Box::new(SECURITY_CAPABILITIES {
@@ -2472,7 +2476,8 @@ mod windows_appcontainer {
                 Reserved: 0,
             });
             let attributes = Self { storage, list, _capabilities: capabilities, _profile: profile,
-                _stdio: stdio, handles: Box::new(stdio.handles()) };
+                _stdio: stdio, _job: job, handles: Box::new(stdio.handles()),
+                jobs: Box::new([job.0.as_raw_handle()]) };
             let ok = unsafe { UpdateProcThreadAttribute(
                 attributes.list, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
                 (&*attributes._capabilities as *const SECURITY_CAPABILITIES).cast(),
@@ -2482,6 +2487,16 @@ mod windows_appcontainer {
             let ok = unsafe { UpdateProcThreadAttribute(
                 attributes.list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
                 attributes.handles.as_ptr().cast(), std::mem::size_of::<[HANDLE; 3]>(),
+                null_mut(), null(),
+            ) };
+            if ok == 0 { return Err(io::Error::last_os_error()); }
+            // ProcThreadAttributeValue(13, FALSE, TRUE, FALSE) from the SDK:
+            // JOB_LIST associates the process with the job during creation.
+            // No fallback to a post-creation assignment on older systems.
+            const PROC_THREAD_ATTRIBUTE_JOB_LIST: usize = 0x0002_000d;
+            let ok = unsafe { UpdateProcThreadAttribute(
+                attributes.list, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                attributes.jobs.as_ptr().cast(), std::mem::size_of::<[HANDLE; 1]>(),
                 null_mut(), null(),
             ) };
             if ok == 0 { return Err(io::Error::last_os_error()); }
@@ -2700,7 +2715,7 @@ mod windows_appcontainer {
                 CREATE_SUSPENDED, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
                 EXTENDED_STARTUPINFO_PRESENT, ResumeThread, TerminateProcess, STARTF_USESTDHANDLES,
             };
-            use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+            use windows_sys::Win32::System::JobObjects::IsProcessInJob;
             fn wide(value: &std::ffi::OsStr) -> io::Result<Vec<u16>> {
                 let mut result: Vec<u16> = value.encode_wide().collect();
                 if result.contains(&0) || result.len() >= 32767 {
@@ -2717,13 +2732,12 @@ mod windows_appcontainer {
             let mut line = wide(std::ffi::OsStr::new(command_line))?;
             let job = super::WindowsJob::new()?;
             let (child_stdio, stdio) = ChildStdio::create()?;
-            // Persist uncertainty BEFORE a process could be created. A
-            // crash between CreateProcessW and job assignment cannot be
-            // treated as proof that the profile is idle.
+            // Persist uncertainty BEFORE creation. Even with atomic job
+            // membership, a crash is not proof that termination has finished.
             profile.lease.mark(false)?;
             profile.cleanup_safe = false;
             let launch = child_stdio.with_inheritance(|child_stdio| {
-                let attrs = profile.attributes(child_stdio)?;
+                let attrs = profile.attributes(child_stdio, &job)?;
                 let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
                 startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
                 startup.lpAttributeList = attrs.as_ptr();
@@ -2752,14 +2766,22 @@ mod windows_appcontainer {
                 }
             };
             let prepared = verify_appcontainer_token(&process, &profile).and_then(|_| {
-                if unsafe { AssignProcessToJobObject(job.0.as_raw_handle(), process.as_raw_handle()) } == 0 {
-                    Err(io::Error::last_os_error())
-                } else { Ok(()) }
+                let mut member = 0;
+                if unsafe { IsProcessInJob(process.as_raw_handle(), job.0.as_raw_handle(), &mut member) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if member == 0 {
+                    return Err(io::Error::other("AppContainer process missing required job membership"));
+                }
+                Ok(())
             });
             if let Err(error) = prepared {
-                // The process may not have been assigned to the job yet.
+                // Never resume an unverified child. Explicit termination is
+                // also required if the membership query itself failed.
                 unsafe { TerminateProcess(process.as_raw_handle(), 1); }
-                profile.cleanup_safe = process_has_exited(&process, 5000);
+                let exited = process_has_exited(&process, 5000);
+                let drained = terminate_and_drain_job(&job);
+                profile.cleanup_safe = exited && drained;
                 return Err(error);
             }
             if unsafe { ResumeThread(thread.as_raw_handle()) } != 1 {
@@ -3044,7 +3066,8 @@ mod windows_appcontainer {
             let profile = Profile::create().expect("create isolated profile");
             let (stdio, _capture) = ChildStdio::create().expect("create pipes");
             stdio.with_inheritance(|stdio| {
-                let attrs = profile.attributes(stdio)?;
+                let job = super::super::WindowsJob::new()?;
+                let attrs = profile.attributes(stdio, &job)?;
                 assert!(!attrs.as_ptr().is_null());
                 Ok(())
             }).expect("initialize security capabilities");
