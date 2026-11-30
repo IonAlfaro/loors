@@ -59,6 +59,7 @@ interface RuntimeMemorySample {
   moeOffloadMode?: string;
   lastSpeculative?: { drafted: number; accepted: number } | null;
   speculativeTotals?: { measuredGenerations: number; drafted: number; accepted: number };
+  generationTotals?: { measuredGenerations: number; tokens: number; milliseconds: number };
   peaks?: {
     sampleCount: number;
     residentBytes: number;
@@ -434,6 +435,14 @@ export function ModelTuningModal() {
               <p className="context-hint">
                 <strong>{L("macOS physical footprint", "Huella física de macOS")}: {(runtimeMemory.macosPhysicalFootprintBytes / 1073741824).toFixed(2)} GiB.</strong>
                 {" "}{L("Memory charged to the runtime by macOS, not a separate Metal-only counter. Do not add to resident memory.", "Memoria atribuida al runtime por macOS, no un contador exclusivo de Metal. No se suma a la memoria residente.")}
+              </p>
+            )}
+            {runtimeMemory?.modelPath === activePath && runtimeMemory.generationTotals != null && runtimeMemory.generationTotals.milliseconds > 0 && (
+              <p className="context-hint">
+                <strong>{L("Session generation throughput", "Velocidad de generación de la sesión")}:</strong>{" "}
+                {(1000 * runtimeMemory.generationTotals.tokens / runtimeMemory.generationTotals.milliseconds).toFixed(2)} t/s.
+                {" "}{L("Measured generations", "Generaciones medidas")}: {runtimeMemory.generationTotals.measuredGenerations.toLocaleString()}.
+                {" "}{L("Excludes prompt processing and request overhead.", "Excluye el procesamiento del prompt y la sobrecarga de la petición.")}
               </p>
             )}
             {runtimeMemory?.modelPath === activePath && runtimeMemory.mtpEnabled != null && (
