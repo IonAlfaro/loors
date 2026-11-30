@@ -80,6 +80,7 @@ pub struct McpSession {
     stdout: BufReader<ChildStdout>,
     next_id: u64,
     terminated: bool,
+    request_in_flight: bool,
     configured_tools: Vec<String>,
     discovered_tools: std::collections::HashSet<String>,
 }
@@ -159,6 +160,7 @@ impl McpSession {
             stdout: BufReader::new(stdout),
             next_id: 1,
             terminated: false,
+            request_in_flight: false,
             configured_tools: config.allowed_tools.clone(),
             discovered_tools: std::collections::HashSet::new(),
         };
@@ -225,11 +227,14 @@ impl McpSession {
     }
 
     pub async fn call_tool(&mut self, name: &str, arguments: Value) -> Result<String, String> {
+        if self.request_in_flight { self.terminate(); }
+        if self.terminated { return Err("MCP session unavailable; previous operation may have executed. Do not retry without verifying its outcome".into()); }
         if !self.discovered_tools.contains(name) || (!self.configured_tools.is_empty() && !self.configured_tools.iter().any(|a| a == name)) {
             return Err("MCP tool is not authorized for this session".into());
         }
         if !arguments.is_object() { return Err("MCP arguments must be an object".into()); }
-        let resp = self
+        self.request_in_flight = true;
+        let result = self
             .request(
                 "tools/call",
                 json!({
@@ -237,7 +242,13 @@ impl McpSession {
                     "arguments": arguments
                 }),
             )
-            .await?;
+            .await;
+        self.request_in_flight = false;
+        let resp = result.map_err(|error| {
+            if self.terminated {
+                format!("{error}; operation outcome unknown, verify before retrying")
+            } else { error }
+        })?;
 
         if resp.get("isError").and_then(Value::as_bool) == Some(true) { return Err("MCP tool reported failure".into()); }
         if let Some(content_arr) = resp.get("content").and_then(|v| v.as_array()) {
