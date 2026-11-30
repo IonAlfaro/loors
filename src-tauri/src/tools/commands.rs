@@ -943,6 +943,10 @@ mod broker_workspace {
     pub(super) const MAX_LIFECYCLE_BYTES: usize = 8 + MAX_WIRE_BYTES + MAX_ABSENT_WIRE_BYTES;
 
     impl LifecycleSnapshot {
+        pub(super) fn state(&self, relative: &str) -> Option<Option<&[u8]>> {
+            self.entries.iter().find(|(name, _)| name == relative).map(|(_, bytes)| bytes.as_deref())
+        }
+
         pub(super) fn paths(&self) -> Vec<&str> {
             self.entries.iter().map(|(relative, _)| relative.as_str()).collect()
         }
@@ -2835,6 +2839,64 @@ mod broker_workspace {
             assert_eq!(record.classify(b"partial-or-user-edit").unwrap(), RecoveryState::NeedsReview);
             record.original_sha256 = [0; 32];
             assert!(record.original_bytes().is_err());
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn lifecycle_writer_never_overwrites_new_destinations_or_deletes_changed_files() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let recovery = recovery.canonicalize().unwrap();
+            std::fs::write(root.join("delete.txt"), b"original").unwrap();
+            let original = read_lifecycle_root(&root, &["create.txt", "delete.txt"], true).unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let create = LifecycleChange::Create { relative: "create.txt".into(), bytes: Vec::new() };
+            let delete = LifecycleChange::Delete { relative: "delete.txt".into(), original_sha256: digest(b"original") };
+            std::fs::write(root.join("create.txt"), b"new user file").unwrap();
+            assert!(apply_lifecycle(&root, &pinned, &recovery, &original, &create).is_err());
+            assert_eq!(std::fs::read(root.join("create.txt")).unwrap(), b"new user file");
+            std::fs::write(root.join("delete.txt"), b"user edit").unwrap();
+            assert!(apply_lifecycle(&root, &pinned, &recovery, &original, &delete).is_err());
+            assert_eq!(std::fs::read(root.join("delete.txt")).unwrap(), b"user edit");
+            std::fs::remove_file(root.join("create.txt")).unwrap();
+            std::fs::write(root.join("delete.txt"), b"original").unwrap();
+            // An inaccessible journal directory prevents either mutation.
+            let missing = outer.path().join("missing");
+            assert!(apply_lifecycle(&root, &pinned, &missing, &original, &create).is_err());
+            assert!(apply_lifecycle(&root, &pinned, &missing, &original, &delete).is_err());
+            assert!(!root.join("create.txt").exists());
+            assert_eq!(std::fs::read(root.join("delete.txt")).unwrap(), b"original");
+            let created = apply_lifecycle(&root, &pinned, &recovery, &original, &create).unwrap();
+            assert!(created.is_file());
+            assert_eq!(std::fs::read(root.join("create.txt")).unwrap(), b"");
+            let deleted = apply_lifecycle(&root, &pinned, &recovery, &original, &delete).unwrap();
+            assert!(deleted.is_file());
+            assert!(!root.join("delete.txt").exists());
+            assert_eq!(inspect(&recovery, deleted.file_name().unwrap().to_str().unwrap(), &root).unwrap(), "replacement_present");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        #[ignore = "requires an NTFS volume supporting alternate data streams"]
+        fn lifecycle_delete_refuses_unbacked_alternate_streams() {
+            let outer = tempfile::tempdir().unwrap();
+            let root = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&root).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = root.canonicalize().unwrap();
+            std::fs::write(root.join("a.txt"), b"main").unwrap();
+            std::fs::write(root.join("a.txt:extra"), b"extra").unwrap();
+            let original = read_lifecycle_root(&root, &["a.txt"], true).unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let delete = LifecycleChange::Delete { relative: "a.txt".into(), original_sha256: digest(b"main") };
+            assert!(apply_lifecycle(&root, &pinned, &recovery, &original, &delete).is_err());
+            assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"main");
+            assert_eq!(std::fs::read(root.join("a.txt:extra")).unwrap(), b"extra");
         }
 
         #[cfg(windows)]
@@ -6254,6 +6316,67 @@ pub(crate) struct PendingAppContainerLifecycle {
     pinned_root: std::fs::File,
     original: broker_workspace::LifecycleSnapshot,
     changes: Vec<broker_workspace::LifecycleChange>,
+}
+
+#[cfg(windows)]
+#[allow(dead_code)]
+impl PendingAppContainerLifecycle {
+    // The operation is explicit even when the file contains zero bytes.
+    // Return complete bytes to a trusted reviewer; absence is None.
+    pub(crate) fn review(&self, relative: &str) -> Option<(&'static str, Option<&[u8]>, Option<&[u8]>)> {
+        use broker_workspace::LifecycleChange;
+        let before = self.original.state(relative)?;
+        for change in &self.changes {
+            match change {
+                LifecycleChange::Create { relative: name, bytes } if name == relative =>
+                    return Some(("create", before, Some(bytes))),
+                LifecycleChange::Replace { relative: name, bytes, .. } if name == relative =>
+                    return Some(("replace", before, Some(bytes))),
+                LifecycleChange::Delete { relative: name, .. } if name == relative =>
+                    return Some(("delete", before, None)),
+                _ => (),
+            }
+        }
+        None
+    }
+
+    // Internal only. The lifecycle registry/UI must provide a complete
+    // review and native confirmation before invoking this method.
+    pub(crate) fn apply_one(&mut self, relative: &str,
+        cancelled: &std::sync::atomic::AtomicBool,
+        approve: impl FnOnce(&std::path::Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+    ) -> std::io::Result<std::path::PathBuf> {
+        let base = dirs::data_local_dir().ok_or_else(|| std::io::Error::other("Local application data unavailable"))?;
+        self.apply_one_in(&base, relative, cancelled, approve)
+    }
+
+    fn apply_one_in(&mut self, base: &std::path::Path, relative: &str,
+        cancelled: &std::sync::atomic::AtomicBool,
+        approve: impl FnOnce(&std::path::Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+    ) -> std::io::Result<std::path::PathBuf> {
+        use std::io::{Error, ErrorKind};
+        use std::sync::atomic::Ordering;
+        use broker_workspace::LifecycleChange;
+        let interrupted = || Error::new(ErrorKind::Interrupted, "Lifecycle review cancelled");
+        if cancelled.load(Ordering::Acquire) { return Err(interrupted()); }
+        let index = self.changes.iter().position(|change| match change {
+            LifecycleChange::Create { relative: name, .. } |
+            LifecycleChange::Replace { relative: name, .. } |
+            LifecycleChange::Delete { relative: name, .. } => name == relative,
+        }).ok_or_else(|| Error::new(ErrorKind::NotFound, "No pending lifecycle change"))?;
+        let (operation, before, after) = self.review(relative).ok_or_else(|| Error::other("Missing review content"))?;
+        broker_workspace::verify_native_handle(&self.pinned_root, &self.project, true)?;
+        if !approve(&self.project.join(relative), operation, before, after) {
+            return Err(Error::new(ErrorKind::PermissionDenied, "Lifecycle change not approved"));
+        }
+        if cancelled.load(Ordering::Acquire) { return Err(interrupted()); }
+        let (recovery, _handles) = broker_workspace::prepare_recovery_directory(base, &self.project)?;
+        if cancelled.load(Ordering::Acquire) { return Err(interrupted()); }
+        // Consume an attempted change even on error. Its journal may exist
+        // and a partial write may require manual review; never replay it.
+        let change = self.changes.remove(index);
+        broker_workspace::apply_lifecycle(&self.project, &self.pinned_root, &recovery, &self.original, &change)
+    }
 }
 
 #[cfg(windows)]
