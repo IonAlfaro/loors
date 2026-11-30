@@ -168,6 +168,76 @@ fn scope_cleanup_accepts_only_generated_unit_names() {
     assert!(!valid_loors_scope("loors-0123456789abcdef0123456789abcdef.service"));
 }
 
+// Experimental Seatbelt profile. sandbox-exec is deprecated by Apple;
+ // do not use it as a fallback or claim full App Sandbox support.
+#[cfg(target_os = "macos")]
+fn macos_shell_command(root: &std::path::Path, script: &str) -> Result<Command, String> {
+    let root = root.canonicalize().map_err(|_| "Invalid isolated workspace")?;
+    if !root.is_dir() || root.parent().is_none()
+        || ["/Users", "/private", "/Volumes", "/System", "/Library", "/usr", "/Applications"]
+            .iter().any(|path| root == std::path::Path::new(path))
+        || dirs::home_dir().and_then(|p| p.canonicalize().ok()).is_some_and(|home| home.starts_with(&root)) {
+        return Err("Select a specific project directory for macOS isolation".into());
+    }
+    let binary = "/usr/bin/sandbox-exec";
+    if !std::path::Path::new(binary).is_file() {
+        return Err("macOS shell isolation requires sandbox-exec".into());
+    }
+    // The project path is a parameter, never interpolated into SBPL source.
+    let profile = r#"
+(version 1)
+(deny default)
+(allow process-fork)
+(allow process-exec)
+(allow process-info* (target same-sandbox))
+(allow signal (target same-sandbox))
+(allow sysctl-read)
+(allow file-read-metadata)
+(allow file-read*
+    (subpath "/System/Library")
+    (subpath "/usr/lib")
+    (subpath "/usr/bin")
+    (subpath "/usr/share")
+    (subpath "/bin")
+    (literal "/dev/null")
+    (literal "/dev/urandom")
+    (literal "/dev/random"))
+(allow file-read* file-write* (subpath (param "WORKSPACE")))
+(allow file-write* (literal "/dev/null"))
+(deny network*)
+"#;
+    let mut parameter = std::ffi::OsString::from("WORKSPACE=");
+    parameter.push(&root);
+    let mut cmd = Command::new(binary);
+    cmd.env_clear().env("PATH", "/usr/bin:/bin")
+        .env("HOME", &root).env("TMPDIR", &root).env("LANG", "C")
+        .current_dir(&root)
+        .args(["-p", profile, "-D"]).arg(parameter)
+        .args(["/bin/sh", "-c", script]);
+    Ok(cmd)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_isolation_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn project_write_allowed_and_external_file_access_denied() {
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.txt");
+        std::fs::write(&secret, "outside").unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let mut cmd = macos_shell_command(&root,
+            "printf allowed > result.txt && ! /bin/cat \"$OUTSIDE\" && ! (printf denied > \"$OUTSIDE\")").unwrap();
+        cmd.env("OUTSIDE", &secret);
+        let output = bounded_output(&mut cmd, 15).await.unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(std::fs::read_to_string(root.join("result.txt")).unwrap(), "allowed");
+        assert_eq!(std::fs::read_to_string(secret).unwrap(), "outside");
+    }
+}
+
 pub(super) fn shell_command(root: &std::path::Path, script: &str) -> Result<Command, String> {
     let mode = match std::env::var("LOORS_SHELL_ISOLATION") {
         Ok(mode) => mode,
@@ -221,7 +291,13 @@ pub(super) fn shell_command(root: &std::path::Path, script: &str) -> Result<Comm
         #[cfg(not(target_os = "linux"))]
         return Err("Linux shell isolation is unavailable on this platform".into());
     }
-    if mode != "host" { return Err("Invalid LOORS_SHELL_ISOLATION (host, linux or linux-cgroup)".into()); }
+    if mode == "macos" {
+        #[cfg(target_os = "macos")]
+        return macos_shell_command(root, script);
+        #[cfg(not(target_os = "macos"))]
+        return Err("macOS shell isolation is unavailable on this platform".into());
+    }
+    if mode != "host" { return Err("Invalid LOORS_SHELL_ISOLATION (host, linux, linux-cgroup or macos)".into()); }
     let mut cmd = if cfg!(target_os = "windows") {
         let mut c = Command::new("powershell");
         c.args(["-NoProfile", "-NonInteractive", "-Command", script]);
