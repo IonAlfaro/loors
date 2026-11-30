@@ -405,6 +405,47 @@ pub(crate) fn amd_process_memory(pid: u32) -> Option<AmdProcessMemory> {
     { let _ = pid; None }
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NvidiaProcessMemory {
+    pub gpu_uuid: String,
+    pub used_bytes: Option<u64>,
+}
+
+fn parse_nvidia_process_memory(stdout: &str, pid: u32) -> Vec<NvidiaProcessMemory> {
+    use std::collections::BTreeMap;
+    let mut devices: BTreeMap<String, Option<u64>> = BTreeMap::new();
+    for line in stdout.lines() {
+        let mut fields = line.split(',').map(str::trim);
+        let Some(uuid) = fields.next() else { continue; };
+        if !uuid.starts_with("GPU-") && !uuid.starts_with("MIG-") { continue; }
+        if fields.next().and_then(|v| v.parse::<u32>().ok()) != Some(pid) { continue; }
+        let bytes = fields.next().and_then(|v| v.parse::<u64>().ok())
+            .and_then(|mib| mib.checked_mul(1024 * 1024));
+        if fields.next().is_some() { continue; }
+        // Repeated UUIDs can represent MIG or ambiguous driver reporting.
+        // Do not sum potentially overlapping entries or guess their usage.
+        devices.entry(uuid.to_owned()).and_modify(|previous| *previous = None)
+            .or_insert(bytes);
+    }
+    devices.into_iter().map(|(gpu_uuid, used_bytes)| NvidiaProcessMemory { gpu_uuid, used_bytes }).collect()
+}
+
+pub(crate) fn nvidia_process_memory(pid: u32) -> Vec<NvidiaProcessMemory> {
+    // Reuse cached adapter discovery. Do not start a GPU utility every
+    // five seconds on systems without a detected NVIDIA device.
+    if !CACHED_HARDWARE.get().is_some_and(|profile|
+        profile.gpus.iter().any(|gpu| gpu.vendor.eq_ignore_ascii_case("nvidia"))) {
+        return Vec::new();
+    }
+    let mut command = Command::new("nvidia-smi");
+    command.args(["--query-compute-apps=gpu_uuid,pid,used_memory", "--format=csv,noheader,nounits"]);
+    #[cfg(target_os = "windows")]
+    command.creation_flags(CREATE_NO_WINDOW);
+    probe_output(&mut command, Duration::from_secs(3))
+        .map_or_else(Vec::new, |stdout| parse_nvidia_process_memory(&stdout, pid))
+}
+
 fn largest_nvidia_free_vram() -> Option<u64> {
     let mut command = Command::new("nvidia-smi");
     command.args(["--query-gpu=memory.total,memory.free", "--format=csv,noheader,nounits"]);
@@ -537,6 +578,20 @@ mod memory_tests {
         std::fs::remove_dir_all(root.join("card0")).unwrap();
         std::fs::remove_dir_all(root.join("card1")).unwrap();
         assert_eq!(largest_linux_free_vram(root), Some(0));
+    }
+
+    #[test]
+    fn nvidia_process_memory_preserves_unknown_and_ambiguous_values() {
+        let rows = parse_nvidia_process_memory(
+            "GPU-a, 42, 1024\nGPU-b, 42, [N/A]\nGPU-c, 99, 4096\nGPU-d, 42, 0\nGPU-e, 42, 512\nGPU-e, 42, 512\nGPU-f, 42, 18446744073709551615\n", 42);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0].gpu_uuid, "GPU-a");
+        assert_eq!(rows[0].used_bytes, Some(1024 * 1024 * 1024));
+        assert_eq!(rows[1].used_bytes, None);
+        assert_eq!(rows[2].used_bytes, Some(0));
+        assert_eq!(rows[3].used_bytes, None);
+        assert_eq!(rows[4].used_bytes, None);
+        assert!(parse_nvidia_process_memory("", 42).is_empty());
     }
 
     #[test]

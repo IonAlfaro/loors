@@ -43,6 +43,7 @@ interface RuntimeMemorySample {
   residentBytes: number;
   virtualBytes: number;
   amdGpuMemory?: { vramBytes: number | null; gttBytes: number | null } | null;
+  nvidiaGpuMemory?: { gpuUuid: string; usedBytes: number | null }[];
   contextSize: number;
 }
 
@@ -412,6 +413,19 @@ export function ModelTuningModal() {
                 {" · "}GTT: {runtimeMemory.amdGpuMemory.gttBytes == null ? "—" : `${(runtimeMemory.amdGpuMemory.gttBytes / 1073741824).toFixed(2)} GiB`}.
                 {" "}{L("Observed resident memory attributed to DRM clients; shared buffers may overlap. Do not add to process RAM.", "Memoria residente observada por cliente DRM; los buffers compartidos pueden solaparse. No se suma a la RAM del proceso.")}
               </p>
+            )}
+            {runtimeMemory?.modelPath === activePath && (runtimeMemory.nvidiaGpuMemory?.length ?? 0) > 0 && (
+              <div className="context-hint">
+                <strong>NVIDIA (nvidia-smi)</strong>
+                {runtimeMemory.nvidiaGpuMemory?.map((gpu) => (
+                  <div key={gpu.gpuUuid} title={gpu.gpuUuid}>
+                    {gpu.gpuUuid.slice(0, 20)}…: {gpu.usedBytes == null
+                      ? L("Unavailable", "No disponible")
+                      : `${(gpu.usedBytes / 1073741824).toFixed(2)} GiB`}
+                  </div>
+                ))}
+                {L("Compute-process memory reported by the driver. Windows WDDM and other configurations may not expose it.", "Memoria del proceso de cómputo comunicada por el controlador. Windows WDDM y otras configuraciones pueden no exponerla.")}
+              </div>
             )}
             {hybridAttentionKvGb != null && (
               <p className="context-hint">{recurrentReservedGb != null
