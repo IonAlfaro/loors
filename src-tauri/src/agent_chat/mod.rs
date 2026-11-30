@@ -600,12 +600,14 @@ fn encode_session_storage(path: &Path, json: &[u8]) -> Result<Vec<u8>, String> {
 // A key is reused only for a single storage operation, never globally.
 #[derive(Default)]
 struct SessionReadKey {
+    native_error: Option<String>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     value: Option<Result<[u8; 32], String>>,
 }
 
 impl SessionReadKey {
     fn error(&self) -> Option<String> {
+        if let Some(error) = &self.native_error { return Some(error.clone()); }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(Err(error)) = &self.value { return Some(error.clone()); }
         None
@@ -828,7 +830,15 @@ fn read_session_storage_with_key(path: &Path, backup: bool, cache: &mut SessionR
     use std::io::Read;
     validate_session_directory(path.parent().ok_or("Invalid session path")?)?;
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-    let native_anchor = if backup { None } else { storage_crypto::read_anchor(path)? };
+    let native_anchor = if backup { None } else {
+        match storage_crypto::read_anchor(path) {
+            Ok(anchor) => anchor,
+            Err(error) => {
+                cache.native_error = Some(error.clone());
+                return Err(error);
+            }
+        }
+    };
     let mut options = fs::OpenOptions::new();
     options.read(true);
     let file = open_session_storage_file(path, options)?;
@@ -941,11 +951,18 @@ pub fn list_sessions_checked(dir: &Path) -> Result<Vec<AgentSessionSummary>, Str
     }
     let entries = fs::read_dir(dir).map_err(|_| "Cannot list sessions")?;
     let mut list = Vec::new();
+    let mut seen = HashSet::new();
     let mut cache = SessionReadKey::default();
     for entry in entries.flatten().take(16384) {
         if list.len() >= 4096 { break; }
-        let p = entry.path();
-        if p.extension().and_then(|e| e.to_str()) != Some("json") { continue; }
+        let candidate = entry.path();
+        let p = match candidate.extension().and_then(|e| e.to_str()) {
+            Some("json") => candidate,
+            Some("backup") => candidate.with_extension("json"),
+            _ => continue,
+        };
+        let Some(id) = p.file_stem().and_then(|s| s.to_str()) else { continue; };
+        if session_file_path(dir, id).ok().as_ref() != Some(&p) || !seen.insert(p.clone()) { continue; }
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         if let Err(error) = migrate_legacy_session_pair(dir, &p) {
             // Migration is opportunistic; a busy or damaged file must not
@@ -1084,10 +1101,14 @@ pub fn save_session_in(dir: &Path, session: &mut AgentSession) -> Result<(), Str
 pub fn recover_session_in(dir: &Path, id: &str) -> Result<AgentSession, String> {
     let source = session_file_path(dir, id)?;
     let _lock = lock_session_storage(dir, id)?;
-    if read_session_file(&source).is_ok() {
+    let mut cache = SessionReadKey::default();
+    if read_session_primary_checked(&source, &mut cache).is_ok() {
         return Err("The original session is readable; recovery is unnecessary.".into());
     }
-    let mut recovered = read_session_storage(&session_backup_path(dir, id)?, true)?;
+    if let Some(error) = cache.error() {
+        return Err(format!("Recovery deferred until native session storage is available: {error}"));
+    }
+    let mut recovered = read_session_storage_with_key(&session_backup_path(dir, id)?, true, &mut cache)?;
     let mut nonce = [0u8; 16];
     getrandom::fill(&mut nonce).map_err(|_| "Cannot create recovery identifier")?;
     recovered.id = format!("recovered-{}", hex::encode(nonce));
@@ -1138,6 +1159,14 @@ pub fn delete_session_in(dir: &Path, id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod session_storage_security_tests {
     use super::*;
+    #[test]
+    fn unavailable_native_anchor_is_not_treated_as_corruption() {
+        let mut cache = SessionReadKey::default();
+        assert!(cache.error().is_none());
+        cache.native_error = Some("native store locked".into());
+        assert_eq!(cache.error().as_deref(), Some("native store locked"));
+    }
+
     #[test]
     fn observed_revision_detects_rollback_of_both_disk_copies() {
         let mut witness = SessionRevisionWitness::default();
@@ -1225,6 +1254,10 @@ mod session_storage_security_tests {
         assert_eq!(fs::read(&source).unwrap(), b"damaged");
         assert!(session_backup_path(root.path(), &session.id).unwrap().exists());
         assert_eq!(load_session_in(root.path(), &recovered.id).unwrap().id, recovered.id);
+        fs::remove_file(&source).unwrap();
+        let summaries = list_sessions_in(root.path());
+        assert_eq!(summaries.iter().filter(|item| item.id == session.id).count(), 1);
+        assert!(summaries.iter().any(|item| item.id == session.id && item.recovery_available));
     }
 
     #[cfg(unix)]
