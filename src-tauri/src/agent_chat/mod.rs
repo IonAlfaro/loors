@@ -587,6 +587,8 @@ fn transform_session_dpapi(bytes: &[u8], protect: bool, binding: Option<&Path>) 
     result
 }
 
+// The early return is needed on Windows builds, where later blocks exist.
+#[cfg_attr(any(target_os = "macos", target_os = "linux"), allow(clippy::needless_return))]
 fn encode_session_storage(path: &Path, json: &[u8]) -> Result<Vec<u8>, String> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {

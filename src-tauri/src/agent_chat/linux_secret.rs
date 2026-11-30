@@ -69,14 +69,14 @@ pub(crate) fn operate(scope: CredentialScope, purpose: &str, account: &str, secr
     let account = CString::new(account).map_err(|_| "Invalid credential identifier")?;
     let secret = secret.map(CString::new).transpose().map_err(|_| "Invalid credential value")?;
     let null: Text = std::ptr::null();
-    let app = b"application\0".as_ptr().cast::<c_char>();
+    let app = c"application".as_ptr();
     let (first, second, label) = scope.attributes();
     let purpose_attr = first.as_ptr().cast::<c_char>();
     let key_id = second.as_ptr().cast::<c_char>();
-    let loors = b"loors\0".as_ptr().cast::<c_char>();
+    let loors = c"loors".as_ptr();
     // DONT_MATCH_NAME (1 << 1) preserves compatibility with secret-tool's
     // existing attributes. Attribute type STRING is zero.
-    let schema = unsafe { schema_new(b"dev.loors.studio.session\0".as_ptr().cast::<c_char>(),
+    let schema = unsafe { schema_new(c"dev.loors.studio.session".as_ptr(),
         2, app, 0 as c_int, purpose_attr, 0 as c_int, key_id, 0 as c_int, null) };
     if schema.is_null() { return Err("Cannot initialize native credential schema".into()); }
     struct Guard(Ptr, Free);

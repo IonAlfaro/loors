@@ -263,10 +263,9 @@ pub(super) fn linux_key(dir: &std::path::Path, create: bool) -> Result<[u8; 32],
         // If a reference may already exist, preserve the key rather than
         // risk making an installed reference unusable.
         if matches!(std::fs::symlink_metadata(&reference),
-            Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) {
-            if linux_secret_operation(&account, None, true).is_err() {
-                return Err(format!("{error}; cleanup of new credential could not be confirmed"));
-            }
+            Err(ref e) if e.kind() == std::io::ErrorKind::NotFound)
+            && linux_secret_operation(&account, None, true).is_err() {
+            return Err(format!("{error}; cleanup of new credential could not be confirmed"));
         }
         return Err(error);
     }
