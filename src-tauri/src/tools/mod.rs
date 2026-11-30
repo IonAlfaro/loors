@@ -911,7 +911,7 @@ pub(crate) async fn execute_tool_result_cancellable(
 // All descendants are reopened relative to the workspace descriptor, never
 // relative to a process current directory or a previously listed absolute path.
 #[cfg(target_os = "linux")]
-fn isolated_list_paths(root: &Path, requested: &Path, recursive: bool, limit: usize) -> Result<(Vec<String>, bool), String> {
+pub(crate) fn isolated_list_paths(root: &Path, requested: &Path, recursive: bool, limit: usize) -> Result<(Vec<String>, bool), String> {
     use rustix::fs::{open, openat2, Dir, FileType, Mode, OFlags, ResolveFlags};
     if requested.is_absolute() || requested.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_))) {
         return Err("Invalid isolated directory path".into());
@@ -1008,7 +1008,7 @@ fn isolated_read_text(root: &Path, requested: &Path) -> Result<String, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn isolated_read_text_with_limit(root: &Path, requested: &Path, limit: u64) -> Result<String, String> {
+pub(crate) fn isolated_read_text_with_limit(root: &Path, requested: &Path, limit: u64) -> Result<String, String> {
     use rustix::fs::{open, openat2, Mode, OFlags, ResolveFlags};
     use std::os::fd::AsRawFd;
     use std::io::Read;
