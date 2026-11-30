@@ -193,14 +193,14 @@ pub fn compute_hardware_concurrency(
         return (slots, note);
     }
 
-    let model_mb = if !model_path.trim().is_empty() {
-        fs::metadata(model_path)
-            .map(|m| m.len() / (1024 * 1024))
-            .unwrap_or(0)
-    } else {
-        0
+    let model_mb = crate::models::gguf_weight_bytes(Path::new(model_path))
+        .map(|bytes| bytes.div_ceil(1024 * 1024));
+    // A missing model or incomplete shard set must not be treated as zero memory.
+    let Some(model_mb) = model_mb else {
+        return (1, "Local GGUF size unknown or incomplete; using one I/O slot".into());
     };
-    let free_ram_mb = total_ram_mb.saturating_sub(model_mb + 4096);
+    let free_ram_mb = total_ram_mb.saturating_sub(model_mb.saturating_add(4096))
+        .min(hw.available_ram_mb.unwrap_or(total_ram_mb));
     let ram_slots = ((free_ram_mb / 1536) as usize).max(1);
     let cpu_slots = (cores / 4).max(2);
     let cap = if use_worktrees { 3 } else { 4 };
@@ -1775,9 +1775,19 @@ mod tests {
             available_backends: vec![RuntimeBackendKind::Cuda],
         };
         let (cloud_slots, _) = compute_hardware_concurrency(&hw, "cloud::openai::gpt-4o", false);
-        let (local_slots, _) = compute_hardware_concurrency(&hw, "C:/models/qwen.gguf", false);
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("model-00001-of-00002.gguf");
+        let second = dir.path().join("model-00002-of-00002.gguf");
+        fs::write(&first, b"first").unwrap();
+        let model_path = first.to_str().unwrap();
+        assert_eq!(compute_hardware_concurrency(&hw, model_path, false).0, 1);
+        fs::write(&second, b"second").unwrap();
+        let (local_slots, _) = compute_hardware_concurrency(&hw, model_path, false);
         assert!(cloud_slots >= 6);
         assert!(local_slots >= 2 && local_slots <= 4);
+        let mut constrained = hw.clone();
+        constrained.available_ram_mb = Some(1024);
+        assert_eq!(compute_hardware_concurrency(&constrained, model_path, false).0, 1);
     }
 
     #[test]

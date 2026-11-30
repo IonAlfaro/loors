@@ -9,6 +9,7 @@ import {
 } from "@xyflow/react";
 import {
   NODE_BLUEPRINTS,
+  parseGgufMetadata,
   type AppMode,
   type CustomNodeDef,
   type EngineEvent,
@@ -915,7 +916,8 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("loors:models-changed"));
       }
-      if (!get().activeModelPath) {
+      // A vision projector is an auxiliary weight file, never a standalone LLM.
+      if (!get().activeModelPath && !parseGgufMetadata(savedPath).isMmproj) {
         get().setActiveModelPath(savedPath);
       }
       return savedPath;
