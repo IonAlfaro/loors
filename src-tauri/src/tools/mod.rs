@@ -852,7 +852,7 @@ fn isolated_dispatch_allowed(name: &str) -> bool {
     // These operations use the workspace file APIs or the central shell launcher.
     // Other tools may start host executables, contact services or run outside the sandbox.
     matches!(name, "run_cmd" | "debug_crash" | "differential_test")
-        || (cfg!(target_os = "linux") && matches!(name, "read_file" | "write_file"))
+        || (cfg!(target_os = "linux") && matches!(name, "read_file" | "write_file" | "list_files" | "find_files"))
 }
 
 fn enforce_isolated_dispatch(name: &str) -> Result<(), String> {
@@ -906,6 +906,99 @@ pub(crate) async fn execute_tool_result_cancellable(
             }
         } => Err(format!("Herramienta '{name}' cancelada por el usuario."))
     }
+}
+
+// All descendants are reopened relative to the workspace descriptor, never
+// relative to a process current directory or a previously listed absolute path.
+#[cfg(target_os = "linux")]
+fn isolated_list_paths(root: &Path, requested: &Path, recursive: bool, limit: usize) -> Result<(Vec<String>, bool), String> {
+    use rustix::fs::{open, openat2, Dir, FileType, Mode, OFlags, ResolveFlags};
+    if requested.is_absolute() || requested.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_))) {
+        return Err("Invalid isolated directory path".into());
+    }
+    let flags = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
+    let sys = open("/", OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).map_err(|e| e.to_string())?;
+    let root_relative = root.strip_prefix("/").map_err(|_| "Expected absolute workspace")?;
+    let directory = openat2(&sys, root_relative, OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(), flags).map_err(|e| format!("Cannot securely open workspace: {e}"))?;
+    let flags = flags | ResolveFlags::NO_XDEV;
+    let start = if requested.as_os_str().is_empty() { Path::new(".") } else { requested };
+    let mut pending = vec![(PathBuf::from("."), 0usize)];
+    let mut names = Vec::new();
+    let mut scanned = 0usize;
+    let mut partial = false;
+    'walk: while let Some((sub, depth)) = pending.pop() {
+        let path = start.join(&sub);
+        let fd = match openat2(&directory, &path, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(), flags) {
+            Ok(fd) => fd,
+            Err(e) if depth == 0 => return Err(format!("Cannot list isolated directory: {e}")),
+            Err(_) => { partial = true; continue; }
+        };
+        let dir = Dir::read_from(&fd).map_err(|e| e.to_string())?;
+        for entry in dir {
+            scanned += 1;
+            if scanned > 8192 || names.len() >= limit { partial = true; break 'walk; }
+            let entry = match entry { Ok(e) => e, Err(_) => { partial = true; break; } };
+            let Ok(name) = entry.file_name().to_str() else { partial = true; continue; };
+            if name == "." || name == ".." { continue; }
+            if name.chars().any(char::is_control) { partial = true; continue; }
+            let relative = if sub == Path::new(".") { PathBuf::from(name) } else { sub.join(name) };
+            match entry.file_type() {
+                FileType::Directory => {
+                    // Check the directory itself before advertising it.
+                    if openat2(&directory, start.join(&relative), OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                        Mode::empty(), flags).is_err() { partial = true; continue; }
+                    if recursive {
+                        if IGNORED_DIRS.contains(&name) { continue; }
+                        if depth < 8 { pending.push((relative, depth + 1)); }
+                        else { partial = true; }
+                    } else {
+                        names.push(format!("{name}/"));
+                    }
+                }
+                FileType::RegularFile => {
+                    // O_PATH does not open a device or FIFO for I/O.
+                    let Ok(file) = openat2(&directory, start.join(&relative), OFlags::PATH | OFlags::CLOEXEC,
+                        Mode::empty(), flags) else { partial = true; continue; };
+                    use std::os::unix::fs::MetadataExt;
+                    let Ok(meta) = fs::File::from(file).metadata() else { partial = true; continue; };
+                    if meta.is_file() && meta.nlink() == 1 {
+                        names.push(relative.to_string_lossy().into_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    names.sort();
+    Ok((names, partial))
+}
+
+#[cfg(target_os = "linux")]
+fn isolated_listing_output(mut names: Vec<String>, partial: bool) -> String {
+    if partial { names.push("[Partial listing: traversal limit or inaccessible entries]".into()); }
+    names.join("\n")
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn isolated_listing_skips_symlinks_and_hardlinks() {
+    use std::os::unix::fs::symlink;
+    let project = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    fs::create_dir(root.join("nested")).unwrap();
+    fs::write(root.join("nested/visible.txt"), "visible").unwrap();
+    fs::write(outside.path().join("secret.txt"), "secret").unwrap();
+    symlink(outside.path(), root.join("escape")).unwrap();
+    fs::hard_link(outside.path().join("secret.txt"), root.join("alias")).unwrap();
+    let (names, _) = isolated_list_paths(&root, Path::new("."), true, 250).unwrap();
+    assert_eq!(names, vec!["nested/visible.txt".to_string()]);
+    assert!(isolated_list_paths(&root, Path::new("escape"), true, 250).is_err());
+    assert!(isolated_list_paths(&root, Path::new(".."), true, 250).is_err());
+    let (names, _) = isolated_list_paths(&root, Path::new("."), false, 250).unwrap();
+    assert_eq!(names, vec!["nested/".to_string()]);
 }
 
 // Read the already-open descriptor. No second path lookup by a document parser.
@@ -1085,6 +1178,13 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                 .get("recursive")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
+            #[cfg(target_os = "linux")]
+            if commands::isolated_tools_required() {
+                return match workspace_root(workspace).and_then(|root| isolated_list_paths(&root, Path::new(rel), recursive, if recursive { 250 } else { 200 })) {
+                    Ok((names, partial)) => isolated_listing_output(names, partial),
+                    Err(e) => format!("Error: {e}"),
+                };
+            }
             match resolve_safe_path(workspace, rel) {
                 Ok(dir) => {
                     if recursive {
@@ -1119,6 +1219,18 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                 return "Falta el parámetro obligatorio 'pattern'.".to_string();
             };
             let needle = pattern.to_lowercase();
+            #[cfg(target_os = "linux")]
+            if commands::isolated_tools_required() {
+                return match workspace_root(workspace).and_then(|root| isolated_list_paths(&root, Path::new("."), true, 1500)) {
+                    Ok((names, partial)) => {
+                        let mut matches: Vec<_> = names.into_iter().filter(|name| name.to_lowercase().contains(&needle)).collect();
+                        let partial = partial || matches.len() > 100;
+                        matches.truncate(100);
+                        isolated_listing_output(matches, partial)
+                    }
+                    Err(e) => format!("Error: {e}"),
+                };
+            }
             match workspace_root(workspace) {
                 Ok(root) => {
                     let mut all = Vec::new();
