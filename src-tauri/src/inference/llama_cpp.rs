@@ -637,7 +637,8 @@ impl LlamaCppManager {
         let mut mtp_attempted = false;
         let mut effective_config = config.clone();
         let mut suggested_experts = None;
-        let preventive = if previous.is_none() { Some((&mut effective_config, &mut suggested_experts)) } else { None };
+        let mut preventive_moe = None;
+        let preventive = if previous.is_none() { Some((&mut effective_config, &mut suggested_experts, &mut preventive_moe)) } else { None };
         let mut error = match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom, true, &mut mtp_attempted, MoeOffload::None, &mut false, None, preventive).await {
             Ok(port) => {
                 if effective_config != config {
@@ -656,6 +657,27 @@ impl LlamaCppManager {
         // A failed preflight may have left the original process running.
         if self.active_model().await.is_some() {
             return Err(error);
+        }
+        if preventive_moe.is_some() {
+            check_load_cancel(cancel)?;
+            emit_load_progress("starting", &short_model_name(&config.model_path), Some(10),
+                "Preventive expert placement failed. Retrying with normal GPU placement.");
+            match self.load_runtime(effective_config.clone(), slots, cancel, &mut gpu_oom, true, &mut mtp_attempted, MoeOffload::None, &mut false, None, None).await {
+                Ok(port) => {
+                    if effective_config != config {
+                        if let Some(runtime) = self.active.lock().await.as_mut() {
+                            runtime.retry_original = Some(config.clone());
+                        }
+                    }
+                    return Ok(port);
+                }
+                Err(retry_error) => {
+                    if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
+                        return Err("__CANCELLED__".into());
+                    }
+                    error = format!("{error}\nNormal placement retry failed: {retry_error}");
+                }
+            }
         }
         if mtp_attempted {
             check_load_cancel(cancel)?;
@@ -738,6 +760,9 @@ impl LlamaCppManager {
                                 "GPU memory exhausted. Retrying with CPU expert offload.");
                         }
                         for mode in modes {
+                            if effective_config == moe_retry_config && preventive_moe == Some(mode) {
+                                continue;
+                            }
                             check_load_cancel(cancel)?;
                             let mut ignored_mtp = false;
                             let mut retry_oom = false;
@@ -886,10 +911,10 @@ impl LlamaCppManager {
         gpu_oom: &mut bool,
         allow_mtp: bool,
         mtp_attempted: &mut bool,
-        cpu_moe_retry: MoeOffload,
+        mut cpu_moe_retry: MoeOffload,
         moe_unsupported: &mut bool,
         recovery_storage: Option<&Option<std::collections::HashMap<u64, u64>>>,
-        preventive_config: Option<(&mut ModelLoadConfig, &mut Option<u64>)>,
+        preventive_config: Option<(&mut ModelLoadConfig, &mut Option<u64>, &mut Option<MoeOffload>)>,
     ) -> Result<u16, String> {
         *gpu_oom = false;
         *mtp_attempted = false;
@@ -959,10 +984,16 @@ impl LlamaCppManager {
                     "Model and estimated context storage may approach available memory. Automatic placement may be needed.");
                 if let Some(layers) = suggested {
                     emit_load_progress("starting", &short_model_name(&config.model_path), Some(5),
-                        format!("Estimated CPU expert placement candidate: {layers} initial layers. Native automatic fitting remains enabled."));
+                        format!("Estimated CPU expert placement candidate: {layers} initial layers."));
                 }
-                if let Some((effective, expert_candidate)) = preventive_config {
+                if let Some((effective, expert_candidate, attempted_placement)) = preventive_config {
                     *expert_candidate = suggested;
+                    if let Some(mode) = preventive_expert_mode(&capabilities, suggested) {
+                        cpu_moe_retry = mode;
+                        *attempted_placement = Some(mode);
+                        emit_load_progress("starting", &short_model_name(&config.model_path), Some(5),
+                            "Native fitting unavailable. Applying budgeted CPU expert placement.");
+                    }
                     if let Some(reduced) = memory_retry_config(&config, true) {
                         emit_load_progress("starting", &short_model_name(&config.model_path), Some(5),
                             format!("Memory pressure detected. Starting with microbatch {} instead of {}.",
@@ -1054,9 +1085,9 @@ impl LlamaCppManager {
         cmd.args(gpu_args);
         if !moe_args.is_empty() {
             cmd.args(&moe_args);
-            emit_load_progress("starting", &target_name, Some(10), "Retrying with MoE expert weights in CPU memory");
+            emit_load_progress("starting", &target_name, Some(10), "Starting with MoE expert weights in CPU memory");
         }
-        if allow_mtp && capabilities.mtp && config.mmproj_path.is_none()
+        if cpu_moe_retry == MoeOffload::None && allow_mtp && capabilities.mtp && config.mmproj_path.is_none()
             && slots.map_or(true, |n| n == 1)
             && super::gguf_metadata::read_metadata(Path::new(&model_file))
                 .is_some_and(|m| mtp_eligible(&capabilities, &m, slots, false)) {
@@ -1069,7 +1100,7 @@ impl LlamaCppManager {
             *mtp_attempted = true;
             emit_load_progress("starting", &target_name, Some(10), "Enabling native MTP speculative decoding");
         }
-        if config.gpu_layers == super::GPU_LAYERS_AUTO {
+        if config.gpu_layers == super::GPU_LAYERS_AUTO && cpu_moe_retry == MoeOffload::None {
             let message = if capabilities.auto_gpu_layers && capabilities.fit {
                 "Automatically fitting GPU layers using llama.cpp"
             } else {
@@ -2027,6 +2058,25 @@ fn budgeted_moe_recovery_modes(shared: bool, available_ram: Option<u64>, budgete
         Some(_) => vec![],
         None => moe_recovery_modes(shared, available_ram),
     }
+}
+
+// Never replace native fitting when it is supported.
+fn preventive_expert_mode(caps: &RuntimeCapabilities, suggested: Option<u64>) -> Option<MoeOffload> {
+    if caps.fit || !caps.n_cpu_moe { return None; }
+    suggested.filter(|n| (1..=4096).contains(n)).map(MoeOffload::Layers)
+}
+
+#[cfg(test)]
+#[test]
+fn preventive_expert_placement_only_on_legacy_runtime() {
+    let legacy = parse_runtime_capabilities("--n-cpu-moe N");
+    let native = parse_runtime_capabilities("--n-cpu-moe N\n--fit [on|off]");
+    assert!(preventive_expert_mode(&legacy, Some(4)) == Some(MoeOffload::Layers(4)));
+    assert!(preventive_expert_mode(&native, Some(4)).is_none());
+    assert!(preventive_expert_mode(&RuntimeCapabilities::default(), Some(4)).is_none());
+    assert!(preventive_expert_mode(&legacy, None).is_none());
+    assert!(preventive_expert_mode(&legacy, Some(0)).is_none());
+    assert!(preventive_expert_mode(&legacy, Some(4097)).is_none());
 }
 
 // Revalidate the cold-load candidate against fresh host headroom. Keep the
