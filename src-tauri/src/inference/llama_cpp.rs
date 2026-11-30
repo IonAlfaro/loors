@@ -277,6 +277,7 @@ pub struct RuntimeMemorySample {
     pub last_speculative: Option<SpeculativeSample>,
     pub speculative_totals: SpeculativeTotals,
     pub generation_totals: GenerationTotals,
+    pub prefill_totals: GenerationTotals,
     pub peaks: RuntimeMemoryPeaks,
 }
 
@@ -381,6 +382,7 @@ impl GenerationTotals {
 #[derive(Default)]
 struct RuntimeMemoryHistory {
     generation_totals: GenerationTotals,
+    prefill_totals: GenerationTotals,
     speculative_totals: SpeculativeTotals,
     last_speculative: Option<SpeculativeSample>,
     peaks: RuntimeMemoryPeaks,
@@ -1187,6 +1189,7 @@ impl LlamaCppManager {
                             last_speculative: runtime.memory_history.last_speculative.clone(),
                             speculative_totals: runtime.memory_history.speculative_totals.clone(),
                             generation_totals: runtime.memory_history.generation_totals.clone(),
+                            prefill_totals: runtime.memory_history.prefill_totals.clone(),
                             peaks: runtime.memory_history.peaks.clone(),
                         }));
                     } else {
@@ -1365,6 +1368,7 @@ impl LlamaCppManager {
             .filter(|runtime| runtime.port == port).map(|runtime| runtime.identity.clone());
         let mut last_speculative = None;
         let mut generation_sample = None;
+        let mut prefill_sample = None;
         let serialized_messages: Vec<Value> = request
             .messages
             .iter()
@@ -1503,6 +1507,10 @@ impl LlamaCppManager {
                 }
                 if let Some(t) = parsed.get("timings") {
                     last_speculative = speculative_sample(t).or(last_speculative);
+                    if let Some((tokens, ms)) = t.get("prompt_n").and_then(Value::as_u64)
+                        .zip(valid_timing(t.get("prompt_ms"))) {
+                        if tokens > 0 && ms > 0.0 { prefill_sample = Some((tokens, ms)); }
+                    }
                     if let Some((tokens, ms)) = t.get("predicted_n").and_then(Value::as_u64)
                         .zip(valid_timing(t.get("predicted_ms"))) {
                         if tokens > 0 && ms > 0.0 { generation_sample = Some((tokens, ms)); }
@@ -1613,6 +1621,9 @@ impl LlamaCppManager {
                 }
                 if let Some((tokens, ms)) = generation_sample {
                     runtime.memory_history.generation_totals.observe(tokens, ms);
+                }
+                if let Some((tokens, ms)) = prefill_sample {
+                    runtime.memory_history.prefill_totals.observe(tokens, ms);
                 }
                 runtime.memory_history.last_speculative = last_speculative;
             }
