@@ -565,10 +565,27 @@ pub fn load_session_in(dir: &Path, id: &str) -> Result<AgentSession, String> {
     read_session_file(&session_file_path(dir, id)?)
 }
 
+// Keep the lock file stable: deleting it would allow another process to
+// lock a different inode while the original lock is still held.
+fn lock_session_storage(dir: &Path, id: &str) -> Result<fs::File, String> {
+    let path = session_file_path(dir, id)?.with_extension("lock");
+    fs::create_dir_all(dir).map_err(|_| "Cannot create session directory")?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path).map_err(|_| "Cannot open session lock")?;
+    file.try_lock().map_err(|_| "Session storage is busy or cannot be locked")?;
+    Ok(file)
+}
+
 pub fn save_session_in(dir: &Path, session: &mut AgentSession) -> Result<(), String> {
     use std::io::Write;
     let p = session_file_path(dir, &session.id)?;
-    fs::create_dir_all(dir).map_err(|_| "Cannot create session directory")?;
+    let _lock = lock_session_storage(dir, &session.id)?;
     match fs::symlink_metadata(&p) {
         Ok(meta) if !meta.is_file() => return Err("Invalid session destination".into()),
         Ok(_) => {
@@ -600,6 +617,7 @@ pub fn save_session_in(dir: &Path, session: &mut AgentSession) -> Result<(), Str
 
 pub fn delete_session_in(dir: &Path, id: &str) -> Result<(), String> {
     let p = session_file_path(dir, id)?;
+    let _lock = lock_session_storage(dir, id)?;
     crate::tools::cancel_session_bg_tasks(id)?;
     crate::tools::cancel_session_scheduled_tasks(id)?;
     match fs::symlink_metadata(&p) {
