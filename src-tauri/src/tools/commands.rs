@@ -3302,6 +3302,59 @@ mod windows_appcontainer {
         }
 
         #[test]
+        fn native_shell_preserves_script_and_explicit_environment() {
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            let root = tempfile::tempdir().unwrap();
+            let script = "Write-Output 'a \"quote\"';\nWrite-Output 'ñ'";
+            let mut command = tokio::process::Command::new("powershell");
+            command.args(["-NoProfile", "-NonInteractive", "-Command", script])
+                .current_dir(root.path()).env_clear().env("PATH", "test-path")
+                .env("ASAN_OPTIONS", "test-options");
+            let (directory, line, environment) = shell_launch_spec(&command).unwrap();
+            assert_eq!(directory, root.path());
+            let text = String::from_utf16(&line[..line.len() - 1]).unwrap();
+            let encoded = text.split_whitespace().last().unwrap();
+            let bytes = STANDARD.decode(encoded).unwrap();
+            let decoded = String::from_utf16(&bytes.chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect::<Vec<_>>()).unwrap();
+            assert_eq!(decoded, script);
+            assert_eq!(String::from_utf16(&environment).unwrap(),
+                "ASAN_OPTIONS=test-options\0PATH=test-path\0\0");
+            let mut wrong = tokio::process::Command::new("cmd.exe");
+            wrong.current_dir(root.path());
+            assert!(shell_launch_spec(&wrong).is_err());
+        }
+
+        #[tokio::test]
+        #[ignore = "requires Windows PowerShell and native job-list support"]
+        async fn native_host_shell_preserves_output_exit_status_and_bounds() {
+            let root = tempfile::tempdir().unwrap();
+            let mut command = tokio::process::Command::new("powershell");
+            command.args(["-NoProfile", "-NonInteractive", "-Command",
+                "[Console]::Write('0123456789'); [Console]::Error.Write('stderr'); exit 17"])
+                .current_dir(root.path());
+            super::super::restrict_shell_environment(&mut command);
+            let output = host_shell_output(&command, 15, 5).await.unwrap();
+            assert_eq!(output.status.code(), Some(17));
+            assert_eq!(output.stdout, b"01234\n... [truncado]");
+            assert_eq!(output.stderr, b"stder\n... [truncado]");
+        }
+
+        #[tokio::test]
+        #[ignore = "requires Windows PowerShell and native job-list support"]
+        async fn native_host_shell_times_out() {
+            let root = tempfile::tempdir().unwrap();
+            let mut command = tokio::process::Command::new("powershell");
+            command.args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60"])
+                .current_dir(root.path());
+            super::super::restrict_shell_environment(&mut command);
+            let start = std::time::Instant::now();
+            let error = host_shell_output(&command, 1, 1024).await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        }
+
+        #[test]
         fn broker_environment_is_sorted_and_only_requests_allowed_names() {
             let mut keys = Vec::new();
             let block = broker_environment_from(|key| {
