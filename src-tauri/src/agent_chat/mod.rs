@@ -1192,26 +1192,127 @@ pub fn recover_session_in(dir: &Path, id: &str) -> Result<AgentSession, String> 
         return Err(format!("Recovery deferred until native session storage is available: {error}"));
     }
     let mut recovered = read_session_storage_with_key(&session_backup_path(dir, id)?, true, &mut cache)?;
-    let mut nonce = [0u8; 16];
-    getrandom::fill(&mut nonce).map_err(|_| "Cannot create recovery identifier")?;
-    recovered.id = format!("recovered-{}", hex::encode(nonce));
+    detach_session_identity(&mut recovered, "recovered")?;
     recovered.title = format!("{} (recovered)", recovered.title);
-    recovered.revision = 0;
     recovered.updated_at = now_epoch_secs();
-    recovered.pinned = false;
-    recovered.permission_mode = PermissionMode::Ask;
-    recovered.allowed_session_tools.clear();
-    recovered.execution_checkpoint = None;
-    for message in &mut recovered.messages {
+    save_session_in(dir, &mut recovered)?;
+    Ok(recovered)
+}
+
+// Give a conversation from another source a fresh identity. Grants, undo
+// receipts and checkpoints belong to the original conversation and machine,
+// so they are never carried over.
+fn detach_session_identity(session: &mut AgentSession, prefix: &str) -> Result<(), String> {
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(|_| "Cannot create session identifier")?;
+    session.id = format!("{prefix}-{}", hex::encode(nonce));
+    session.revision = 0;
+    session.pinned = false;
+    session.permission_mode = PermissionMode::Ask;
+    session.allowed_session_tools.clear();
+    session.execution_checkpoint = None;
+    for message in &mut session.messages {
         for call in &mut message.tool_calls {
-            // Previous undo receipts belong to the damaged conversation.
             call.undo_expected_state = None;
             call.previous_content = None;
             call.file_path = None;
         }
     }
-    save_session_in(dir, &mut recovered)?;
-    Ok(recovered)
+    Ok(())
+}
+
+const SESSION_EXPORT_FORMAT: &str = "loors-agent-sessions";
+const MAX_SESSION_EXPORT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionExport {
+    format: String,
+    version: u32,
+    exported_at: u64,
+    sessions: Vec<AgentSession>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTransferSummary {
+    /// Sessions written to the export or imported as new conversations.
+    pub transferred: usize,
+    /// Imported sessions already present unchanged on this machine.
+    pub skipped: usize,
+    /// Sessions that could not be read or saved.
+    pub failed: usize,
+}
+
+/// Write every readable conversation to an unencrypted, portable JSON file.
+/// This is the only way to move history to another machine or user account,
+/// since stored sessions are bound to this machine's keyring.
+pub fn export_sessions_in(dir: &Path, destination: &Path) -> Result<SessionTransferSummary, String> {
+    use std::io::Write;
+    let mut summary = SessionTransferSummary::default();
+    let mut sessions = Vec::new();
+    for listed in list_sessions_checked(dir)? {
+        match load_session_in(dir, &listed.id) {
+            Ok(session) => sessions.push(session),
+            Err(_) => summary.failed += 1,
+        }
+    }
+    summary.transferred = sessions.len();
+    let export = SessionExport {
+        format: SESSION_EXPORT_FORMAT.into(),
+        version: 1,
+        exported_at: now_epoch_secs(),
+        sessions,
+    };
+    let parent = destination.parent().filter(|p| !p.as_os_str().is_empty())
+        .ok_or("Invalid export destination")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| format!("Cannot create export file: {e}"))?;
+    serde_json::to_writer(std::io::BufWriter::new(tmp.as_file_mut()), &export)
+        .map_err(|e| format!("Cannot write export: {e}"))?;
+    tmp.as_file_mut().flush().and_then(|_| tmp.as_file().sync_all())
+        .map_err(|e| format!("Cannot write export: {e}"))?;
+    tmp.persist(destination).map_err(|e| format!("Cannot save export: {}", e.error))?;
+    Ok(summary)
+}
+
+/// Import conversations from an export as new conversations. Sessions that
+/// already exist here unchanged (same identifier and timestamp) are skipped,
+/// so importing the same file twice does not duplicate history.
+pub fn import_sessions_in(dir: &Path, source: &Path) -> Result<SessionTransferSummary, String> {
+    use std::io::Read;
+    let file = fs::File::open(source).map_err(|e| format!("Cannot open import file: {e}"))?;
+    let mut raw = Vec::new();
+    file.take(MAX_SESSION_EXPORT_BYTES + 1).read_to_end(&mut raw)
+        .map_err(|e| format!("Cannot read import file: {e}"))?;
+    if raw.len() as u64 > MAX_SESSION_EXPORT_BYTES {
+        return Err("Import file is too large".into());
+    }
+    let export: SessionExport = serde_json::from_slice(&raw)
+        .map_err(|_| "This file is not a Loors conversation export")?;
+    if export.format != SESSION_EXPORT_FORMAT || export.version != 1 {
+        return Err("Unsupported conversation export format or version".into());
+    }
+    let mut summary = SessionTransferSummary::default();
+    for mut session in export.sessions {
+        let unchanged = session_file_path(dir, &session.id).ok()
+            .filter(|path| path.exists())
+            .and_then(|_| load_session_in(dir, &session.id).ok())
+            .is_some_and(|local| local.updated_at == session.updated_at
+                && local.messages.len() == session.messages.len());
+        if unchanged {
+            summary.skipped += 1;
+            continue;
+        }
+        if detach_session_identity(&mut session, "imported").is_err() {
+            summary.failed += 1;
+            continue;
+        }
+        match save_session_in(dir, &mut session) {
+            Ok(()) => summary.transferred += 1,
+            Err(_) => summary.failed += 1,
+        }
+    }
+    Ok(summary)
 }
 
 fn remove_session_storage_file(path: &Path) -> Result<(), String> {
@@ -1262,6 +1363,72 @@ pub fn delete_session_in(dir: &Path, id: &str) -> Result<(), String> {
         sync_session_directory(dir)
     })();
     cleanup.map_err(|error| format!("Session deletion cleanup incomplete; retry deletion: {error}"))
+}
+
+#[cfg(test)]
+mod session_transfer_tests {
+    use super::*;
+
+    fn session(id: &str, title: &str) -> AgentSession {
+        serde_json::from_value(json!({
+            "id": id, "title": title, "workspace": "", "modelPath": "m.gguf",
+            "permissionMode": "full_auto", "allowedSessionTools": ["run_cmd"], "pinned": true,
+            "messages": [{"id": "u1", "role": "user", "content": "hola", "timestamp": 1}],
+            "updatedAt": 100
+        })).unwrap()
+    }
+
+    #[test]
+    fn export_then_import_on_another_machine_creates_safe_new_conversations() {
+        let source = tempfile::tempdir().unwrap();
+        let source_dir = source.path().join("sessions");
+        for (id, title) in [("sess-a", "Primera"), ("sess-b", "Segunda")] {
+            save_session_in(&source_dir, &mut session(id, title)).unwrap();
+        }
+        let file = source.path().join("export.json");
+        let exported = export_sessions_in(&source_dir, &file).unwrap();
+        assert_eq!(exported, SessionTransferSummary { transferred: 2, skipped: 0, failed: 0 });
+        // The export is portable plaintext, independent of the keyring.
+        let raw = fs::read_to_string(&file).unwrap();
+        assert!(raw.contains("\"loors-agent-sessions\"") && raw.contains("Primera"));
+
+        let target = tempfile::tempdir().unwrap();
+        let target_dir = target.path().join("sessions");
+        let imported = import_sessions_in(&target_dir, &file).unwrap();
+        assert_eq!(imported, SessionTransferSummary { transferred: 2, skipped: 0, failed: 0 });
+        let listed = list_sessions_checked(&target_dir).unwrap();
+        assert_eq!(listed.len(), 2);
+        for summary in &listed {
+            assert!(summary.id.starts_with("imported-"));
+            let loaded = load_session_in(&target_dir, &summary.id).unwrap();
+            // Grants from the original machine are never carried over.
+            assert_eq!(loaded.permission_mode, PermissionMode::Ask);
+            assert!(loaded.allowed_session_tools.is_empty() && !loaded.pinned);
+            assert_eq!(loaded.messages[0].content, "hola");
+        }
+    }
+
+    #[test]
+    fn reimporting_on_the_same_machine_skips_unchanged_sessions() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sessions");
+        save_session_in(&dir, &mut session("sess-a", "Primera")).unwrap();
+        let file = root.path().join("export.json");
+        export_sessions_in(&dir, &file).unwrap();
+        let again = import_sessions_in(&dir, &file).unwrap();
+        assert_eq!(again, SessionTransferSummary { transferred: 0, skipped: 1, failed: 0 });
+        assert_eq!(list_sessions_checked(&dir).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rejects_files_that_are_not_exports() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("other.json");
+        fs::write(&file, r#"{"format":"something-else","version":1,"exportedAt":0,"sessions":[]}"#).unwrap();
+        assert!(import_sessions_in(&root.path().join("sessions"), &file).is_err());
+        fs::write(&file, "not json").unwrap();
+        assert!(import_sessions_in(&root.path().join("sessions"), &file).is_err());
+    }
 }
 
 #[cfg(test)]

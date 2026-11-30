@@ -5,6 +5,7 @@ import {
   Boxes,
   Cloud,
   Cpu,
+  Download,
   Globe,
   Monitor,
   Moon,
@@ -14,6 +15,7 @@ import {
   ShieldOff,
   ShieldCheck,
   Sun,
+  Upload,
   X,
 } from "lucide-react";
 import { invoke } from "../lib/bridge";
@@ -28,6 +30,11 @@ import { UpdateModal, type UpdateCheckResult } from "./UpdateModal";
 export type SettingsTab = "general" | "models" | "cloud" | "mcp" | "runtime" | "updates";
 
 type ShellIsolation = "sandbox" | "host" | "strict";
+interface TransferSummary {
+  transferred: number;
+  skipped: number;
+  failed: number;
+}
 interface ShellIsolationState {
   mode: ShellIsolation;
   platform: string;
@@ -58,6 +65,7 @@ export function SettingsModal({
   const { preference: themePreference, setPreference: setThemePreference } = useTheme();
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [shell, setShell] = useState<ShellIsolationState | null>(null);
+  const [transferBusy, setTransferBusy] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -73,6 +81,39 @@ export function SettingsModal({
       .catch(() => { if (!cancelled) setShell(null); });
     return () => { cancelled = true; };
   }, [open]);
+
+  const exportConversations = async () => {
+    setTransferBusy(true);
+    try {
+      const result = await invoke<{ summary: TransferSummary; path: string } | null>("export_agent_sessions");
+      if (!result) return;
+      const { transferred, failed } = result.summary;
+      onNotice(locale === "es"
+        ? `${transferred} conversaciones exportadas a ${result.path}${failed ? ` (${failed} no se pudieron leer)` : ""}.`
+        : `${transferred} conversations exported to ${result.path}${failed ? ` (${failed} could not be read)` : ""}.`);
+    } catch (err) {
+      onNotice(String(err));
+    } finally {
+      setTransferBusy(false);
+    }
+  };
+
+  const importConversations = async () => {
+    setTransferBusy(true);
+    try {
+      const summary = await invoke<TransferSummary | null>("import_agent_sessions");
+      if (!summary) return;
+      window.dispatchEvent(new Event("loors:sessions-changed"));
+      const parts = [locale === "es" ? `${summary.transferred} conversaciones importadas` : `${summary.transferred} conversations imported`];
+      if (summary.skipped) parts.push(locale === "es" ? `${summary.skipped} ya existían` : `${summary.skipped} already present`);
+      if (summary.failed) parts.push(locale === "es" ? `${summary.failed} con errores` : `${summary.failed} failed`);
+      onNotice(parts.join(", ") + ".");
+    } catch (err) {
+      onNotice(String(err));
+    } finally {
+      setTransferBusy(false);
+    }
+  };
 
   const changeShellIsolation = (mode: ShellIsolation) => {
     if (!shell || shell.mode === mode) return;
@@ -284,6 +325,27 @@ export function SettingsModal({
                     <input type="checkbox" role="switch" checked={autoSaveHarnesses}
                       onChange={(event) => setAutoSaveHarnesses(event.target.checked)} />
                   </label>
+                </div>
+
+                <div className="settings-group settings-preference-row">
+                  <div id="settings-history-label" className="settings-group-title">
+                    {locale === "es" ? "Historial de conversaciones" : "Conversation history"}
+                  </div>
+                  <div className="settings-lang-grid" role="group" aria-labelledby="settings-history-label">
+                    <button type="button" className="settings-lang-card" disabled={transferBusy} onClick={() => void exportConversations()}>
+                      <Download size={14} />
+                      {locale === "es" ? "Exportar" : "Export"}
+                    </button>
+                    <button type="button" className="settings-lang-card" disabled={transferBusy} onClick={() => void importConversations()}>
+                      <Upload size={14} />
+                      {locale === "es" ? "Importar" : "Import"}
+                    </button>
+                  </div>
+                  <small style={{ display: "block", marginTop: 8, opacity: 0.75 }}>
+                    {locale === "es"
+                      ? "El historial guardado está cifrado con el llavero de este equipo. Exporta una copia para conservarlo o llevarlo a otro equipo; el archivo exportado no está cifrado, guárdalo en un lugar seguro. Las conversaciones importadas se añaden como nuevas y sin permisos concedidos."
+                      : "Saved history is encrypted with this machine's keyring. Export a copy to keep it or move it to another machine; the exported file is not encrypted, so store it safely. Imported conversations are added as new ones without previously granted permissions."}
+                  </small>
                 </div>
 
                 {showShellSetting && (

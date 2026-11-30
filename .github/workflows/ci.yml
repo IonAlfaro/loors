@@ -6,9 +6,9 @@ permissions:
 on:
   workflow_dispatch:
   push:
-    branches: [main, master, 'develop', 'release/**']
+    branches: [main, master, 'develop', 'release/**', 'integration/**']
   pull_request:
-    branches: [main, master, 'develop', 'release/**']
+    branches: [main, master, 'develop', 'release/**', 'integration/**']
 
 jobs:
   frontend:

@@ -43,6 +43,23 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
+      # Installers embed LOORS_UPDATE_PUBKEY and refuse unsigned updates, so a
+      # release without the matching signing key would strand every user.
+      - name: Require update signing configuration
+        env:
+          UPDATE_PUBKEY: ${{ vars.LOORS_UPDATE_PUBKEY }}
+          UPDATE_SIGNING_KEY: ${{ secrets.LOORS_UPDATE_SIGNING_KEY }}
+        shell: bash
+        run: |
+          test -n "$UPDATE_PUBKEY" || { echo "Set the repository variable LOORS_UPDATE_PUBKEY (see docs/release-signing.md)"; exit 1; }
+          test -n "$UPDATE_SIGNING_KEY" || { echo "Set the repository secret LOORS_UPDATE_SIGNING_KEY (see docs/release-signing.md)"; exit 1; }
+          umask 077
+          key=$(mktemp)
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
+          derived=$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | base64)
+          rm -f "$key"
+          test "$derived" = "$UPDATE_PUBKEY" || { echo "LOORS_UPDATE_SIGNING_KEY does not match LOORS_UPDATE_PUBKEY"; exit 1; }
+
   publish-unix:
     needs: validate-tag
     name: Build & Publish (${{ matrix.platform }})
@@ -88,6 +105,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LOORS_UPDATE_REPO: ${{ github.repository }}
+          LOORS_UPDATE_PUBKEY: ${{ vars.LOORS_UPDATE_PUBKEY }}
         with:
           tagName: ${{ needs.validate-tag.outputs.tag }}
           releaseName: "Loors v__VERSION__"
@@ -121,6 +139,7 @@ jobs:
       - name: Build Windows installers (NSIS & MSI)
         env:
           LOORS_UPDATE_REPO: ${{ github.repository }}
+          LOORS_UPDATE_PUBKEY: ${{ vars.LOORS_UPDATE_PUBKEY }}
         run: npm run tauri build -- --bundles nsis,msi
 
       - name: Stage unsigned Windows installers
@@ -191,6 +210,33 @@ jobs:
     needs: [validate-tag, publish-unix, publish-windows]
     runs-on: ubuntu-latest
     steps:
+      # Sign the final (Authenticode-signed where configured) installers so the
+      # in-app updater can verify they were produced by the project's key.
+      - name: Sign installers for the in-app updater
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.validate-tag.outputs.tag }}
+          UPDATE_SIGNING_KEY: ${{ secrets.LOORS_UPDATE_SIGNING_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$work/key.pem"
+          mkdir "$work/assets"
+          gh release download "$TAG" --dir "$work/assets" \
+            --pattern '*.exe' --pattern '*.msi' --pattern '*.dmg' \
+            --pattern '*.AppImage' --pattern '*.deb' --pattern '*.rpm'
+          shopt -s nullglob
+          installers=("$work"/assets/*)
+          test ${#installers[@]} -gt 0 || { echo "No installers found to sign"; exit 1; }
+          for file in "${installers[@]}"; do
+            openssl pkeyutl -sign -inkey "$work/key.pem" -rawin -in "$file" -out "$file.sig"
+          done
+          gh release upload "$TAG" "$work"/assets/*.sig --clobber
+
       - name: Publish completed release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

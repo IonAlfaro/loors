@@ -592,6 +592,104 @@ async fn start_workflow(
     )
 }
 
+/// Native dialog for a JSON file to save (`save == true`) or open. The path
+/// is chosen by the user in the OS dialog, never supplied by the webview.
+async fn pick_json_file(save: bool, default_name: &str) -> Result<Option<std::path::PathBuf>, String> {
+    let output = {
+        #[cfg(target_os = "windows")]
+        {
+            let (dialog, title) = if save {
+                ("SaveFileDialog", "Exportar conversaciones")
+            } else {
+                ("OpenFileDialog", "Importar conversaciones")
+            };
+            let name = default_name.replace('\'', "''");
+            let script = format!(
+                "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); \
+                 Add-Type -AssemblyName System.Windows.Forms; \
+                 $d = New-Object System.Windows.Forms.{dialog}; \
+                 $d.Title = '{title}'; \
+                 $d.Filter = 'JSON|*.json|Todos (*.*)|*.*'; \
+                 $d.FileName = '{name}'; \
+                 $f = New-Object System.Windows.Forms.Form -Property @{{ TopMost = $true }}; \
+                 if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $d.FileName }}"
+            );
+            let mut cmd = tokio::process::Command::new("powershell");
+            cmd.args(["-NoProfile", "-STA", "-Command", &script]);
+            cmd.creation_flags(0x0800_0000);
+            cmd.output().await
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let name = default_name.replace(['"', '\\'], "");
+            let script = if save {
+                format!("POSIX path of (choose file name with prompt \"Exportar conversaciones\" default name \"{name}\")")
+            } else {
+                "POSIX path of (choose file with prompt \"Importar conversaciones\")".to_string()
+            };
+            tokio::process::Command::new("osascript").args(["-e", &script]).output().await
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let mut cmd = tokio::process::Command::new("zenity");
+            cmd.args(["--file-selection", "--file-filter=*.json"]);
+            if save {
+                cmd.args(["--save", "--confirm-overwrite"]).arg(format!("--filename={default_name}"));
+            }
+            cmd.output().await
+        }
+    }
+    .map_err(|e| format!("No se pudo abrir el selector de archivos: {e}"))?;
+    let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    Ok((!selected.is_empty()).then(|| std::path::PathBuf::from(selected)))
+}
+
+#[tauri::command]
+async fn export_agent_sessions(window: tauri::WebviewWindow) -> Result<Option<serde_json::Value>, String> {
+    if window.label() != "main" { return Err("Export unavailable".into()); }
+    let default_name = format!("loors-conversaciones-{}.json", chrono_date_stamp());
+    let Some(path) = pick_json_file(true, &default_name).await? else { return Ok(None) };
+    let target = path.clone();
+    let summary = tokio::task::spawn_blocking(move || agent_chat::export_sessions_in(&sessions_dir(), &target))
+        .await.map_err(|_| "Export worker failed".to_string())??;
+    Ok(Some(serde_json::json!({ "summary": summary, "path": path })))
+}
+
+#[tauri::command]
+async fn import_agent_sessions(window: tauri::WebviewWindow) -> Result<Option<agent_chat::SessionTransferSummary>, String> {
+    if window.label() != "main" { return Err("Import unavailable".into()); }
+    let Some(path) = pick_json_file(false, "").await? else { return Ok(None) };
+    tokio::task::spawn_blocking(move || agent_chat::import_sessions_in(&sessions_dir(), &path))
+        .await.map_err(|_| "Import worker failed".to_string())?
+        .map(Some)
+}
+
+/// UTC date as YYYY-MM-DD for default file names.
+fn chrono_date_stamp() -> String {
+    let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() / 86_400) as i64;
+    // Civil-from-days (Howard Hinnant), valid for the Unix era.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+#[cfg(test)]
+#[test]
+fn date_stamp_is_iso_formatted() {
+    let stamp = chrono_date_stamp();
+    assert_eq!(stamp.len(), 10);
+    assert_eq!(&stamp[4..5], "-");
+    assert!(stamp.starts_with("20"));
+}
+
 #[tauri::command]
 async fn pick_folder(initial_dir: Option<String>) -> Result<Option<String>, String> {
     #[cfg(target_os = "windows")]
@@ -2058,6 +2156,8 @@ pub fn run() {
             get_cloud_providers,
             get_shell_isolation,
             set_shell_isolation,
+            export_agent_sessions,
+            import_agent_sessions,
             save_cloud_providers,
             fetch_cloud_provider_models,
             get_mcp_servers,

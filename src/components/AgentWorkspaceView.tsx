@@ -464,6 +464,12 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
       });
   }, [registerProject]);
 
+  // Settings can import conversations while this view stays mounted.
+  useEffect(() => {
+    window.addEventListener("loors:sessions-changed", refreshSessions);
+    return () => window.removeEventListener("loors:sessions-changed", refreshSessions);
+  }, [refreshSessions]);
+
   const [cloudProviders, setCloudProviders] = useState<CloudProviderConfig[]>([]);
   const [autoInstallingRt, setAutoInstallingRt] = useState(false);
   const [rtInstallProgress, setRtInstallProgress] = useState<RuntimeDownloadEvent | null>(null);

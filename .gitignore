@@ -40,3 +40,7 @@ webkit-audit/
 Thumbs.db
 .vscode/
 .idea/
+
+# Signing keys must never be committed
+*.pem
+*.key
