@@ -251,6 +251,57 @@ fn count_generated_bytes(total: &mut usize, bytes: usize) -> Result<(), String> 
     Ok(())
 }
 
+#[derive(Default)]
+struct ToolCallParts {
+    id: Option<String>,
+    name: String,
+    arguments: String,
+}
+
+fn finalize_tool_calls(
+    parts: BTreeMap<usize, ToolCallParts>,
+    finish_reason: Option<&str>,
+    offered_tools: Option<&Value>,
+) -> Result<Vec<ToolCall>, String> {
+    if parts.is_empty() {
+        if finish_reason == Some("tool_calls") {
+            return Err("llama-server reported tool_calls without any complete calls".into());
+        }
+        return Ok(Vec::new());
+    }
+    if finish_reason != Some("tool_calls") {
+        return Err("llama-server returned tool calls without a tool_calls finish reason".into());
+    }
+    let mut ids = std::collections::HashSet::new();
+    let mut calls = Vec::with_capacity(parts.len());
+    for (expected, (index, part)) in parts.into_iter().enumerate() {
+        if expected != index || part.name.is_empty() {
+            return Err("Incomplete llama-server tool call sequence".into());
+        }
+        if !offered_tools.and_then(Value::as_array).is_some_and(|tools| tools.iter().any(|tool|
+            tool.get("type").and_then(Value::as_str) == Some("function")
+                && tool.pointer("/function/name").and_then(Value::as_str) == Some(part.name.as_str())
+        )) {
+            return Err("llama-server requested a function not offered for this turn".into());
+        }
+        let arguments: Value = serde_json::from_str(&part.arguments)
+            .map_err(|_| "Invalid JSON in llama-server tool arguments")?;
+        if !arguments.is_object() {
+            return Err("llama-server tool arguments must be a JSON object".into());
+        }
+        let id = part.id.unwrap_or_else(|| format!("call_{index}"));
+        if !ids.insert(id.clone()) {
+            return Err("Duplicate llama-server tool call ID".into());
+        }
+        calls.push(ToolCall {
+            id,
+            call_type: "function".into(),
+            function: ToolCallFunction { name: part.name, arguments: part.arguments },
+        });
+    }
+    Ok(calls)
+}
+
 async fn bounded_http_error(mut response: reqwest::Response) -> String {
     const LIMIT: usize = 8192;
     let mut bytes = Vec::new();
@@ -839,7 +890,7 @@ impl LlamaCppManager {
         let mut stream = resp.bytes_stream();
         let mut line_buf: Vec<u8> = Vec::new();
         let mut full_content = String::new();
-        let mut tool_acc: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
+        let mut tool_acc: BTreeMap<usize, ToolCallParts> = BTreeMap::new();
         let mut finish_reason: Option<String> = None;
         let mut received_done = false;
         let mut generated_bytes = 0usize;
@@ -929,34 +980,45 @@ impl LlamaCppManager {
                     }
                 }
 
-                if let Some(tcs) = delta.get("tool_calls").and_then(|v| v.as_array()) {
+                if let Some(tcs) = delta.get("tool_calls").filter(|v| !v.is_null()) {
+                    let tcs = tcs.as_array().ok_or("Invalid llama-server tool_calls array")?;
                     for tc in tcs {
+                        if tc.get("type").filter(|v| !v.is_null()).is_some_and(|v| v.as_str() != Some("function")) {
+                            return Err("Unsupported llama-server tool call type".into());
+                        }
                         let idx = tc.get("index").and_then(Value::as_u64)
                             .ok_or("Missing or invalid tool call index")?;
                         if idx >= MAX_TOOL_CALLS as u64 {
                             return Err("llama-server tool call index exceeds limit".into());
                         }
                         let idx = idx as usize;
-                        let entry = tool_acc.entry(idx).or_insert_with(|| {
-                            (format!("call_{idx}"), String::new(), String::new())
-                        });
-                        if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
+                        let entry = tool_acc.entry(idx).or_default();
+                        if let Some(id) = tc.get("id").filter(|v| !v.is_null()) {
+                            let id = id.as_str().ok_or("Invalid llama-server tool call ID")?;
                             if !id.is_empty() {
                                 count_generated_bytes(&mut generated_bytes, id.len())?;
-                                entry.0 = id.to_string();
+                                if entry.id.as_deref().is_some_and(|previous| previous != id) {
+                                    return Err("Conflicting llama-server tool call IDs".into());
+                                }
+                                entry.id = Some(id.to_owned());
                             }
                         }
-                        if let Some(func) = tc.get("function") {
-                            if let Some(name) = func.get("name").and_then(|v| v.as_str()) {
+                        if let Some(func) = tc.get("function").filter(|v| !v.is_null()) {
+                            if !func.is_object() {
+                                return Err("Invalid llama-server tool function".into());
+                            }
+                            if let Some(name) = func.get("name").filter(|v| !v.is_null()) {
+                                let name = name.as_str().ok_or("Invalid llama-server tool name")?;
                                 count_generated_bytes(&mut generated_bytes, name.len())?;
-                                if entry.1.is_empty() && !name.is_empty() {
+                                if entry.name.is_empty() && !name.is_empty() {
                                     on_token(true, &format!("\n[Preparando llamada a herramienta: {name}...]\n"));
                                 }
-                                entry.1.push_str(name);
+                                entry.name.push_str(name);
                             }
-                            if let Some(args) = func.get("arguments").and_then(|v| v.as_str()) {
+                            if let Some(args) = func.get("arguments").filter(|v| !v.is_null()) {
+                                let args = args.as_str().ok_or("Invalid llama-server tool argument fragment")?;
                                 count_generated_bytes(&mut generated_bytes, args.len())?;
-                                entry.2.push_str(args);
+                                entry.arguments.push_str(args);
                             }
                         }
                     }
@@ -969,18 +1031,7 @@ impl LlamaCppManager {
         if !received_done && (finish_reason.is_none() || !line_buf.is_empty()) {
             return Err("llama-server stream ended before completion".into());
         }
-        if !tool_acc.is_empty() && finish_reason.as_deref() != Some("tool_calls") {
-            return Err("llama-server returned tool calls without a tool_calls finish reason".into());
-        }
-        let tool_calls = tool_acc
-            .into_values()
-            .filter(|(_, name, _)| !name.is_empty())
-            .map(|(id, name, arguments)| ToolCall {
-                id,
-                call_type: "function".to_string(),
-                function: ToolCallFunction { name, arguments },
-            })
-            .collect();
+        let tool_calls = finalize_tool_calls(tool_acc, finish_reason.as_deref(), body.get("tools"))?;
 
         Ok(ChatResponse {
             tokens_per_second, prefill_ms, generation_ms, prompt_tokens,
@@ -1065,6 +1116,30 @@ fn pick_free_port() -> Result<u16, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_calls_require_offered_functions_complete_json_and_unique_ids() {
+        let tools = json!([{"type":"function","function":{"name":"read_file"}}]);
+        let make = |name: &str, args: &str, id: &str| ToolCallParts {
+            id: Some(id.to_owned()), name: name.to_owned(), arguments: args.to_owned(),
+        };
+        let calls = finalize_tool_calls(BTreeMap::from([(0, make("read_file", r#"{"path":"test"}"#, "a"))]),
+            Some("tool_calls"), Some(&tools)).unwrap();
+        assert_eq!(calls.len(), 1);
+        for (name, args) in [("read_file", "{"), ("read_file", "[]"), ("", "{}"), ("unknown", "{}")] {
+            assert!(finalize_tool_calls(BTreeMap::from([(0, make(name, args, "a"))]),
+                Some("tool_calls"), Some(&tools)).is_err());
+        }
+        assert!(finalize_tool_calls(BTreeMap::from([(0, make("read_file", "{}", "a")), (1, make("read_file", "{}", "a"))]),
+            Some("tool_calls"), Some(&tools)).is_err());
+        assert!(finalize_tool_calls(BTreeMap::from([(1, make("read_file", "{}", "a"))]),
+            Some("tool_calls"), Some(&tools)).is_err());
+        assert!(finalize_tool_calls(BTreeMap::new(), Some("tool_calls"), Some(&tools)).is_err());
+        assert!(finalize_tool_calls(BTreeMap::from([(0, make("read_file", "{}", "a"))]),
+            Some("stop"), Some(&tools)).is_err());
+        assert!(finalize_tool_calls(BTreeMap::from([(0, make("read_file", "{}", "a"))]),
+            Some("tool_calls"), None).is_err());
+    }
 
     #[test]
     fn sse_limits_reject_oversized_lines_and_aggregate_output() {
