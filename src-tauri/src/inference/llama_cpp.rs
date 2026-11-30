@@ -687,16 +687,25 @@ impl LlamaCppManager {
         }
         // Bound recovery to one partial and one full expert offload attempt.
         if gpu_oom && config.gpu_layers == super::GPU_LAYERS_AUTO {
-            let hardware = wait_or_cancel(async {
-                tokio::task::spawn_blocking(crate::hardware::detect_hardware_profile).await.ok()
-            }, cancel).await?;
-            // Shared-memory systems cannot gain physical capacity merely by
-            // moving weights to CPU. Prefer a smaller placement change.
-            let shared = hardware.as_ref().map_or(true, |h| h.shared_memory_likely || h.gpus.len() != 1);
-            let available_ram = hardware.as_ref().and_then(|h| h.available_ram_mb);
             // Keep the model stable across budget calculation and all recovery attempts.
             match crate::models::lock_model_use(Path::new(&config.model_path), false) {
                 Ok(_recovery_model_lock) => {
+                    let metadata_path = std::path::PathBuf::from(&config.model_path);
+                    let eligible = wait_or_cancel(async move {
+                        tokio::task::spawn_blocking(move || {
+                            super::gguf_metadata::read_metadata(&metadata_path)
+                                .and_then(|m| m.expert_count.zip(m.expert_used_count))
+                                .is_some_and(|(total, used)| used > 0 && used <= total)
+                        }).await.unwrap_or(false)
+                    }, cancel).await?;
+                    if eligible {
+                        let hardware = wait_or_cancel(async {
+                            tokio::task::spawn_blocking(crate::hardware::detect_hardware_profile).await.ok()
+                        }, cancel).await?;
+                        // Shared-memory systems cannot gain physical capacity merely by
+                        // moving weights to CPU. Prefer a smaller placement change.
+                        let shared = hardware.as_ref().map_or(true, |h| h.shared_memory_likely || h.gpus.len() != 1);
+                        let available_ram = hardware.as_ref().and_then(|h| h.available_ram_mb);
                     let path = std::path::PathBuf::from(&config.model_path);
                     let expert_storage = wait_or_cancel(async move {
                         tokio::task::spawn_blocking(move || {
@@ -729,6 +738,7 @@ impl LlamaCppManager {
                                 if !retry_oom && !unsupported { break; }
                             }
                         }
+                    }
                     }
                 }
                 Err(lock_error) => {
