@@ -19,6 +19,7 @@ pub(super) struct GgufMetadata {
     pub expert_count: Option<u64>,
     pub expert_used_count: Option<u64>,
     pub expert_feed_forward_length: Option<u64>,
+    pub routed_expert_storage_by_layer: Option<HashMap<u64, u64>>,
     pub embedding_length: Option<u64>,
     pub head_count: Option<u64>,
     pub head_count_kv: Option<u64>,
@@ -117,6 +118,32 @@ fn tensor_storage_checks_quantization_and_dimensions() {
     assert_eq!(tensor_storage_bytes(0, &[32, 0]), None);
 }
 
+// Optional descriptor scan. Unknown expert formats invalidate the estimate,
+ // but do not prevent ordinary metadata discovery.
+fn read_expert_descriptors(header: &mut Header, count: u64) -> Option<HashMap<u64, u64>> {
+    if count == 0 || count > 262_144 { return None; }
+    let mut layers = HashMap::<u64, u64>::new();
+    let mut names = std::collections::HashSet::new();
+    for _ in 0..count {
+        let name = header.text()?;
+        let n = header.u32()?;
+        if !(1..=4).contains(&n) { return None; }
+        let mut dims = [0u64; 4];
+        for dim in &mut dims[..n as usize] { *dim = header.u64()?; }
+        let ty = header.u32()?;
+        let _offset = header.u64()?;
+        let Some(rest) = name.strip_prefix("blk.") else { continue; };
+        let Some((layer, suffix)) = rest.split_once('.') else { continue; };
+        if !matches!(suffix, "ffn_gate_exps.weight" | "ffn_up_exps.weight" | "ffn_down_exps.weight" | "ffn_gate_up_exps.weight") { continue; }
+        let layer = layer.parse::<u64>().ok()?;
+        if layer >= 4096 || !names.insert(name) { return None; }
+        let bytes = tensor_storage_bytes(ty, &dims[..n as usize])?;
+        let total = layers.entry(layer).or_default();
+        *total = total.checked_add(bytes)?;
+    }
+    (!layers.is_empty()).then_some(layers)
+}
+
 fn scalar_width(ty: u32) -> Option<u64> {
     match ty {
         0 | 1 | 7 => Some(1),
@@ -133,7 +160,7 @@ pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
     let mut header = Header { reader: BufReader::new(file), remaining: len.min(MAX_HEADER) };
     if &header.read::<4>()? != b"GGUF" { return None; }
     if !matches!(header.u32()?, 2 | 3) { return None; }
-    let _tensor_count = header.u64()?;
+    let tensor_count = header.u64()?;
     let fields = header.u64()?;
     if fields > MAX_FIELDS { return None; }
     let mut architecture = None;
@@ -215,7 +242,9 @@ pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
         qwen_recurrent_bytes(layers, get("ssm.conv_kernel")?, get("ssm.inner_size")?,
             get("ssm.state_size")?, get("ssm.group_count")?)
     })();
+    let routed_expert_storage_by_layer = read_expert_descriptors(&mut header, tensor_count);
     Some(GgufMetadata {
+        routed_expert_storage_by_layer,
         architecture: architecture.clone(),
         hybrid_attention_layers,
         recurrent_bytes_per_sequence,
