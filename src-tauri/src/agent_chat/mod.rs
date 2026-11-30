@@ -1,5 +1,5 @@
 mod context;
-#[cfg(any(test, target_os = "macos", target_os = "linux"))]
+#[cfg(any(test, windows, target_os = "macos", target_os = "linux"))]
 mod storage_crypto;
 mod tool_catalog;
 #[cfg(test)]
@@ -525,9 +525,10 @@ const MAX_SESSION_BYTES: usize = 32 * 1024 * 1024;
 // Reserve bounded space for native encryption framing.
 const MAX_SESSION_STORAGE_BYTES: usize = MAX_SESSION_BYTES + 64 * 1024;
 const SESSION_DPAPI_MAGIC: &[u8] = b"LOORS-SESSION-DPAPI-V1\0";
+const SESSION_DPAPI_BOUND_MAGIC: &[u8] = b"LOORS-SESSION-DPAPI-V2\0";
 
 #[cfg(windows)]
-fn transform_session_dpapi(bytes: &[u8], protect: bool) -> Result<Vec<u8>, String> {
+fn transform_session_dpapi(bytes: &[u8], protect: bool, binding: Option<&Path>) -> Result<Vec<u8>, String> {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
@@ -539,12 +540,21 @@ fn transform_session_dpapi(bytes: &[u8], protect: bool) -> Result<Vec<u8>, Strin
     let mut input = bytes.to_vec();
     let input_blob = CRYPT_INTEGER_BLOB { cbData: input.len() as u32, pbData: input.as_mut_ptr() };
     let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: null_mut() };
+    let mut entropy = binding.map(|path| {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(b"Loors/session/DPAPI/v2\0");
+        hash.update(path.file_name().unwrap_or_default().as_encoded_bytes());
+        hash.finalize().to_vec()
+    }).unwrap_or_default();
+    let entropy_blob = CRYPT_INTEGER_BLOB { cbData: entropy.len() as u32, pbData: entropy.as_mut_ptr() };
+    let entropy_ptr = if binding.is_some() { &entropy_blob as *const CRYPT_INTEGER_BLOB } else { null() };
     let ok = unsafe {
         if protect {
-            CryptProtectData(&input_blob, null(), null(), null(), null(),
+            CryptProtectData(&input_blob, null(), entropy_ptr, null(), null(),
                 CRYPTPROTECT_UI_FORBIDDEN, &mut output)
         } else {
-            CryptUnprotectData(&input_blob, null_mut(), null(), null(), null(),
+            CryptUnprotectData(&input_blob, null_mut(), entropy_ptr, null(), null(),
                 CRYPTPROTECT_UI_FORBIDDEN, &mut output)
         }
     };
@@ -575,8 +585,8 @@ fn encode_session_storage(path: &Path, json: &[u8]) -> Result<Vec<u8>, String> {
     let _ = path;
     #[cfg(windows)]
     {
-        let encrypted = transform_session_dpapi(json, true)?;
-        let mut framed = SESSION_DPAPI_MAGIC.to_vec();
+        let encrypted = transform_session_dpapi(json, true, Some(path))?;
+        let mut framed = SESSION_DPAPI_BOUND_MAGIC.to_vec();
         framed.extend_from_slice(&encrypted);
         if framed.len() > MAX_SESSION_STORAGE_BYTES {
             return Err("Encrypted session exceeds size limit".into());
@@ -632,10 +642,16 @@ fn decode_session_storage_with_key(path: &Path, raw: Vec<u8>, cache: &mut Sessio
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let _ = path;
+    if let Some(encrypted) = raw.strip_prefix(SESSION_DPAPI_BOUND_MAGIC) {
+        #[cfg(windows)]
+        { return transform_session_dpapi(encrypted, false, Some(path)); }
+        #[cfg(not(windows))]
+        { let _ = encrypted; return Err("This session is protected by Windows user encryption".into()); }
+    }
     if let Some(encrypted) = raw.strip_prefix(SESSION_DPAPI_MAGIC) {
         #[cfg(windows)]
         {
-            return transform_session_dpapi(encrypted, false);
+            return transform_session_dpapi(encrypted, false, None);
         }
         #[cfg(not(windows))]
         {
@@ -811,7 +827,7 @@ fn read_session_storage(path: &Path, backup: bool) -> Result<AgentSession, Strin
 fn read_session_storage_with_key(path: &Path, backup: bool, cache: &mut SessionReadKey) -> Result<AgentSession, String> {
     use std::io::Read;
     validate_session_directory(path.parent().ok_or("Invalid session path")?)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     let native_anchor = if backup { None } else { storage_crypto::read_anchor(path)? };
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -823,11 +839,15 @@ fn read_session_storage_with_key(path: &Path, backup: bool, cache: &mut SessionR
     let mut raw = Vec::new();
     file.take(MAX_SESSION_STORAGE_BYTES as u64 + 1).read_to_end(&mut raw).map_err(|_| "Session read failed")?;
     if raw.len() > MAX_SESSION_STORAGE_BYTES { return Err("Session exceeds size limit".into()); }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     let anchor_input = if !backup {
         use sha2::{Digest, Sha256};
         // Read the anchor before opening the primary (see below).
-        Some((<[u8; 32]>::from(Sha256::digest(&raw)), raw.starts_with(storage_crypto::MAGIC)))
+        #[cfg(windows)]
+        let authenticated = raw.starts_with(SESSION_DPAPI_BOUND_MAGIC);
+        #[cfg(target_os = "macos")]
+        let authenticated = raw.starts_with(storage_crypto::MAGIC);
+        Some((<[u8; 32]>::from(Sha256::digest(&raw)), authenticated))
     } else { None };
     let raw = decode_session_storage_with_key(path, raw, cache)?;
     if raw.len() > MAX_SESSION_BYTES { return Err("Session exceeds size limit".into()); }
@@ -836,7 +856,7 @@ fn read_session_storage_with_key(path: &Path, backup: bool, cache: &mut SessionR
     let expected = if backup { session_backup_path(dir, &session.id)? }
         else { session_file_path(dir, &session.id)? };
     if expected != path { return Err("Session identifier mismatch".into()); }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     if let (Some(anchor), Some((digest, authenticated))) = (native_anchor, anchor_input) {
         anchor.validate(session.revision, &digest, authenticated)?;
     }
@@ -870,7 +890,7 @@ fn migrate_legacy_session_file(dir: &Path, path: &Path, backup: bool) -> Result<
     let remaining = MAX_SESSION_BYTES.saturating_sub(raw.len()) + 1;
     file.take(remaining as u64).read_to_end(&mut raw).map_err(|_| "Cannot read legacy session")?;
     if raw.len() > MAX_SESSION_BYTES { return Err("Legacy session exceeds size limit".into()); }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     if !backup && storage_crypto::read_anchor(path)?.is_some() {
         return Err("Cannot migrate plaintext replacement of an anchored session".into());
     }
@@ -1027,7 +1047,7 @@ pub fn save_session_in(dir: &Path, session: &mut AgentSession) -> Result<(), Str
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && session.revision == 0 => {
             observe_session_revision(&p, 0)?;
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             if storage_crypto::read_anchor(&p)?.is_some() {
                 return Err("Native revision anchor exists; cannot reuse session identifier".into());
             }
@@ -1052,7 +1072,7 @@ pub fn save_session_in(dir: &Path, session: &mut AgentSession) -> Result<(), Str
     session.revision = next.revision;
     observe_session_revision(&p, session.revision)?;
     sync_session_directory(dir)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     storage_crypto::write_anchor(&p, &storage_crypto::RevisionAnchor {
         revision: session.revision, digest: _digest,
     }).map_err(|error| format!("Session saved, but native revision anchor update failed; reload before retrying: {error}"))?;
@@ -1152,11 +1172,13 @@ mod session_storage_security_tests {
     fn windows_session_storage_encrypts_and_authenticates_payload() {
         let plaintext = b"{\"private\":\"session content\"}";
         let encoded = encode_session_storage(Path::new("test.json"), plaintext).unwrap();
-        assert!(encoded.starts_with(SESSION_DPAPI_MAGIC));
+        assert!(encoded.starts_with(SESSION_DPAPI_BOUND_MAGIC));
+        assert!(decode_session_storage(Path::new("other.json"), encoded.clone()).is_err());
+        assert!(decode_session_storage(Path::new("test.backup"), encoded.clone()).is_err());
         assert_eq!(decode_session_storage(Path::new("test.json"), encoded.clone()).unwrap(), plaintext);
         assert_eq!(decode_session_storage(Path::new("test.json"), plaintext.to_vec()).unwrap(), plaintext);
         let mut damaged = encoded;
-        damaged.truncate(SESSION_DPAPI_MAGIC.len() + 1);
+        damaged.truncate(SESSION_DPAPI_BOUND_MAGIC.len() + 1);
         assert!(decode_session_storage(Path::new("test.json"), damaged).is_err());
     }
 

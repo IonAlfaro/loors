@@ -202,14 +202,14 @@ pub(super) fn linux_key(dir: &std::path::Path, create: bool) -> Result<[u8; 32],
     Ok(key)
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, windows, target_os = "macos"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RevisionAnchor {
     pub revision: u64,
     pub digest: [u8; 32],
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, windows, target_os = "macos"))]
 impl RevisionAnchor {
     pub fn encode(&self) -> [u8; 40] {
         let mut bytes = [0; 40];
@@ -241,7 +241,7 @@ impl RevisionAnchor {
 #[cfg(target_os = "macos")]
 const ANCHOR_SERVICE: &str = "dev.loors.studio.session-revisions.v1";
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 fn anchor_account(path: &std::path::Path) -> String {
     use sha2::{Digest, Sha256};
     hex::encode(Sha256::digest(path.as_os_str().as_encoded_bytes()))
@@ -285,4 +285,61 @@ mod anchor_tests {
         assert!(anchor.validate(6, &[8; 32], true).is_ok());
         assert!(anchor.validate(6, &[8; 32], false).is_err());
     }
+}
+
+#[cfg(windows)]
+fn windows_anchor_target(path: &std::path::Path) -> Vec<u16> {
+    format!("Loors/session-revisions/v1/{}", anchor_account(path))
+        .encode_utf16().chain(Some(0)).collect()
+}
+
+#[cfg(windows)]
+pub(super) fn read_anchor(path: &std::path::Path) -> Result<Option<RevisionAnchor>, String> {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_NOT_FOUND};
+    use windows_sys::Win32::Security::Credentials::{CredReadW, CredFree, CREDENTIALW, CRED_TYPE_GENERIC};
+    let target = windows_anchor_target(path);
+    let mut raw: *mut CREDENTIALW = std::ptr::null_mut();
+    if unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut raw) } == 0 {
+        return if unsafe { GetLastError() } == ERROR_NOT_FOUND { Ok(None) }
+            else { Err("Native session revision anchor unavailable".into()) };
+    }
+    if raw.is_null() { return Err("Invalid native session revision anchor".into()); }
+    struct Guard(*mut CREDENTIALW);
+    impl Drop for Guard {
+        fn drop(&mut self) { unsafe { CredFree(self.0.cast()) }; }
+    }
+    let guard = Guard(raw);
+    let credential = unsafe { &*guard.0 };
+    if credential.Type != CRED_TYPE_GENERIC || credential.CredentialBlobSize != 40
+        || credential.CredentialBlob.is_null() {
+        return Err("Invalid native session revision anchor".into());
+    }
+    RevisionAnchor::decode(unsafe {
+        std::slice::from_raw_parts(credential.CredentialBlob, 40)
+    }).map(Some)
+}
+
+#[cfg(windows)]
+pub(super) fn write_anchor(path: &std::path::Path, anchor: &RevisionAnchor) -> Result<(), String> {
+    use windows_sys::Win32::Security::Credentials::{CredWriteW, CREDENTIALW, CRED_TYPE_GENERIC, CRED_PERSIST_LOCAL_MACHINE};
+    if let Some(previous) = read_anchor(path)? {
+        previous.validate(anchor.revision, &anchor.digest, true)?;
+    }
+    let mut target = windows_anchor_target(path);
+    let mut username: Vec<u16> = "Loors".encode_utf16().chain(Some(0)).collect();
+    let mut blob = anchor.encode();
+    let mut credential: CREDENTIALW = unsafe { std::mem::zeroed() };
+    credential.Type = CRED_TYPE_GENERIC;
+    credential.TargetName = target.as_mut_ptr();
+    credential.UserName = username.as_mut_ptr();
+    credential.CredentialBlobSize = blob.len() as u32;
+    credential.CredentialBlob = blob.as_mut_ptr();
+    credential.Persist = CRED_PERSIST_LOCAL_MACHINE;
+    if unsafe { CredWriteW(&credential, 0) } == 0 {
+        return Err("Cannot persist native session revision anchor".into());
+    }
+    if read_anchor(path)?.as_ref() != Some(anchor) {
+        return Err("Cannot verify native session revision anchor".into());
+    }
+    Ok(())
 }
