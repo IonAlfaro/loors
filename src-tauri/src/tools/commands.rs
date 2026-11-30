@@ -19,6 +19,31 @@ pub(super) fn restrict_shell_environment(cmd: &mut Command) {
 }
 
 // Opt-in Linux isolation. Never fall back to a host shell when requested.
+#[cfg(target_os = "linux")]
+fn linux_shell_memory_limit(value: Option<&str>) -> Result<u64, String> {
+    let mib = match value {
+        None => 4096,
+        Some(value) => value.parse::<u64>().ok()
+            .filter(|n| (256..=32768).contains(n))
+            .ok_or("LOORS_LINUX_SHELL_MEMORY_MIB must be between 256 and 32768")?,
+    };
+    Ok(mib * 1024 * 1024)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_shell_limits_tests {
+    use super::linux_shell_memory_limit;
+
+    #[test]
+    fn memory_limit_validates_operator_configuration() {
+        assert_eq!(linux_shell_memory_limit(None).unwrap(), 4096 * 1024 * 1024);
+        assert_eq!(linux_shell_memory_limit(Some("512")).unwrap(), 512 * 1024 * 1024);
+        for value in ["0", "255", "32769", "unlimited", "-1", ""] {
+            assert!(linux_shell_memory_limit(Some(value)).is_err());
+        }
+    }
+}
+
 pub(super) fn shell_command(root: &std::path::Path, script: &str) -> Result<Command, String> {
     let mode = match std::env::var("LOORS_SHELL_ISOLATION") {
         Ok(mode) => mode,
@@ -47,8 +72,23 @@ pub(super) fn shell_command(root: &std::path::Path, script: &str) -> Result<Comm
             if std::path::Path::new("/etc/ld.so.cache").is_file() {
                 cmd.args(["--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache"]);
             }
+            // prlimit is launched inside the namespace. Both soft and hard
+            // limits are set so an unprivileged child cannot raise them.
+            let prlimit = ["/usr/bin/prlimit", "/bin/prlimit"].into_iter()
+                .find(|path| std::path::Path::new(path).is_file())
+                .ok_or("Linux shell isolation requires util-linux prlimit")?;
+            let memory_setting = match std::env::var("LOORS_LINUX_SHELL_MEMORY_MIB") {
+                Ok(value) => Some(value),
+                Err(std::env::VarError::NotPresent) => None,
+                Err(_) => return Err("Invalid Linux shell memory configuration".into()),
+            };
+            let memory = linux_shell_memory_limit(memory_setting.as_deref())?;
+            let address_limit = format!("--as={memory}:{memory}");
             cmd.arg("--bind").arg(root).arg("/workspace")
-                .args(["--chdir", "/workspace", "--", "/bin/sh", "-c", script]);
+                .args(["--chdir", "/workspace", "--", prlimit])
+                .arg(address_limit)
+                .args(["--core=0:0", "--nofile=1024:1024",
+                    "--fsize=1073741824:1073741824", "--", "/bin/sh", "-c", script]);
             return Ok(cmd);
         }
         #[cfg(not(target_os = "linux"))]
