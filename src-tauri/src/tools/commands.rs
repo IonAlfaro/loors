@@ -2707,6 +2707,121 @@ mod windows_appcontainer {
         Ok(block)
     }
 
+    // The diagnostic's transport never makes a desktop handle inheritable.
+    // The broker connects after startup, before executing the fixed test.
+    fn diagnostic_pipe_name(nonce: &str) -> io::Result<Vec<u16>> {
+        if nonce.len() != 32 || !nonce.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            return Err(io::Error::other("Invalid diagnostic pipe identity"));
+        }
+        Ok(format!(r"\\.\pipe\loors-diagnostic-{nonce}").encode_utf16().chain(Some(0)).collect())
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetNamedPipeClientProcessId(pipe: HANDLE, pid: *mut u32) -> i32;
+        fn GetNamedPipeServerProcessId(pipe: HANDLE, pid: *mut u32) -> i32;
+    }
+
+    pub(super) fn run_pipe_diagnostic(nonce: &str, parent_pid: u32) -> i32 {
+        use std::io::{Read, Write};
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::Storage::FileSystem::{CreateFileW, OPEN_EXISTING};
+        let Ok(name) = diagnostic_pipe_name(nonce) else { return 2; };
+        if parent_pid == 0 { return 2; }
+        // GENERIC_READ | GENERIC_WRITE, SECURITY_SQOS_PRESENT |
+        // SECURITY_IDENTIFICATION: the server cannot impersonate this client.
+        let raw = unsafe { CreateFileW(name.as_ptr(), 0xc0000000, 0, null(),
+            OPEN_EXISTING, 0x00110000, null_mut()) };
+        if raw == INVALID_HANDLE_VALUE { return 1; }
+        let pipe = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut server_pid = 0;
+        if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut server_pid) } == 0
+            || server_pid != parent_pid { return 1; }
+        let (status, response): (i32, &[u8]) = match super::windows_appcontainer_self_test() {
+            Ok(()) => (0, b"{\"version\":1,\"ok\":true}\n"),
+            Err(_) => (1, b"{\"version\":1,\"ok\":false}\n"),
+        };
+        let mut pipe = std::fs::File::from(pipe);
+        if pipe.write_all(response).is_err() { return 1; }
+        // Keep the connection alive until the supervisor has verified our PID
+        // and consumed the frame. The supervisor's job enforces its deadline.
+        let mut ack = [0u8; 1];
+        if pipe.read_exact(&mut ack).is_err() || ack != [0x06] { return 1; }
+        status
+    }
+
+    fn launch_pipe_broker(nonce: &str) -> io::Result<(super::WindowsJob, OwnedHandle, OwnedHandle)> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
+        use windows_sys::Win32::System::Pipes::{
+            CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_READMODE_BYTE, PIPE_NOWAIT, PIPE_REJECT_REMOTE_CLIENTS,
+        };
+        use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+        use windows_sys::Win32::System::Threading::{
+            CreateProcessW, PROCESS_INFORMATION, STARTUPINFOEXW, CREATE_SUSPENDED,
+            CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
+            ResumeThread, TerminateProcess,
+        };
+        let name = diagnostic_pipe_name(nonce)?;
+        let raw = unsafe { CreateNamedPipeW(name.as_ptr(),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            1, 4096, 4096, 0, null()) };
+        if raw == INVALID_HANDLE_VALUE { return Err(io::Error::last_os_error()); }
+        let pipe = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let executable = std::env::current_exe()?;
+        let directory = executable.parent().ok_or_else(|| io::Error::other("Missing executable directory"))?;
+        if !executable.is_absolute() || !executable.is_file() || !directory.is_dir() {
+            return Err(io::Error::other("Invalid broker executable"));
+        }
+        let app: Vec<u16> = executable.as_os_str().encode_wide().chain(Some(0)).collect();
+        let cwd: Vec<u16> = directory.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut line: Vec<u16> = format!("loors --appcontainer-broker-pipe {nonce} {}", std::process::id())
+            .encode_utf16().chain(Some(0)).collect();
+        let environment = broker_environment()?;
+        let job = super::WindowsJob::new_broker_supervisor()?;
+        // No handle-list attribute at all. The only process attribute is
+        // JOB_LIST; bInheritHandles is false for the bootstrap.
+        struct JobAttribute { _storage: Vec<usize>, list: LPPROC_THREAD_ATTRIBUTE_LIST }
+        impl Drop for JobAttribute {
+            fn drop(&mut self) { unsafe { DeleteProcThreadAttributeList(self.list); } }
+        }
+        let mut bytes = 0usize;
+        unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes); }
+        if bytes == 0 || bytes > 64 * 1024 { return Err(io::Error::other("Invalid broker attribute size")); }
+        let mut storage = vec![0usize; bytes.div_ceil(std::mem::size_of::<usize>())];
+        let list = storage.as_mut_ptr().cast();
+        if unsafe { InitializeProcThreadAttributeList(list, 1, 0, &mut bytes) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let attrs = JobAttribute { _storage: storage, list };
+        let jobs = [job.0.as_raw_handle()];
+        if unsafe { UpdateProcThreadAttribute(attrs.list, 0, 0x0002_000d,
+            jobs.as_ptr().cast(), std::mem::size_of_val(&jobs), null_mut(), null()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+        startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+        startup.lpAttributeList = attrs.list;
+        let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe { CreateProcessW(app.as_ptr(), line.as_mut_ptr(), null(), null(), 0,
+            CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+            environment.as_ptr().cast(), cwd.as_ptr(), &startup.StartupInfo, &mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
+        let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
+        let mut member = 0;
+        if unsafe { IsProcessInJob(process.as_raw_handle(), job.0.as_raw_handle(), &mut member) } == 0
+            || member == 0 || unsafe { ResumeThread(thread.as_raw_handle()) } != 1 {
+            unsafe { TerminateProcess(process.as_raw_handle(), 1); }
+            return Err(io::Error::other("Unverified diagnostic broker launch"));
+        }
+        Ok((job, process, pipe))
+    }
+
+    #[allow(dead_code)]
     fn launch_fixed_broker() -> io::Result<(super::WindowsJob, OwnedHandle, CapturedStdio)> {
         let executable = std::env::current_exe()?;
         let directory = executable.parent().ok_or_else(|| io::Error::other("Missing executable directory"))?;
@@ -3763,6 +3878,11 @@ mod windows_appcontainer {
 #[cfg(windows)]
 pub(crate) fn cleanup_abandoned_appcontainer_profiles() -> std::io::Result<usize> {
     windows_appcontainer::cleanup_idle_profiles()
+}
+
+#[cfg(windows)]
+pub(crate) fn run_appcontainer_pipe_diagnostic(nonce: &str, parent_pid: u32) -> i32 {
+    windows_appcontainer::run_pipe_diagnostic(nonce, parent_pid)
 }
 
 // Fixed, one-shot diagnostic for a future dedicated broker process.
