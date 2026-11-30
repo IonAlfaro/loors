@@ -2573,11 +2573,14 @@ mod windows_appcontainer {
     impl ChildStdio {
         fn create() -> io::Result<(Self, CapturedStdio)> {
             let (stdin, stdin_writer) = pipe_pair()?;
+            // No input: the child observes EOF immediately.
+            drop(stdin_writer);
+            Self::with_stdin(stdin)
+        }
+
+        fn with_stdin(stdin: OwnedHandle) -> io::Result<(Self, CapturedStdio)> {
             let (stdout_reader, stdout) = pipe_pair()?;
             let (stderr_reader, stderr) = pipe_pair()?;
-            // No interactive input: the child observes EOF rather than
-            // reading Loors' terminal or waiting for an input writer.
-            drop(stdin_writer);
             Ok((Self { stdin, stdout, stderr }, CapturedStdio {
                 stdout: OutputPipe::new(stdout_reader),
                 stderr: OutputPipe::new(stderr_reader),
@@ -2713,7 +2716,15 @@ mod windows_appcontainer {
     }
 
     fn launch_job_process(executable: &std::path::Path, directory: &std::path::Path,
-        mut command: Vec<u16>, environment: Vec<u16>, job: super::WindowsJob)
+        command: Vec<u16>, environment: Vec<u16>, job: super::WindowsJob)
+        -> io::Result<(super::WindowsJob, OwnedHandle, CapturedStdio)> {
+        let (stdio, capture) = ChildStdio::create()?;
+        launch_job_process_with_stdio(executable, directory, command, environment, job, stdio, capture)
+    }
+
+    fn launch_job_process_with_stdio(executable: &std::path::Path, directory: &std::path::Path,
+        mut command: Vec<u16>, environment: Vec<u16>, job: super::WindowsJob,
+        child_stdio: ChildStdio, capture: CapturedStdio)
         -> io::Result<(super::WindowsJob, OwnedHandle, CapturedStdio)> {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::System::JobObjects::IsProcessInJob;
@@ -2738,7 +2749,6 @@ mod windows_appcontainer {
         }
         let app = wide(executable.as_os_str())?;
         let cwd = wide(directory.as_os_str())?;
-        let (child_stdio, capture) = ChildStdio::create()?;
         let (process, thread) = child_stdio.with_inheritance(|stdio| {
             let attrs = Attributes::new(None, stdio, &job)?;
             let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
@@ -2868,14 +2878,84 @@ mod windows_appcontainer {
             .join(r"WindowsPowerShell\v1.0\powershell.exe"))
     }
 
+    // The synchronous server handle becomes the child's stdin. The parent
+    // writes through an overlapped Tokio client, so timeout/cancellation
+    // never needs to wait for a blocked synchronous writer thread.
+    fn input_pipe() -> io::Result<(OwnedHandle, tokio::net::windows::named_pipe::NamedPipeClient)> {
+        use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, ERROR_PIPE_CONNECTED};
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND};
+        use windows_sys::Win32::System::Pipes::{
+            CreateNamedPipeW, ConnectNamedPipe, PIPE_TYPE_BYTE, PIPE_READMODE_BYTE,
+            PIPE_WAIT, PIPE_REJECT_REMOTE_CLIENTS,
+        };
+        use tokio::net::windows::named_pipe::ClientOptions;
+        let mut nonce = [0u8; 16];
+        getrandom::fill(&mut nonce).map_err(|_| io::Error::other("Cannot generate stdin pipe identity"))?;
+        let name = format!(r"\\.\pipe\loors-stdin-{}", hex::encode(nonce));
+        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let raw = unsafe { CreateNamedPipeW(wide.as_ptr(),
+            PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            1, 0, 65536, 0, null()) };
+        if raw == INVALID_HANDLE_VALUE { return Err(io::Error::last_os_error()); }
+        let reader = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let writer = ClientOptions::new().read(false).write(true).open(&name)?;
+        // The client is already connected. ConnectNamedPipe therefore
+        // returns ERROR_PIPE_CONNECTED rather than waiting for a peer.
+        if unsafe { ConnectNamedPipe(reader.as_raw_handle(), null_mut()) } == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_PIPE_CONNECTED as i32) { return Err(error); }
+        }
+        Ok((reader, writer))
+    }
+
+    async fn native_input_output(executable: &std::path::Path, directory: &std::path::Path,
+        line: Vec<u16>, environment: Vec<u16>, seconds: u64, limit: usize, input: Option<&[u8]>)
+        -> io::Result<std::process::Output> {
+        use tokio::io::AsyncWriteExt;
+        if input.is_some_and(|bytes| bytes.len() > 4 * 1024 * 1024) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Command input exceeds 4 MiB"));
+        }
+        let (stdio, capture, writer) = if input.is_some() {
+            let (reader, writer) = input_pipe()?;
+            let (stdio, capture) = ChildStdio::with_stdin(reader)?;
+            (stdio, capture, Some(writer))
+        } else {
+            let (stdio, capture) = ChildStdio::create()?;
+            (stdio, capture, None)
+        };
+        let (job, process, capture) = launch_job_process_with_stdio(executable, directory,
+            line, environment, super::WindowsJob::new()?, stdio, capture)?;
+        let send = async move {
+            if let (Some(mut writer), Some(bytes)) = (writer, input) {
+                writer.write_all(bytes).await?;
+                // Close the parent endpoint to signal EOF. Do not call
+                // FlushFileBuffers, which can wait for an unresponsive child.
+                drop(writer);
+            }
+            Ok::<(), io::Error>(())
+        };
+        let result = tokio::time::timeout(std::time::Duration::from_secs(seconds), async {
+            tokio::try_join!(collect_job_output(process, capture, seconds, limit), send)
+        }).await;
+        // The job remains owned during both I/O operations and is killed on
+        // every return, timeout or dropped future.
+        drop(job);
+        let (output, ()) = result.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Command timed out"))??;
+        Ok(output)
+    }
+
     pub(super) async fn host_shell_output(command: &tokio::process::Command, seconds: u64, limit: usize)
+        -> io::Result<std::process::Output> {
+        let (directory, line, environment) = shell_launch_spec(command)?;
+        native_input_output(&native_powershell()?, &directory, line, environment, seconds, limit, None).await
+    }
+
+    async fn collect_job_output(process: OwnedHandle, mut capture: CapturedStdio, seconds: u64, limit: usize)
         -> io::Result<std::process::Output> {
         use std::os::windows::process::ExitStatusExt;
         use std::time::{Duration, Instant};
         use windows_sys::Win32::System::Threading::GetExitCodeProcess;
-        let (directory, line, environment) = shell_launch_spec(command)?;
-        let (job, process, mut capture) = launch_job_process(&native_powershell()?, &directory,
-            line, environment, super::WindowsJob::new()?)?;
         let start = Instant::now();
         let limit = limit.clamp(1, 1_048_576);
         let result = loop {
@@ -2903,8 +2983,6 @@ mod windows_appcontainer {
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         };
-        // Also runs when the future is dropped, including caller timeout.
-        drop(job);
         result
     }
 
@@ -3299,6 +3377,38 @@ mod windows_appcontainer {
             assert_eq!(output.exit_code, 0);
             assert_eq!(output.stdout.len(), CAPTURE_LIMIT);
             assert!(output.stdout_truncated);
+        }
+
+        #[tokio::test]
+        #[ignore = "requires Windows PowerShell and native job-list support"]
+        async fn native_input_is_delivered_and_eof_is_observed() {
+            let root = tempfile::tempdir().unwrap();
+            let mut command = tokio::process::Command::new("powershell");
+            command.args(["-NoProfile", "-NonInteractive", "-Command",
+                "$s=[Console]::OpenStandardInput(); $m=New-Object IO.MemoryStream; $s.CopyTo($m); [Console]::Write($m.Length)"])
+                .current_dir(root.path());
+            super::super::restrict_shell_environment(&mut command);
+            let (directory, line, environment) = shell_launch_spec(&command).unwrap();
+            let bytes = vec![b'x'; 256 * 1024];
+            let out = native_input_output(&native_powershell().unwrap(), &directory,
+                line, environment, 15, 1024, Some(&bytes)).await.unwrap();
+            assert!(out.status.success());
+            assert_eq!(out.stdout, b"262144");
+        }
+
+        #[tokio::test]
+        #[ignore = "requires Windows PowerShell and native job-list support"]
+        async fn native_input_cannot_block_timeout_when_child_does_not_read() {
+            let root = tempfile::tempdir().unwrap();
+            let mut command = tokio::process::Command::new("powershell");
+            command.args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60"])
+                .current_dir(root.path());
+            super::super::restrict_shell_environment(&mut command);
+            let (directory, line, environment) = shell_launch_spec(&command).unwrap();
+            let bytes = vec![0u8; 4 * 1024 * 1024];
+            let error = native_input_output(&native_powershell().unwrap(), &directory,
+                line, environment, 1, 1024, Some(&bytes)).await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         }
 
         #[test]
