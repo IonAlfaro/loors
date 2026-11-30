@@ -10,6 +10,61 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+const MAX_CLOUD_SSE_LINE: usize = 2 * 1024 * 1024;
+const MAX_CLOUD_OUTPUT: usize = 32 * 1024 * 1024;
+const MAX_CLOUD_TOOL_CALLS: usize = 64;
+
+async fn cloud_wait<T>(
+    future: impl std::future::Future<Output = T>,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> Result<T, String> {
+    if let Some(flag) = cancel {
+        let cancelled = async {
+            while !flag.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = cancelled => Err("__CANCELLED__".into()),
+            output = future => Ok(output),
+        }
+    } else { Ok(future.await) }
+}
+
+fn append_cloud_sse(buffer: &mut Vec<u8>, bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() > MAX_CLOUD_SSE_LINE.saturating_sub(buffer.len()) {
+        return Err("Cloud SSE line exceeds 2 MiB".into());
+    }
+    buffer.extend_from_slice(bytes);
+    Ok(())
+}
+
+fn charge_cloud_output(total: &mut usize, bytes: usize) -> Result<(), String> {
+    if bytes > MAX_CLOUD_OUTPUT.saturating_sub(*total) {
+        return Err("Cloud generated output exceeds 32 MiB".into());
+    }
+    *total += bytes;
+    Ok(())
+}
+
+async fn cloud_error_body(mut response: reqwest::Response) -> String {
+    let mut bytes = Vec::new();
+    const LIMIT: usize = 8192;
+    while bytes.len() < LIMIT {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let count = chunk.len().min(LIMIT - bytes.len());
+                bytes.extend_from_slice(&chunk[..count]);
+            }
+            _ => break,
+        }
+    }
+    let mut message = String::from_utf8_lossy(&bytes).into_owned();
+    if bytes.len() == LIMIT { message.push_str(" [truncated]"); }
+    message
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudProviderConfig {
@@ -430,7 +485,8 @@ where
     }
 
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(300))
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(300))
         .build()
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
 
@@ -443,34 +499,37 @@ where
         req_builder = req_builder.bearer_auth(api_key);
     }
 
-    let resp = req_builder
+    let resp = cloud_wait(req_builder
         .json(&body)
-        .send()
-        .await
+        .send(), cancel).await?
         .map_err(|e| format!("Error conectando con API ({url}): {e}"))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let text = cloud_wait(tokio::time::timeout(Duration::from_secs(5),
+            cloud_error_body(resp)), cancel).await?
+            .unwrap_or_else(|_| "Error response body timed out".into());
         return Err(format!("API error {status} ({model_id}): {text}"));
     }
 
     let mut stream = resp.bytes_stream();
     let mut sse_buf = Vec::new();
     let mut full_content = String::new();
+    let mut generated_bytes = 0usize;
     let mut finish_reason: Option<String> = None;
     let mut tool_calls_map: BTreeMap<usize, ToolCall> = BTreeMap::new();
 
     let mut received_done = false;
-    'stream: while let Some(chunk_res) = stream.next().await {
+    'stream: while let Some(chunk_res) = cloud_wait(stream.next(), cancel).await? {
         if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
             return Err("__CANCELLED__".to_string());
         }
         let chunk = chunk_res.map_err(|e| format!("Error leyendo stream API: {e}"))?;
-        sse_buf.extend_from_slice(&chunk);
-
-        while let Some(line) = super::take_sse_line(&mut sse_buf) {
-            let line = line.trim();
+        for piece in chunk.split_inclusive(|&byte| byte == b'\n') {
+            append_cloud_sse(&mut sse_buf, piece)?;
+            if !piece.ends_with(b"\n") { continue; }
+            let raw = std::mem::take(&mut sse_buf);
+            let line = std::str::from_utf8(&raw).map_err(|_| "Invalid UTF-8 in cloud SSE stream")?.trim();
 
             if !line.starts_with("data:") {
                 continue;
@@ -501,11 +560,13 @@ where
                     .and_then(|v| v.as_str())
                 {
                     if !reason_tok.is_empty() {
+                        charge_cloud_output(&mut generated_bytes, reason_tok.len())?;
                         on_token(true, reason_tok);
                     }
                 }
                 if let Some(tok) = delta.get("content").and_then(|v| v.as_str()) {
                     if !tok.is_empty() {
+                        charge_cloud_output(&mut generated_bytes, tok.len())?;
                         full_content.push_str(tok);
                         on_token(false, tok);
                     }
@@ -515,8 +576,11 @@ where
                         let idx = tc
                             .get("index")
                             .and_then(|v| v.as_u64())
-                            .map(|v| v as usize)
-                            .unwrap_or(fallback_idx);
+                            .unwrap_or(fallback_idx as u64);
+                        if idx >= MAX_CLOUD_TOOL_CALLS as u64 {
+                            return Err("Cloud tool call index exceeds limit".into());
+                        }
+                        let idx = idx as usize;
                         let entry = tool_calls_map.entry(idx).or_insert_with(|| ToolCall {
                             id: format!("call_{idx}"),
                             call_type: "function".to_string(),
@@ -527,14 +591,17 @@ where
                         });
                         if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
                             if !id.is_empty() {
+                                charge_cloud_output(&mut generated_bytes, id.len())?;
                                 entry.id = id.to_string();
                             }
                         }
                         if let Some(func) = tc.get("function") {
                             if let Some(name) = func.get("name").and_then(|v| v.as_str()) {
+                                charge_cloud_output(&mut generated_bytes, name.len())?;
                                 entry.function.name.push_str(name);
                             }
                             if let Some(args) = func.get("arguments").and_then(|v| v.as_str()) {
+                                charge_cloud_output(&mut generated_bytes, args.len())?;
                                 entry.function.arguments.push_str(args);
                             }
                         }
@@ -749,43 +816,47 @@ where
     }
 
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(300))
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(300))
         .build()
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
 
-    let resp = client
+    let resp = cloud_wait(client
         .post(&url)
         .header("x-api-key", api_key)
         .header("anthropic-version", "2023-06-01")
         .header("content-type", "application/json")
         .json(&body)
-        .send()
-        .await
+        .send(), cancel).await?
         .map_err(|e| format!("Error conectando con Anthropic ({url}): {e}"))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let text = cloud_wait(tokio::time::timeout(Duration::from_secs(5),
+            cloud_error_body(resp)), cancel).await?
+            .unwrap_or_else(|_| "Error response body timed out".into());
         return Err(format!("Anthropic API error {status} ({model_id}): {text}"));
     }
 
     let mut stream = resp.bytes_stream();
     let mut sse_buf = Vec::new();
     let mut full_content = String::new();
+    let mut generated_bytes = 0usize;
     let mut finish_reason: Option<String> = None;
     let mut tool_calls_map: BTreeMap<usize, ToolCall> = BTreeMap::new();
 
     let mut received_stop = false;
     let mut open_tool_blocks = std::collections::HashSet::new();
-    'stream: while let Some(chunk_res) = stream.next().await {
+    'stream: while let Some(chunk_res) = cloud_wait(stream.next(), cancel).await? {
         if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
             return Err("__CANCELLED__".to_string());
         }
         let chunk = chunk_res.map_err(|e| format!("Error leyendo stream Anthropic: {e}"))?;
-        sse_buf.extend_from_slice(&chunk);
-
-        while let Some(line) = super::take_sse_line(&mut sse_buf) {
-            let line = line.trim();
+        for piece in chunk.split_inclusive(|&byte| byte == b'\n') {
+            append_cloud_sse(&mut sse_buf, piece)?;
+            if !piece.ends_with(b"\n") { continue; }
+            let raw = std::mem::take(&mut sse_buf);
+            let line = std::str::from_utf8(&raw).map_err(|_| "Invalid UTF-8 in cloud SSE stream")?.trim();
 
             if !line.starts_with("data:") {
                 continue;
@@ -811,6 +882,11 @@ where
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("")
                                 .to_string();
+                            if tool_calls_map.len() >= MAX_CLOUD_TOOL_CALLS {
+                                return Err("Too many Anthropic tool calls".into());
+                            }
+                            charge_cloud_output(&mut generated_bytes, id.len())?;
+                            charge_cloud_output(&mut generated_bytes, name.len())?;
                             if tool_calls_map.contains_key(&idx) || !open_tool_blocks.insert(idx) {
                                 return Err("Duplicate Anthropic tool block".into());
                             }
@@ -835,12 +911,14 @@ where
                         match d_type {
                             "text_delta" => {
                                 if let Some(txt) = delta.get("text").and_then(|v| v.as_str()) {
+                                    charge_cloud_output(&mut generated_bytes, txt.len())?;
                                     full_content.push_str(txt);
                                     on_token(false, txt);
                                 }
                             }
                             "thinking_delta" => {
                                 if let Some(txt) = delta.get("thinking").and_then(|v| v.as_str()) {
+                                    charge_cloud_output(&mut generated_bytes, txt.len())?;
                                     on_token(true, txt);
                                 }
                             }
@@ -852,6 +930,7 @@ where
                                         return Err("Unexpected Anthropic tool input delta".into());
                                     }
                                     if let Some(tc) = tool_calls_map.get_mut(&idx) {
+                                        charge_cloud_output(&mut generated_bytes, partial.len())?;
                                         tc.function.arguments.push_str(partial);
                                     }
                                 }
@@ -1049,5 +1128,35 @@ mod tests {
         assert!(loaded[0].enabled);
         assert_eq!(loaded[0].api_key, "${OPENAI_API_KEY}");
         let _ = fs::remove_file(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod cloud_stream_limits_tests {
+    use super::*;
+
+    #[test]
+    fn cloud_sse_and_output_limits_are_enforced_before_append() {
+        let mut line = vec![0; MAX_CLOUD_SSE_LINE - 1];
+        assert!(append_cloud_sse(&mut line, b"x").is_ok());
+        assert!(append_cloud_sse(&mut line, b"x").is_err());
+        assert_eq!(line.len(), MAX_CLOUD_SSE_LINE);
+        let mut output = MAX_CLOUD_OUTPUT - 1;
+        assert!(charge_cloud_output(&mut output, 1).is_ok());
+        assert!(charge_cloud_output(&mut output, 1).is_err());
+        assert_eq!(output, MAX_CLOUD_OUTPUT);
+    }
+
+    #[tokio::test]
+    async fn cloud_cancellation_interrupts_pending_reads() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let other = flag.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            other.store(true, Ordering::SeqCst);
+        });
+        let result = tokio::time::timeout(Duration::from_secs(2),
+            cloud_wait(std::future::pending::<()>(), Some(&flag))).await.unwrap();
+        assert_eq!(result.unwrap_err(), "__CANCELLED__");
     }
 }
