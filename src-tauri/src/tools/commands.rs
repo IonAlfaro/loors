@@ -791,6 +791,123 @@ mod broker_workspace {
         Ok(())
     }
 
+    // The caller must pass a project root chosen by trusted policy/UI, not
+    // by the sandbox or model. Only explicitly approved relative names are
+    // read; the broker itself never receives unrestricted filesystem access.
+    #[cfg(windows)]
+    pub(super) struct ApprovedSnapshot {
+        files: Vec<(String, Vec<u8>)>,
+    }
+
+    #[cfg(windows)]
+    impl ApprovedSnapshot {
+        pub(super) fn files(&self) -> Vec<ApprovedFile<'_>> {
+            self.files.iter().map(|(relative, bytes)| ApprovedFile {
+                relative: relative.as_str(), bytes: bytes.as_slice(),
+            }).collect()
+        }
+    }
+
+    #[cfg(windows)]
+    mod source {
+        use super::*;
+        use std::fs::{File, OpenOptions};
+        use std::io::Read;
+        use std::os::windows::ffi::OsStringExt;
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use std::path::{Component, PathBuf, Prefix};
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, GetFinalPathNameByHandleW, BY_HANDLE_FILE_INFORMATION,
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        };
+
+        fn final_path(file: &File) -> io::Result<PathBuf> {
+            // Fixed bound covers the maximum supported Windows path.
+            let mut buffer = vec![0u16; 32768];
+            let length = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(),
+                buffer.as_mut_ptr(), buffer.len() as u32, 0) };
+            if length == 0 { return Err(io::Error::last_os_error()); }
+            if length as usize >= buffer.len() { return Err(invalid()); }
+            Ok(PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length as usize])))
+        }
+
+        fn open_checked(path: &Path, directory: bool) -> io::Result<File> {
+            // Do not follow a reparse point at the final component; deny
+            // concurrent write/delete opens while these handles are held.
+            let file = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | if directory { FILE_FLAG_BACKUP_SEMANTICS } else { 0 })
+                .open(path)?;
+            let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+            if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) != directory
+                || (!directory && info.nNumberOfLinks != 1)
+            {
+                return Err(invalid());
+            }
+            // Compare the opened object, not a second path lookup. Exact
+            // spelling is intentionally conservative on case-sensitive NTFS.
+            if final_path(&file)?.as_os_str() != path.as_os_str() {
+                return Err(invalid());
+            }
+            Ok(file)
+        }
+
+        pub(in super::super) fn read_approved(
+            trusted_project: &Path, names: &[&str],
+        ) -> io::Result<ApprovedSnapshot> {
+            // Validate every name and collision before touching the filesystem.
+            let manifest: Vec<_> = names.iter().map(|&relative| ApprovedFile {
+                relative, bytes: &[],
+            }).collect();
+            validate(&manifest)?;
+            let root = super::super::authorize_workspace(trusted_project)
+                .map_err(|_| invalid())?;
+            super::super::check_workspace_containment(&root, &root)
+                .map_err(|_| invalid())?;
+            // Only local drive paths; reject UNC, device and network-style
+            // paths. canonicalize on Windows yields a verbatim DOS path.
+            if !matches!(root.components().next(),
+                Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_))) {
+                return Err(invalid());
+            }
+            // Keep each directory in the path open without delete sharing
+            // while reading. The trusted root must not be a mutable alias.
+            let _root_handle = open_checked(&root, true)?;
+            let mut files = Vec::with_capacity(names.len());
+            let mut remaining = MAX_TOTAL_BYTES;
+            for &relative in names {
+                let mut path = root.clone();
+                let mut parents = Vec::new();
+                let mut parts = relative.split('/').peekable();
+                while let Some(part) = parts.next() {
+                    path.push(part);
+                    if parts.peek().is_some() {
+                        parents.push(open_checked(&path, true)?);
+                    }
+                }
+                let file = open_checked(&path, false)?;
+                let cap = remaining.min(MAX_FILE_BYTES);
+                if file.metadata()?.len() > cap as u64 { return Err(invalid()); }
+                let mut bytes = Vec::new();
+                file.take((cap + 1) as u64).read_to_end(&mut bytes)?;
+                if bytes.len() > cap { return Err(invalid()); }
+                remaining -= bytes.len();
+                files.push((relative.to_owned(), bytes));
+                // Keep ancestor handles alive until the read is complete.
+                drop(parents);
+            }
+            Ok(ApprovedSnapshot { files })
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) use source::read_approved;
+
     // The root must be a fresh, private, OS-provisioned directory owned by
     // this launch, before any sandbox child starts. Do not use this routine
     // on a live or attacker-writable directory.
@@ -853,6 +970,42 @@ mod broker_workspace {
             let names = ["a", "b", "c", "d", "e"];
             let files = names.map(|relative| ApprovedFile { relative, bytes: &maximum });
             assert!(validate(&files).is_err());
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn approved_source_rejects_hard_links_and_missing_files() {
+            let outer = tempfile::tempdir().unwrap();
+            let root = outer.path().join("project");
+            std::fs::create_dir(&root).unwrap();
+            std::fs::create_dir(root.join("src")).unwrap();
+            std::fs::write(root.join("src/main.rs"), b"approved").unwrap();
+            let snapshot = read_approved(&root, &["src/main.rs"]).unwrap();
+            let files = snapshot.files();
+            assert_eq!(files[0].bytes, b"approved");
+            assert!(read_approved(&root, &["src/missing.rs"]).is_err());
+            let outside = outer.path().join("outside.txt");
+            std::fs::write(&outside, b"external").unwrap();
+            std::fs::hard_link(&outside, root.join("alias.txt")).unwrap();
+            assert!(read_approved(&root, &["alias.txt"]).is_err());
+            assert!(read_approved(&root, &["src/../alias.txt"]).is_err());
+        }
+
+        #[cfg(windows)]
+        #[test]
+        #[ignore = "requires permission to create Windows symbolic links"]
+        fn approved_source_rejects_reparse_points() {
+            use std::os::windows::fs::{symlink_dir, symlink_file};
+            let outer = tempfile::tempdir().unwrap();
+            let root = outer.path().join("project");
+            let outside = outer.path().join("external");
+            std::fs::create_dir(&root).unwrap();
+            std::fs::create_dir(&outside).unwrap();
+            std::fs::write(outside.join("input.txt"), b"external").unwrap();
+            symlink_file(outside.join("input.txt"), root.join("alias.txt")).unwrap();
+            symlink_dir(&outside, root.join("linked")).unwrap();
+            assert!(read_approved(&root, &["alias.txt"]).is_err());
+            assert!(read_approved(&root, &["linked/input.txt"]).is_err());
         }
 
         #[test]
