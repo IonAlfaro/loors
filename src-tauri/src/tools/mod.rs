@@ -819,7 +819,7 @@ fn isolated_dispatch_allowed(name: &str) -> bool {
     // These operations use the workspace file APIs or the central shell launcher.
     // Other tools may start host executables, contact services or run outside the sandbox.
     matches!(name, "run_cmd" | "debug_crash" | "differential_test")
-        || (cfg!(target_os = "linux") && name == "read_file")
+        || (cfg!(target_os = "linux") && matches!(name, "read_file" | "write_file"))
 }
 
 fn enforce_isolated_dispatch(name: &str) -> Result<(), String> {
@@ -838,7 +838,9 @@ fn isolated_dispatch_rejects_alternative_host_tools() {
     }
     assert!(isolated_dispatch_allowed("run_cmd"));
     assert_eq!(isolated_dispatch_allowed("read_file"), cfg!(target_os = "linux"));
-    assert!(!isolated_dispatch_allowed("write_file"));
+    assert_eq!(isolated_dispatch_allowed("write_file"), cfg!(target_os = "linux"));
+    assert!(!isolated_dispatch_allowed("edit_file"));
+    assert!(!isolated_dispatch_allowed("delete_file"));
 }
 
 pub(crate) async fn execute_tool_result_cancellable(
@@ -905,6 +907,70 @@ fn isolated_read_text(root: &Path, requested: &Path) -> Result<String, String> {
     file.take(docs::MAX_FILE_SIZE + 1).read_to_string(&mut text).map_err(|e| e.to_string())?;
     if text.len() as u64 > docs::MAX_FILE_SIZE { return Err("File exceeds read limit".into()); }
     Ok(text)
+}
+
+// Publish a new file atomically without following an existing destination.
+// Replacement/deletion need stronger guarantees about concurrent directory
+// changes and remain unavailable in isolated mode.
+#[cfg(target_os = "linux")]
+fn isolated_create_text(root: &Path, requested: &Path, content: &str) -> Result<(), String> {
+    use rustix::fs::{linkat, open, openat, openat2, AtFlags, Mode, OFlags, ResolveFlags, CWD};
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    if content.len() > MAX_EDIT_BYTES {
+        return Err("Content exceeds 2 MiB limit".into());
+    }
+    if requested.is_absolute() || requested.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_))) {
+        return Err("Invalid isolated destination".into());
+    }
+    let name = requested.file_name().ok_or("Expected a file name")?;
+    let parent = requested.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let flags = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
+    let system_root = open("/", OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())
+        .map_err(|e| e.to_string())?;
+    let root_relative = root.strip_prefix("/").map_err(|_| "Expected absolute workspace")?;
+    let directory = openat2(&system_root, root_relative,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty(), flags)
+        .map_err(|e| format!("Cannot securely open workspace: {e}"))?;
+    let parent_fd = openat2(&directory, parent, OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(), flags | ResolveFlags::NO_XDEV)
+        .map_err(|e| format!("Cannot securely open destination directory: {e}"))?;
+    // O_TMPFILE has no name that another process can exchange for a symlink.
+    let fd = openat(&parent_fd, ".", OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR)
+        .map_err(|e| format!("Filesystem does not permit anonymous temporary file: {e}"))?;
+    let mut file = fs::File::from(fd);
+    file.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())?;
+    // Linking through our own live descriptor works without CAP_DAC_READ_SEARCH.
+    // The destination is a single filename relative to the already-open parent.
+    // linkat refuses existing entries, including symlinks, without overwriting.
+    let source = format!("/proc/self/fd/{}", file.as_raw_fd());
+    linkat(CWD, source.as_str(), &parent_fd, name, AtFlags::SYMLINK_FOLLOW)
+        .map_err(|e| format!("Cannot publish new file (overwriting is disabled): {e}"))?;
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn isolated_create_never_overwrites_existing_files_or_follows_symlinks() {
+    use std::os::unix::fs::symlink;
+    let project = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    fs::create_dir(root.join("nested")).unwrap();
+    fs::write(outside.path().join("secret"), "original").unwrap();
+    symlink(outside.path(), root.join("escape")).unwrap();
+    symlink(outside.path().join("secret"), root.join("alias")).unwrap();
+    isolated_create_text(&root, Path::new("nested/new.txt"), "created").unwrap();
+    assert_eq!(fs::read_to_string(root.join("nested/new.txt")).unwrap(), "created");
+    assert!(isolated_create_text(&root, Path::new("nested/new.txt"), "overwrite").is_err());
+    assert!(isolated_create_text(&root, Path::new("escape/new.txt"), "escape").is_err());
+    assert!(isolated_create_text(&root, Path::new("alias"), "overwrite").is_err());
+    assert!(isolated_create_text(&root, Path::new("../new.txt"), "escape").is_err());
+    assert_eq!(fs::read_to_string(root.join("nested/new.txt")).unwrap(), "created");
+    assert_eq!(fs::read_to_string(outside.path().join("secret")).unwrap(), "original");
+    assert!(!outside.path().join("new.txt").exists());
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -1181,6 +1247,15 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
             let Some(content) = args.get("content").and_then(|v| v.as_str()) else {
                 return "Falta el parámetro obligatorio 'content'.".to_string();
             };
+            #[cfg(target_os = "linux")]
+            if commands::isolated_tools_required() {
+                let result = workspace_root(workspace)
+                    .and_then(|root| isolated_create_text(&root, Path::new(rel), content));
+                return match result {
+                    Ok(()) => format!("Archivo '{rel}' creado ({} bytes).", content.len()),
+                    Err(e) => format!("Error: {e}"),
+                };
+            }
             match resolve_safe_path(workspace, rel) {
                 Ok(path) => {
                     match atomic_write_workspace_file(&path, content) {
