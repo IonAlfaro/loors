@@ -664,6 +664,9 @@ pub(crate) fn resolve_safe_path(workspace: &str, rel: &str) -> Result<PathBuf, S
 }
 
 const MAX_EDIT_BYTES: usize = 2 * 1024 * 1024;
+// Serialize native file mutations made by this Loors process. External writers
+// do not participate; this is not a cross-process locking guarantee.
+static WORKSPACE_MUTATIONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn read_editable_file(path: &Path) -> std::io::Result<String> {
     use std::io::Read;
@@ -680,6 +683,10 @@ fn read_editable_file(path: &Path) -> std::io::Result<String> {
 }
 
 fn atomic_write_workspace_file(path: &Path, content: &str) -> std::io::Result<()> {
+    atomic_write_workspace_file_checked(path, content, None)
+}
+
+fn atomic_write_workspace_file_checked(path: &Path, content: &str, expected: Option<&str>) -> std::io::Result<()> {
     use std::io::Write;
     if content.len() > MAX_EDIT_BYTES {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Content exceeds 2 MiB limit"));
@@ -695,11 +702,37 @@ fn atomic_write_workspace_file(path: &Path, content: &str) -> std::io::Result<()
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     temp.write_all(content.as_bytes())?;
     if let Some(permissions) = permissions {
+        #[cfg(unix)]
+        let permissions = {
+            use std::os::unix::fs::PermissionsExt;
+            // Do not copy setuid, setgid or sticky bits to replacement files.
+            fs::Permissions::from_mode(permissions.mode() & 0o777)
+        };
         temp.as_file().set_permissions(permissions)?;
     }
     temp.as_file().sync_all()?;
+    if let Some(expected) = expected {
+        // Detect changes made since edit_file read the original. There is
+        // still a small race with writers outside Loors before persist.
+        if read_editable_file(path)? != expected {
+            return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock,
+                "File changed during edit; read it again before retrying"));
+        }
+    }
     temp.persist(path).map_err(|e| e.error)?;
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn checked_atomic_edit_rejects_stale_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file.txt");
+    fs::write(&path, "newer external content").unwrap();
+    assert!(atomic_write_workspace_file_checked(&path, "replacement", Some("stale")).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "newer external content");
+    atomic_write_workspace_file_checked(&path, "replacement", Some("newer external content")).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "replacement");
 }
 
 pub fn capture_file_state(workspace: &str, rel_path: &str) -> Result<(PathBuf, Option<String>), String> {
@@ -1205,6 +1238,11 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                 return "Falta el parámetro obligatorio 'new_text'.".to_string();
             };
 
+            let _mutation = match WORKSPACE_MUTATIONS.lock() {
+                Ok(guard) => guard,
+                Err(_) => return "Error: file mutation lock poisoned".into(),
+            };
+            if old_text.is_empty() { return "Error: old_text must not be empty".into(); }
             match resolve_safe_path(workspace, rel) {
                 Ok(path) => match read_editable_file(&path) {
                     Ok(content) => {
@@ -1213,7 +1251,7 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                                 "No se encontró el bloque 'old_text' en '{rel}' (ni con normalización CRLF ni por líneas). Lee el archivo primero con read_file."
                             );
                         };
-                        match atomic_write_workspace_file(&path, &updated) {
+                        match atomic_write_workspace_file_checked(&path, &updated, Some(&content)) {
                             Ok(_) => {
                                 let lines: Vec<&str> = updated.lines().collect();
                                 let new_line_count = new_text.lines().count().max(1);
@@ -1247,6 +1285,10 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
             let Some(content) = args.get("content").and_then(|v| v.as_str()) else {
                 return "Falta el parámetro obligatorio 'content'.".to_string();
             };
+            let _mutation = match WORKSPACE_MUTATIONS.lock() {
+                Ok(guard) => guard,
+                Err(_) => return "Error: file mutation lock poisoned".into(),
+            };
             #[cfg(target_os = "linux")]
             if commands::isolated_tools_required() {
                 let result = workspace_root(workspace)
@@ -1270,6 +1312,10 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
         "delete_file" => {
             let Some(rel) = args.get("path").and_then(|v| v.as_str()) else {
                 return "Falta el parámetro obligatorio 'path'.".to_string();
+            };
+            let _mutation = match WORKSPACE_MUTATIONS.lock() {
+                Ok(guard) => guard,
+                Err(_) => return "Error: file mutation lock poisoned".into(),
             };
             match resolve_safe_path(workspace, rel) {
                 Ok(path) if path.is_file() => match fs::remove_file(&path) {
