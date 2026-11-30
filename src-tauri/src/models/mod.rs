@@ -639,6 +639,45 @@ fn retryable_download_status(status: reqwest::StatusCode) -> bool {
     matches!(status.as_u16(), 408 | 500 | 502 | 503 | 504)
 }
 
+// A continuation must represent exactly the remaining bytes of the immutable file.
+fn valid_resume_range(header: &str, offset: u64, total: u64) -> bool {
+    if offset == 0 || offset >= total {
+        return false;
+    }
+    let Some((range, size)) = header.strip_prefix("bytes ").and_then(|s| s.split_once('/')) else { return false; };
+    let Some((start, end)) = range.split_once('-') else { return false; };
+    start.parse::<u64>().ok() == Some(offset)
+        && end.parse::<u64>().ok() == total.checked_sub(1)
+        && size.parse::<u64>().ok() == Some(total)
+}
+
+async fn resume_gguf_response(
+    client: &reqwest::Client,
+    url: &reqwest::Url,
+    offset: u64,
+    total: u64,
+    cancel: &AtomicBool,
+) -> Result<reqwest::Response, String> {
+    let response = tokio::select! {
+        response = client.get(url.clone())
+            .header(reqwest::header::RANGE, format!("bytes={offset}-"))
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
+            .send() => response.map_err(|e| format!("Error resuming GGUF: {e}"))?,
+        _ = wait_for_download_cancel(cancel) => return Err("Descarga cancelada por el usuario.".into()),
+    };
+    let range = response.headers().get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok()).unwrap_or("");
+    if response.status() != reqwest::StatusCode::PARTIAL_CONTENT
+        || !valid_resume_range(range, offset, total)
+        || response.content_length().is_some_and(|len| len != total - offset)
+        || response.headers().get(reqwest::header::CONTENT_ENCODING)
+            .is_some_and(|v| v.to_str().map_or(true, |s| !s.eq_ignore_ascii_case("identity")))
+    {
+        return Err("Hugging Face returned an invalid GGUF continuation".into());
+    }
+    Ok(response)
+}
+
 async fn download_single_gguf<F>(
     repo_id: &str,
     revision: &str,
@@ -765,7 +804,7 @@ where
     let mut attempt = 1u32;
     let response = loop {
         let response = tokio::select! {
-            response = client.get(url.clone()).send() => response,
+            response = client.get(url.clone()).header(reqwest::header::ACCEPT_ENCODING, "identity").send() => response,
             _ = wait_for_download_cancel(&cancel) => {
                 return Err("Descarga cancelada por el usuario.".into());
             }
@@ -830,6 +869,9 @@ where
         }
     };
 
+    if resp.status() != reqwest::StatusCode::OK || resp.headers().contains_key(reqwest::header::CONTENT_RANGE) {
+        return Err("Unexpected HTTP response for full GGUF download".into());
+    }
     let total = expected_size.or(resp.content_length());
     if let (Some(expected), Some(actual)) = (expected_size, resp.content_length()) {
         if expected != actual { return Err("GGUF response length differs from repository metadata".into()); }
@@ -842,10 +884,11 @@ where
     let mut last_reported_bytes: u64 = 0;
     let mut last_reported_at = Instant::now();
     let started_at = Instant::now();
+    let mut resume_attempts = 0u32;
 
     loop {
         let chunk = tokio::select! {
-            chunk = stream.next() => match chunk { Some(chunk) => chunk, None => break },
+            chunk = stream.next() => chunk,
             _ = wait_for_download_cancel(&cancel) => {
                 on_progress(ModelDownloadEvent {
                     repo_id: repo_id.to_owned(), filename: filename.to_owned(),
@@ -871,9 +914,31 @@ where
             return Err("Descarga cancelada por el usuario.".to_string());
         }
 
+        // Resume only verified, immutable LFS objects with known lengths.
+        if chunk.as_ref().map_or(true, |result| result.is_err()) {
+            if let (Some(size), Some(_)) = (expected_size, expected_hash) {
+                if downloaded > 0 && downloaded < size && resume_attempts < 2 {
+                    resume_attempts += 1;
+                    on_progress(ModelDownloadEvent {
+                        repo_id: repo_id.to_owned(), filename: filename.to_owned(),
+                        downloaded_bytes: downloaded, total_bytes: Some(size),
+                        percent: Some((downloaded as f64 / size as f64 * 100.0) as f32),
+                        speed_bps: None, saved_path: None, stage: "downloading".into(),
+                        message: format!("Resuming GGUF transfer ({resume_attempts}/2)..."),
+                    });
+                    tokio::select! {
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(resume_attempts as u64)) => {},
+                        _ = wait_for_download_cancel(&cancel) => return Err("Descarga cancelada por el usuario.".into()),
+                    }
+                    stream = resume_gguf_response(&client, &url, downloaded, size, &cancel).await?.bytes_stream();
+                    continue;
+                }
+            }
+        }
         let bytes = match chunk {
-            Ok(b) => b,
-            Err(e) => {
+            None => break,
+            Some(Ok(b)) => b,
+            Some(Err(e)) => {
                 let msg = format!("Error leyendo descarga del modelo: {e}");
                 on_progress(ModelDownloadEvent {
                     repo_id: repo_id.to_string(),
@@ -1006,6 +1071,16 @@ where
 #[cfg(test)]
 mod split_gguf_tests {
     use super::*;
+
+    #[test]
+    fn resume_requires_exact_remaining_range() {
+        assert!(valid_resume_range("bytes 40-99/100", 40, 100));
+        for header in ["bytes 39-99/100", "bytes 40-98/100", "bytes 40-99/101", "bytes 40-99/*", ""] {
+            assert!(!valid_resume_range(header, 40, 100));
+        }
+        assert!(!valid_resume_range("bytes 0-99/100", 0, 100));
+        assert!(!valid_resume_range("bytes 100-99/100", 100, 100));
+    }
 
     #[test]
     fn retry_policy_excludes_permanent_errors_and_rate_limits() {
