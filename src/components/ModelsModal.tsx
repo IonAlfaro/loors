@@ -1352,7 +1352,7 @@ export function ModelsModal({
                                 </span>
                                 {meta.recommended && <span className="hf-file-recommended">{locale === "es" ? "Recomendado" : "Recommended"}</span>}
                               </div>
-                              <div className="hf-file-name truncate-text" title={f.filename}>{f.filename.split("/").pop()}</div>
+                              <div className="hf-file-name truncate-text" title={f.filename}>{f.filename.split("/").pop()?.replace(/-00001-of-\d{5}(?=\.gguf$)/i, "")}{/-00001-of-\d{5}\.gguf$/i.test(f.filename) && ` · ${Number(f.filename.match(/-of-(\d{5})\.gguf$/i)?.[1])} ${locale === "es" ? "fragmentos" : "shards"}`}</div>
                                 {isThisDownloading && (
                                   <div className="quant-inline-dl">
                                     <div className="dl-progress-track">
@@ -1376,7 +1376,9 @@ export function ModelsModal({
                               <span className={`local-model-fit ${fit.cls}`}>{fit.label}</span>
                             </div>
                             <div className="hf-file-actions">
-                              {localMatch ? (
+                              {localMatch && meta.isMmproj ? (
+                                <span className="local-model-fit"><Check size={13} /> {locale === "es" ? "Instalado" : "Installed"}</span>
+                              ) : localMatch ? (
                                 <button
                                   type="button"
                                   className={
