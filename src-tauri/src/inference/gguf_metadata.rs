@@ -333,6 +333,30 @@ pub(super) fn expert_shard_paths(path: &Path) -> Option<Vec<std::path::PathBuf>>
     Some(paths)
 }
 
+/// On-disk size, not an estimate of resident GPU or host memory.
+pub(super) fn model_file_storage_bytes(path: &Path) -> Option<u64> {
+    expert_shard_paths(path)?.iter().try_fold(0u64, |total, shard| {
+        let metadata = std::fs::metadata(shard).ok()?;
+        if !metadata.is_file() || metadata.len() == 0 { return None; }
+        total.checked_add(metadata.len())
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn model_storage_counts_all_shards_and_rejects_missing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("model-00001-of-00002.gguf");
+    let b = dir.path().join("model-00002-of-00002.gguf");
+    std::fs::write(&a, [0u8; 12]).unwrap();
+    assert_eq!(model_file_storage_bytes(&a), None);
+    std::fs::write(&b, [0u8; 20]).unwrap();
+    assert_eq!(model_file_storage_bytes(&a), Some(32));
+    assert_eq!(model_file_storage_bytes(&b), Some(32));
+    std::fs::write(&b, []).unwrap();
+    assert_eq!(model_file_storage_bytes(&a), None);
+}
+
 /// Validate shard identity and architecture dimensions before aggregating tensors.
 fn same_expert_layout(first: &GgufMetadata, metadata: &GgufMetadata) -> bool {
     metadata.architecture == first.architecture
