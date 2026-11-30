@@ -1348,6 +1348,23 @@ fn read_screenshot_base64(path: String) -> Result<String, String> {
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
+// Counts only. The frontend can query after startup if it missed the
+// event. No caller-supplied path, no plaintext and no restoration.
+#[tauri::command]
+async fn get_appcontainer_recovery_inventory() -> Result<serde_json::Value, String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(|| {
+            serde_json::to_value(tools::commands::appcontainer_recovery_inventory())
+                .map_err(|_| "Cannot serialize recovery inventory".to_owned())
+        }).await.map_err(|_| "Recovery inventory unavailable".to_owned())?
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(serde_json::Value::Null)
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -1357,6 +1374,16 @@ pub fn run() {
         .manage(TriggerManager::default())
         .manage(ModelDownloadManager::default())
         .setup(|app| {
+            #[cfg(windows)]
+            {
+                let recovery_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let summary = get_appcontainer_recovery_inventory().await.unwrap_or_else(|_| {
+                        serde_json::json!({"valid":0,"unreadable":0,"incomplete":true})
+                    });
+                    let _ = recovery_handle.emit("loors://appcontainer-recovery-inventory", summary);
+                });
+            }
             let handle = app.handle().clone();
             let handle_cast = app.handle().clone();
             let handle_load = app.handle().clone();
@@ -1375,6 +1402,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            get_appcontainer_recovery_inventory,
             detect_hardware,
             get_runtime_status,
             check_runtime_updates,
