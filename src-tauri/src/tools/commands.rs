@@ -1092,7 +1092,7 @@ mod broker_workspace {
             Ok(PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length as usize])))
         }
 
-        fn open_checked(path: &Path, directory: bool) -> io::Result<File> {
+        pub(super) fn open_checked(path: &Path, directory: bool) -> io::Result<File> {
             // Do not follow a reparse point at the final component; deny
             // concurrent write/delete opens while these handles are held.
             let file = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ)
@@ -1579,6 +1579,17 @@ mod broker_workspace {
     #[cfg(windows)]
     pub(crate) fn valid_id(id: &str) -> bool {
         recovery_filename(id)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn verify_native_handle(file: &std::fs::File, path: &Path, directory: bool) -> io::Result<()> {
+        source::verify_handle(file, path, directory)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn open_native_directory(path: &Path) -> io::Result<std::fs::File> {
+        plain_directory(path)?;
+        source::open_checked(path, true)
     }
 
     #[cfg(windows)]
@@ -2120,10 +2131,185 @@ mod windows_appcontainer {
         fn GetAppContainerFolderPath(sid: *const u16, path: *mut *mut u16) -> i32;
     }
 
+    // The exclusive lease belongs to the broker process, not the sandbox.
+    // Only an explicitly persisted idle marker authorizes retrying deletion.
+    // Missing, corrupt or uncertain markers are deliberately retained.
+    mod profile_lease {
+        use super::*;
+        use std::fs::{File, OpenOptions};
+        use std::io::{Read, Seek, SeekFrom, Write};
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::path::{Path, PathBuf, Component, Prefix};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, SetFileInformationByHandle,
+            FileDispositionInfo, FILE_DISPOSITION_INFO,
+        };
+
+        const MAX_ENTRIES: usize = 256;
+
+        fn nonce_valid(nonce: &str) -> bool {
+            nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }
+
+        fn name_from_marker(name: &str) -> Option<String> {
+            let nonce = name.strip_prefix("profile-")?.strip_suffix(".lease")?;
+            nonce_valid(nonce).then(|| format!("Loors.Sandbox.{nonce}"))
+        }
+
+        fn directory(create: bool) -> io::Result<Option<PathBuf>> {
+            let base = dirs::data_local_dir().ok_or_else(|| io::Error::other("Local application data unavailable"))?;
+            let base = base.canonicalize()?;
+            if !matches!(base.components().next(),
+                Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_))) {
+                return Err(io::Error::other("Unsupported AppContainer registry location"));
+            }
+            let mut path = base;
+            for component in ["loors", "appcontainer-profiles"] {
+                path.push(component);
+                if create {
+                    match std::fs::create_dir(&path) {
+                        Ok(()) => (),
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+                        Err(error) => return Err(error),
+                    }
+                }
+                match std::fs::symlink_metadata(&path) {
+                    Err(error) if !create && error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                    Err(error) => return Err(error),
+                    Ok(_) => (),
+                }
+                super::super::broker_workspace::open_native_directory(&path)?;
+            }
+            Ok(Some(path))
+        }
+
+        fn open_marker(path: &Path, create: bool) -> io::Result<File> {
+            let file = OpenOptions::new().read(true).write(true)
+                .access_mode(0x80000000 | 0x40000000 | 0x00010000)
+                .share_mode(0).create_new(create)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+            super::super::broker_workspace::verify_native_handle(&file, path, false)?;
+            Ok(file)
+        }
+
+        fn remove_marker(file: &File) -> io::Result<()> {
+            let mut info = FILE_DISPOSITION_INFO { DeleteFile: 1 as _ };
+            if unsafe { SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfo,
+                (&mut info as *mut FILE_DISPOSITION_INFO).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
+        pub(super) struct Lease {
+            file: File,
+            _directory: File,
+            name: String,
+        }
+
+        impl Lease {
+            pub(super) fn create(nonce: &str) -> io::Result<Self> {
+                if !nonce_valid(nonce) { return Err(io::Error::other("Invalid profile identity")); }
+                let directory = directory(true)?.ok_or_else(|| io::Error::other("Profile registry unavailable"))?;
+                let directory_handle = super::super::broker_workspace::open_native_directory(&directory)?;
+                let file = open_marker(&directory.join(format!("profile-{nonce}.lease")), true)?;
+                let mut lease = Self { file, _directory: directory_handle, name: format!("Loors.Sandbox.{nonce}") };
+                lease.mark(false)?;
+                Ok(lease)
+            }
+
+            pub(super) fn mark(&mut self, idle: bool) -> io::Result<()> {
+                // Invalidate the previous state before writing the new one.
+                // Any interrupted marker update must fail closed.
+                self.file.set_len(0)?;
+                self.file.sync_all()?;
+                self.file.seek(SeekFrom::Start(0))?;
+                let state = if idle { "idle" } else { "uncertain" };
+                self.file.write_all(format!("loors-profile-v1:{state}:{}", self.name).as_bytes())?;
+                self.file.sync_all()
+            }
+
+            pub(super) fn remove(&self) -> io::Result<()> {
+                remove_marker(&self.file)
+            }
+        }
+
+        pub(super) fn cleanup() -> io::Result<usize> {
+            let Some(directory) = directory(false)? else { return Ok(0); };
+            let _directory = super::super::broker_workspace::open_native_directory(&directory)?;
+            cleanup_directory(&directory)
+        }
+
+        fn cleanup_directory(directory: &Path) -> io::Result<usize> {
+            let mut removed = 0usize;
+            for entry in std::fs::read_dir(directory)?.take(MAX_ENTRIES) {
+                let Ok(entry) = entry else { continue; };
+                let filename = entry.file_name();
+                let Some(name) = filename.to_str().and_then(name_from_marker) else { continue; };
+                // Active brokers hold the marker exclusively. Never wait for
+                // them, and do not infer safety from a PID or timestamp.
+                let Ok(mut file) = open_marker(&entry.path(), false) else { continue; };
+                let mut bytes = Vec::new();
+                if (&mut file).take(128).read_to_end(&mut bytes).is_err()
+                    || bytes != format!("loors-profile-v1:idle:{name}").as_bytes() {
+                    continue;
+                }
+                let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+                let hr = unsafe { DeleteAppContainerProfile(wide.as_ptr()) };
+                // ERROR_NOT_FOUND is safe: the named profile is already gone.
+                if (hr >= 0 || hr as u32 == 0x80070490) && remove_marker(&file).is_ok() {
+                    removed += 1;
+                }
+            }
+            Ok(removed)
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            #[test]
+            fn marker_identity_is_exact() {
+                assert_eq!(name_from_marker("profile-0123456789abcdef0123456789abcdef.lease").as_deref(),
+                    Some("Loors.Sandbox.0123456789abcdef0123456789abcdef"));
+                for name in ["profile-../other.lease", "profile-abc.lease",
+                    "profile-0123456789abcdef0123456789abcdeF.lease",
+                    "profile-0123456789abcdef0123456789abcdef.lease:stream"] {
+                    assert!(name_from_marker(name).is_none());
+                }
+            }
+
+            #[test]
+            fn cleanup_retains_active_corrupt_and_uncertain_markers() {
+                let tmp = tempfile::tempdir().unwrap();
+                let root = tmp.path().canonicalize().unwrap();
+                let nonce = "0123456789abcdef0123456789abcdef";
+                let path = root.join(format!("profile-{nonce}.lease"));
+                let mut lease = Lease { file: open_marker(&path, true).unwrap(),
+                    _directory: super::super::super::broker_workspace::open_native_directory(&root).unwrap(),
+                    name: format!("Loors.Sandbox.{nonce}") };
+                lease.mark(true).unwrap();
+                assert_eq!(cleanup_directory(&root).unwrap(), 0);
+                lease.mark(false).unwrap();
+                drop(lease);
+                assert_eq!(cleanup_directory(&root).unwrap(), 0);
+                std::fs::write(&path, b"corrupt").unwrap();
+                assert_eq!(cleanup_directory(&root).unwrap(), 0);
+                assert!(path.exists());
+            }
+        }
+    }
+
+    pub(super) fn cleanup_idle_profiles() -> io::Result<usize> {
+        profile_lease::cleanup()
+    }
+
     pub(super) struct Profile {
         name: Vec<u16>,
         sid: PSID,
         cleanup_safe: bool,
+        lease: profile_lease::Lease,
     }
 
     fn read_native_wide(ptr: *const u16) -> io::Result<std::ffi::OsString> {
@@ -2140,8 +2326,11 @@ mod windows_appcontainer {
         pub(super) fn create() -> io::Result<Self> {
             let mut nonce = [0u8; 16];
             getrandom::fill(&mut nonce).map_err(|_| io::Error::other("Cannot generate AppContainer identity"))?;
-            let name: Vec<u16> = format!("Loors.Sandbox.{}", hex::encode(nonce))
+            let nonce = hex::encode(nonce);
+            let name: Vec<u16> = format!("Loors.Sandbox.{nonce}")
                 .encode_utf16().chain(Some(0)).collect();
+            // The marker starts uncertain, including through profile creation.
+            let mut lease = profile_lease::Lease::create(&nonce)?;
             let display: Vec<u16> = "Loors isolated process".encode_utf16().chain(Some(0)).collect();
             let mut sid: PSID = null_mut();
             // No network or other optional capabilities are granted.
@@ -2149,13 +2338,20 @@ mod windows_appcontainer {
                 name.as_ptr(), display.as_ptr(), display.as_ptr(), null(), 0, &mut sid
             ) };
             if hr < 0 {
+                // No ownership of a pre-existing profile is assumed.
+                let _ = lease.remove();
                 return Err(io::Error::other(format!("AppContainer profile creation failed (HRESULT {hr:#x})")));
             }
             if sid.is_null() {
-                unsafe { DeleteAppContainerProfile(name.as_ptr()); }
+                if unsafe { DeleteAppContainerProfile(name.as_ptr()) } >= 0 { let _ = lease.remove(); }
                 return Err(io::Error::other("AppContainer profile returned no SID"));
             }
-            Ok(Self { name, sid, cleanup_safe: true })
+            if let Err(error) = lease.mark(true) {
+                unsafe { FreeSid(sid); }
+                if unsafe { DeleteAppContainerProfile(name.as_ptr()) } >= 0 { let _ = lease.remove(); }
+                return Err(error);
+            }
+            Ok(Self { name, sid, cleanup_safe: true, lease })
         }
 
         // Use the OS-provisioned AppContainer data directory and inherited
@@ -2205,8 +2401,16 @@ mod windows_appcontainer {
                 FreeSid(self.sid);
                 if !self.cleanup_safe {
                     eprintln!("Loors: AppContainer profile retained because process termination was not verified");
-                } else if DeleteAppContainerProfile(self.name.as_ptr()) < 0 {
-                    eprintln!("Loors: AppContainer profile cleanup failed");
+                } else {
+                    // Persist verified inactivity before attempting deletion.
+                    // If deletion fails, startup can retry while holding the lease.
+                    let _ = self.lease.mark(true);
+                    let hr = DeleteAppContainerProfile(self.name.as_ptr());
+                    if hr >= 0 || hr as u32 == 0x80070490 {
+                        let _ = self.lease.remove();
+                    } else {
+                        eprintln!("Loors: AppContainer profile cleanup failed");
+                    }
                 }
             }
         }
@@ -2487,6 +2691,11 @@ mod windows_appcontainer {
             let mut line = wide(std::ffi::OsStr::new(command_line))?;
             let job = super::WindowsJob::new()?;
             let (child_stdio, stdio) = ChildStdio::create()?;
+            // Persist uncertainty BEFORE a process could be created. A
+            // crash between CreateProcessW and job assignment cannot be
+            // treated as proof that the profile is idle.
+            profile.lease.mark(false)?;
+            profile.cleanup_safe = false;
             let (process, thread) = child_stdio.with_inheritance(|child_stdio| {
                 let attrs = profile.attributes(child_stdio)?;
                 let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
@@ -2807,6 +3016,11 @@ mod windows_appcontainer {
             drop(profile);
         }
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn cleanup_abandoned_appcontainer_profiles() -> std::io::Result<usize> {
+    windows_appcontainer::cleanup_idle_profiles()
 }
 
 // Fixed, one-shot diagnostic for a future dedicated broker process.
