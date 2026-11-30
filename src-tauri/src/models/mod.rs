@@ -127,6 +127,36 @@ impl ModelDownloadManager {
     }
 }
 
+// Serialize transfers for the same logical GGUF across all callers in this process.
+static ACTIVE_TRANSFERS: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
+    std::sync::OnceLock::new();
+
+struct TransferReservation {
+    key: String,
+}
+
+impl TransferReservation {
+    fn acquire(repo_id: &str, filename: &str) -> Result<Self, String> {
+        let key = ModelDownloadManager::key(repo_id, filename);
+        let mut active = ACTIVE_TRANSFERS.get_or_init(Default::default)
+            .lock().map_err(|_| "Model transfer registry unavailable")?;
+        if !active.insert(key.clone()) {
+            return Err(format!("Model transfer already in progress: {filename}"));
+        }
+        Ok(Self { key })
+    }
+}
+
+impl Drop for TransferReservation {
+    fn drop(&mut self) {
+        if let Some(registry) = ACTIVE_TRANSFERS.get() {
+            if let Ok(mut active) = registry.lock() {
+                active.remove(&self.key);
+            }
+        }
+    }
+}
+
 // Release registration even when the caller drops the download future.
 struct DownloadRegistration<'a> {
     manager: &'a ModelDownloadManager,
@@ -473,6 +503,7 @@ where
     let _operation = crate::MODEL_FILE_OPERATIONS.try_read()
         .map_err(|_| "Cannot download a model while deletion is in progress".to_string())?;
     hf_destination(repo_id, filename)?;
+    let _reservation = TransferReservation::acquire(repo_id, filename)?;
     let metadata = tokio::select! {
         result = async {
             let revision = match requested_revision {
@@ -949,6 +980,16 @@ where
 #[cfg(test)]
 mod split_gguf_tests {
     use super::*;
+
+    #[test]
+    fn transfer_reservations_cover_shard_aliases_and_release_on_drop() {
+        let first = TransferReservation::acquire("test-owner/reservation-test", "Q4/model-00001-of-00002.gguf").unwrap();
+        assert!(TransferReservation::acquire("TEST-OWNER/reservation-test", "q4/model-00002-of-00002.gguf").is_err());
+        let other = TransferReservation::acquire("test-owner/reservation-test", "Q8/model.gguf").unwrap();
+        drop(first);
+        assert!(TransferReservation::acquire("test-owner/reservation-test", "Q4/model-00002-of-00002.gguf").is_ok());
+        drop(other);
+    }
 
     #[test]
     fn download_url_encodes_segments_and_rejects_invalid_paths() {
