@@ -10,24 +10,6 @@ export function isTauriDesktop(): boolean {
   );
 }
 
-// Capture ?token=... from URL on load and scrub it from browser history
-function initTokenFromUrl() {
-  if (typeof window === "undefined" || isTauriDesktop()) return;
-  try {
-    const url = new URL(window.location.href);
-    const tok = url.searchParams.get("token");
-    if (tok && tok.trim()) {
-      window.sessionStorage.setItem(TOKEN_STORAGE_KEY, tok.trim());
-      url.searchParams.delete("token");
-      window.history.replaceState({}, "", url.toString());
-    }
-  } catch {
-    // ignore URL parse errors
-  }
-}
-
-initTokenFromUrl();
-
 export function getServerToken(): string {
   if (typeof window === "undefined") return "";
   return window.sessionStorage.getItem(TOKEN_STORAGE_KEY) || "";
@@ -116,59 +98,72 @@ export async function invoke<T>(
 // Shared SSE connection for all web listeners
 type WebListener = (ev: Event<unknown>) => void;
 const listenersByEvent = new Map<string, Set<WebListener>>();
-let sseSource: EventSource | null = null;
+let sseSource: AbortController | null = null;
 let sseReconnectTimer: number | null = null;
 
+function deliverSse(data: string) {
+  try {
+    const parsed = JSON.parse(data) as { event?: string; payload?: unknown };
+    if (!parsed.event) return;
+    const set = listenersByEvent.get(parsed.event);
+    if (!set) return;
+    for (const cb of set) {
+      try { cb({ event: parsed.event, id: 0, payload: parsed.payload }); } catch { /* listener error */ }
+    }
+  } catch { /* malformed event */ }
+}
+
 function ensureSseConnected() {
-  if (typeof window === "undefined" || isTauriDesktop() || sseSource) return;
-  if (listenersByEvent.size === 0) return;
-
-  const tok = getServerToken();
-  const qs = tok ? `?token=${encodeURIComponent(tok)}` : "";
-  const es = new EventSource(`/api/events${qs}`);
-  sseSource = es;
-
-  es.onmessage = (msg) => {
+  if (typeof window === "undefined" || isTauriDesktop() || sseSource || sseReconnectTimer !== null || !listenersByEvent.size) return;
+  const controller = new AbortController();
+  sseSource = controller;
+  void (async () => {
+    let retry = true;
     try {
-      const parsed = JSON.parse(msg.data) as { event?: string; payload?: unknown };
-      if (!parsed.event) return;
-      const set = listenersByEvent.get(parsed.event);
-      if (!set || set.size === 0) return;
-      const synthetic: Event<unknown> = {
-        event: parsed.event,
-        id: 0,
-        payload: parsed.payload,
-      };
-      for (const cb of set) {
-        try {
-          cb(synthetic);
-        } catch {
-          // ignore listener errors
+      const tok = getServerToken();
+      const headers: Record<string, string> = { Accept: "text/event-stream" };
+      if (tok) headers.Authorization = `Bearer ${tok}`;
+      const response = await fetch("/api/events", { headers, signal: controller.signal, cache: "no-store", redirect: "error" });
+      if (response.status === 401 || response.status === 403) {
+        retry = false;
+        window.dispatchEvent(new CustomEvent("loors:auth-required"));
+        return;
+      }
+      if (!response.ok || !response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) throw new Error("Invalid event stream");
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let pending = "";
+      try {
+        while (!controller.signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          pending += decoder.decode(value, { stream: true });
+          if (pending.length > 8 * 1024 * 1024) throw new Error("Event stream buffer exceeded");
+          let end: number;
+          while ((end = pending.indexOf("\n\n")) >= 0) {
+            const frame = pending.slice(0, end);
+            pending = pending.slice(end + 2);
+            const data = frame.split("\n").filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
+            if (data && !controller.signal.aborted) deliverSse(data);
+          }
+        }
+      } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+    } catch { /* reconnect below */ }
+    finally {
+      if (sseSource === controller) {
+        sseSource = null;
+        if (retry && !controller.signal.aborted && listenersByEvent.size) {
+          sseReconnectTimer = window.setTimeout(() => { sseReconnectTimer = null; ensureSseConnected(); }, 2500);
         }
       }
-    } catch {
-      // ignore heartbeat / non-json
     }
-  };
-
-  es.onerror = () => {
-    es.close();
-    if (sseSource === es) sseSource = null;
-    if (sseReconnectTimer) window.clearTimeout(sseReconnectTimer);
-    if (listenersByEvent.size > 0) {
-      sseReconnectTimer = window.setTimeout(() => {
-        sseReconnectTimer = null;
-        ensureSseConnected();
-      }, 2500);
-    }
-  };
+  })();
 }
 
 function reconnectSse() {
-  if (sseSource) {
-    sseSource.close();
-    sseSource = null;
-  }
+  if (sseReconnectTimer !== null) { window.clearTimeout(sseReconnectTimer); sseReconnectTimer = null; }
+  sseSource?.abort();
+  sseSource = null;
   ensureSseConnected();
 }
 
@@ -195,8 +190,9 @@ export async function listen<T>(
       cur.delete(wrapped);
       if (cur.size === 0) listenersByEvent.delete(event);
     }
-    if (listenersByEvent.size === 0 && sseSource) {
-      sseSource.close();
+    if (listenersByEvent.size === 0) {
+      if (sseReconnectTimer !== null) { window.clearTimeout(sseReconnectTimer); sseReconnectTimer = null; }
+      sseSource?.abort();
       sseSource = null;
     }
   };

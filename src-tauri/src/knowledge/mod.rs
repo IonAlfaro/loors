@@ -209,7 +209,7 @@ fn chunk_text(content: &str) -> Vec<RagChunk> {
     chunks
 }
 
-fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+fn collect_files(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
     if depth > 14 || out.len() >= MAX_INDEXED_FILES {
         return;
     }
@@ -228,7 +228,7 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>, depth: usize) 
             if IGNORED_DIRS.iter().any(|d| d.eq_ignore_ascii_case(name)) {
                 continue;
             }
-            collect_files(root, &p, out, depth + 1);
+            collect_files(&p, out, depth + 1);
         } else if p.is_file() {
             let ext = p
                 .extension()
@@ -255,10 +255,67 @@ fn resolve_base(workspace: &str) -> PathBuf {
     }
 }
 
+// Restrictive mode deliberately builds a fresh, bounded in-memory index.
+// The legacy .loors cache is not trusted or written by this path.
+#[cfg(target_os = "linux")]
+fn build_isolated_index(workspace: &str, subpath: &str) -> Result<(KnowledgeIndex, IndexStats), String> {
+    const FILE_LIMIT: usize = 128;
+    const READ_LIMIT: u64 = 128 * 1024;
+    const CONTENT_LIMIT: usize = 4 * 1024 * 1024;
+    const CHUNK_LIMIT: usize = 1024;
+    let root = crate::tools::workspace_root(workspace)?;
+    let start = Path::new(if subpath.trim().is_empty() { "." } else { subpath.trim() });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let (names, _) = crate::tools::isolated_list_paths(&root, start, true, 1500)?;
+    let mut files = Vec::new();
+    let mut total_bytes = 0usize;
+    let mut total_chunks = 0usize;
+    let mut attempts = 0usize;
+    for name in names {
+        if attempts >= FILE_LIMIT || total_bytes >= CONTENT_LIMIT || total_chunks >= CHUNK_LIMIT
+            || std::time::Instant::now() >= deadline { break; }
+        let relative = start.join(&name);
+        if relative.components().any(|component| {
+            let value = component.as_os_str().to_string_lossy();
+            let lower = value.to_ascii_lowercase();
+            IGNORED_DIRS.iter().any(|dir| dir.eq_ignore_ascii_case(&lower))
+                || lower.starts_with(".env") || lower.starts_with('.')
+                && lower != "." || matches!(lower.as_str(), "credentials.json" | "secrets.json" | "secrets.yaml" | "secrets.yml")
+        }) { continue; }
+        let ext = relative.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        if !DEFAULT_EXTENSIONS.contains(&ext.as_str()) { continue; }
+        attempts += 1;
+        let allowance = READ_LIMIT.min((CONTENT_LIMIT - total_bytes) as u64);
+        let Ok(content) = crate::tools::isolated_read_text_with_limit(&root, &relative, allowance) else { continue; };
+        if content.is_empty() || content.contains('\0') { continue; }
+        total_bytes += content.len();
+        // Limit line/token fanout before constructing the inverted index.
+        let sample = content.lines().take(4000).collect::<Vec<_>>().join("\n");
+        let chunks = chunk_text(&sample).into_iter().take(CHUNK_LIMIT - total_chunks).collect::<Vec<_>>();
+        if chunks.is_empty() { continue; }
+        total_chunks += chunks.len();
+        files.push(IndexedFile {
+            rel_path: relative.strip_prefix(".").unwrap_or(&relative).to_string_lossy().into_owned(),
+            mtime_secs: 0,
+            size: content.len() as u64,
+            symbols: extract_symbols(&sample, &ext),
+            chunks,
+        });
+    }
+    let stats = IndexStats { total_files: files.len(), reindexed_files: files.len(), total_chunks };
+    Ok((KnowledgeIndex { version: 1, files }, stats))
+}
+
 pub fn build_or_update_index(
     workspace: &str,
     subpath: &str,
 ) -> Result<(KnowledgeIndex, IndexStats), String> {
+    if crate::tools::commands::isolated_tools_required() {
+        #[cfg(target_os = "linux")]
+        { return build_isolated_index(workspace, subpath); }
+        #[cfg(not(target_os = "linux"))]
+        { return Err("Isolated knowledge indexing is unavailable on this platform".into()); }
+    }
     let ws_root = resolve_base(workspace);
     let scan_root = if subpath.trim().is_empty() || subpath.trim() == "." {
         ws_root.clone()
@@ -286,7 +343,7 @@ pub fn build_or_update_index(
         .unwrap_or_default();
 
     let mut disk_files = Vec::new();
-    collect_files(&ws_root, &scan_root, &mut disk_files, 0);
+    collect_files(&scan_root, &mut disk_files, 0);
 
     let mut files = Vec::with_capacity(disk_files.len());
     let mut reindexed_files = 0usize;
@@ -364,9 +421,10 @@ pub fn search_bm25(
 ) -> String {
     let query_tokens: Vec<String> = {
         let mut seen = HashSet::new();
-        tokenize(query)
+        tokenize(&query[..query.floor_char_boundary(4096)])
             .into_iter()
             .filter(|t| seen.insert(t.clone()))
+            .take(64)
             .collect()
     };
 
@@ -437,7 +495,10 @@ pub fn search_bm25(
             "### {}:{}-{} (relevancia={:.2})\n```\n{}\n```\n\n",
             f.rel_path, c.start_line, c.end_line, score, c.text
         );
-        if out.len() + block.len() > max_chars && !out.is_empty() {
+        if out.len() + block.len() > max_chars {
+            if out.is_empty() {
+                out.push_str(&block[..block.floor_char_boundary(max_chars)]);
+            }
             break;
         }
         out.push_str(&block);
@@ -531,6 +592,29 @@ pub fn query_knowledge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn isolated_index_ignores_external_links_and_untrusted_cache() {
+        use std::os::unix::fs::symlink;
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = project.path();
+        fs::create_dir(root.join(".loors")).unwrap();
+        fs::write(root.join(".loors/rag-index.json"), "untrusted cache").unwrap();
+        fs::write(root.join("local.rs"), "pub fn local_symbol() {}").unwrap();
+        fs::write(root.join(".env.json"), "hidden token").unwrap();
+        fs::write(outside.path().join("external.rs"), "pub fn external_secret() {}").unwrap();
+        symlink(outside.path(), root.join("escape")).unwrap();
+        symlink(outside.path().join("external.rs"), root.join("linked.rs")).unwrap();
+        let canonical = root.canonicalize().unwrap();
+        let (index, stats) = build_isolated_index(canonical.to_str().unwrap(), ".").unwrap();
+        assert_eq!(stats.total_files, 1);
+        assert_eq!(index.files[0].rel_path, "local.rs");
+        assert!(search_bm25(&index, "local_symbol", 1, 1000).contains("local_symbol"));
+        assert_eq!(fs::read_to_string(root.join(".loors/rag-index.json")).unwrap(), "untrusted cache");
+        assert!(build_isolated_index(canonical.to_str().unwrap(), "..").is_err());
+    }
 
     #[test]
     fn tokenizes_camel_and_snake_case() {

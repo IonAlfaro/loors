@@ -10,8 +10,9 @@ import { AgentComposerAttachments } from "./AgentComposerAttachments";
 import { AgentComposerInput } from "./AgentComposerInput";
 import { AgentHistory } from "./AgentHistory";
 import { AgentDiff } from "./AgentDiff";
+import { IsolatedChangeReview } from "./IsolatedChangeReview";
 import { PanelResizer } from "./PanelResizer";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowDown,
   ArrowUpRight,
@@ -91,7 +92,7 @@ function saveAgentAuxMap<T>(key: string, map: Map<string, T>) {
 }
 
 function makeSessionId(): string {
-  return `sess-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  return `sess-${crypto.randomUUID()}`;
 }
 
 function normWs(p: string): string {
@@ -156,7 +157,7 @@ function saveStoredProjects(list: string[], storageKey = "loors_agent_projects")
 
 
 
-export function AgentWorkspaceView() {
+export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode } = {}) {
   const { locale, t } = useI18n();
   const nodes = useGraphStore((s) => s.nodes);
   const selectedBackend = useGraphStore((s) => s.selectedBackend);
@@ -232,7 +233,7 @@ export function AgentWorkspaceView() {
   const [artifactExpanded, setArtifactExpanded] = useState(false);
   const [confirmRemoveProj, setConfirmRemoveProj] = useState<string | null>(null);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
-  const [stagingFiles, setStagingFiles] = useState(false);
+  const [stagingBySession, setStagingBySession] = useState<Record<string, number>>({});
   const [skills, setSkills] = useState<SkillSummary[]>([]);
   const [session, setSession] = useState<AgentSession>(() => ({
     id: makeSessionId(),
@@ -253,6 +254,7 @@ export function AgentWorkspaceView() {
     updatedAt: Math.floor(Date.now() / 1000),
   }));
 
+  const stagingFiles = (stagingBySession[session.id] ?? 0) > 0;
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
   const [input, setInput] = useState("");
   const [workMode, setWorkMode] = useState<"chat" | "plan" | "agent">("agent");
@@ -350,6 +352,7 @@ export function AgentWorkspaceView() {
   const [renamingDraft, setRenamingDraft] = useState("");
   const [savedShots, setSavedShots] = useState<Record<string, string>>({});
   type PermissionRequest = {
+    requestId: string;
     callId: string;
     toolName: string;
     summary: string;
@@ -381,9 +384,12 @@ export function AgentWorkspaceView() {
   const sessionRef = useRef(session);
   sessionRef.current = session;
   const pausedQueues = useRef(new Set<string>());
+  const dispatchingQueues = useRef(new Set<string>());
   const completedTurns = useRef(new Map<string, AgentSession>());
   const turnErrors = useRef(new Map<string, string>());
   const drafts = useRef(new Map<string, { text: string; attachments: string[] }>());
+  const pendingSaves = useRef(new Map<string, Promise<AgentSession>>());
+  const deletedSessions = useRef(new Set<string>());
   if (input || pendingAttachments.length) drafts.current.set(session.id, { text: input, attachments: pendingAttachments });
   else drafts.current.delete(session.id);
   const sessionSelection = useRef(0);
@@ -411,6 +417,13 @@ export function AgentWorkspaceView() {
       setActiveArtifact(artifactsBySession.current.get(next.id) ?? null);
       setArtifactExpanded(false);
       setGpuBusyPrompt(null);
+      setLiveBrowserFrame(null);
+      setSelectedQuestionOpts([]);
+      setCustomQuestionAnswer("");
+      setExpandedThinking({});
+      setExpandedTools({});
+      setCopiedId(null);
+      setError(turnErrors.current.get(next.id) ?? null);
     }
     activeSessionIdRef.current = next.id;
     sessionRef.current = next;
@@ -446,8 +459,16 @@ export function AgentWorkspaceView() {
           }
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (request === sessionRefresh.current) setError(String(err));
+      });
   }, [registerProject]);
+
+  // Settings can import conversations while this view stays mounted.
+  useEffect(() => {
+    window.addEventListener("loors:sessions-changed", refreshSessions);
+    return () => window.removeEventListener("loors:sessions-changed", refreshSessions);
+  }, [refreshSessions]);
 
   const [cloudProviders, setCloudProviders] = useState<CloudProviderConfig[]>([]);
   const [autoInstallingRt, setAutoInstallingRt] = useState(false);
@@ -463,24 +484,20 @@ export function AgentWorkspaceView() {
     invoke<LocalModelFile[]>("scan_local_models")
       .then((list) => {
         const mainModels = list.filter(
-          (m) => !m.name.toLowerCase().includes("mmproj")
+          (m) => !parseGgufMetadata(m.path, undefined, m.architecture).isMmproj
         );
         setLocalModels(mainModels);
         setSession((prev) => {
+          // A global loaded model is only a default for an unconfigured chat.
+          if (prev.modelPath || runningTurns.current.has(prev.id)) return prev;
           if (activeModelPath && isCloudModelPath(activeModelPath)) {
             return { ...prev, modelPath: activeModelPath };
-          }
-          if (prev.modelPath && isCloudModelPath(prev.modelPath)) {
-            return prev;
           }
           if (
             activeModelPath &&
             mainModels.some((m) => m.path === activeModelPath)
           ) {
             return { ...prev, modelPath: activeModelPath };
-          }
-          if (prev.modelPath && mainModels.some((m) => m.path === prev.modelPath)) {
-            return prev;
           }
           const preferred =
             mainModels.find((m) => m.path === defaultHarnessModel)?.path ??
@@ -519,7 +536,7 @@ export function AgentWorkspaceView() {
       });
       const hw = await invoke<HardwareProfile>("detect_hardware");
       const targetBackend = hw.recommended_backend || "cpu";
-      await invoke("install_runtime", { backend: targetBackend });
+      await invoke("install_runtime", { backend: targetBackend, locale });
       const snap = await invoke<RuntimeStatusSnapshot>("get_runtime_status");
       setInstalledBackends((snap.installed ?? []).map((r) => r.backend));
       setSelectedBackend(targetBackend);
@@ -527,13 +544,13 @@ export function AgentWorkspaceView() {
       setError(
         typeof err === "string"
           ? err
-          : "No se pudo instalar llama.cpp automáticamente."
+           : (locale === "es" ? "No se pudo instalar llama.cpp automáticamente." : "Could not install llama.cpp automatically.")
       );
     } finally {
       if (unlisten) unlisten();
       setAutoInstallingRt(false);
     }
-  }, [autoInstallingRt, setSelectedBackend]);
+  }, [autoInstallingRt, setSelectedBackend, locale]);
 
   const [installedBackends, setInstalledBackends] = useState<RuntimeBackendKind[]>([]);
   const [setupChecked, setSetupChecked] = useState(false);
@@ -569,15 +586,6 @@ export function AgentWorkspaceView() {
       registerProject(defaultHarnessWorkspace);
     }
   }, [defaultHarnessWorkspace, registerProject]);
-
-  useEffect(() => {
-    if (!activeModelPath) return;
-    setSession((prev) =>
-      prev.modelPath === activeModelPath
-        ? prev
-        : { ...prev, modelPath: activeModelPath }
-    );
-  }, [activeModelPath]);
 
   useEffect(() => {
     const modelPath = session.modelPath;
@@ -659,7 +667,8 @@ export function AgentWorkspaceView() {
       session.modelPath
         ? parseGgufMetadata(
             session.modelPath,
-            activeLocalFile ? activeLocalFile.size_mb * 1024 * 1024 : undefined
+            activeLocalFile ? activeLocalFile.size_mb * 1024 * 1024 : undefined,
+            activeLocalFile?.architecture
           )
         : null,
     [session.modelPath, activeLocalFile]
@@ -739,6 +748,7 @@ export function AgentWorkspaceView() {
       if (p.type === "permission_requested") {
         setPermissionReq({
           callId: p.call_id,
+          requestId: p.request_id,
           toolName: p.tool_name,
           summary: p.summary,
           preview: p.preview,
@@ -748,6 +758,7 @@ export function AgentWorkspaceView() {
       if (p.type === "question_requested") {
         setPendingQuestion({
           callId: p.call_id,
+          requestId: p.request_id,
           question: p.question,
           options: p.options,
           allowMultiple: p.allow_multiple,
@@ -894,26 +905,49 @@ export function AgentWorkspaceView() {
     }
   }, [session.messages, permissionReq, liveBrowserFrame]);
 
-  const persistSession = useCallback(
-    async (next: AgentSession) => {
-      if (runningTurns.current.has(next.id)) {
-        setError(locale === "es" ? "Espera a que termine la respuesta para guardar los cambios." : "Wait for the response to finish before saving changes.");
-        return;
+  // Serialize full-session writes per ID. Each queued edit inherits the
+  // revision returned by the previous write, never a revision from another chat.
+  const persistSession = useCallback(async (next: AgentSession): Promise<boolean> => {
+    const id = next.id;
+    if (runningTurns.current.has(id) || deletedSessions.current.has(id)) {
+      if (activeSessionIdRef.current === id) setError(locale === "es" ? "Espera a que termine la respuesta para guardar los cambios." : "Wait for the response to finish before saving changes.");
+      return false;
+    }
+    const previous = sessionRef.current;
+    const predecessor = pendingSaves.current.get(id);
+    if (activeSessionIdRef.current === id) {
+      sessionRef.current = next;
+      setSession(next);
+    }
+    const write = (async () => {
+      const base = predecessor ? await predecessor : next;
+      return invoke<AgentSession>("save_agent_session", { session: { ...next, revision: base.revision } });
+    })();
+    pendingSaves.current.set(id, write);
+    try {
+      const saved = await write;
+      if (pendingSaves.current.get(id) === write) {
+        if (activeSessionIdRef.current === id) {
+          sessionRef.current = saved;
+          setSession(saved);
+        }
+        if (completedTurns.current.has(id)) completedTurns.current.set(id, saved);
       }
-      if (activeSessionIdRef.current === next.id) {
-        sessionRef.current = next;
-        setSession(next);
+      refreshSessions();
+      return true;
+    } catch (err) {
+      if (pendingSaves.current.get(id) === write) {
+        const recovered = await invoke<AgentSession>("load_agent_session", { id }).catch(() => previous.id === id ? previous : null);
+        if (pendingSaves.current.get(id) === write && activeSessionIdRef.current === id) {
+          if (recovered) { sessionRef.current = recovered; setSession(recovered); }
+          setError(String(err));
+        }
       }
-      if (completedTurns.current.has(next.id)) completedTurns.current.set(next.id, next);
-      try {
-        await invoke("save_agent_session", { session: next });
-        refreshSessions();
-      } catch (err) {
-        if (activeSessionIdRef.current === next.id) setError(String(err));
-      }
-    },
-    [locale, refreshSessions]
-  );
+      return false;
+    } finally {
+      if (pendingSaves.current.get(id) === write) pendingSaves.current.delete(id);
+    }
+  }, [locale, refreshSessions]);
 
   const togglePinModel = useCallback((modelKey: string) => {
     setPinnedModels((prev) => {
@@ -996,13 +1030,34 @@ export function AgentWorkspaceView() {
     const request = ++sessionSelection.current;
     try {
       const loaded = runningTurns.current.get(id)
-        ?? await invoke<AgentSession>("load_agent_session", { id });
+        ?? await (pendingSaves.current.get(id)?.catch(() => invoke<AgentSession>("load_agent_session", { id })) ?? invoke<AgentSession>("load_agent_session", { id }));
       if (request !== sessionSelection.current) return;
+      if (deletedSessions.current.has(id) || loaded.id !== id) return;
       showSession(runningTurns.current.get(id) ?? loaded);
       setError(turnErrors.current.get(id) ?? null);
       setSelectedQuestionOpts([]);
       setCustomQuestionAnswer("");
       setLiveBrowserFrame(null);
+    } catch (err) {
+      if (request === sessionSelection.current) {
+        const recoverable = sessions.some(s => s.id === id && s.recoveryAvailable);
+        setError(recoverable
+          ? (locale === "es" ? "Historial dañado. Abre el menú de la conversación para recuperar su copia." : "Damaged history. Open the conversation menu to recover its backup.")
+          : String(err));
+      }
+    }
+  };
+
+  const handleRecoverSession = async (id: string) => {
+    setChatMenuId(null);
+    const request = ++sessionSelection.current;
+    try {
+      const recovered = await invoke<AgentSession>("recover_agent_session", { id });
+      refreshSessions();
+      if (request === sessionSelection.current) {
+        showSession(recovered);
+        setError(null);
+      }
     } catch (err) {
       if (request === sessionSelection.current) setError(String(err));
     }
@@ -1010,8 +1065,10 @@ export function AgentWorkspaceView() {
 
   const handleDeleteSession = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
+    if (runningTurns.current.has(id) || pendingSaves.current.has(id)) return;
     try {
       await invoke("delete_agent_session", { id });
+      deletedSessions.current.add(id);
       setSessions((prev) => prev.filter((summary) => summary.id !== id));
       refreshSessions();
       setMessageQueue((prev) => prev.filter((message) => message.sessionId !== id));
@@ -1038,17 +1095,14 @@ export function AgentWorkspaceView() {
 
   const handleTogglePinSession = async (id: string) => {
     setChatMenuId(null);
+    if (runningTurns.current.has(id) || pendingSaves.current.has(id)) return;
     try {
       const target: AgentSession =
         id === session.id
           ? session
           : await invoke<AgentSession>("load_agent_session", { id });
       const updated: AgentSession = { ...target, pinned: !target.pinned };
-      await invoke("save_agent_session", { session: updated });
-      if (id === activeSessionIdRef.current) {
-        showSession(updated);
-      }
-      refreshSessions();
+      await persistSession(updated);
     } catch (err) {
       setError(String(err));
     }
@@ -1063,16 +1117,14 @@ export function AgentWorkspaceView() {
   const handleCommitRenameSession = async (id: string) => {
     const trimmed = renamingDraft.trim();
     setRenamingId(null);
-    if (!trimmed) return;
+    if (!trimmed || runningTurns.current.has(id) || pendingSaves.current.has(id)) return;
     try {
       const target: AgentSession =
         id === session.id
           ? session
           : await invoke<AgentSession>("load_agent_session", { id });
       const updated: AgentSession = { ...target, title: trimmed };
-      await invoke("save_agent_session", { session: updated });
-      if (id === activeSessionIdRef.current) showSession(updated);
-      refreshSessions();
+      await persistSession(updated);
     } catch (err) {
       setError(String(err));
     }
@@ -1106,42 +1158,46 @@ export function AgentWorkspaceView() {
   };
 
   const handlePickWorkspace = async () => {
+    const id = activeSessionIdRef.current;
     try {
       const picked = await invoke<string | null>("pick_folder", {
         initialDir: session.workspace && session.workspace !== "." ? session.workspace : null,
       });
       if (picked) {
         registerProject(picked, true);
-        await persistSession({ ...session, workspace: picked, pinnedFiles: [] });
+        if (activeSessionIdRef.current === id) await persistSession({ ...sessionRef.current, workspace: picked, pinnedFiles: [] });
       }
     } catch (err) {
       setError(String(err));
     }
   };
 
+  const appendAttachments = (id: string, paths: string[]) => {
+    if (!paths.length || deletedSessions.current.has(id)) return;
+    if (activeSessionIdRef.current === id) {
+      setPendingAttachments(prev => [...new Set([...prev, ...paths])]);
+    } else {
+      const draft = drafts.current.get(id) ?? { text: "", attachments: [] };
+      drafts.current.set(id, { ...draft, attachments: [...new Set([...draft.attachments, ...paths])] });
+    }
+  };
   const handlePickAttachFiles = async () => {
+    const id = activeSessionIdRef.current;
     try {
       const picked = await invoke<string[]>("pick_files", {
         initialDir: session.workspace && session.workspace !== "." ? session.workspace : null,
       });
-      if (picked && picked.length > 0) {
-        setPendingAttachments((prev) => {
-          const next = [...prev];
-          for (const p of picked) {
-            if (!next.includes(p)) next.push(p);
-          }
-          return next;
-        });
-      }
+      if (picked) appendAttachments(id, picked);
     } catch (err) {
-      setError(String(err));
+      if (activeSessionIdRef.current === id) setError(String(err));
     }
   };
 
   const stageExternalFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
     if (files.length === 0) return;
-    setStagingFiles(true);
+    const id = activeSessionIdRef.current;
+    setStagingBySession(prev => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }));
     try {
       const added: string[] = [];
       for (const f of files) {
@@ -1157,19 +1213,16 @@ export function AgentWorkspaceView() {
           added.push(stagedPath);
         }
       }
-      if (added.length > 0) {
-        setPendingAttachments((prev) => {
-          const next = [...prev];
-          for (const p of added) {
-            if (!next.includes(p)) next.push(p);
-          }
-          return next;
-        });
-      }
+      appendAttachments(id, added);
     } catch (err) {
-      setError(`Error adjuntando archivo: ${String(err)}`);
+      if (activeSessionIdRef.current === id) setError(String(err));
     } finally {
-      setStagingFiles(false);
+      setStagingBySession(prev => {
+        const next = { ...prev };
+        if ((next[id] ?? 0) <= 1) delete next[id];
+        else next[id]--;
+        return next;
+      });
     }
   };
 
@@ -1203,15 +1256,30 @@ export function AgentWorkspaceView() {
     forceStopHarness = false,
     explicitAttachments?: string[],
     queuedSession?: AgentSession,
+    queuedItem?: QueuedMessageItem & { sessionId: string },
+    retryMessage?: AgentChatMessage,
   ) => {
     const trimmed = promptText.trim();
     const attachmentsToSend = explicitAttachments ?? pendingAttachments;
     if (!trimmed && attachmentsToSend.length === 0) return;
 
-    const curSession = queuedSession ?? sessionRef.current;
+    let curSession = queuedSession ?? sessionRef.current;
     const id = curSession.id;
-    if (!curSession.modelPath) return;
+    const pending = pendingSaves.current.get(id);
+    if (pending) {
+      try { curSession = await pending; } catch { return; }
+      // A newer save may have been queued while awaiting the first one.
+      while (pendingSaves.current.has(id) && pendingSaves.current.get(id) !== pending) {
+        const latest = pendingSaves.current.get(id)!;
+        try { curSession = await latest; } catch { return; }
+        if (pendingSaves.current.get(id) === latest) break;
+      }
+    }
+    if (deletedSessions.current.has(id) || !curSession.modelPath) return;
+    if (!queuedSession && activeSessionIdRef.current !== id) return;
+    if (retryMessage && (curSession.executionCheckpoint || !curSession.messages.some(m => m.id === retryMessage.id && m.role === "user"))) return;
     if (runningTurns.current.has(id)) {
+      if (queuedItem || retryMessage) return;
       setMessageQueue((prev) => [
         ...prev,
         {
@@ -1245,7 +1313,7 @@ export function AgentWorkspaceView() {
     }
 
     const titleFallback =
-      attachmentsToSend[0]?.split(/[\\/]/).pop() ?? "Archivo adjunto";
+      attachmentsToSend[0]?.split(/[\\/]/).pop() ?? (locale === "es" ? "Archivo adjunto" : "Attachment");
     const userMsg: AgentChatMessage = {
       id: `u-${Date.now()}`,
       role: "user",
@@ -1266,7 +1334,7 @@ export function AgentWorkspaceView() {
           curSession.title === "New chat")
           ? (trimmed || titleFallback).slice(0, 46)
           : curSession.title,
-      messages: [...curSession.messages, userMsg],
+      messages: retryMessage ? curSession.messages.slice(0, curSession.messages.findIndex(m => m.id === retryMessage.id) + 1) : [...curSession.messages, userMsg],
       updatedAt: Math.floor(Date.now() / 1000),
     };
 
@@ -1299,9 +1367,17 @@ export function AgentWorkspaceView() {
         overrideCtx: null,
         attachments: attachmentsToSend,
         turnId,
+        retryMessageId: retryMessage?.id ?? null,
+        locale,
       });
       discardBufferedTokens.current(id);
       completedTurns.current.set(id, updated);
+      if (queuedItem) setMessageQueue(prev => prev.filter(item => item.id !== queuedItem.id));
+      // A paused isolated turn requires explicit user continuation. Never
+      // dequeue a message before the backend has accepted the next turn.
+      if (updated.messages[updated.messages.length - 1]?.toolCalls?.some(call => call.status === "pending_review")) {
+        pausedQueues.current.add(id);
+      }
       setSessions((prev) => [summarizeSession(updated), ...prev.filter((summary) => summary.id !== id)]);
       if (activeSessionIdRef.current === id) showSession(updated);
     } catch (err) {
@@ -1310,14 +1386,19 @@ export function AgentWorkspaceView() {
       const persisted = await invoke<AgentSession>("load_agent_session", { id }).catch(() => curSession);
       discardBufferedTokens.current(id);
       completedTurns.current.set(id, persisted);
-      const needsRetry = persisted.messages.length === curSession.messages.length;
-      if (needsRetry && !drafts.current.has(id)) {
+      // A revision change alone does not establish that our prompt was accepted.
+      const accepted = persisted.messages[curSession.messages.length];
+      const expectedContent = trimmed.replace(/^\/(chat|plan|agent)\s*/i, "").trim();
+      const needsRetry = !accepted || accepted.role !== "user" || accepted.content !== expectedContent ||
+        JSON.stringify(accepted.attachments ?? []) !== JSON.stringify(attachmentsToSend);
+      if (queuedItem && !needsRetry) setMessageQueue(prev => prev.filter(item => item.id !== queuedItem.id));
+      if (needsRetry && !queuedItem && !retryMessage && !drafts.current.has(id)) {
         drafts.current.set(id, { text: trimmed, attachments: attachmentsToSend });
       }
       if (activeSessionIdRef.current === id) {
         showSession(persisted);
         const draft = drafts.current.get(id);
-        if (needsRetry && draft) {
+        if (needsRetry && !queuedItem && !retryMessage && draft) {
           setInput(draft.text);
           setPendingAttachments(draft.attachments);
         }
@@ -1352,8 +1433,9 @@ export function AgentWorkspaceView() {
         if (!next) continue;
         const target = activeSessionIdRef.current === id ? sessionRef.current : completed;
         if (target.id !== id || !target.modelPath) continue;
-        setMessageQueue((prev) => prev.filter((message) => message.id !== next.id));
-        void sendTurn(next.text, false, next.attachments ?? [], target);
+        if (dispatchingQueues.current.has(id)) continue;
+        dispatchingQueues.current.add(id);
+        void sendTurn(next.text, false, next.attachments ?? [], target, next).finally(() => dispatchingQueues.current.delete(id));
       }
     }
   }, [runningSessionIds, queuedMessages]);
@@ -1373,7 +1455,7 @@ export function AgentWorkspaceView() {
     try {
       await invoke("resolve_agent_permission", {
         sessionId: id,
-        decision: { approved, alwaysAllowTool },
+        decision: { approved, alwaysAllowTool, requestId: permissionReq?.requestId },
       });
       if (approved && alwaysAllowTool && permissionReq && id === activeSessionIdRef.current) {
         setSession((prev) => ({
@@ -1391,6 +1473,21 @@ export function AgentWorkspaceView() {
       });
     } catch (err) {
       if (id === activeSessionIdRef.current) setError(String(err));
+    }
+  };
+
+  const answerQuestion = async (id: string, question: PendingAgentQuestion, answers: string[]) => {
+    if (activeSessionIdRef.current !== id) return;
+    try {
+      await invoke("resolve_agent_question", { sessionId: id, decision: { requestId: question.requestId, answers } });
+      setQuestions(prev => {
+        if (prev[id]?.requestId !== question.requestId) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    } catch (err) {
+      if (activeSessionIdRef.current === id) setError(String(err));
     }
   };
 
@@ -1563,7 +1660,10 @@ export function AgentWorkspaceView() {
   const retryUserMessageRef = useRef(sendTurn);
   retryUserMessageRef.current = sendTurn;
   const retryUserMessage = useCallback((msg: AgentChatMessage) => {
-    void retryUserMessageRef.current(msg.content, false, msg.attachments);
+    const current = sessionRef.current;
+    const index = current.messages.findIndex(m => m.id === msg.id && m.role === "user");
+    if (index < 0 || current.executionCheckpoint || current.messages.slice(index + 1).some(m => m.role === "user" || m.toolCalls.length > 0)) return;
+    void retryUserMessageRef.current(msg.content, false, msg.attachments ?? [], undefined, undefined, msg);
   }, []);
   const assistantActions = useRef({ copyText, handleUndoToolCall });
   assistantActions.current = { copyText, handleUndoToolCall };
@@ -1609,9 +1709,9 @@ export function AgentWorkspaceView() {
                       }}
                     >
                       {s.pinned ? (
-                        <Pin size={11} style={{ color: "#a78bfa", flexShrink: 0 }} />
+                        <Pin size={11} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
                       ) : (
-                        <MessageSquare size={12} style={{ color: "#64748b", flexShrink: 0 }} />
+                        <MessageSquare size={12} style={{ color: "var(--subtle)", flexShrink: 0 }} />
                       )}
                       {isRenaming ? (
                         <input
@@ -1660,10 +1760,16 @@ export function AgentWorkspaceView() {
                           className="chat-row-menu"
                           onClick={(e) => e.stopPropagation()}
                         >
+                          {s.recoveryAvailable && (
+                              <button type="button" className="chat-row-menu-item" onClick={() => void handleRecoverSession(s.id)}>
+                                <RefreshCw size={12} />
+                                <span>{locale === "es" ? "Recuperar copia como conversación nueva" : "Recover backup as new conversation"}</span>
+                              </button>
+                            )}
                           <button
                             type="button"
                             className="chat-row-menu-item"
-                            onClick={() => void handleTogglePinSession(s.id)}
+                            disabled={isLive} onClick={() => void handleTogglePinSession(s.id)}
                           >
                             {s.pinned ? <PinOff size={12} /> : <Pin size={12} />}
                             <span>
@@ -1675,7 +1781,7 @@ export function AgentWorkspaceView() {
                           <button
                             type="button"
                             className="chat-row-menu-item"
-                            onClick={() => handleStartRenameSession(s)}
+                            disabled={isLive} onClick={() => handleStartRenameSession(s)}
                           >
                             <Pencil size={12} />
                             <span>{locale === "es" ? "Renombrar" : "Rename"}</span>
@@ -1683,6 +1789,7 @@ export function AgentWorkspaceView() {
                           <button
                             type="button"
                             className="chat-row-menu-item danger"
+                            disabled={isLive}
                             onClick={(e) => {
                               setChatMenuId(null);
                               void handleDeleteSession(e, s.id);
@@ -1706,7 +1813,8 @@ export function AgentWorkspaceView() {
               <button
                 type="button"
                 className="icon-btn"
-                title="Añadir carpeta de proyecto"
+                title={locale === "es" ? "Añadir carpeta de proyecto" : "Add project folder"}
+                aria-label={locale === "es" ? "Añadir carpeta de proyecto" : "Add project folder"}
                 onClick={() => void handleAddProject()}
               >
                 <FolderPlus size={14} />
@@ -1776,7 +1884,8 @@ export function AgentWorkspaceView() {
                         <button
                           type="button"
                           className="icon-btn"
-                          title={`Nueva conversación en ${projName}`}
+                          title={locale === "es" ? `Nueva conversación en ${projName}` : `New conversation in ${projName}`}
+                          aria-label={locale === "es" ? `Nueva conversación en ${projName}` : `New conversation in ${projName}`}
                           onClick={(e) => {
                             e.stopPropagation();
                             handleNewSession(projPath);
@@ -1789,7 +1898,7 @@ export function AgentWorkspaceView() {
                             <button
                               type="button"
                               className="icon-btn danger-hover"
-                              style={{ color: "#f87171" }}
+                              style={{ color: "var(--danger)" }}
                               title={
                                 locale === "es"
                                   ? "Confirmar: quitar proyecto de la lista (no borra archivos en disco)"
@@ -1861,7 +1970,7 @@ export function AgentWorkspaceView() {
                                 }}
                               >
                                 {s.pinned && (
-                                  <Pin size={10} style={{ color: "#a78bfa", flexShrink: 0 }} />
+                                  <Pin size={10} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
                                 )}
                                 {isRenaming ? (
                                   <input
@@ -1910,10 +2019,16 @@ export function AgentWorkspaceView() {
                                     className="chat-row-menu"
                                     onClick={(e) => e.stopPropagation()}
                                   >
+                                    {s.recoveryAvailable && (
+                                        <button type="button" className="chat-row-menu-item" onClick={() => void handleRecoverSession(s.id)}>
+                                          <RefreshCw size={12} />
+                                          <span>{locale === "es" ? "Recuperar copia como conversación nueva" : "Recover backup as new conversation"}</span>
+                                        </button>
+                                      )}
                                     <button
                                       type="button"
                                       className="chat-row-menu-item"
-                                      onClick={() => void handleTogglePinSession(s.id)}
+                                      disabled={isLive} onClick={() => void handleTogglePinSession(s.id)}
                                     >
                                       {s.pinned ? <PinOff size={12} /> : <Pin size={12} />}
                                       <span>
@@ -1925,7 +2040,7 @@ export function AgentWorkspaceView() {
                                     <button
                                       type="button"
                                       className="chat-row-menu-item"
-                                      onClick={() => handleStartRenameSession(s)}
+                                      disabled={isLive} onClick={() => handleStartRenameSession(s)}
                                     >
                                       <Pencil size={12} />
                                       <span>{locale === "es" ? "Renombrar" : "Rename"}</span>
@@ -1934,6 +2049,7 @@ export function AgentWorkspaceView() {
                                       <button
                                         type="button"
                                         className="chat-row-menu-item danger"
+                            disabled={isLive}
                                         onClick={(e) => {
                                           setChatMenuId(null);
                                           void handleDeleteSession(e, s.id);
@@ -2006,11 +2122,12 @@ export function AgentWorkspaceView() {
               className="session-title-input"
               aria-label={locale === "es" ? "Título de la conversación" : "Conversation title"}
               value={displaySessionTitle(session.title, locale)}
-              onChange={(e) => setSession({ ...session, title: e.target.value })}
+              disabled={isCurrentRunning} onChange={(e) => setSession({ ...session, title: e.target.value })}
               onBlur={() => void persistSession(session)}
             />
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <div className="agent-session-actions">
+            {headerExtras}
             <div className="workbench-tab-group">
               <button
                 type="button"
@@ -2097,13 +2214,26 @@ export function AgentWorkspaceView() {
                 </div>
               )}
 
-              <AgentHistory key={session.id} sessionId={session.id} messages={session.messages} running={isCurrentRunning} locale={locale} modelPath={session.modelPath} expandedThinking={expandedThinking} copiedId={copiedId} modelLoadProgress={modelLoadProgress} expandedTools={expandedTools} savedShots={savedShots} onRetry={retryUserMessage} onCopy={assistantCopy} onToggleThinking={assistantToggleThinking} onToggleTool={assistantToggleTool} onUndo={assistantUndo} />
+              <AgentHistory key={`history:${session.id}`} sessionId={session.id} messages={session.messages} running={isCurrentRunning} locale={locale} modelPath={session.modelPath} expandedThinking={expandedThinking} copiedId={copiedId} modelLoadProgress={modelLoadProgress} expandedTools={expandedTools} savedShots={savedShots} onRetry={retryUserMessage} onCopy={assistantCopy} onToggleThinking={assistantToggleThinking} onToggleTool={assistantToggleTool} onUndo={assistantUndo} />
+
+              <IsolatedChangeReview key={`review:${session.id}`} sessionId={session.id} running={isCurrentRunning}
+                awaitingReview={Boolean(session.messages[session.messages.length - 1]?.toolCalls?.some(call => call.status === "pending_review"))}
+                spanish={locale === "es"} onApplied={() => {
+                  void refreshWorkspaceDiff(session.id, session.workspace);
+                }} onContinue={() => {
+                  if (activeSessionIdRef.current !== session.id || runningTurns.current.has(session.id)) return;
+                  // Preserve queued messages; continuation is a separate
+                  // explicit instruction. The backend supplies the receipt.
+                  void sendTurn(session.executionCheckpoint ? "/resume" : (locale === "es"
+                    ? "Continúa tras revisar las propuestas aisladas. Comprueba el estado actual de los archivos."
+                    : "Continue after isolated review. Verify the current state of the files."), false, []);
+                }} />
 
               {/* Interactive Permission Approval Card */}
               {permissionReq && (
                 <div className="permission-card">
                   <div className="permission-head">
-                    <Shield size={16} style={{ color: "#f59e0b" }} />
+                    <Shield size={16} style={{ color: "var(--warning)" }} />
                     <span>
                       {locale === "es" ? "Permiso requerido:" : "Permission required:"} <strong>{permissionReq.toolName}</strong>
                     </span>
@@ -2122,7 +2252,9 @@ export function AgentWorkspaceView() {
                       className="btn-secondary"
                       onClick={() => void handlePermission(true, true)}
                     >
-                      Permitir siempre {permissionReq.toolName} en esta sesión
+                      {locale === "es"
+                        ? `Permitir siempre ${permissionReq.toolName} en esta sesión`
+                        : `Always allow ${permissionReq.toolName} in this session`}
                     </button>
                     <button
                       type="button"
@@ -2136,10 +2268,10 @@ export function AgentWorkspaceView() {
               )}
 
               {gpuBusyPrompt && (
-                <div className="permission-card" style={{ borderColor: "rgba(99,102,241,0.5)" }}>
+                <div className="permission-card" style={{ borderColor: "color-mix(in srgb, var(--accent) 50%, transparent)" }}>
                   <div className="permission-head">
-                    <Zap size={15} style={{ color: "#818cf8" }} />
-                    <span>El Arnés está usando llama-server (GPU) ahora mismo</span>
+                    <Zap size={15} style={{ color: "var(--accent-fg)" }} />
+                    <span>{locale === "es" ? "El arnés está usando llama-server (GPU) ahora mismo" : "A harness is using llama-server (GPU) right now"}</span>
                   </div>
                   <div className="permission-actions">
                     <button
@@ -2147,14 +2279,14 @@ export function AgentWorkspaceView() {
                       className="btn-primary"
                       onClick={() => void sendTurn(gpuBusyPrompt, true)}
                     >
-                      Detener arnés y enviar ahora
+                      {locale === "es" ? "Detener arnés y enviar ahora" : "Stop harness and send now"}
                     </button>
                     <button
                       type="button"
                       className="btn-secondary"
                       onClick={() => setGpuBusyPrompt(null)}
                     >
-                      Esperar
+                      {locale === "es" ? "Esperar" : "Wait"}
                     </button>
                   </div>
                 </div>
@@ -2179,6 +2311,8 @@ export function AgentWorkspaceView() {
               {!isCurrentRunning && turnOutcomes[session.id] && turnOutcomes[session.id].status !== "completed" && (
                 <div className="agent-turn-status" role="status">
                   <strong>{({
+                    needs_input: locale === "es" ? "Necesita información" : "Input required",
+                    blocked: locale === "es" ? "Ejecución bloqueada" : "Blocked",
                     incomplete: locale === "es" ? "Trabajo incompleto" : "Incomplete work",
                     cancelled: locale === "es" ? "Cancelado" : "Cancelled",
                     step_limit: locale === "es" ? "Límite de iteraciones" : "Iteration limit",
@@ -2221,8 +2355,7 @@ export function AgentWorkspaceView() {
                     className="icon-btn"
                     title="Dismiss"
                     onClick={() => {
-                      setPendingQuestion(null);
-                      void invoke("resolve_agent_question", { sessionId: session.id, decision: { answers: [] } });
+                      void answerQuestion(session.id, pendingQuestion, []);
                     }}
                   >
                     <X size={13} />
@@ -2238,8 +2371,7 @@ export function AgentWorkspaceView() {
                         className={selected ? "btn-primary btn-xs" : "btn-secondary btn-xs"}
                         onClick={() => {
                           if (!pendingQuestion.allowMultiple) {
-                            setPendingQuestion(null);
-                            void invoke("resolve_agent_question", { sessionId: session.id, decision: { answers: [opt] } });
+                            void answerQuestion(session.id, pendingQuestion, [opt]);
                           } else {
                             setSelectedQuestionOpts((prev) =>
                               prev.includes(opt) ? prev.filter((x) => x !== opt) : [...prev, opt]
@@ -2264,8 +2396,7 @@ export function AgentWorkspaceView() {
                           ...selectedQuestionOpts,
                           ...(customQuestionAnswer.trim() ? [customQuestionAnswer.trim()] : []),
                         ];
-                        setPendingQuestion(null);
-                        void invoke("resolve_agent_question", { sessionId: session.id, decision: { answers } });
+                        void answerQuestion(session.id, pendingQuestion, answers);
                       }
                     }}
                     style={{ flex: 1, fontSize: 12, padding: "5px 8px", borderRadius: 6, background: "var(--bg-surface-2)", border: "1px solid var(--border-subtle)", color: "var(--text-primary)" }}
@@ -2279,8 +2410,7 @@ export function AgentWorkspaceView() {
                         ...selectedQuestionOpts,
                         ...(customQuestionAnswer.trim() ? [customQuestionAnswer.trim()] : []),
                       ];
-                      setPendingQuestion(null);
-                      void invoke("resolve_agent_question", { sessionId: session.id, decision: { answers } });
+                      void answerQuestion(session.id, pendingQuestion, answers);
                     }}
                   >
                     Send
@@ -2327,7 +2457,7 @@ export function AgentWorkspaceView() {
                     >
                       {copiedId === "artifact-copy" ? (
                         <>
-                          <Check size={12} style={{ color: "#34d399" }} />
+                          <Check size={12} style={{ color: "var(--success)" }} />
                           <span>{locale === "es" ? "Copiado" : "Copied"}</span>
                         </>
                       ) : (
@@ -2421,7 +2551,7 @@ export function AgentWorkspaceView() {
                             color: done
                               ? "var(--text-muted)"
                               : failed
-                                ? "#f87171"
+                                ? "var(--danger)"
                                 : active
                                   ? "var(--text-primary)"
                                   : "var(--text-secondary)",
@@ -2434,11 +2564,11 @@ export function AgentWorkspaceView() {
                               display: "inline-flex",
                               justifyContent: "center",
                               color: done
-                                ? "#4ade80"
+                                ? "var(--success)"
                                 : active
-                                  ? "#a78bfa"
+                                  ? "var(--accent-fg)"
                                   : failed
-                                    ? "#f87171"
+                                    ? "var(--danger)"
                                     : "var(--text-muted)",
                               fontWeight: 700,
                             }}
@@ -2467,8 +2597,9 @@ export function AgentWorkspaceView() {
                   if (!next) return;
                   const target = sessionRef.current;
                   if (target.id !== id || !target.modelPath) return;
-                  setMessageQueue(prev => prev.filter(item => item.id !== next.id));
-                  void sendTurn(next.text, false, next.attachments ?? [], target);
+                  if (dispatchingQueues.current.has(id)) return;
+                  dispatchingQueues.current.add(id);
+                  void sendTurn(next.text, false, next.attachments ?? [], target, next).finally(() => dispatchingQueues.current.delete(id));
                 }}
               />
               <AgentComposerAttachments pendingAttachments={pendingAttachments} pinnedFiles={session.pinnedFiles} stagingFiles={!!stagingFiles} locale={locale} onRemove={att => setPendingAttachments(prev => prev.filter(x => x !== att))} onUnpin={rel => void togglePinFile(rel)} />
@@ -2569,7 +2700,7 @@ export function AgentWorkspaceView() {
                       <div className="model-popover">
                         <AgentModelSearch query={modelPickerQuery} onQuery={setModelPickerQuery} hiddenCount={hiddenModels.length} showHidden={showHiddenModels} onToggleHidden={() => setShowHiddenModels(v => !v)} onClose={() => setModelPickerOpen(false)} label={t("agent.searchModel")} locale={locale} />
 
-                        <AgentModelList modelPath={session.modelPath} cloudProviders={cloudProviders} localModels={localModels} groupedPickerModels={groupedPickerModels} modelPickerQuery={modelPickerQuery} pinnedModels={pinnedModels} hiddenModels={hiddenModels} showHiddenModels={showHiddenModels} collapsedModelGroups={collapsedModelGroups} locale={locale} onSelect={path => { setActiveModelPath(path); void persistSession({ ...sessionRef.current, modelPath: path }); setModelPickerOpen(false); }} onToggleGroup={key => setCollapsedModelGroups(prev => ({ ...prev, [key]: !prev[key] }))} togglePinModel={togglePinModel} toggleHideModel={toggleHideModel} />
+                        <AgentModelList modelPath={session.modelPath} cloudProviders={cloudProviders} localModels={localModels} groupedPickerModels={groupedPickerModels} modelPickerQuery={modelPickerQuery} pinnedModels={pinnedModels} hiddenModels={hiddenModels} showHiddenModels={showHiddenModels} collapsedModelGroups={collapsedModelGroups} locale={locale} onSelect={path => { if (runningTurns.current.has(session.id)) return; void persistSession({ ...sessionRef.current, modelPath: path }).then(saved => { if (saved && activeSessionIdRef.current === session.id && sessionRef.current.modelPath === path) setActiveModelPath(path); }); setModelPickerOpen(false); }} onToggleGroup={key => setCollapsedModelGroups(prev => ({ ...prev, [key]: !prev[key] }))} togglePinModel={togglePinModel} toggleHideModel={toggleHideModel} />
 
                         <div className="model-pop-runtime-bar">
                           <span className="model-pop-runtime-label">Runtime</span>
@@ -2649,21 +2780,12 @@ export function AgentWorkspaceView() {
                       void persistSession({ ...session, reasoningEffort: next })
                     }
                   />
-                </div>
-
-                <div className="composer-right">
-                  <AgentComposerActions running={isCurrentRunning} hasContent={Boolean(input.trim() || pendingAttachments.length)} hasModel={Boolean(session.modelPath)} locale={locale} onStop={() => void handleStop()} onSend={() => void sendTurn(composerPrompt())} />
-                </div>
-              </div>
-            </div>
-
-            <div className="composer-env-bar">
-              <div className="composer-env-left">
+                <span className="composer-divider" aria-hidden="true" />
                 <div className="effort-pop-wrap" ref={wsMenuRef}>
                   <button
                     type="button"
                     className={`composer-env-pill ${!session.workspace || session.workspace === "." ? "is-none" : ""}`}
-                    title={session.workspace || "Sin proyecto enlazado"}
+                    title={session.workspace || (locale === "es" ? "Sin proyecto enlazado" : "No linked project")}
                     onClick={() => setWsMenuOpen((v) => !v)}
                   >
                     <Folder size={12} />
@@ -2698,7 +2820,7 @@ export function AgentWorkspaceView() {
                           </span>
                         </div>
                         {(!session.workspace || session.workspace === ".") && (
-                          <Check size={12} style={{ color: "#c084fc", flexShrink: 0 }} />
+                          <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
                         )}
                       </button>
                       {projects.map((p) => {
@@ -2720,7 +2842,7 @@ export function AgentWorkspaceView() {
                               <span className="effort-pop-item-label truncate-text">{name}</span>
                             </div>
                             {active && (
-                              <Check size={12} style={{ color: "#c084fc", flexShrink: 0 }} />
+                              <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
                             )}
                           </button>
                         );
@@ -2735,7 +2857,7 @@ export function AgentWorkspaceView() {
                         }}
                       >
                         <div className="effort-pop-item-text">
-                          <span className="effort-pop-item-label" style={{ color: "#a78bfa" }}>
+                          <span className="effort-pop-item-label" style={{ color: "var(--accent-fg)" }}>
                             {locale === "es"
                               ? "+ Elegir otra carpeta…"
                               : "+ Choose another folder…"}
@@ -2789,9 +2911,9 @@ export function AgentWorkspaceView() {
                 <div className="effort-pop-wrap" ref={permMenuRef}>
                   <AgentPermissionPicker mode={session.permissionMode} permMenuOpen={permMenuOpen} onToggle={() => { setWorkModeMenuOpen(false); setPermMenuOpen(v => !v); }} onSelect={mode => { setPermMenuOpen(false); void persistSession({ ...sessionRef.current, permissionMode: mode }); }} />
                 </div>
-              </div>
+                </div>
 
-              <div className="composer-env-right">
+                <div className="composer-right">
                 <div className="composer-model-wrap" ref={compactPopoverRef}>
                   <button
                     type="button"
@@ -2932,8 +3054,11 @@ export function AgentWorkspaceView() {
                     </div>
                   )}
                 </div>
+                  <AgentComposerActions running={isCurrentRunning} hasContent={Boolean(input.trim() || pendingAttachments.length)} hasModel={Boolean(session.modelPath)} locale={locale} onStop={() => void handleStop()} onSend={() => void sendTurn(composerPrompt())} />
+                </div>
               </div>
             </div>
+
           </div>
           </div>
 
@@ -3007,7 +3132,7 @@ export function AgentWorkspaceView() {
                           className="btn-mini"
                           onClick={() => setSelectedPreviewFile(null)}
                         >
-                          ← Volver al árbol
+                          ← {locale === "es" ? "Volver al árbol" : "Back to file tree"}
                         </button>
                         <span className="truncate-text" style={{ flex: 1, fontSize: 11.5, fontWeight: 600 }}>
                           {selectedPreviewFile}
@@ -3016,7 +3141,7 @@ export function AgentWorkspaceView() {
                           type="button"
                           className={`btn-mini ${session.pinnedFiles.includes(selectedPreviewFile) ? "btn-active" : ""}`}
                           onClick={() => togglePinFile(selectedPreviewFile)}
-                          title="Fijar archivo al contexto del chat"
+                          title={locale === "es" ? "Fijar archivo al contexto del chat" : "Pin file to chat context"}
                         >
                           <Pin size={11} />
                           <span>
@@ -3036,7 +3161,7 @@ export function AgentWorkspaceView() {
                         </div>
                       ) : workspaceFiles.length === 0 ? (
                         <div className="muted-empty" style={{ padding: 14 }}>
-                          Sin archivos que coincidan.
+                          {locale === "es" ? "Sin archivos que coincidan." : "No matching files."}
                         </div>
                       ) : (
                         <WorkspaceFileTree
@@ -3157,7 +3282,7 @@ export function AgentWorkspaceView() {
               </div>
 
               <div className="onboarding-card" style={{ border: "none", padding: 0, background: "transparent", width: "100%", maxWidth: "none", gap: 8 }}>
-                <div style={{ fontSize: 10.5, fontWeight: 600, color: "#71717a", textTransform: "uppercase", letterSpacing: "0.06em" }}>
+                <div style={{ fontSize: 10.5, fontWeight: 600, color: "var(--subtle)", textTransform: "uppercase", letterSpacing: "0.06em" }}>
                   {t("onboarding.optA")}
                 </div>
 
@@ -3227,7 +3352,7 @@ export function AgentWorkspaceView() {
                   </div>
                 </button>
 
-                <div style={{ fontSize: 10.5, fontWeight: 600, color: "#71717a", textTransform: "uppercase", letterSpacing: "0.06em", marginTop: 8 }}>
+                <div style={{ fontSize: 10.5, fontWeight: 600, color: "var(--subtle)", textTransform: "uppercase", letterSpacing: "0.06em", marginTop: 8 }}>
                   {t("onboarding.optB")}
                 </div>
 

@@ -3,7 +3,6 @@ import {
   ChevronDown,
   ChevronRight,
   Pencil,
-  Plus,
   Search,
   Trash2,
   Wrench,
@@ -69,7 +68,7 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
   const { locale, t } = useI18n();
   const nodes = useGraphStore((s) => s.nodes);
   const setRightPanelTab = useGraphStore((s) => s.setRightPanelTab);
-  const addNode = useGraphStore((s) => s.addNode);
+  const addNodeConnected = useGraphStore((s) => s.addNodeConnected);
   const customNodes = useGraphStore((s) => s.customNodes);
   const setCustomNodes = useGraphStore((s) => s.setCustomNodes);
   const addCustomNodeToCanvas = useGraphStore((s) => s.addCustomNodeToCanvas);
@@ -160,7 +159,7 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
               <span className="palette-count">{matched.length}</span>
             </button>
             {!isCollapsed && (
-              <div className="palette-list">
+              <div className="palette-grid">
                 {matched.map((kind) => {
                   const bp = NODE_BLUEPRINTS[kind];
                   return (
@@ -172,18 +171,18 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
                         e.dataTransfer.setData("application/loors-node-kind", kind);
                         e.dataTransfer.effectAllowed = "move";
                       }}
-                      className="palette-item compact-row"
-                      title={`${getNodeDescription(kind, locale)}\n(${locale === "es" ? "Haz clic o arrastra al lienzo" : "Click or drag to canvas"})`}
+                      className="palette-tile"
+                      style={{ "--tile-accent": bp.accent } as React.CSSProperties}
+                      title={`${getNodeDescription(kind, locale)}\n(${locale === "es" ? "Clic: se añade tras el paso seleccionado · o arrástralo al lienzo" : "Click: added after the selected step · or drag it onto the canvas"})`}
                       onClick={() => {
-                        addNode(kind);
+                        addNodeConnected(kind);
                         setRightPanelTab("inspector");
                       }}
                     >
-                      <span className="palette-node-icon" style={{ color: bp.accent }}>
+                      <span className="palette-tile-icon" aria-hidden="true">
                         <NodeIcon kind={kind} />
                       </span>
-                      <span className="palette-name">{getNodeLabel(kind, locale)}</span>
-                      <Plus size={12} className="palette-plus" />
+                      <span className="palette-tile-name">{getNodeLabel(kind, locale)}</span>
                     </button>
                   );
                 })}
@@ -247,7 +246,8 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
                 <button
                   type="button"
                   className="icon-btn"
-                  title="Editar nodo custom"
+                  title={locale === "es" ? "Editar nodo personalizado" : "Edit custom node"}
+                  aria-label={locale === "es" ? "Editar nodo personalizado" : "Edit custom node"}
                   onClick={(e) => {
                     e.stopPropagation();
                     setEditingCustomNode(def);
@@ -259,7 +259,8 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
                 <button
                   type="button"
                   className="icon-btn danger"
-                  title="Eliminar nodo custom"
+                  title={locale === "es" ? "Eliminar nodo personalizado" : "Delete custom node"}
+                  aria-label={locale === "es" ? "Eliminar nodo personalizado" : "Delete custom node"}
                   onClick={(e) => handleDeleteCustom(e, def.id)}
                 >
                   <Trash2 size={12} />

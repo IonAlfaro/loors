@@ -1,12 +1,18 @@
+import { isLocalProjector } from "../types/graph";
 ﻿import { useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
+  ArrowUpRight,
   Check,
+  CircleAlert,
   ChevronUp,
   Cloud,
   FolderPlus,
+  ListChecks,
   Paperclip,
+  PencilLine,
   RefreshCw,
+  Sparkles,
   Square,
   Trash2,
   Undo2,
@@ -155,6 +161,8 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
   const exportWorkflow = useGraphStore((s) => s.exportWorkflow);
   const architectSeedPrompt = useGraphStore((s) => s.architectSeedPrompt);
   const setArchitectSeedPrompt = useGraphStore((s) => s.setArchitectSeedPrompt);
+  const architectSeedAutoSend = useGraphStore((s) => s.architectSeedAutoSend);
+  const sendPromptRef = useRef<((text: string) => Promise<void>) | null>(null);
   const modelLoadProgress = useGraphStore((s) => s.modelLoadProgress);
   const globalActiveModelPath = useGraphStore((s) => s.activeModelPath);
   const setGlobalActiveModelPath = useGraphStore((s) => s.setActiveModelPath);
@@ -243,16 +251,21 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
 
   useEffect(() => {
     if (!open || !architectSeedPrompt) return;
-    setInput(architectSeedPrompt);
+    const seed = architectSeedPrompt;
     setArchitectSeedPrompt(null);
+    if (architectSeedAutoSend && sendPromptRef.current) {
+      void sendPromptRef.current(seed);
+      return;
+    }
+    setInput(seed);
     setTimeout(() => inputRef.current?.focus(), 40);
-  }, [open, architectSeedPrompt, setArchitectSeedPrompt]);
+  }, [open, architectSeedPrompt, architectSeedAutoSend, setArchitectSeedPrompt]);
 
   useEffect(() => {
     if (!open) return;
     const refresh = () => {
       invoke<LocalModelFile[]>("scan_local_models")
-        .then(setLocalModels)
+        .then((list) => setLocalModels(list.filter((m) => !isLocalProjector(m))))
         .catch(() => {});
       invoke<CloudProviderConfig[]>("get_cloud_providers")
         .then(setCloudProviders)
@@ -352,7 +365,7 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
         setPendingAttachments((prev) => Array.from(new Set([...prev, ...stagedPaths])));
       }
     } catch (err) {
-      setError(`Error adjuntando archivo: ${String(err)}`);
+      setError(locale === "es" ? `Error adjuntando archivo: ${String(err)}` : `Couldn't attach the file: ${String(err)}`);
     } finally {
       setStagingFiles(false);
     }
@@ -475,7 +488,7 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
               id: `a-${Date.now()}`,
               tabId,
               role: "assistant",
-              content: "Generación detenida por el usuario.",
+              content: locale === "es" ? "Generación detenida por el usuario." : "Generation stopped by the user.",
               thinking: streamThinkingRef.current || undefined,
               toolCalls:
                 streamToolsRef.current.length > 0 ? [...streamToolsRef.current] : undefined,
@@ -560,6 +573,9 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
     }
   };
 
+  sendPromptRef.current = (text: string) => sendPrompt(text);
+  const L = (en: string, es: string) => (locale === "es" ? es : en);
+
   if (!open) return null;
 
   const streamThinkOpen = expandedThinking["__stream__"] ?? false;
@@ -614,14 +630,40 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
       >
         {messages.length === 0 && !sending && (
           <div className="architect-welcome">
+            <div className="architect-hero-icon" aria-hidden="true">
+              <Sparkles size={20} />
+            </div>
+            <h3>{L("AI Architect", "Arquitecto IA")}</h3>
+            <p>
+              {L(
+                "Describe what you want and I'll propose changes to this harness. You review them before applying.",
+                "Describe lo que quieres y propondré cambios para este arnés. Tú los revisas antes de aplicarlos.",
+              )}
+            </p>
             <div className="architect-quick">
               {[
-                [locale === "es" ? "Crear un arnés" : "Create a harness", t("architect.p2")],
-                [locale === "es" ? "Revisar este flujo" : "Review this workflow", t("architect.p4")],
-                [locale === "es" ? "Mejorar un nodo" : "Improve a node", locale === "es"
-                  ? "Ayúdame a mejorar un nodo de este arnés. Pregúntame cuál y qué quiero cambiar."
-                  : "Help me improve a node in this harness. Ask which node and what I want to change."],
-              ].map(([label, prompt]) => (
+                {
+                  icon: <Wand2 size={15} />,
+                  label: L("Create a harness", "Crear un arnés"),
+                  hint: L("From a goal, step by step", "A partir de un objetivo, paso a paso"),
+                  prompt: t("architect.p2"),
+                },
+                {
+                  icon: <ListChecks size={15} />,
+                  label: L("Review this workflow", "Revisar este flujo"),
+                  hint: L("Find gaps, loops and risks", "Detecta huecos, bucles y riesgos"),
+                  prompt: t("architect.p4"),
+                },
+                {
+                  icon: <PencilLine size={15} />,
+                  label: L("Improve a node", "Mejorar un nodo"),
+                  hint: L("Prompts, limits and wiring", "Prompts, límites y conexiones"),
+                  prompt: L(
+                    "Help me improve a node in this harness. Ask which node and what I want to change.",
+                    "Ayúdame a mejorar un nodo de este arnés. Pregúntame cuál y qué quiero cambiar.",
+                  ),
+                },
+              ].map(({ icon, label, hint, prompt }) => (
                 <button
                   key={label}
                   type="button"
@@ -631,7 +673,12 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
                     inputRef.current?.focus();
                   }}
                 >
-                  {label}
+                  <span className="architect-quick-icon" aria-hidden="true">{icon}</span>
+                  <span className="architect-quick-text">
+                    <strong>{label}</strong>
+                    <small>{hint}</small>
+                  </span>
+                  <ArrowUpRight size={14} className="architect-quick-arrow" aria-hidden="true" />
                 </button>
               ))}
             </div>
@@ -642,15 +689,12 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
           const thinkOpen = expandedThinking[m.id] ?? false;
           return (
             <div key={m.id} className={`chat-bubble role-${m.role}`}>
-              <div className="chat-role">
-                {m.role === "user"
-                  ? locale === "es"
-                    ? "Tú"
-                    : "You"
-                  : locale === "es"
-                    ? "Arquitecto Loors"
-                    : "Loors Architect"}
-              </div>
+              {m.role !== "user" && (
+                <div className="chat-role">
+                  <span className="architect-avatar" aria-hidden="true"><Sparkles size={11} /></span>
+                  {L("Architect", "Arquitecto")}
+                </div>
+              )}
               {m.attachments && m.attachments.length > 0 && (
                 <div className="user-msg-attachments" style={{ marginBottom: 6 }}>
                   {m.attachments.map((att) => {
@@ -699,6 +743,10 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
               )}
               {m.patch && (
                 <div className="architect-patch-card">
+                  <div className="architect-patch-head">
+                    <Wand2 size={13} aria-hidden="true" />
+                    {L("Proposed changes", "Cambios propuestos")}
+                  </div>
                   {m.patch.summary && (
                     <div className="architect-patch-summary">{m.patch.summary}</div>
                   )}
@@ -804,6 +852,13 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
               )}
               {m.workflow && (
                 <div className="architect-patch-card">
+                  <div className="architect-patch-head">
+                    <Wand2 size={13} aria-hidden="true" />
+                    {L("Proposed harness", "Arnés propuesto")}
+                  </div>
+                  <div className="architect-patch-summary">
+                    <strong>{m.workflow.name}</strong> · {m.workflow.nodes.length} {L("nodes", "nodos")}
+                  </div>
                   <div className="architect-patch-actions">
                     <button
                       type="button"
@@ -813,9 +868,7 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
                     >
                       {m.applied ? <Check size={14} /> : <Wand2 size={14} />}
                       <span>
-                        {locale === "es"
-                          ? `Aplicar "${m.workflow.name}" al Canvas (${m.workflow.nodes.length} nodos)`
-                          : `Apply "${m.workflow.name}" to Canvas (${m.workflow.nodes.length} nodes)`}
+                        {m.applied ? L("Applied to canvas", "Aplicado al lienzo") : L("Apply to canvas", "Aplicar al lienzo")}
                       </span>
                     </button>
                     {m.applied && (
@@ -847,7 +900,8 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
         {sending && sendingTabId.current === activeTabId && (
           <div className="chat-bubble role-assistant">
             <div className="chat-role">
-              {locale === "es" ? "Arquitecto Loors" : "Loors Architect"}
+              <span className="architect-avatar" aria-hidden="true"><Sparkles size={11} /></span>
+              {L("Architect", "Arquitecto")}
             </div>
             {streamThinking && (
               <ThinkingDisclosure
@@ -886,7 +940,7 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
                 ) : (
                   <div className="agent-typing-hint">
                     <RefreshCw size={12} className="spin" />
-                    <span>Preparando respuesta…</span>
+                    <span>{L("Thinking…", "Pensando…")}</span>
                   </div>
                 )
               )
@@ -894,7 +948,12 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
           </div>
         )}
 
-        {error && <div className="hw-error">{error}</div>}
+        {error && (
+          <div className="architect-error" role="alert">
+            <CircleAlert size={15} aria-hidden="true" />
+            <span>{error}</span>
+          </div>
+        )}
       </div>
 
       <MessageQueueTray
@@ -923,7 +982,7 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
                 </span>
                 <button
                   type="button"
-                  title="Quitar adjunto"
+                  title={L("Remove attachment", "Quitar adjunto")}
                   onClick={() =>
                     setPendingAttachments((prev) => prev.filter((x) => x !== att))
                   }
@@ -936,7 +995,7 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
           {stagingFiles && (
             <span className="attachment-chip">
               <RefreshCw size={11} className="spin" />
-              <span>Procesando…</span>
+              <span>{L("Processing…", "Procesando…")}</span>
             </span>
           )}
         </div>
@@ -971,7 +1030,8 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
             <button
               type="button"
               className="composer-icon-pill"
-              title="Adjuntar archivos o imágenes"
+              title={L("Attach files or images", "Adjuntar archivos o imágenes")}
+              aria-label={L("Attach files or images", "Adjuntar archivos o imágenes")}
               onClick={() => void handlePickFiles()}
             >
               <Paperclip size={13} />
@@ -979,22 +1039,23 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
             <button
               type="button"
               className="composer-icon-pill"
-              title="Adjuntar carpeta de proyecto"
+              title={L("Attach a project folder", "Adjuntar carpeta de proyecto")}
+              aria-label={L("Attach a project folder", "Adjuntar carpeta de proyecto")}
               onClick={() => void handlePickFolder()}
             >
-              <FolderPlus size={13} />
+              <FolderPlus size={14} />
             </button>
 
             <div className="composer-model-wrap" ref={modelMenuRef} style={{ minWidth: 0 }}>
               <button
                 type="button"
                 className="effort-pill-btn"
-                title={activeModelPath || "Elegir modelo"}
+                title={activeModelPath || L("Choose model", "Elegir modelo")}
                 onClick={() => setModelMenuOpen((v) => !v)}
                 style={{ maxWidth: 175 }}
               >
                 {activeModelPath.startsWith("cloud::") && (
-                  <Cloud size={11} style={{ color: "#38bdf8", flexShrink: 0 }} />
+                  <Cloud size={11} style={{ color: "var(--info)", flexShrink: 0 }} />
                 )}
                 <span className="truncate-text">
                   {activeModelPath
@@ -1003,7 +1064,7 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
                       : (activeModelPath.split(/[\\/]/).pop() ?? activeModelPath).replace(/\.gguf$/i, "")
                     : t("agent.chooseModel")}
                 </span>
-                <ChevronUp size={11} style={{ color: "#64748b", flexShrink: 0 }} />
+                <ChevronUp size={11} style={{ color: "var(--subtle)", flexShrink: 0 }} />
               </button>
 
               {modelMenuOpen && (
@@ -1035,7 +1096,7 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
                               <div className="effort-pop-item-text">
                                 <span className="effort-pop-item-label truncate-text">{mid}</span>
                               </div>
-                              {active && <Check size={12} style={{ color: "#c084fc", flexShrink: 0 }} />}
+                              {active && <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />}
                             </button>
                           );
                         })}
@@ -1044,7 +1105,7 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
 
                   {localModels.length > 0 && (
                     <div>
-                      <div className="effort-popover-title">Modelos locales (GGUF)</div>
+                      <div className="effort-popover-title">{L("Local models (GGUF)", "Modelos locales (GGUF)")}</div>
                       {localModels.map((m) => {
                         const active = activeModelPath === m.path;
                         return (
@@ -1067,7 +1128,7 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
                                 {(m.size_mb / 1024).toFixed(1)} GB
                               </span>
                             </div>
-                            {active && <Check size={12} style={{ color: "#c084fc", flexShrink: 0 }} />}
+                            {active && <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />}
                           </button>
                         );
                       })}
@@ -1076,8 +1137,8 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
 
                   {localModels.length === 0 &&
                     !cloudProviders.some((p) => p.enabled && p.models.length > 0) && (
-                      <div style={{ padding: "8px 10px", fontSize: 11.5, color: "#94a3b8" }}>
-                        No hay modelos locales ni APIs conectadas.
+                      <div style={{ padding: "8px 10px", fontSize: 11.5, color: "var(--muted)" }}>
+                        {L("No local models or connected APIs.", "No hay modelos locales ni APIs conectadas.")}
                       </div>
                     )}
 
@@ -1095,8 +1156,8 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
                     }}
                   >
                     <div className="effort-pop-item-text">
-                      <span className="effort-pop-item-label" style={{ color: "#38bdf8" }}>
-                        Configurar modelos o APIs…
+                      <span className="effort-pop-item-label" style={{ color: "var(--info)" }}>
+                        {L("Set up models or APIs…", "Configurar modelos o APIs…")}
                       </span>
                     </div>
                   </button>
@@ -1122,7 +1183,8 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
               <button
                 type="button"
                 className="composer-send-btn is-stop"
-                title="Detener generación"
+                title={L("Stop", "Detener")}
+                aria-label={L("Stop", "Detener")}
                 onClick={() => void handleStop()}
               >
                 <Square size={12} fill="currentColor" />
@@ -1132,7 +1194,8 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
               <button
                 type="button"
                 className="composer-send-btn"
-                title={sending ? "Encolar mensaje" : "Enviar"}
+                title={sending ? L("Queue message", "Encolar mensaje") : L("Send", "Enviar")}
+                aria-label={sending ? L("Queue message", "Encolar mensaje") : L("Send", "Enviar")}
                 disabled={!input.trim() && pendingAttachments.length === 0}
                 onClick={() => void sendPrompt(input)}
               >

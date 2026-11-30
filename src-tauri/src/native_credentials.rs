@@ -1,0 +1,95 @@
+//! Shared binary credential operations. Callers own namespaces and policy.
+//! Absence is distinct from failure; no plaintext fallback is permitted.
+#[cfg(target_os = "macos")]
+pub(crate) mod macos {
+    use security_framework::passwords::{get_generic_password, set_generic_password, delete_generic_password};
+
+    pub(crate) fn read(service: &str, account: &str) -> Result<Option<Vec<u8>>, String> {
+        match get_generic_password(service, account) {
+            Ok(bytes) if !bytes.is_empty() && bytes.len() <= 4096 => Ok(Some(bytes)),
+            Ok(_) => Err("Invalid Keychain credential size".into()),
+            Err(error) if error.code() == -25300 => Ok(None),
+            Err(_) => Err("macOS Keychain credential unavailable".into()),
+        }
+    }
+
+    pub(crate) fn write(service: &str, account: &str, bytes: &[u8]) -> Result<(), String> {
+        if bytes.is_empty() || bytes.len() > 4096 { return Err("Invalid Keychain credential size".into()); }
+        set_generic_password(service, account, bytes).map_err(|_| "macOS Keychain rejected credential storage".into())
+    }
+
+    pub(crate) fn remove(service: &str, account: &str) -> Result<(), String> {
+        match delete_generic_password(service, account) {
+            Ok(()) => Ok(()),
+            Err(error) if error.code() == -25300 => Ok(()),
+            Err(_) => Err("macOS credential removal failed".into()),
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) mod windows {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_NOT_FOUND};
+    use windows_sys::Win32::Security::Credentials::{
+        CredReadW, CredWriteW, CredDeleteW, CredFree, CREDENTIALW, CRED_TYPE_GENERIC,
+        CRED_PERSIST_LOCAL_MACHINE, CRED_MAX_CREDENTIAL_BLOB_SIZE,
+    };
+
+    fn wide(target: &str) -> Result<Vec<u16>, String> {
+        if target.is_empty() || target.contains('\0') || target.encode_utf16().count() > 256 {
+            return Err("Invalid Windows credential target".into());
+        }
+        Ok(target.encode_utf16().chain(Some(0)).collect())
+    }
+
+    pub(crate) fn read(target: &str) -> Result<Option<Vec<u8>>, String> {
+        let target = wide(target)?;
+        let mut raw: *mut CREDENTIALW = std::ptr::null_mut();
+        if unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut raw) } == 0 {
+            return if unsafe { GetLastError() } == ERROR_NOT_FOUND { Ok(None) }
+                else { Err("Windows Credential Manager credential unavailable".into()) };
+        }
+        if raw.is_null() { return Err("Invalid native credential".into()); }
+        struct Guard(*mut CREDENTIALW);
+        impl Drop for Guard {
+            fn drop(&mut self) { unsafe { CredFree(self.0.cast()) }; }
+        }
+        let guard = Guard(raw);
+        let credential = unsafe { &*guard.0 };
+        let len = credential.CredentialBlobSize as usize;
+        if credential.Type != CRED_TYPE_GENERIC || len == 0
+            || len > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize || credential.CredentialBlob.is_null() {
+            return Err("Invalid native credential blob".into());
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(credential.CredentialBlob, len) }.to_vec();
+        Ok(Some(bytes))
+    }
+
+    pub(crate) fn write(target: &str, bytes: &[u8]) -> Result<(), String> {
+        if bytes.is_empty() || bytes.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
+            return Err("Credential exceeds Windows Credential Manager limits".into());
+        }
+        let mut target = wide(target)?;
+        let mut username: Vec<u16> = "Loors".encode_utf16().chain(Some(0)).collect();
+        let mut blob = bytes.to_vec();
+        let mut credential: CREDENTIALW = unsafe { std::mem::zeroed() };
+        credential.Type = CRED_TYPE_GENERIC;
+        credential.TargetName = target.as_mut_ptr();
+        credential.UserName = username.as_mut_ptr();
+        credential.CredentialBlobSize = blob.len() as u32;
+        credential.CredentialBlob = blob.as_mut_ptr();
+        credential.Persist = CRED_PERSIST_LOCAL_MACHINE;
+        let ok = unsafe { CredWriteW(&credential, 0) };
+        for byte in &mut blob { unsafe { std::ptr::write_volatile(byte, 0) }; }
+        if ok == 0 { return Err("Windows Credential Manager rejected credential storage".into()); }
+        Ok(())
+    }
+
+    pub(crate) fn remove(target: &str) -> Result<(), String> {
+        let target = wide(target)?;
+        if unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) } != 0
+            || unsafe { GetLastError() } == ERROR_NOT_FOUND {
+            Ok(())
+        } else { Err("Windows credential removal failed".into()) }
+    }
+}

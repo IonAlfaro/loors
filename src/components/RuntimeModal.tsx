@@ -57,7 +57,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
     setError(null);
     setCustomNotice(null);
     try {
-      await invoke("set_custom_runtime_binary", { path: nextPath });
+      await invoke("set_custom_runtime_binary", { path: nextPath, locale });
       setCustomPath(nextPath);
       refreshStatus();
       setCustomNotice(
@@ -132,7 +132,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
     let cancelled = false;
     setUpdates({});
     setUpdateCheck("checking");
-    invoke<Partial<Record<RuntimeBackendKind, string>>>("check_runtime_updates")
+    invoke<Partial<Record<RuntimeBackendKind, string>>>("check_runtime_updates", { locale })
       .then((available) => {
         if (cancelled) return;
         setUpdates(available);
@@ -142,7 +142,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
         if (!cancelled) setUpdateCheck("error");
       });
     return () => { cancelled = true; };
-  }, [open, status]);
+  }, [open, status, locale]);
 
   if (!open) return null;
 
@@ -158,10 +158,10 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
     setError(null);
     setProgress(null);
     try {
-      await invoke("install_runtime", { backend });
+      await invoke("install_runtime", { backend, locale });
       refreshStatus();
     } catch (err) {
-      setError(typeof err === "string" ? err : "Error instalando llama.cpp");
+      setError(typeof err === "string" ? err : (locale === "es" ? "Error instalando llama.cpp" : "Error installing llama.cpp"));
     } finally {
       setDownloading(false);
     }
@@ -169,10 +169,10 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
 
   const handleUninstall = async (backend: RuntimeBackendKind) => {
     try {
-      await invoke("uninstall_runtime", { backend });
+      await invoke("uninstall_runtime", { backend, locale });
       refreshStatus();
     } catch (err) {
-      setError(typeof err === "string" ? err : "Error eliminando runtime");
+      setError(typeof err === "string" ? err : (locale === "es" ? "Error eliminando runtime" : "Error removing runtime"));
     }
   };
 

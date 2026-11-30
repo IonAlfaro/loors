@@ -1,8 +1,9 @@
+use sha2::{Sha256, Digest};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -285,9 +286,58 @@ where
         .as_deref()
         .zip(release.asset_name.as_deref())
         .ok_or_else(|| "No hay un instalador disponible para este sistema.".to_string())?;
-    if !asset_url.starts_with("https://github.com/") {
-        return Err("La URL de descarga debe usar HTTPS.".to_string());
+    // Re-fetch trusted release metadata rather than trusting caller-supplied URLs or hashes.
+    let trusted_repo = option_env!("LOORS_UPDATE_REPO").unwrap_or("IonAlfaro/loors");
+    if !release.repo.eq_ignore_ascii_case(trusted_repo) {
+        return Err("Untrusted update repository".into());
     }
+    let fresh = check_for_updates(Some(trusted_repo.to_string())).await?;
+    if !fresh.update_available || fresh.latest_version != release.latest_version
+        || fresh.asset_url.as_deref() != Some(asset_url)
+        || fresh.asset_name.as_deref() != Some(asset_name) {
+        return Err("Update metadata changed or is invalid".into());
+    }
+    let metadata = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("Loors-Updater")
+        .build().map_err(|e| e.to_string())?
+        .get(format!("https://api.github.com/repos/{trusted_repo}/releases/latest"))
+        .send().await.map_err(|e| e.to_string())?
+        .error_for_status().map_err(|e| e.to_string())?
+        .json::<Value>().await.map_err(|e| e.to_string())?;
+    let tag = metadata.get("tag_name").and_then(Value::as_str).ok_or("Missing release tag")?;
+    if parse_semver(tag)?.to_string() != fresh.latest_version {
+        return Err("Release changed during verification".into());
+    }
+    let asset = metadata.get("assets").and_then(Value::as_array)
+        .and_then(|assets| assets.iter().find(|a| a.get("name").and_then(Value::as_str) == Some(asset_name)
+            && a.get("browser_download_url").and_then(Value::as_str) == Some(asset_url)))
+        .ok_or("Missing trusted release asset")?;
+    let expected_sha256 = asset.get("digest").and_then(Value::as_str)
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("Release asset has no valid SHA-256 digest")?.to_ascii_lowercase();
+    let expected_size = asset.get("size").and_then(Value::as_u64)
+        .filter(|s| *s > 0 && *s <= 2 * 1024 * 1024 * 1024)
+        .ok_or("Invalid installer size")?;
+    if !asset_url.starts_with(&format!("https://github.com/{trusted_repo}/releases/download/")) {
+        return Err("Untrusted installer URL".into());
+    }
+    let signature_url = match update_public_key()? {
+        None => None,
+        Some(_) => {
+            let signature_name = format!("{asset_name}.sig");
+            let url = metadata.get("assets").and_then(Value::as_array)
+                .and_then(|assets| assets.iter().find(|a| a.get("name").and_then(Value::as_str) == Some(signature_name.as_str())))
+                .and_then(|a| a.get("browser_download_url").and_then(Value::as_str))
+                .ok_or("This release has no update signature; refusing to install it")?;
+            if !url.starts_with(&format!("https://github.com/{trusted_repo}/releases/download/")) {
+                return Err("Untrusted update signature URL".into());
+            }
+            Some(url.to_owned())
+        }
+    };
 
     let safe_name: String = asset_name
         .chars()
@@ -331,7 +381,7 @@ where
         .error_for_status()
         .map_err(|e| format!("Error HTTP descargando actualización: {e}"))?;
 
-    let total_bytes = release.asset_size.or_else(|| resp.content_length());
+    let total_bytes = Some(expected_size);
     let mut file = fs::File::create_new(&dest)
         .map_err(|e| format!("No se pudo crear {}: {e}", dest.display()))?;
 
@@ -342,6 +392,9 @@ where
 
     while let Some(chunk_res) = stream.next().await {
         let chunk = chunk_res.map_err(|e| format!("Error leyendo descarga: {e}"))?;
+        if downloaded.saturating_add(chunk.len() as u64) > expected_size {
+            return Err("Installer exceeds trusted size".into());
+        }
         file.write_all(&chunk)
             .map_err(|e| format!("Error escribiendo instalador: {e}"))?;
         downloaded += chunk.len() as u64;
@@ -370,6 +423,22 @@ where
     if downloaded == 0 || total_bytes.is_some_and(|size| size != downloaded) {
         return Err("El tamaño del instalador descargado no coincide con el esperado.".into());
     }
+    
+    let actual_sha256 = compute_sha256(&dest)
+        .map_err(|e| format!("Error calculating installer SHA-256: {e}"))?;
+    if actual_sha256 != expected_sha256 {
+        return Err("Installer SHA-256 verification failed".into());
+    }
+    if let (Some(url), Some(public_key)) = (signature_url, update_public_key()?) {
+        let signature = client.get(&url).send().await
+            .and_then(|response| response.error_for_status())
+            .map_err(|e| format!("Error downloading update signature: {e}"))?
+            .bytes().await
+            .map_err(|e| format!("Error downloading update signature: {e}"))?;
+        let installer = fs::read(&dest).map_err(|e| format!("Error reading installer: {e}"))?;
+        verify_update_signature(&public_key, &installer, &signature)?;
+    }
+
     file.sync_all()
         .map_err(|e| format!("Error guardando el instalador: {e}"))?;
     drop(file);
@@ -386,6 +455,41 @@ where
         directory,
         path: dest,
     })
+}
+
+/// Ed25519 public key (base64, 32 raw bytes) of the release signing key,
+/// embedded at build time. When present, every installer must carry a valid
+/// detached signature: the GitHub digest only proves the download is intact,
+/// not that the release was produced by the project's signing key.
+fn update_public_key() -> Result<Option<[u8; 32]>, String> {
+    let Some(encoded) = option_env!("LOORS_UPDATE_PUBKEY").map(str::trim).filter(|key| !key.is_empty()) else {
+        return Ok(None);
+    };
+    decode_public_key(encoded).map(Some)
+}
+
+fn decode_public_key(encoded: &str) -> Result<[u8; 32], String> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.decode(encoded.trim())
+        .ok().and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+        .ok_or_else(|| "Invalid embedded update public key".to_string())
+}
+
+/// Accept a raw 64-byte signature or its base64 text form.
+fn verify_update_signature(public_key: &[u8; 32], installer: &[u8], signature: &[u8]) -> Result<(), String> {
+    use base64::Engine as _;
+    let raw = if signature.len() == 64 {
+        signature.to_vec()
+    } else {
+        let text = std::str::from_utf8(signature).map_err(|_| "Invalid update signature")?;
+        base64::engine::general_purpose::STANDARD.decode(text.trim()).map_err(|_| "Invalid update signature")?
+    };
+    if raw.len() != 64 {
+        return Err("Invalid update signature".into());
+    }
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public_key)
+        .verify(installer, &raw)
+        .map_err(|_| "Update signature verification failed; the installer was not produced by the Loors release key".into())
 }
 
 pub fn launch_installer(installer_path: &Path) -> Result<bool, String> {
@@ -495,9 +599,54 @@ pub fn launch_installer(installer_path: &Path) -> Result<bool, String> {
     }
 }
 
+/// Calcula el hash SHA-256 de un archivo.
+pub fn compute_sha256(path: &Path) -> Result<String, String> {
+    let mut file = fs::File::open(path)
+        .map_err(|e| format!("No se pudo abrir el archivo para SHA-256: {e}"))?;
+    
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 8192];
+    
+    loop {
+        let bytes_read = file.read(&mut buffer)
+            .map_err(|e| format!("Error leyendo archivo para SHA-256: {e}"))?;
+        if bytes_read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..bytes_read]);
+    }
+    
+    let result = hasher.finalize();
+    Ok(hex::encode(result))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_signatures_must_match_the_release_key_and_installer() {
+        use base64::Engine as _;
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let public_key: [u8; 32] = pair.public_key().as_ref().try_into().unwrap();
+        let installer = b"installer bytes";
+        let signature = pair.sign(installer);
+        // Raw signature, as produced by `openssl pkeyutl -sign -rawin`.
+        assert!(verify_update_signature(&public_key, installer, signature.as_ref()).is_ok());
+        let text = base64::engine::general_purpose::STANDARD.encode(signature.as_ref());
+        assert!(verify_update_signature(&public_key, installer, text.as_bytes()).is_ok());
+        assert!(verify_update_signature(&public_key, b"tampered installer", signature.as_ref()).is_err());
+        let other = Ed25519KeyPair::from_pkcs8(Ed25519KeyPair::generate_pkcs8(&rng).unwrap().as_ref()).unwrap();
+        let other_key: [u8; 32] = other.public_key().as_ref().try_into().unwrap();
+        assert!(verify_update_signature(&other_key, installer, signature.as_ref()).is_err());
+        assert!(verify_update_signature(&public_key, installer, b"short").is_err());
+        let encoded = base64::engine::general_purpose::STANDARD.encode(public_key);
+        assert_eq!(decode_public_key(&encoded).unwrap(), public_key);
+        assert!(decode_public_key("not-a-key").is_err());
+    }
 
     #[test]
     fn selects_unix_installers_by_format_and_architecture() {

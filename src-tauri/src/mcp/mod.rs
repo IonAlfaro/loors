@@ -1,4 +1,7 @@
 use serde::{Deserialize, Serialize};
+use base64::Engine as _;
+use crate::inference::cloud::{keyring_reference_parts, read_bound_native_credential, remove_native_credential, NativeCredentialTransaction, RETAINED_API_KEY};
+
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -6,7 +9,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerConfig {
     pub name: String,
@@ -19,6 +22,19 @@ pub struct McpServerConfig {
     pub allowed_tools: Vec<String>,
 }
 
+impl std::fmt::Debug for McpServerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpServerConfig")
+            .field("name", &self.name)
+            .field("command", &"<redacted>")
+            .field("args", &"<redacted>")
+            .field("env", &"<redacted>")
+            .field("allowed_tools", &self.allowed_tools)
+            .finish()
+    }
+}
+
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpToolInfo {
     pub name: String,
@@ -26,25 +42,73 @@ pub struct McpToolInfo {
     pub input_schema: Value,
 }
 
+// Best-effort cleanup of descendants remaining in the dedicated Unix group.
+// This is lifecycle management, not a sandbox.
+#[cfg(unix)]
+struct McpProcessGroup(Option<u32>);
+
+#[cfg(unix)]
+impl Drop for McpProcessGroup {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0.take() {
+            #[cfg(target_os = "linux")]
+            if let Some(group) = rustix::process::Pid::from_raw(pid as i32) {
+                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+            }
+            #[cfg(target_os = "macos")]
+            if let Ok(group) = i32::try_from(pid) {
+                if group > 0 {
+                    // SAFETY: negative PID targets the dedicated process group.
+                    unsafe { libc::kill(-group, libc::SIGKILL); }
+                }
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let _ = std::process::Command::new("/bin/kill")
+                .args(["-KILL", "--", &format!("-{pid}")])
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
 pub struct McpSession {
+    #[cfg(unix)]
+    process_group: McpProcessGroup,
     pub server_name: String,
     _child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: u64,
+    terminated: bool,
+    request_in_flight: bool,
+    configured_tools: Vec<String>,
+    discovered_tools: std::collections::HashSet<String>,
 }
 
 impl McpSession {
     pub async fn connect(config: &McpServerConfig, workspace: &str) -> Result<Self, String> {
+        if crate::tools::commands::isolated_tools_required() {
+            return Err("MCP server launch disabled by isolated tools policy".into());
+        }
         if config.command.trim().is_empty() {
             return Err(format!("MCP '{}' sin comando configurado.", config.name));
         }
 
         let mut cmd = Command::new(&config.command);
+        // Do not expose application credentials to every configured server.
+        cmd.env_clear();
+        for key in ["PATH", "HOME", "USERPROFILE", "SystemRoot", "WINDIR",
+            "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "APPDATA", "LOCALAPPDATA",
+            "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "PATHEXT", "COMSPEC"] {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
         #[cfg(target_os = "windows")]
         cmd.creation_flags(0x0800_0000);
-        cmd.args(&config.args)
-            .stdin(Stdio::piped())
+        #[cfg(unix)]
+        cmd.process_group(0);
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
@@ -53,17 +117,31 @@ impl McpSession {
             cmd.current_dir(workspace);
         }
 
-        for (k, v) in &config.env {
-            cmd.env(k, expand_env_vars(v));
-        }
+        let credential_config = config.clone();
+        let (arguments, environment) = tokio::task::spawn_blocking(move || {
+            let mut credential_config = credential_config;
+            credential_config.args = resolve_mcp_arguments(&credential_config)?;
+            let mut resolved = HashMap::new();
+            for (key, value) in &credential_config.env {
+                validate_mcp_env(key, value)?;
+                let value = resolve_mcp_env(&credential_config, key, value)?;
+                let expanded = expand_env_vars(&value)?;
+                validate_mcp_env(key, &expanded)?;
+                resolved.insert(key.clone(), expanded);
+            }
+            Ok::<_, String>((credential_config.args, resolved))
+        }).await.map_err(|_| "Cannot resolve MCP credentials")??;
+        cmd.args(arguments).envs(environment);
 
         let mut child = cmd.spawn().map_err(|e| {
             format!(
-                "No se pudo arrancar servidor MCP '{}' ({}): {e}",
-                config.name, config.command
+                "No se pudo arrancar servidor MCP '{}': {e}",
+                config.name
             )
         })?;
 
+        #[cfg(unix)]
+        let process_group = McpProcessGroup(child.id());
         let stdin = child
             .stdin
             .take()
@@ -74,11 +152,17 @@ impl McpSession {
             .ok_or_else(|| "MCP stdout no disponible".to_string())?;
 
         let mut session = Self {
+            #[cfg(unix)]
+            process_group,
             server_name: sanitize_server_name(&config.name),
             _child: child,
             stdin,
             stdout: BufReader::new(stdout),
             next_id: 1,
+            terminated: false,
+            request_in_flight: false,
+            configured_tools: config.allowed_tools.clone(),
+            discovered_tools: std::collections::HashSet::new(),
         };
 
         // MCP JSON-RPC 2.0 initialize handshake
@@ -104,6 +188,7 @@ impl McpSession {
     }
 
     pub async fn list_tools(&mut self, allowlist: &[String]) -> Result<Vec<McpToolInfo>, String> {
+        self.discovered_tools.clear();
         let resp = self.request("tools/list", json!({})).await?;
         let tools_arr = resp
             .get("tools")
@@ -112,10 +197,13 @@ impl McpSession {
             .unwrap_or_default();
 
         let mut tools = Vec::new();
+        if tools_arr.len() > 512 { return Err("MCP tool count exceeds limit".into()); }
         for item in tools_arr {
             let Some(name) = item.get("name").and_then(|v| v.as_str()) else {
                 continue;
             };
+            if name.is_empty() || name.len() > 128 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.') { continue; }
+            if !self.configured_tools.is_empty() && !self.configured_tools.iter().any(|a| a == name) { continue; }
             if !allowlist.is_empty() && !allowlist.iter().any(|a| a == name) {
                 continue;
             }
@@ -128,6 +216,7 @@ impl McpSession {
                 .get("inputSchema")
                 .cloned()
                 .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+            if !self.discovered_tools.insert(name.to_owned()) { continue; }
             tools.push(McpToolInfo {
                 name: name.to_string(),
                 description,
@@ -138,7 +227,14 @@ impl McpSession {
     }
 
     pub async fn call_tool(&mut self, name: &str, arguments: Value) -> Result<String, String> {
-        let resp = self
+        if self.request_in_flight { self.terminate(); }
+        if self.terminated { return Err("MCP session unavailable; previous operation may have executed. Do not retry without verifying its outcome".into()); }
+        if !self.discovered_tools.contains(name) || (!self.configured_tools.is_empty() && !self.configured_tools.iter().any(|a| a == name)) {
+            return Err("MCP tool is not authorized for this session".into());
+        }
+        if !arguments.is_object() { return Err("MCP arguments must be an object".into()); }
+        self.request_in_flight = true;
+        let result = self
             .request(
                 "tools/call",
                 json!({
@@ -146,8 +242,15 @@ impl McpSession {
                     "arguments": arguments
                 }),
             )
-            .await?;
+            .await;
+        self.request_in_flight = false;
+        let resp = result.map_err(|error| {
+            if self.terminated {
+                format!("{error}; operation outcome unknown, verify before retrying")
+            } else { error }
+        })?;
 
+        if resp.get("isError").and_then(Value::as_bool) == Some(true) { return Err("MCP tool reported failure".into()); }
         if let Some(content_arr) = resp.get("content").and_then(|v| v.as_array()) {
             let parts: Vec<String> = content_arr
                 .iter()
@@ -164,79 +267,79 @@ impl McpSession {
         Ok(resp.to_string())
     }
 
-    async fn notify(&mut self, method: &str, params: Value) -> Result<(), String> {
-        let msg = json!({
-            "jsonrpc": "2.0",
-            "method": method,
-            "params": params
-        });
+    async fn send_message(&mut self, msg: Value) -> Result<(), String> {
+        if self.terminated { return Err("MCP session has terminated; reconnect required".into()); }
         let line = format!("{}\n", msg);
-        self.stdin
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|e| format!("Error enviando notificación MCP: {e}"))?;
-        self.stdin
-            .flush()
-            .await
-            .map_err(|e| format!("Error flush MCP: {e}"))?;
-        Ok(())
+        if line.len() > 2 * 1024 * 1024 { return Err("MCP request exceeds size limit".into()); }
+        let result = tokio::time::timeout(Duration::from_secs(10), async {
+            self.stdin.write_all(line.as_bytes()).await?;
+            self.stdin.flush().await
+        }).await;
+        match result {
+            Ok(Ok(())) => Ok(()),
+            _ => {
+                self.terminate();
+                Err("MCP write failed or timed out".into())
+            }
+        }
+    }
+
+    pub(crate) fn abort(&mut self) {
+        self.terminate();
+    }
+
+    fn terminate(&mut self) {
+        if self.terminated { return; }
+        self.terminated = true;
+        self.discovered_tools.clear();
+        #[cfg(unix)]
+        {
+            let group = std::mem::replace(&mut self.process_group, McpProcessGroup(None));
+            drop(group);
+        }
+        let _ = self._child.start_kill();
+    }
+
+    async fn notify(&mut self, method: &str, params: Value) -> Result<(), String> {
+        self.send_message(json!({"jsonrpc":"2.0","method":method,"params":params})).await
     }
 
     async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
         let id = self.next_id;
-        self.next_id += 1;
-
-        let msg = json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params
-        });
-        let line = format!("{}\n", msg);
-        self.stdin
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|e| format!("Error escribiendo petición MCP '{method}': {e}"))?;
-        self.stdin
-            .flush()
-            .await
-            .map_err(|e| format!("Error flush MCP '{method}': {e}"))?;
-
+        self.next_id = self.next_id.checked_add(1).ok_or("MCP request ID exhausted")?;
+        self.send_message(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).await?;
         let read_fut = async {
-            let mut raw = String::new();
+            let mut raw = Vec::new();
+            let mut total = 0usize;
             loop {
+                let buf = self.stdout.fill_buf().await.map_err(|_| "MCP read failed")?;
+                if buf.is_empty() { return Err("MCP stdout closed".into()); }
+                let end = buf.iter().position(|&b| b == b'\n').map(|i| i + 1);
+                let n = end.unwrap_or(buf.len());
+                total = total.saturating_add(n);
+                if n > (2usize * 1024 * 1024).saturating_sub(raw.len()) || total > 8 * 1024 * 1024 {
+                    return Err("MCP response exceeds size limit".into());
+                }
+                raw.extend_from_slice(&buf[..n]);
+                self.stdout.consume(n);
+                if end.is_none() { continue; }
+                let parsed = serde_json::from_slice::<Value>(&raw);
                 raw.clear();
-                let n = self
-                    .stdout
-                    .read_line(&mut raw)
-                    .await
-                    .map_err(|e| format!("Error leyendo stdout MCP: {e}"))?;
-                if n == 0 {
-                    return Err(format!(
-                        "El servidor MCP '{}' cerró stdout inesperadamente.",
-                        self.server_name
-                    ));
-                }
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-                    continue;
-                };
-                if val.get("id").and_then(|v| v.as_u64()) == Some(id) {
-                    if let Some(err) = val.get("error") {
-                        return Err(format!("Error MCP en '{method}': {err}"));
-                    }
-                    return Ok(val.get("result").cloned().unwrap_or(Value::Null));
+                let Ok(val) = parsed else { continue; };
+                if val.get("jsonrpc").and_then(Value::as_str) != Some("2.0") { continue; }
+                if val.get("id").and_then(Value::as_u64) == Some(id) {
+                    if val.get("error").is_some() { return Err("MCP server returned an error".into()); }
+                    return val.get("result").cloned().ok_or_else(|| "Missing MCP result".into());
                 }
             }
         };
-
-        tokio::time::timeout(Duration::from_secs(20), read_fut)
-            .await
-            .map_err(|_| format!("Timeout esperando respuesta MCP para '{method}'."))?
+        match tokio::time::timeout(Duration::from_secs(20), read_fut).await {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(error)) => { self.terminate(); Err(error) }
+            Err(_) => { self.terminate(); Err("MCP response timed out".into()) }
+        }
     }
+
 }
 
 pub fn mcp_prefixed_tool_name(server: &str, tool: &str) -> String {
@@ -262,18 +365,33 @@ pub fn sanitize_server_name(name: &str) -> String {
     }
 }
 
-fn expand_env_vars(input: &str) -> String {
-    let mut out = input.to_string();
-    while let Some(start) = out.find("${") {
-        let Some(rel_end) = out[start + 2..].find('}') else {
-            break;
-        };
-        let end = start + 2 + rel_end;
-        let var_name = &out[start + 2..end];
-        let val = std::env::var(var_name).unwrap_or_default();
-        out.replace_range(start..=end, &val);
+fn expand_env_vars(input: &str) -> Result<String, String> {
+    expand_env_vars_with(input, |name| std::env::var(name).ok())
+}
+
+fn expand_env_vars_with(input: &str, lookup: impl Fn(&str) -> Option<String>) -> Result<String, String> {
+    let mut out = String::new();
+    let mut remaining = input;
+    while let Some(start) = remaining.find("${") {
+        out.push_str(&remaining[..start]);
+        let rest = &remaining[start + 2..];
+        let end = rest.find('}').ok_or("Malformed MCP environment reference")?;
+        let name = &rest[..end];
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Err("Invalid MCP environment reference".into());
+        }
+        let value = lookup(name).ok_or("Configured MCP environment variable is unavailable")?;
+        if value.len() > 4096usize.saturating_sub(out.len()) || value.contains('\0') {
+            return Err("Invalid or oversized MCP environment expansion".into());
+        }
+        out.push_str(&value);
+        remaining = &rest[end + 1..];
     }
-    out
+    out.push_str(remaining);
+    if out.len() > 4096 || out.contains('\0') {
+        return Err("Invalid or oversized MCP environment expansion".into());
+    }
+    Ok(out)
 }
 
 pub async fn probe_mcp_server(
@@ -284,7 +402,7 @@ pub async fn probe_mcp_server(
     session.list_tools(&config.allowed_tools).await
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedMcpServer {
     pub id: String,
@@ -299,6 +417,19 @@ pub struct SavedMcpServer {
     #[serde(default)]
     pub allowed_tools: Vec<String>,
 }
+
+impl std::fmt::Debug for SavedMcpServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SavedMcpServer")
+            .field("name", &self.name)
+            .field("command", &"<redacted>")
+            .field("args", &"<redacted>")
+            .field("env", &"<redacted>")
+            .field("allowed_tools", &self.allowed_tools)
+            .finish()
+    }
+}
+
 
 fn default_true() -> bool {
     true
@@ -323,34 +454,317 @@ fn mcp_servers_path() -> std::path::PathBuf {
         .join("mcp_servers.json")
 }
 
-pub fn load_saved_mcp_servers() -> Vec<SavedMcpServer> {
-    load_mcp_servers_from(&mcp_servers_path())
+static MCP_CONFIG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn mcp_env_binding(config: &McpServerConfig, key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let identity = serde_json::to_vec(&("loors-mcp-env-v1", &config.name, &config.command, &config.args, key))
+        .expect("serializing credential identity");
+    hex::encode(Sha256::digest(identity))
 }
 
-pub fn save_mcp_servers(servers: &[SavedMcpServer]) -> Result<(), String> {
-    save_mcp_servers_to(&mcp_servers_path(), servers)
+// Bind each stored argument to the executable, server name, vector length,
+// and position. Environment bindings continue to use the resolved argument
+// vector so changing an executable argument invalidates retained secrets.
+fn mcp_arg_binding(config: &McpServerConfig, index: usize) -> String {
+    use sha2::{Digest, Sha256};
+    let identity = serde_json::to_vec(&("loors-mcp-arg-v1", &config.name, &config.command, config.args.len(), index))
+        .expect("serializing argument identity");
+    hex::encode(Sha256::digest(identity))
 }
+
+fn resolve_mcp_arguments(config: &McpServerConfig) -> Result<Vec<String>, String> {
+    if config.args.len() > 128 { return Err("Too many MCP arguments".into()); }
+    config.args.iter().enumerate().map(|(index, value)| {
+        if value == RETAINED_API_KEY { return Err("Unresolved MCP argument placeholder".into()); }
+        let decoded = if value.starts_with("keyring:") {
+            let encoded = read_bound_native_credential(&mcp_arg_binding(config, index), value)?;
+            let encoded = encoded.strip_prefix("mcp-arg-v1:").ok_or("Invalid MCP argument format")?;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|_| "Invalid MCP argument encoding")?;
+            String::from_utf8(bytes).map_err(|_| "Invalid MCP argument text")?
+        } else { value.clone() };
+        if decoded.len() > 4096 || decoded.contains('\0') { return Err("Invalid or oversized MCP argument".into()); }
+        Ok(decoded)
+    }).collect()
+}
+
+fn validate_mcp_env(key: &str, value: &str) -> Result<(), String> {
+    if key.is_empty() || key.len() > 256 || key.contains('=') || key.contains('\0')
+        || value.contains('\0') || value.len() > 4096 {
+        return Err("Invalid or oversized MCP environment variable".into());
+    }
+    Ok(())
+}
+
+fn resolve_mcp_env(config: &McpServerConfig, key: &str, value: &str) -> Result<String, String> {
+    if value == RETAINED_API_KEY { return Err("Unresolved MCP credential placeholder".into()); }
+    if value.starts_with("keyring:") {
+        let encoded = read_bound_native_credential(&mcp_env_binding(config, key), value)?;
+        let encoded = encoded.strip_prefix("mcp-v1:").ok_or("Invalid MCP credential format")?;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|_| "Invalid MCP credential encoding")?;
+        let decoded = String::from_utf8(bytes).map_err(|_| "Invalid MCP credential text")?;
+        validate_mcp_env(key, &decoded)?;
+        return Ok(decoded);
+    }
+    Ok(value.to_owned())
+}
+
+fn mcp_native_references(servers: &[SavedMcpServer]) -> std::collections::HashSet<String> {
+    let mut refs = std::collections::HashSet::new();
+    for server in servers {
+        let mut config = server.to_config();
+        for (index, value) in config.args.iter().enumerate() {
+            if keyring_reference_parts(value).is_some_and(|(binding, _)| binding == mcp_arg_binding(&config, index)) {
+                refs.insert(value.clone());
+            }
+        }
+        if let Ok(arguments) = resolve_mcp_arguments(&config) {
+            config.args = arguments;
+            for (key, value) in &server.env {
+                if keyring_reference_parts(value).is_some_and(|(binding, _)| binding == mcp_env_binding(&config, key)) {
+                    refs.insert(value.clone());
+                }
+            }
+        }
+    }
+    refs
+}
+
+pub fn load_saved_mcp_servers() -> Vec<SavedMcpServer> {
+    let path = mcp_servers_path();
+    static LAST_ATTEMPT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    if let Ok(mut last) = LAST_ATTEMPT.try_lock() {
+        if last.is_none_or(|attempt| attempt.elapsed() >= Duration::from_secs(60)) {
+            if let Ok(_guard) = MCP_CONFIG_LOCK.lock() {
+                let old = load_mcp_servers_from(&path);
+                if old.iter().any(|server| server.env.values().chain(server.args.iter()).any(|v| !v.is_empty() && !v.starts_with("keyring:")))
+                    && save_mcp_servers_to(&path, &old).is_err() {
+                        eprintln!("Loors: MCP credential migration failed; previous settings preserved");
+                    }
+                *last = Some(std::time::Instant::now());
+            }
+        }
+    }
+    load_mcp_servers_from(&path)
+}
+
+pub fn public_mcp_servers() -> Vec<SavedMcpServer> {
+    let mut servers = load_saved_mcp_servers();
+    for server in &mut servers {
+        for value in server.env.values_mut() {
+            if !value.is_empty() { *value = RETAINED_API_KEY.into(); }
+        }
+        for arg in &mut server.args { *arg = RETAINED_API_KEY.into(); }
+    }
+    servers
+}
+
+fn restore_mcp_public_config(config: &mut McpServerConfig, old: Option<&SavedMcpServer>) -> Result<(), String> {
+    if config.args.iter().any(|a| a.starts_with("keyring:")) {
+        return Err("Internal MCP argument references cannot be supplied directly".into());
+    }
+    let retains_args = config.args.iter().any(|a| a == RETAINED_API_KEY);
+    let retains_env = config.env.values().any(|v| v == RETAINED_API_KEY);
+    if retains_args || retains_env {
+        let old = old.ok_or("No saved MCP configuration for retained values")?;
+        if old.command != config.command || old.name != config.name {
+            return Err("Re-enter MCP credentials and arguments after changing server identity".into());
+        }
+        if retains_args && config.args.len() != old.args.len() { return Err("Invalid retained MCP arguments".into()); }
+        for (index, arg) in config.args.iter_mut().enumerate() {
+            if arg == RETAINED_API_KEY { *arg = old.args[index].clone(); }
+        }
+        if retains_env && config.args != old.args {
+            return Err("Re-enter MCP credentials after changing arguments".into());
+        }
+        for (key, value) in &mut config.env {
+            if value == RETAINED_API_KEY {
+                *value = old.env.get(key).ok_or("No saved MCP environment value")?.clone();
+            } else if value.starts_with("keyring:") {
+                return Err("Internal credential references cannot be supplied directly".into());
+            }
+        }
+    } else if config.env.values().any(|v| v.starts_with("keyring:")) {
+        return Err("Internal credential references cannot be supplied directly".into());
+    }
+    Ok(())
+}
+
+pub fn save_public_mcp_servers(servers: &[SavedMcpServer]) -> Result<(), String> {
+    let _ = load_saved_mcp_servers();
+    let _guard = MCP_CONFIG_LOCK.lock().map_err(|_| "MCP configuration lock unavailable")?;
+    let path = mcp_servers_path();
+    let old = load_mcp_servers_from(&path);
+    let mut restored = servers.to_vec();
+    let mut ids = std::collections::HashSet::new();
+    for server in &mut restored {
+        if !ids.insert(server.id.clone()) { return Err("Duplicate MCP server ID".into()); }
+        let mut config = server.to_config();
+        restore_mcp_public_config(&mut config, old.iter().find(|entry| entry.id == server.id))?;
+        server.args = config.args;
+        server.env = config.env;
+    }
+    save_mcp_servers_to(&path, &restored)
+}
+
+pub async fn probe_public_mcp_server(mut config: McpServerConfig, workspace: String) -> Result<Vec<McpToolInfo>, String> {
+    let old = tokio::task::spawn_blocking(load_saved_mcp_servers).await.map_err(|_| "Cannot load MCP configuration")?;
+    let mut matches = old.iter().filter(|entry| entry.name == config.name && entry.command == config.command);
+    let first = matches.next();
+    if matches.next().is_some() && (config.args.iter().any(|a| a == RETAINED_API_KEY) || config.env.values().any(|v| v == RETAINED_API_KEY)) {
+        return Err("Ambiguous MCP server identity".into());
+    }
+    restore_mcp_public_config(&mut config, first)?;
+    probe_mcp_server(config, workspace).await
+}
+
+const MAX_MCP_CONFIG_BYTES: usize = 1024 * 1024;
 
 fn load_mcp_servers_from(path: &std::path::Path) -> Vec<SavedMcpServer> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Vec<SavedMcpServer>>(&raw).ok())
-        .unwrap_or_default()
+    use std::io::Read;
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return Vec::new(); };
+    if !meta.is_file() || meta.len() > MAX_MCP_CONFIG_BYTES as u64 { return Vec::new(); }
+    let Ok(file) = std::fs::File::open(path) else { return Vec::new(); };
+    let mut raw = Vec::new();
+    if file.take(MAX_MCP_CONFIG_BYTES as u64 + 1).read_to_end(&mut raw).is_err()
+        || raw.len() > MAX_MCP_CONFIG_BYTES { return Vec::new(); }
+    serde_json::from_slice::<Vec<SavedMcpServer>>(&raw).unwrap_or_default()
 }
 
 fn save_mcp_servers_to(path: &std::path::Path, servers: &[SavedMcpServer]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create MCP config directory: {e}"))?;
+    use std::io::Write;
+    let parent = path.parent().ok_or("Missing MCP config directory")?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => return Err("MCP config must be a regular file".into()),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+        _ => {}
     }
-    let json = serde_json::to_string_pretty(servers)
-        .map_err(|e| format!("Failed to serialize MCP servers: {e}"))?;
-    std::fs::write(path, json).map_err(|e| format!("Failed to save mcp_servers.json: {e}"))
+    let old_refs = mcp_native_references(&load_mcp_servers_from(path));
+    let mut transaction = NativeCredentialTransaction::default();
+    let mut sanitized = servers.to_vec();
+    for server in &mut sanitized {
+        let mut config = server.to_config();
+        let resolved_args = resolve_mcp_arguments(&config)?;
+        for (index, value) in server.args.iter_mut().enumerate() {
+            if value.is_empty() || value.starts_with("keyring:") { continue; }
+            let binding = mcp_arg_binding(&config, index);
+            let encoded = format!("mcp-arg-v1:{}", base64::engine::general_purpose::STANDARD.encode(value.as_bytes()));
+            *value = transaction.store_bound(&binding, &encoded)?;
+        }
+        config.args = resolved_args;
+        for (key, value) in &mut server.env {
+            validate_mcp_env(key, value)?;
+            if value.is_empty() { continue; }
+            let binding = mcp_env_binding(&config, key);
+            if value.starts_with("keyring:") {
+                if !keyring_reference_parts(value).is_some_and(|(actual, _)| actual == binding) {
+                    return Err("MCP credential belongs to another server or environment variable".into());
+                }
+                continue;
+            }
+            if value == RETAINED_API_KEY { return Err("Unresolved MCP credential placeholder".into()); }
+            let encoded = format!("mcp-v1:{}", base64::engine::general_purpose::STANDARD.encode(value.as_bytes()));
+            *value = transaction.store_bound(&binding, &encoded)?;
+        }
+    }
+    let bytes = serde_json::to_vec_pretty(&sanitized).map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_MCP_CONFIG_BYTES { return Err("MCP config exceeds size limit".into()); }
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        temp.as_file().set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    }
+    temp.write_all(&bytes).map_err(|e| e.to_string())?;
+    temp.as_file().sync_all().map_err(|e| e.to_string())?;
+    temp.persist(path).map_err(|e| e.to_string())?;
+    transaction.commit();
+    if path == mcp_servers_path() {
+        // Protect every reference still present in the committed document.
+        // A failed keyring lookup must never make a live credential deletable.
+        let active: std::collections::HashSet<String> = sanitized.iter()
+            .flat_map(|server| server.args.iter().chain(server.env.values()))
+            .filter(|value| keyring_reference_parts(value).is_some())
+            .cloned().collect();
+        for reference in old_refs.difference(&active) {
+            if remove_native_credential(reference).is_err() {
+                eprintln!("Loors: obsolete MCP credential could not be removed");
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn environment_expansion_is_bounded_and_non_recursive() {
+        assert_eq!(expand_env_vars_with("a${TOKEN}b", |_| Some("${OTHER}".into())).unwrap(), "a${OTHER}b");
+        assert!(expand_env_vars_with("${MISSING}", |_| None).is_err());
+        assert!(expand_env_vars_with("${TOKEN", |_| None).is_err());
+        assert!(expand_env_vars_with("${TOKEN}", |_| Some("x".repeat(4097))).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_rejects_symlinks_and_uses_private_permissions() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        save_mcp_servers_to(&path, &[]).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        let link = dir.path().join("link.json");
+        symlink(&path, &link).unwrap();
+        assert!(save_mcp_servers_to(&link, &[]).is_err());
+    }
+
+    #[test]
+    fn mcp_argument_binding_rejects_position_command_and_vector_changes() {
+        let mut config = McpServerConfig {
+            name: "test".into(), command: "npx".into(), args: vec!["a".into(), "b".into()],
+            env: HashMap::new(), allowed_tools: vec![],
+        };
+        let binding = mcp_arg_binding(&config, 0);
+        assert_ne!(binding, mcp_arg_binding(&config, 1));
+        config.command = "python".into();
+        assert_ne!(binding, mcp_arg_binding(&config, 0));
+        config.command = "npx".into();
+        config.args.push("c".into());
+        assert_ne!(binding, mcp_arg_binding(&config, 0));
+        config.args = vec![format!("keyring:loors-v1:{binding}:{}", "a".repeat(32))];
+        assert!(resolve_mcp_arguments(&config).is_err());
+        config.args = vec![RETAINED_API_KEY.into()];
+        assert!(resolve_mcp_arguments(&config).is_err());
+    }
+
+    #[test]
+    fn mcp_binding_changes_with_command_arguments_and_environment_name() {
+        let mut config = McpServerConfig {
+            name: "test".into(), command: "npx".into(), args: vec!["server-a".into()],
+            env: HashMap::new(), allowed_tools: vec![],
+        };
+        let original = mcp_env_binding(&config, "TOKEN");
+        assert_ne!(original, mcp_env_binding(&config, "OTHER"));
+        config.args.push("server-b".into());
+        assert_ne!(original, mcp_env_binding(&config, "TOKEN"));
+        let reference = format!("keyring:loors-v1:{original}:{}", "a".repeat(32));
+        assert!(resolve_mcp_env(&config, "TOKEN", &reference).is_err());
+        assert!(resolve_mcp_env(&config, "TOKEN", RETAINED_API_KEY).is_err());
+    }
+
+    #[test]
+    fn debug_output_does_not_expose_credentials() {
+        let config = McpServerConfig {
+            name: "test".into(), command: "secret-command".into(),
+            args: vec!["secret-argument".into()],
+            env: HashMap::from([("TOKEN".into(), "secret-token".into())]),
+            allowed_tools: vec![],
+        };
+        assert!(!format!("{config:?}").contains("secret-"));
+    }
 
     #[test]
     fn saves_and_loads_mcp_servers() {
@@ -366,7 +780,8 @@ mod tests {
             name: "filesystem".into(),
             enabled: true,
             command: "npx".into(),
-            args: vec!["-y".into(), "@modelcontextprotocol/server-filesystem".into(), ".".into()],
+            // Persistence test must not require a real OS keyring in CI.
+            args: vec![],
             env: HashMap::new(),
             allowed_tools: vec![],
         }];

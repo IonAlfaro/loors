@@ -5,19 +5,41 @@ import {
   Boxes,
   Cloud,
   Cpu,
+  Download,
   Globe,
+  Monitor,
+  Moon,
   PlugZap,
   Settings,
+  Shield,
+  ShieldOff,
+  ShieldCheck,
+  Sun,
+  Upload,
   X,
 } from "lucide-react";
+import { invoke } from "../lib/bridge";
 import { useI18n, type AppLocale } from "../i18n";
 import { useGraphStore } from "../store/useGraphStore";
+import { useTheme, type ThemePreference } from "../lib/theme";
 import { McpSettingsPanel } from "./McpSettingsPanel";
 import { ModelsModal } from "./ModelsModal";
 import { RuntimeModal } from "./RuntimeModal";
 import { UpdateModal, type UpdateCheckResult } from "./UpdateModal";
 
 export type SettingsTab = "general" | "models" | "cloud" | "mcp" | "runtime" | "updates";
+
+type ShellIsolation = "sandbox" | "host" | "strict";
+interface TransferSummary {
+  transferred: number;
+  skipped: number;
+  failed: number;
+}
+interface ShellIsolationState {
+  mode: ShellIsolation;
+  platform: string;
+  overridden: boolean;
+}
 
 interface SettingsModalProps {
   open: boolean;
@@ -40,13 +62,68 @@ export function SettingsModal({
   const settingsLabel = locale === "es" ? "Configuración" : "Settings";
   const autoSaveHarnesses = useGraphStore((s) => s.autoSaveHarnesses);
   const setAutoSaveHarnesses = useGraphStore((s) => s.setAutoSaveHarnesses);
+  const { preference: themePreference, setPreference: setThemePreference } = useTheme();
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [shell, setShell] = useState<ShellIsolationState | null>(null);
+  const [transferBusy, setTransferBusy] = useState(false);
 
   useEffect(() => {
     if (open) {
       setTab(initialTab);
     }
   }, [open, initialTab]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    invoke<ShellIsolationState>("get_shell_isolation")
+      .then((state) => { if (!cancelled) setShell(state); })
+      .catch(() => { if (!cancelled) setShell(null); });
+    return () => { cancelled = true; };
+  }, [open]);
+
+  const exportConversations = async () => {
+    setTransferBusy(true);
+    try {
+      const result = await invoke<{ summary: TransferSummary; path: string } | null>("export_agent_sessions");
+      if (!result) return;
+      const { transferred, failed } = result.summary;
+      onNotice(locale === "es"
+        ? `${transferred} conversaciones exportadas a ${result.path}${failed ? ` (${failed} no se pudieron leer)` : ""}.`
+        : `${transferred} conversations exported to ${result.path}${failed ? ` (${failed} could not be read)` : ""}.`);
+    } catch (err) {
+      onNotice(String(err));
+    } finally {
+      setTransferBusy(false);
+    }
+  };
+
+  const importConversations = async () => {
+    setTransferBusy(true);
+    try {
+      const summary = await invoke<TransferSummary | null>("import_agent_sessions");
+      if (!summary) return;
+      window.dispatchEvent(new Event("loors:sessions-changed"));
+      const parts = [locale === "es" ? `${summary.transferred} conversaciones importadas` : `${summary.transferred} conversations imported`];
+      if (summary.skipped) parts.push(locale === "es" ? `${summary.skipped} ya existían` : `${summary.skipped} already present`);
+      if (summary.failed) parts.push(locale === "es" ? `${summary.failed} con errores` : `${summary.failed} failed`);
+      onNotice(parts.join(", ") + ".");
+    } catch (err) {
+      onNotice(String(err));
+    } finally {
+      setTransferBusy(false);
+    }
+  };
+
+  const changeShellIsolation = (mode: ShellIsolation) => {
+    if (!shell || shell.mode === mode) return;
+    const previous = shell;
+    setShell({ ...shell, mode });
+    invoke("set_shell_isolation", { mode }).catch((err) => {
+      setShell(previous);
+      onNotice(String(err));
+    });
+  };
 
   if (!open) return null;
 
@@ -90,6 +167,40 @@ export function SettingsModal({
       badge: updateInfo?.updateAvailable ? `v${updateInfo.latestVersion}` : undefined,
     },
   ];
+
+  const themes: { id: ThemePreference; label: string; icon: React.ReactNode }[] = [
+    { id: "dark", label: locale === "es" ? "Oscuro" : "Dark", icon: <Moon size={14} /> },
+    { id: "light", label: locale === "es" ? "Claro" : "Light", icon: <Sun size={14} /> },
+    { id: "system", label: locale === "es" ? "Sistema" : "System", icon: <Monitor size={14} /> },
+  ];
+
+  const shellModes: { id: ShellIsolation; label: string; icon: React.ReactNode; description: string }[] = [
+    {
+      id: "sandbox",
+      label: locale === "es" ? "Sandbox (recomendado)" : "Sandbox (recommended)",
+      icon: <ShieldCheck size={14} />,
+      description: locale === "es"
+        ? "Los comandos pueden leer el sistema, usar tus herramientas (cargo, npm, Homebrew…) y la red, pero solo escriben en el proyecto, en temporales y en las cachés de paquetes."
+        : "Commands can read the system, use your toolchains (cargo, npm, Homebrew…) and the network, but only write to the project, temporary files and package caches.",
+    },
+    {
+      id: "host",
+      label: locale === "es" ? "Sin sandbox" : "No sandbox",
+      icon: <ShieldOff size={14} />,
+      description: locale === "es"
+        ? "Los comandos se ejecutan directamente en tu sistema, como en Windows. Máxima compatibilidad; confía en las aprobaciones de cada comando."
+        : "Commands run directly on your system, as on Windows. Maximum compatibility; relies on per-command approvals.",
+    },
+    {
+      id: "strict",
+      label: locale === "es" ? "Estricto" : "Strict",
+      icon: <Shield size={14} />,
+      description: locale === "es"
+        ? "Solo herramientas del sistema, sin red y sin acceso a tu carpeta personal. Muchas herramientas de desarrollo no funcionarán."
+        : "System tools only, no network and no access to your home folder. Many development tools will not work.",
+    },
+  ];
+  const showShellSetting = shell !== null && shell.platform !== "windows";
 
   const languages: { code: AppLocale; label: string }[] = [
     { code: "en", label: "English" },
@@ -177,6 +288,29 @@ export function SettingsModal({
                   </div>
                 </div>
 
+                <div className="settings-group settings-preference-row">
+                  <div id="settings-theme-label" className="settings-group-title">
+                    {locale === "es" ? "Apariencia" : "Appearance"}
+                  </div>
+                  <div className="settings-lang-grid settings-theme-grid" role="group" aria-labelledby="settings-theme-label">
+                    {themes.map((theme) => {
+                      const active = themePreference === theme.id;
+                      return (
+                        <button
+                          key={theme.id}
+                          type="button"
+                          className={`settings-lang-card ${active ? "active" : ""}`}
+                          aria-pressed={active}
+                          onClick={() => setThemePreference(theme.id)}
+                        >
+                          {theme.icon}
+                          {theme.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <div className="settings-group">
                   <div className="settings-group-title">
                     {locale === "es" ? "Guardado de arneses" : "Harness saving"}
@@ -192,6 +326,61 @@ export function SettingsModal({
                       onChange={(event) => setAutoSaveHarnesses(event.target.checked)} />
                   </label>
                 </div>
+
+                <div className="settings-group settings-preference-row">
+                  <div id="settings-history-label" className="settings-group-title">
+                    {locale === "es" ? "Historial de conversaciones" : "Conversation history"}
+                  </div>
+                  <div className="settings-lang-grid" role="group" aria-labelledby="settings-history-label">
+                    <button type="button" className="settings-lang-card" disabled={transferBusy} onClick={() => void exportConversations()}>
+                      <Download size={14} />
+                      {locale === "es" ? "Exportar" : "Export"}
+                    </button>
+                    <button type="button" className="settings-lang-card" disabled={transferBusy} onClick={() => void importConversations()}>
+                      <Upload size={14} />
+                      {locale === "es" ? "Importar" : "Import"}
+                    </button>
+                  </div>
+                  <small style={{ display: "block", marginTop: 8, opacity: 0.75 }}>
+                    {locale === "es"
+                      ? "El historial guardado está cifrado con el llavero de este equipo. Exporta una copia para conservarlo o llevarlo a otro equipo; el archivo exportado no está cifrado, guárdalo en un lugar seguro. Las conversaciones importadas se añaden como nuevas y sin permisos concedidos."
+                      : "Saved history is encrypted with this machine's keyring. Export a copy to keep it or move it to another machine; the exported file is not encrypted, so store it safely. Imported conversations are added as new ones without previously granted permissions."}
+                  </small>
+                </div>
+
+                {showShellSetting && (
+                  <div className="settings-group settings-preference-row">
+                    <div id="settings-shell-label" className="settings-group-title">
+                      {locale === "es" ? "Ejecución de comandos del agente" : "Agent command execution"}
+                    </div>
+                    <div className="settings-lang-grid settings-theme-grid" role="group" aria-labelledby="settings-shell-label">
+                      {shellModes.map((mode) => {
+                        const active = shell.mode === mode.id;
+                        return (
+                          <button
+                            key={mode.id}
+                            type="button"
+                            className={`settings-lang-card ${active ? "active" : ""}`}
+                            aria-pressed={active}
+                            disabled={shell.overridden}
+                            title={mode.description}
+                            onClick={() => changeShellIsolation(mode.id)}
+                          >
+                            {mode.icon}
+                            {mode.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <small style={{ display: "block", marginTop: 8, opacity: 0.75 }}>
+                      {shell.overridden
+                        ? (locale === "es"
+                          ? "Este modo lo fija la configuración del sistema (LOORS_SHELL_ISOLATION o aislamiento obligatorio)."
+                          : "This mode is fixed by system configuration (LOORS_SHELL_ISOLATION or required isolation).")
+                        : shellModes.find((mode) => mode.id === shell.mode)?.description}
+                    </small>
+                  </div>
+                )}
 
                 <details className="settings-group settings-shortcuts">
                   <summary className="settings-group-title">{locale === "es" ? "Atajos de teclado" : "Keyboard shortcuts"}</summary>

@@ -14,40 +14,50 @@ use crate::knowledge::{
 use crate::mcp::{mcp_prefixed_tool_name, McpServerConfig, McpSession};
 use crate::runtime::find_installed_binary;
 use crate::skills::{load_skill_file, LoadedSkill};
-use crate::tools::{execute_tool_cancellable, tool_definitions};
+use crate::tools::{execute_tool_result_cancellable, tool_definitions, ToolResult, ToolStatus};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::oneshot;
 
 const MAX_SAFETY_STEPS: u32 = 50_000;
 
-pub type GateSlot = Arc<Mutex<Option<oneshot::Sender<HumanDecision>>>>;
+pub type GateSlot = Arc<Mutex<Option<(String, oneshot::Sender<HumanDecision>)>>>;
 pub type EventEmitter = Arc<dyn Fn(EngineEvent) + Send + Sync>;
 
-static LIVE_INSTRUCTIONS: std::sync::OnceLock<Mutex<Vec<String>>> = std::sync::OnceLock::new();
+type LiveQueue = Arc<Mutex<Vec<String>>>;
+static LIVE_INSTRUCTIONS: OnceLock<Mutex<HashMap<String, LiveQueue>>> = OnceLock::new();
 
-fn live_instructions_queue() -> &'static Mutex<Vec<String>> {
-    LIVE_INSTRUCTIONS.get_or_init(|| Mutex::new(Vec::new()))
+fn live_instructions_queue() -> &'static Mutex<HashMap<String, LiveQueue>> {
+    LIVE_INSTRUCTIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub fn push_live_instruction(text: String) {
-    if let Ok(mut q) = live_instructions_queue().lock() {
-        q.push(text);
-    }
+pub fn push_live_instruction(text: String) -> Result<(), String> {
+    if text.trim().is_empty() || text.len() > 16384 { return Err("Invalid live instruction size".into()); }
+    let queues = live_instructions_queue().lock().map_err(|_| "Instruction lock poisoned")?;
+    if queues.len() != 1 { return Err("Live instruction requires exactly one active workflow".into()); }
+    let mut queue = queues.values().next().ok_or("No active workflow")?.lock().map_err(|_| "Instruction queue poisoned")?;
+    if queue.len() >= 64 { return Err("Live instruction queue full".into()); }
+    queue.push(text);
+    Ok(())
 }
 
-fn drain_live_instructions() -> Vec<String> {
-    live_instructions_queue()
-        .lock()
-        .map(|mut q| std::mem::take(&mut *q))
+fn drain_live_instructions(run_id: &str) -> Vec<String> {
+    live_instructions_queue().lock().ok()
+        .and_then(|queues| queues.get(run_id).cloned())
+        .and_then(|queue| queue.lock().ok().map(|mut q| std::mem::take(&mut *q)))
         .unwrap_or_default()
+}
+
+struct LiveQueueGuard(String);
+impl Drop for LiveQueueGuard {
+    fn drop(&mut self) {
+        if let Ok(mut queues) = live_instructions_queue().lock() { queues.remove(&self.0); }
+    }
 }
 
 struct ActiveRun {
@@ -55,7 +65,11 @@ struct ActiveRun {
     pending_gate: GateSlot,
 }
 
+type ResumeSlot = Arc<Mutex<Option<LastRunSnapshot>>>;
+struct ResumeEntry { fingerprint: [u8; 32], created: std::time::Instant, slot: ResumeSlot }
+
 pub struct EngineManager {
+    resume: Mutex<HashMap<String, ResumeEntry>>,
     runs: Arc<Mutex<HashMap<String, ActiveRun>>>,
     pub llama: LlamaCppManager,
 }
@@ -63,6 +77,7 @@ pub struct EngineManager {
 impl Default for EngineManager {
     fn default() -> Self {
         Self {
+            resume: Mutex::new(HashMap::new()),
             runs: Arc::new(Mutex::new(HashMap::new())),
             llama: LlamaCppManager::new(),
         }
@@ -125,12 +140,6 @@ impl LastRunSnapshot {
     }
 }
 
-static LAST_RUN_SNAPSHOT: OnceLock<Mutex<LastRunSnapshot>> = OnceLock::new();
-
-fn last_run_snapshot_cache() -> &'static Mutex<LastRunSnapshot> {
-    LAST_RUN_SNAPSHOT.get_or_init(|| Mutex::new(LastRunSnapshot::default()))
-}
-
 fn format_duration_ms(ms: u128) -> String {
     if ms < 1000 {
         format!("{ms}ms")
@@ -191,6 +200,17 @@ impl EngineManager {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "default".to_string());
 
+        let nodes: HashMap<String, &GraphNode> = graph.nodes.iter().map(|n| (n.id.clone(), n)).collect();
+        validate_graph_connections(&graph, &nodes)?;
+        if start_node_id.as_deref().is_some_and(|id| !id.trim().is_empty() && !nodes.contains_key(id.trim())) {
+            return Err("Requested start node does not exist".into());
+        }
+        let fingerprint: [u8; 32] = {
+            use sha2::{Digest, Sha256};
+            let value = serde_json::to_value(&graph).map_err(|_| "Cannot fingerprint workflow")?;
+            Sha256::digest(serde_json::to_vec(&value).map_err(|_| "Cannot fingerprint workflow")?).into()
+        };
+        let resume_slot = Arc::new(Mutex::new(None));
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let gate_slot: GateSlot = Arc::new(Mutex::new(None));
 
@@ -200,11 +220,27 @@ impl EngineManager {
                 .lock()
                 .map_err(|_| "Engine lock poisoned".to_string())?;
             // Cancel only a previous run on this exact tab, leaving all other tabs running in parallel
+            let had_active_run = guard.contains_key(&tab_key);
             if let Some(prev) = guard.remove(&tab_key) {
                 prev.cancel.store(true, Ordering::SeqCst);
                 if let Ok(mut g) = prev.pending_gate.lock() {
                     g.take();
                 }
+            }
+            {
+                let mut cache = self.resume.lock().map_err(|_| "Resume cache poisoned")?;
+                cache.retain(|_, entry| entry.created.elapsed().as_secs() < 1800);
+                if start_node_id.is_some() && !had_active_run {
+                    if let Some(entry) = cache.get(&tab_key).filter(|entry| entry.fingerprint == fingerprint) {
+                        if let Ok(mut old) = entry.slot.lock() {
+                            if let Ok(mut new) = resume_slot.lock() { *new = old.take(); }
+                        }
+                    }
+                }
+                if cache.len() >= 16 && !cache.contains_key(&tab_key) {
+                    if let Some(key) = cache.iter().min_by_key(|(_, e)| e.created).map(|(k, _)| k.clone()) { cache.remove(&key); }
+                }
+                cache.insert(tab_key.clone(), ResumeEntry { fingerprint, created: std::time::Instant::now(), slot: resume_slot.clone() });
             }
             guard.insert(
                 tab_key.clone(),
@@ -215,13 +251,12 @@ impl EngineManager {
             );
         }
 
-        let _ = drain_live_instructions();
 
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
-        let run_id = format!("run-{now_ms}");
+        let run_id = format!("run-{now_ms}-{}", crate::headless::generate_random_token());
         let run_id_clone = run_id.clone();
         let llama = self.llama.clone();
         let runs_map = self.runs.clone();
@@ -269,6 +304,7 @@ impl EngineManager {
                 emitter,
                 0,
                 start_node_id,
+                Some(resume_slot),
             )
             .await;
         });
@@ -300,7 +336,6 @@ impl EngineManager {
                 }
             }
         }
-        let _ = drain_live_instructions();
         Ok(())
     }
 
@@ -325,19 +360,22 @@ impl EngineManager {
                 .pending_gate
                 .lock()
                 .map_err(|_| "Gate lock poisoned".to_string())?;
-            let Some(tx) = gate.take() else {
+            if gate.as_ref().map(|(id, _)| id.as_str()) != Some(decision.request_id.as_str()) { return Err("Human Gate request mismatch".into()); }
+            let Some((_, tx)) = gate.take() else {
                 return Err("No hay ningún Human Gate esperando respuesta.".to_string());
             };
             return tx
                 .send(decision)
                 .map_err(|_| "El Human Gate ya no estaba activo.".to_string());
         }
+        if guard.len() != 1 {
+            return Err("Human Gate requires an explicit tab when multiple workflows are active".into());
+        }
         for run in guard.values() {
             if let Ok(mut gate) = run.pending_gate.lock() {
-                if let Some(tx) = gate.take() {
-                    return tx
-                        .send(decision)
-                        .map_err(|_| "El Human Gate ya no estaba activo.".to_string());
+                if gate.as_ref().map(|(id, _)| id.as_str()) != Some(decision.request_id.as_str()) { continue; }
+                if let Some((_, tx)) = gate.take() {
+                    return tx.send(decision).map_err(|_| "Human Gate is no longer active".into());
                 }
             }
         }
@@ -355,9 +393,10 @@ pub async fn execute_graph(
     cancel: Arc<AtomicBool>,
     emit: EventEmitter,
 ) -> RunOutcomeKind {
-    execute_graph_with_depth(run_id, graph, backend, llama, gate_slot, cancel, emit, 0, None).await
+    execute_graph_with_depth(run_id, graph, backend, llama, gate_slot, cancel, emit, 0, None, None).await
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_graph_with_depth(
     run_id: String,
     graph: WorkflowGraph,
@@ -368,8 +407,15 @@ fn execute_graph_with_depth(
     emit: EventEmitter,
     depth: u8,
     start_node_id: Option<String>,
+    resume_slot: Option<ResumeSlot>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKind> + Send>> {
     Box::pin(async move {
+    let _live_guard = if depth == 0 {
+        if let Ok(mut queues) = live_instructions_queue().lock() {
+            queues.insert(run_id.clone(), Arc::new(Mutex::new(Vec::new())));
+        }
+        Some(LiveQueueGuard(run_id.clone()))
+    } else { None };
     emit(EngineEvent::RunStarted {
         run_id: run_id.clone(),
         workflow_name: graph.name.clone(),
@@ -393,6 +439,10 @@ fn execute_graph_with_depth(
         .filter(|s| !s.is_empty())
         .and_then(|id| node_map.get(id).copied());
 
+    if start_node_id.as_deref().is_some_and(|id| !id.trim().is_empty()) && requested_start.is_none() {
+        emit(EngineEvent::RunFinished { run_id, outcome: RunOutcomeKind::Failed, total_iterations: 0, summary: "Requested start node does not exist".into() });
+        return RunOutcomeKind::Failed;
+    }
     let start_node = requested_start
         .or_else(|| graph.nodes.iter().find(|n| n.data.kind == "trigger"))
         .or_else(|| graph.nodes.iter().find(|n| n.data.kind == "task_input"))
@@ -436,10 +486,11 @@ fn execute_graph_with_depth(
         }
     }
 
-    // When resuming from a specific node, hydrate cached outputs and variables from the previous run
     if requested_start.is_some() {
-        if let Ok(snap) = last_run_snapshot_cache().lock() {
-            snap.hydrate_into(&mut ctx);
+        if let Some(slot) = &resume_slot {
+            if let Ok(snapshot) = slot.lock() {
+                if let Some(snapshot) = snapshot.as_ref() { snapshot.hydrate_into(&mut ctx); }
+            }
         }
     }
 
@@ -566,9 +617,6 @@ fn execute_graph_with_depth(
                     value_preview,
                     value_truncated,
                 });
-                if let Ok(mut snap) = last_run_snapshot_cache().lock() {
-                    *snap = LastRunSnapshot::from_ctx(&ctx);
-                }
                 emit(EngineEvent::NodeStatus {
                     run_id: run_id.clone(),
                     node_id: node.id.clone(),
@@ -576,6 +624,15 @@ fn execute_graph_with_depth(
                     iteration: ctx.iteration,
                     message: Some(elapsed_label),
                 });
+                if !cancel.load(Ordering::SeqCst) {
+                    if let Some(slot) = &resume_slot {
+                        if let Ok(mut saved) = slot.lock() {
+                            let size = ctx.node_outputs.iter().fold(0usize, |n,(k,v)| n.saturating_add(k.len()).saturating_add(v.len()));
+                            let extra = [&ctx.last_agent_output,&ctx.last_stdout,&ctx.last_stderr,&ctx.last_custom_output,&ctx.last_http_response,&ctx.last_memory,&ctx.last_rag_context,&ctx.last_git_diff,&ctx.last_judge_reason,&ctx.current_item].iter().fold(0usize, |n,v| n.saturating_add(v.len()));
+                            *saved = if size.saturating_add(extra) <= 4 * 1024 * 1024 { Some(LastRunSnapshot::from_ctx(&ctx)) } else { None };
+                        }
+                    }
+                }
                 current_id = find_next_node(&graph.edges, &node.id, &out_port);
             }
             NodeStepOutcome::Finish(outcome, summary) => {
@@ -628,6 +685,7 @@ enum NodeStepOutcome {
     Finish(RunOutcomeKind, String),
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_node(
     run_id: &str,
     node: &GraphNode,
@@ -651,6 +709,10 @@ async fn run_node(
             text,
         });
     };
+
+    if let Err(reason) = isolated_workflow_node_policy(node) {
+        return NodeStepOutcome::Finish(RunOutcomeKind::Failed, reason);
+    }
 
     match node.data.kind.as_str() {
         "trigger" => {
@@ -913,10 +975,8 @@ async fn run_node(
                             iter,
                             LogStreamKind::System,
                             format!(
-                                "Conectando servidor MCP '{}' ({} {})...",
-                                mcp_cfg.name,
-                                mcp_cfg.command,
-                                mcp_cfg.args.join(" ")
+                                "Conectando servidor MCP '{}'...",
+                                mcp_cfg.name
                             ),
                         );
                         match McpSession::connect(&mcp_cfg, &node_ws).await {
@@ -930,6 +990,7 @@ async fn run_node(
                                                 &session.server_name,
                                                 &t.name,
                                             );
+                                            if mcp_routes.contains_key(&prefixed) || tool_defs.iter().any(|d| d["function"]["name"].as_str() == Some(prefixed.as_str())) { continue; }
                                             tool_defs.push(serde_json::json!({
                                                 "type": "function",
                                                 "function": {
@@ -973,7 +1034,7 @@ async fn run_node(
                             .to_string()
                     };
 
-                    let port = if let Some(load_cfg) = load_cfg_opt {
+                    let runtime_lease = if let Some(load_cfg) = load_cfg_opt {
                         emit(EngineEvent::NodeStatus {
                             run_id: run_id.to_string(),
                             node_id: node.id.clone(),
@@ -990,14 +1051,14 @@ async fn run_node(
                             ),
                         );
 
-                        match llama.ensure_loaded_cancellable(load_cfg, Some(&cancel)).await {
-                            Ok(p) => {
+                        match llama.lease_for_request(load_cfg, Some(cancel)).await {
+                            Ok(lease) => {
                                 emit(EngineEvent::ModelState {
                                     loaded: true,
                                     model_name: Some(model_short.clone()),
                                     context_size: Some(context_size),
                                 });
-                                Some(p)
+                                Some(lease)
                             }
                             Err(err) if err == "__CANCELLED__" => {
                                 return NodeStepOutcome::Finish(
@@ -1024,6 +1085,7 @@ async fn run_node(
                         None
                     };
 
+                    let port = runtime_lease.as_ref().map(|lease| lease.port);
                     let image_paths: Vec<String> = opt_config_str(node, "imagePath")
                         .map(|raw| ctx.render_template(&raw))
                         .and_then(|p| resolve_image_path(&node_ws, &p))
@@ -1058,8 +1120,11 @@ async fn run_node(
                     let mut last_call_sig = String::new();
                     let mut repeat_call_count: u32 = 0;
 
-                    let compact_budget =
-                        compaction_threshold(context_size, model_profile.compact_at_tokens);
+                    let compact_budget = if port.is_some() {
+                        local_compaction_threshold(context_size, model_profile.compact_at_tokens, max_tokens)
+                    } else {
+                        compaction_threshold(context_size, model_profile.compact_at_tokens)
+                    };
                     let tool_bytes = chat_tool_bytes(&tool_defs);
 
                     for step in 1..=max_steps {
@@ -1077,7 +1142,7 @@ async fn run_node(
                         };
 
                         // Inject any live instructions sent by the user from the chat drawer
-                        for inst in drain_live_instructions() {
+                        for inst in drain_live_instructions(run_id) {
                             log(
                                 iter,
                                 LogStreamKind::System,
@@ -1101,7 +1166,12 @@ async fn run_node(
                             format!("Agent {step_tag} (llama.cpp local)..."),
                         );
 
-                        if compact_agent_messages(&mut messages, tool_bytes, compact_budget) {
+                        let compacted = if port.is_some() {
+                            compact_local_agent_messages(&mut messages, tool_bytes, compact_budget)
+                        } else {
+                            compact_agent_messages(&mut messages, tool_bytes, compact_budget)
+                        };
+                        if compacted {
                             log(
                                 iter,
                                 LogStreamKind::System,
@@ -1356,9 +1426,10 @@ async fn run_node(
                             log(
                                 iter,
                                 LogStreamKind::System,
-                                format!("Tool call -> {}({})", tc.function.name, truncate(&tc.function.arguments, 160)),
+                                format!("Tool call -> {}", tc.function.name),
                             );
 
+                            if cancel.load(std::sync::atomic::Ordering::SeqCst) { break; }
                             let parsed_res = if tc.function.arguments.trim().is_empty() {
                                 Ok(serde_json::json!({}))
                             } else {
@@ -1366,11 +1437,12 @@ async fn run_node(
                             };
 
                             let result = match parsed_res {
-                                Err(parse_err) => format!(
+                                Err(parse_err) => ToolResult::failed(format!(
                                     "Error de sintaxis JSON en arguments para '{}': {parse_err}. Recibido: {}. Corrige el JSON y reintenta.",
                                     tc.function.name,
                                     truncate(&tc.function.arguments, 240)
-                                ),
+                                )),
+                                Ok(parsed_args) if !parsed_args.is_object() => ToolResult::failed("Tool arguments must be a JSON object"),
                                 Ok(parsed_args) => {
                                     if tc.function.name == "load_skill" {
                                         let name = parsed_args
@@ -1379,8 +1451,8 @@ async fn run_node(
                                             .unwrap_or("");
                                         on_demand_skills
                                             .get(name)
-                                            .map(|s| format!("# Skill: {}\n{}", s.name, s.body))
-                                            .unwrap_or_else(|| format!("Skill '{name}' no encontrada."))
+                                            .map(|s| ToolResult::success(format!("# Skill: {}\n{}", s.name, s.body)))
+                                            .unwrap_or_else(|| ToolResult::failed(format!("Skill '{name}' no encontrada.")))
                                     } else if tc.function.name == "search_knowledge" {
                                         if let Some(idx) = &knowledge_index {
                                             let q = parsed_args
@@ -1392,27 +1464,27 @@ async fn run_node(
                                                 .and_then(|v| v.as_u64())
                                                 .map(|v| v as usize)
                                                 .unwrap_or(knowledge_top_k);
-                                            search_bm25(idx, q, k, knowledge_max_chars)
+                                            ToolResult::success(search_bm25(idx, q, k, knowledge_max_chars))
                                         } else {
-                                            "No hay índice Knowledge / RAG conectado.".to_string()
+                                            ToolResult::failed("No hay índice Knowledge / RAG conectado.")
                                         }
                                     } else if tc.function.name == "knowledge_tree" {
                                         if let Some(idx) = &knowledge_index {
                                             let sub = parsed_args.get("path").and_then(|v| v.as_str());
-                                            build_knowledge_tree(idx, sub, knowledge_max_chars)
+                                            ToolResult::success(build_knowledge_tree(idx, sub, knowledge_max_chars))
                                         } else {
-                                            "No hay índice Knowledge / RAG conectado.".to_string()
+                                            ToolResult::failed("No hay índice Knowledge / RAG conectado.")
                                         }
                                     } else if let Some((idx, orig_name)) = mcp_routes.get(&tc.function.name)
                                     {
                                         match mcp_sessions[*idx].call_tool(orig_name, parsed_args).await {
-                                            Ok(out) => out,
-                                            Err(err) => format!("Error MCP: {err}"),
+                                            Ok(out) => ToolResult::success(out),
+                                            Err(err) => ToolResult::failed(format!("Error MCP: {err}")),
                                         }
                                     } else {
-                                        let out = execute_tool_cancellable(&node_ws, &tc.function.name, &parsed_args, Some(cancel)).await;
-                                        if tc.function.name == "browser_action" && has_mmproj {
-                                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&out) {
+                                        let out = execute_tool_result_cancellable(&node_ws, &tc.function.name, &parsed_args, Some(cancel)).await;
+                                        if tc.function.name == "browser_action" && has_mmproj && out.status == ToolStatus::Success {
+                                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&out.output) {
                                                 if let Some(shot) = v.get("screenshot").and_then(|s| s.as_str()) {
                                                     if Path::new(shot).exists() {
                                                         screenshot_to_attach = Some(shot.to_string());
@@ -1427,8 +1499,9 @@ async fn run_node(
                             log(
                                 iter,
                                 LogStreamKind::Stdout,
-                                format!("Tool {} => {}", tc.function.name, truncate(&result, 240)),
+                                format!("Tool {}: {} ({} bytes)", tc.function.name, result.status.record_status(), result.output.len()),
                             );
+                            let result = result.into_model_message();
                             messages.push(ChatMessage {
                                 role: "tool".into(),
                                 content: Some(truncate(&result, 8000)),
@@ -1832,9 +1905,13 @@ async fn run_node(
             let diff = capture_git_diff(&ctx.workspace).await;
             ctx.last_git_diff = diff.clone();
 
+            let request_id = crate::headless::generate_random_token();
             let (tx, rx) = oneshot::channel::<HumanDecision>();
             if let Ok(mut slot) = gate_slot.lock() {
-                *slot = Some(tx);
+                if slot.is_some() {
+                    return NodeStepOutcome::Finish(RunOutcomeKind::Failed, "Another Human Gate is already pending".into());
+                }
+                *slot = Some((request_id.clone(), tx));
             }
 
             emit(EngineEvent::NodeStatus {
@@ -1845,6 +1922,7 @@ async fn run_node(
                 message: Some(prompt_msg.clone()),
             });
             emit(EngineEvent::HumanGateWaiting {
+                request_id: request_id.clone(),
                 run_id: run_id.to_string(),
                 node_id: node.id.clone(),
                 node_title: node.data.title.clone(),
@@ -1858,8 +1936,13 @@ async fn run_node(
                 format!("Human Gate en pausa: {prompt_msg}"),
             );
 
-            match rx.await {
-                Ok(decision) => {
+            let response = tokio::time::timeout(std::time::Duration::from_secs(300), rx).await;
+            if let Ok(mut slot) = gate_slot.lock() {
+                if slot.as_ref().map(|(id, _)| id.as_str()) == Some(request_id.as_str()) { slot.take(); }
+            }
+            match response {
+                Err(_) => NodeStepOutcome::Finish(RunOutcomeKind::Cancelled, "Human Gate approval expired".into()),
+                Ok(Ok(decision)) => {
                     if decision.approved {
                         log(iter, LogStreamKind::System, "Human Gate: APROBADO.".to_string());
                         NodeStepOutcome::Continue("approved".to_string())
@@ -1879,7 +1962,7 @@ async fn run_node(
                         NodeStepOutcome::Continue("rejected".to_string())
                     }
                 }
-                Err(_) => NodeStepOutcome::Finish(
+                Ok(Err(_)) => NodeStepOutcome::Finish(
                     RunOutcomeKind::Cancelled,
                     "Human Gate cancelado.".to_string(),
                 ),
@@ -2062,7 +2145,7 @@ async fn run_node(
                             LogStreamKind::System,
                             format!("LLM Judge evaluando con '{}'...", model_path),
                         );
-                        (llama.ensure_loaded_cancellable(load_cfg, Some(&cancel)).await.map(Some), prof)
+                        (llama.lease_for_request(load_cfg, Some(cancel)).await.map(Some), prof)
                     };
 
                     match port_res {
@@ -2096,8 +2179,8 @@ async fn run_node(
                                 reasoning_effort: opt_config_str(node, "reasoningEffort")
                                     .or_else(|| Some("low".to_string())),
                             };
-                            let judge_res = if let Some(port) = port_opt {
-                                llama.chat_stream(port, req, Some(cancel), |_, _| {}).await
+                            let judge_res = if let Some(lease) = port_opt.as_ref() {
+                                llama.chat_stream(lease.port, req, Some(cancel), |_, _| {}).await
                             } else {
                                 crate::inference::cloud::chat_stream_cloud(
                                     &model_path,
@@ -2416,7 +2499,7 @@ async fn run_node(
                                     if raw_ctx > 0 { Some(raw_ctx) } else { None },
                                     opt_config_str(model_node, "mmprojPath"),
                                 );
-                                (llama.ensure_loaded_cancellable(load_cfg, Some(&cancel)).await.map(Some), prof)
+                                (llama.lease_for_request(load_cfg, Some(cancel)).await.map(Some), prof)
                             };
                             let temperature = config_f32(model_node, "temperature", model_profile.temperature);
                             match port_res {
@@ -2438,8 +2521,8 @@ async fn run_node(
                                         seed: Some(model_profile.seed),
                                         reasoning_effort: None,
                                     };
-                                    let custom_res = if let Some(port) = port_opt {
-                                        llama.chat_stream(port, req, Some(cancel), |_, _| {}).await
+                                    let custom_res = if let Some(lease) = port_opt.as_ref() {
+                                        llama.chat_stream(lease.port, req, Some(cancel), |_, _| {}).await
                                     } else {
                                         crate::inference::cloud::chat_stream_cloud(
                                             &model_path,
@@ -2606,7 +2689,20 @@ async fn run_node(
                 return NodeStepOutcome::Continue("error".to_string());
             }
 
-            let raw = match std::fs::read_to_string(&wf_path) {
+            let raw = match (|| -> std::io::Result<String> {
+                use std::io::Read;
+                let root = std::fs::canonicalize(&ctx.workspace)?;
+                let candidate = root.join(&wf_path).canonicalize()?;
+                if !candidate.starts_with(&root) || !candidate.is_file() {
+                    return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "Subworkflow outside workspace"));
+                }
+                let mut raw = String::new();
+                std::fs::File::open(candidate)?.take(4 * 1024 * 1024 + 1).read_to_string(&mut raw)?;
+                if raw.len() > 4 * 1024 * 1024 {
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Subworkflow exceeds size limit"));
+                }
+                Ok(raw)
+            })() {
                 Ok(r) => r,
                 Err(e) => {
                     log(
@@ -2651,7 +2747,7 @@ async fn run_node(
                 format!("Ejecutando sub-arnés '{}' (nivel {})...", sub_graph.name, depth + 1),
             );
 
-            let sub_run_id = format!("{run_id}-sub{}", depth + 1);
+            let sub_run_id = format!("{run_id}-sub{}-{}", depth + 1, crate::headless::generate_random_token());
             let sub_emit = emit.clone();
             let sub_emitter: EventEmitter = Arc::new(move |ev| {
                 // Forward logs and human gates from sub-harness, keep parent run lifecycle clean
@@ -2671,6 +2767,7 @@ async fn run_node(
                 cancel.clone(),
                 sub_emitter,
                 depth + 1,
+                None,
                 None,
             )
             .await;
@@ -2735,7 +2832,7 @@ async fn run_node(
                             .duration_since(UNIX_EPOCH)
                             .unwrap_or_default()
                             .as_millis();
-                        let wt = std::env::temp_dir().join(format!("loors-wt-{label}-{ts}"));
+                        let wt = std::env::temp_dir().join(format!("loors-wt-{label}-{ts}-{}", crate::headless::generate_random_token()));
                         let wt_str = wt.to_string_lossy().to_string();
                         let out = run_git(&ws_orig, &["worktree", "add", "--detach", &wt_str, "HEAD"]).await;
                         if wt.exists() {
@@ -2743,7 +2840,7 @@ async fn run_node(
                             wt_str
                         } else {
                             let _ = out;
-                            ws_orig.clone()
+                            return format!("=== Rama {label} ===\nWorktree creation failed; branch not executed");
                         }
                     } else {
                         ws_orig.clone()
@@ -2781,10 +2878,11 @@ async fn run_node(
                     let sub_emitter: EventEmitter = Arc::new(move |ev| {
                         if let EngineEvent::NodeLog { ref node_title, ref text, .. } = ev {
                             if let Ok(mut buf) = logs_ref.lock() {
-                                buf.push(format!("[{node_title}] {text}"));
+                                if buf.len() >= 32 { buf.remove(0); }
+                                buf.push(format!("[{}] {}", truncate(node_title, 128), truncate(text, 2048)));
                             }
                         }
-                        if matches!(ev, EngineEvent::NodeLog { .. }) {
+                        if matches!(ev, EngineEvent::NodeLog { .. } | EngineEvent::HumanGateWaiting { .. }) {
                             emit_clone(ev);
                         }
                     });
@@ -2798,6 +2896,7 @@ async fn run_node(
                         cancel_clone,
                         sub_emitter,
                         depth + 1,
+                        Some(format!("__fanout_in_{label}")),
                         None,
                     )
                     .await;
@@ -3194,133 +3293,55 @@ async fn run_shell_command<F>(
 where
     F: Fn(LogStreamKind, String),
 {
-    let mut cmd = if cfg!(target_os = "windows") {
-        let mut c = Command::new("powershell");
-        c.args(["-NoProfile", "-Command", command_str]);
-        #[cfg(target_os = "windows")]
-        c.creation_flags(0x0800_0000);
-        c
-    } else {
-        let mut c = Command::new("sh");
-        c.args(["-c", command_str]);
-        c
-    };
-
-    if !workspace.trim().is_empty() && workspace != "." {
-        cmd.current_dir(workspace);
+    if cancel.load(Ordering::SeqCst) {
+        return Err(ShellRunError::Cancelled);
     }
-
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| ShellRunError::Failed(format!("No se pudo lanzar el proceso: {e}")))?;
-
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(LogStreamKind, String)>();
-
-    if let Some(out) = stdout_pipe {
-        let tx_out = tx.clone();
-        tokio::spawn(async move {
-            let mut reader = BufReader::new(out).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
-                if tx_out.send((LogStreamKind::Stdout, line)).is_err() {
-                    break;
-                }
-            }
-        });
+    let workspace_path = if workspace.trim().is_empty() { "." } else { workspace };
+    let root = Path::new(workspace_path).canonicalize()
+        .map_err(|_| ShellRunError::Failed("Invalid workflow workspace".into()))?;
+    if !root.is_dir() {
+        return Err(ShellRunError::Failed("Workflow workspace is not a directory".into()));
     }
-
-    if let Some(err) = stderr_pipe {
-        let tx_err = tx.clone();
-        tokio::spawn(async move {
-            let mut reader = BufReader::new(err).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
-                if tx_err.send((LogStreamKind::Stderr, line)).is_err() {
-                    break;
-                }
-            }
-        });
-    }
-    drop(tx);
-
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_sec.max(1));
-    let mut stdout_buf = String::new();
-    let mut stderr_buf = String::new();
-    let mut exit_code: Option<i32> = None;
-
-    loop {
-        if cancel.load(Ordering::SeqCst) {
-            let _ = child.kill().await;
-            return Err(ShellRunError::Cancelled);
+    if crate::tools::commands::isolated_tools_required() {
+        let configured = std::env::var_os("LOORS_ISOLATED_WORKSPACE")
+            .ok_or_else(|| ShellRunError::Failed("LOORS_ISOLATED_WORKSPACE is required for isolated workflow shell nodes".into()))?;
+        let configured = std::path::PathBuf::from(configured);
+        if !configured.is_absolute() {
+            return Err(ShellRunError::Failed("LOORS_ISOLATED_WORKSPACE must be absolute".into()));
         }
-
-        if tokio::time::Instant::now() >= deadline {
-            let _ = child.kill().await;
-            return Err(ShellRunError::Failed(format!(
-                "Timeout tras {timeout_sec}s ejecutando '{command_str}'."
-            )));
-        }
-
+        let allowed = configured.canonicalize()
+            .map_err(|_| ShellRunError::Failed("Invalid operator-authorized workspace".into()))?;
+        isolated_workflow_workspace(&root, &allowed).map_err(ShellRunError::Failed)?;
+    }
+    let mut cmd = crate::tools::commands::shell_command(&root, command_str)
+        .map_err(ShellRunError::Failed)?;
+    let output = crate::tools::commands::bounded_output(&mut cmd, timeout_sec.clamp(1, 900));
+    tokio::pin!(output);
+    let result = loop {
         tokio::select! {
-            maybe_line = rx.recv() => {
-                match maybe_line {
-                    Some((stream, line)) => {
-                        match stream {
-                            LogStreamKind::Stdout => {
-                                if !stdout_buf.is_empty() { stdout_buf.push('\n'); }
-                                stdout_buf.push_str(&line);
-                            }
-                            LogStreamKind::Stderr => {
-                                if !stderr_buf.is_empty() { stderr_buf.push('\n'); }
-                                stderr_buf.push_str(&line);
-                            }
-                            _ => {}
-                        }
-                        on_line(stream, line);
-                    }
-                    None => {
-                        if exit_code.is_some() {
-                            break;
-                        }
-                        match child.wait().await {
-                            Ok(status) => {
-                                exit_code = Some(status.code().unwrap_or(-1));
-                                break;
-                            }
-                            Err(e) => {
-                                return Err(ShellRunError::Failed(format!("Error esperando proceso: {e}")));
-                            }
-                        }
-                    }
-                }
-            }
+            result = &mut output => break result,
             _ = tokio::time::sleep(Duration::from_millis(80)) => {
-                if let Ok(Some(status)) = child.try_wait() {
-                    exit_code = Some(status.code().unwrap_or(-1));
-                    while let Ok((stream, line)) = rx.try_recv() {
-                        match stream {
-                            LogStreamKind::Stdout => {
-                                if !stdout_buf.is_empty() { stdout_buf.push('\n'); }
-                                stdout_buf.push_str(&line);
-                            }
-                            LogStreamKind::Stderr => {
-                                if !stderr_buf.is_empty() { stderr_buf.push('\n'); }
-                                stderr_buf.push_str(&line);
-                            }
-                            _ => {}
-                        }
-                        on_line(stream, line);
-                    }
-                    break;
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(ShellRunError::Cancelled);
                 }
             }
         }
+    }.map_err(|e| ShellRunError::Failed(format!("Workflow command failed: {e}")))?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err(ShellRunError::Cancelled);
     }
-
-    Ok((exit_code.unwrap_or(-1), stdout_buf, stderr_buf))
+    let stdout = String::from_utf8_lossy(&result.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
+    // Keep event output bounded as well as the captured process output.
+    for (stream, text) in [(LogStreamKind::Stdout, &stdout), (LogStreamKind::Stderr, &stderr)] {
+        for line in text.lines().take(256) {
+            on_line(stream.clone(), truncate(line, 2048));
+        }
+        if text.lines().nth(256).is_some() {
+            on_line(stream, "[Further lines omitted from workflow log]".into());
+        }
+    }
+    Ok((result.status.code().unwrap_or(-1), stdout, stderr))
 }
 
 pub fn evaluate_condition(expr: &str, ctx: &ExecutionContext) -> bool {
@@ -3368,10 +3389,76 @@ pub fn evaluate_condition(expr: &str, ctx: &ExecutionContext) -> bool {
     code == 0
 }
 
+// In isolated mode, only audited node kinds may run. In particular,
+// Human Gate performs a host git diff, and parallel/subgraph can launch
+// additional operations, so they are not admitted by this initial policy.
+fn isolated_workflow_node_allowed(kind: &str) -> bool {
+    matches!(kind, "trigger" | "task_input" | "shell" | "condition" |
+        "loop_guard" | "for_each" | "data_transform" | "json_validator" | "output")
+}
+
+fn isolated_workflow_node_policy(node: &GraphNode) -> Result<(), String> {
+    if !crate::tools::commands::isolated_tools_required() {
+        return Ok(());
+    }
+    if !isolated_workflow_node_allowed(&node.data.kind) {
+        return Err(format!("Workflow node '{}' disabled by isolated tools policy", node.data.kind));
+    }
+    if node.data.kind == "shell" && !config_str(node, "dockerImage", "").trim().is_empty() {
+        return Err("Docker shell nodes are disabled by isolated tools policy".into());
+    }
+    Ok(())
+}
+
+fn isolated_workflow_workspace(root: &Path, allowed: &Path) -> Result<(), String> {
+    if !allowed.is_absolute() || allowed.parent().is_none() || !allowed.is_dir()
+        || dirs::home_dir().and_then(|p| p.canonicalize().ok())
+            .is_some_and(|home| home.starts_with(allowed)) {
+        return Err("LOORS_ISOLATED_WORKSPACE must identify a specific project directory".into());
+    }
+    if !root.starts_with(allowed) {
+        return Err("Workflow workspace is outside the operator-authorized project directory".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn isolated_workflow_policy_rejects_unreviewed_nodes_and_workspace_escape() {
+    for kind in ["agent", "custom", "http_request", "git_checkpoint", "human_gate",
+        "notify", "parallel_fanout", "subgraph", "swarm", "memory_file", "unknown"] {
+        assert!(!isolated_workflow_node_allowed(kind));
+    }
+    assert!(isolated_workflow_node_allowed("shell"));
+    assert!(isolated_workflow_node_allowed("data_transform"));
+    let project = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let subdir = root.join("nested");
+    std::fs::create_dir(&subdir).unwrap();
+    assert!(isolated_workflow_workspace(&subdir, &root).is_ok());
+    assert!(isolated_workflow_workspace(&other.path().canonicalize().unwrap(), &root).is_err());
+}
+
 fn validate_graph_connections(
     graph: &WorkflowGraph,
     nodes: &HashMap<String, &GraphNode>,
 ) -> Result<(), String> {
+    if graph.nodes.len() > 512 || graph.edges.len() > 4096 {
+        return Err("Workflow exceeds node or edge limit".into());
+    }
+    let mut config_bytes = 0usize;
+    for node in &graph.nodes {
+        isolated_workflow_node_policy(node)?;
+        if node.id.is_empty() || node.id.len() > 256 || node.id.chars().any(char::is_control) {
+            return Err("Invalid workflow node identifier".into());
+        }
+        let bytes = serde_json::to_vec(&node.data.config).map_err(|_| "Invalid workflow configuration")?;
+        config_bytes = config_bytes.saturating_add(bytes.len());
+        if config_bytes > 4 * 1024 * 1024 {
+            return Err("Workflow configuration exceeds size limit".into());
+        }
+    }
     if nodes.len() != graph.nodes.len() {
         return Err("El grafo contiene IDs de nodo duplicados.".into());
     }
@@ -3780,6 +3867,16 @@ pub fn compaction_threshold(context_size: u32, configured: u32) -> u32 {
     }
 }
 
+/// Leave room for a response even if the configured compaction trigger is
+/// the entire context. Match the interactive agent's conservative reserve.
+pub(crate) fn local_compaction_threshold(context_size: u32, configured: u32, output_limit: Option<u32>) -> u32 {
+    let threshold = compaction_threshold(context_size, configured);
+    if context_size == 0 { return threshold; }
+    let quarter = (context_size / 4).max(1);
+    let reserve = output_limit.filter(|&n| n > 0).map_or(quarter, |n| n.min(quarter));
+    threshold.min(context_size.saturating_sub(reserve))
+}
+
 pub fn chat_tool_bytes(tools: &[Value]) -> usize {
     if tools.is_empty() {
         return 0;
@@ -4177,6 +4274,16 @@ mod tests {
     }
 
     #[test]
+    fn local_compaction_reserves_generation_space() {
+        assert_eq!(local_compaction_threshold(4096, 4096, None), 3072);
+        assert_eq!(local_compaction_threshold(4096, 4096, Some(256)), 3840);
+        assert_eq!(local_compaction_threshold(4096, 4096, Some(0)), 3072);
+        assert_eq!(local_compaction_threshold(4096, 1000, Some(8192)), 1000);
+        assert_eq!(local_compaction_threshold(0, 1000, None), 1000);
+        assert_eq!(local_compaction_threshold(2, 2, None), 1);
+    }
+
+    #[test]
     fn resolves_compaction_threshold_in_tokens() {
         assert_eq!(compaction_threshold(4096, 0), 3072);
         assert_eq!(compaction_threshold(4096, 3500), 3500);
@@ -4261,7 +4368,6 @@ mod tests {
         assert!(missing.is_err());
     }
     use crate::engine::types::GraphNodeData;
-    use crate::inference::compute_auto_context_size;
     use serde_json::json;
 
     #[tokio::test]
@@ -4568,7 +4674,8 @@ mod tests {
         } else {
             println!("[AUDIT] Descargando {repo_id}/{filename} con Loors models::download_hf_model...");
             let last_pct = std::sync::atomic::AtomicU32::new(0);
-            crate::models::download_hf_model(repo_id, filename, move |ev| {
+            let manager = crate::models::ModelDownloadManager::default();
+            crate::models::run_managed_download(&manager, repo_id, filename, None, move |ev| {
                 if let Some(p) = ev.percent {
                     let bucket = (p as u32) / 10;
                     if bucket > last_pct.load(Ordering::Relaxed) {
@@ -4581,7 +4688,7 @@ mod tests {
             .expect("Error descargando Qwen3.8-27B desde Hugging Face")
         };
 
-        let auto_ctx = compute_auto_context_size(&model_path);
+        let auto_ctx = crate::inference::load_model_profile(&model_path).effective_context_size;
         println!("[AUDIT] Auto context size calculado para este equipo: {auto_ctx} tokens");
 
         let ws = std::env::var("LOORS_E2E_WORKSPACE")
@@ -5050,8 +5157,9 @@ mod tests {
             ],
         };
 
-        // Run 1: full execution populates LastRunSnapshot
-        let outcome1 = execute_graph(
+        // Run 1: full execution populates this tab's LastRunSnapshot
+        let resume_slot: ResumeSlot = Arc::new(Mutex::new(None));
+        let outcome1 = execute_graph_with_depth(
             "resume-run-1".into(),
             make_graph(gen_cmd),
             RuntimeBackendKind::Cpu,
@@ -5059,6 +5167,9 @@ mod tests {
             Arc::new(Mutex::new(None)),
             Arc::new(AtomicBool::new(false)),
             Arc::new(|_| {}),
+            0,
+            None,
+            Some(resume_slot.clone()),
         )
         .await;
         assert!(matches!(outcome1, RunOutcomeKind::Completed));
@@ -5087,6 +5198,7 @@ mod tests {
             emitter,
             0,
             Some("val".into()),
+            Some(resume_slot),
         )
         .await;
 

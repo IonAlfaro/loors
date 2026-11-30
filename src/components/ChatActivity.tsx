@@ -25,6 +25,7 @@ import {
   FolderOpen,
   FolderSearch,
   Globe,
+  Paperclip,
   Pin,
   RefreshCw,
   Search,
@@ -41,6 +42,7 @@ export interface ActivityToolItem {
   status: string;
   outputPreview?: string;
   durationMs?: number;
+  exitCode?: number | null;
   filePath?: string | null;
   diffPreview?: string | null;
   addedLines?: number;
@@ -89,79 +91,61 @@ export function summarizeToolArgs(argsJson: string): string {
   }
 }
 
+const TOOL_VERBS: Record<string, { en: [string, string]; es: [string, string] }> = {
+  read: { en: ["Reading", "Read"], es: ["Leyendo", "Leído"] },
+  edit: { en: ["Editing", "Edited"], es: ["Editando", "Editado"] },
+  document: { en: ["Creating document", "Created document"], es: ["Creando documento", "Documento creado"] },
+  delete: { en: ["Deleting", "Deleted"], es: ["Eliminando", "Eliminado"] },
+  explore: { en: ["Exploring", "Explored"], es: ["Explorando", "Explorado"] },
+  search: { en: ["Searching", "Searched"], es: ["Buscando", "Buscado"] },
+  run: { en: ["Running", "Ran"], es: ["Ejecutando", "Ejecutado"] },
+  web: { en: ["Browsing", "Browsed"], es: ["Navegando", "Navegado"] },
+  capabilities: { en: ["Checking capabilities", "Checked capabilities"], es: ["Revisando capacidades", "Capacidades revisadas"] },
+  analyze: { en: ["Analyzing", "Analyzed"], es: ["Analizando", "Analizado"] },
+};
+
 function getToolPresentation(
   name: string,
-  isRunning: boolean
+  isRunning: boolean,
+  locale: string,
 ): { verb: string; icon: ReactNode } {
-  const s = 12;
+  const s = 13;
+  const verb = (key: keyof typeof TOOL_VERBS) => TOOL_VERBS[key][locale === "es" ? "es" : "en"][isRunning ? 0 : 1];
   switch (name) {
     case "read_file":
     case "read_skill":
-      return {
-        verb: isRunning ? "Leyendo" : "Leído",
-        icon: <FileText size={s} />,
-      };
+      return { verb: verb("read"), icon: <FileText size={s} /> };
     case "edit_file":
     case "write_file":
-      return {
-        verb: isRunning ? "Editando" : "Editado",
-        icon: <FileCode2 size={s} />,
-      };
+      return { verb: verb("edit"), icon: <FileCode2 size={s} /> };
     case "create_excel":
     case "create_csv":
     case "create_word":
     case "create_pdf":
-      return {
-        verb: isRunning ? "Creando documento" : "Documento creado",
-        icon: <FileText size={s} />,
-      };
+      return { verb: verb("document"), icon: <FileText size={s} /> };
     case "delete_file":
-      return {
-        verb: isRunning ? "Eliminando" : "Eliminado",
-        icon: <FileText size={s} />,
-      };
+      return { verb: verb("delete"), icon: <FileText size={s} /> };
     case "list_files":
     case "find_files":
-      return {
-        verb: isRunning ? "Explorando" : "Explorado",
-        icon: <FolderSearch size={s} />,
-      };
+      return { verb: verb("explore"), icon: <FolderSearch size={s} /> };
     case "grep_search":
     case "code_symbols":
-      return {
-        verb: isRunning ? "Buscando" : "Buscado",
-        icon: <Search size={s} />,
-      };
+      return { verb: verb("search"), icon: <Search size={s} /> };
     case "run_cmd":
     case "docker_exec":
     case "differential_test":
-      return {
-        verb: isRunning ? "Ejecutando" : "Ejecutado",
-        icon: <Terminal size={s} />,
-      };
+      return { verb: verb("run"), icon: <Terminal size={s} /> };
     case "web_search":
     case "fetch_url":
     case "browser_action":
-      return {
-        verb: isRunning ? "Navegando" : "Navegador",
-        icon: <Globe size={s} />,
-      };
+      return { verb: verb("web"), icon: <Globe size={s} /> };
     case "list_loors_capabilities":
-      return {
-        verb: isRunning ? "Revisando capacidades" : "Capacidades revisadas",
-        icon: <Wrench size={s} />,
-      };
+      return { verb: verb("capabilities"), icon: <Wrench size={s} /> };
     case "binary_inspect":
     case "debug_crash":
-      return {
-        verb: isRunning ? "Analizando" : "Analizado",
-        icon: <Wrench size={s} />,
-      };
+      return { verb: verb("analyze"), icon: <Wrench size={s} /> };
     default:
-      return {
-        verb: name,
-        icon: <Wrench size={s} />,
-      };
+      return { verb: name, icon: <Wrench size={s} /> };
   }
 }
 
@@ -279,7 +263,8 @@ export function ToolCallGroup({
   const isEs = locale === "es";
   const labels = isEs ? CATEGORY_LABELS_ES : CATEGORY_LABELS_EN;
   const running = calls.filter((c) => c.status === "running").length;
-  const failed = calls.filter((c) => c.status === "error" || c.status === "rejected" || c.status === "denied").length;
+  const failed = calls.filter((c) => ["error", "rejected", "denied", "cancelled", "timeout"].includes(c.status)).length;
+  const pending = calls.some((c) => c.status === "pending_review");
   const totalMs = calls.reduce((acc, c) => acc + (c.durationMs ?? 0), 0);
   const collapsedCalls = collapseSuccessful
     ? calls.filter((call) => call.status !== "success" || (isDocumentTool(call.name) && call.filePath && !call.undone))
@@ -331,6 +316,8 @@ export function ToolCallGroup({
           <RefreshCw size={11} className="spin" />
         ) : failed > 0 ? (
           <AlertCircle size={11} />
+        ) : pending ? (
+          <Clock size={11} />
         ) : (
           <Check size={11} />
         )}
@@ -499,12 +486,16 @@ export function ToolActivityRow({
     return () => clearTimeout(timer);
   }, [copyState]);
   const isRunning = call.status === "running";
-  const isError = call.status === "error" || call.status === "rejected";
+  const isError = ["error", "rejected", "denied", "cancelled", "timeout"].includes(call.status);
+  const isPending = call.status === "pending_review";
+  const statusLabel = locale === "es"
+    ? ({ success: "Correcto", error: "Error", rejected: "Rechazado", denied: "Permiso denegado", cancelled: "Cancelado", timeout: "Tiempo agotado", pending_review: "Pendiente de revisión", running: "En ejecución" } as Record<string, string>)[call.status] ?? call.status
+    : ({ success: "Succeeded", error: "Failed", rejected: "Rejected", denied: "Permission denied", cancelled: "Cancelled", timeout: "Timed out", pending_review: "Pending review", running: "Running" } as Record<string, string>)[call.status] ?? call.status;
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState("");
   const documentTool = isDocumentTool(call.name);
   const filePath = call.filePath;
-  const pres = getToolPresentation(call.name, isRunning);
+  const pres = getToolPresentation(call.name, isRunning, locale);
   const target = summarizeToolArgs(call.argsJson);
   const hasBody = Boolean(call.diffPreview || shotB64 || call.outputPreview);
 
@@ -523,13 +514,17 @@ export function ToolActivityRow({
           }
         }}
       >
-        <span className="codex-tool-status">
+        <span className="codex-tool-status" title={call.exitCode == null ? statusLabel : `${statusLabel} · exit ${call.exitCode}`} aria-label={statusLabel}>
           {isRunning ? (
             <RefreshCw size={11} className="spin" />
+          ) : isPending || call.status === "timeout" ? (
+            <Clock size={12} />
           ) : isError ? (
             <AlertCircle size={12} />
-          ) : (
+          ) : call.status === "success" ? (
             <Check size={12} />
+          ) : (
+            <AlertCircle size={12} />
           )}
         </span>
         <span className="codex-tool-icon">{pres.icon}</span>
@@ -662,7 +657,7 @@ export function ToolActivityRow({
                       color: "var(--text-secondary)",
                     }}
                   >
-                    {err && <div style={{ color: "#f87171" }}>{err}</div>}
+                    {err && <div style={{ color: "var(--danger)" }}>{err}</div>}
                     {url && (
                       <div className="truncate-text">
                         <strong style={{ color: "var(--text-primary)" }}>URL:</strong> {url}
@@ -722,8 +717,13 @@ export function MessageQueueTray({
       </div>
       <div className="composer-queue-list">
         {items.map((item, idx) => (
-          <div key={item.id} className="composer-queue-item">
+          <div key={item.id} className={`composer-queue-item${idx === 0 ? ' is-first' : ''}`}>
             <span className="composer-queue-idx">{idx + 1}</span>
+            {item.attachments && item.attachments.length > 0 && (
+              <span className="composer-queue-clip" title={locale === "es" ? `${item.attachments.length} archivo(s) adjunto(s)` : `${item.attachments.length} attached file(s)}`}>
+                <Paperclip size={11} />
+              </span>
+            )}
             <span className="composer-queue-text truncate-text" title={item.text}>
               {item.text ||
                 (locale === "es"
@@ -989,7 +989,7 @@ export function ReasoningEffortSelect({
                   <span className="effort-pop-item-label">{opt.label}</span>
                   <span className="effort-pop-item-desc">{opt.desc}</span>
                 </div>
-                {active && <Check size={12} style={{ color: "#c084fc", flexShrink: 0 }} />}
+                {active && <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />}
               </button>
             );
           })}
@@ -1068,6 +1068,7 @@ export function WorkspaceFileTree({
   onOpenFile: (relPath: string) => void;
   onTogglePin: (relPath: string) => void;
 }) {
+  const { locale } = useI18n();
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
   const tree = buildFileTree(files);
 
@@ -1122,7 +1123,12 @@ export function WorkspaceFileTree({
         <button
           type="button"
           className={`vsc-tree-pin icon-btn ${isPinned ? "active" : ""}`}
-          title={isPinned ? "Desfijar del chat" : "Fijar al contexto del chat"}
+          title={isPinned
+            ? (locale === "es" ? "Desfijar del chat" : "Unpin from chat")
+            : (locale === "es" ? "Fijar al contexto del chat" : "Pin to chat context")}
+          aria-label={isPinned
+            ? (locale === "es" ? "Desfijar del chat" : "Unpin from chat")
+            : (locale === "es" ? "Fijar al contexto del chat" : "Pin to chat context")}
           onClick={(e) => {
             e.stopPropagation();
             onTogglePin(node.path);

@@ -211,7 +211,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
       {consoleOpen && (
         <div
           className="console-resizer"
-          title="Arrastra para cambiar altura de la consola"
+          title={L("Drag to resize the console", "Arrastra para cambiar la altura de la consola")}
           onMouseDown={startResize}
         />
       )}

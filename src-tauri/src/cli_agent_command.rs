@@ -204,7 +204,7 @@ pub async fn run(args: &[String]) -> Result<i32, String> {
                         let response = answer(format!("\n{tool} {preview}\nAllow? [y/N] ")).await;
                         (
                             "resolve_agent_permission",
-                            json!({"approved": response.trim().eq_ignore_ascii_case("y")}),
+                            json!({"approved": response.trim().eq_ignore_ascii_case("y"), "requestId": event["request_id"]}),
                         )
                     }
                     Some("question_requested") => {

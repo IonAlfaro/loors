@@ -1,5 +1,5 @@
 import { Check, ChevronDown, ChevronRight, Cloud, Eye, EyeOff, Pin, PinOff } from "lucide-react";
-import { parseGgufMetadata, type CloudProviderConfig, type LocalModelFile } from "../types/graph";
+import { isLocalProjector, parseGgufMetadata, type CloudProviderConfig, type LocalModelFile } from "../types/graph";
 import type { useAgentModelGroups } from "./useAgentModelGroups";
 
 export function AgentModelList({ modelPath, cloudProviders, localModels, groupedPickerModels, modelPickerQuery, pinnedModels, hiddenModels, showHiddenModels, collapsedModelGroups, locale, onSelect, onToggleGroup, togglePinModel, toggleHideModel }: {
@@ -48,17 +48,17 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                             }
                             const pinnedLocalItems = localModels
                               .filter((f) => {
-                                if (!pinnedModels.includes(f.path)) return false;
+                                if (isLocalProjector(f) || !pinnedModels.includes(f.path)) return false;
                                 if (hiddenModels.includes(f.path) && !showHiddenModels) return false;
                                 if (!q) return true;
-                                const meta = parseGgufMetadata(f.name);
+                                const meta = parseGgufMetadata(f.name, undefined, f.architecture, f.is_projector);
                                 return (
                                   meta.baseName.toLowerCase().includes(q) ||
                                   meta.quant.toLowerCase().includes(q) ||
                                   f.name.toLowerCase().includes(q)
                                 );
                               })
-                              .map((f) => ({ file: f, meta: parseGgufMetadata(f.name) }));
+                              .map((f) => ({ file: f, meta: parseGgufMetadata(f.name, undefined, f.architecture, f.is_projector) }));
 
                             if (pinnedCloudItems.length === 0 && pinnedLocalItems.length === 0) {
                               return null;
@@ -68,7 +68,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                               <div className="model-pop-group">
                                 <div className="model-pop-group-head">
                                   <span className="truncate-text" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                                    <Pin size={11} style={{ color: "#a78bfa" }} />
+                                    <Pin size={11} style={{ color: "var(--accent-fg)" }} />
                                     {locale === "es" ? "Fijados" : "Pinned"}
                                   </span>
                                   <span className="composer-model-quant">
@@ -86,8 +86,8 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                         onSelect(item.key);
                                       }}
                                     >
-                                      <Cloud size={11} style={{ color: "#a78bfa", flexShrink: 0 }} />
-                                      <span className="model-pop-quality truncate-text" style={{ flex: 1, color: "#e2e8f0" }}>
+                                      <Cloud size={11} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
+                                      <span className="model-pop-quality truncate-text" style={{ flex: 1, color: "var(--text)" }}>
                                         {item.label}
                                       </span>
                                       <span className="composer-model-quant">{item.badge}</span>
@@ -140,7 +140,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                       }}
                                     >
                                       <span className="composer-model-quant">{meta.quant}</span>
-                                      <span className="model-pop-quality truncate-text" style={{ color: "#e2e8f0" }}>
+                                      <span className="model-pop-quality truncate-text" style={{ color: "var(--text)" }}>
                                         {meta.baseName}
                                       </span>
                                       <span className="model-pop-size tabular-nums">
@@ -216,7 +216,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                       <ChevronDown size={12} style={{ color: "var(--muted)", flexShrink: 0 }} />
                                     )}
                                     <span className="truncate-text" style={{ display: "inline-flex", alignItems: "center", gap: 5, flex: 1 }}>
-                                      <Cloud size={11} style={{ color: "#a78bfa" }} />
+                                      <Cloud size={11} style={{ color: "var(--accent-fg)" }} />
                                       {prov.name}
                                     </span>
                                     <span className="composer-model-quant">{matchingModels.length}</span>
@@ -236,7 +236,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                             onSelect(uri);
                                           }}
                                         >
-                                          <span className="model-pop-quality truncate-text" style={{ flex: 1, color: "#e2e8f0" }}>
+                                          <span className="model-pop-quality truncate-text" style={{ flex: 1, color: "var(--text)" }}>
                                             {mid}
                                           </span>
                                           <div className={`model-pop-row-actions ${isPinned ? "has-pinned" : ""}`}>
@@ -293,8 +293,8 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                             cloudProviders.some((p) => p.enabled && p.models.length > 0) ? null : (
                               <div className="muted-empty" style={{ padding: 10 }}>
                                 {localModels.length === 0
-                                  ? "No hay modelos descargados ni APIs activas todavía."
-                                  : "Sin coincidencias en tus modelos locales."}
+                                  ? (locale === "es" ? "No hay modelos descargados ni APIs activas todavía." : "No downloaded models or active APIs yet.")
+                                  : (locale === "es" ? "Sin coincidencias en tus modelos locales." : "No matches in your local models.")}
                               </div>
                             )
                           ) : (

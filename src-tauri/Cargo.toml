@@ -38,3 +38,25 @@ regex = "1"
 semver = "1"
 tempfile = "3"
 lopdf = { version = "0.42", default-features = false }
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+getrandom = "0.3"
+# Session encryption (Linux/macOS) and update signature verification.
+ring = "0.17.14"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus = "0.9.12"
+libloading = "0.7.4"
+rustix = { version = "1.1.6", features = ["fs", "process"] }
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+objc2 = "0.6.5"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Foundation"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Com", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Security_Isolation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+security-framework = "3.7"

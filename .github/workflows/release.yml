@@ -20,7 +20,7 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
       - name: Validate release tag against application version
         id: version
         env:
@@ -43,6 +43,23 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
+      # Installers embed LOORS_UPDATE_PUBKEY and refuse unsigned updates, so a
+      # release without the matching signing key would strand every user.
+      - name: Require update signing configuration
+        env:
+          UPDATE_PUBKEY: ${{ vars.LOORS_UPDATE_PUBKEY }}
+          UPDATE_SIGNING_KEY: ${{ secrets.LOORS_UPDATE_SIGNING_KEY }}
+        shell: bash
+        run: |
+          test -n "$UPDATE_PUBKEY" || { echo "Set the repository variable LOORS_UPDATE_PUBKEY (see docs/release-signing.md)"; exit 1; }
+          test -n "$UPDATE_SIGNING_KEY" || { echo "Set the repository secret LOORS_UPDATE_SIGNING_KEY (see docs/release-signing.md)"; exit 1; }
+          umask 077
+          key=$(mktemp)
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
+          derived=$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | base64)
+          rm -f "$key"
+          test "$derived" = "$UPDATE_PUBKEY" || { echo "LOORS_UPDATE_SIGNING_KEY does not match LOORS_UPDATE_PUBKEY"; exit 1; }
+
   publish-unix:
     needs: validate-tag
     name: Build & Publish (${{ matrix.platform }})
@@ -57,16 +74,16 @@ jobs:
 
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@b39b52d1213e96004bfcb1c81ac8fc8c86f6c0ee # v4.0.1
         with:
           node-version: 20
           cache: npm
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1c87e67578a2a57b94e39a39f49e1b0e4b1c6e7d # stable
         with:
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin' || '' }}
 
@@ -84,10 +101,11 @@ jobs:
         run: cargo build --manifest-path src-tauri/Cargo.toml --release --bin loors-cli ${{ matrix.args }}
 
       - name: Build and publish installers
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@6c35c4972e4ba13e2e0a301bd5128e6a72f8c3a1 # v0.5.3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LOORS_UPDATE_REPO: ${{ github.repository }}
+          LOORS_UPDATE_PUBKEY: ${{ vars.LOORS_UPDATE_PUBKEY }}
         with:
           tagName: ${{ needs.validate-tag.outputs.tag }}
           releaseName: "Loors v__VERSION__"
@@ -101,16 +119,16 @@ jobs:
     name: Build, Sign (SignPath) & Publish (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@b39b52d1213e96004bfcb1c81ac8fc8c86f6c0ee # v4.0.1
         with:
           node-version: 20
           cache: npm
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1c87e67578a2a57b94e39a39f49e1b0e4b1c6e7d # stable
 
       - name: Install frontend dependencies
         run: npm ci
@@ -121,6 +139,7 @@ jobs:
       - name: Build Windows installers (NSIS & MSI)
         env:
           LOORS_UPDATE_REPO: ${{ github.repository }}
+          LOORS_UPDATE_PUBKEY: ${{ vars.LOORS_UPDATE_PUBKEY }}
         run: npm run tauri build -- --bundles nsis,msi
 
       - name: Stage unsigned Windows installers
@@ -133,7 +152,7 @@ jobs:
 
       - name: Upload unsigned artifact for SignPath verification
         id: upload-unsigned
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@6f51ac03b9356f520e9adb1b1b7802705f34cd0d # v4.3.0
         with:
           name: loors-windows-unsigned
           path: staging/
@@ -155,7 +174,7 @@ jobs:
 
       - name: Sign Windows installers with SignPath Foundation
         if: steps.check-signpath.outputs.enabled == 'true'
-        uses: signpath/github-action-submit-signing-request@v2
+        uses: signpath/github-action-submit-signing-request@0d1c37385cb954b0a56f29ae40e3f2c7b4c35f3d # v2.0
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ secrets.SIGNPATH_ORG_ID }}
@@ -176,7 +195,7 @@ jobs:
           }
 
       - name: Publish Windows installers to GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@72f2c25fcb4744360987100e7d6c7c4dee6b9a5f # v2.0.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -191,6 +210,33 @@ jobs:
     needs: [validate-tag, publish-unix, publish-windows]
     runs-on: ubuntu-latest
     steps:
+      # Sign the final (Authenticode-signed where configured) installers so the
+      # in-app updater can verify they were produced by the project's key.
+      - name: Sign installers for the in-app updater
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.validate-tag.outputs.tag }}
+          UPDATE_SIGNING_KEY: ${{ secrets.LOORS_UPDATE_SIGNING_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$work/key.pem"
+          mkdir "$work/assets"
+          gh release download "$TAG" --dir "$work/assets" \
+            --pattern '*.exe' --pattern '*.msi' --pattern '*.dmg' \
+            --pattern '*.AppImage' --pattern '*.deb' --pattern '*.rpm'
+          shopt -s nullglob
+          installers=("$work"/assets/*)
+          test ${#installers[@]} -gt 0 || { echo "No installers found to sign"; exit 1; }
+          for file in "${installers[@]}"; do
+            openssl pkeyutl -sign -inkey "$work/key.pem" -rawin -in "$file" -out "$file.sig"
+          done
+          gh release upload "$TAG" "$work"/assets/*.sig --clobber
+
       - name: Publish completed release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

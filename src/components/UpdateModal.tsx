@@ -197,9 +197,9 @@ export function UpdateModal({
           <div className="update-release-head">
             <div className="update-release-title">
               {result.updateAvailable ? (
-                <Sparkles size={15} style={{ color: "#a78bfa", flexShrink: 0 }} />
+                <Sparkles size={15} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
               ) : (
-                <CheckCircle2 size={15} style={{ color: "#34d399", flexShrink: 0 }} />
+                <CheckCircle2 size={15} style={{ color: "var(--success)", flexShrink: 0 }} />
               )}
               <span>
                 {result.updateAvailable
@@ -312,7 +312,7 @@ export function UpdateModal({
       >
         <div className="modal-header">
           <div className="modal-title">
-            <ArrowDownToLine size={17} style={{ color: "#38bdf8" }} />
+            <ArrowDownToLine size={17} style={{ color: "var(--info)" }} />
             <span>{t("updates.title")}</span>
           </div>
           <button
