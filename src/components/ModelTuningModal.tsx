@@ -111,9 +111,17 @@ export function ModelTuningModal() {
     [models]
   );
   const mainModels = useMemo(
-    () => models.filter((m) => !m.name.toLowerCase().includes("mmproj")),
+    () => models.filter((m) => !parseGgufMetadata(m.path).isMmproj),
     [models]
   );
+  const projectorGroups = useMemo(() => {
+    const parent = (path: string) => path.replace(/\\/g, "/").split("/").slice(0, -1).join("/");
+    const folder = parent(activePath);
+    return {
+      nearby: mmprojFiles.filter((m) => parent(m.path) === folder),
+      other: mmprojFiles.filter((m) => parent(m.path) !== folder),
+    };
+  }, [activePath, mmprojFiles]);
 
   const estimateKey = JSON.stringify([activePath, profile.cacheTypeK, profile.cacheTypeV]);
   useEffect(() => {
@@ -648,11 +656,19 @@ export function ModelTuningModal() {
                   onChange={(e) => patch({ mmprojPath: e.target.value })}
                 >
                   <option value="">{L("None", "Ninguno")}</option>
-                  {mmprojFiles.map((m) => (
-                    <option key={m.path} value={m.path}>
-                      {m.name} ({m.size_mb} MB)
-                    </option>
-                  ))}
+                  {profile.mmprojPath && !mmprojFiles.some((m) => m.path === profile.mmprojPath) && (
+                    <option value={profile.mmprojPath}>{L("Saved projector (not discovered)", "Proyector guardado (no encontrado)")}: {profile.mmprojPath}</option>
+                  )}
+                  {projectorGroups.nearby.length > 0 && (
+                    <optgroup label={L("Same folder — candidates", "Misma carpeta — candidatos")}>
+                      {projectorGroups.nearby.map((m) => <option key={m.path} value={m.path}>{m.name} ({m.size_mb} MB)</option>)}
+                    </optgroup>
+                  )}
+                  {projectorGroups.other.length > 0 && (
+                    <optgroup label={L("Other folders — verify compatibility", "Otras carpetas — verifica compatibilidad")}>
+                      {projectorGroups.other.map((m) => <option key={m.path} value={m.path}>{m.name} ({m.size_mb} MB) — {m.path}</option>)}
+                    </optgroup>
+                  )}
                 </select>
               </label>
               <label className="sheet-field sheet-span-2">

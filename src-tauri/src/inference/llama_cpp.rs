@@ -48,6 +48,33 @@ fn emit_load_progress(stage: &str, model_name: &str, percent: Option<u8>, messag
     }
 }
 
+fn validate_model_files(model_path: &str, projector: Option<&str>) -> Result<String, String> {
+    let path = Path::new(model_path);
+    let name = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid model filename")?;
+    if !name.to_ascii_lowercase().ends_with(".gguf") || name.to_ascii_lowercase().contains("mmproj") {
+        return Err("Select a GGUF language model, not a vision projector".into());
+    }
+    let first = if let Some((prefix, _, count)) = crate::models::split_gguf_name(name) {
+        let ext = path.extension().and_then(|e| e.to_str()).ok_or("Invalid GGUF extension")?;
+        path.with_file_name(format!("{prefix}-00001-of-{count:05}.{ext}"))
+    } else { path.to_path_buf() };
+    if crate::models::gguf_weight_bytes(&first).is_none() {
+        return Err(format!("Missing, empty or incomplete GGUF model: {}", first.display()));
+    }
+    if let Some(projector) = projector {
+        let p = Path::new(projector);
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if !name.to_ascii_lowercase().ends_with(".gguf")
+            || !name.to_ascii_lowercase().contains("mmproj")
+            || crate::models::split_gguf_name(name).is_some()
+            || crate::models::gguf_weight_bytes(p).is_none()
+        {
+            return Err(format!("Missing or invalid vision projector: {projector}"));
+        }
+    }
+    first.to_str().map(str::to_owned).ok_or_else(|| "Invalid GGUF path encoding".into())
+}
+
 fn short_model_name(path: &str) -> String {
     Path::new(path)
         .file_name()
@@ -152,15 +179,8 @@ impl LlamaCppManager {
         slots: Option<u32>,
         cancel: Option<&Arc<AtomicBool>>,
     ) -> Result<u16, String> {
-        // llama.cpp opens the remaining GGUF parts from the first shard.
-        static GGUF_SPLIT: OnceLock<regex::Regex> = OnceLock::new();
-        let split = GGUF_SPLIT.get_or_init(|| {
-            regex::Regex::new(r"-(?:[0-9]{5})-of-([0-9]{5})\.gguf$").unwrap()
-        });
-        let model_file = split.replace(&config.model_path, "-00001-of-${1}.gguf");
-        if model_file != config.model_path && !Path::new(model_file.as_ref()).is_file() {
-            return Err(format!("Falta la primera parte del modelo GGUF: {model_file}"));
-        }
+        // Validate before stopping a currently working model.
+        let model_file = validate_model_files(&config.model_path, config.mmproj_path.as_deref())?;
 
         let mut guard = self.active.lock().await;
         let target_name = short_model_name(&config.model_path);
@@ -191,7 +211,7 @@ impl LlamaCppManager {
         cmd.creation_flags(0x0800_0000);
         cmd.args([
             "--model",
-            model_file.as_ref(),
+            model_file.as_str(),
             "--host",
             "127.0.0.1",
             "--port",
@@ -250,9 +270,7 @@ impl LlamaCppManager {
             }
         }
         if let Some(ref mmproj) = config.mmproj_path {
-            if !mmproj.trim().is_empty() && std::path::Path::new(mmproj).exists() {
-                cmd.args(["--mmproj", mmproj]);
-            }
+            cmd.args(["--mmproj", mmproj]);
         }
         cmd.stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -772,6 +790,22 @@ fn pick_free_port() -> Result<u16, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_preflight_rejects_incomplete_shards_and_missing_projectors() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("model-00001-of-00002.GGUF");
+        let second = dir.path().join("model-00002-of-00002.GGUF");
+        let projector = dir.path().join("mmproj-F16.gguf");
+        std::fs::write(&first, b"a").unwrap();
+        assert!(validate_model_files(first.to_str().unwrap(), None).is_err());
+        std::fs::write(&second, b"b").unwrap();
+        assert_eq!(validate_model_files(second.to_str().unwrap(), None).unwrap(), first.to_str().unwrap());
+        assert!(validate_model_files(first.to_str().unwrap(), projector.to_str()).is_err());
+        std::fs::write(&projector, b"c").unwrap();
+        assert!(validate_model_files(first.to_str().unwrap(), projector.to_str()).is_ok());
+        assert!(validate_model_files(projector.to_str().unwrap(), None).is_err());
+    }
 
     #[tokio::test]
     async fn shared_context_admits_small_requests_and_queues_full_window_requests() {
