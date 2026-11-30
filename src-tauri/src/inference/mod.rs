@@ -2,8 +2,75 @@ pub mod cloud;
 pub mod llama_cpp;
 mod gguf_metadata;
 
-pub(crate) fn gguf_architecture(path: &std::path::Path) -> Option<String> {
-    gguf_metadata::read_metadata(path).map(|m| m.architecture)
+// Discovery-only cache. Runtime validation and memory estimation still read
+// the current GGUF metadata directly.
+#[derive(Clone, PartialEq, Eq)]
+struct ArchitectureFingerprint {
+    len: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    created: std::time::SystemTime,
+}
+
+fn architecture_fingerprint(path: &Path) -> Option<ArchitectureFingerprint> {
+    let metadata = fs::symlink_metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() == 0 { return None; }
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    Some(ArchitectureFingerprint {
+        len: metadata.len(),
+        modified: metadata.modified().ok()?,
+        #[cfg(unix)]
+        identity: (metadata.dev(), metadata.ino(), metadata.ctime(), metadata.ctime_nsec()),
+        #[cfg(windows)]
+        created: metadata.created().ok()?,
+    })
+}
+
+struct CachedArchitecture {
+    fingerprint: ArchitectureFingerprint,
+    architecture: String,
+    checked_at: std::time::Instant,
+}
+
+static ARCHITECTURE_CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, CachedArchitecture>>> =
+    std::sync::OnceLock::new();
+
+pub(crate) fn gguf_architecture(path: &Path) -> Option<String> {
+    const MAX_ENTRIES: usize = 256;
+    const TTL: std::time::Duration = std::time::Duration::from_secs(60);
+    let path = fs::canonicalize(path).ok()?;
+    let before = architecture_fingerprint(&path)?;
+    let cache = ARCHITECTURE_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Ok(mut entries) = cache.lock() {
+        if let Some(entry) = entries.get(&path) {
+            if entry.fingerprint == before && entry.checked_at.elapsed() < TTL {
+                return Some(entry.architecture.clone());
+            }
+        }
+        entries.remove(&path);
+    }
+    // Never hold the cache lock during file I/O or cache unsuccessful parses.
+    let architecture = gguf_metadata::read_metadata(&path)?.architecture;
+    if architecture_fingerprint(&path)? != before {
+        return None;
+    }
+    if let Ok(mut entries) = cache.lock() {
+        entries.retain(|_, entry| entry.checked_at.elapsed() < TTL);
+        if entries.len() >= MAX_ENTRIES && !entries.contains_key(&path) {
+            if let Some(oldest) = entries.iter().min_by_key(|(_, entry)| entry.checked_at)
+                .map(|(key, _)| key.clone()) {
+                entries.remove(&oldest);
+            }
+        }
+        entries.insert(path, CachedArchitecture {
+            fingerprint: before, architecture: architecture.clone(),
+            checked_at: std::time::Instant::now(),
+        });
+    }
+    Some(architecture)
 }
 
 use base64::Engine as _;
@@ -523,6 +590,36 @@ fn take_sse_line(buffer: &mut Vec<u8>) -> Option<String> {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn discovery_architecture_cache_refreshes_after_file_replacement() {
+        fn header(architecture: &str) -> Vec<u8> {
+            let mut bytes = b"GGUF".to_vec();
+            bytes.extend_from_slice(&3u32.to_le_bytes());
+            bytes.extend_from_slice(&0u64.to_le_bytes());
+            bytes.extend_from_slice(&1u64.to_le_bytes());
+            let key = b"general.architecture";
+            bytes.extend_from_slice(&(key.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(key);
+            bytes.extend_from_slice(&8u32.to_le_bytes());
+            bytes.extend_from_slice(&(architecture.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(architecture.as_bytes());
+            bytes
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model.gguf");
+        fs::write(&path, header("llama")).unwrap();
+        assert_eq!(gguf_architecture(&path).as_deref(), Some("llama"));
+        assert_eq!(gguf_architecture(&path).as_deref(), Some("llama"));
+        fs::write(&path, header("clip")).unwrap();
+        assert_eq!(gguf_architecture(&path).as_deref(), Some("clip"));
+        fs::write(&path, b"invalid").unwrap();
+        assert_eq!(gguf_architecture(&path), None);
+        fs::write(&path, header("qwen3")).unwrap();
+        assert_eq!(gguf_architecture(&path).as_deref(), Some("qwen3"));
+        fs::remove_file(&path).unwrap();
+        assert_eq!(gguf_architecture(&path), None);
+    }
 
     #[test]
     fn local_api_profiles_keep_provider_and_full_model_id() {
