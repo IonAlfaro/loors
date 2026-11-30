@@ -451,16 +451,20 @@ fn mcp_native_references(servers: &[SavedMcpServer]) -> std::collections::HashSe
 
 pub fn load_saved_mcp_servers() -> Vec<SavedMcpServer> {
     let path = mcp_servers_path();
-    static MIGRATION: std::sync::Once = std::sync::Once::new();
-    MIGRATION.call_once(|| {
-        let Ok(_guard) = MCP_CONFIG_LOCK.lock() else { return; };
-        let old = load_mcp_servers_from(&path);
-        if old.iter().any(|server| server.env.values().chain(server.args.iter()).any(|v| !v.is_empty() && !v.starts_with("keyring:"))) {
-            if save_mcp_servers_to(&path, &old).is_err() {
-                eprintln!("Loors: MCP credential migration failed; previous settings preserved");
+    static LAST_ATTEMPT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    if let Ok(mut last) = LAST_ATTEMPT.try_lock() {
+        if last.is_none_or(|attempt| attempt.elapsed() >= Duration::from_secs(60)) {
+            if let Ok(_guard) = MCP_CONFIG_LOCK.lock() {
+                let old = load_mcp_servers_from(&path);
+                if old.iter().any(|server| server.env.values().chain(server.args.iter()).any(|v| !v.is_empty() && !v.starts_with("keyring:"))) {
+                    if save_mcp_servers_to(&path, &old).is_err() {
+                        eprintln!("Loors: MCP credential migration failed; previous settings preserved");
+                    }
+                }
+                *last = Some(std::time::Instant::now());
             }
         }
-    });
+    }
     load_mcp_servers_from(&path)
 }
 
