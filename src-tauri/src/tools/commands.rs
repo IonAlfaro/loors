@@ -561,7 +561,7 @@ print(json.dumps({'columns':cols,'rows':rows[:200],'truncated':len(rows)>200},de
         _ => return "Error: unsupported SQL engine".into(),
     };
     restrict_shell_environment(&mut cmd);
-    match bounded_output(&mut cmd, 60).await {
+    match bounded_known_tool_output(&mut cmd, 60).await {
         Ok(out) => format!("exit_code: {:?}\nstdout:\n{}\nstderr:\n{}", out.status.code(), String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
         Err(e) => format!("Error executing SQL: {e}"),
     }
@@ -646,11 +646,11 @@ pub async fn run_docker_exec(workspace: &str, image: &str, command_str: &str) ->
         "--mount", &mount, "-w", "/workspace", "--entrypoint", "/bin/sh",
         image, "-c", command_str]);
     let mut cleanup_guard = ContainerCleanup(Some(name.clone()));
-    let result = bounded_output(&mut cmd, 120).await;
+    let result = bounded_known_tool_output(&mut cmd, 120).await;
     if result.is_err() {
         let mut cleanup = Command::new("docker");
         cleanup.args(["rm", "-f", "-v", &name]);
-        if matches!(bounded_output(&mut cleanup, 15).await, Ok(out) if out.status.success()) {
+        if matches!(bounded_known_tool_output(&mut cleanup, 15).await, Ok(out) if out.status.success()) {
             cleanup_guard.0 = None;
         }
     } else {
@@ -2845,6 +2845,11 @@ mod windows_appcontainer {
             .encode_utf16().chain(Some(0)).collect();
         if line.len() > 32767 { return Err(io::Error::other("Encoded shell command exceeds Windows command-line limit")); }
 
+        Ok((directory, line, explicit_environment(spec)?))
+    }
+
+    fn explicit_environment(spec: &std::process::Command) -> io::Result<Vec<u16>> {
+        use std::os::windows::ffi::OsStrExt;
         let mut entries: Vec<_> = spec.get_envs().filter_map(|(key, value)| value.map(|value| (key, value))).collect();
         entries.sort_by_key(|(key, _)| key.to_string_lossy().to_ascii_uppercase());
         let mut environment = Vec::new();
@@ -2862,7 +2867,7 @@ mod windows_appcontainer {
         }
         if environment.is_empty() { environment.push(0); }
         environment.push(0);
-        Ok((directory, line, environment))
+        Ok(environment)
     }
 
     fn native_powershell() -> io::Result<std::path::PathBuf> {
@@ -2876,6 +2881,68 @@ mod windows_appcontainer {
         if length == 0 || length as usize >= buffer.len() { return Err(io::Error::last_os_error()); }
         Ok(std::path::PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length as usize]))
             .join(r"WindowsPowerShell\v1.0\powershell.exe"))
+    }
+
+    // Encode an ordinary executable's argv according to Windows CRT
+    // quoting, not shell grammar. Always quote, including empty arguments.
+    fn append_quoted_arg(line: &mut Vec<u16>, arg: &std::ffi::OsStr) -> io::Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+        const SLASH: u16 = b'\\' as u16;
+        const QUOTE: u16 = b'"' as u16;
+        line.push(QUOTE);
+        let mut slashes = 0usize;
+        for ch in arg.encode_wide() {
+            if ch == 0 { return Err(io::Error::other("NUL in native tool argument")); }
+            if ch == SLASH {
+                slashes += 1;
+            } else {
+                let count = if ch == QUOTE { slashes * 2 + 1 } else { slashes };
+                line.extend(std::iter::repeat(SLASH).take(count));
+                line.push(ch);
+                slashes = 0;
+            }
+            if line.len() + slashes > 32765 { return Err(io::Error::other("Native tool argument too long")); }
+        }
+        line.extend(std::iter::repeat(SLASH).take(slashes * 2));
+        line.push(QUOTE);
+        if line.len() > 32766 { return Err(io::Error::other("Native tool command too long")); }
+        Ok(())
+    }
+
+    fn known_tool_spec(command: &tokio::process::Command)
+        -> io::Result<(std::path::PathBuf, std::path::PathBuf, Vec<u16>, Vec<u16>)> {
+        let spec = command.as_std();
+        let executable = match spec.get_program().to_str() {
+            Some("psql") => "psql.exe",
+            Some("python") => "python.exe",
+            Some("docker") => "docker.exe",
+            _ => return Err(io::Error::other("Unsupported native tool")),
+        };
+        // Search only explicit absolute PATH entries; never the current
+        // project, relative PATH entries, or executable script extensions.
+        let path = spec.get_envs().find(|(key, _)| key.to_string_lossy().eq_ignore_ascii_case("PATH"))
+            .and_then(|(_, value)| value).ok_or_else(|| io::Error::other("Tool PATH unavailable"))?;
+        let executable = std::env::split_paths(path).filter(|path| path.is_absolute())
+            .map(|path| path.join(executable)).find(|path| path.is_file())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Native tool executable not found on absolute PATH"))?;
+        let directory = match spec.get_current_dir() {
+            Some(path) => path.to_path_buf(),
+            None => std::env::current_dir()?,
+        };
+        let mut line = Vec::new();
+        append_quoted_arg(&mut line, executable.as_os_str())?;
+        for arg in spec.get_args() {
+            line.push(b' ' as u16);
+            append_quoted_arg(&mut line, arg)?;
+        }
+        line.push(0);
+        Ok((executable, directory, line, explicit_environment(spec)?))
+    }
+
+    pub(super) async fn known_tool_output(command: &tokio::process::Command, seconds: u64,
+        input: Option<&[u8]>) -> io::Result<std::process::Output> {
+        let (executable, directory, line, environment) = known_tool_spec(command)?;
+        native_input_output(&executable, &directory, line, environment, seconds, 1_048_576, input).await
     }
 
     // Child reads a blocking byte pipe. The parent writes with PIPE_NOWAIT
@@ -3401,6 +3468,29 @@ mod windows_appcontainer {
             assert_eq!(output.exit_code, 0);
             assert_eq!(output.stdout.len(), CAPTURE_LIMIT);
             assert!(output.stdout_truncated);
+        }
+
+        #[test]
+        fn native_tool_argv_preserves_quotes_and_trailing_backslashes() {
+            use windows_sys::Win32::Foundation::LocalFree;
+            #[link(name = "shell32")]
+            extern "system" {
+                fn CommandLineToArgvW(command: *const u16, count: *mut i32) -> *mut *mut u16;
+            }
+            let values = ["tool.exe", "", "a b", "a\"b", "C:\\a b\\", "a\\\"b", "ñ"];
+            let mut line = Vec::new();
+            for (index, value) in values.iter().enumerate() {
+                if index > 0 { line.push(b' ' as u16); }
+                append_quoted_arg(&mut line, std::ffi::OsStr::new(value)).unwrap();
+            }
+            line.push(0);
+            let mut count = 0;
+            let raw = unsafe { CommandLineToArgvW(line.as_ptr(), &mut count) };
+            assert!(!raw.is_null());
+            let actual: Vec<_> = (0..count as usize).map(|index|
+                read_native_wide(unsafe { *raw.add(index) }).unwrap()).collect();
+            unsafe { LocalFree(raw.cast()); }
+            assert_eq!(actual, values.iter().map(|value| std::ffi::OsString::from(*value)).collect::<Vec<_>>());
         }
 
         #[tokio::test]
@@ -4040,6 +4130,25 @@ pub async fn execute_command(workspace: &str, args: &Value) -> String {
 async fn bounded_shell_output(cmd: &mut Command, seconds: u64) -> std::io::Result<std::process::Output> {
     #[cfg(windows)]
     { windows_appcontainer::host_shell_output(cmd, seconds, 1_048_576).await }
+    #[cfg(not(windows))]
+    { bounded_output(cmd, seconds).await }
+}
+
+// Only known SQL and Docker executables use this explicit environment
+// contract. Other Command consumers retain their original semantics.
+async fn bounded_known_tool_output(cmd: &mut Command, seconds: u64) -> std::io::Result<std::process::Output> {
+    #[cfg(windows)]
+    {
+        if cmd.as_std().get_program() == std::ffi::OsStr::new("docker") {
+            restrict_shell_environment(cmd);
+            // Preserve explicit Docker connection/context settings, not
+            // unrelated credentials from the parent process.
+            for key in ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_API_VERSION"] {
+                if let Some(value) = std::env::var_os(key) { cmd.env(key, value); }
+            }
+        }
+        windows_appcontainer::known_tool_output(cmd, seconds, None).await
+    }
     #[cfg(not(windows))]
     { bounded_output(cmd, seconds).await }
 }
