@@ -1735,6 +1735,19 @@ mod broker_workspace {
         pub(in super::super) fn read_verified_root(
             root: &Path, names: &[&str],
         ) -> io::Result<ApprovedSnapshot> {
+            let snapshot = read_lifecycle_root(root, names, false)?;
+            let files = snapshot.entries.into_iter().map(|(name, bytes)|
+                bytes.map(|bytes| (name, bytes)).ok_or_else(invalid))
+                .collect::<io::Result<Vec<_>>>()?;
+            Ok(ApprovedSnapshot { files })
+        }
+
+        // Only a missing final component is a valid absent state. All
+        // ancestors must exist and remain verified; directory deletion,
+        // access errors, aliasing and reparse points fail closed.
+        pub(in super::super) fn read_lifecycle_root(
+            root: &Path, names: &[&str], allow_absent: bool,
+        ) -> io::Result<LifecycleSnapshot> {
             if names.len() > MAX_FILES { return Err(invalid()); }
             let manifest: Vec<_> = names.iter().map(|&relative| ApprovedFile {
                 relative, bytes: &[],
@@ -1749,7 +1762,7 @@ mod broker_workspace {
             // Keep each directory in the path open without delete sharing
             // while reading. The trusted root must not be a mutable alias.
             let _root_handle = open_checked(root, true)?;
-            let mut files = Vec::with_capacity(names.len());
+            let mut entries = Vec::with_capacity(names.len());
             let mut remaining = MAX_TOTAL_BYTES;
             for &relative in names {
                 let mut path = root.to_path_buf();
@@ -1761,23 +1774,38 @@ mod broker_workspace {
                         parents.push(open_checked(&path, true)?);
                     }
                 }
-                let file = open_checked(&path, false)?;
+                let file = match open_checked(&path, false) {
+                    Ok(file) => file,
+                    Err(error) if allow_absent && error.raw_os_error() == Some(2) => {
+                        // ERROR_FILE_NOT_FOUND is distinct from PATH_NOT_FOUND.
+                        // A second non-following metadata lookup must agree.
+                        match std::fs::symlink_metadata(&path) {
+                            Err(check) if check.raw_os_error() == Some(2) => (),
+                            Err(check) => return Err(check),
+                            Ok(_) => return Err(invalid()),
+                        }
+                        entries.push((relative.to_owned(), None));
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
                 let cap = remaining.min(MAX_FILE_BYTES);
                 if file.metadata()?.len() > cap as u64 { return Err(invalid()); }
                 let mut bytes = Vec::new();
                 file.take((cap + 1) as u64).read_to_end(&mut bytes)?;
                 if bytes.len() > cap { return Err(invalid()); }
                 remaining -= bytes.len();
-                files.push((relative.to_owned(), bytes));
+                entries.push((relative.to_owned(), Some(bytes)));
                 // Keep ancestor handles alive until the read is complete.
                 drop(parents);
             }
-            Ok(ApprovedSnapshot { files })
+            Ok(LifecycleSnapshot { entries })
         }
     }
 
     #[cfg(windows)]
-    pub(super) use source::{apply_approved_replacement, apply_pinned_replacement, read_approved, read_verified_root};
+    pub(super) use source::{apply_approved_replacement, apply_pinned_replacement, read_approved,
+        read_lifecycle_root, read_verified_root};
 
     #[cfg(windows)]
     pub(crate) fn list_recovery(directory: &Path) -> RecoveryListing {
@@ -1972,6 +2000,36 @@ mod broker_workspace {
             malformed.extend_from_slice(&present);
             malformed.extend_from_slice(&absent);
             assert!(LifecycleSnapshot::decode(&malformed).is_err());
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn native_lifecycle_snapshot_requires_verified_existing_parents() {
+            let outer = tempfile::tempdir().unwrap();
+            let root = outer.path().canonicalize().unwrap();
+            std::fs::create_dir(root.join("src")).unwrap();
+            std::fs::create_dir(root.join("src/directory.txt")).unwrap();
+            std::fs::write(root.join("src/empty.txt"), b"").unwrap();
+            let snapshot = read_lifecycle_root(&root, &["src/missing.txt", "src/empty.txt"], true).unwrap();
+            assert_eq!(snapshot.entries, vec![
+                ("src/missing.txt".into(), None), ("src/empty.txt".into(), Some(Vec::new())),
+            ]);
+            assert!(read_lifecycle_root(&root, &["src/missing.txt"], false).is_err());
+            assert!(read_lifecycle_root(&root, &["absent-parent/a.txt"], true).is_err());
+            assert!(read_lifecycle_root(&root, &["src/directory.txt"], true).is_err());
+            std::fs::hard_link(root.join("src/empty.txt"), root.join("src/alias.txt")).unwrap();
+            assert!(read_lifecycle_root(&root, &["src/alias.txt"], true).is_err());
+        }
+
+        #[cfg(windows)]
+        #[test]
+        #[ignore = "requires Windows symlink creation privileges"]
+        fn native_lifecycle_snapshot_does_not_treat_dangling_links_as_absent() {
+            use std::os::windows::fs::symlink_file;
+            let outer = tempfile::tempdir().unwrap();
+            let root = outer.path().canonicalize().unwrap();
+            symlink_file(root.join("missing.txt"), root.join("link.txt")).unwrap();
+            assert!(read_lifecycle_root(&root, &["link.txt"], true).is_err());
         }
 
         #[test]
