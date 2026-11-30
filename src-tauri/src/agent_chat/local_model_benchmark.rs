@@ -194,10 +194,11 @@ async fn benchmark_trial(
                         },
                     );
                 }
-                AgentChatEvent::QuestionRequested { session_id, .. } => {
+                AgentChatEvent::QuestionRequested { session_id, request_id, .. } => {
                     let _ = event_state.resolve_question(
                         Some(&session_id),
                         QuestionDecision {
+                            request_id,
                             answers: vec!["Follow the original task.".into()],
                         },
                     );
@@ -348,8 +349,9 @@ async fn mushimu_real_agent_run() -> Result<(), Box<dyn std::error::Error>> {
                         approved, always_allow_tool: false,
                     });
                 }
-                AgentChatEvent::QuestionRequested { session_id, .. } => {
+                AgentChatEvent::QuestionRequested { session_id, request_id, .. } => {
                     let _ = event_state.resolve_question(Some(&session_id), QuestionDecision {
+                        request_id,
                         answers: vec!["Continúa con el diagnóstico y la verificación de la regresión.".into()],
                     });
                 }

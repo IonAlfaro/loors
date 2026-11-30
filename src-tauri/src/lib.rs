@@ -144,7 +144,7 @@ pub fn run_appcontainer_broker_request(argument: Option<&std::ffi::OsStr>) -> i3
 use agent_chat::{
     clear_workspace_memory_file as do_clear_workspace_memory_file, delete_session_in,
     list_sessions_checked, load_session_in, recover_session_in, read_workspace_memory_files as do_read_workspace_memory_files,
-    run_agent_turn as do_run_agent_turn, save_session_in, sessions_dir, undo_tool_call_in_dir,
+    run_agent_turn_with_retry as do_run_agent_turn, save_session_in, sessions_dir, undo_tool_call_in_dir,
     AgentChatState, AgentSession, AgentSessionSummary, PermissionDecision, QuestionDecision,
     WorkspaceMemoryFileInfo,
 };
@@ -1215,10 +1215,10 @@ fn save_agent_session(mut session: AgentSession, agent_state: State<'_, AgentCha
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
             Err(_) => return Err("Cannot inspect existing session".into()),
         };
+        save_session_in(&sessions_dir(), &mut session)?;
         if invalidate {
             agent_state.invalidate_isolated_reviews(&session.id);
         }
-        save_session_in(&sessions_dir(), &mut session)?;
         Ok(session)
     })
 }
@@ -1247,6 +1247,7 @@ async fn run_agent_turn(
     override_ctx: Option<u32>,
     attachments: Option<Vec<String>>,
     turn_id: Option<String>,
+    retry_message_id: Option<String>,
 ) -> Result<AgentSession, String> {
     let is_cloud = inference::cloud::is_cloud_model(&session.model_path);
     if !is_cloud && engine.is_running() {
@@ -1311,6 +1312,7 @@ async fn run_agent_turn(
         user_prompt,
         override_ctx,
         attachments.unwrap_or_default(),
+        retry_message_id,
         move |ev| {
             if let Ok(mut payload) = serde_json::to_value(ev) {
                 if let Some(object) = payload.as_object_mut() {

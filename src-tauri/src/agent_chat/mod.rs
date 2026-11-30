@@ -57,6 +57,7 @@ pub struct PermissionDecision {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuestionDecision {
+    pub request_id: String,
     pub answers: Vec<String>,
 }
 
@@ -241,6 +242,7 @@ pub enum AgentChatEvent {
     QuestionRequested {
         session_id: String,
         call_id: String,
+        request_id: String,
         question: String,
         options: Vec<String>,
         allow_multiple: bool,
@@ -282,7 +284,6 @@ pub struct AgentChatState {
     turns: Mutex<HashMap<String, Arc<AgentTurnState>>>,
     #[cfg(windows)]
     pub(crate) isolated_reviews: crate::tools::commands::pending_review::Registry,
-    #[cfg(windows)]
     reviewing_sessions: Mutex<HashSet<String>>,
     #[cfg(windows)]
     desktop_isolated_enabled: bool,
@@ -323,11 +324,8 @@ impl AgentChatState {
         }
         // A new turn must not inherit write proposals from an older turn,
         // or overlap a native review/write in this conversation.
-        #[cfg(windows)]
-        {
-            if self.reviewing_sessions.lock().map_err(|_| "Review lock poisoned")?.contains(id) {
-                return Err("Finish reviewing isolated changes before starting another turn.".into());
-            }
+        if self.reviewing_sessions.lock().map_err(|_| "Session reservation lock poisoned")?.contains(id) {
+            return Err("Finish modifying this conversation before starting another turn.".into());
         }
         #[cfg(windows)]
         let receipt = self.isolated_reviews.take_receipt(id)
@@ -347,21 +345,18 @@ impl AgentChatState {
         id: &str,
         operation: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
-        let turns = self.turns.lock().map_err(|_| "Agent lock poisoned")?;
-        if turns.contains_key(id) {
-            return Err("Wait for this conversation to finish before modifying its saved history.".into());
-        }
-        #[cfg(windows)]
-        if self.reviewing_sessions.lock().map_err(|_| "Review lock poisoned")?.contains(id) {
-            return Err("Finish reviewing isolated changes first.".into());
-        }
-        operation()
+        self.reserve_idle_session(id, operation)
     }
 
     // Reserve only this session. Do not hold the global turns mutex across
     // a native confirmation dialog or a filesystem write.
     #[cfg(windows)]
     pub(crate) fn with_idle_review<T>(&self, id: &str,
+        operation: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        self.reserve_idle_session(id, operation)
+    }
+
+    fn reserve_idle_session<T>(&self, id: &str,
         operation: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         {
             let turns = self.turns.lock().map_err(|_| "Agent lock poisoned")?;
@@ -489,7 +484,7 @@ struct AgentTurnState {
     task_review_attempts: Mutex<HashMap<String, usize>>,
     cancel: Arc<AtomicBool>,
     pending_permission: Mutex<Option<(String, oneshot::Sender<PermissionDecision>)>>,
-    pending_question: Mutex<Option<oneshot::Sender<QuestionDecision>>>,
+    pending_question: Mutex<Option<(String, oneshot::Sender<QuestionDecision>)>>,
     #[cfg(windows)]
     isolated_receipt: Mutex<Option<crate::tools::commands::pending_review::ReviewReceipt>>,
 }
@@ -511,7 +506,10 @@ impl AgentTurnState {
             .pending_question
             .lock()
             .map_err(|_| "Question lock poisoned".to_string())?;
-        let Some(tx) = slot.take() else {
+        if slot.as_ref().is_some_and(|(id, _)| id != &decision.request_id) {
+            return Err("Question request ID mismatch".into());
+        }
+        let Some((_, tx)) = slot.take() else {
             return Err("No pending question to answer.".to_string());
         };
         tx.send(decision)
@@ -1908,10 +1906,27 @@ pub async fn run_agent_turn<F>(
     llama: &LlamaCppManager,
     binary_path: String,
     state: &AgentChatState,
+    session: AgentSession,
+    user_prompt: String,
+    override_ctx: Option<u32>,
+    attachments: Vec<String>,
+    emit: F,
+) -> Result<AgentSession, String>
+where
+    F: Fn(AgentChatEvent) + Send + Sync + 'static,
+{
+    run_agent_turn_with_retry(llama, binary_path, state, session, user_prompt, override_ctx, attachments, None, emit).await
+}
+
+pub async fn run_agent_turn_with_retry<F>(
+    llama: &LlamaCppManager,
+    binary_path: String,
+    state: &AgentChatState,
     mut session: AgentSession,
     user_prompt: String,
     override_ctx: Option<u32>,
     attachments: Vec<String>,
+    retry_message_id: Option<String>,
     emit: F,
 ) -> Result<AgentSession, String>
 where
@@ -1968,8 +1983,13 @@ where
             if saved.revision != session.revision || saved.updated_at > session.updated_at || saved.messages.len() > session.messages.len() {
                 return Err("Conversation history changed. Reload the session before continuing.".into());
             }
+            if retry_message_id.is_some() {
+                // Retry uses the authoritative persisted history, not a client-supplied truncated copy.
+                session.messages = saved.messages;
+                session.execution_checkpoint = saved.execution_checkpoint;
+            }
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && retry_message_id.is_none() => {},
         Err(_) => return Err("Cannot inspect conversation history.".into()),
     }
     let cancel = turn.cancel.clone();
@@ -1983,6 +2003,17 @@ where
     let dir = benchmark.map_or(dir, |config| config.sessions.clone());
     let (work_mode, prompt_body) = AgentWorkMode::from_prompt(user_prompt.trim());
     let trimmed_prompt = prompt_body.to_string();
+    if let Some(ref id) = retry_message_id {
+        let index = session.messages.iter().rposition(|message| message.role == "user")
+            .ok_or("No user message to retry.")?;
+        let original = &session.messages[index];
+        if &original.id != id || original.content != trimmed_prompt || original.attachments != attachments
+            || session.execution_checkpoint.is_some()
+            || session.messages[index + 1..].iter().any(|message| !message.tool_calls.is_empty()) {
+            return Err("Cannot retry this turn safely; send a new message instead.".into());
+        }
+        session.messages.truncate(index + 1);
+    }
     // Resume is explicit: unrelated requests must not inherit an old plan.
     let approve_requested = work_mode == AgentWorkMode::Agent && trimmed_prompt.eq_ignore_ascii_case("/approve");
     let resume_requested = work_mode == AgentWorkMode::Agent && (trimmed_prompt.eq_ignore_ascii_case("/resume") || approve_requested);
@@ -2044,7 +2075,7 @@ where
         session.execution_checkpoint = None;
     }
 
-    if !trimmed_prompt.is_empty() || !attachments.is_empty() {
+    if retry_message_id.is_none() && (!trimmed_prompt.is_empty() || !attachments.is_empty()) {
         let cur_title_lower = session.title.trim().to_ascii_lowercase();
         let is_default_title = cur_title_lower.is_empty()
             || cur_title_lower == "new session"
@@ -3957,25 +3988,27 @@ where
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
+        let request_id = crate::headless::generate_random_token();
         let (tx, rx) = oneshot::channel::<QuestionDecision>();
         if let Ok(mut slot) = state.pending_question.lock() {
-            *slot = Some(tx);
+            *slot = Some((request_id.clone(), tx));
         }
         emit(AgentChatEvent::QuestionRequested {
             session_id: session_id.to_string(),
             call_id: call_id.to_string(),
+            request_id: request_id.clone(),
             question: question.clone(),
             options,
             allow_multiple,
         });
 
         let decision = tokio::select! {
-            res = rx => res.unwrap_or(QuestionDecision { answers: Vec::new() }),
+            res = rx => res.unwrap_or(QuestionDecision { request_id: request_id.clone(), answers: Vec::new() }),
             _ = async {
                 while !cancel.load(Ordering::SeqCst) {
                     tokio::time::sleep(Duration::from_millis(90)).await;
                 }
-            } => QuestionDecision { answers: Vec::new() },
+            } => QuestionDecision { request_id: request_id.clone(), answers: Vec::new() },
         };
 
         if cancel.load(Ordering::SeqCst) {
@@ -5267,7 +5300,12 @@ mod tests {
         let second = state.begin_turn("second", second_budget).unwrap();
         assert!(state.begin_turn("first", HarnessBudget::default()).is_err());
         assert!(state.with_idle_session("first", || Ok(())).is_err());
-        assert!(state.with_idle_session("third", || Ok(())).is_ok());
+        assert!(state.with_idle_session("third", || {
+            assert!(state.begin_turn("third", HarnessBudget::default()).is_err());
+            assert!(state.with_idle_session("third", || Ok(())).is_err());
+            assert!(state.with_idle_session("fourth", || Ok(())).is_ok());
+            Ok(())
+        }).is_ok());
         assert!(first.reserve_inference());
         assert!(!first.reserve_inference());
         assert!(second.reserve_inference());
@@ -5276,10 +5314,11 @@ mod tests {
 
         let (first_tx, mut first_rx) = oneshot::channel();
         let (second_tx, mut second_rx) = oneshot::channel();
-        *first.pending_question.lock().unwrap() = Some(first_tx);
-        *second.pending_question.lock().unwrap() = Some(second_tx);
-        assert!(state.resolve_question(None, QuestionDecision { answers: vec![] }).is_err());
-        state.resolve_question(Some("second"), QuestionDecision { answers: vec!["B".into()] }).unwrap();
+        *first.pending_question.lock().unwrap() = Some(("first-request".into(), first_tx));
+        *second.pending_question.lock().unwrap() = Some(("second-request".into(), second_tx));
+        assert!(state.resolve_question(None, QuestionDecision { request_id: "first-request".into(), answers: vec![] }).is_err());
+        assert!(state.resolve_question(Some("second"), QuestionDecision { request_id: "first-request".into(), answers: vec![] }).is_err());
+        state.resolve_question(Some("second"), QuestionDecision { request_id: "second-request".into(), answers: vec!["B".into()] }).unwrap();
         assert_eq!(second_rx.try_recv().unwrap().answers, vec!["B"]);
         assert!(matches!(first_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
 
@@ -5634,7 +5673,9 @@ mod e2e_new_tools_tests {
         let state_bg = state.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(80)).await;
+            let request_id = state_bg.pending_question.lock().unwrap().as_ref().map(|(id, _)| id.clone()).unwrap_or_default();
             let _ = state_bg.resolve_question(QuestionDecision {
+                request_id,
                 answers: vec!["Option B".to_string()],
             });
         });

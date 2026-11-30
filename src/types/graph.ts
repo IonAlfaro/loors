@@ -438,6 +438,7 @@ export interface AgentArtifactPreview {
 
 export interface PendingAgentQuestion {
   callId: string;
+  requestId: string;
   question: string;
   options: string[];
   allowMultiple: boolean;
@@ -468,6 +469,7 @@ export type AgentChatEvent = { turn_id?: string | null } & (
       type: "question_requested";
       session_id: string;
       call_id: string;
+      request_id: string;
       question: string;
       options: string[];
       allow_multiple: boolean;
