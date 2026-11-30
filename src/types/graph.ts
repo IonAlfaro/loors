@@ -854,6 +854,7 @@ export interface HardwareProfile {
   available_ram_mb?: number | null;
   largest_free_vram_mb?: number | null;
   largest_free_gtt_mb?: number | null;
+  metal_recommended_working_set_mb?: number | null;
   shared_memory_likely?: boolean;
   gpus: GpuInfo[];
   recommended_backend: RuntimeBackendKind;

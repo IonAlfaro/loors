@@ -46,6 +46,9 @@ pub struct HardwareProfile {
     /// This is a driver counter, not an allocation guarantee.
     #[serde(default)]
     pub largest_free_gtt_mb: Option<u64>,
+    /// Metal's recommended resource working-set size, not free memory.
+    #[serde(default)]
+    pub metal_recommended_working_set_mb: Option<u64>,
     #[serde(default)]
     pub shared_memory_likely: bool,
     pub gpus: Vec<GpuInfo>,
@@ -124,11 +127,39 @@ fn detect_hardware_profile_uncached() -> HardwareProfile {
         available_ram_mb: Some(sys.available_memory() / (1024 * 1024)),
         largest_free_vram_mb: None,
         largest_free_gtt_mb: None,
+        metal_recommended_working_set_mb: {
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            { metal_recommended_working_set_mb() }
+            #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+            { None }
+        },
         shared_memory_likely,
         gpus,
         recommended_backend,
         available_backends,
     }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn metal_recommended_working_set_mb() -> Option<u64> {
+    use objc2::{msg_send, rc::{autoreleasepool, Retained}, runtime::{AnyObject, Bool}, sel};
+    #[link(name = "Metal", kind = "framework")]
+    extern "C" {
+        fn MTLCreateSystemDefaultDevice() -> *mut AnyObject;
+    }
+    // Metal's default-device lookup also requires CoreGraphics, including
+    // for the headless CLI.
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {}
+    autoreleasepool(|_| unsafe {
+        // MTLCreateSystemDefaultDevice follows the Create ownership rule.
+        let device = Retained::from_raw(MTLCreateSystemDefaultDevice())?;
+        let supported: Bool = msg_send![&*device, respondsToSelector: sel!(recommendedMaxWorkingSetSize)];
+        if !supported.as_bool() { return None; }
+        let bytes: u64 = msg_send![&*device, recommendedMaxWorkingSetSize];
+        let mib = bytes / (1024 * 1024);
+        (mib > 0).then_some(mib)
+    })
 }
 
 fn likely_shared_memory(cpu: &str, gpus: &[GpuInfo], os: &str, arch: &str) -> bool {

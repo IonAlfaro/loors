@@ -50,6 +50,7 @@ interface HardwareSnapshot {
   available_ram_mb?: number | null;
   largest_free_vram_mb?: number | null;
   largest_free_gtt_mb?: number | null;
+  metal_recommended_working_set_mb?: number | null;
   shared_memory_likely?: boolean;
   gpus: { name: string; vendor: string; vram_mb: number | null }[];
 }
@@ -250,13 +251,20 @@ function getHardwareFit(
   return { label: locale === "es" ? "Pesado" : "Heavy", cls: "fit-heavy" };
 }
 
-function getExecutionFit(sizeGb: number, budget: { host: number; gpu: number; gpuMeasured: boolean; sharedLikely: boolean }, locale: "en" | "es") {
+function getExecutionFit(sizeGb: number, budget: { host: number; gpu: number; gpuMeasured: boolean; sharedLikely: boolean; metalWorkingSet: number | null }, locale: "en" | "es") {
   const gpu = getHardwareFit(sizeGb, budget.gpu, locale);
   const host = getHardwareFit(sizeGb, budget.host, locale);
   if (gpu.cls === "fit-good" && budget.gpuMeasured) {
     return { ...gpu, label: locale === "es" ? "Pesos en VRAM libre" : "Weights fit free VRAM" };
   }
   if (host.cls === "fit-good") {
+    if (budget.metalWorkingSet != null) {
+      const metalFit = getHardwareFit(sizeGb, budget.metalWorkingSet, locale);
+      if (metalFit.cls === "fit-good") {
+        return { ...host, label: locale === "es" ? "Pesos dentro del umbral Metal" : "Weights within Metal guidance" };
+      }
+      return { cls: "fit-warn" as const, label: locale === "es" ? "Memoria Metal ajustada" : "Tight Metal memory" };
+    }
     if (budget.sharedLikely) {
       return { ...host, label: locale === "es" ? "Pesos en RAM (GPU por verificar)" : "Weights fit RAM (GPU unverified)" };
     }
@@ -433,7 +441,7 @@ export function ModelsModal({
   }, [open, hubTab, repos.length, searching, query, runSearch]);
 
   const memoryBudget = useMemo(() => {
-    if (!hardware) return { host: 0, gpu: 0, gpuMeasured: false, sharedLikely: false };
+    if (!hardware) return { host: 0, gpu: 0, gpuMeasured: false, sharedLikely: false, metalWorkingSet: null };
     const gpuVram = Math.max(0, ...hardware.gpus.map((g) =>
       Number.isFinite(g.vram_mb) ? Math.max(0, g.vram_mb ?? 0) : 0));
     const ramGb = Number.isFinite(hardware.total_ram_mb)
@@ -449,7 +457,9 @@ export function ModelsModal({
     const sharedLikely = hardware.shared_memory_likely ?? false;
     const free = hardware.largest_free_vram_mb;
     const gpuMeasured = typeof free === "number" && Number.isFinite(free) && free >= 0;
-    return { host: currentHostBudget, gpu: (gpuMeasured ? free : gpuVram) / 1024, gpuMeasured, sharedLikely };
+    const metal = hardware.metal_recommended_working_set_mb;
+    const metalWorkingSet = typeof metal === "number" && Number.isFinite(metal) && metal > 0 ? metal / 1024 : null;
+    return { host: currentHostBudget, gpu: (gpuMeasured ? free : gpuVram) / 1024, gpuMeasured, sharedLikely, metalWorkingSet };
   }, [hardware]);
 
   const localFamilies = useMemo(() => {
@@ -722,6 +732,9 @@ export function ModelsModal({
   const gttLabel = typeof gtt === "number" && Number.isFinite(gtt) && gtt >= 0
     ? `${(gtt / 1024).toFixed(1)} GiB GTT ${locale === "es" ? "libre" : "free"}` : null;
 
+  const metalLabel = memoryBudget.metalWorkingSet != null
+    ? `${memoryBudget.metalWorkingSet.toFixed(1)} GiB Metal ${locale === "es" ? "recomendados" : "recommended"}` : null;
+
   const content = (
     <>
       {!embedded ? (
@@ -732,9 +745,9 @@ export function ModelsModal({
               <span>{t("models.title")}</span>
             </div>
             {(gpuLabel || ramLabel) && (
-              <div className="hub-hw-pill" title={locale === "es" ? "GTT es memoria de sistema accesible por GPU; no se suma a RAM o VRAM ni garantiza asignación." : "GTT is GPU-accessible system memory; not additive with RAM or VRAM and not an allocation guarantee."}>
+              <div className="hub-hw-pill" title={locale === "es" ? "GTT y el umbral recomendado por Metal no se suman a RAM o VRAM ni garantizan asignación." : "GTT and Metal's recommended working set are not additive with RAM or VRAM and do not guarantee allocation."}>
                 <Cpu size={12} />
-                <span>{[gpuLabel, ramLabel, gttLabel].filter(Boolean).join(" · ")}</span>
+                <span>{[gpuLabel, ramLabel, gttLabel, metalLabel].filter(Boolean).join(" · ")}</span>
               </div>
             )}
           </div>
