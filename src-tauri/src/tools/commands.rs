@@ -1201,6 +1201,7 @@ mod broker_workspace {
         // Only a protected discretionary ACL, never an owner, group, audit
         // or unprotected ACL supplied by the recovery record.
         if !sddl.starts_with("D:P") || sddl.len() > MAX_RECOVERY_SECURITY_BYTES
+            || sddl.matches("D:").count() != 1
             || sddl.contains('\0') || sddl.contains("O:") || sddl.contains("G:")
             || sddl.contains("S:") || sddl.contains("NO_ACCESS_CONTROL") {
             return Err(invalid());
@@ -4301,9 +4302,32 @@ mod broker_workspace {
         fn protected_dacl_records_reject_unprotected_or_unrelated_security() {
             assert!(validate_protected_dacl("D:P(A;;FA;;;OW)").is_ok());
             for invalid in ["D:(A;;FA;;;OW)", "D:PNO_ACCESS_CONTROL", "O:SYD:P(A;;FA;;;OW)",
+                "D:P(A;;FA;;;OW)D:(A;;FA;;;WD)",
                 "D:P(A;;FA;;;OW)S:(AU;SA;FA;;;WD)", "D:P\0(A;;FA;;;OW)"] {
                 assert!(validate_protected_dacl(invalid).is_err());
             }
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn protected_deletion_record_requires_matching_dacl_metadata() {
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            let outer = tempfile::tempdir().unwrap();
+            let root = outer.path().canonicalize().unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let times = RecoveryTimes { created: 132537600000000000,
+                accessed: 132538464000000000, modified: 132539328000000000 };
+            let mut record = RecoveryRecord::new_timed_deletion(&root, "a.txt", b"secret", times).unwrap();
+            record.version = 9;
+            record.replacement_directories = Some(source::directory_identities(&pinned, &[]).unwrap());
+            let mut descriptor = vec![0u8; 20];
+            descriptor[0] = 1;
+            descriptor[3] = 0x90; // Self-relative and protected.
+            record.original_security = Some(STANDARD.encode(&descriptor));
+            assert!(record.original_state().is_err());
+            // A protected NULL DACL is never accepted for recreation.
+            record.original_protected_dacl = Some("D:P(A;;FA;;;OW)".into());
+            assert!(record.original_state().is_err());
         }
 
         #[cfg(windows)]
