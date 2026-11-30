@@ -29,6 +29,7 @@ import {
   detectModelModalities,
   parseGgufMetadata,
   type CloudProviderConfig,
+  type DxgiMemoryBudget,
   type LocalModelFile,
 } from "../types/graph";
 
@@ -47,6 +48,12 @@ interface HfGgufFile {
 
 interface HardwareSnapshot {
   total_ram_mb: number;
+  available_ram_mb?: number | null;
+  largest_free_vram_mb?: number | null;
+  largest_free_gtt_mb?: number | null;
+  metal_recommended_working_set_mb?: number | null;
+  dxgi_memory_budgets?: DxgiMemoryBudget[];
+  shared_memory_likely?: boolean;
   gpus: { name: string; vendor: string; vram_mb: number | null }[];
 }
 
@@ -219,6 +226,10 @@ function formatBytes(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
 }
 
+function getFileRevision(file: HfGgufFile): string | undefined {
+  return /^https:\/\/huggingface\.co\/[^/]+\/[^/]+\/resolve\/([a-f0-9]{40})\//i.exec(file.download_url)?.[1]?.toLowerCase();
+}
+
 function formatCount(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
@@ -230,16 +241,41 @@ function getHardwareFit(
   budgetGb: number,
   locale: "en" | "es"
 ): { label: string; cls: "fit-good" | "fit-warn" | "fit-heavy" } {
-  if (budgetGb <= 0 || sizeGb <= 0) {
-    return { label: "GGUF", cls: "fit-good" };
+  if (!Number.isFinite(budgetGb) || !Number.isFinite(sizeGb) || budgetGb <= 0 || sizeGb <= 0) {
+    return { label: locale === "es" ? "Sin estimación" : "Not estimated", cls: "fit-warn" };
   }
   if (sizeGb <= budgetGb * 0.68) {
-    return { label: locale === "es" ? "Óptimo" : "Optimal", cls: "fit-good" };
+    return { label: locale === "es" ? "Probable ajuste" : "Likely fit", cls: "fit-good" };
   }
   if (sizeGb <= budgetGb * 0.95) {
     return { label: locale === "es" ? "Ajustado" : "Tight", cls: "fit-warn" };
   }
   return { label: locale === "es" ? "Pesado" : "Heavy", cls: "fit-heavy" };
+}
+
+function getExecutionFit(sizeGb: number, budget: { host: number; gpu: number; gpuMeasured: boolean; sharedLikely: boolean; metalWorkingSet: number | null }, locale: "en" | "es") {
+  const gpu = getHardwareFit(sizeGb, budget.gpu, locale);
+  const host = getHardwareFit(sizeGb, budget.host, locale);
+  if (gpu.cls === "fit-good" && budget.gpuMeasured) {
+    return { ...gpu, label: locale === "es" ? "Pesos en VRAM libre" : "Weights fit free VRAM" };
+  }
+  if (host.cls === "fit-good") {
+    if (budget.metalWorkingSet != null) {
+      const metalFit = getHardwareFit(sizeGb, budget.metalWorkingSet, locale);
+      if (metalFit.cls === "fit-good") {
+        return { ...host, label: locale === "es" ? "Pesos dentro del umbral Metal" : "Weights within Metal guidance" };
+      }
+      return { cls: "fit-warn" as const, label: locale === "es" ? "Memoria Metal ajustada" : "Tight Metal memory" };
+    }
+    if (budget.sharedLikely) {
+      return { ...host, label: locale === "es" ? "Pesos en RAM (GPU por verificar)" : "Weights fit RAM (GPU unverified)" };
+    }
+    return { ...host, label: locale === "es" ? "Pesos en RAM" : "Weights fit RAM" };
+  }
+  if (!budget.gpuMeasured && gpu.cls === "fit-good") {
+    return { cls: "fit-warn" as const, label: locale === "es" ? "VRAM libre desconocida" : "Free VRAM unknown" };
+  }
+  return getHardwareFit(sizeGb, Math.max(budget.host, budget.gpu), locale);
 }
 
 export function ModelsModal({
@@ -262,6 +298,7 @@ export function ModelsModal({
     initialTab ?? "local"
   );
   const [localModels, setLocalModels] = useState<LocalModelFile[]>([]);
+  const [clearingPartials, setClearingPartials] = useState(false);
   const [cloudProviders, setCloudProviders] = useState<CloudProviderConfig[]>([]);
   const [savingCloud, setSavingCloud] = useState(false);
   const [fetchingProviderId, setFetchingProviderId] = useState<string | null>(null);
@@ -369,14 +406,29 @@ export function ModelsModal({
     setError(null);
     refreshLocal();
     refreshCloudProviders();
-    invoke<HardwareSnapshot>("detect_hardware")
-      .then(setHardware)
-      .catch(() => setHardware(null));
+    let stopped = false;
+    let pendingHardware = false;
+    const refreshHardware = async () => {
+      if (pendingHardware || stopped) return;
+      pendingHardware = true;
+      try {
+        const snapshot = await invoke<HardwareSnapshot>("detect_hardware");
+        if (!stopped) setHardware(snapshot);
+      } catch {
+        if (!stopped) setHardware(null);
+      } finally {
+        pendingHardware = false;
+      }
+    };
+    void refreshHardware();
+    const hardwareTimer = window.setInterval(() => void refreshHardware(), 15000);
 
     const onModelsChanged = () => refreshLocal();
     window.addEventListener("loors:models-changed", onModelsChanged);
 
     return () => {
+      stopped = true;
+      window.clearInterval(hardwareTimer);
       window.removeEventListener("loors:models-changed", onModelsChanged);
     };
   }, [open, initialTab, refreshLocal, refreshCloudProviders]);
@@ -387,20 +439,32 @@ export function ModelsModal({
     }
   }, [open, hubTab, repos.length, searching, query, runSearch]);
 
-  const budgetGb = useMemo(() => {
-    if (!hardware) return 24;
-    const gpuVram = Math.max(0, ...hardware.gpus.map((g) => g.vram_mb ?? 0));
-    const ramGb = hardware.total_ram_mb / 1024;
-    if (gpuVram >= 4096) {
-      return Math.max(gpuVram / 1024, ramGb * 0.72);
-    }
-    return ramGb * 0.72;
+  const memoryBudget = useMemo(() => {
+    if (!hardware) return { host: 0, gpu: 0, gpuMeasured: false, sharedLikely: false, metalWorkingSet: null };
+    const gpuVram = Math.max(0, ...hardware.gpus.map((g) =>
+      Number.isFinite(g.vram_mb) ? Math.max(0, g.vram_mb ?? 0) : 0));
+    const ramGb = Number.isFinite(hardware.total_ram_mb)
+      ? Math.max(0, hardware.total_ram_mb / 1024) : 0;
+    // CPU/hybrid capacity is not a guarantee of full GPU offload.
+    // Never add RAM and VRAM: integrated GPUs may share the same physical memory.
+    const hostBudget = Math.max(0, ramGb - Math.max(4, ramGb * 0.28));
+    const available = hardware.available_ram_mb;
+    const currentHostBudget = typeof available === "number" && Number.isFinite(available)
+      ? Math.min(hostBudget, Math.max(0, available / 1024 - 1))
+      : hostBudget;
+    // Backend classification is a hint, not a guarantee of GPU allocatable memory.
+    const sharedLikely = hardware.shared_memory_likely ?? false;
+    const free = hardware.largest_free_vram_mb;
+    const gpuMeasured = typeof free === "number" && Number.isFinite(free) && free >= 0;
+    const metal = hardware.metal_recommended_working_set_mb;
+    const metalWorkingSet = typeof metal === "number" && Number.isFinite(metal) && metal > 0 ? metal / 1024 : null;
+    return { host: currentHostBudget, gpu: (gpuMeasured ? free : gpuVram) / 1024, gpuMeasured, sharedLikely, metalWorkingSet };
   }, [hardware]);
 
   const localFamilies = useMemo(() => {
     const fams = new Set<string>();
     for (const m of localModels) {
-      fams.add(parseGgufMetadata(m.path, m.size_mb * 1024 * 1024).family);
+      fams.add(parseGgufMetadata(m.path, m.size_mb * 1024 * 1024, m.architecture).family);
     }
     return ["Todos", ...Array.from(fams)];
   }, [localModels]);
@@ -419,7 +483,7 @@ export function ModelsModal({
     >();
 
     for (const file of localModels) {
-      const meta = parseGgufMetadata(file.path, file.size_mb * 1024 * 1024);
+      const meta = parseGgufMetadata(file.path, file.size_mb * 1024 * 1024, file.architecture);
       if (familyFilter !== "Todos" && meta.family !== familyFilter) continue;
       if (
         q &&
@@ -476,6 +540,8 @@ export function ModelsModal({
   if (!open) return null;
 
   const selectModel = (modelPath: string) => {
+    const local = localModels.find((m) => m.path === modelPath);
+    if (local && parseGgufMetadata(local.path, undefined, local.architecture).isMmproj) return;
     setActiveModelPath(modelPath);
     const short = modelPath.startsWith("cloud::")
       ? modelPath.split("::").slice(1).join("/")
@@ -576,6 +642,28 @@ export function ModelsModal({
 
   const enabledCloudCount = cloudProviders.filter((p) => p.enabled).length;
 
+  const handleClearPartials = async () => {
+    setClearingPartials(true);
+    setError(null);
+    try {
+      const stats = await invoke<{ files: number; bytes: number }>("model_partial_stats");
+      if (stats.files === 0) {
+        onNotice(locale === "es" ? "No hay descargas parciales guardadas." : "No saved partial downloads.");
+        return;
+      }
+      const confirmed = window.confirm(locale === "es"
+        ? `¿Descartar todas las descargas parciales (${stats.files} archivos, ${formatBytes(stats.bytes)})? No se eliminarán modelos completos, pero perderás el progreso guardado.`
+        : `Discard all saved partial downloads (${stats.files} files, ${formatBytes(stats.bytes)})? Complete models will not be deleted, but saved progress will be lost.`);
+      if (!confirmed) return;
+      const removed = await invoke<{ files: number; bytes: number }>("clear_model_partials", { expected: stats });
+      onNotice(locale === "es" ? `Liberados ${formatBytes(removed.bytes)} de descargas parciales.` : `Freed ${formatBytes(removed.bytes)} of partial downloads.`);
+    } catch (err) {
+      setError(typeof err === "string" ? err : String(err));
+    } finally {
+      setClearingPartials(false);
+    }
+  };
+
   const handleDeleteLocalModel = async (file: LocalModelFile) => {
     if (
       !window.confirm(
@@ -598,9 +686,15 @@ export function ModelsModal({
     }
   };
 
-  const handleDownload = (repoId: string, filename: string, sizeBytes?: number) => {
+  const handleDownload = (repoId: string, file: HfGgufFile) => {
+    const filename = file.filename;
+    const revision = getFileRevision(file);
+    if (!revision) {
+      setError(locale === "es" ? "Revisión del modelo inválida. Actualiza el listado." : "Invalid model revision. Refresh the listing.");
+      return;
+    }
     setError(null);
-    void startModelDownload(repoId, filename, sizeBytes ?? null).then((savedPath) => {
+    void startModelDownload(repoId, filename, file.size_bytes, revision).then((savedPath) => {
       if (savedPath) {
         refreshLocal();
         onNotice?.(
@@ -612,12 +706,14 @@ export function ModelsModal({
     });
   };
 
-  const findLocalMatch = (filename: string): LocalModelFile | undefined => {
-    const bare = filename.split("/").pop()?.toLowerCase() ?? filename.toLowerCase();
-    const safeName = filename.replace(/\//g, "_").toLowerCase();
-    return localModels.find((m) => {
-      const n = m.name.toLowerCase();
-      return n === bare || n === safeName;
+  const findLocalMatch = (repoId: string, file: HfGgufFile): LocalModelFile | undefined => {
+    const revision = getFileRevision(file);
+    if (!revision) return undefined;
+    const suffix = `/${repoId}/${revision}/${file.filename}`;
+    return localModels.find((model) => {
+      const normalized = model.path.replace(/\\/g, "/");
+      return normalized.endsWith(suffix) &&
+        model.size_mb === Math.floor(file.size_bytes / (1024 * 1024));
     });
   };
 
@@ -632,6 +728,19 @@ export function ModelsModal({
       }`
     : null;
 
+  const gtt = hardware?.largest_free_gtt_mb;
+  const gttLabel = typeof gtt === "number" && Number.isFinite(gtt) && gtt >= 0
+    ? `${(gtt / 1024).toFixed(1)} GiB GTT ${locale === "es" ? "libre" : "free"}` : null;
+
+  const metalLabel = memoryBudget.metalWorkingSet != null
+    ? `${memoryBudget.metalWorkingSet.toFixed(1)} GiB Metal ${locale === "es" ? "recomendados" : "recommended"}` : null;
+
+  const dxgi = hardware?.dxgi_memory_budgets ?? [];
+  const fmtBudget = (value: number | null) => value == null ? "—" : `${(value / 1024).toFixed(1)} GiB`;
+  const dxgiDetails = dxgi.map((adapter) =>
+    `${adapter.name}: ${locale === "es" ? "local uso/presupuesto" : "local usage/budget"} ${fmtBudget(adapter.local_usage_mb)} / ${fmtBudget(adapter.local_budget_mb)}; ${locale === "es" ? "no local" : "non-local"} ${fmtBudget(adapter.nonlocal_usage_mb)} / ${fmtBudget(adapter.nonlocal_budget_mb)}`
+  ).join("\n");
+
   const content = (
     <>
       {!embedded ? (
@@ -642,9 +751,15 @@ export function ModelsModal({
               <span>{t("models.title")}</span>
             </div>
             {(gpuLabel || ramLabel) && (
-              <div className="hub-hw-pill" title="Hardware">
+              <div className="hub-hw-pill" title={locale === "es" ? "GTT y el umbral recomendado por Metal no se suman a RAM o VRAM ni garantizan asignación." : "GTT and Metal's recommended working set are not additive with RAM or VRAM and do not guarantee allocation."}>
                 <Cpu size={12} />
-                <span>{[gpuLabel, ramLabel].filter(Boolean).join(" · ")}</span>
+                <span>{[gpuLabel, ramLabel, gttLabel, metalLabel].filter(Boolean).join(" · ")}</span>
+              </div>
+            )}
+            {dxgi.length > 0 && (
+              <div className="hub-hw-pill" title={dxgiDetails + "\n" + (locale === "es" ? "Presupuesto del proceso Loors; no es VRAM libre global ni un límite del runtime." : "Loors process budget; not global free VRAM or the runtime's allocation limit.")}>
+                <Cpu size={12} />
+                <span>{locale === "es" ? "Presupuestos DXGI" : "DXGI budgets"}: {dxgi.map((adapter) => `${adapter.name} ${fmtBudget(adapter.local_budget_mb)}`).join(" · ")}</span>
               </div>
             )}
           </div>
@@ -1031,6 +1146,10 @@ export function ModelsModal({
           })() : hubTab === "local" ? (
             <div className="hub-local-view">
               <div className="hub-toolbar local-model-toolbar">
+                <button type="button" className="btn-secondary" disabled={clearingPartials} onClick={() => void handleClearPartials()}>
+                  <Trash2 size={14} />
+                  <span>{locale === "es" ? "Limpiar parciales" : "Clear partials"}</span>
+                </button>
                 <div className="hub-search-box">
                   <Search size={14} className="hub-search-icon" />
                   <input
@@ -1116,13 +1235,17 @@ export function ModelsModal({
                     const expanded = expandedLocalGroup === groupKey;
                     const detailsId = `downloaded-model-details-${groupIndex}`;
                     const caps = detectModelModalities(group.baseName, false);
-                    const hasLocalMmproj = localModels.some((model) => model.name.toLowerCase().includes("mmproj"));
+                    const hasLocalMmproj = group.items.some(({ file }) => {
+                      const parent = file.path.replace(/\\/g, "/").split("/").slice(0, -1).join("/");
+                      return localModels.some((model) => parseGgufMetadata(model.name, model.size_mb * 1024 * 1024, model.architecture).isMmproj &&
+                        model.path.replace(/\\/g, "/").split("/").slice(0, -1).join("/") === parent);
+                    });
                     return (
                       <li key={groupKey}>
                         {group.items.map(({ file, meta }, index) => {
                           const active = effectiveActivePath === file.path;
                           const sizeGb = file.size_mb / 1024;
-                          const fit = getHardwareFit(sizeGb, budgetGb, locale);
+                          const fit = getExecutionFit(sizeGb, memoryBudget, locale);
                           return (
                             <div key={file.path} className="local-model-row" data-active={active}>
                               {index === 0
@@ -1133,7 +1256,7 @@ export function ModelsModal({
                                 <div className="local-model-row-meta">
                                   <code>{meta.quant}</code>
                                   <span className="tabular-nums">{sizeGb >= 1 ? `${sizeGb.toFixed(2)} GB` : `${file.size_mb} MB`}</span>
-                                  <span className={`local-model-fit ${fit.cls}`}>{fit.label}</span>
+                                  {!meta.isMmproj && <span className={`local-model-fit ${fit.cls}`} title={locale === "es" ? `Presupuesto RAM: ${memoryBudget.host.toFixed(1)} GiB; VRAM ${memoryBudget.gpuMeasured ? "libre medida" : "total; libre desconocida"}: ${memoryBudget.gpu.toFixed(1)} GiB. No se suman. No incluye contexto ni garantiza ejecución en GPU.` : `Host budget: ${memoryBudget.host.toFixed(1)} GiB; ${memoryBudget.gpuMeasured ? "measured free VRAM" : "total VRAM; free unknown"}: ${memoryBudget.gpu.toFixed(1)} GiB. Not additive. Excludes context and does not guarantee GPU offload.`}>{fit.label}</span>}
                                 </div>
                               </div>
                               <div className="local-model-row-actions">
@@ -1168,7 +1291,7 @@ export function ModelsModal({
                               group.family, group.params, group.sourceLabel,
                               caps.text && (locale === "es" ? "Texto" : "Text"),
                               caps.vision && (hasLocalMmproj
-                                ? (locale === "es" ? "Imágenes" : "Images")
+                                ? (locale === "es" ? "Imágenes (proyector candidato)" : "Images (candidate projector)")
                                 : (locale === "es" ? "Imágenes (requiere mmproj)" : "Images (requires mmproj)")),
                               caps.thinking && (locale === "es" ? "Razonamiento" : "Reasoning"),
                               caps.tools && (locale === "es" ? "Herramientas" : "Tools"),
@@ -1333,8 +1456,8 @@ export function ModelsModal({
                     ) : (
                       [...hfFileGroups.variants, ...hfFileGroups.projectors].map((f, index) => {
                         const meta = parseGgufMetadata(f.filename, f.size_bytes);
-                        const fit = getHardwareFit(meta.sizeGb, budgetGb, locale);
-                        const localMatch = findLocalMatch(f.filename);
+                        const fit = getExecutionFit(meta.sizeGb, memoryBudget, locale);
+                        const localMatch = findLocalMatch(selectedRepo, f);
                         const dlKey = `${selectedRepo}::${f.filename}`;
                         const dlItem = activeDownloads[dlKey];
                         const isThisDownloading =
@@ -1364,7 +1487,7 @@ export function ModelsModal({
                                 </span>
                                 {meta.recommended && <span className="hf-file-recommended">{locale === "es" ? "Recomendado" : "Recommended"}</span>}
                               </div>
-                              <div className="hf-file-name truncate-text" title={f.filename}>{f.filename.split("/").pop()}</div>
+                              <div className="hf-file-name truncate-text" title={f.filename}>{f.filename.split("/").pop()?.replace(/-00001-of-\d{5}(?=\.gguf$)/i, "")}{/-00001-of-\d{5}\.gguf$/i.test(f.filename) && ` · ${Number(f.filename.match(/-of-(\d{5})\.gguf$/i)?.[1])} ${locale === "es" ? "fragmentos" : "shards"}`}</div>
                                 {isThisDownloading && (
                                   <div className="quant-inline-dl">
                                     <div className="dl-progress-track">
@@ -1385,10 +1508,12 @@ export function ModelsModal({
 
                             <div className="hf-file-size">
                               <span className="tabular-nums">{formatBytes(f.size_bytes)}</span>
-                              <span className={`local-model-fit ${fit.cls}`}>{fit.label}</span>
+                              {!meta.isMmproj && <span className={`local-model-fit ${fit.cls}`} title={locale === "es" ? "Estimación de pesos; no incluye KV cache ni memoria de ejecución." : "Weight estimate; excludes KV cache and runtime memory."}>{fit.label}</span>}
                             </div>
                             <div className="hf-file-actions">
-                              {localMatch ? (
+                              {localMatch && meta.isMmproj ? (
+                                <span className="local-model-fit"><Check size={13} /> {locale === "es" ? "Instalado" : "Installed"}</span>
+                              ) : localMatch ? (
                                 <button
                                   type="button"
                                   className={
@@ -1428,7 +1553,7 @@ export function ModelsModal({
                                   type="button"
                                   className="btn-secondary"
                                   onClick={() =>
-                                    handleDownload(selectedRepo, f.filename, f.size_bytes)
+                                    handleDownload(selectedRepo, f)
                                   }
                                 >
                                   <Download size={13} />

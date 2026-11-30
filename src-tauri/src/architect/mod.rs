@@ -237,7 +237,26 @@ pub struct ArchitectState {
     cancel: Mutex<Option<Arc<AtomicBool>>>,
 }
 
+pub struct ArchitectTurnGuard<'a> {
+    state: &'a ArchitectState,
+    pub cancel: Arc<AtomicBool>,
+}
+
+impl Drop for ArchitectTurnGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.state.cancel.lock() {
+            if guard.as_ref().is_some_and(|flag| Arc::ptr_eq(flag, &self.cancel)) {
+                *guard = None;
+            }
+        }
+    }
+}
+
 impl ArchitectState {
+    pub fn start_guard(&self) -> ArchitectTurnGuard<'_> {
+        ArchitectTurnGuard { state: self, cancel: self.start_turn() }
+    }
+
     pub fn start_turn(&self) -> Arc<AtomicBool> {
         let mut guard = self.cancel.lock().unwrap();
         if let Some(prev) = guard.as_ref() {

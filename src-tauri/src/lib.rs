@@ -159,7 +159,7 @@ use mcp::{
     McpServerConfig, McpToolInfo, SavedMcpServer,
 };
 use models::{
-    download_hf_model_cancellable as do_download_hf_model_cancellable,
+    run_managed_download as do_download_hf_model_cancellable,
     list_hf_gguf_files as do_list_hf_gguf_files, search_hf_models as do_search_hf_models,
     HfGgufFile, HfModelRepo, ModelDownloadEvent, ModelDownloadManager,
 };
@@ -180,6 +180,7 @@ pub struct LocalModelFile {
     pub name: String,
     pub path: String,
     pub size_mb: u64,
+    pub architecture: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -307,8 +308,9 @@ fn delete_workflow_from_library(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn detect_hardware() -> HardwareProfile {
-    detect_hardware_profile()
+async fn detect_hardware() -> Result<HardwareProfile, String> {
+    tokio::task::spawn_blocking(detect_hardware_profile).await
+        .map_err(|e| format!("Hardware probe failed: {e}"))
 }
 
 #[tauri::command]
@@ -355,24 +357,20 @@ async fn list_hf_gguf_files(repo_id: String) -> Result<Vec<HfGgufFile>, String> 
     do_list_hf_gguf_files(&repo_id).await
 }
 
+// Downloads may run concurrently, but deletion requires exclusive access.
+pub(crate) static MODEL_FILE_OPERATIONS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
 #[tauri::command]
 async fn download_hf_model(
     app: AppHandle,
     downloads: State<'_, ModelDownloadManager>,
     repo_id: String,
     filename: String,
+    revision: Option<String>,
 ) -> Result<String, String> {
-    let cancel = downloads.register(&repo_id, &filename)?;
-    let app_for_cb = app.clone();
-    let res = do_download_hf_model_cancellable(&repo_id, &filename, cancel, move |progress| {
-        if let Some(mgr) = app_for_cb.try_state::<ModelDownloadManager>() {
-            mgr.update(&progress);
-        }
-        let _ = app_for_cb.emit("loors://model-download", progress);
-    })
-    .await;
-    downloads.finish(&repo_id, &filename);
-    res
+    do_download_hf_model_cancellable(&downloads, &repo_id, &filename, revision.as_deref(), move |progress| {
+        let _ = app.emit("loors://model-download", progress);
+    }).await
 }
 
 #[tauri::command]
@@ -392,16 +390,32 @@ fn list_active_model_downloads(
 }
 
 #[tauri::command]
-fn scan_local_models() -> Vec<LocalModelFile> {
+async fn model_partial_stats() -> Result<models::PartialDownloadStats, String> {
+    tokio::task::spawn_blocking(|| models::manage_model_partials(None))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn clear_model_partials(expected: models::PartialDownloadStats) -> Result<models::PartialDownloadStats, String> {
+    tokio::task::spawn_blocking(move || models::manage_model_partials(Some(expected)))
+        .await.map_err(|e| e.to_string())?
+}
+
+fn local_model_roots() -> Vec<PathBuf> {
     let mut candidate_roots: Vec<PathBuf> = Vec::new();
     if let Some(home) = dirs::home_dir() {
         candidate_roots.push(home.join(".lmstudio").join("models"));
         candidate_roots.push(home.join(".cache").join("lm-studio").join("models"));
     }
-    if let Some(local) = dirs::data_local_dir() {
-        candidate_roots.push(local.join("loors").join("models"));
-    }
+    candidate_roots.push(models::models_dir());
     candidate_roots.push(PathBuf::from("models"));
+
+    candidate_roots
+}
+
+#[tauri::command]
+fn scan_local_models() -> Vec<LocalModelFile> {
+    let candidate_roots = local_model_roots();
 
     let mut seen_roots = std::collections::HashSet::<String>::new();
     let mut seen_files = std::collections::HashSet::<String>::new();
@@ -453,10 +467,13 @@ fn collect_gguf(
         return;
     };
     for entry in entries.flatten() {
+        if out.len() >= 100 { break; }
+        let Ok(kind) = entry.file_type() else { continue; };
+        if kind.is_symlink() { continue; }
         let path = entry.path();
-        if path.is_dir() {
+        if kind.is_dir() {
             collect_gguf(&path, out, seen_files, depth + 1);
-        } else if path
+        } else if kind.is_file() && path
             .extension()
             .and_then(|e| e.to_str())
             .map(|e| e.eq_ignore_ascii_case("gguf"))
@@ -467,7 +484,12 @@ fn collect_gguf(
             if !seen_files.insert(key) {
                 continue;
             }
-            let size_mb = entry.metadata().map(|m| m.len() / (1024 * 1024)).unwrap_or(0);
+            let Some(filename) = path.file_name().and_then(|n| n.to_str()) else { continue; };
+            if models::split_gguf_name(filename).is_some_and(|(_, index, _)| index != 1) {
+                continue;
+            }
+            let Some(size_bytes) = models::gguf_weight_bytes(&path) else { continue; };
+            let size_mb = size_bytes / (1024 * 1024);
             let name = canon
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -477,6 +499,7 @@ fn collect_gguf(
                 name,
                 path: strip_windows_verbatim_prefix(&canon),
                 size_mb,
+                architecture: inference::gguf_architecture(&path),
             });
         }
     }
@@ -838,7 +861,9 @@ async fn architect_chat(
         );
     }
 
-    let (port, has_mmproj, cloud_model_opt) = if is_cloud {
+    let turn = architect_state.start_guard();
+    let cancel = &turn.cancel;
+    let (port, has_mmproj, cloud_model_opt, _runtime_lease) = if is_cloud {
         let model_short = inference::cloud::parse_cloud_model(&model_path)
             .map(|(p, m)| format!("{p}/{m}"))
             .unwrap_or_else(|| model_path.clone());
@@ -850,21 +875,14 @@ async fn architect_chat(
                 context_size: Some(128_000),
             },
         );
-        (0u16, true, Some(model_path.as_str()))
+        (0u16, true, Some(model_path.as_str()), None)
     } else {
         let rt = runtime::find_installed_binary(backend.unwrap_or(RuntimeBackendKind::Auto))
             .ok_or_else(|| {
                 "No hay runtime llama.cpp instalado. Descárgalo primero en Runtime.".to_string()
             })?;
 
-        let raw_ctx = context_size.unwrap_or(0);
-        let effective_ctx = if raw_ctx == 0 {
-            inference::compute_auto_context_size(&model_path)
-        } else {
-            raw_ctx
-        };
-
-        let model_short = Path::new(&model_path)
+         let model_short = Path::new(&model_path)
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or(&model_path)
@@ -873,12 +891,14 @@ async fn architect_chat(
         let (load_cfg, _profile) = inference::resolve_load_config_with_profile(
             rt.binary_path,
             &model_path,
-            Some(effective_ctx),
+            context_size,
             None,
         );
+        let effective_ctx = load_cfg.context_size;
 
         let has_mmproj = load_cfg.mmproj_path.is_some();
-        let port = engine.llama.ensure_loaded(load_cfg).await?;
+        let lease = engine.llama.lease_for_request(load_cfg, Some(cancel)).await?;
+        let port = lease.port;
 
         let _ = app.emit(
             "loors://engine-event",
@@ -888,10 +908,9 @@ async fn architect_chat(
                 context_size: Some(effective_ctx),
             },
         );
-        (port, has_mmproj, None)
+        (port, has_mmproj, None, Some(lease))
     };
 
-    let cancel = architect_state.start_turn();
     let app_stream = app.clone();
     let res = run_architect_chat(
         &engine.llama,
@@ -901,13 +920,12 @@ async fn architect_chat(
         reasoning_effort,
         messages,
         current_graph_json,
-        Some(&cancel),
+        Some(cancel),
         move |ev| {
             let _ = app_stream.emit("loors://architect-event", ev);
         },
     )
     .await;
-    architect_state.clear_turn();
     res
 }
 
@@ -915,6 +933,22 @@ async fn architect_chat(
 fn stop_architect_chat(architect_state: State<'_, ArchitectState>) -> Result<(), String> {
     architect_state.stop_turn();
     Ok(())
+}
+
+#[tauri::command]
+async fn runtime_memory_sample(
+    engine: State<'_, EngineManager>,
+) -> Option<inference::llama_cpp::RuntimeMemorySample> {
+    engine.llama.runtime_memory_sample().await
+}
+
+#[tauri::command]
+async fn estimate_model_memory(
+    model_path: String, cache_type_k: String, cache_type_v: String,
+) -> Result<inference::ModelMemoryEstimate, String> {
+    tokio::task::spawn_blocking(move || {
+        inference::estimate_model_memory(&model_path, &cache_type_k, &cache_type_v)
+    }).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -941,28 +975,26 @@ async fn reload_model_with_profile(
     if model_path.trim().is_empty() || !Path::new(&model_path).exists() {
         return Err("Selecciona un archivo GGUF válido en disco.".to_string());
     }
-    inference::save_model_profile(&model_path, &profile)?;
     let rt = runtime::find_installed_binary(backend.unwrap_or(RuntimeBackendKind::Auto))
         .ok_or_else(|| "No hay runtime llama.cpp instalado.".to_string())?;
-    let (load_cfg, _saved) =
-        inference::resolve_load_config_with_profile(rt.binary_path, &model_path, None, None);
-    let effective_ctx = load_cfg.context_size;
-    let model_short = Path::new(&model_path)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(&model_path)
-        .to_string();
-    engine.llama.shutdown().await;
-    engine.llama.ensure_loaded(load_cfg).await?;
+    inference::llama_cpp::validate_model_files(&model_path,
+        Some(profile.mmproj_path.as_str()).filter(|p| !p.trim().is_empty()))?;
+    let (load_cfg, normalized) =
+        inference::resolve_load_config_from_profile(rt.binary_path, &model_path, profile, None, None);
+    let result = engine.llama.reload(load_cfg).await;
+    let active = engine.llama.active_model().await;
     let _ = app.emit(
         "loors://engine-event",
         engine::types::EngineEvent::ModelState {
-            loaded: true,
-            model_name: Some(model_short),
-            context_size: Some(effective_ctx),
+            loaded: active.is_some(),
+            model_name: active.as_ref().map(|(name, _)| name.clone()),
+            context_size: active.as_ref().map(|(_, ctx)| *ctx),
         },
     );
-    Ok(())
+    result?;
+    // Persist only a configuration that actually loaded.
+    inference::save_model_profile(&model_path, &normalized)
+        .map_err(|e| format!("Model loaded, but profile was not saved: {e}"))
 }
 
 #[tauri::command]
@@ -982,12 +1014,7 @@ async fn unload_model(
     Ok(())
 }
 
-#[tauri::command]
-async fn delete_local_model(
-    app: AppHandle,
-    engine: State<'_, EngineManager>,
-    path: String,
-) -> Result<(), String> {
+pub(crate) fn local_model_delete_targets(path: &str) -> Result<Vec<PathBuf>, String> {
     let target = Path::new(path.trim());
     let is_gguf = target
         .extension()
@@ -1000,17 +1027,53 @@ async fn delete_local_model(
     if !target.exists() {
         return Err("El archivo del modelo no existe en disco.".to_string());
     }
-    engine.llama.shutdown().await;
-    let _ = app.emit(
-        "loors://engine-event",
-        engine::types::EngineEvent::ModelState {
-            loaded: false,
-            model_name: None,
-            context_size: None,
-        },
-    );
-    fs::remove_file(target)
-        .map_err(|e| format!("No se pudo eliminar el archivo GGUF del disco: {e}"))?;
+    if !fs::symlink_metadata(target).map_err(|e| e.to_string())?.is_file() {
+        return Err("Refusing to delete non-regular GGUF file".into());
+    }
+    let canonical_target = fs::canonicalize(target).map_err(|e| e.to_string())?;
+    let authorized = local_model_roots().iter()
+        .filter_map(|root| fs::canonicalize(root).ok())
+        .any(|root| canonical_target.starts_with(&root));
+    if !authorized {
+        return Err("GGUF file is outside authorized model directories".into());
+    }
+    let target = canonical_target.as_path();
+    let filename = target.file_name().and_then(|n| n.to_str())
+        .ok_or("Invalid GGUF filename")?;
+    let mut targets = vec![target.to_path_buf()];
+    if let Some((prefix, _, count)) = models::split_gguf_name(filename) {
+        let parent = target.parent().ok_or("Invalid GGUF directory")?;
+        let ext = target.extension().and_then(|e| e.to_str()).unwrap_or("gguf");
+        targets.clear();
+        for index in 1..=count {
+            let sibling = parent.join(format!("{prefix}-{index:05}-of-{count:05}.{ext}"));
+            match fs::symlink_metadata(&sibling) {
+                Ok(meta) if meta.is_file() => targets.push(sibling),
+                Ok(_) => return Err("Refusing to delete non-regular GGUF shard".into()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+                Err(e) => return Err(format!("Error inspecting GGUF shard: {e}")),
+            }
+        }
+    } else if !fs::symlink_metadata(target).map_err(|e| e.to_string())?.is_file() {
+        return Err("Refusing to delete non-regular GGUF file".into());
+    }
+    Ok(targets)
+}
+
+#[tauri::command]
+async fn delete_local_model(
+    path: String,
+) -> Result<(), String> {
+    let _operation = MODEL_FILE_OPERATIONS.try_write()
+        .map_err(|_| "No se puede eliminar un modelo mientras hay descargas u otras eliminaciones activas.".to_string())?;
+    let _filesystem_operations = models::lock_model_operations(true)?;
+    let targets = local_model_delete_targets(&path)?;
+    let _model_use = models::lock_model_use(
+        targets.first().ok_or("No GGUF files to delete")?, true)?;
+    for shard in targets {
+        fs::remove_file(&shard)
+            .map_err(|e| format!("No se pudo eliminar {}: {e}", shard.display()))?;
+    }
     Ok(())
 }
 
@@ -1783,6 +1846,8 @@ pub fn run() {
             download_hf_model,
             cancel_model_download,
             list_active_model_downloads,
+            model_partial_stats,
+            clear_model_partials,
             list_saved_workflows,
             save_workflow_to_library,
             load_workflow_from_library,
@@ -1816,6 +1881,8 @@ pub fn run() {
             unload_model,
             delete_local_model,
             get_model_profile,
+            estimate_model_memory,
+            runtime_memory_sample,
             save_model_tuning_profile,
             reload_model_with_profile,
             resolve_human_gate,

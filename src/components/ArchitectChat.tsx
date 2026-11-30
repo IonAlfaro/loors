@@ -1,3 +1,4 @@
+import { isLocalProjector } from "../types/graph";
 ﻿import { useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
@@ -252,7 +253,7 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
     if (!open) return;
     const refresh = () => {
       invoke<LocalModelFile[]>("scan_local_models")
-        .then(setLocalModels)
+        .then((list) => setLocalModels(list.filter((m) => !isLocalProjector(m))))
         .catch(() => {});
       invoke<CloudProviderConfig[]>("get_cloud_providers")
         .then(setCloudProviders)

@@ -625,7 +625,10 @@ function LoorsStudioInner() {
         clearTimer = setTimeout(() => {
           if (!cancelled) setModelLoadProgress(null);
         }, 1400);
-      } else if (p.stage === "error") {
+      } else if (p.stage === "crashed") {
+        applyEngineEvent({ type: "model_state", loaded: false, model_name: null, context_size: null });
+        setModelLoadProgress(null);
+      } else if (p.stage === "error" || p.stage === "cancelled") {
         setModelLoadProgress(null);
       } else {
         setModelLoadProgress(p);
@@ -642,7 +645,7 @@ function LoorsStudioInner() {
       if (clearTimer) clearTimeout(clearTimer);
       if (unlisten) unlisten();
     };
-  }, [setModelLoadProgress]);
+  }, [setModelLoadProgress, applyEngineEvent]);
 
   const focusHarnessNode = (id: string) => {
     setSelectedNodeId(id);

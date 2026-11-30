@@ -6,7 +6,7 @@ mod local_model_benchmark;
 use crate::engine::executor::{compact_agent_messages, parse_inline_tool_calls};
 use crate::engine::executor::{
     chat_prompt_tokens, chat_tool_bytes, compact_local_agent_messages, compaction_threshold,
-    local_tool_preview,
+    local_compaction_threshold, local_tool_preview,
 };
 use crate::inference::llama_cpp::LlamaCppManager;
 use crate::inference::{resolve_load_config_with_profile, ChatMessage, ChatRequest};
@@ -1958,15 +1958,11 @@ where
     } else {
         profile.compact_at_tokens
     };
-    let mut effective_compact_budget = compaction_threshold(context_size, target_compact_tokens);
-    if bounded_context && context_size > 0 {
-        let reserve = if profile.max_tokens == 0 {
-            context_size / 4
-        } else {
-            profile.max_tokens.min(context_size / 4)
-        };
-        effective_compact_budget = effective_compact_budget.min(context_size - reserve);
-    }
+    let effective_compact_budget = if bounded_context {
+        local_compaction_threshold(context_size, target_compact_tokens, Some(profile.max_tokens))
+    } else {
+        compaction_threshold(context_size, target_compact_tokens)
+    };
     tool_defs.retain(|tool| tool["function"]["name"].as_str().map_or(false, |name|
         work_mode.allows_tool(name) && (!strict_isolation || isolated_agent_tool_allowed(name, desktop_broker))));
     if strict_isolation {
@@ -2135,7 +2131,41 @@ where
         } else {
             compact_agent_messages(&mut request_messages, tool_bytes, effective_compact_budget);
         }
-        let prompt_tokens = chat_prompt_tokens(&request_messages, tool_bytes);
+        let mut measured_tokens = None;
+        if let Some(p) = port {
+            // The runtime lease acquired above keeps the tokenizer and
+            // generation on the same loaded model.
+            measured_tokens = llama.count_chat_prompt(
+                p, &request_messages, &request_tools, session.reasoning_effort.as_deref(), Some(&cancel),
+            ).await.ok().flatten();
+            if let Some(measured) = measured_tokens {
+                if let Some(threshold) = context::measured_compaction_threshold(
+                    chat_prompt_tokens(&request_messages, tool_bytes), measured, effective_compact_budget,
+                ) {
+                    let mut candidate = context::compact_for_request(
+                        &llm_messages, &session.messages, tool_bytes, threshold,
+                    );
+                    compact_local_agent_messages(&mut candidate, tool_bytes, threshold);
+                    // Accept a stricter projection only if the model's own
+                    // tokenizer confirms it is shorter. Never edit the transcript.
+                    if let Ok(Some(tokens)) = llama.count_chat_prompt(
+                        p, &candidate, &request_tools, session.reasoning_effort.as_deref(), Some(&cancel),
+                    ).await {
+                        if tokens < measured {
+                            request_messages = candidate;
+                            measured_tokens = Some(tokens);
+                        }
+                    }
+                }
+            }
+        }
+        if cancel.load(Ordering::SeqCst) {
+            execution.finish(TurnOutcome::Cancelled);
+            final_summary = "Detenido por el usuario.".to_string();
+            break;
+        }
+        let prompt_tokens = measured_tokens.map(|n| n as usize)
+            .unwrap_or_else(|| chat_prompt_tokens(&request_messages, tool_bytes));
         used_chars = request_messages.iter()
             .filter_map(|message| message.content.as_ref())
             .map(String::len)
@@ -2147,10 +2177,11 @@ where
             max_tokens: context_size,
             compact_at_tokens: effective_compact_budget,
         });
-        if local_api && prompt_tokens >= context_size as usize {
+        if context_size > 0 && (local_api || measured_tokens.is_some()) && prompt_tokens >= context_size as usize {
             execution.finish(TurnOutcome::Error);
+            let source = if measured_tokens.is_some() { "medido por el tokenizador" } else { "estimado" };
             final_summary = format!(
-                "El contexto estimado ({prompt_tokens} tokens) supera el espacio disponible para la petición y la respuesta ({context_size} tokens). Reduce el contenido del turno o ajusta el presupuesto del agente al contexto activo del servidor."
+                "El contexto {source} ({prompt_tokens} tokens) no deja espacio para la respuesta ({context_size} tokens). Reduce el contenido del turno o ajusta el presupuesto del agente al contexto activo del servidor."
             );
             if let Some(last) = session.messages.last_mut() {
                 last.content = final_summary.clone();

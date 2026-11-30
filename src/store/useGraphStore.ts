@@ -9,6 +9,8 @@ import {
 } from "@xyflow/react";
 import {
   NODE_BLUEPRINTS,
+  parseGgufMetadata,
+  type LocalModelFile,
   type AppMode,
   type CustomNodeDef,
   type EngineEvent,
@@ -243,7 +245,7 @@ interface GraphStoreState {
   setModelLoadProgress: (ev: ModelLoadProgressEvent | null) => void;
   setDownloadsDockOpen: (open: boolean) => void;
   upsertModelDownload: (ev: ModelDownloadEvent) => void;
-  startModelDownload: (repoId: string, filename: string, totalBytesHint?: number | null) => Promise<string | null>;
+  startModelDownload: (repoId: string, filename: string, totalBytesHint?: number | null, revision?: string) => Promise<string | null>;
   cancelModelDownload: (repoId: string, filename: string) => Promise<void>;
   dismissModelDownload: (key: string) => void;
   clearFinishedDownloads: () => void;
@@ -853,7 +855,7 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
       };
     });
   },
-  startModelDownload: async (repoId, filename, totalBytesHint = null) => {
+  startModelDownload: async (repoId, filename, totalBytesHint = null, revision) => {
     const key = `${repoId}::${filename}`;
     const existing = get().modelDownloads[key];
     if (existing && (existing.stage === "starting" || existing.stage === "downloading")) {
@@ -885,6 +887,7 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
       const savedPath = await invoke<string>("download_hf_model", {
         repoId,
         filename,
+        revision: revision ?? null,
       });
       set((s) => {
         const cur = s.modelDownloads[key];
@@ -915,8 +918,18 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("loors:models-changed"));
       }
+      // A vision projector is an auxiliary weight file, never a standalone LLM.
       if (!get().activeModelPath) {
-        get().setActiveModelPath(savedPath);
+        // Auto-select only after discovery confirms the downloaded file is a model.
+        try {
+          const models = await invoke<LocalModelFile[]>("scan_local_models");
+          const downloaded = models.find((m) => m.path.replace(/\\/g, "/") === savedPath.replace(/\\/g, "/"));
+          if (downloaded && !parseGgufMetadata(downloaded.path, undefined, downloaded.architecture).isMmproj && !get().activeModelPath) {
+            get().setActiveModelPath(savedPath);
+          }
+        } catch {
+          // A discovery failure must not turn a completed download into an error.
+        }
       }
       return savedPath;
     } catch (err) {

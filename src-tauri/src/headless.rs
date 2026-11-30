@@ -20,7 +20,7 @@ use crate::inference;
 use crate::mcp::{
     McpServerConfig, SavedMcpServer,
 };
-use crate::models::{download_hf_model, list_hf_gguf_files, search_hf_models};
+use crate::models::{run_managed_download, list_hf_gguf_files, search_hf_models, ModelDownloadManager};
 use crate::runtime::{
     check_runtime_updates, get_runtime_status, install_runtime, save_custom_runtime_path, uninstall_runtime,
 };
@@ -71,6 +71,7 @@ pub struct HeadlessState {
     pub agent: AgentChatState,
     pub architect: ArchitectState,
     pub triggers: TriggerManager,
+    pub downloads: ModelDownloadManager,
     pub events_tx: broadcast::Sender<(String, Value)>,
     event_connections: tokio::sync::Semaphore,
     auth_failures: std::sync::Mutex<AuthFailures>,
@@ -92,6 +93,7 @@ impl HeadlessState {
             agent: AgentChatState::default(),
             architect: ArchitectState::default(),
             triggers: TriggerManager::default(),
+            downloads: ModelDownloadManager::default(),
             events_tx,
             event_connections: tokio::sync::Semaphore::new(8),
             auth_failures: std::sync::Mutex::new(AuthFailures::default()),
@@ -463,7 +465,11 @@ pub async fn dispatch_rpc(
     match cmd {
         "ping_engine" => Ok(json!("loors-core ready (headless)")),
         "get_app_version" => Ok(json!(env!("CARGO_PKG_VERSION"))),
-        "detect_hardware" => Ok(json!(detect_hardware_profile())),
+        "detect_hardware" => {
+            let profile = tokio::task::spawn_blocking(detect_hardware_profile).await
+                .map_err(|e| format!("Hardware probe failed: {e}"))?;
+            Ok(json!(profile))
+        },
         "get_runtime_status" => Ok(json!(get_runtime_status())),
         "check_runtime_updates" => Ok(json!(check_runtime_updates().await?)),
         "install_runtime" => {
@@ -501,27 +507,48 @@ pub async fn dispatch_rpc(
             let repo_id = get_str(&args, &["repoId", "repo_id"]);
             let filename = get_str(&args, &["filename"]);
             let st = state.clone();
-            let path = download_hf_model(&repo_id, &filename, move |p| {
+            let revision = match args.get("revision") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(sha)) => Some(sha.as_str()),
+                Some(_) => return Err("Invalid Hugging Face revision".into()),
+            };
+            let path = run_managed_download(&state.downloads, &repo_id, &filename, revision, move |p| {
                 st.emit_event("loors://model-download", p);
             })
             .await?;
             Ok(json!(path))
         }
+        "cancel_model_download" => {
+            let repo_id = get_str(&args, &["repoId", "repo_id"]);
+            let filename = get_str(&args, &["filename"]);
+            Ok(json!(state.downloads.cancel(&repo_id, &filename)))
+        }
+        "list_active_model_downloads" => Ok(json!(state.downloads.list_active())),
+        "model_partial_stats" => {
+            let stats = tokio::task::spawn_blocking(|| crate::models::manage_model_partials(None))
+                .await.map_err(|e| e.to_string())??;
+            Ok(json!(stats))
+        }
+        "clear_model_partials" => {
+            let expected: crate::models::PartialDownloadStats = serde_json::from_value(
+                args.get("expected").cloned().unwrap_or(Value::Null)
+            ).map_err(|e| e.to_string())?;
+            let stats = tokio::task::spawn_blocking(move || crate::models::manage_model_partials(Some(expected)))
+                .await.map_err(|e| e.to_string())??;
+            Ok(json!(stats))
+        }
         "delete_local_model" => {
-            let model_path = get_str(&args, &["modelPath", "model_path"]);
-            let p = Path::new(&model_path);
-            if !p.exists() || !p.is_file() {
-                return Err("Model file not found.".to_string());
+            let model_path = get_str(&args, &["path", "modelPath", "model_path"]);
+            let _operation = crate::MODEL_FILE_OPERATIONS.try_write()
+                .map_err(|_| "Cannot delete a model while downloads or deletions are in progress".to_string())?;
+            let _filesystem_operations = crate::models::lock_model_operations(true)?;
+            let targets = crate::local_model_delete_targets(&model_path)?;
+            let _model_use = crate::models::lock_model_use(
+                targets.first().ok_or("No GGUF files to delete")?, true)?;
+            for target in targets {
+                fs::remove_file(&target)
+                    .map_err(|e| format!("Failed to delete {}: {e}", target.display()))?;
             }
-            if !model_path.to_ascii_lowercase().ends_with(".gguf") {
-                return Err("Only .gguf model files can be deleted.".to_string());
-            }
-            let canonical = p.canonicalize().map_err(|_| "Model file unavailable")?;
-            if !canonical.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("gguf")) || !fs::symlink_metadata(p).map_err(|_| "Model file unavailable")?.is_file() {
-                return Err("Invalid model file".into());
-            }
-            state.engine.llama.shutdown().await;
-            fs::remove_file(&canonical).map_err(|e| format!("Failed to delete model: {e}"))?;
             Ok(json!(null))
         }
         "unload_model" => {
@@ -535,6 +562,16 @@ pub async fn dispatch_rpc(
                 },
             );
             Ok(json!(null))
+        }
+        "runtime_memory_sample" => Ok(json!(state.engine.llama.runtime_memory_sample().await)),
+        "estimate_model_memory" => {
+            let model_path = get_str(&args, &["modelPath", "model_path"]);
+            let cache_k = get_str(&args, &["cacheTypeK", "cache_type_k"]);
+            let cache_v = get_str(&args, &["cacheTypeV", "cache_type_v"]);
+            let estimate = tokio::task::spawn_blocking(move || {
+                inference::estimate_model_memory(&model_path, &cache_k, &cache_v)
+            }).await.map_err(|e| e.to_string())?;
+            Ok(json!(estimate))
         }
         "get_model_profile" => {
             let model_path = get_str(&args, &["modelPath", "model_path"]);
@@ -558,31 +595,26 @@ pub async fn dispatch_rpc(
                 args.get("profile").cloned().unwrap_or(Value::Null),
             )
             .map_err(|e| format!("Invalid profile: {e}"))?;
-            inference::save_model_profile(&model_path, &profile)?;
             let rt = crate::runtime::find_installed_binary(backend)
                 .ok_or_else(|| "No llama.cpp runtime installed.".to_string())?;
-            let (cfg, _) = inference::resolve_load_config_with_profile(
-                rt.binary_path,
-                &model_path,
-                None,
-                None,
+            inference::llama_cpp::validate_model_files(&model_path,
+                Some(profile.mmproj_path.as_str()).filter(|p| !p.trim().is_empty()))?;
+            let (cfg, normalized) = inference::resolve_load_config_from_profile(
+                rt.binary_path, &model_path, profile, None, None,
             );
-            let ctx = cfg.context_size;
-            state.engine.llama.shutdown().await;
-            state.engine.llama.ensure_loaded(cfg).await?;
-            let short = Path::new(&model_path)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(&model_path)
-                .to_string();
+            let result = state.engine.llama.reload(cfg).await;
+            let active = state.engine.llama.active_model().await;
             state.emit_event(
                 "loors://engine-event",
                 EngineEvent::ModelState {
-                    loaded: true,
-                    model_name: Some(short),
-                    context_size: Some(ctx),
+                    loaded: active.is_some(),
+                    model_name: active.as_ref().map(|(name, _)| name.clone()),
+                    context_size: active.as_ref().map(|(_, ctx)| *ctx),
                 },
             );
+            result?;
+            inference::save_model_profile(&model_path, &normalized)
+                .map_err(|e| format!("Model loaded, but profile was not saved: {e}"))?;
             Ok(json!(null))
         }
         "get_cloud_providers" => Ok(json!(public_cloud_providers())),
@@ -893,8 +925,10 @@ pub async fn dispatch_rpc(
             let current_graph_json = get_str(&args, &["currentGraphJson", "current_graph_json"]);
 
             let is_cloud = inference::cloud::is_cloud_model(&model_path);
-            let (port, has_mmproj, cloud_opt) = if is_cloud {
-                (0u16, true, Some(model_path.as_str()))
+            let turn = state.architect.start_guard();
+            let cancel = &turn.cancel;
+            let (port, has_mmproj, cloud_opt, _runtime_lease) = if is_cloud {
+                (0u16, true, Some(model_path.as_str()), None)
             } else {
                 let rt = crate::runtime::find_installed_binary(backend)
                     .ok_or_else(|| "No llama.cpp runtime installed.".to_string())?;
@@ -905,11 +939,10 @@ pub async fn dispatch_rpc(
                     None,
                 );
                 let has_mm = cfg.mmproj_path.is_some();
-                let p = state.engine.llama.ensure_loaded(cfg).await?;
-                (p, has_mm, None)
+                let lease = state.engine.llama.lease_for_request(cfg, Some(cancel)).await?;
+                (lease.port, has_mm, None, Some(lease))
             };
 
-            let cancel = state.architect.start_turn();
             let st = state.clone();
             let reply = run_architect_chat(
                 &state.engine.llama,
@@ -919,13 +952,12 @@ pub async fn dispatch_rpc(
                 reasoning_effort,
                 messages,
                 current_graph_json,
-                Some(&cancel),
+                Some(cancel),
                 move |ev| {
                     st.emit_event("loors://architect-event", ev);
                 },
             )
             .await;
-            state.architect.clear_turn();
             Ok(json!(reply?))
         }
         "get_trigger_status" => Ok(json!(state.triggers.status())),

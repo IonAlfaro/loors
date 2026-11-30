@@ -10,6 +10,44 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+const MAX_CLOUD_SSE_LINE: usize = 2 * 1024 * 1024;
+const MAX_CLOUD_OUTPUT: usize = 32 * 1024 * 1024;
+const MAX_CLOUD_TOOL_CALLS: usize = 64;
+
+async fn cloud_wait<T>(
+    future: impl std::future::Future<Output = T>,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> Result<T, String> {
+    if let Some(flag) = cancel {
+        let cancelled = async {
+            while !flag.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = cancelled => Err("__CANCELLED__".into()),
+            output = future => Ok(output),
+        }
+    } else { Ok(future.await) }
+}
+
+fn append_cloud_sse(buffer: &mut Vec<u8>, bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() > MAX_CLOUD_SSE_LINE.saturating_sub(buffer.len()) {
+        return Err("Cloud SSE line exceeds 2 MiB".into());
+    }
+    buffer.extend_from_slice(bytes);
+    Ok(())
+}
+
+fn charge_cloud_output(total: &mut usize, bytes: usize) -> Result<(), String> {
+    if bytes > MAX_CLOUD_OUTPUT.saturating_sub(*total) {
+        return Err("Cloud generated output exceeds 32 MiB".into());
+    }
+    *total += bytes;
+    Ok(())
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudProviderConfig {
@@ -686,19 +724,46 @@ pub fn resolve_api_key(api_key: &str, api_key_is_ref: bool, api_key_store: &str)
     expand_env_key(api_key)
 }
 
+fn is_loopback_provider(url: &reqwest::Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        host.eq_ignore_ascii_case("localhost") ||
+            host.trim_matches(|c| c == '[' || c == ']')
+                .parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    })
+}
+
+fn parsed_provider_url(raw: &str) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(raw.trim()).map_err(|_| "Invalid provider base URL")?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none()
+        || !url.username().is_empty() || url.password().is_some()
+        || url.query().is_some() || url.fragment().is_some() {
+        return Err("Provider base URL must be HTTP(S) without credentials, query or fragment".into());
+    }
+    if url.scheme() == "http" && !is_loopback_provider(&url) {
+        return Err("Remote provider URLs must use HTTPS; plain HTTP is only allowed on loopback".into());
+    }
+    Ok(url)
+}
+
+fn provider_client(base_url: &str) -> Result<reqwest::ClientBuilder, String> {
+    let url = parsed_provider_url(base_url)?;
+    // In particular, custom x-api-key headers must never be forwarded to a
+    // redirected origin. Keep remote proxy support, but bypass proxies locally.
+    let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    Ok(if is_loopback_provider(&url) { builder.no_proxy() } else { builder })
+}
+
 fn validate_provider_url(raw: &str) -> Result<bool, String> {
-    let url = reqwest::Url::parse(raw).map_err(|_| "Invalid provider URL")?;
-    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
-        return Err("Provider URL must not contain credentials, query or fragment".into());
+    Ok(is_loopback_provider(&parsed_provider_url(raw)?))
+}
+
+fn provider_api_key(provider: &CloudProviderConfig) -> Result<String, String> {
+    let key = resolve_provider_api_key(provider);
+    if key.trim().is_empty() && (!provider.api_key.trim().is_empty()
+        || provider.api_key_is_ref || !provider.api_key_store.trim().is_empty()) {
+        return Err("Configured provider credential is unavailable".into());
     }
-    let local = match url.host_str() {
-        Some("localhost" | "127.0.0.1" | "[::1]") => true,
-        _ => false,
-    };
-    if url.scheme() != "https" && !(local && url.scheme() == "http") {
-        return Err("Provider requires HTTPS except on loopback".into());
-    }
-    Ok(local)
+    Ok(key)
 }
 
 fn validate_completed_tool_calls(calls: &BTreeMap<usize, ToolCall>) -> Result<(), String> {
@@ -733,7 +798,7 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
         ));
     }
 
-    let api_key = resolve_provider_api_key(&provider);
+    let api_key = provider_api_key(provider)?;
     let is_local_url = validate_provider_url(base_url.as_ref())?;
     if api_key.is_empty() && !is_local_url {
         return Err(format!(
@@ -754,8 +819,7 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
         format!("{base_url}/models")
     };
 
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+    let client = provider_client(base_url)?
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
@@ -794,7 +858,7 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
         Vec::new()
     };
 
-    let is_openai_official = base_url.contains("api.openai.com");
+    let is_openai_official = parsed_provider_url(base_url)?.host_str() == Some("api.openai.com");
     let mut ids: Vec<String> = Vec::new();
     for item in raw_items {
         let raw_id = item
@@ -869,8 +933,9 @@ where
         ));
     }
 
-    let api_key = resolve_provider_api_key(&provider);
-    let is_local_url = validate_provider_url(base_url.as_ref())?;
+    let parsed_base = parsed_provider_url(&base_url)?;
+    let api_key = provider_api_key(&provider)?;
+    let is_local_url = is_loopback_provider(&parsed_base);
     if api_key.is_empty() && !is_local_url {
         return Err(format!(
             "Falta la API Key para '{}'. Configúrala en Modelos -> APIs / Cloud.",
@@ -878,11 +943,14 @@ where
         ));
     }
 
-    if provider.kind == "anthropic" {
-        stream_anthropic(&base_url, &api_key, &model_id, request, cancel, on_token).await
+    let offered = request.tools.clone();
+    let response = if provider.kind == "anthropic" {
+        stream_anthropic(&base_url, &api_key, &model_id, request, cancel, on_token).await?
     } else {
-        stream_openai_compat(&base_url, &api_key, &model_id, request, cancel, on_token).await
-    }
+        stream_openai_compat(&base_url, &api_key, &model_id, request, cancel, on_token).await?
+    };
+    super::validate_response_tools(&response.tool_calls, &offered)?;
+    Ok(response)
 }
 
 async fn stream_openai_compat<F>(
@@ -942,9 +1010,9 @@ where
         }
     }
 
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(300))
+    let client = provider_client(base_url)?
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(300))
         .build()
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
 
@@ -957,10 +1025,9 @@ where
         req_builder = req_builder.bearer_auth(api_key);
     }
 
-    let resp = req_builder
+    let resp = cloud_wait(req_builder
         .json(&body)
-        .send()
-        .await
+        .send(), cancel).await?
         .map_err(|e| format!("Error conectando con API ({url}): {e}"))?;
 
     if !resp.status().is_success() {
@@ -970,35 +1037,36 @@ where
 
     let mut stream = resp.bytes_stream();
     let mut sse_buf = Vec::new();
-    let mut received_bytes = 0usize;
     let mut full_content = String::new();
+    let mut generated_bytes = 0usize;
+    let mut received_bytes = 0usize;
     let mut finish_reason: Option<String> = None;
     let mut tool_calls_map: BTreeMap<usize, ToolCall> = BTreeMap::new();
 
-    while let Some(chunk_res) = stream.next().await {
+    let mut received_done = false;
+    'stream: while let Some(chunk_res) = cloud_wait(stream.next(), cancel).await? {
         if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
             return Err("__CANCELLED__".to_string());
         }
         let chunk = chunk_res.map_err(|e| format!("Error leyendo stream API: {e}"))?;
         received_bytes = received_bytes.checked_add(chunk.len()).ok_or("Provider stream size overflow")?;
-        if received_bytes > 32 * 1024 * 1024 || chunk.len() > (2usize * 1024 * 1024).saturating_sub(sse_buf.len()) {
-            return Err("Provider stream exceeds size limit".into());
-        }
-        sse_buf.extend_from_slice(&chunk);
-
-        while let Some(line) = super::take_sse_line(&mut sse_buf) {
-            let line = line.trim();
+        if received_bytes > 32 * 1024 * 1024 { return Err("Provider stream exceeds size limit".into()); }
+        for piece in chunk.split_inclusive(|&byte| byte == b'\n') {
+            append_cloud_sse(&mut sse_buf, piece)?;
+            if !piece.ends_with(b"\n") { continue; }
+            let raw = std::mem::take(&mut sse_buf);
+            let line = std::str::from_utf8(&raw).map_err(|_| "Invalid UTF-8 in cloud SSE stream")?.trim();
 
             if !line.starts_with("data:") {
                 continue;
             }
             let data = line.trim_start_matches("data:").trim();
-            if data.is_empty() || data == "[DONE]" {
-                continue;
+            if data.is_empty() { continue; }
+            if data == "[DONE]" { received_done = true; break 'stream; }
+            let parsed = serde_json::from_str::<Value>(data).map_err(|_| "Invalid JSON in cloud SSE event")?;
+            if parsed.get("error").is_some_and(|e| !e.is_null()) {
+                return Err("Cloud provider returned a streaming error".into());
             }
-            let Ok(parsed) = serde_json::from_str::<Value>(data) else {
-                continue;
-            };
             let Some(choice) = parsed
                 .get("choices")
                 .and_then(|c| c.as_array())
@@ -1018,11 +1086,13 @@ where
                     .and_then(|v| v.as_str())
                 {
                     if !reason_tok.is_empty() {
+                        charge_cloud_output(&mut generated_bytes, reason_tok.len())?;
                         on_token(true, reason_tok);
                     }
                 }
                 if let Some(tok) = delta.get("content").and_then(|v| v.as_str()) {
                     if !tok.is_empty() {
+                        charge_cloud_output(&mut generated_bytes, tok.len())?;
                         full_content.push_str(tok);
                         on_token(false, tok);
                     }
@@ -1032,9 +1102,11 @@ where
                         let idx = tc
                             .get("index")
                             .and_then(|v| v.as_u64())
-                            .map(|v| v as usize)
-                            .unwrap_or(fallback_idx);
-                        if idx >= 128 { return Err("Too many provider tool calls".into()); }
+                            .unwrap_or(fallback_idx as u64);
+                        if idx >= MAX_CLOUD_TOOL_CALLS as u64 {
+                            return Err("Cloud tool call index exceeds limit".into());
+                        }
+                        let idx = idx as usize;
                         let entry = tool_calls_map.entry(idx).or_insert_with(|| ToolCall {
                             id: format!("call_{idx}"),
                             call_type: "function".to_string(),
@@ -1046,16 +1118,19 @@ where
                         if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
                             if !id.is_empty() {
                                 if id.len() > 256 { return Err("Tool call ID exceeds size limit".into()); }
+                                charge_cloud_output(&mut generated_bytes, id.len())?;
                                 entry.id = id.to_string();
                             }
                         }
                         if let Some(func) = tc.get("function") {
                             if let Some(name) = func.get("name").and_then(|v| v.as_str()) {
                                 if name.len() > 256usize.saturating_sub(entry.function.name.len()) { return Err("Tool name exceeds size limit".into()); }
+                                charge_cloud_output(&mut generated_bytes, name.len())?;
                                 entry.function.name.push_str(name);
                             }
                             if let Some(args) = func.get("arguments").and_then(|v| v.as_str()) {
                                 if args.len() > (1024usize * 1024).saturating_sub(entry.function.arguments.len()) { return Err("Tool arguments exceed size limit".into()); }
+                                charge_cloud_output(&mut generated_bytes, args.len())?;
                                 entry.function.arguments.push_str(args);
                             }
                         }
@@ -1065,6 +1140,12 @@ where
         }
     }
 
+    if !received_done && (finish_reason.is_none() || !sse_buf.is_empty()) {
+        return Err("Cloud stream ended before completion".into());
+    }
+    if (finish_reason.as_deref() == Some("tool_calls")) != !tool_calls_map.is_empty() {
+        return Err("Cloud stream returned incomplete tool calls".into());
+    }
     validate_completed_tool_calls(&tool_calls_map)?;
     Ok(ChatResponse {
         tokens_per_second: None, prefill_ms: None, generation_ms: None, prompt_tokens: None,
@@ -1264,20 +1345,19 @@ where
         body["tools"] = json!(convert_tools_to_anthropic(&request.tools));
     }
 
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(300))
+    let client = provider_client(base_url)?
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(300))
         .build()
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
 
-    let resp = client
+    let resp = cloud_wait(client
         .post(&url)
         .header("x-api-key", api_key)
         .header("anthropic-version", "2023-06-01")
         .header("content-type", "application/json")
         .json(&body)
-        .send()
-        .await
+        .send(), cancel).await?
         .map_err(|e| format!("Error conectando con Anthropic ({url}): {e}"))?;
 
     if !resp.status().is_success() {
@@ -1287,24 +1367,26 @@ where
 
     let mut stream = resp.bytes_stream();
     let mut sse_buf = Vec::new();
-    let mut received_bytes = 0usize;
     let mut full_content = String::new();
+    let mut generated_bytes = 0usize;
+    let mut received_bytes = 0usize;
     let mut finish_reason: Option<String> = None;
     let mut tool_calls_map: BTreeMap<usize, ToolCall> = BTreeMap::new();
 
-    while let Some(chunk_res) = stream.next().await {
+    let mut received_stop = false;
+    let mut open_tool_blocks = std::collections::HashSet::new();
+    'stream: while let Some(chunk_res) = cloud_wait(stream.next(), cancel).await? {
         if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
             return Err("__CANCELLED__".to_string());
         }
         let chunk = chunk_res.map_err(|e| format!("Error leyendo stream Anthropic: {e}"))?;
         received_bytes = received_bytes.checked_add(chunk.len()).ok_or("Provider stream size overflow")?;
-        if received_bytes > 32 * 1024 * 1024 || chunk.len() > (2usize * 1024 * 1024).saturating_sub(sse_buf.len()) {
-            return Err("Provider stream exceeds size limit".into());
-        }
-        sse_buf.extend_from_slice(&chunk);
-
-        while let Some(line) = super::take_sse_line(&mut sse_buf) {
-            let line = line.trim();
+        if received_bytes > 32 * 1024 * 1024 { return Err("Provider stream exceeds size limit".into()); }
+        for piece in chunk.split_inclusive(|&byte| byte == b'\n') {
+            append_cloud_sse(&mut sse_buf, piece)?;
+            if !piece.ends_with(b"\n") { continue; }
+            let raw = std::mem::take(&mut sse_buf);
+            let line = std::str::from_utf8(&raw).map_err(|_| "Invalid UTF-8 in cloud SSE stream")?.trim();
 
             if !line.starts_with("data:") {
                 continue;
@@ -1313,14 +1395,11 @@ where
             if data.is_empty() {
                 continue;
             }
-            let Ok(parsed) = serde_json::from_str::<Value>(data) else {
-                continue;
-            };
+            let parsed = serde_json::from_str::<Value>(data).map_err(|_| "Invalid JSON in Anthropic SSE event")?;
             let ev_type = parsed.get("type").and_then(|t| t.as_str()).unwrap_or("");
             match ev_type {
                 "content_block_start" => {
                     let idx = parsed.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                    if idx >= 128 { return Err("Provider content block index exceeds limit".into()); }
                     if let Some(block) = parsed.get("content_block") {
                         if block.get("type").and_then(|t| t.as_str()) == Some("tool_use") {
                             let id = block
@@ -1333,8 +1412,16 @@ where
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("")
                                 .to_string();
-                            if name.is_empty() || name.len() > 256 || id.len() > 256 || tool_calls_map.contains_key(&idx) {
-                                return Err("Invalid or duplicate Anthropic tool call".into());
+                            if tool_calls_map.len() >= MAX_CLOUD_TOOL_CALLS {
+                                return Err("Too many Anthropic tool calls".into());
+                            }
+                            if name.is_empty() || name.len() > 256 || id.is_empty() || id.len() > 256 {
+                                return Err("Invalid Anthropic tool identity".into());
+                            }
+                            charge_cloud_output(&mut generated_bytes, id.len())?;
+                            charge_cloud_output(&mut generated_bytes, name.len())?;
+                            if tool_calls_map.contains_key(&idx) || !open_tool_blocks.insert(idx) {
+                                return Err("Duplicate Anthropic tool block".into());
                             }
                             tool_calls_map.insert(
                                 idx,
@@ -1352,18 +1439,19 @@ where
                 }
                 "content_block_delta" => {
                     let idx = parsed.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                    if idx >= 128 { return Err("Provider content block index exceeds limit".into()); }
                     if let Some(delta) = parsed.get("delta") {
                         let d_type = delta.get("type").and_then(|t| t.as_str()).unwrap_or("");
                         match d_type {
                             "text_delta" => {
                                 if let Some(txt) = delta.get("text").and_then(|v| v.as_str()) {
+                                    charge_cloud_output(&mut generated_bytes, txt.len())?;
                                     full_content.push_str(txt);
                                     on_token(false, txt);
                                 }
                             }
                             "thinking_delta" => {
                                 if let Some(txt) = delta.get("thinking").and_then(|v| v.as_str()) {
+                                    charge_cloud_output(&mut generated_bytes, txt.len())?;
                                     on_token(true, txt);
                                 }
                             }
@@ -1371,10 +1459,12 @@ where
                                 if let Some(partial) =
                                     delta.get("partial_json").and_then(|v| v.as_str())
                                 {
+                                    if !open_tool_blocks.contains(&idx) {
+                                        return Err("Unexpected Anthropic tool input delta".into());
+                                    }
                                     if let Some(tc) = tool_calls_map.get_mut(&idx) {
-                                        if partial.len() > (1024usize * 1024).saturating_sub(tc.function.arguments.len()) {
-                                            return Err("Tool arguments exceed size limit".into());
-                                        }
+                                        if partial.len() > (1024usize * 1024).saturating_sub(tc.function.arguments.len()) { return Err("Tool arguments exceed size limit".into()); }
+                                        charge_cloud_output(&mut generated_bytes, partial.len())?;
                                         tc.function.arguments.push_str(partial);
                                     }
                                 }
@@ -1383,6 +1473,12 @@ where
                         }
                     }
                 }
+                "content_block_stop" => {
+                    if let Some(index) = parsed.get("index").and_then(Value::as_u64) {
+                        open_tool_blocks.remove(&(index as usize));
+                    }
+                }
+                "message_stop" => { received_stop = true; break 'stream; }
                 "message_delta" => {
                     if let Some(sr) = parsed
                         .get("delta")
@@ -1393,18 +1489,17 @@ where
                     }
                 }
                 "error" => {
-                    let msg = parsed
-                        .get("error")
-                        .and_then(|e| e.get("message"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Error desconocido de Anthropic");
-                    return Err(format!("Anthropic stream error: {msg}"));
+                    return Err("Anthropic provider reported a streaming error".into());
                 }
                 _ => {}
             }
         }
     }
 
+    if !received_stop || finish_reason.is_none() || !open_tool_blocks.is_empty()
+        || ((finish_reason.as_deref() == Some("tool_use")) != !tool_calls_map.is_empty()) {
+        return Err("Anthropic stream ended before completion".into());
+    }
     for tc in tool_calls_map.values_mut() {
         if tc.function.arguments.trim().is_empty() {
             tc.function.arguments = "{}".to_string();
@@ -1420,6 +1515,46 @@ where
     })
 }
 
+const MAX_GENERATED_IMAGE: usize = 32 * 1024 * 1024;
+const MAX_IMAGE_JSON: usize = 48 * 1024 * 1024;
+
+async fn bounded_image_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
+    if response.content_length().is_some_and(|length| length > limit as u64) {
+        return Err("Image API response exceeds size limit".into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "Failed reading image response")? {
+        if chunk.len() > limit.saturating_sub(bytes.len()) {
+            return Err("Image API response exceeds size limit".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+// Provider-returned URLs are untrusted. Only fetch from the already
+// configured origin, without credentials or redirects. Signed queries are OK.
+fn validate_image_url(base: &reqwest::Url, raw: &str) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(raw).map_err(|_| "Invalid generated image URL")?;
+    if url.origin() != base.origin() || !url.username().is_empty()
+        || url.password().is_some() || url.fragment().is_some() {
+        return Err("Generated image URL must use the configured provider origin; request base64 output instead".into());
+    }
+    Ok(url)
+}
+
+fn generated_image_extension(bytes: &[u8]) -> Result<&'static str, String> {
+    if bytes.len() >= 33 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") && &bytes[12..16] == b"IHDR" {
+        Ok("png")
+    } else if bytes.len() >= 4 && bytes.starts_with(&[0xff, 0xd8, 0xff]) && bytes.ends_with(&[0xff, 0xd9]) {
+        Ok("jpg")
+    } else if bytes.len() >= 16 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        Ok("webp")
+    } else {
+        Err("Generated image is not a supported PNG, JPEG or WebP payload".into())
+    }
+}
+
 pub async fn generate_image_cloud(
     prompt: &str,
     size: &str,
@@ -1432,17 +1567,17 @@ pub async fn generate_image_cloud(
         .find(|p| {
             p.enabled
                 && !p.id.eq_ignore_ascii_case("anthropic")
-                && !p.base_url.trim().is_empty()
-                && (!expand_env_key(&p.api_key).trim().is_empty()
-                    || p.base_url.contains("127.0.0.1")
-                    || p.base_url.contains("localhost"))
+                && parsed_provider_url(&p.base_url).is_ok_and(|url|
+                    !p.api_key.trim().is_empty() || p.api_key_is_ref || is_loopback_provider(&url))
         })
         .ok_or_else(|| {
             "No enabled OpenAI-compatible image provider found. Configure OpenAI or a local image endpoint in Settings -> APIs / Cloud.".to_string()
         })?;
 
-    let api_key = resolve_provider_api_key(&provider);
-    let url = format!("{}/images/generations", provider.base_url.trim_end_matches('/'));
+    let base = parsed_provider_url(&provider.base_url)?;
+    let api_key = provider_api_key(&provider)?;
+    if api_key.is_empty() && !is_loopback_provider(&base) { return Err("Image provider credential is unavailable".into()); }
+    let url = format!("{}/images/generations", provider.base_url.trim().trim_end_matches('/'));
     let model = model_opt
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
@@ -1456,8 +1591,7 @@ pub async fn generate_image_cloud(
         "response_format": "b64_json",
     });
 
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+    let client = provider_client(&provider.base_url)?
         .timeout(Duration::from_secs(120))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
@@ -1476,7 +1610,10 @@ pub async fn generate_image_cloud(
         return Err(format!("Image API error {status}"));
     }
 
-    let payload: Value = bounded_provider_json(resp, 32 * 1024 * 1024).await?;
+    let raw = bounded_image_body(resp, MAX_IMAGE_JSON).await?;
+    let payload: Value = serde_json::from_slice(&raw)
+        .map_err(|_| "Invalid image API JSON")?;
+    drop(raw);
     let first = payload
         .get("data")
         .and_then(|d| d.as_array())
@@ -1485,30 +1622,35 @@ pub async fn generate_image_cloud(
 
     let bytes = if let Some(b64) = first.get("b64_json").and_then(|v| v.as_str()) {
         use base64::Engine;
+        if b64.len() > MAX_GENERATED_IMAGE.div_ceil(3) * 4 {
+            return Err("Encoded generated image exceeds size limit".into());
+        }
         base64::engine::general_purpose::STANDARD
             .decode(b64)
             .map_err(|e| format!("Failed to decode base64 image: {e}"))?
     } else if let Some(img_url) = first.get("url").and_then(|v| v.as_str()) {
-        client
-            .get(img_url)
-            .send()
-            .await
-            .map_err(|e| format!("Failed downloading generated image: {e}"))?
-            .bytes()
-            .await
-            .map_err(|e| format!("Failed reading image bytes: {e}"))?
-            .to_vec()
+        let download_url = validate_image_url(&base, img_url)?;
+        let response = client.get(download_url).send().await
+            .map_err(|_| "Failed downloading generated image")?;
+        if !response.status().is_success() {
+            return Err(format!("Generated image download returned HTTP {}", response.status()));
+        }
+        bounded_image_body(response, MAX_GENERATED_IMAGE).await?
     } else {
         return Err("Image API response contained neither b64_json nor url.".to_string());
     };
 
+    if bytes.len() > MAX_GENERATED_IMAGE {
+        return Err("Generated image exceeds size limit".into());
+    }
+    let extension = generated_image_extension(&bytes)?;
+    use std::io::Write;
     fs::create_dir_all(out_dir).map_err(|e| format!("Failed creating output dir: {e}"))?;
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let dest = out_dir.join(format!("img-{ts}.png"));
-    fs::write(&dest, bytes).map_err(|e| format!("Failed writing generated image: {e}"))?;
+    let mut temporary = tempfile::Builder::new().prefix("img-")
+        .suffix(&format!(".{extension}")).tempfile_in(out_dir).map_err(|e| e.to_string())?;
+    temporary.write_all(&bytes).map_err(|e| e.to_string())?;
+    temporary.as_file().sync_all().map_err(|e| e.to_string())?;
+    let (_, dest) = temporary.keep().map_err(|e| format!("Failed saving generated image: {e}"))?;
     Ok(dest.to_string_lossy().to_string())
 }
 
@@ -1684,5 +1826,70 @@ mod provider_file_security_tests {
         symlink(&path, &link).unwrap();
         assert!(read_provider_config(&link).is_err());
         assert!(save_cloud_providers_to(&link, &default_providers()).is_err());
+    }
+    #[test]
+    fn generated_image_downloads_cannot_change_origin() {
+        let base = parsed_provider_url("https://example.com/v1").unwrap();
+        assert!(validate_image_url(&base, "https://example.com/image.png?signature=test").is_ok());
+        for url in ["https://other.example/img.png", "http://example.com/image.png",
+            "http://127.0.0.1/private", "https://example.com:444/image.png",
+            "https://user@example.com/image.png", "file:///tmp/image.png"] {
+            assert!(validate_image_url(&base, url).is_err());
+        }
+    }
+
+    #[test]
+    fn generated_image_extension_rejects_non_image_payloads() {
+        let mut png = vec![0; 33];
+        png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        png[12..16].copy_from_slice(b"IHDR");
+        assert_eq!(generated_image_extension(&png).unwrap(), "png");
+        assert_eq!(generated_image_extension(&[0xff, 0xd8, 0xff, 0xff, 0xd9]).unwrap(), "jpg");
+        assert!(generated_image_extension(b"<html>error</html>").is_err());
+        assert!(generated_image_extension(b"<svg/>").is_err());
+        assert!(generated_image_extension(b"").is_err());
+    }
+
+    #[test]
+    fn provider_url_validation_uses_host_and_requires_remote_tls() {
+        for local in ["http://localhost:11434/v1", "http://127.0.0.1:1234/v1",
+            "http://[::1]:8080/v1", "http://127.0.0.2/v1"] {
+            assert!(is_loopback_provider(&parsed_provider_url(local).unwrap()));
+        }
+        for remote in ["https://localhost.example.com/v1", "https://example.com/localhost",
+            "https://example.com/127.0.0.1", "https://api.openai.com/v1"] {
+            assert!(!is_loopback_provider(&parsed_provider_url(remote).unwrap()));
+        }
+        for invalid in ["http://example.com/v1", "http://192.168.1.2/v1",
+            "http://localhost.example.com/v1", "https://user:pass@example.com/v1",
+            "https://example.com/v1?key=secret", "https://example.com/v1#fragment",
+            "file:///etc/passwd", "ftp://localhost/v1"] {
+            assert!(parsed_provider_url(invalid).is_err(), "accepted {invalid}");
+        }
+    }
+
+    #[test]
+    fn cloud_sse_and_output_limits_are_enforced_before_append() {
+        let mut line = vec![0; MAX_CLOUD_SSE_LINE - 1];
+        assert!(append_cloud_sse(&mut line, b"x").is_ok());
+        assert!(append_cloud_sse(&mut line, b"x").is_err());
+        assert_eq!(line.len(), MAX_CLOUD_SSE_LINE);
+        let mut output = MAX_CLOUD_OUTPUT - 1;
+        assert!(charge_cloud_output(&mut output, 1).is_ok());
+        assert!(charge_cloud_output(&mut output, 1).is_err());
+        assert_eq!(output, MAX_CLOUD_OUTPUT);
+    }
+
+    #[tokio::test]
+    async fn cloud_cancellation_interrupts_pending_reads() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let other = flag.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            other.store(true, Ordering::SeqCst);
+        });
+        let result = tokio::time::timeout(Duration::from_secs(2),
+            cloud_wait(std::future::pending::<()>(), Some(&flag))).await.unwrap();
+        assert_eq!(result.unwrap_err(), "__CANCELLED__");
     }
 }

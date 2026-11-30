@@ -1032,7 +1032,7 @@ async fn run_node(
                             .to_string()
                     };
 
-                    let port = if let Some(load_cfg) = load_cfg_opt {
+                    let runtime_lease = if let Some(load_cfg) = load_cfg_opt {
                         emit(EngineEvent::NodeStatus {
                             run_id: run_id.to_string(),
                             node_id: node.id.clone(),
@@ -1049,14 +1049,14 @@ async fn run_node(
                             ),
                         );
 
-                        match llama.ensure_loaded_cancellable(load_cfg, Some(&cancel)).await {
-                            Ok(p) => {
+                        match llama.lease_for_request(load_cfg, Some(&cancel)).await {
+                            Ok(lease) => {
                                 emit(EngineEvent::ModelState {
                                     loaded: true,
                                     model_name: Some(model_short.clone()),
                                     context_size: Some(context_size),
                                 });
-                                Some(p)
+                                Some(lease)
                             }
                             Err(err) if err == "__CANCELLED__" => {
                                 return NodeStepOutcome::Finish(
@@ -1083,6 +1083,7 @@ async fn run_node(
                         None
                     };
 
+                    let port = runtime_lease.as_ref().map(|lease| lease.port);
                     let image_paths: Vec<String> = opt_config_str(node, "imagePath")
                         .map(|raw| ctx.render_template(&raw))
                         .and_then(|p| resolve_image_path(&node_ws, &p))
@@ -1117,8 +1118,11 @@ async fn run_node(
                     let mut last_call_sig = String::new();
                     let mut repeat_call_count: u32 = 0;
 
-                    let compact_budget =
-                        compaction_threshold(context_size, model_profile.compact_at_tokens);
+                    let compact_budget = if port.is_some() {
+                        local_compaction_threshold(context_size, model_profile.compact_at_tokens, max_tokens)
+                    } else {
+                        compaction_threshold(context_size, model_profile.compact_at_tokens)
+                    };
                     let tool_bytes = chat_tool_bytes(&tool_defs);
 
                     for step in 1..=max_steps {
@@ -1160,7 +1164,12 @@ async fn run_node(
                             format!("Agent {step_tag} (llama.cpp local)..."),
                         );
 
-                        if compact_agent_messages(&mut messages, tool_bytes, compact_budget) {
+                        let compacted = if port.is_some() {
+                            compact_local_agent_messages(&mut messages, tool_bytes, compact_budget)
+                        } else {
+                            compact_agent_messages(&mut messages, tool_bytes, compact_budget)
+                        };
+                        if compacted {
                             log(
                                 iter,
                                 LogStreamKind::System,
@@ -2133,7 +2142,7 @@ async fn run_node(
                             LogStreamKind::System,
                             format!("LLM Judge evaluando con '{}'...", model_path),
                         );
-                        (llama.ensure_loaded_cancellable(load_cfg, Some(&cancel)).await.map(Some), prof)
+                        (llama.lease_for_request(load_cfg, Some(&cancel)).await.map(Some), prof)
                     };
 
                     match port_res {
@@ -2167,8 +2176,8 @@ async fn run_node(
                                 reasoning_effort: opt_config_str(node, "reasoningEffort")
                                     .or_else(|| Some("low".to_string())),
                             };
-                            let judge_res = if let Some(port) = port_opt {
-                                llama.chat_stream(port, req, Some(cancel), |_, _| {}).await
+                            let judge_res = if let Some(lease) = port_opt.as_ref() {
+                                llama.chat_stream(lease.port, req, Some(cancel), |_, _| {}).await
                             } else {
                                 crate::inference::cloud::chat_stream_cloud(
                                     &model_path,
@@ -2487,7 +2496,7 @@ async fn run_node(
                                     if raw_ctx > 0 { Some(raw_ctx) } else { None },
                                     opt_config_str(model_node, "mmprojPath"),
                                 );
-                                (llama.ensure_loaded_cancellable(load_cfg, Some(&cancel)).await.map(Some), prof)
+                                (llama.lease_for_request(load_cfg, Some(&cancel)).await.map(Some), prof)
                             };
                             let temperature = config_f32(model_node, "temperature", model_profile.temperature);
                             match port_res {
@@ -2509,8 +2518,8 @@ async fn run_node(
                                         seed: Some(model_profile.seed),
                                         reasoning_effort: None,
                                     };
-                                    let custom_res = if let Some(port) = port_opt {
-                                        llama.chat_stream(port, req, Some(cancel), |_, _| {}).await
+                                    let custom_res = if let Some(lease) = port_opt.as_ref() {
+                                        llama.chat_stream(lease.port, req, Some(cancel), |_, _| {}).await
                                     } else {
                                         crate::inference::cloud::chat_stream_cloud(
                                             &model_path,
@@ -3855,6 +3864,16 @@ pub fn compaction_threshold(context_size: u32, configured: u32) -> u32 {
     }
 }
 
+/// Leave room for a response even if the configured compaction trigger is
+/// the entire context. Match the interactive agent's conservative reserve.
+pub(crate) fn local_compaction_threshold(context_size: u32, configured: u32, output_limit: Option<u32>) -> u32 {
+    let threshold = compaction_threshold(context_size, configured);
+    if context_size == 0 { return threshold; }
+    let quarter = (context_size / 4).max(1);
+    let reserve = output_limit.filter(|&n| n > 0).map_or(quarter, |n| n.min(quarter));
+    threshold.min(context_size.saturating_sub(reserve))
+}
+
 pub fn chat_tool_bytes(tools: &[Value]) -> usize {
     if tools.is_empty() {
         return 0;
@@ -4249,6 +4268,16 @@ mod tests {
             transform_json(r#"{"results":[]}"#, "/results", None).unwrap(),
             "[]"
         );
+    }
+
+    #[test]
+    fn local_compaction_reserves_generation_space() {
+        assert_eq!(local_compaction_threshold(4096, 4096, None), 3072);
+        assert_eq!(local_compaction_threshold(4096, 4096, Some(256)), 3840);
+        assert_eq!(local_compaction_threshold(4096, 4096, Some(0)), 3072);
+        assert_eq!(local_compaction_threshold(4096, 1000, Some(8192)), 1000);
+        assert_eq!(local_compaction_threshold(0, 1000, None), 1000);
+        assert_eq!(local_compaction_threshold(2, 2, None), 1);
     }
 
     #[test]

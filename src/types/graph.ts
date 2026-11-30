@@ -188,10 +188,15 @@ export interface SwarmBoardLiveMessage {
   timestamp: string;
 }
 
+export function isLocalProjector(file: LocalModelFile): boolean {
+  return parseGgufMetadata(file.path, undefined, file.architecture).isMmproj;
+}
+
 export interface LocalModelFile {
   name: string;
   path: string;
   size_mb: number;
+  architecture?: string | null;
 }
 
 export interface ModelDownloadEvent {
@@ -843,12 +848,26 @@ export interface GpuInfo {
   vram_mb: number | null;
 }
 
+export interface DxgiMemoryBudget {
+  name: string;
+  local_budget_mb: number | null;
+  local_usage_mb: number | null;
+  nonlocal_budget_mb: number | null;
+  nonlocal_usage_mb: number | null;
+}
+
 export interface HardwareProfile {
   os: string;
   arch: string;
   cpu_brand: string;
   cpu_cores: number;
   total_ram_mb: number;
+  available_ram_mb?: number | null;
+  largest_free_vram_mb?: number | null;
+  largest_free_gtt_mb?: number | null;
+  metal_recommended_working_set_mb?: number | null;
+  dxgi_memory_budgets?: DxgiMemoryBudget[];
+  shared_memory_likely?: boolean;
   gpus: GpuInfo[];
   recommended_backend: RuntimeBackendKind;
   available_backends: RuntimeBackendKind[];
@@ -1541,7 +1560,8 @@ export interface ParsedGgufMeta {
 
 export function parseGgufMetadata(
   filenameOrPath: string,
-  sizeBytes?: number
+  sizeBytes?: number,
+  architecture?: string | null
 ): ParsedGgufMeta {
   const norm = filenameOrPath.replace(/\\/g, "/");
   const lowerPath = norm.toLowerCase();
@@ -1559,7 +1579,7 @@ export function parseGgufMetadata(
   let stem = filename.replace(/\.gguf$/i, "");
   stem = stem.replace(/-\d{5}-of-\d{5}$/i, "");
 
-  const isMmproj = /mmproj/i.test(stem);
+  const isMmproj = architecture != null ? architecture === "clip" : /mmproj/i.test(stem);
 
   const quantRegex =
     /(?:^|[-._])((?:UD-)?(?:IQ[1-4]_[A-Z0-9_]+|Q[2-8](?:_[A-Z0-9]+)*|BF16|F16|FP16|F32|MXFP4(?:_MOE)?))$/i;

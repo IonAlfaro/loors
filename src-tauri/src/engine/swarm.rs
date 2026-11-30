@@ -193,14 +193,14 @@ pub fn compute_hardware_concurrency(
         return (slots, note);
     }
 
-    let model_mb = if !model_path.trim().is_empty() {
-        fs::metadata(model_path)
-            .map(|m| m.len() / (1024 * 1024))
-            .unwrap_or(0)
-    } else {
-        0
+    let model_mb = crate::models::gguf_weight_bytes(Path::new(model_path))
+        .map(|bytes| bytes.div_ceil(1024 * 1024));
+    // A missing model or incomplete shard set must not be treated as zero memory.
+    let Some(model_mb) = model_mb else {
+        return (1, "Local GGUF size unknown or incomplete; using one I/O slot".into());
     };
-    let free_ram_mb = total_ram_mb.saturating_sub(model_mb + 4096);
+    let free_ram_mb = total_ram_mb.saturating_sub(model_mb.saturating_add(4096))
+        .min(hw.available_ram_mb.unwrap_or(total_ram_mb));
     let ram_slots = ((free_ram_mb / 1536) as usize).max(1);
     let cpu_slots = (cores / 4).max(2);
     let cap = if use_worktrees { 3 } else { 4 };
@@ -681,7 +681,7 @@ async fn run_single_swarm_agent_turn(
     ];
 
     let is_cloud = crate::inference::cloud::is_cloud_model(model_path);
-    let mut local_port: Option<u16> = None;
+    let mut local_config = None;
 
     if !is_cloud {
         let Some(rt) = find_installed_binary(backend.clone()) else {
@@ -698,12 +698,7 @@ async fn run_single_swarm_agent_turn(
             defaults.context_size,
             defaults.mmproj_path.clone(),
         );
-        let _permit = gpu_semaphore
-            .acquire()
-            .await
-            .map_err(|_| "Semaphore closed".to_string())?;
-        let port = llama.ensure_loaded_cancellable(cfg, Some(cancel)).await?;
-        local_port = Some(port);
+        local_config = Some(cfg);
     }
 
     let mut final_text = String::new();
@@ -738,12 +733,17 @@ async fn run_single_swarm_agent_turn(
             crate::inference::cloud::chat_stream_cloud(model_path, req, Some(cancel), |_, _| {})
                 .await
         } else {
-            let port = local_port.unwrap();
-            let _permit = gpu_semaphore
-                .acquire()
-                .await
-                .map_err(|_| "Semaphore closed".to_string())?;
-            llama.chat_stream(port, req, Some(cancel), |_, _| {}).await
+            let _permit = tokio::select! {
+                permit = gpu_semaphore.acquire() => permit.map_err(|_| "Semaphore closed".to_string())?,
+                _ = async {
+                    while !cancel.load(Ordering::SeqCst) {
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                } => return Err("__CANCELLED__".into()),
+            };
+            let cfg = local_config.as_ref().ok_or("Missing local model configuration")?;
+            let lease = llama.lease_for_request(cfg.clone(), Some(cancel)).await?;
+            llama.chat_stream(lease.port, req, Some(cancel), |_, _| {}).await
         };
 
         let resp = match resp {
@@ -1764,6 +1764,12 @@ mod tests {
             cpu_brand: "Ryzen".into(),
             cpu_cores: 16,
             total_ram_mb: 32768,
+            available_ram_mb: None,
+            largest_free_vram_mb: None,
+            largest_free_gtt_mb: None,
+            metal_recommended_working_set_mb: None,
+            dxgi_memory_budgets: Vec::new(),
+            shared_memory_likely: false,
             gpus: vec![crate::hardware::GpuInfo {
                 name: "RTX 4090".into(),
                 vendor: "NVIDIA".into(),
@@ -1773,9 +1779,19 @@ mod tests {
             available_backends: vec![RuntimeBackendKind::Cuda],
         };
         let (cloud_slots, _) = compute_hardware_concurrency(&hw, "cloud::openai::gpt-4o", false);
-        let (local_slots, _) = compute_hardware_concurrency(&hw, "C:/models/qwen.gguf", false);
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("model-00001-of-00002.gguf");
+        let second = dir.path().join("model-00002-of-00002.gguf");
+        fs::write(&first, b"first").unwrap();
+        let model_path = first.to_str().unwrap();
+        assert_eq!(compute_hardware_concurrency(&hw, model_path, false).0, 1);
+        fs::write(&second, b"second").unwrap();
+        let (local_slots, _) = compute_hardware_concurrency(&hw, model_path, false);
         assert!(cloud_slots >= 6);
         assert!(local_slots >= 2 && local_slots <= 4);
+        let mut constrained = hw.clone();
+        constrained.available_ram_mb = Some(1024);
+        assert_eq!(compute_hardware_concurrency(&constrained, model_path, false).0, 1);
     }
 
     #[test]
