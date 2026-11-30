@@ -126,17 +126,58 @@ function parseRecoveryListing(value: unknown): { inventory: RecoveryInventory; e
   return { inventory, entries };
 }
 
+type RecoveryFileState = "original_intact" | "replacement_present" | "needs_review" | "project_mismatch" | "unavailable";
+
+function recoveryFileMessage(state: RecoveryFileState, spanish: boolean): string {
+  switch (state) {
+    case "original_intact": return spanish ? "El contenido original sigue intacto." : "The original contents are intact.";
+    case "replacement_present": return spanish ? "El archivo coincide con la modificación prevista." : "The file matches the intended replacement.";
+    case "needs_review": return spanish ? "El contenido no coincide con ninguna versión. Puede ser una escritura parcial o una edición posterior." : "Contents match neither version. This may be a partial write or a later edit.";
+    case "project_mismatch": return spanish ? "La carpeta seleccionada no corresponde al proyecto del registro." : "The selected folder does not match the recorded project.";
+    case "unavailable": return spanish ? "No se puede leer o verificar el archivo actual." : "The current file cannot be read or verified.";
+  }
+}
+
 function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () => void }) {
   const [listing, setListing] = useState<ReturnType<typeof parseRecoveryListing> | null>(null);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refresh, setRefresh] = useState(0);
+  const [checking, setChecking] = useState<string | null>(null);
+  const [results, setResults] = useState<Record<string, RecoveryFileState | "error">>({});
+  const checkingRef = useRef(false);
+
+  const inspectRecord = async (id: string) => {
+    if (checkingRef.current) return;
+    checkingRef.current = true;
+    setChecking(id);
+    setResults((old) => {
+      const next = { ...old };
+      delete next[id];
+      return next;
+    });
+    try {
+      const result = await invoke<unknown>("inspect_appcontainer_recovery", { id });
+      if (result === null) return;
+      if (result !== "original_intact" && result !== "replacement_present" &&
+          result !== "needs_review" && result !== "project_mismatch" && result !== "unavailable") {
+        throw new Error("Invalid recovery state");
+      }
+      setResults((old) => ({ ...old, [id]: result }));
+    } catch {
+      setResults((old) => ({ ...old, [id]: "error" }));
+    } finally {
+      checkingRef.current = false;
+      setChecking(null);
+    }
+  };
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setFailed(false);
     setListing(null);
+    setResults({});
     void invoke<unknown>("list_appcontainer_recovery_records")
       .then(parseRecoveryListing)
       .then((result) => { if (active) setListing(result); })
@@ -146,15 +187,15 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
   }, [refresh]);
 
   return (
-    <ModalBackdrop label={spanish ? "Registros de recuperación" : "Recovery records"} onClose={onClose}>
+    <ModalBackdrop label={spanish ? "Registros de recuperación" : "Recovery records"} onClose={checking ? undefined : onClose}>
       <div className="modal-card" style={{ maxWidth: 720, width: "min(720px, 94vw)" }}>
         <div className="modal-header">
           <strong>{spanish ? "Revisión de recuperación" : "Recovery review"}</strong>
         </div>
         <div className="modal-body" style={{ maxHeight: "60vh", overflowY: "auto" }}>
           <p>{spanish
-            ? "Los registros válidos contienen una copia cifrada. Todavía no se ha comprobado el contenido actual del proyecto."
-            : "Valid records contain an encrypted backup. Current project contents have not yet been checked."}</p>
+            ? "Los registros válidos contienen una copia cifrada. Selecciona la carpeta original para comparar el contenido actual. No se modificará ningún archivo."
+            : "Valid records contain an encrypted backup. Select the original project folder to compare current contents. No files will be modified."}</p>
           {loading && <p role="status">{spanish ? "Comprobando registros…" : "Checking records…"}</p>}
           {failed && <p role="alert">{spanish ? "No se pudieron leer los registros." : "Could not read recovery records."}</p>}
           {listing?.inventory.incomplete && <p role="alert">{spanish ? "Listado incompleto. Pueden existir más registros." : "Incomplete listing. More records may exist."}</p>}
@@ -170,16 +211,29 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
                   <div>{entry.status === "unverified"
                     ? (spanish ? "Copia válida · proyecto sin verificar" : "Valid backup · project unverified")
                     : (spanish ? "No se puede validar o leer" : "Cannot validate or read")}</div>
+                  {entry.status === "unverified" && (
+                    <button type="button" className="btn-secondary" style={{ marginTop: 8 }} disabled={checking !== null || loading}
+                      onClick={() => void inspectRecord(entry.id)}>
+                      {checking === entry.id
+                        ? (spanish ? "Comprobando…" : "Checking…")
+                        : (spanish ? "Comprobar archivo" : "Check file")}
+                    </button>
+                  )}
+                  {results[entry.id] && (
+                    <p role="status">{results[entry.id] === "error"
+                      ? (spanish ? "No se pudo completar la comprobación." : "The check could not be completed.")
+                      : recoveryFileMessage(results[entry.id] as RecoveryFileState, spanish)}</p>
+                  )}
                 </li>
               ))}
             </ul>
           )}
         </div>
         <div className="modal-footer">
-          <button type="button" className="btn-secondary" disabled={loading} onClick={() => setRefresh((n) => n + 1)}>
+          <button type="button" className="btn-secondary" disabled={loading || checking !== null} onClick={() => setRefresh((n) => n + 1)}>
             {spanish ? "Actualizar" : "Refresh"}
           </button>
-          <button type="button" className="btn-primary" onClick={onClose}>{spanish ? "Cerrar" : "Close"}</button>
+          <button type="button" className="btn-primary" disabled={checking !== null} onClick={onClose}>{spanish ? "Cerrar" : "Close"}</button>
         </div>
       </div>
     </ModalBackdrop>
