@@ -73,6 +73,8 @@ pub struct AgentToolCallRecord {
     pub file_path: Option<String>,
     #[serde(default)]
     pub previous_content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_expected_state: Option<String>,
     #[serde(default)]
     pub file_existed: bool,
     #[serde(default)]
@@ -2253,6 +2255,7 @@ where
                 task_id: active_task_id.clone(),
                 file_path: None,
                 previous_content: None,
+                undo_expected_state: None,
                 file_existed: false,
                 diff_preview: None,
                 added_lines: 0,
@@ -3342,6 +3345,7 @@ async fn run_subagent_loop(
                 task_id: None,
                 file_path: None,
                 previous_content: None,
+                undo_expected_state: None,
                 file_existed: false,
                 diff_preview: None,
                 added_lines: 0,
@@ -3769,13 +3773,43 @@ async fn run_single_tool(
 
 
     if is_file_mutation {
-        if let (Some(abs), Some(rel)) = (captured_abs, record.file_path.as_deref()) {
-            let after_content = fs::read_to_string(&abs).ok();
-            let (diff, add, rem) =
-                compute_compact_diff(prev_content.as_deref(), after_content.as_deref(), rel);
-            record.diff_preview = Some(diff);
-            record.added_lines = add;
-            record.removed_lines = rem;
+        let success = record.file_path.as_deref().is_some_and(|rel| match name {
+            "edit_file" => out.starts_with(&format!("Archivo '{rel}' editado correctamente.")),
+            "write_file" => out.starts_with(&format!("Archivo '{rel}' escrito ("))
+                || out.starts_with(&format!("Archivo '{rel}' creado (")),
+            "delete_file" => out == format!("Archivo '{rel}' eliminado."),
+            _ => false,
+        });
+        if !success { record.status = "error".into(); }
+        if success && record.status != "error" {
+            if let (Some(abs), Some(rel)) = (captured_abs, record.file_path.as_deref()) {
+                // Compute the expected result from the requested change, not from
+                // whatever a concurrent writer happens to leave on disk.
+                let expected: Option<Option<String>> = match name {
+                    "write_file" => parsed_args.get("content").and_then(Value::as_str).map(|s| Some(s.to_owned())),
+                    "edit_file" => prev_content.as_deref().and_then(|before| {
+                        let old = parsed_args.get("old_text").and_then(Value::as_str)?;
+                        let new = parsed_args.get("new_text").and_then(Value::as_str)?;
+                        crate::tools::apply_fuzzy_edit(before, old, new).map(|(text, _)| Some(text))
+                    }),
+                    "delete_file" if prev_content.is_some() => Some(None),
+                    _ => None,
+                };
+                if let (Some(expected), Ok((after_path, after_content))) = (expected, capture_file_state(workspace, rel)) {
+                    if after_path == abs && expected == after_content && prev_content != after_content {
+                        record.undo_expected_state = Some(crate::tools::file_state_fingerprint(after_content.as_deref()));
+                        let (diff, add, rem) =
+                            compute_compact_diff(prev_content.as_deref(), after_content.as_deref(), rel);
+                        record.diff_preview = Some(diff);
+                        record.added_lines = add;
+                        record.removed_lines = rem;
+                    }
+                }
+            }
+        }
+        if record.undo_expected_state.is_none() {
+            record.previous_content = None;
+            record.file_existed = false;
         }
     }
 
@@ -3823,20 +3857,15 @@ pub fn undo_tool_call_in_dir(
         .file_path
         .as_deref()
         .ok_or_else(|| "Esta herramienta no modificÃ³ ningÃºn archivo.".to_string())?;
-    let (abs, _) = capture_file_state(&ws, rel)?;
-
-    if call.file_existed {
-        let prev = call
-            .previous_content
-            .as_deref()
-            .ok_or_else(|| "No hay copia previa guardada.".to_string())?;
-        if let Some(parent) = abs.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        fs::write(&abs, prev).map_err(|e| format!("Error restaurando '{rel}': {e}"))?;
-    } else if abs.exists() {
-        fs::remove_file(&abs).map_err(|e| format!("Error eliminando archivo creado '{rel}': {e}"))?;
+    if call.status != "success" || !matches!(call.name.as_str(), "edit_file" | "write_file" | "delete_file") {
+        return Err("Only successful, verified text-file mutations can be undone".into());
     }
+    let expected = call.undo_expected_state.as_deref()
+        .ok_or("No verified post-mutation snapshot; undo is unavailable for this record")?;
+    let previous = if call.file_existed {
+        Some(call.previous_content.as_deref().ok_or("Missing original snapshot")?)
+    } else { None };
+    crate::tools::restore_file_state(&ws, rel, expected, previous)?;
 
     call.undone = true;
     session.updated_at = now_epoch_secs();
@@ -4003,6 +4032,7 @@ mod tests {
                     task_id: None,
                     file_path: Some("demo.txt".to_string()),
                     previous_content: Some("estado original\n".to_string()),
+                    undo_expected_state: Some(crate::tools::file_state_fingerprint(Some("estado roto\n"))),
                     file_existed: true,
                     diff_preview: None,
                     added_lines: 1,
@@ -4016,6 +4046,10 @@ mod tests {
         };
 
         save_session_in(&sess_dir, &sess).unwrap();
+        fs::write(&target, "new user edit").unwrap();
+        assert!(undo_tool_call_in_dir(&sess_dir, "s1", "m1", "c1").is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new user edit");
+        fs::write(&target, "estado roto\n").unwrap();
         let updated = undo_tool_call_in_dir(&sess_dir, "s1", "m1", "c1").unwrap();
         let budget = HarnessBudget::resolve(updated.agent_limits.unwrap());
         assert_eq!(budget.iterations, 8);
@@ -4159,6 +4193,7 @@ mod e2e_new_tools_tests {
                 task_id: None,
             file_path: None,
             previous_content: None,
+            undo_expected_state: None,
             file_existed: false,
             diff_preview: None,
             added_lines: 0,
