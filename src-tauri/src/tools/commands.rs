@@ -912,10 +912,9 @@ mod windows_appcontainer {
         Ok(())
     }
 
-    // Create both ends non-inheritable, then explicitly mark only the child
-    // end. The parent never gives its read ends or unrelated handles to it.
-    fn pipe_pair(child_reads: bool) -> io::Result<(OwnedHandle, OwnedHandle)> {
-        use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+    // All pipe ends start non-inheritable. Mark the three child ends only
+    // at the launch boundary, never while preparing the pipes.
+    fn pipe_pair() -> io::Result<(OwnedHandle, OwnedHandle)> {
         use windows_sys::Win32::System::Pipes::CreatePipe;
         let (mut read, mut write): (HANDLE, HANDLE) = (null_mut(), null_mut());
         if unsafe { CreatePipe(&mut read, &mut write, null(), 0) } == 0 {
@@ -923,10 +922,6 @@ mod windows_appcontainer {
         }
         let read = unsafe { OwnedHandle::from_raw_handle(read) };
         let write = unsafe { OwnedHandle::from_raw_handle(write) };
-        let child = if child_reads { &read } else { &write };
-        if unsafe { SetHandleInformation(child.as_raw_handle(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
         Ok((read, write))
     }
 
@@ -938,9 +933,9 @@ mod windows_appcontainer {
 
     impl ChildStdio {
         fn create() -> io::Result<(Self, CapturedStdio)> {
-            let (stdin, stdin_writer) = pipe_pair(true)?;
-            let (stdout_reader, stdout) = pipe_pair(false)?;
-            let (stderr_reader, stderr) = pipe_pair(false)?;
+            let (stdin, stdin_writer) = pipe_pair()?;
+            let (stdout_reader, stdout) = pipe_pair()?;
+            let (stderr_reader, stderr) = pipe_pair()?;
             // No interactive input: the child observes EOF rather than
             // reading Loors' terminal or waiting for an input writer.
             drop(stdin_writer);
@@ -952,6 +947,31 @@ mod windows_appcontainer {
 
         fn handles(&self) -> [HANDLE; 3] {
             [self.stdin.as_raw_handle(), self.stdout.as_raw_handle(), self.stderr.as_raw_handle()]
+        }
+
+        // Consume the child ends so they are closed even when marking or
+        // CreateProcessW fails. Callers cannot retain an inheritable pipe.
+        fn with_inheritance<T>(self, launch: impl FnOnce(&Self) -> io::Result<T>) -> io::Result<T> {
+            use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+            // Serializes only this backend, not Rust std, WebView or other
+            // libraries. A dedicated launcher is still required before
+            // enabling this backend in a multithreaded production process.
+            static LAUNCH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _guard = LAUNCH_LOCK.lock()
+                .map_err(|_| io::Error::other("AppContainer launch lock poisoned"))?;
+            let child = self;
+            let result = (|| {
+                for handle in child.handles() {
+                    if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                launch(&child)
+            })();
+            // Close every child end before releasing the launch lock, on
+            // both success and ordinary error. Parent ends stay private.
+            drop(child);
+            result
         }
     }
 
@@ -1063,25 +1083,26 @@ mod windows_appcontainer {
             let mut line = wide(std::ffi::OsStr::new(command_line))?;
             let job = super::WindowsJob::new()?;
             let (child_stdio, stdio) = ChildStdio::create()?;
-            let attrs = profile.attributes(&child_stdio)?;
-            let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
-            startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
-            startup.lpAttributeList = attrs.as_ptr();
-            startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-            startup.StartupInfo.hStdInput = child_stdio.stdin.as_raw_handle();
-            startup.StartupInfo.hStdOutput = child_stdio.stdout.as_raw_handle();
-            startup.StartupInfo.hStdError = child_stdio.stderr.as_raw_handle();
-            let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-            // An explicit empty Unicode environment prevents inheriting secrets.
-            let environment = [0u16; 2];
-            let ok = unsafe { CreateProcessW(app.as_ptr(), line.as_mut_ptr(), null(), null(), 1,
-                CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
-                environment.as_ptr().cast(), cwd.as_ptr(), &startup.StartupInfo, &mut info) };
-            if ok == 0 { return Err(io::Error::last_os_error()); }
-            let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
-            let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
-            drop(attrs);
-            drop(child_stdio);
+            let (process, thread) = child_stdio.with_inheritance(|child_stdio| {
+                let attrs = profile.attributes(child_stdio)?;
+                let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+                startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+                startup.lpAttributeList = attrs.as_ptr();
+                startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+                startup.StartupInfo.hStdInput = child_stdio.stdin.as_raw_handle();
+                startup.StartupInfo.hStdOutput = child_stdio.stdout.as_raw_handle();
+                startup.StartupInfo.hStdError = child_stdio.stderr.as_raw_handle();
+                let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+                // An explicit empty Unicode environment prevents inheriting secrets.
+                let environment = [0u16; 2];
+                let ok = unsafe { CreateProcessW(app.as_ptr(), line.as_mut_ptr(), null(), null(), 1,
+                    CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                    environment.as_ptr().cast(), cwd.as_ptr(), &startup.StartupInfo, &mut info) };
+                if ok == 0 { return Err(io::Error::last_os_error()); }
+                let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
+                let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
+                Ok((process, thread))
+            })?;
             let prepared = verify_appcontainer_token(&process, &profile).and_then(|_| {
                 if unsafe { AssignProcessToJobObject(job.0.as_raw_handle(), process.as_raw_handle()) } == 0 {
                     Err(io::Error::last_os_error())
@@ -1242,19 +1263,35 @@ mod windows_appcontainer {
         }
 
         #[test]
-        fn only_child_pipe_ends_are_inheritable() {
+        fn only_child_pipe_ends_are_inheritable_during_launch() {
             use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
-            let (child, capture) = ChildStdio::create().unwrap();
-            for handle in child.handles() {
+            fn inheritable(handle: HANDLE) -> bool {
                 let mut flags = 0;
                 assert_ne!(unsafe { GetHandleInformation(handle, &mut flags) }, 0);
-                assert_ne!(flags & HANDLE_FLAG_INHERIT, 0);
+                flags & HANDLE_FLAG_INHERIT != 0
             }
-            for handle in [capture.stdout.reader.as_raw_handle(), capture.stderr.reader.as_raw_handle()] {
-                let mut flags = 0;
-                assert_ne!(unsafe { GetHandleInformation(handle, &mut flags) }, 0);
-                assert_eq!(flags & HANDLE_FLAG_INHERIT, 0);
-            }
+            let (child, mut capture) = ChildStdio::create().unwrap();
+            let parents = [capture.stdout.reader.as_raw_handle(), capture.stderr.reader.as_raw_handle()];
+            assert!(child.handles().into_iter().all(|handle| !inheritable(handle)));
+            assert!(parents.into_iter().all(|handle| !inheritable(handle)));
+            child.with_inheritance(|child| {
+                assert!(child.handles().into_iter().all(inheritable));
+                assert!(parents.into_iter().all(|handle| !inheritable(handle)));
+                Ok(())
+            }).unwrap();
+            assert!(!capture.stdout.drain_chunk().unwrap());
+            assert!(!capture.stderr.drain_chunk().unwrap());
+            assert!(capture.stdout.closed && capture.stderr.closed);
+        }
+
+        #[test]
+        fn launch_failure_closes_both_child_output_handles() {
+            let (child, mut capture) = ChildStdio::create().unwrap();
+            let failure = child.with_inheritance::<()>(|_| Err(io::Error::other("simulated launch failure")));
+            assert!(failure.is_err());
+            assert!(!capture.stdout.drain_chunk().unwrap());
+            assert!(!capture.stderr.drain_chunk().unwrap());
+            assert!(capture.stdout.closed && capture.stderr.closed);
         }
 
         #[test]
@@ -1289,9 +1326,11 @@ mod windows_appcontainer {
         fn profile_and_security_attributes_can_be_created() {
             let profile = Profile::create().expect("create isolated profile");
             let (stdio, _capture) = ChildStdio::create().expect("create pipes");
-            let attrs = profile.attributes(&stdio).expect("initialize security capabilities");
-            assert!(!attrs.as_ptr().is_null());
-            drop(attrs);
+            stdio.with_inheritance(|stdio| {
+                let attrs = profile.attributes(stdio)?;
+                assert!(!attrs.as_ptr().is_null());
+                Ok(())
+            }).expect("initialize security capabilities");
             drop(profile);
         }
     }
