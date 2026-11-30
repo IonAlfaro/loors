@@ -240,6 +240,18 @@ function getHardwareFit(
   return { label: locale === "es" ? "Pesado" : "Heavy", cls: "fit-heavy" };
 }
 
+function getExecutionFit(sizeGb: number, budget: { host: number; gpu: number }, locale: "en" | "es") {
+  const gpu = getHardwareFit(sizeGb, budget.gpu, locale);
+  const host = getHardwareFit(sizeGb, budget.host, locale);
+  if (gpu.cls === "fit-good") {
+    return { ...gpu, label: locale === "es" ? "Pesos en VRAM" : "Weights fit VRAM" };
+  }
+  if (host.cls === "fit-good") {
+    return { ...host, label: locale === "es" ? "Pesos en RAM" : "Weights fit RAM" };
+  }
+  return getHardwareFit(sizeGb, Math.max(budget.host, budget.gpu), locale);
+}
+
 export function ModelsModal({
   open,
   embedded = false,
@@ -1116,7 +1128,7 @@ export function ModelsModal({
                         {group.items.map(({ file, meta }, index) => {
                           const active = effectiveActivePath === file.path;
                           const sizeGb = file.size_mb / 1024;
-                          const fit = getHardwareFit(sizeGb, Math.max(memoryBudget.host, memoryBudget.gpu), locale);
+                          const fit = getExecutionFit(sizeGb, memoryBudget, locale);
                           return (
                             <div key={file.path} className="local-model-row" data-active={active}>
                               {index === 0
@@ -1327,7 +1339,7 @@ export function ModelsModal({
                     ) : (
                       [...hfFileGroups.variants, ...hfFileGroups.projectors].map((f, index) => {
                         const meta = parseGgufMetadata(f.filename, f.size_bytes);
-                        const fit = getHardwareFit(meta.sizeGb, Math.max(memoryBudget.host, memoryBudget.gpu), locale);
+                        const fit = getExecutionFit(meta.sizeGb, memoryBudget, locale);
                         const localMatch = findLocalMatch(selectedRepo, f);
                         const dlKey = `${selectedRepo}::${f.filename}`;
                         const dlItem = activeDownloads[dlKey];
@@ -1379,7 +1391,7 @@ export function ModelsModal({
 
                             <div className="hf-file-size">
                               <span className="tabular-nums">{formatBytes(f.size_bytes)}</span>
-                              <span className={`local-model-fit ${fit.cls}`}>{fit.label}</span>
+                              {!meta.isMmproj && <span className={`local-model-fit ${fit.cls}`} title={locale === "es" ? "Estimación de pesos; no incluye KV cache ni memoria de ejecución." : "Weight estimate; excludes KV cache and runtime memory."}>{fit.label}</span>}
                             </div>
                             <div className="hf-file-actions">
                               {localMatch && meta.isMmproj ? (
