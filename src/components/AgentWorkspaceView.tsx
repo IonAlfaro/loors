@@ -2300,6 +2300,8 @@ export function AgentWorkspaceView() {
               {!isCurrentRunning && turnOutcomes[session.id] && turnOutcomes[session.id].status !== "completed" && (
                 <div className="agent-turn-status" role="status">
                   <strong>{({
+                    needs_input: locale === "es" ? "Necesita información" : "Input required",
+                    blocked: locale === "es" ? "Ejecución bloqueada" : "Blocked",
                     incomplete: locale === "es" ? "Trabajo incompleto" : "Incomplete work",
                     cancelled: locale === "es" ? "Cancelado" : "Cancelled",
                     step_limit: locale === "es" ? "Límite de iteraciones" : "Iteration limit",
