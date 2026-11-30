@@ -666,19 +666,37 @@ pub struct ModelMemoryEstimate {
     pub weight_bytes: Option<u64>,
     pub kv_bytes_per_token: Option<u64>,
     pub context_limit: Option<u32>,
+    /// Conservative KV capacity based on total host RAM, not GPU allocation.
+    /// Some(0) means even the minimum aligned context does not fit this budget.
+    pub host_kv_context_budget: Option<u32>,
     pub auto_context_size: u32,
+}
+
+fn host_kv_context_budget(total_ram: u64, weights: u64, per_token: u64) -> Option<u32> {
+    // Keep six GiB for the OS/app and reserve another 20% of the remaining
+    // headroom for runtime buffers and allocator overhead.
+    let headroom = total_ram.saturating_sub(weights).saturating_sub(6 * 1024 * 1024 * 1024);
+    let budget = headroom - headroom.div_ceil(5);
+    let tokens = budget.checked_div(per_token)?;
+    let aligned = tokens.min(u32::MAX as u64) / 256 * 256;
+    Some(if aligned < 512 { 0 } else { aligned as u32 })
 }
 
 pub fn estimate_model_memory(model_path: &str, cache_k: &str, cache_v: &str) -> ModelMemoryEstimate {
     let mut sys = sysinfo::System::new();
     sys.refresh_memory();
-    let total_ram_gb = sys.total_memory() as f64 / (1024.0 * 1024.0 * 1024.0);
+    let total_ram_bytes = sys.total_memory();
+    let total_ram_gb = total_ram_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
     let weight_bytes = crate::models::gguf_weight_bytes(Path::new(model_path));
     let metadata = if weight_bytes.is_some() {
         gguf_metadata::read_metadata(Path::new(model_path))
     } else { None };
     let context_limit = metadata.as_ref().and_then(|m| m.context_length);
     let kv_bytes_per_token = metadata.as_ref().and_then(|m| m.kv_bytes_per_token(cache_k, cache_v));
+    let host_kv_context_budget = if total_ram_bytes == 0 { None } else {
+        weight_bytes.zip(kv_bytes_per_token)
+            .and_then(|(weights, per_token)| host_kv_context_budget(total_ram_bytes, weights, per_token))
+    };
     let mut auto_context_size = 8192;
     if let Some(weights) = weight_bytes {
         let model_gb = weights as f64 / (1024.0 * 1024.0 * 1024.0);
@@ -687,17 +705,16 @@ pub fn estimate_model_memory(model_path: &str, cache_k: &str, cache_v: &str) -> 
             else if headroom_gb >= 12.0 { 32768 }
             else if headroom_gb >= 6.0 { 16384 }
             else { 8192 };
-        if let Some(per_token) = kv_bytes_per_token {
-            let budget = (headroom_gb * (1024.0 * 1024.0 * 1024.0) * 0.8) as u64;
-            let tokens = budget.checked_div(per_token).unwrap_or(0);
-            let aligned = (tokens / 256 * 256).max(512);
-            auto_context_size = auto_context_size.min(aligned.min(u32::MAX as u64) as u32);
+        if let Some(tokens) = host_kv_context_budget {
+            // Preserve a usable runtime minimum, but expose zero separately
+            // rather than claiming that the minimum fits the estimated budget.
+            auto_context_size = auto_context_size.min(tokens.max(512));
         }
     }
     if let Some(limit) = context_limit {
         auto_context_size = auto_context_size.min(limit);
     }
-    ModelMemoryEstimate { weight_bytes, kv_bytes_per_token, context_limit, auto_context_size }
+    ModelMemoryEstimate { weight_bytes, kv_bytes_per_token, context_limit, host_kv_context_budget, auto_context_size }
 }
 
 fn compute_auto_context_size_for_cache(model_path: &str, cache_k: &str, cache_v: &str) -> u32 {
@@ -740,6 +757,18 @@ fn take_sse_line(buffer: &mut Vec<u8>) -> Option<String> {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn host_kv_budget_reports_insufficient_capacity_without_faking_a_minimum() {
+        let gib = 1024 * 1024 * 1024u64;
+        assert_eq!(host_kv_context_budget(16 * gib, 12 * gib, 131072), Some(0));
+        assert_eq!(host_kv_context_budget(16 * gib, 10 * gib, 131072), Some(0));
+        assert_eq!(host_kv_context_budget(16 * gib, 1 * gib, 0), None);
+        let capacity = host_kv_context_budget(64 * gib, 32 * gib, 131072).unwrap();
+        assert_eq!(capacity % 256, 0);
+        assert!(capacity > 131072);
+        assert!((capacity as u64) * 131072 <= (26 * gib) * 4 / 5);
+    }
 
     #[test]
     fn recursive_tool_schema_validates_objects_arrays_and_combinators() {

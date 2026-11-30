@@ -41,6 +41,7 @@ interface ModelMemoryEstimate {
   weightBytes: number | null;
   kvBytesPerToken: number | null;
   contextLimit: number | null;
+  hostKvContextBudget?: number | null;
   autoContextSize: number;
 }
 
@@ -168,6 +169,9 @@ export function ModelTuningModal() {
   const compactPct = Math.min(100, Math.round((compactTokens / maxModelCtx) * 100));
 
   const totalRamGb = hw && hw.total_ram_mb > 0 ? hw.total_ram_mb / 1024 : null;
+  const hostKvBudget = memory?.hostKvContextBudget;
+  const hostContextEstimate = hostKvBudget != null
+    ? Math.min(hostKvBudget, memory?.contextLimit ?? hostKvBudget) : null;
   const weightsGb = memory?.weightBytes != null ? memory.weightBytes / 1073741824
     : currentModelInfo ? currentModelInfo.size_mb / 1024 : null;
   const estimatedKvGb = memory?.kvBytesPerToken != null
@@ -348,6 +352,17 @@ export function ModelTuningModal() {
               <div className="vram-seg-kv" style={{ width: `${kvPct}%` }} />
             </div>
             <p className="context-hint">{L("Estimated storage only, compared with total system RAM. Excludes runtime buffers and GPU allocation limits.", "Solo almacenamiento estimado, comparado con la RAM total. No incluye buffers de ejecución ni límites de asignación GPU.")}</p>
+            {hostContextEstimate != null && (
+              <p className="context-hint">
+                {hostContextEstimate === 0
+                  ? L("No room for the minimum KV context in the conservative host RAM budget.", "Sin margen para el contexto KV mínimo en el presupuesto conservador de RAM.")
+                  : L("Estimated host RAM context ceiling: ", "Techo estimado de contexto en RAM: ") + hostContextEstimate.toLocaleString(locale) + " " + L("tokens", "tokens")}
+                {" "}{L("Not a GPU limit or a guarantee of successful allocation.", "No es un límite de GPU ni garantiza la asignación.")}
+              </p>
+            )}
+            {hostContextEstimate != null && maxModelCtx > hostContextEstimate && (
+              <p className="context-hint" role="status">{L("Selected context exceeds the conservative host memory estimate; GPU offload or reducing context may be necessary.", "El contexto seleccionado supera la estimación conservadora de RAM; puede ser necesario utilizar la GPU o reducir el contexto.")}</p>
+            )}
             {memory?.contextLimit != null && maxModelCtx > memory.contextLimit && (
               <p className="context-hint">{L("Selected context exceeds the model metadata limit.", "El contexto seleccionado supera el límite declarado por el modelo.")}</p>
             )}
