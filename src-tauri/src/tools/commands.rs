@@ -699,6 +699,158 @@ impl Drop for ProcessGroupGuard {
     }
 }
 
+// Native AppContainer building blocks. Do not select this backend until
+// workspace ACL provisioning, explicit stdio handle inheritance and process
+// lifecycle integration are implemented and tested.
+#[cfg(windows)]
+#[allow(dead_code)]
+mod windows_appcontainer {
+    use std::io;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Security::{
+        FreeSid, GetTokenInformation, PSID, SECURITY_CAPABILITIES, TOKEN_QUERY,
+        TokenIsAppContainer,
+    };
+    use windows_sys::Win32::Security::Isolation::{
+        CreateAppContainerProfile, DeleteAppContainerProfile,
+    };
+    use windows_sys::Win32::System::Threading::{
+        DeleteProcThreadAttributeList, InitializeProcThreadAttributeList,
+        UpdateProcThreadAttribute, LPPROC_THREAD_ATTRIBUTE_LIST,
+        PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, OpenProcessToken,
+    };
+
+    pub(super) struct Profile {
+        name: Vec<u16>,
+        sid: PSID,
+    }
+
+    impl Profile {
+        pub(super) fn create() -> io::Result<Self> {
+            let mut nonce = [0u8; 16];
+            getrandom::fill(&mut nonce).map_err(|_| io::Error::other("Cannot generate AppContainer identity"))?;
+            let name: Vec<u16> = format!("Loors.Sandbox.{}", hex::encode(nonce))
+                .encode_utf16().chain(Some(0)).collect();
+            let display: Vec<u16> = "Loors isolated process".encode_utf16().chain(Some(0)).collect();
+            let mut sid: PSID = null_mut();
+            // No network or other optional capabilities are granted.
+            let hr = unsafe { CreateAppContainerProfile(
+                name.as_ptr(), display.as_ptr(), display.as_ptr(), null(), 0, &mut sid
+            ) };
+            if hr < 0 {
+                return Err(io::Error::other(format!("AppContainer profile creation failed (HRESULT {hr:#x})")));
+            }
+            if sid.is_null() {
+                unsafe { DeleteAppContainerProfile(name.as_ptr()); }
+                return Err(io::Error::other("AppContainer profile returned no SID"));
+            }
+            Ok(Self { name, sid })
+        }
+
+        pub(super) fn attributes(&self) -> io::Result<Attributes<'_>> {
+            Attributes::new(self)
+        }
+    }
+
+    impl Drop for Profile {
+        fn drop(&mut self) {
+            // The eventual launcher must terminate and reap all contained
+            // processes before dropping the profile.
+            unsafe {
+                FreeSid(self.sid);
+                if DeleteAppContainerProfile(self.name.as_ptr()) < 0 {
+                    eprintln!("Loors: AppContainer profile cleanup failed");
+                }
+            }
+        }
+    }
+
+    pub(super) struct Attributes<'a> {
+        // Aligned allocation and boxed capabilities remain stable for the
+        // entire lifetime of the native attribute list.
+        storage: Vec<usize>,
+        list: LPPROC_THREAD_ATTRIBUTE_LIST,
+        _capabilities: Box<SECURITY_CAPABILITIES>,
+        _profile: &'a Profile,
+    }
+
+    impl<'a> Attributes<'a> {
+        fn new(profile: &'a Profile) -> io::Result<Self> {
+            let mut bytes = 0usize;
+            unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes); }
+            if bytes == 0 || bytes > 64 * 1024 {
+                return Err(io::Error::other("Invalid AppContainer attribute allocation size"));
+            }
+            let mut storage = vec![0usize; bytes.div_ceil(std::mem::size_of::<usize>())];
+            let list: LPPROC_THREAD_ATTRIBUTE_LIST = storage.as_mut_ptr().cast();
+            if unsafe { InitializeProcThreadAttributeList(list, 1, 0, &mut bytes) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let capabilities = Box::new(SECURITY_CAPABILITIES {
+                AppContainerSid: profile.sid,
+                Capabilities: null_mut(),
+                CapabilityCount: 0,
+                Reserved: 0,
+            });
+            let attributes = Self { storage, list, _capabilities: capabilities, _profile: profile };
+            let ok = unsafe { UpdateProcThreadAttribute(
+                attributes.list, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
+                (&*attributes._capabilities as *const SECURITY_CAPABILITIES).cast(),
+                std::mem::size_of::<SECURITY_CAPABILITIES>(), null_mut(), null(),
+            ) };
+            if ok == 0 { return Err(io::Error::last_os_error()); }
+            Ok(attributes)
+        }
+
+        pub(super) fn as_ptr(&self) -> LPPROC_THREAD_ATTRIBUTE_LIST { self.list }
+    }
+
+    impl Drop for Attributes<'_> {
+        fn drop(&mut self) {
+            unsafe { DeleteProcThreadAttributeList(self.list); }
+        }
+    }
+
+    // Call on a suspended child before permitting the primary thread to run.
+    pub(super) fn verify_appcontainer_token(process: &OwnedHandle) -> io::Result<()> {
+        let mut raw: HANDLE = null_mut();
+        if unsafe { OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut raw) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if raw.is_null() { return Err(io::Error::other("Missing process token")); }
+        let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut enabled = 0u32;
+        let mut returned = 0u32;
+        if unsafe { GetTokenInformation(
+            token.as_raw_handle(), TokenIsAppContainer, (&mut enabled as *mut u32).cast(),
+            std::mem::size_of::<u32>() as u32, &mut returned,
+        ) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if enabled != 1 || returned != std::mem::size_of::<u32>() as u32 {
+            return Err(io::Error::other("Process is not running under an AppContainer token"));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        #[ignore = "requires a Windows user profile with AppContainer support"]
+        fn profile_and_security_attributes_can_be_created() {
+            let profile = Profile::create().expect("create isolated profile");
+            let attrs = profile.attributes().expect("initialize security capabilities");
+            assert!(!attrs.as_ptr().is_null());
+            drop(attrs);
+            drop(profile);
+        }
+    }
+}
+
 // The owned, non-inheritable handle terminates the assigned process tree on drop.
 #[cfg(windows)]
 pub(super) struct WindowsJob(std::os::windows::io::OwnedHandle);
