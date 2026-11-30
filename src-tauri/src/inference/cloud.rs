@@ -355,7 +355,7 @@ fn linux_secret_service(reference: &str, secret: Option<&str>) -> Result<String,
 #[cfg(target_os = "linux")]
 fn linux_secret_service_operation(reference: &str, secret: Option<&str>, remove: bool) -> Result<String, String> {
     let (binding, nonce) = keyring_reference_parts(reference).ok_or("Invalid native credential reference")?;
-    let binary = ["/usr/bin/secret-tool", "/bin/secret-tool"].into_iter()
+    let binary = ["/usr/bin/secret-tool", "/bin/secret-tool", "/run/current-system/sw/bin/secret-tool"].into_iter()
         .find(|p| Path::new(p).is_file()).ok_or("Native credentials require libsecret secret-tool and a running Secret Service")?;
     let binding = binding.to_owned();
     let nonce = nonce.to_owned();
@@ -585,21 +585,12 @@ pub(crate) fn read_bound_native_credential(binding: &str, reference: &str) -> Re
     { Err("Native credential storage unsupported".into()) }
 }
 
-fn resolve_provider_api_key(provider: &CloudProviderConfig) -> String {
+fn resolve_provider_api_key(provider: &CloudProviderConfig) -> Result<String, String> {
     let reference = if provider.api_key_is_ref { &provider.api_key_store } else { &provider.api_key };
     if reference.starts_with("keyring:") {
-        let Some((binding, _)) = keyring_reference_parts(reference) else { return String::new(); };
-        if binding != provider_credential_binding(provider) { return String::new(); }
-        #[cfg(target_os = "linux")]
-        { return linux_secret_service(reference, None).unwrap_or_default(); }
-        #[cfg(windows)]
-        { return windows_credential_manager(reference, None).unwrap_or_default(); }
-        #[cfg(target_os = "macos")]
-        { return macos_keychain(reference, None).unwrap_or_default(); }
-        #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
-        { return String::new(); }
+        return read_bound_native_credential(&provider_credential_binding(provider), reference);
     }
-    resolve_api_key(&provider.api_key, provider.api_key_is_ref, &provider.api_key_store)
+    Ok(resolve_api_key(&provider.api_key, provider.api_key_is_ref, &provider.api_key_store))
 }
 
 pub fn save_cloud_providers_to(
@@ -787,8 +778,12 @@ fn validate_provider_url(raw: &str) -> Result<bool, String> {
     Ok(is_loopback_provider(&parsed_provider_url(raw)?))
 }
 
-fn provider_api_key(provider: &CloudProviderConfig) -> Result<String, String> {
-    let key = resolve_provider_api_key(provider);
+async fn provider_api_key(provider: &CloudProviderConfig) -> Result<String, String> {
+    let provider = provider.clone();
+    let key = tokio::task::spawn_blocking({
+        let provider = provider.clone();
+        move || resolve_provider_api_key(&provider)
+    }).await.map_err(|_| "Credential worker failed")??;
     if key.trim().is_empty() && (!provider.api_key.trim().is_empty()
         || provider.api_key_is_ref || !provider.api_key_store.trim().is_empty()) {
         return Err("Configured provider credential is unavailable".into());
@@ -828,7 +823,7 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
         ));
     }
 
-    let api_key = provider_api_key(provider)?;
+    let api_key = provider_api_key(provider).await?;
     let is_local_url = validate_provider_url(base_url.as_ref())?;
     if api_key.is_empty() && !is_local_url {
         return Err(format!(
@@ -964,7 +959,7 @@ where
     }
 
     let parsed_base = parsed_provider_url(&base_url)?;
-    let api_key = provider_api_key(&provider)?;
+    let api_key = provider_api_key(&provider).await?;
     let is_local_url = is_loopback_provider(&parsed_base);
     if api_key.is_empty() && !is_local_url {
         return Err(format!(
@@ -1605,7 +1600,7 @@ pub async fn generate_image_cloud(
         })?;
 
     let base = parsed_provider_url(&provider.base_url)?;
-    let api_key = provider_api_key(&provider)?;
+    let api_key = provider_api_key(&provider).await?;
     if api_key.is_empty() && !is_loopback_provider(&base) { return Err("Image provider credential is unavailable".into()); }
     let url = format!("{}/images/generations", provider.base_url.trim().trim_end_matches('/'));
     let model = model_opt
@@ -1810,7 +1805,7 @@ mod credential_persistence_tests {
         provider.api_key_is_ref = true;
         provider.api_key_store = reference;
         provider.base_url = "https://different.example/v1".into();
-        assert!(resolve_provider_api_key(&provider).is_empty());
+        assert!(resolve_provider_api_key(&provider).is_err());
         assert!(keyring_reference_parts("keyring:openai").is_none());
         assert!(!valid_native_secret("key\nother"));
     }
