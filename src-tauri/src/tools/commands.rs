@@ -358,7 +358,9 @@ impl WindowsJob {
         // SAFETY: the successful call returned a uniquely owned handle.
         let job = Self(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) });
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        info.BasicLimitInformation.ActiveProcessLimit = 128;
         // SAFETY: info points to a valid structure for this information class.
         let ok = unsafe {
             SetInformationJobObject(job.0.as_raw_handle(), JobObjectExtendedLimitInformation,
@@ -437,6 +439,59 @@ impl WindowsJob {
             return Err(error);
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_job_tests {
+    use super::*;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::process::Stdio;
+    use std::time::Duration;
+    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+
+    #[tokio::test]
+    async fn suspended_child_can_run_after_assignment() {
+        let job = WindowsJob::new().expect("create job");
+        let mut cmd = Command::new("cmd.exe");
+        cmd.args(["/D", "/C", "echo loors-job-ok"]).stdout(Stdio::piped()).stderr(Stdio::null());
+        let child = job.spawn(&mut cmd).expect("spawn in job");
+        let output = tokio::time::timeout(Duration::from_secs(15), child.wait_with_output())
+            .await.expect("process resumed").expect("process output");
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("loors-job-ok"));
+    }
+
+    #[tokio::test]
+    async fn closing_job_terminates_child_and_descendant() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let job = WindowsJob::new().expect("create job");
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command",
+            "$p = Start-Process powershell.exe -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 120' -WindowStyle Hidden -PassThru; [Console]::WriteLine($p.Id); Start-Sleep -Seconds 120"])
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = job.spawn(&mut cmd).expect("spawn parent");
+        let mut reader = BufReader::new(child.stdout.take().expect("stdout"));
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(30), reader.read_line(&mut line))
+            .await.expect("descendant PID timeout").expect("descendant PID");
+        let pid: u32 = line.trim().parse().expect("valid descendant PID");
+        // SAFETY: validate the returned handle before acquiring ownership.
+        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };
+        assert!(!raw.is_null(), "open descendant");
+        let descendant = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut member = 0;
+        let ok = unsafe { IsProcessInJob(descendant.as_raw_handle(), job.0.as_raw_handle(), &mut member) };
+        assert_ne!(ok, 0, "query job membership");
+        assert_ne!(member, 0, "descendant must inherit job");
+        drop(job);
+        tokio::time::timeout(Duration::from_secs(15), child.wait())
+            .await.expect("parent termination timeout").expect("parent wait");
+        let result = tokio::task::spawn_blocking(move || unsafe {
+            WaitForSingleObject(descendant.as_raw_handle(), 15_000)
+        }).await.expect("descendant wait task");
+        assert_eq!(result, 0, "descendant must terminate");
     }
 }
 
