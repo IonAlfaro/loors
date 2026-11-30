@@ -447,7 +447,7 @@ pub async fn run_debug_crash(workspace: &str, cmd_str: &str, timeout_sec: u64) -
     .env("UBSAN_OPTIONS", "print_stacktrace=1:halt_on_error=1")
     .kill_on_drop(true);
 
-    match tokio::time::timeout(std::time::Duration::from_secs(timeout_sec.clamp(1, 300)), bounded_output(&mut cmd, 60))
+    match tokio::time::timeout(std::time::Duration::from_secs(timeout_sec.clamp(1, 300)), bounded_shell_output(&mut cmd, 60))
         .await
     {
         Ok(Ok(out)) => {
@@ -489,7 +489,7 @@ pub async fn run_differential_test(workspace: &str, cmd_a: &str, cmd_b: &str) ->
                 Err(e) => return (-1, String::new(), e),
             };
             cmd.kill_on_drop(true);
-            match tokio::time::timeout(std::time::Duration::from_secs(30), bounded_output(&mut cmd, 60)).await {
+            match tokio::time::timeout(std::time::Duration::from_secs(30), bounded_shell_output(&mut cmd, 60)).await {
                 Ok(Ok(out)) => (
                     out.status.code().unwrap_or(-1),
                     String::from_utf8_lossy(&out.stdout).trim().to_string(),
@@ -2631,6 +2631,10 @@ mod windows_appcontainer {
         // Only read bytes already available. One consumer owns each pipe,
         // so a hostile child cannot block us by withholding further output.
         fn drain_chunk(&mut self) -> io::Result<bool> {
+            self.drain_with_limit(CAPTURE_LIMIT)
+        }
+
+        fn drain_with_limit(&mut self, limit: usize) -> io::Result<bool> {
             use std::io::Read;
             use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, ERROR_NO_DATA};
             use windows_sys::Win32::System::Pipes::PeekNamedPipe;
@@ -2650,7 +2654,7 @@ mod windows_appcontainer {
             let count = (available as usize).min(buffer.len());
             let count = self.reader.read(&mut buffer[..count])?;
             if count == 0 { self.closed = true; return Ok(false); }
-            let keep = count.min(CAPTURE_LIMIT.saturating_sub(self.bytes.len()));
+            let keep = count.min(limit.saturating_sub(self.bytes.len()));
             self.bytes.extend_from_slice(&buffer[..keep]);
             self.truncated |= keep < count;
             Ok(true)
@@ -2701,6 +2705,16 @@ mod windows_appcontainer {
     }
 
     fn launch_fixed_broker() -> io::Result<(super::WindowsJob, OwnedHandle, CapturedStdio)> {
+        let executable = std::env::current_exe()?;
+        let directory = executable.parent().ok_or_else(|| io::Error::other("Missing executable directory"))?;
+        let command = FIXED_BROKER_COMMAND_LINE.encode_utf16().chain(Some(0)).collect();
+        launch_job_process(&executable, directory, command, broker_environment()?,
+            super::WindowsJob::new_broker_supervisor()?)
+    }
+
+    fn launch_job_process(executable: &std::path::Path, directory: &std::path::Path,
+        mut command: Vec<u16>, environment: Vec<u16>, job: super::WindowsJob)
+        -> io::Result<(super::WindowsJob, OwnedHandle, CapturedStdio)> {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::System::JobObjects::IsProcessInJob;
         use windows_sys::Win32::System::Threading::{
@@ -2708,10 +2722,11 @@ mod windows_appcontainer {
             CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
             STARTF_USESTDHANDLES, ResumeThread, TerminateProcess,
         };
-        let executable = std::env::current_exe()?;
-        let directory = executable.parent().ok_or_else(|| io::Error::other("Missing executable directory"))?;
-        if !executable.is_absolute() || !executable.is_file() {
-            return Err(io::Error::other("Invalid broker executable"));
+        if !executable.is_absolute() || !executable.is_file()
+            || !directory.is_absolute() || !directory.is_dir()
+            || command.len() > 32767 || command.last() != Some(&0)
+            || command[..command.len().saturating_sub(1)].contains(&0) {
+            return Err(io::Error::other("Invalid native job launch"));
         }
         fn wide(value: &std::ffi::OsStr) -> io::Result<Vec<u16>> {
             let mut result: Vec<u16> = value.encode_wide().collect();
@@ -2723,11 +2738,6 @@ mod windows_appcontainer {
         }
         let app = wide(executable.as_os_str())?;
         let cwd = wide(directory.as_os_str())?;
-        // lpApplicationName selects the executable. argv[0] is fixed; the
-        // quoted JSON is a single argv element under Windows CRT parsing.
-        let mut command: Vec<u16> = FIXED_BROKER_COMMAND_LINE.encode_utf16().chain(Some(0)).collect();
-        let environment = broker_environment()?;
-        let job = super::WindowsJob::new_broker_supervisor()?;
         let (child_stdio, capture) = ChildStdio::create()?;
         let (process, thread) = child_stdio.with_inheritance(|stdio| {
             let attrs = Attributes::new(None, stdio, &job)?;
@@ -2749,11 +2759,11 @@ mod windows_appcontainer {
         let verified = unsafe { IsProcessInJob(process.as_raw_handle(), job.0.as_raw_handle(), &mut member) };
         if verified == 0 || member == 0 {
             unsafe { TerminateProcess(process.as_raw_handle(), 1); }
-            return Err(io::Error::other("Broker missing verified job membership"));
+            return Err(io::Error::other("Process missing verified job membership"));
         }
         if unsafe { ResumeThread(thread.as_raw_handle()) } != 1 {
             unsafe { TerminateProcess(process.as_raw_handle(), 1); }
-            return Err(io::Error::other("Unexpected broker suspension state"));
+            return Err(io::Error::other("Unexpected native process suspension state"));
         }
         Ok((job, process, capture))
     }
@@ -2796,6 +2806,105 @@ mod windows_appcontainer {
         while !process_has_exited(&process, 0) && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        result
+    }
+
+    // Only the shell_command builder (which explicitly clears the inherited
+    // environment) may use this adapter. Generic Command does not expose
+    // whether env_clear or raw_arg was used, so do not generalize it.
+    fn shell_launch_spec(command: &tokio::process::Command) -> io::Result<(std::path::PathBuf, Vec<u16>, Vec<u16>)> {
+        use std::os::windows::ffi::OsStrExt;
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let spec = command.as_std();
+        let args: Vec<_> = spec.get_args().collect();
+        if spec.get_program() != std::ffi::OsStr::new("powershell")
+            || args.len() != 4
+            || args[0] != std::ffi::OsStr::new("-NoProfile")
+            || args[1] != std::ffi::OsStr::new("-NonInteractive")
+            || args[2] != std::ffi::OsStr::new("-Command") {
+            return Err(io::Error::other("Unexpected host shell specification"));
+        }
+        let directory = spec.get_current_dir().ok_or_else(|| io::Error::other("Missing shell workspace"))?.to_path_buf();
+        if !directory.is_absolute() || !directory.is_dir() { return Err(io::Error::other("Invalid shell workspace")); }
+        let script: Vec<u16> = args[3].encode_wide().collect();
+        if script.contains(&0) || script.len() > 12000 { return Err(io::Error::other("Invalid or oversized shell script")); }
+        // EncodedCommand preserves quotes and newlines without introducing
+        // command-line argument ambiguity. It is encoding, not encryption.
+        let bytes: Vec<u8> = script.into_iter().flat_map(u16::to_le_bytes).collect();
+        let line: Vec<u16> = format!("powershell.exe -NoProfile -NonInteractive -EncodedCommand {}", STANDARD.encode(bytes))
+            .encode_utf16().chain(Some(0)).collect();
+        if line.len() > 32767 { return Err(io::Error::other("Encoded shell command exceeds Windows command-line limit")); }
+
+        let mut entries: Vec<_> = spec.get_envs().filter_map(|(key, value)| value.map(|value| (key, value))).collect();
+        entries.sort_by_key(|(key, _)| key.to_string_lossy().to_ascii_uppercase());
+        let mut environment = Vec::new();
+        for (key, value) in entries {
+            let key: Vec<u16> = key.encode_wide().collect();
+            let value: Vec<u16> = value.encode_wide().collect();
+            if key.is_empty() || key.contains(&0) || key.contains(&(b'=' as u16)) || value.contains(&0) {
+                return Err(io::Error::other("Invalid shell environment"));
+            }
+            environment.extend(key);
+            environment.push(b'=' as u16);
+            environment.extend(value);
+            environment.push(0);
+            if environment.len() >= 32767 { return Err(io::Error::other("Oversized shell environment")); }
+        }
+        if environment.is_empty() { environment.push(0); }
+        environment.push(0);
+        Ok((directory, line, environment))
+    }
+
+    fn native_powershell() -> io::Result<std::path::PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
+        }
+        let mut buffer = vec![0u16; 32768];
+        let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
+        if length == 0 || length as usize >= buffer.len() { return Err(io::Error::last_os_error()); }
+        Ok(std::path::PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length as usize]))
+            .join(r"WindowsPowerShell\v1.0\powershell.exe"))
+    }
+
+    pub(super) async fn host_shell_output(command: &tokio::process::Command, seconds: u64, limit: usize)
+        -> io::Result<std::process::Output> {
+        use std::os::windows::process::ExitStatusExt;
+        use std::time::{Duration, Instant};
+        use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+        let (directory, line, environment) = shell_launch_spec(command)?;
+        let (job, process, mut capture) = launch_job_process(&native_powershell()?, &directory,
+            line, environment, super::WindowsJob::new()?)?;
+        let start = Instant::now();
+        let limit = limit.clamp(1, 1_048_576);
+        let result = loop {
+            if start.elapsed() >= Duration::from_secs(seconds) {
+                break Err(io::Error::new(io::ErrorKind::TimedOut, "Command timed out"));
+            }
+            if let Err(error) = capture.stdout.drain_with_limit(limit)
+                .and_then(|_| capture.stderr.drain_with_limit(limit)) {
+                break Err(error);
+            }
+            if process_has_exited(&process, 0) && capture.stdout.closed && capture.stderr.closed {
+                let mut code = 0u32;
+                if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } == 0 {
+                    break Err(io::Error::last_os_error());
+                }
+                let output = |pipe: OutputPipe| {
+                    let mut text = String::from_utf8_lossy(&pipe.bytes).into_owned();
+                    if pipe.truncated { text.push_str("\n... [truncado]"); }
+                    text.into_bytes()
+                };
+                break Ok(std::process::Output {
+                    status: std::process::ExitStatus::from_raw(code),
+                    stdout: output(capture.stdout), stderr: output(capture.stderr),
+                });
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        // Also runs when the future is dropped, including caller timeout.
+        drop(job);
         result
     }
 
@@ -3692,20 +3801,23 @@ pub async fn execute_command(workspace: &str, args: &Value) -> String {
     let _scope = LinuxScopeGuard::for_command(&cmd);
     let limit = args.get("max_output").and_then(Value::as_u64).unwrap_or(1_048_576).clamp(1, 1_048_576) as usize;
     let timeout = args.get("timeout").and_then(Value::as_u64).unwrap_or(300).clamp(1, 900);
+    #[cfg(windows)]
+    {
+        return match windows_appcontainer::host_shell_output(&cmd, timeout, limit).await {
+            Ok(out) => format!("exit_code: {}\nstdout:\n{}\nstderr:\n{}", out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => "Error: timeout executing command".into(),
+            Err(error) => format!("Error executing command: {error}"),
+        };
+    }
+    #[cfg(not(windows))]
+    {
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     #[cfg(unix)]
     cmd.process_group(0);
-    #[cfg(windows)]
-    let job = match WindowsJob::new() {
-        Ok(job) => job,
-        Err(e) => return format!("Error creating Windows process job: {e}"),
-    };
-    #[cfg(windows)]
-    let spawned = job.spawn(&mut cmd);
-    #[cfg(not(windows))]
     let spawned = cmd.spawn();
     let mut child = match spawned {
         Ok(child) => child,
@@ -3733,6 +3845,16 @@ pub async fn execute_command(workspace: &str, args: &Value) -> String {
             "Error: timeout executing command".to_string()
         }
     }
+    }
+}
+
+// Only accepts commands from shell_command; generic tools keep their
+// existing launcher until input and environment semantics are migrated.
+async fn bounded_shell_output(cmd: &mut Command, seconds: u64) -> std::io::Result<std::process::Output> {
+    #[cfg(windows)]
+    { windows_appcontainer::host_shell_output(cmd, seconds, 1_048_576).await }
+    #[cfg(not(windows))]
+    { bounded_output(cmd, seconds).await }
 }
 
 pub(crate) async fn bounded_output(cmd: &mut Command, seconds: u64) -> std::io::Result<std::process::Output> {
