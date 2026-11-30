@@ -240,6 +240,9 @@ async fn resolve_hf_revision(repo_id: &str) -> Result<String, String> {
     hf_destination(repo_id, "validation.gguf")?;
     let info: HfRevision = reqwest::Client::builder()
         .user_agent("loors-studio/0.1")
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .read_timeout(std::time::Duration::from_secs(60))
+        .timeout(std::time::Duration::from_secs(120))
         .build().map_err(|e| e.to_string())?
         .get(format!("https://huggingface.co/api/models/{repo_id}/revision/main"))
         .send().await.map_err(|e| e.to_string())?
@@ -254,6 +257,9 @@ async fn resolve_hf_revision(repo_id: &str) -> Result<String, String> {
 async fn list_hf_raw_gguf_files(repo_id: &str, revision: &str) -> Result<Vec<HfGgufFile>, String> {
     let client = reqwest::Client::builder()
         .user_agent("loors-studio/0.1")
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .read_timeout(std::time::Duration::from_secs(60))
+        .timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
 
@@ -647,6 +653,8 @@ where
 
     let client = reqwest::Client::builder()
         .user_agent("loors-studio/0.1")
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .read_timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
 
