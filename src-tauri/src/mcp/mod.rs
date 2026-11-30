@@ -53,7 +53,7 @@ impl Drop for McpProcessGroup {
         if let Some(pid) = self.0.take() {
             #[cfg(target_os = "linux")]
             if let Some(group) = rustix::process::Pid::from_raw(pid as i32) {
-                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::Kill);
+                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
             }
             #[cfg(target_os = "macos")]
             if let Ok(group) = i32::try_from(pid) {

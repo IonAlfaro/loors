@@ -292,6 +292,8 @@ impl AgentChatState {
     // The headless server uses Default and must not open native dialogs
     // or advertise the desktop-only isolated review tool.
     pub(crate) fn desktop() -> Self {
+        // Only mutated by the Windows isolated-execution path.
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut state = Self::default();
         #[cfg(windows)]
         { state.desktop_isolated_enabled = true; }
@@ -3339,9 +3341,13 @@ where
     let mut rejected_commands = RejectedCommands::default();
     let mut final_summary = format!("Iteration budget exhausted ({max_steps}); work may be incomplete.");
     let mut used_chars = 0;
+    // Only mutated by the Windows isolated-execution path.
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut isolated_review_pending = false;
     // Do not allow the same turn to fall back to host tools after the
     // isolated execution boundary has been selected.
+    // Only mutated by the Windows isolated-execution path.
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut isolated_command_selected = false;
 
     for _step in 1..=max_steps {
