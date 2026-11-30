@@ -3725,6 +3725,43 @@ mod broker_workspace {
 
         #[cfg(windows)]
         #[test]
+        fn batch_execution_stops_after_first_failed_inverse() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let names = ["a.txt", "b.txt", "c.txt"];
+            for name in names { std::fs::write(root.join(name), b"old").unwrap(); }
+            let pinned = open_native_directory(&root).unwrap();
+            let snapshot = read_lifecycle_root(&root, &names, true).unwrap();
+            let mut group = RecoveryGroup { id: "0123456789abcdef0123456789abcdef".into(), ordinal: 1, proposed: 3 };
+            let mut originals = Vec::new();
+            for (index, name) in names.iter().enumerate() {
+                group.ordinal = index + 1;
+                originals.push(apply_grouped_lifecycle(&root, &pinned, &recovery, &snapshot,
+                    &LifecycleChange::Replace { relative: (*name).into(), original_sha256: digest(b"old"), bytes: b"new".to_vec() },
+                    Some(&group)).unwrap());
+            }
+            // Read sharing permits preflight but prevents the writer from
+            // acquiring its required non-sharing handle on the second step.
+            let held = std::fs::File::open(root.join("b.txt")).unwrap();
+            assert_eq!(preflight_batch(&recovery, &group.id, &root).unwrap().status, "ready_for_recheck");
+            let result = execute_batch(&recovery, &group.id, &root, |_| true).unwrap();
+            drop(held);
+            assert_eq!(result.status, "partial");
+            assert_eq!(result.steps.iter().map(|step| step.status).collect::<Vec<_>>(),
+                vec!["restored", "unverified_failure", "not_attempted"]);
+            assert_eq!(std::fs::read(root.join("c.txt")).unwrap(), b"old");
+            assert_eq!(std::fs::read(root.join("b.txt")).unwrap(), b"new");
+            assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"new");
+            assert!(originals.iter().all(|path| path.exists()));
+            assert_eq!(list_recovery(&recovery).entries.len(), 4);
+        }
+
+        #[cfg(windows)]
+        #[test]
         fn batch_execution_rechecks_approval_and_retains_source_records() {
             let outer = tempfile::tempdir().unwrap();
             let project = outer.path().join("project");
@@ -4257,6 +4294,23 @@ mod broker_workspace {
             std::fs::remove_file(&target).unwrap();
             assert_eq!(discard(&recovery, id, &root, |_| true).unwrap(), "discarded");
             assert!(!target.exists());
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn batch_quota_reserves_every_required_slot_without_eviction() {
+            let recovery = tempfile::tempdir().unwrap();
+            for index in 0..127 {
+                std::fs::write(recovery.path().join(format!("loors-recovery-{index:032x}.bin")), b"x").unwrap();
+            }
+            let lock = journal::lock(recovery.path()).unwrap();
+            assert!(journal::BatchReservation::begin(recovery.path(), lock, 4096, 2).is_err());
+            let lock = journal::lock(recovery.path()).unwrap();
+            let reservation = journal::BatchReservation::begin(recovery.path(), lock, 4096, 1).unwrap();
+            assert!(journal::lock(recovery.path()).is_err());
+            drop(reservation);
+            assert!(journal::lock(recovery.path()).is_ok());
+            assert_eq!(scan_recovery(recovery.path()).unreadable, 127);
         }
 
         #[cfg(windows)]
