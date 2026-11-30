@@ -515,6 +515,10 @@ async fn wait_for_download_cancel(cancel: &AtomicBool) {
 }
 
 fn hf_download_url(repo_id: &str, revision: &str, filename: &str) -> Result<reqwest::Url, String> {
+    hf_destination(repo_id, filename)?;
+    if revision.len() != 40 || !revision.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid Hugging Face revision".into());
+    }
     let mut url = reqwest::Url::parse("https://huggingface.co/")
         .map_err(|e| e.to_string())?;
     {
@@ -870,6 +874,16 @@ where
 #[cfg(test)]
 mod split_gguf_tests {
     use super::*;
+
+    #[test]
+    fn download_url_encodes_segments_and_rejects_invalid_paths() {
+        let revision = "a".repeat(40);
+        let url = hf_download_url("owner/repo", &revision, "Q4/model test.gguf").unwrap();
+        assert_eq!(url.path(), format!("/owner/repo/resolve/{revision}/Q4/model%20test.gguf"));
+        assert!(hf_download_url("owner/repo", &revision, "../model.gguf").is_err());
+        assert!(hf_download_url("owner/repo", "main", "model.gguf").is_err());
+        assert!(hf_download_url("owner/repo", &revision, "model#test.gguf").is_err());
+    }
 
     fn file(name: &str, size: u64) -> HfGgufFile {
         HfGgufFile { filename: name.into(), size_bytes: size, download_url: String::new(), sha256: None }
