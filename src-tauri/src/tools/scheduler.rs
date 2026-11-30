@@ -98,9 +98,16 @@ pub fn schedule_task(
                 c.args(["-c", &cmd_owned]);
                 c
             };
-            if !ws_owned.trim().is_empty() && ws_owned.trim() != "." {
-                cmd.current_dir(&ws_owned);
-            }
+            super::commands::restrict_shell_environment(&mut cmd);
+            let root = match std::fs::canonicalize(&ws_owned) {
+                Ok(root) if root.is_dir() => root,
+                _ => {
+                    if let Ok(mut guard) = out_clone.lock() { *guard = "Execution rejected: invalid workspace".into(); }
+                    active_clone.store(false, Ordering::SeqCst);
+                    return;
+                }
+            };
+            cmd.current_dir(root);
             cmd.stdin(std::process::Stdio::null());
             let result = tokio::select! {
                 result = super::commands::bounded_output(&mut cmd, 120) => result,
