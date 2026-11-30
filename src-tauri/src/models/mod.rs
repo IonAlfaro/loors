@@ -635,6 +635,10 @@ fn hf_download_url(repo_id: &str, revision: &str, filename: &str) -> Result<reqw
     Ok(url)
 }
 
+fn retryable_download_status(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 408 | 500 | 502 | 503 | 504)
+}
+
 async fn download_single_gguf<F>(
     repo_id: &str,
     revision: &str,
@@ -756,17 +760,39 @@ where
         .build()
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
 
-    let response = tokio::select! {
-        response = client.get(url).send() => response,
-        _ = wait_for_download_cancel(&cancel) => {
-            on_progress(ModelDownloadEvent {
-                repo_id: repo_id.to_owned(), filename: filename.to_owned(),
-                downloaded_bytes: 0, total_bytes: expected_size, percent: None,
-                speed_bps: None, saved_path: None, stage: "cancelled".into(),
-                message: "Descarga cancelada por el usuario.".into(),
-            });
-            return Err("Descarga cancelada por el usuario.".into());
+    // Retry only transient failures before consuming the body. Never retry a partial
+    // transfer here: that requires an explicit range/resume protocol.
+    let mut attempt = 1u32;
+    let response = loop {
+        let response = tokio::select! {
+            response = client.get(url.clone()).send() => response,
+            _ = wait_for_download_cancel(&cancel) => {
+                return Err("Descarga cancelada por el usuario.".into());
+            }
+        };
+        let transient = match &response {
+            Ok(r) => retryable_download_status(r.status()),
+            Err(e) => e.is_connect() || e.is_timeout(),
+        };
+        if !transient || attempt >= 3 {
+            break response;
         }
+        // Drop any failed response before retrying.
+        drop(response);
+        let delay = std::time::Duration::from_secs(1u64 << (attempt - 1));
+        on_progress(ModelDownloadEvent {
+            repo_id: repo_id.to_owned(), filename: filename.to_owned(),
+            downloaded_bytes: 0, total_bytes: expected_size, percent: Some(0.0),
+            speed_bps: None, saved_path: None, stage: "starting".into(),
+            message: format!("Retrying Hugging Face request ({}/3)...", attempt + 1),
+        });
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => {},
+            _ = wait_for_download_cancel(&cancel) => {
+                return Err("Descarga cancelada por el usuario.".into());
+            }
+        }
+        attempt += 1;
     };
     let resp = match response {
         Ok(r) => match r.error_for_status() {
@@ -980,6 +1006,16 @@ where
 #[cfg(test)]
 mod split_gguf_tests {
     use super::*;
+
+    #[test]
+    fn retry_policy_excludes_permanent_errors_and_rate_limits() {
+        for code in [408, 500, 502, 503, 504] {
+            assert!(retryable_download_status(reqwest::StatusCode::from_u16(code).unwrap()));
+        }
+        for code in [200, 400, 401, 403, 404, 429] {
+            assert!(!retryable_download_status(reqwest::StatusCode::from_u16(code).unwrap()));
+        }
+    }
 
     #[test]
     fn transfer_reservations_cover_shard_aliases_and_release_on_drop() {
