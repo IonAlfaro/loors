@@ -711,6 +711,41 @@ pub fn tool_requires_permission(name: &str) -> bool {
 }
 
 // Automatic review is not an authorization boundary for arbitrary execution.
+// Agent-specific tools do not all traverse execute_tool_result_cancellable.
+// Maintain one explicit allowlist at the catalog, dispatch and subagent
+// boundaries; unknown tools and MCP are denied in strict isolation.
+fn isolated_agent_tool_allowed(name: &str, desktop_broker: bool) -> bool {
+    if name == "run_isolated_cmd" { return cfg!(windows) && desktop_broker; }
+    matches!(name, "ask_question" | "update_todo_list" | "set_execution_plan" | "enable_tools")
+        || crate::tools::isolated_dispatch_allowed(name)
+        || (cfg!(target_os = "linux") && matches!(name,
+            "search_knowledge" | "knowledge_tree" | "spawn_subagent" | "spawn_parallel_subagents"))
+}
+
+fn isolated_subagent_tool_allowed(name: &str) -> bool {
+    (READONLY_TOOLS.contains(&name) && crate::tools::isolated_dispatch_allowed(name))
+        || (cfg!(target_os = "linux") && matches!(name, "search_knowledge" | "knowledge_tree"))
+}
+
+#[cfg(test)]
+#[test]
+fn strict_agent_policy_rejects_host_and_unknown_tools_at_all_platforms() {
+    for name in ["write_artifact", "list_artifacts", "generate_image", "schedule_task",
+        "list_scheduled_tasks", "cancel_scheduled_task", "run_bg_cmd", "bg_task_status",
+        "kill_bg_task", "mcp__test__execute", "browser_action", "sql_query", "docker_exec",
+        "web_search", "fetch_url", "git_diff", "git_log", "unknown"] {
+        assert!(!isolated_agent_tool_allowed(name, true), "{name}");
+        assert!(!isolated_subagent_tool_allowed(name), "{name}");
+    }
+    assert!(isolated_agent_tool_allowed("ask_question", false));
+    assert!(isolated_agent_tool_allowed("set_execution_plan", false));
+    assert_eq!(isolated_agent_tool_allowed("run_isolated_cmd", true), cfg!(windows));
+    assert!(!isolated_agent_tool_allowed("run_isolated_cmd", false));
+    assert!(!isolated_subagent_tool_allowed("run_isolated_cmd"));
+    assert_eq!(isolated_subagent_tool_allowed("read_file"), cfg!(target_os = "linux"));
+    assert!(!isolated_subagent_tool_allowed("run_cmd"));
+}
+
 fn requires_explicit_approval(name: &str) -> bool {
     name.starts_with("mcp__") || matches!(name,
         "run_cmd" | "run_isolated_cmd" | "run_bg_cmd" | "docker_exec" | "sql_query" |
@@ -1087,6 +1122,11 @@ where
             return Err("Isolated text references are currently available only on Linux".into());
         }
     }
+    let strict_isolation = crate::tools::commands::isolated_tools_required();
+    #[cfg(windows)]
+    let desktop_broker = state.desktop_isolated_enabled;
+    #[cfg(not(windows))]
+    let desktop_broker = false;
     let mut isolated_references: HashMap<String, String> = HashMap::new();
     #[cfg(target_os = "linux")]
     if crate::tools::commands::isolated_tools_required() {
@@ -1875,7 +1915,10 @@ where
     let mut mcp_sessions: Vec<McpSession> = Vec::new();
     let mut mcp_tool_routes: std::collections::HashMap<String, (usize, String)> =
         std::collections::HashMap::new();
-    let use_mcp = work_mode == AgentWorkMode::Agent && session.permission_mode != PermissionMode::ReadOnly;
+    // Connecting a server can itself spawn a host executable. Do not
+    // connect first and filter its advertised tools afterwards.
+    let use_mcp = !strict_isolation && work_mode == AgentWorkMode::Agent
+        && session.permission_mode != PermissionMode::ReadOnly;
     #[cfg(test)]
     let use_mcp = use_mcp && benchmark.is_none();
     if use_mcp {
@@ -1920,7 +1963,11 @@ where
         };
         effective_compact_budget = effective_compact_budget.min(context_size - reserve);
     }
-    tool_defs.retain(|tool| tool["function"]["name"].as_str().map_or(false, |name| work_mode.allows_tool(name)));
+    tool_defs.retain(|tool| tool["function"]["name"].as_str().map_or(false, |name|
+        work_mode.allows_tool(name) && (!strict_isolation || isolated_agent_tool_allowed(name, desktop_broker))));
+    if strict_isolation {
+        base_system_prompt.push_str("\nStrict isolation is enabled. Use only advertised isolated tools. Unsupported host operations and MCP are unavailable; never bypass this policy through another tool. On Windows, run_isolated_cmd is the only supported command execution tool, and only on desktop.");
+    }
     #[cfg(test)]
     if benchmark.is_some_and(|config| config.reduced_tools) {
         tool_defs.retain(|tool| matches!(tool["function"]["name"].as_str(), Some("read_file" | "edit_file")));
@@ -2434,7 +2481,11 @@ where
                     // Once a plan exists, side-effecting tools require an active task.
                     let plan_requires_task = state.execution_plan.lock()
                         .map(|slot| slot.is_some()).unwrap_or(true);
-                    if let Some(route) = tool_catalog.route(&request_tools, tool_name, &parsed_args) {
+                    if strict_isolation && !isolated_agent_tool_allowed(tool_name, desktop_broker) {
+                        denied = true;
+                        record.status = "denied".into();
+                        tool_output = "Tool unavailable under strict isolation policy.".into();
+                    } else if let Some(route) = tool_catalog.route(&request_tools, tool_name, &parsed_args) {
                         tool_output = match route {
                             Ok(message) => message,
                             Err(message) => {
@@ -2477,7 +2528,7 @@ where
                             tc.function.name
                         );
                     } else if isolated_command_selected && tool_name != "run_isolated_cmd"
-                        && !matches!(tool_name, "set_execution_plan" | "update_todo_list" | "ask_question")
+                        && !matches!(tool_name, "update_todo_list" | "ask_question")
                     {
                         denied = true;
                         record.status = "denied".into();
@@ -2956,6 +3007,12 @@ async fn dispatch_agent_tool<F>(
 where
     F: Fn(AgentChatEvent) + Send + Sync,
 {
+    // Defense in depth for callers that reach this dispatcher directly.
+    // The Windows broker has a dedicated authorization path in the turn.
+    if crate::tools::commands::isolated_tools_required() && !isolated_agent_tool_allowed(name, false) {
+        record.status = "denied".into();
+        return "Tool unavailable under strict isolation policy.".into();
+    }
     if name == "ask_question" {
         let question = parsed_args
             .get("question")
@@ -3444,7 +3501,12 @@ async fn run_subagent_loop(
     cancel: &Arc<AtomicBool>,
     state: &AgentTurnState,
 ) -> String {
-    let ro_names: Vec<String> = READONLY_TOOLS.iter().map(|s| s.to_string()).collect();
+    let strict_isolation = crate::tools::commands::isolated_tools_required();
+    if strict_isolation && !cfg!(target_os = "linux") {
+        return format!("[Subagent: {role}] Independent workspace verification unavailable under strict isolation on this platform.");
+    }
+    let ro_names: Vec<String> = READONLY_TOOLS.iter().filter(|name|
+        !strict_isolation || isolated_subagent_tool_allowed(name)).map(|s| s.to_string()).collect();
     let mut sub_tools = tool_definitions(&ro_names);
     if rag_index.is_some() {
         sub_tools.push(json!({
@@ -3553,8 +3615,9 @@ async fn run_subagent_loop(
             if cancel.load(Ordering::SeqCst) {
                 return format!("[Subagent: {role}] Cancelled.");
             }
-            if !READONLY_TOOLS.contains(&tc.function.name.as_str())
-                && !matches!(tc.function.name.as_str(), "search_knowledge" | "knowledge_tree") {
+            if (strict_isolation && !isolated_subagent_tool_allowed(&tc.function.name))
+                || (!READONLY_TOOLS.contains(&tc.function.name.as_str())
+                && !matches!(tc.function.name.as_str(), "search_knowledge" | "knowledge_tree")) {
                 messages.push(ChatMessage {
                     role: "tool".into(),
                     content: Some("Denied: subagent tools are read-only.".into()),
