@@ -635,7 +635,7 @@ impl LlamaCppManager {
         });
         let mut gpu_oom = false;
         let mut mtp_attempted = false;
-        let mut error = match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom, true, &mut mtp_attempted, MoeOffload::None, &mut false).await {
+        let mut error = match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom, true, &mut mtp_attempted, MoeOffload::None, &mut false, None).await {
             Ok(port) => return Ok(port),
             Err(error) => error,
         };
@@ -652,7 +652,7 @@ impl LlamaCppManager {
             emit_load_progress("starting", &short_model_name(&config.model_path), Some(10),
                 "MTP startup failed. Retrying without speculative decoding.");
             let mut ignored_mtp = false;
-            match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom, false, &mut ignored_mtp, MoeOffload::None, &mut false).await {
+            match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom, false, &mut ignored_mtp, MoeOffload::None, &mut false, None).await {
                 Ok(port) => return Ok(port),
                 Err(retry_error) => {
                     if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
@@ -668,7 +668,7 @@ impl LlamaCppManager {
                 format!("GPU memory exhausted. Retrying once with microbatch {} instead of {}.",
                     retry.ubatch_size, config.ubatch_size));
             let mut ignored_mtp = false;
-            match self.load_runtime(retry, slots, cancel, &mut gpu_oom, false, &mut ignored_mtp, MoeOffload::None, &mut false).await {
+            match self.load_runtime(retry, slots, cancel, &mut gpu_oom, false, &mut ignored_mtp, MoeOffload::None, &mut false, None).await {
                 Ok(port) => {
                     if let Some(runtime) = self.active.lock().await.as_mut() {
                         runtime.retry_original = Some(config);
@@ -695,21 +695,21 @@ impl LlamaCppManager {
             // Keep the model stable across budget calculation and all recovery attempts.
             let _recovery_model_lock = crate::models::lock_model_use(Path::new(&config.model_path), false)?;
             let path = std::path::PathBuf::from(&config.model_path);
-            let budgeted = if let Some(ram) = available_ram {
-                wait_or_cancel(async move {
-                    tokio::task::spawn_blocking(move || {
-                        let layers = super::gguf_metadata::aggregate_expert_storage(&path)?;
-                        super::gguf_metadata::routed_layers_within_host_budget(&layers, ram, shared)
-                    }).await.ok().flatten()
-                }, cancel).await?
-            } else { None };
+            let expert_storage = wait_or_cancel(async move {
+                tokio::task::spawn_blocking(move || {
+                    super::gguf_metadata::aggregate_expert_storage(&path)
+                }).await.ok().flatten()
+            }, cancel).await?;
+            let budgeted = available_ram.and_then(|ram| {
+                super::gguf_metadata::routed_layers_within_host_budget(expert_storage.as_ref()?, ram, shared)
+            });
             let modes = budgeted_moe_recovery_modes(shared, available_ram, budgeted);
             for mode in modes {
                 check_load_cancel(cancel)?;
                 let mut ignored_mtp = false;
                 let mut retry_oom = false;
                 let mut unsupported = false;
-                match self.load_runtime(config.clone(), slots, cancel, &mut retry_oom, false, &mut ignored_mtp, mode, &mut unsupported).await {
+                match self.load_runtime(config.clone(), slots, cancel, &mut retry_oom, false, &mut ignored_mtp, mode, &mut unsupported, Some(&expert_storage)).await {
                     Ok(port) => return Ok(port),
                     Err(retry_error) => {
                         if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
@@ -730,7 +730,7 @@ impl LlamaCppManager {
         // Attempt recovery once only; don't recurse into replace_runtime.
         let mut ignored = false;
         let mut ignored_mtp = false;
-        match self.load_runtime(previous_config, previous_slots, cancel, &mut ignored, previous_mtp, &mut ignored_mtp, previous_moe, &mut false).await {
+        match self.load_runtime(previous_config, previous_slots, cancel, &mut ignored, previous_mtp, &mut ignored_mtp, previous_moe, &mut false, None).await {
             Ok(_) => {
                 if let Some(runtime) = self.active.lock().await.as_mut() {
                     runtime.retry_original = previous_original;
@@ -844,6 +844,7 @@ impl LlamaCppManager {
         mtp_attempted: &mut bool,
         cpu_moe_retry: MoeOffload,
         moe_unsupported: &mut bool,
+        recovery_storage: Option<&Option<std::collections::HashMap<u64, u64>>>,
     ) -> Result<u16, String> {
         *gpu_oom = false;
         *mtp_attempted = false;
@@ -884,6 +885,11 @@ impl LlamaCppManager {
         };
         let moe_requested_expert_weight_bytes = if cpu_moe_retry == MoeOffload::None {
             Some(0)
+        } else if let Some(storage) = recovery_storage {
+            storage.as_ref().and_then(|layers| {
+                let count = if cpu_moe_retry == MoeOffload::Full { layers.len() as u64 } else { moe_requested_cpu_layers? };
+                super::gguf_metadata::routed_prefix_storage_bytes(layers, count)
+            })
         } else {
             let path = std::path::PathBuf::from(&model_file);
             let requested = moe_requested_cpu_layers;
