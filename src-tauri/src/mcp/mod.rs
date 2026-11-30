@@ -1,4 +1,7 @@
 use serde::{Deserialize, Serialize};
+use base64::Engine as _;
+use crate::inference::cloud::{keyring_reference_parts, read_bound_native_credential, remove_native_credential, NativeCredentialTransaction, RETAINED_API_KEY};
+
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -80,12 +83,17 @@ impl McpSession {
             cmd.current_dir(workspace);
         }
 
-        for (k, v) in &config.env {
-            if k.is_empty() || k.contains('=') || k.contains('\0') || v.contains('\0') {
-                return Err("Invalid MCP environment variable".into());
+        let credential_config = config.clone();
+        let environment = tokio::task::spawn_blocking(move || {
+            let mut resolved = HashMap::new();
+            for (key, value) in &credential_config.env {
+                validate_mcp_env(key, value)?;
+                let value = resolve_mcp_env(&credential_config, key, value)?;
+                resolved.insert(key.clone(), expand_env_vars(&value));
             }
-            cmd.env(k, expand_env_vars(v));
-        }
+            Ok::<_, String>(resolved)
+        }).await.map_err(|_| "Cannot resolve MCP environment credentials")??;
+        cmd.envs(environment);
 
         let mut child = cmd.spawn().map_err(|e| {
             format!(
@@ -364,12 +372,134 @@ fn mcp_servers_path() -> std::path::PathBuf {
         .join("mcp_servers.json")
 }
 
+static MCP_CONFIG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn mcp_env_binding(config: &McpServerConfig, key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let identity = serde_json::to_vec(&("loors-mcp-env-v1", &config.name, &config.command, &config.args, key))
+        .expect("serializing credential identity");
+    hex::encode(Sha256::digest(identity))
+}
+
+fn validate_mcp_env(key: &str, value: &str) -> Result<(), String> {
+    if key.is_empty() || key.len() > 256 || key.contains('=') || key.contains('\0')
+        || value.contains('\0') || value.len() > 4096 {
+        return Err("Invalid or oversized MCP environment variable".into());
+    }
+    Ok(())
+}
+
+fn resolve_mcp_env(config: &McpServerConfig, key: &str, value: &str) -> Result<String, String> {
+    if value == RETAINED_API_KEY { return Err("Unresolved MCP credential placeholder".into()); }
+    if value.starts_with("keyring:") {
+        let encoded = read_bound_native_credential(&mcp_env_binding(config, key), value)?;
+        let encoded = encoded.strip_prefix("mcp-v1:").ok_or("Invalid MCP credential format")?;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|_| "Invalid MCP credential encoding")?;
+        let decoded = String::from_utf8(bytes).map_err(|_| "Invalid MCP credential text")?;
+        validate_mcp_env(key, &decoded)?;
+        return Ok(decoded);
+    }
+    Ok(value.to_owned())
+}
+
+fn mcp_native_references(servers: &[SavedMcpServer]) -> std::collections::HashSet<String> {
+    let mut refs = std::collections::HashSet::new();
+    for server in servers {
+        let config = server.to_config();
+        for (key, value) in &server.env {
+            if keyring_reference_parts(value).is_some_and(|(binding, _)| binding == mcp_env_binding(&config, key)) {
+                refs.insert(value.clone());
+            }
+        }
+    }
+    refs
+}
+
 pub fn load_saved_mcp_servers() -> Vec<SavedMcpServer> {
-    load_mcp_servers_from(&mcp_servers_path())
+    let path = mcp_servers_path();
+    static MIGRATION: std::sync::Once = std::sync::Once::new();
+    MIGRATION.call_once(|| {
+        let Ok(_guard) = MCP_CONFIG_LOCK.lock() else { return; };
+        let old = load_mcp_servers_from(&path);
+        if old.iter().any(|server| server.env.values().any(|v| !v.is_empty() && !v.starts_with("keyring:"))) {
+            if save_mcp_servers_to(&path, &old).is_err() {
+                eprintln!("Loors: MCP credential migration failed; previous settings preserved");
+            }
+        }
+    });
+    load_mcp_servers_from(&path)
 }
 
 pub fn save_mcp_servers(servers: &[SavedMcpServer]) -> Result<(), String> {
+    let _guard = MCP_CONFIG_LOCK.lock().map_err(|_| "MCP configuration lock unavailable")?;
     save_mcp_servers_to(&mcp_servers_path(), servers)
+}
+
+pub fn public_mcp_servers() -> Vec<SavedMcpServer> {
+    let mut servers = load_saved_mcp_servers();
+    for server in &mut servers {
+        for value in server.env.values_mut() {
+            if !value.is_empty() { *value = RETAINED_API_KEY.into(); }
+        }
+        for arg in &mut server.args { *arg = RETAINED_API_KEY.into(); }
+    }
+    servers
+}
+
+fn restore_mcp_public_config(config: &mut McpServerConfig, old: Option<&SavedMcpServer>) -> Result<(), String> {
+    let retains_args = config.args.iter().any(|a| a == RETAINED_API_KEY);
+    let retains_env = config.env.values().any(|v| v == RETAINED_API_KEY);
+    if retains_args || retains_env {
+        let old = old.ok_or("No saved MCP configuration for retained values")?;
+        if old.command != config.command || old.name != config.name {
+            return Err("Re-enter MCP credentials and arguments after changing server identity".into());
+        }
+        if retains_args && config.args.len() != old.args.len() { return Err("Invalid retained MCP arguments".into()); }
+        for (index, arg) in config.args.iter_mut().enumerate() {
+            if arg == RETAINED_API_KEY { *arg = old.args[index].clone(); }
+        }
+        if retains_env && config.args != old.args {
+            return Err("Re-enter MCP credentials after changing arguments".into());
+        }
+        for (key, value) in &mut config.env {
+            if value == RETAINED_API_KEY {
+                *value = old.env.get(key).ok_or("No saved MCP environment value")?.clone();
+            } else if value.starts_with("keyring:") {
+                return Err("Internal credential references cannot be supplied directly".into());
+            }
+        }
+    } else if config.env.values().any(|v| v.starts_with("keyring:")) {
+        return Err("Internal credential references cannot be supplied directly".into());
+    }
+    Ok(())
+}
+
+pub fn save_public_mcp_servers(servers: &[SavedMcpServer]) -> Result<(), String> {
+    let _ = load_saved_mcp_servers();
+    let _guard = MCP_CONFIG_LOCK.lock().map_err(|_| "MCP configuration lock unavailable")?;
+    let path = mcp_servers_path();
+    let old = load_mcp_servers_from(&path);
+    let mut restored = servers.to_vec();
+    let mut ids = std::collections::HashSet::new();
+    for server in &mut restored {
+        if !ids.insert(server.id.clone()) { return Err("Duplicate MCP server ID".into()); }
+        let mut config = server.to_config();
+        restore_mcp_public_config(&mut config, old.iter().find(|entry| entry.id == server.id))?;
+        server.args = config.args;
+        server.env = config.env;
+    }
+    save_mcp_servers_to(&path, &restored)
+}
+
+pub async fn probe_public_mcp_server(mut config: McpServerConfig, workspace: String) -> Result<Vec<McpToolInfo>, String> {
+    let old = tokio::task::spawn_blocking(load_saved_mcp_servers).await.map_err(|_| "Cannot load MCP configuration")?;
+    let mut matches = old.iter().filter(|entry| entry.name == config.name && entry.command == config.command);
+    let first = matches.next();
+    if matches.next().is_some() && (config.args.iter().any(|a| a == RETAINED_API_KEY) || config.env.values().any(|v| v == RETAINED_API_KEY)) {
+        return Err("Ambiguous MCP server identity".into());
+    }
+    restore_mcp_public_config(&mut config, first)?;
+    probe_mcp_server(config, workspace).await
 }
 
 const MAX_MCP_CONFIG_BYTES: usize = 1024 * 1024;
@@ -394,7 +524,27 @@ fn save_mcp_servers_to(path: &std::path::Path, servers: &[SavedMcpServer]) -> Re
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
         _ => {}
     }
-    let bytes = serde_json::to_vec_pretty(servers).map_err(|e| e.to_string())?;
+    let old_refs = mcp_native_references(&load_mcp_servers_from(path));
+    let mut transaction = NativeCredentialTransaction::default();
+    let mut sanitized = servers.to_vec();
+    for server in &mut sanitized {
+        let config = server.to_config();
+        for (key, value) in &mut server.env {
+            validate_mcp_env(key, value)?;
+            if value.is_empty() { continue; }
+            let binding = mcp_env_binding(&config, key);
+            if value.starts_with("keyring:") {
+                if !keyring_reference_parts(value).is_some_and(|(actual, _)| actual == binding) {
+                    return Err("MCP credential belongs to another server or environment variable".into());
+                }
+                continue;
+            }
+            if value == RETAINED_API_KEY { return Err("Unresolved MCP credential placeholder".into()); }
+            let encoded = format!("mcp-v1:{}", base64::engine::general_purpose::STANDARD.encode(value.as_bytes()));
+            *value = transaction.store_bound(&binding, &encoded)?;
+        }
+    }
+    let bytes = serde_json::to_vec_pretty(&sanitized).map_err(|e| e.to_string())?;
     if bytes.len() > MAX_MCP_CONFIG_BYTES { return Err("MCP config exceeds size limit".into()); }
     let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
     #[cfg(unix)]
@@ -405,6 +555,15 @@ fn save_mcp_servers_to(path: &std::path::Path, servers: &[SavedMcpServer]) -> Re
     temp.write_all(&bytes).map_err(|e| e.to_string())?;
     temp.as_file().sync_all().map_err(|e| e.to_string())?;
     temp.persist(path).map_err(|e| e.to_string())?;
+    transaction.commit();
+    if path == mcp_servers_path() {
+        let active = mcp_native_references(&sanitized);
+        for reference in old_refs.difference(&active) {
+            if remove_native_credential(reference).is_err() {
+                eprintln!("Loors: obsolete MCP credential could not be removed");
+            }
+        }
+    }
     Ok(())
 }
 
@@ -423,6 +582,21 @@ mod tests {
         let link = dir.path().join("link.json");
         symlink(&path, &link).unwrap();
         assert!(save_mcp_servers_to(&link, &[]).is_err());
+    }
+
+    #[test]
+    fn mcp_binding_changes_with_command_arguments_and_environment_name() {
+        let mut config = McpServerConfig {
+            name: "test".into(), command: "npx".into(), args: vec!["server-a".into()],
+            env: HashMap::new(), allowed_tools: vec![],
+        };
+        let original = mcp_env_binding(&config, "TOKEN");
+        assert_ne!(original, mcp_env_binding(&config, "OTHER"));
+        config.args.push("server-b".into());
+        assert_ne!(original, mcp_env_binding(&config, "TOKEN"));
+        let reference = format!("keyring:loors-v1:{original}:{}", "a".repeat(32));
+        assert!(resolve_mcp_env(&config, "TOKEN", &reference).is_err());
+        assert!(resolve_mcp_env(&config, "TOKEN", RETAINED_API_KEY).is_err());
     }
 
     #[test]
