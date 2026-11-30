@@ -1585,11 +1585,13 @@ struct RuntimeCapabilities {
     unified_context: bool,
     auto_gpu_layers: bool,
     fit: bool,
+    mtp: bool,
 }
 
 fn parse_runtime_capabilities(help: &str) -> RuntimeCapabilities {
     let mut caps = RuntimeCapabilities::default();
     let mut gpu_option = false;
+    let mut spec_option = false;
     let (mut mentions_auto, mut mentions_all) = (false, false);
     for line in help.lines() {
         let line = line.trim_start();
@@ -1599,9 +1601,15 @@ fn parse_runtime_capabilities(help: &str) -> RuntimeCapabilities {
                 .any(|word| word.trim_end_matches(',') == flag);
             caps.unified_context |= has_flag("--kv-unified");
             caps.fit |= has_flag("--fit");
+            spec_option = has_flag("--spec-type");
             gpu_option = has_flag("--n-gpu-layers") || has_flag("--gpu-layers") || has_flag("-ngl");
             mentions_auto = false;
             mentions_all = false;
+        }
+        if spec_option {
+            // Require the explicit MTP mode, not a generic mention of speculation.
+            caps.mtp |= line.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+                .any(|word| word == "draft-mtp");
         }
         if gpu_option {
             for word in line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
@@ -1763,6 +1771,16 @@ mod tests {
         let alias = parse_runtime_capabilities("--gpu-layers N  auto or all\n--fit [on|off]");
         assert!(alias.auto_gpu_layers && alias.fit);
         assert_eq!(gpu_layer_args(8, &unrelated).unwrap(), vec!["--n-gpu-layers", "8"]);
+    }
+
+    #[test]
+    fn mtp_capability_requires_explicit_spec_type_mode() {
+        assert!(parse_runtime_capabilities("--spec-type TYPE [none,draft-mtp]").mtp);
+        assert!(parse_runtime_capabilities("--spec-type TYPE\n    none, draft-mtp").mtp);
+        assert!(!parse_runtime_capabilities("--spec-type TYPE [none,draft]\n--other draft-mtp").mtp);
+        assert!(!parse_runtime_capabilities("--spec-type-other draft-mtp").mtp);
+        assert!(!parse_runtime_capabilities("--spec-type TYPE [draft-mtp-other]").mtp);
+        assert!(!parse_runtime_capabilities("").mtp);
     }
 
     #[test]
