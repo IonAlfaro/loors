@@ -11,7 +11,6 @@ pub use browser::{
     browser_interact, set_browser_frame_listener, set_browser_screencast_listener,
     shutdown_browser, BrowserInteractRequest, BrowserInteractResponse,
 };
-pub use commands::execute_command;
 pub use scheduler::{cancel_scheduled_task, list_scheduled_tasks, schedule_task};
 
 use serde_json::{json, Value};
@@ -83,6 +82,17 @@ impl ToolResult {
         result
     }
 
+    pub fn from_io_error(context: &str, error: std::io::Error) -> Self {
+        let message = format!("{context}: {error}");
+        if error.kind() == std::io::ErrorKind::TimedOut { Self::timeout(message) }
+        else { Self::failed(message) }
+    }
+
+    pub fn with_output(mut self, output: String) -> Self {
+        self.output = output;
+        self
+    }
+
     pub fn elapsed(mut self, start: Instant) -> Self {
         self.duration_ms = start.elapsed().as_millis() as u64;
         self
@@ -99,54 +109,23 @@ impl ToolResult {
     }
 }
 
-/// Envuelve una cadena de resultado en un ToolResult con estado inferido.
-pub fn string_to_tool_result(input: String, start: Instant) -> ToolResult {
-    // Legacy adapter: inspect only the protocol header, never arbitrary stdout.
-    let first = input.lines().next().unwrap_or("").trim();
-    let exit_code = first.strip_prefix("exit_code: ").and_then(|v| {
-        v.parse::<i32>().ok().or_else(|| v.strip_prefix("Some(")?.strip_suffix(')')?.parse().ok())
-    });
-    let status = if let Some(code) = exit_code {
-        if code == 0 { ToolStatus::Success } else { ToolStatus::Failed }
-    } else if matches!(first, "__CANCELLED__" | "Operación cancelada") || first.starts_with("[CANCELLED]") {
-        ToolStatus::Cancelled
-    } else if first.starts_with("[DENIED]") || first.starts_with("Ruta rechazada:") {
-        ToolStatus::Denied
-    } else if first.starts_with("[TIMEOUT]") || first.starts_with("Timeout ") || first == "Error: timeout executing command" {
-        ToolStatus::Timeout
-    } else if first.starts_with("Error") || first.starts_with("error:") || first.starts_with("Falta el parámetro") || first.starts_with("Herramienta desconocida") || first.starts_with("[ERROR]") {
-        ToolStatus::Failed
-    } else {
-        ToolStatus::Success
-    };
-    ToolResult {
-        error: if matches!(status, ToolStatus::Success) { None } else { Some(input.clone()) },
-        status,
-        output: input,
-        exit_code,
-        duration_ms: start.elapsed().as_millis() as u64,
-    }
-}
-
 #[cfg(test)]
-mod legacy_result_tests {
+mod typed_result_tests {
     use super::*;
     #[test]
-    fn nonzero_exit_is_failure() {
-        let result = string_to_tool_result("exit_code: 7\nstdout:\nhello".into(), Instant::now());
+    fn native_exit_status_is_independent_of_stdout() {
+        let result = ToolResult::command(Some(7), "exit_code: 0\nstdout:\nhello".into());
         assert_eq!(result.exit_code, Some(7));
-        assert!(matches!(result.status, ToolStatus::Failed));
+        assert_eq!(result.status, ToolStatus::Failed);
+        let result = ToolResult::command(Some(0), "Error: denied timeout cancelled".into());
+        assert_eq!(result.status, ToolStatus::Success);
+        assert_eq!(ToolResult::command(None, "exit_code: 0".into()).status, ToolStatus::Failed);
     }
     #[test]
-    fn stdout_words_do_not_change_status() {
-        let result = string_to_tool_result("exit_code: 0\nstdout:\ndenied timeout cancelled".into(), Instant::now());
-        assert!(matches!(result.status, ToolStatus::Success));
-    }
-    #[test]
-    fn timeout_has_no_fabricated_exit_code() {
-        let result = string_to_tool_result("Error: timeout executing command".into(), Instant::now());
-        assert!(matches!(result.status, ToolStatus::Timeout));
-        assert_eq!(result.exit_code, None);
+    fn timeout_and_non_process_success_have_no_fabricated_exit_code() {
+        assert_eq!(ToolResult::timeout("timeout").exit_code, None);
+        assert_eq!(ToolResult::success("data").exit_code, None);
+        assert_eq!(ToolResult::cancelled("cancelled").exit_code, None);
     }
 }
 
@@ -1222,21 +1201,6 @@ async fn execute_file_tool(workspace: &str, name: &str, args: &Value) -> ToolRes
     }
 }
 
-async fn execute_tool_typed(workspace: &str, name: &str, args: &Value) -> ToolResult {
-    match name {
-        "read_file" => typed_read(read_file_result(workspace, args).await),
-        "run_cmd" => commands::execute_command_result(workspace, args).await,
-        "list_files" | "find_files" | "grep_search" | "edit_file" | "write_file" | "delete_file" =>
-            execute_file_tool(workspace, name, args).await,
-        "create_excel" | "create_csv" | "create_word" | "create_pdf" =>
-            typed_json_result(execute_tool(workspace, name, args).await, "path"),
-        "browser_action" => typed_json_result(execute_tool(workspace, name, args).await, "ok"),
-        // Remaining legacy implementations are migrated individually. Their
-        // text results cannot establish verified success for arbitrary payloads.
-        _ => string_to_tool_result(execute_tool(workspace, name, args).await, Instant::now()),
-    }
-}
-
 // All descendants are reopened relative to the workspace descriptor, never
 // relative to a process current directory or a previously listed absolute path.
 #[cfg(target_os = "linux")]
@@ -1763,14 +1727,13 @@ async fn read_file_result(workspace: &str, args: &Value) -> Result<String, Strin
 }
 
 pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
-    if let Err(error) = enforce_isolated_dispatch(name) { return format!("Error: {error}"); }
-    if commands::isolated_tools_required() {
-        if let Err(error) = workspace_root(workspace) { return format!("Error: {error}"); }
-    }
-    if let Err(error) = validate_tool_input(name, args) { return format!("Error: {error}"); }
+    execute_tool_result_cancellable(workspace, name, args, None).await.into_message()
+}
+
+async fn execute_tool_typed(workspace: &str, name: &str, args: &Value) -> ToolResult {
     match name {
         "list_files" | "find_files" | "grep_search" =>
-            execute_file_tool(workspace, name, args).await.into_message(),
+            execute_file_tool(workspace, name, args).await,
 
         "create_excel" | "create_csv" => {
             let path = args.get("path").and_then(Value::as_str).unwrap_or_default();
@@ -1782,8 +1745,8 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                 spreadsheet::TableFormat::Excel
             };
             match spreadsheet::create_table(workspace, path, rows, columns, format).await {
-                Ok(path) => json!({ "path": path }).to_string(),
-                Err(error) => json!({ "error": error }).to_string(),
+                Ok(path) => ToolResult::success(json!({ "path": path }).to_string()),
+                Err(error) => ToolResult::failed(json!({ "error": error }).to_string()),
             }
         }
         "create_word" | "create_pdf" => {
@@ -1791,25 +1754,25 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
             let content = args.get("content").cloned().unwrap_or(Value::Null);
             let format = if name == "create_word" { "docx" } else { "pdf" };
             match report::create_report(workspace, path, format, content).await {
-                Ok(path) => json!({ "path": path }).to_string(),
-                Err(error) => json!({ "error": error }).to_string(),
+                Ok(path) => ToolResult::success(json!({ "path": path }).to_string()),
+                Err(error) => ToolResult::failed(json!({ "error": error }).to_string()),
             }
         }
-        "read_file" => read_file_result(workspace, args).await.unwrap_or_else(|message| message),
+        "read_file" => typed_read(read_file_result(workspace, args).await),
 
         "edit_file" | "write_file" | "delete_file" =>
-            execute_file_tool(workspace, name, args).await.into_message(),
+            execute_file_tool(workspace, name, args).await,
 
-        "run_cmd" => execute_command(workspace, args).await,
+        "run_cmd" => commands::execute_command_result(workspace, args).await,
 
         "git_diff" => {
             let target = args.get("path").and_then(|v| v.as_str());
             let root = match workspace_root(workspace).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {
                 Ok(p) if p.is_dir() => p,
-                _ => return "Error: invalid workspace".into(),
+                _ => return ToolResult::failed("Error: invalid workspace"),
             };
             if let Some(p) = target {
-                if let Err(e) = resolve_safe_path(workspace, p) { return format!("Error: {e}"); }
+                if let Err(e) = resolve_safe_path(workspace, p) { return ToolResult::failed(format!("Error: {e}")); }
             }
             let mut status_cmd = Command::new("git");
             let mut diff_cmd = Command::new("git");
@@ -1831,36 +1794,36 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
             }
             let status_out = match commands::bounded_output(&mut status_cmd, 30).await {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
-                Ok(o) => return format!("Error: git status exited with {:?}", o.status.code()),
-                Err(e) => return format!("Error: git status: {e}"),
+                Ok(o) => return ToolResult::failed(format!("Error: git status exited with {:?}", o.status.code())),
+                Err(e) => return ToolResult::from_io_error("Error: git status", e),
             };
             let diff_out = match commands::bounded_output(&mut diff_cmd, 30).await {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
-                Ok(o) => return format!("Error: git diff exited with {:?}", o.status.code()),
-                Err(e) => return format!("Error: git diff: {e}"),
+                Ok(o) => return ToolResult::failed(format!("Error: git diff exited with {:?}", o.status.code())),
+                Err(e) => return ToolResult::from_io_error("Error: git diff", e),
             };
-            format!("STATUS:\n{status_out}\nDIFF:\n{diff_out}")
+            ToolResult::success(format!("STATUS:\n{status_out}\nDIFF:\n{diff_out}"))
         }
 
         "fetch_url" => {
             let Some(url) = args.get("url").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'url'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'url'.");
             };
-            fetch_clean_text(url).await
+            typed_read(fetch_clean_text(url).await)
         }
 
         "web_search" => {
             let Some(query) = args.get("query").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'query'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'query'.");
             };
-            web_search_ddg(query).await
+            typed_read(web_search_ddg(query).await)
         }
 
-        "browser_action" => browser::run_browser_action(workspace, args).await,
+        "browser_action" => typed_json_result(browser::run_browser_action(workspace, args).await, "ok"),
 
         "code_symbols" => {
             let Some(symbol) = args.get("symbol").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'symbol'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'symbol'.");
             };
             let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
             match resolve_safe_path(workspace, rel) {
@@ -1907,7 +1870,7 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                         }
                     }
 
-                    format!(
+                    ToolResult::success(format!(
                         "DEFINITIONS ({}):\n{}\n\nREFERENCES / CALLERS ({}):\n{}",
                         defs_found.len(),
                         if defs_found.is_empty() {
@@ -1921,9 +1884,9 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                         } else {
                             refs_found.join("\n")
                         }
-                    )
+                    ))
                 }
-                Err(e) => e,
+                Err(e) => typed_read(Err(e)),
             }
         }
 
@@ -1960,38 +1923,39 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
                     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
                     let combined = if stdout.trim().is_empty() { stderr } else { stdout };
-                    if combined.len() > 16_000 {
+                    let output = if combined.len() > 16_000 {
                         let end = combined.floor_char_boundary(16_000);
                         format!("{}... [truncado]", &combined[..end])
                     } else {
                         combined
-                    }
+                    };
+                    ToolResult::command(out.status.code(), output)
                 }
-                Err(e) => format!("Error ejecutando git log: {e}"),
+                Err(e) => ToolResult::from_io_error("Error ejecutando git log", e),
             }
         }
 
         "debug_crash" => {
             let Some(cmd_str) = args.get("command").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'command'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'command'.");
             };
             let timeout_sec = args.get("timeout_sec").and_then(|v| v.as_u64()).unwrap_or(30);
-            run_debug_crash(workspace, cmd_str, timeout_sec).await
+            commands::run_debug_crash(workspace, cmd_str, timeout_sec).await
         }
 
         "differential_test" => {
             let Some(cmd_a) = args.get("cmd_a").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'cmd_a'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'cmd_a'.");
             };
             let Some(cmd_b) = args.get("cmd_b").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'cmd_b'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'cmd_b'.");
             };
-            run_differential_test(workspace, cmd_a, cmd_b).await
+            commands::run_differential_test(workspace, cmd_a, cmd_b).await
         }
 
         "binary_inspect" => {
             let Some(path) = args.get("path").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'path'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'path'.");
             };
             let mode = args
                 .get("mode")
@@ -2002,7 +1966,7 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
             
             let root = match workspace_root(workspace).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {
                 Ok(p) => p,
-                Err(e) => return format!("Error: {e}"),
+                Err(e) => return ToolResult::failed(format!("Error: {e}")),
             };
             let candidate = if Path::new(path).is_absolute() {
                 PathBuf::from(path).canonicalize().map_err(|e| e.to_string())
@@ -2011,13 +1975,13 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
             };
             let target = match candidate {
                 Ok(p) if p.starts_with(&root) && p.is_file() => p,
-                _ => return "Error: binary path must be a regular file inside the workspace".into(),
+                _ => return ToolResult::failed("Error: binary path must be a regular file inside the workspace"),
             };
             if ghidra_script.is_some() {
-                return "Error: custom Ghidra scripts are not permitted by this tool".into();
+                return ToolResult::failed("Error: custom Ghidra scripts are not permitted by this tool");
             }
             let Some(target) = target.to_str() else {
-                return "Error: invalid binary path encoding".into();
+                return ToolResult::failed("Error: invalid binary path encoding");
             };
             run_binary_inspect(workspace, target, mode, filter, None).await
         }
@@ -2028,42 +1992,26 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                 .and_then(|v| v.as_str())
                 .unwrap_or("sqlite");
             let Some(target) = args.get("target").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'target'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'target'.");
             };
             let Some(query) = args.get("query").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'query'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'query'.");
             };
-            run_sql_query(workspace, engine, target, query).await
+            commands::run_sql_query(workspace, engine, target, query).await
         }
 
         "docker_exec" => {
             let Some(image) = args.get("image").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'image'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'image'.");
             };
             let Some(command) = args.get("command").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'command'.".to_string();
+                return ToolResult::failed("Falta el parámetro obligatorio 'command'.");
             };
-            run_docker_exec(workspace, image, command).await
+            commands::run_docker_exec(workspace, image, command).await
         }
 
-        other => format!("Herramienta desconocida: '{other}'"),
+        other => ToolResult::failed(format!("Herramienta desconocida: '{other}'")),
     }
-}
-
-async fn run_debug_crash(workspace: &str, cmd_str: &str, timeout_sec: u64) -> String {
-    commands::run_debug_crash(workspace, cmd_str, timeout_sec).await
-}
-
-async fn run_differential_test(workspace: &str, cmd_a: &str, cmd_b: &str) -> String {
-    commands::run_differential_test(workspace, cmd_a, cmd_b).await
-}
-
-async fn run_sql_query(workspace: &str, engine: &str, target: &str, query: &str) -> String {
-    commands::run_sql_query(workspace, engine, target, query).await
-}
-
-async fn run_docker_exec(workspace: &str, image: &str, command_str: &str) -> String {
-    commands::run_docker_exec(workspace, image, command_str).await
 }
 
 fn walk_files(root: &Path, dir: &Path, out: &mut Vec<String>, depth: usize, limit: usize) {
@@ -2189,21 +2137,21 @@ async fn bounded_web_text(mut response: reqwest::Response) -> Result<String, Str
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-async fn fetch_clean_text(raw_url: &str) -> String {
+async fn fetch_clean_text(raw_url: &str) -> Result<String, String> {
     let url = match reqwest::Url::parse(raw_url) {
         Ok(u) if matches!(u.scheme(), "http" | "https") && u.username().is_empty() && u.password().is_none() => u,
-        _ => return "Error: invalid public HTTP URL".into(),
+        _ => return Err("Error: invalid public HTTP URL".into()),
     };
-    let Some(host) = url.host_str() else { return "Error: missing host".into(); };
+    let Some(host) = url.host_str() else { return Err("Error: missing host".into()); };
     let port = url.port_or_known_default().unwrap_or(0);
-    if !matches!(port, 80 | 443) { return "Error: unsupported web port".into(); }
+    if !matches!(port, 80 | 443) { return Err("Error: unsupported web port".into()); }
     let dns_host = host.trim_matches(&['[', ']'][..]);
     let addresses = match tokio::time::timeout(std::time::Duration::from_secs(5), tokio::net::lookup_host((dns_host, port))).await {
         Ok(Ok(addrs)) => addrs.collect::<Vec<_>>(),
-        _ => return "Error: DNS resolution failed".into(),
+        _ => return Err("Error: DNS resolution failed".into()),
     };
     if addresses.is_empty() || addresses.iter().any(|a| !public_web_ip(a.ip())) {
-        return "Error: non-public destination rejected".into();
+        return Err("Error: non-public destination rejected".into());
     }
     let Ok(client) = reqwest::Client::builder()
         .no_proxy()
@@ -2211,20 +2159,20 @@ async fn fetch_clean_text(raw_url: &str) -> String {
         .resolve_to_addrs(dns_host, &addresses)
         .user_agent("Loors/0.1")
         .timeout(std::time::Duration::from_secs(20))
-        .build() else { return "Error initializing HTTP client".into(); };
+        .build() else { return Err("Error initializing HTTP client".into()); };
     let resp = match client.get(url).send().await {
         Ok(r) => r,
-        Err(_) => return "Error: HTTP request failed".into(),
+        Err(_) => return Err("Error: HTTP request failed".into()),
     };
-    if !resp.status().is_success() { return format!("Error: HTTP {}", resp.status()); }
+    if !resp.status().is_success() { return Err(format!("Error: HTTP {}", resp.status())); }
     let raw = match bounded_web_text(resp).await {
         Ok(s) => s,
-        Err(e) => return format!("Error: {e}"),
+        Err(e) => return Err(format!("Error: {e}")),
     };
     let combined = format!("{}{}", docs::extract_html_page_meta(&raw), docs::html_to_clean_markdown(&raw));
-    if combined.len() > 16_000 {
+    Ok(if combined.len() > 16_000 {
         format!("{}... [truncado]", &combined[..combined.floor_char_boundary(16_000)])
-    } else { combined }
+    } else { combined })
 }
 
 fn unwrap_bing_news_url(raw: &str) -> String {
@@ -2336,14 +2284,14 @@ fn parse_rss_search_results(xml: &str, max_items: usize) -> Vec<String> {
     results
 }
 
-async fn web_search_ddg(query: &str) -> String {
+async fn web_search_ddg(query: &str) -> Result<String, String> {
     let Ok(client) = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(15))
         .build()
     else {
-        return "Error inicializando cliente HTTP.".to_string();
+        return Err("Error inicializando cliente HTTP.".into());
     };
 
     // 1. Try DuckDuckGo Lite first
@@ -2362,12 +2310,12 @@ async fn web_search_ddg(query: &str) -> String {
                 && !low.contains("bots use duckduckgo")
                 && !low.contains("anomaly.js");
             if looks_valid {
-                return if cleaned.len() > 10_000 {
+                return Ok(if cleaned.len() > 10_000 {
                     let end = cleaned.floor_char_boundary(10_000);
                     format!("{}... [truncado]", &cleaned[..end])
                 } else {
                     cleaned
-                };
+                });
             }
         }
     }
@@ -2396,7 +2344,7 @@ async fn web_search_ddg(query: &str) -> String {
     }
 
     if !combined.is_empty() {
-        return combined.join("\n\n");
+        return Ok(combined.join("\n\n"));
     }
 
     // 3. Last-resort fallback: Google News RSS
@@ -2410,13 +2358,13 @@ async fn web_search_ddg(query: &str) -> String {
             if let Ok(xml) = bounded_web_text(resp).await {
                 let items = parse_rss_search_results(&xml, 10);
                 if !items.is_empty() {
-                    return format!("### Noticias (Google News)\n{}", items.join("\n"));
+                    return Ok(format!("### Noticias (Google News)\n{}", items.join("\n")));
                 }
             }
         }
     }
 
-    format!("Sin resultados web disponibles para '{query}'.")
+    Ok(format!("Sin resultados web disponibles para '{query}'.") )
 }
 
 fn shannon_entropy(data: &[u8]) -> f64 {
@@ -2684,7 +2632,7 @@ async fn run_binary_inspect(
     mode: &str,
     filter: Option<&str>,
     ghidra_script: Option<&str>,
-) -> String {
+) -> ToolResult {
     let target = {
         let p = Path::new(path_str.trim());
         if p.is_absolute() {
@@ -2692,12 +2640,12 @@ async fn run_binary_inspect(
         } else {
             match resolve_safe_path(workspace, path_str) {
                 Ok(abs) => abs,
-                Err(e) => return e,
+                Err(e) => return typed_read(Err(e)),
             }
         }
     };
     if !target.exists() {
-        return format!("Archivo binario no encontrado: '{}'", target.display());
+        return ToolResult::failed(format!("Archivo binario no encontrado: '{}'", target.display()));
     }
 
     let bytes = match (|| -> std::io::Result<Vec<u8>> {
@@ -2710,7 +2658,7 @@ async fn run_binary_inspect(
         Ok(bytes)
     })() {
         Ok(b) => b,
-        Err(e) => return format!("Error leyendo binario '{}': {e}", target.display()),
+        Err(e) => return ToolResult::failed(format!("Error leyendo binario '{}': {e}", target.display())),
     };
 
     let target_str = target.to_string_lossy().to_string();
@@ -2719,13 +2667,13 @@ async fn run_binary_inspect(
         "strings" => {
             let list = extract_printable_strings(&bytes, 4, filter, 150);
             if list.is_empty() {
-                "No se encontraron strings con ese criterio.".to_string()
+                ToolResult::success("No se encontraron strings con ese criterio.")
             } else {
-                format!(
+                ToolResult::success(format!(
                     "STRINGS EXTRAÍDAS ({} mostradas):\n{}",
                     list.len(),
                     list.join("\n")
-                )
+                ))
             }
         }
         "disasm" => {
@@ -2747,21 +2695,21 @@ async fn run_binary_inspect(
                                 .take(200)
                                 .collect();
                             if !filtered.is_empty() {
-                                return format!(
+                                return ToolResult::success(format!(
                                     "DESENSAMBLADO ({bin}, filtro '{sym}'):\n{}",
                                     filtered.join("\n")
-                                );
+                                ));
                             }
                         }
                         let snippet: String = text.lines().take(220).collect::<Vec<_>>().join("\n");
-                        return format!("DESENSAMBLADO ({bin}, primeras 220 líneas):\n{snippet}");
+                        return ToolResult::success(format!("DESENSAMBLADO ({bin}, primeras 220 líneas):\n{snippet}"));
                     }
                 }
             }
-            format!(
+            ToolResult::failed(format!(
                 "No se encontró llvm-objdump, objdump ni dumpbin en PATH para desensamblar.\n\n{}",
                 parse_binary_header_summary(&bytes)
-            )
+            ))
         }
         "ghidra_headless" => {
             let ghidra_headless = std::env::var("GHIDRA_INSTALL_DIR")
@@ -2801,22 +2749,22 @@ async fn run_binary_inspect(
                 Ok(Ok(out)) => {
                     let stdout = String::from_utf8_lossy(&out.stdout);
                     let stderr = String::from_utf8_lossy(&out.stderr);
-                    format!(
+                    ToolResult::command(out.status.code(), format!(
                         "Ghidra Headless finalizó (exit_code={:?}):\n{}\n{}",
                         out.status.code(),
                         stdout.chars().take(8000).collect::<String>(),
                         stderr.chars().take(4000).collect::<String>()
-                    )
+                    ))
                 }
-                Ok(Err(e)) => format!(
+                Ok(Err(e)) => ToolResult::failed(format!(
                     "No se pudo lanzar Ghidra analyzeHeadless ({}): {e}. Define GHIDRA_INSTALL_DIR o conecta un nodo MCP Server con el preset 'Ghidra (GhidraMCP)'.\n\nResumen estático nativo:\n{}",
                     ghidra_headless.display(),
                     parse_binary_header_summary(&bytes)
-                ),
-                Err(_) => "Timeout (180s) ejecutando Ghidra analyzeHeadless.".to_string(),
+                )),
+                Err(_) => ToolResult::timeout("Timeout (180s) ejecutando Ghidra analyzeHeadless."),
             }
         }
-        _ => parse_binary_header_summary(&bytes),
+        _ => ToolResult::success(parse_binary_header_summary(&bytes)),
     }
 }
 

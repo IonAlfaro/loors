@@ -431,14 +431,15 @@ pub(crate) fn shell_command(root: &std::path::Path, script: &str) -> Result<Comm
 }
 
 /// Ejecuta un comando de depuración con detección de crashes.
-pub async fn run_debug_crash(workspace: &str, cmd_str: &str, timeout_sec: u64) -> String {
+pub async fn run_debug_crash(workspace: &str, cmd_str: &str, timeout_sec: u64) -> super::ToolResult {
+    use super::ToolResult;
     let root = match workspace_root(workspace).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {
         Ok(p) if p.is_dir() => p,
-        _ => return "Error: invalid workspace".into(),
+        _ => return ToolResult::failed("Error: invalid workspace"),
     };
     let mut cmd = match shell_command(&root, cmd_str) {
         Ok(cmd) => cmd,
-        Err(e) => return format!("Error: {e}"),
+        Err(e) => return ToolResult::failed(format!("Error: {e}")),
     };
     cmd.env(
         "ASAN_OPTIONS",
@@ -461,32 +462,39 @@ pub async fn run_debug_crash(workspace: &str, cmd_str: &str, timeout_sec: u64) -
                 || combined_lower.contains("assertion failed")
                 || combined_lower.contains("sigsegv")
                 || combined_lower.contains("segmentation fault");
-            json!({
+            // A detected crash is a valid diagnostic result, not a transport failure.
+            let mut result = ToolResult::success(json!({
                 "crash_detected": crash_detected,
                 "exit_code": code,
                 "stdout": stdout.chars().take(6000).collect::<String>(),
                 "stderr": stderr.chars().take(10000).collect::<String>()
             })
-            .to_string()
+            .to_string());
+            result.exit_code = out.status.code();
+            result
         }
-        Ok(Err(e)) => json!({ "crash_detected": false, "error": format!("No se pudo ejecutar: {e}") }).to_string(),
-        Err(_) => json!({ "crash_detected": false, "timeout": true, "error": format!("Timeout tras {timeout_sec}s") }).to_string(),
+        Ok(Err(e)) => {
+            let output = json!({ "crash_detected": false, "error": format!("No se pudo ejecutar: {e}") }).to_string();
+            ToolResult::from_io_error("No se pudo ejecutar", e).with_output(output)
+        },
+        Err(_) => ToolResult::timeout(format!("Timeout tras {timeout_sec}s")).with_output(json!({ "crash_detected": false, "timeout": true, "error": format!("Timeout tras {timeout_sec}s") }).to_string()),
     }
 }
 
 /// Ejecuta una prueba diferencial comparando dos comandos.
-pub async fn run_differential_test(workspace: &str, cmd_a: &str, cmd_b: &str) -> String {
+pub async fn run_differential_test(workspace: &str, cmd_a: &str, cmd_b: &str) -> super::ToolResult {
+    use super::{ToolResult, ToolStatus};
     let run_one = |command_str: &str| {
         let ws = workspace.to_string();
         let cs = command_str.to_string();
         async move {
             let root = match workspace_root(&ws).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {
                 Ok(p) if p.is_dir() => p,
-                _ => return (-1, String::new(), "Invalid workspace".to_string()),
+                _ => return (-1, String::new(), "Invalid workspace".to_string(), ToolStatus::Failed),
             };
             let mut cmd = match shell_command(&root, &cs) {
                 Ok(cmd) => cmd,
-                Err(e) => return (-1, String::new(), e),
+                Err(e) => return (-1, String::new(), e, ToolStatus::Failed),
             };
             cmd.kill_on_drop(true);
             match tokio::time::timeout(std::time::Duration::from_secs(30), bounded_shell_output(&mut cmd, 60)).await {
@@ -494,35 +502,42 @@ pub async fn run_differential_test(workspace: &str, cmd_a: &str, cmd_b: &str) ->
                     out.status.code().unwrap_or(-1),
                     String::from_utf8_lossy(&out.stdout).trim().to_string(),
                     String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                    ToolStatus::Success,
                 ),
-                Ok(Err(e)) => (-1, String::new(), format!("Error: {e}")),
-                Err(_) => (-2, String::new(), "Timeout 30s".to_string()),
+                Ok(Err(e)) => (-1, String::new(), format!("Error: {e}"), if e.kind() == std::io::ErrorKind::TimedOut { ToolStatus::Timeout } else { ToolStatus::Failed }),
+                Err(_) => (-2, String::new(), "Timeout 30s".to_string(), ToolStatus::Timeout),
             }
         }
     };
 
-    let (code_a, out_a, err_a) = run_one(cmd_a).await;
-    let (code_b, out_b, err_b) = run_one(cmd_b).await;
+    let (code_a, out_a, err_a, status_a) = run_one(cmd_a).await;
+    let (code_b, out_b, err_b, status_b) = run_one(cmd_b).await;
     let mismatch = code_a != code_b || out_a != out_b;
 
-    json!({
+    let output = json!({
         "mismatch": mismatch,
         "a": { "cmd": cmd_a, "exit_code": code_a, "stdout": out_a, "stderr": err_a },
         "b": { "cmd": cmd_b, "exit_code": code_b, "stdout": out_b, "stderr": err_b }
     })
-    .to_string()
+    .to_string();
+    if status_a == ToolStatus::Timeout || status_b == ToolStatus::Timeout {
+        ToolResult::timeout("Differential test timed out").with_output(output)
+    } else if status_a != ToolStatus::Success || status_b != ToolStatus::Success {
+        ToolResult::failed("Differential test could not execute both commands").with_output(output)
+    } else { ToolResult::success(output) }
 }
 
 /// Ejecuta una consulta SQL en el motor especificado.
-pub async fn run_sql_query(workspace: &str, engine: &str, target: &str, query: &str) -> String {
+pub async fn run_sql_query(workspace: &str, engine: &str, target: &str, query: &str) -> super::ToolResult {
+    use super::ToolResult;
     if query.trim().is_empty() || query.len() > 64 * 1024 || target.len() > 4096 {
-        return "Error: invalid SQL query or target size".into();
+        return ToolResult::failed("Error: invalid SQL query or target size");
     }
     let mut cmd = match engine {
         "postgres" => {
             // psql -c also accepts backslash meta-commands, including shell execution.
             if query.trim_start().starts_with('\\') {
-                return "Error: psql meta-commands are not permitted".into();
+                return ToolResult::failed("Error: psql meta-commands are not permitted");
             }
             let mut cmd = Command::new("psql");
             cmd.args(["-X", "-w", "-v", "ON_ERROR_STOP=1", "-d", target, "-c", query]);
@@ -531,7 +546,7 @@ pub async fn run_sql_query(workspace: &str, engine: &str, target: &str, query: &
         "sqlite" => {
             let db = match resolve_safe_path(workspace, target) {
                 Ok(p) if p.is_file() => p,
-                _ => return "Error: SQLite database must be an existing workspace file".into(),
+                _ => return ToolResult::failed("Error: SQLite database must be an existing workspace file"),
             };
             // Enforce policy at SQLite's authorizer, not by matching SQL text.
             let script = r#"
@@ -558,12 +573,12 @@ print(json.dumps({'columns':cols,'rows':rows[:200],'truncated':len(rows)>200},de
             cmd.arg("-I").arg("-c").arg(script).arg(db).arg(query);
             cmd
         }
-        _ => return "Error: unsupported SQL engine".into(),
+        _ => return ToolResult::failed("Error: unsupported SQL engine"),
     };
     restrict_shell_environment(&mut cmd);
     match bounded_known_tool_output(&mut cmd, 60).await {
-        Ok(out) => format!("exit_code: {:?}\nstdout:\n{}\nstderr:\n{}", out.status.code(), String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
-        Err(e) => format!("Error executing SQL: {e}"),
+        Ok(out) => ToolResult::command(out.status.code(), format!("exit_code: {:?}\nstdout:\n{}\nstderr:\n{}", out.status.code(), String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))),
+        Err(e) => ToolResult::from_io_error("Error executing SQL", e),
     }
 }
 
@@ -611,20 +626,21 @@ mod docker_mount_tests {
     }
 }
 
-pub async fn run_docker_exec(workspace: &str, image: &str, command_str: &str) -> String {
+pub async fn run_docker_exec(workspace: &str, image: &str, command_str: &str) -> super::ToolResult {
+    use super::ToolResult;
     let ws = match workspace_root(workspace).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {
         Ok(p) if p.is_dir() => p,
-        _ => return "Error: invalid workspace".into(),
+        _ => return ToolResult::failed("Error: invalid workspace"),
     };
     if image.is_empty() || image.starts_with('-') || !image.bytes().all(|b| b.is_ascii_alphanumeric() || b"/:._-@".contains(&b)) {
-        return "Error: invalid Docker image reference".into();
+        return ToolResult::failed("Error: invalid Docker image reference");
     }
     let mut random = [0u8; 16];
-    if getrandom::fill(&mut random).is_err() { return "Error: cannot generate container identifier".into(); }
+    if getrandom::fill(&mut random).is_err() { return ToolResult::failed("Error: cannot generate container identifier"); }
     let name = format!("loors-{}", hex::encode(random));
     let mount = match docker_workspace_mount(&ws) {
         Ok(mount) => mount,
-        Err(e) => return format!("Error: {e}"),
+        Err(e) => return ToolResult::failed(format!("Error: {e}")),
     };
     // Run without root privileges, even if the image declares USER root.
     #[cfg(unix)]
@@ -657,8 +673,8 @@ pub async fn run_docker_exec(workspace: &str, image: &str, command_str: &str) ->
         cleanup_guard.0 = None;
     }
     match result {
-        Ok(out) => format!("exit_code: {:?}\nstdout:\n{}\nstderr:\n{}", out.status.code(), String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
-        Err(e) => format!("Error executing Docker: {e}"),
+        Ok(out) => ToolResult::command(out.status.code(), format!("exit_code: {:?}\nstdout:\n{}\nstderr:\n{}", out.status.code(), String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))),
+        Err(e) => ToolResult::from_io_error("Error executing Docker", e),
     }
 }
 
@@ -8992,10 +9008,6 @@ mod windows_job_tests {
 }
 
 /// Execute a host command with bounded output and time. This is not a sandbox.
-pub async fn execute_command(workspace: &str, args: &Value) -> String {
-    execute_command_result(workspace, args).await.into_message()
-}
-
 pub(super) async fn execute_command_result(workspace: &str, args: &Value) -> super::ToolResult {
     use super::ToolResult;
     let Some(cmd_str) = args.get("command").and_then(|v| v.as_str()) else {
