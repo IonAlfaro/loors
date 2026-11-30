@@ -700,8 +700,8 @@ impl Drop for ProcessGroupGuard {
 }
 
 // Native AppContainer building blocks. Do not select this backend until
-// workspace ACL provisioning, explicit stdio handle inheritance and process
-// lifecycle integration are implemented and tested.
+// workspace ACL provisioning, stdio isolation and process lifecycle are
+// validated end-to-end and all concurrent process launch paths are audited.
 #[cfg(windows)]
 #[allow(dead_code)]
 mod windows_appcontainer {
@@ -719,7 +719,7 @@ mod windows_appcontainer {
     use windows_sys::Win32::System::Threading::{
         DeleteProcThreadAttributeList, InitializeProcThreadAttributeList,
         UpdateProcThreadAttribute, LPPROC_THREAD_ATTRIBUTE_LIST,
-        PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, OpenProcessToken,
+        PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, OpenProcessToken,
     };
 
     // This Userenv export returns a COM-allocated path. Bind it explicitly
@@ -801,8 +801,8 @@ mod windows_appcontainer {
             Ok(workspace)
         }
 
-        pub(super) fn attributes(&self) -> io::Result<Attributes<'_>> {
-            Attributes::new(self)
+        fn attributes<'a>(&'a self, stdio: &'a ChildStdio) -> io::Result<Attributes<'a>> {
+            Attributes::new(self, stdio)
         }
     }
 
@@ -828,18 +828,20 @@ mod windows_appcontainer {
         list: LPPROC_THREAD_ATTRIBUTE_LIST,
         _capabilities: Box<SECURITY_CAPABILITIES>,
         _profile: &'a Profile,
+        _stdio: &'a ChildStdio,
+        handles: Box<[HANDLE; 3]>,
     }
 
     impl<'a> Attributes<'a> {
-        fn new(profile: &'a Profile) -> io::Result<Self> {
+        fn new(profile: &'a Profile, stdio: &'a ChildStdio) -> io::Result<Self> {
             let mut bytes = 0usize;
-            unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes); }
+            unsafe { InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut bytes); }
             if bytes == 0 || bytes > 64 * 1024 {
                 return Err(io::Error::other("Invalid AppContainer attribute allocation size"));
             }
             let mut storage = vec![0usize; bytes.div_ceil(std::mem::size_of::<usize>())];
             let list: LPPROC_THREAD_ATTRIBUTE_LIST = storage.as_mut_ptr().cast();
-            if unsafe { InitializeProcThreadAttributeList(list, 1, 0, &mut bytes) } == 0 {
+            if unsafe { InitializeProcThreadAttributeList(list, 2, 0, &mut bytes) } == 0 {
                 return Err(io::Error::last_os_error());
             }
             let capabilities = Box::new(SECURITY_CAPABILITIES {
@@ -848,11 +850,18 @@ mod windows_appcontainer {
                 CapabilityCount: 0,
                 Reserved: 0,
             });
-            let attributes = Self { storage, list, _capabilities: capabilities, _profile: profile };
+            let attributes = Self { storage, list, _capabilities: capabilities, _profile: profile,
+                _stdio: stdio, handles: Box::new(stdio.handles()) };
             let ok = unsafe { UpdateProcThreadAttribute(
                 attributes.list, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
                 (&*attributes._capabilities as *const SECURITY_CAPABILITIES).cast(),
                 std::mem::size_of::<SECURITY_CAPABILITIES>(), null_mut(), null(),
+            ) };
+            if ok == 0 { return Err(io::Error::last_os_error()); }
+            let ok = unsafe { UpdateProcThreadAttribute(
+                attributes.list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                attributes.handles.as_ptr().cast(), std::mem::size_of::<[HANDLE; 3]>(),
+                null_mut(), null(),
             ) };
             if ok == 0 { return Err(io::Error::last_os_error()); }
             Ok(attributes)
@@ -903,13 +912,114 @@ mod windows_appcontainer {
         Ok(())
     }
 
-    // First launch stage: no inherited handles, no inherited environment,
-    // no project access. This is intentionally not wired to agent commands.
+    // Create both ends non-inheritable, then explicitly mark only the child
+    // end. The parent never gives its read ends or unrelated handles to it.
+    fn pipe_pair(child_reads: bool) -> io::Result<(OwnedHandle, OwnedHandle)> {
+        use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+        use windows_sys::Win32::System::Pipes::CreatePipe;
+        let (mut read, mut write): (HANDLE, HANDLE) = (null_mut(), null_mut());
+        if unsafe { CreatePipe(&mut read, &mut write, null(), 0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let read = unsafe { OwnedHandle::from_raw_handle(read) };
+        let write = unsafe { OwnedHandle::from_raw_handle(write) };
+        let child = if child_reads { &read } else { &write };
+        if unsafe { SetHandleInformation(child.as_raw_handle(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((read, write))
+    }
+
+    struct ChildStdio {
+        stdin: OwnedHandle,
+        stdout: OwnedHandle,
+        stderr: OwnedHandle,
+    }
+
+    impl ChildStdio {
+        fn create() -> io::Result<(Self, CapturedStdio)> {
+            let (stdin, stdin_writer) = pipe_pair(true)?;
+            let (stdout_reader, stdout) = pipe_pair(false)?;
+            let (stderr_reader, stderr) = pipe_pair(false)?;
+            // No interactive input: the child observes EOF rather than
+            // reading Loors' terminal or waiting for an input writer.
+            drop(stdin_writer);
+            Ok((Self { stdin, stdout, stderr }, CapturedStdio {
+                stdout: OutputPipe::new(stdout_reader),
+                stderr: OutputPipe::new(stderr_reader),
+            }))
+        }
+
+        fn handles(&self) -> [HANDLE; 3] {
+            [self.stdin.as_raw_handle(), self.stdout.as_raw_handle(), self.stderr.as_raw_handle()]
+        }
+    }
+
+    const CAPTURE_LIMIT: usize = 64 * 1024;
+
+    struct OutputPipe {
+        reader: std::fs::File,
+        bytes: Vec<u8>,
+        truncated: bool,
+        closed: bool,
+    }
+
+    impl OutputPipe {
+        fn new(handle: OwnedHandle) -> Self {
+            Self { reader: std::fs::File::from(handle), bytes: Vec::new(), truncated: false, closed: false }
+        }
+
+        // Only read bytes already available. One consumer owns each pipe,
+        // so a hostile child cannot block us by withholding further output.
+        fn drain_chunk(&mut self) -> io::Result<bool> {
+            use std::io::Read;
+            use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, ERROR_NO_DATA};
+            use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+            if self.closed { return Ok(false); }
+            let mut available = 0u32;
+            if unsafe { PeekNamedPipe(self.reader.as_raw_handle(), null_mut(), 0,
+                null_mut(), &mut available, null_mut()) } == 0 {
+                let error = io::Error::last_os_error();
+                if matches!(error.raw_os_error(), Some(code) if code == ERROR_BROKEN_PIPE as i32 || code == ERROR_NO_DATA as i32) {
+                    self.closed = true;
+                    return Ok(false);
+                }
+                return Err(error);
+            }
+            if available == 0 { return Ok(false); }
+            let mut buffer = [0u8; 8192];
+            let count = (available as usize).min(buffer.len());
+            let count = self.reader.read(&mut buffer[..count])?;
+            if count == 0 { self.closed = true; return Ok(false); }
+            let keep = count.min(CAPTURE_LIMIT.saturating_sub(self.bytes.len()));
+            self.bytes.extend_from_slice(&buffer[..keep]);
+            self.truncated |= keep < count;
+            Ok(true)
+        }
+    }
+
+    struct CapturedStdio {
+        stdout: OutputPipe,
+        stderr: OutputPipe,
+    }
+
+    pub(super) struct CapturedOutput {
+        pub(super) exit_code: u32,
+        pub(super) stdout: Vec<u8>,
+        pub(super) stderr: Vec<u8>,
+        pub(super) stdout_truncated: bool,
+        pub(super) stderr_truncated: bool,
+    }
+
+    // No inherited environment or project access. This backend remains
+    // deliberately disconnected from agent commands. Other concurrent
+    // launch paths must not inherit these temporary child pipe ends.
     pub(super) struct ContainedProcess {
         job: Option<super::WindowsJob>,
         process: OwnedHandle,
         _profile: Profile,
         workspace: Option<std::path::PathBuf>,
+        stdio: CapturedStdio,
     }
 
     impl ContainedProcess {
@@ -934,7 +1044,7 @@ mod windows_appcontainer {
             use windows_sys::Win32::System::Threading::{
                 CreateProcessW, PROCESS_INFORMATION, STARTUPINFOEXW,
                 CREATE_SUSPENDED, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
-                EXTENDED_STARTUPINFO_PRESENT, ResumeThread, TerminateProcess,
+                EXTENDED_STARTUPINFO_PRESENT, ResumeThread, TerminateProcess, STARTF_USESTDHANDLES,
             };
             use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
             fn wide(value: &std::ffi::OsStr) -> io::Result<Vec<u16>> {
@@ -952,20 +1062,26 @@ mod windows_appcontainer {
             let cwd = wide(directory.as_os_str())?;
             let mut line = wide(std::ffi::OsStr::new(command_line))?;
             let job = super::WindowsJob::new()?;
-            let attrs = profile.attributes()?;
+            let (child_stdio, stdio) = ChildStdio::create()?;
+            let attrs = profile.attributes(&child_stdio)?;
             let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
             startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
             startup.lpAttributeList = attrs.as_ptr();
+            startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            startup.StartupInfo.hStdInput = child_stdio.stdin.as_raw_handle();
+            startup.StartupInfo.hStdOutput = child_stdio.stdout.as_raw_handle();
+            startup.StartupInfo.hStdError = child_stdio.stderr.as_raw_handle();
             let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
             // An explicit empty Unicode environment prevents inheriting secrets.
             let environment = [0u16; 2];
-            let ok = unsafe { CreateProcessW(app.as_ptr(), line.as_mut_ptr(), null(), null(), 0,
+            let ok = unsafe { CreateProcessW(app.as_ptr(), line.as_mut_ptr(), null(), null(), 1,
                 CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
                 environment.as_ptr().cast(), cwd.as_ptr(), &startup.StartupInfo, &mut info) };
             if ok == 0 { return Err(io::Error::last_os_error()); }
             let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
             let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
             drop(attrs);
+            drop(child_stdio);
             let prepared = verify_appcontainer_token(&process, &profile).and_then(|_| {
                 if unsafe { AssignProcessToJobObject(job.0.as_raw_handle(), process.as_raw_handle()) } == 0 {
                     Err(io::Error::last_os_error())
@@ -982,7 +1098,49 @@ mod windows_appcontainer {
                 profile.cleanup_safe = terminate_and_drain_job(&job);
                 return Err(io::Error::other("Unexpected AppContainer thread suspension state"));
             }
-            Ok(Self { job: Some(job), process, _profile: profile, workspace })
+            Ok(Self { job: Some(job), process, _profile: profile, workspace, stdio })
+        }
+
+        // Drain both streams fairly, even after their individual caps are
+        // reached. Always enforce a deadline; never wait for pipe EOF from
+        // descendants that may keep a writer open.
+        pub(super) fn capture(mut self, timeout: std::time::Duration) -> io::Result<CapturedOutput> {
+            use std::time::{Duration, Instant};
+            let started = Instant::now();
+            let exit_code = loop {
+                let stdout = self.stdio.stdout.drain_chunk()?;
+                let stderr = self.stdio.stderr.drain_chunk()?;
+                if let Some(code) = self.wait(0)? { break code; }
+                if started.elapsed() >= timeout {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "AppContainer process timed out"));
+                }
+                if !stdout && !stderr { std::thread::sleep(Duration::from_millis(5)); }
+            };
+            // No descendant may indefinitely keep producing output after
+            // the primary process exits.
+            if let Some(job) = self.job.take() {
+                self._profile.cleanup_safe = terminate_and_drain_job(&job);
+                drop(job);
+                if !self._profile.cleanup_safe {
+                    return Err(io::Error::other("AppContainer job termination could not be verified"));
+                }
+            }
+            let drain_started = Instant::now();
+            loop {
+                let stdout = self.stdio.stdout.drain_chunk()?;
+                let stderr = self.stdio.stderr.drain_chunk()?;
+                if !stdout && !stderr { break; }
+                if drain_started.elapsed() >= Duration::from_secs(1) {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "AppContainer output drain timed out"));
+                }
+            }
+            Ok(CapturedOutput {
+                exit_code,
+                stdout: std::mem::take(&mut self.stdio.stdout.bytes),
+                stderr: std::mem::take(&mut self.stdio.stderr.bytes),
+                stdout_truncated: self.stdio.stdout.truncated,
+                stderr_truncated: self.stdio.stderr.truncated,
+            })
         }
 
         pub(super) fn wait(&self, milliseconds: u32) -> io::Result<Option<u32>> {
@@ -1084,10 +1242,54 @@ mod windows_appcontainer {
         }
 
         #[test]
+        fn only_child_pipe_ends_are_inheritable() {
+            use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
+            let (child, capture) = ChildStdio::create().unwrap();
+            for handle in child.handles() {
+                let mut flags = 0;
+                assert_ne!(unsafe { GetHandleInformation(handle, &mut flags) }, 0);
+                assert_ne!(flags & HANDLE_FLAG_INHERIT, 0);
+            }
+            for handle in [capture.stdout.reader.as_raw_handle(), capture.stderr.reader.as_raw_handle()] {
+                let mut flags = 0;
+                assert_ne!(unsafe { GetHandleInformation(handle, &mut flags) }, 0);
+                assert_eq!(flags & HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+
+        #[test]
+        #[ignore = "requires a Windows user profile with AppContainer support"]
+        fn captures_separate_output_and_exit_status() {
+            let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot")).join("System32");
+            let cmd = system.join("cmd.exe");
+            let child = ContainedProcess::launch(&cmd,
+                r#"cmd.exe /d /c "echo stdout-marker&echo stderr-marker 1>&2&exit 19""#, &system).unwrap();
+            let output = child.capture(std::time::Duration::from_secs(15)).unwrap();
+            assert_eq!(output.exit_code, 19);
+            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "stdout-marker");
+            assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "stderr-marker");
+            assert!(!output.stdout_truncated && !output.stderr_truncated);
+        }
+
+        #[test]
+        #[ignore = "requires a Windows user profile with AppContainer support"]
+        fn capture_drains_output_after_limit() {
+            let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot")).join("System32");
+            let cmd = system.join("cmd.exe");
+            let child = ContainedProcess::launch(&cmd,
+                r#"cmd.exe /d /c "for /l %i in (1,1,10000) do @echo 01234567890123456789""#, &system).unwrap();
+            let output = child.capture(std::time::Duration::from_secs(30)).unwrap();
+            assert_eq!(output.exit_code, 0);
+            assert_eq!(output.stdout.len(), CAPTURE_LIMIT);
+            assert!(output.stdout_truncated);
+        }
+
+        #[test]
         #[ignore = "requires a Windows user profile with AppContainer support"]
         fn profile_and_security_attributes_can_be_created() {
             let profile = Profile::create().expect("create isolated profile");
-            let attrs = profile.attributes().expect("initialize security capabilities");
+            let (stdio, _capture) = ChildStdio::create().expect("create pipes");
+            let attrs = profile.attributes(&stdio).expect("initialize security capabilities");
             assert!(!attrs.as_ptr().is_null());
             drop(attrs);
             drop(profile);
