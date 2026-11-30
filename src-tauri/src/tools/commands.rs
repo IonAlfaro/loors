@@ -5073,10 +5073,15 @@ pub(crate) mod pending_review {
             sessions.retain(|_, entry| {
                 if Instant::now() >= entry.expires {
                     entry.cancelled.store(true, Ordering::Release);
-                    return false;
                 }
-                if entry.cancelled.load(Ordering::Acquire) { return false; }
-                !entry.batch.try_lock().is_ok_and(|batch| batch.tickets.is_empty())
+                // A cancelled or expired in-flight confirmation still
+                // occupies capacity until its worker releases the batch.
+                // Otherwise repeated expiry could bypass the memory bound.
+                match entry.batch.try_lock() {
+                    Ok(batch) => !entry.cancelled.load(Ordering::Acquire) && !batch.tickets.is_empty(),
+                    Err(std::sync::TryLockError::WouldBlock) => true,
+                    Err(std::sync::TryLockError::Poisoned(_)) => false,
+                }
             });
         }
 
@@ -5185,9 +5190,19 @@ pub(crate) mod pending_review {
 
         pub(crate) fn clear_session(&self, session: &str) {
             if let Ok(mut sessions) = self.sessions.lock() {
-                if let Some(entry) = sessions.remove(session) {
+                if let Some(entry) = sessions.get(session) {
                     entry.cancelled.store(true, Ordering::Release);
                 }
+                Self::prune(&mut sessions);
+            }
+        }
+
+        pub(crate) fn clear_all(&self) {
+            if let Ok(mut sessions) = self.sessions.lock() {
+                for entry in sessions.values() {
+                    entry.cancelled.store(true, Ordering::Release);
+                }
+                Self::prune(&mut sessions);
             }
         }
     }
@@ -5206,6 +5221,74 @@ pub(crate) mod pending_review {
             assert!(safe_text(&vec![b'a'; MAX_TEXT_BYTES + 1]).is_none());
             assert!(!review_content("a.bin", b"\xff", b"new").reviewable);
             assert!(review_content("a.txt", b"old", b"new").reviewable);
+        }
+
+        fn pending(project: &Path) -> PendingAppContainerChanges {
+            use super::super::{broker_workspace, AppContainerCommandResult};
+            let project = project.canonicalize().unwrap();
+            std::fs::write(project.join("a.txt"), b"before").unwrap();
+            std::fs::write(project.join("b.txt"), b"other").unwrap();
+            let original = broker_workspace::read_approved(&project, &["a.txt", "b.txt"]).unwrap();
+            let wire = broker_workspace::encode_wire(&[
+                broker_workspace::ApprovedFile { relative: "a.txt", bytes: b"after" },
+                broker_workspace::ApprovedFile { relative: "b.txt", bytes: b"changed" },
+            ]).unwrap();
+            let proposals = broker_workspace::proposals_from_wire(&original.files(), &wire).unwrap();
+            let pinned_root = broker_workspace::open_native_directory(&project).unwrap();
+            PendingAppContainerChanges {
+                output: AppContainerCommandResult {
+                    exit_code: 0, stdout: Vec::new(), stderr: Vec::new(),
+                    stdout_truncated: false, stderr_truncated: false,
+                },
+                project, pinned_root, original, proposals,
+            }
+        }
+
+        #[test]
+        fn registry_rejects_cross_session_replay_and_consumes_denied_ticket() {
+            let root = tempfile::tempdir().unwrap();
+            let registry = Registry::default();
+            let items = registry.register("session-a", pending(root.path())).unwrap();
+            assert_eq!(items.len(), 2);
+            let id = &items[0].id;
+            assert!(registry.review("session-b", id).is_err());
+            assert!(registry.reject("session-b", id).is_err());
+            assert!(registry.apply("session-b", id, |_,_,_| panic!("wrong session")).is_err());
+            let review = registry.review("session-a", id).unwrap();
+            assert!(review.reviewable);
+            assert_eq!(review.before.as_deref(), Some("before"));
+            assert_eq!(review.after.as_deref(), Some("after"));
+            // Explicit rejection consumes the ticket and leaves other
+            // independently reviewable changes intact.
+            registry.reject("session-a", id).unwrap();
+            assert!(registry.review("session-a", id).is_err());
+            assert_eq!(registry.list("session-a").unwrap().len(), 1);
+            assert_eq!(std::fs::read(root.path().join("a.txt")).unwrap(), b"before");
+            registry.clear_session("session-a");
+            assert!(registry.review("session-a", &items[1].id).is_err());
+            assert_eq!(std::fs::read(root.path().join("b.txt")).unwrap(), b"other");
+        }
+
+        #[test]
+        fn expiry_and_cancellation_keep_busy_batch_reserved_until_release() {
+            let root = tempfile::tempdir().unwrap();
+            let registry = Registry::default();
+            let items = registry.register("session-a", pending(root.path())).unwrap();
+            {
+                let mut sessions = registry.sessions.lock().unwrap();
+                Arc::get_mut(sessions.get_mut("session-a").unwrap()).unwrap().expires =
+                    Instant::now() - Duration::from_secs(1);
+            }
+            assert!(registry.review("session-a", &items[0].id).is_err());
+            let _ = registry.register("session-a", pending(root.path())).unwrap();
+            let entry = registry.entry("session-a").unwrap();
+            let worker = entry.batch.lock().unwrap();
+            registry.clear_session("session-a");
+            assert!(entry.cancelled.load(Ordering::Acquire));
+            assert!(registry.sessions.lock().unwrap().contains_key("session-a"));
+            drop(worker);
+            registry.prune_empty();
+            assert!(!registry.sessions.lock().unwrap().contains_key("session-a"));
         }
 
         #[test]
