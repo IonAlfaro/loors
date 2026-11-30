@@ -16,6 +16,8 @@ pub(super) struct GgufMetadata {
     pub block_count: Option<u64>,
     // Positive architecture-scoped prediction layer count; not proof of runtime support.
     pub nextn_predict_layers: Option<u64>,
+    pub expert_count: Option<u64>,
+    pub expert_used_count: Option<u64>,
     pub embedding_length: Option<u64>,
     pub head_count: Option<u64>,
     pub head_count_kv: Option<u64>,
@@ -147,6 +149,7 @@ pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
                  "attention.head_count" | "attention.head_count_kv" |
                  "attention.key_length" | "attention.value_length" |
                  "full_attention_interval" | "nextn_predict_layers" |
+                 "expert_count" | "expert_used_count" |
                  "ssm.conv_kernel" | "ssm.inner_size" | "ssm.state_size" | "ssm.group_count")) {
             if !seen.insert(key.clone()) { return None; }
             if matches!(ty, 0 | 2 | 4 | 10) {
@@ -192,6 +195,8 @@ pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
         context_length: get("context_length").and_then(|v| u32::try_from(v).ok()),
         block_count: get("block_count"),
         nextn_predict_layers: get("nextn_predict_layers"),
+        expert_count: get("expert_count"),
+        expert_used_count: get("expert_used_count").filter(|used| get("expert_count").is_some_and(|total| *used <= total)),
         embedding_length: get("embedding_length"),
         head_count: get("attention.head_count"),
         head_count_kv: get("attention.head_count_kv"),
@@ -383,6 +388,34 @@ mod tests {
         assert_eq!(read(Some(&[0, 1]), 0).hybrid_attention_layers, None);
         assert_eq!(read(Some(&[0, 1, 0, 1, 0, 1, 1, 2]), 0).hybrid_attention_layers, None);
         assert_eq!(read(None, 1).hybrid_attention_layers, None);
+    }
+
+    #[test]
+    fn reads_architecture_scoped_expert_counts() {
+        let read = |total: u32, used: u32| {
+            let mut bytes = b"GGUF".to_vec();
+            bytes.extend_from_slice(&3u32.to_le_bytes());
+            bytes.extend_from_slice(&0u64.to_le_bytes());
+            bytes.extend_from_slice(&4u64.to_le_bytes());
+            text(&mut bytes, "general.architecture");
+            bytes.extend_from_slice(&8u32.to_le_bytes());
+            text(&mut bytes, "qwen35moe");
+            for (key, value) in [("qwen35moe.expert_count", total),
+                ("qwen35moe.expert_used_count", used), ("llama.expert_count", 999)] {
+                text(&mut bytes, key);
+                bytes.extend_from_slice(&4u32.to_le_bytes());
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            let mut file = tempfile::NamedTempFile::new().unwrap();
+            file.write_all(&bytes).unwrap();
+            read_metadata(file.path()).unwrap()
+        };
+        let valid = read(256, 8);
+        assert_eq!(valid.expert_count, Some(256));
+        assert_eq!(valid.expert_used_count, Some(8));
+        assert_eq!(read(8, 9).expert_used_count, None);
+        assert_eq!(read(8, 0).expert_used_count, None);
+        assert_eq!(read(0, 1).expert_used_count, None);
     }
 
     #[test]
