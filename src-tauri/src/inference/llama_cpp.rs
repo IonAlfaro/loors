@@ -278,6 +278,7 @@ pub struct RuntimeMemorySample {
     pub moe_requested_expert_weight_bytes: Option<u64>,
     pub last_speculative: Option<SpeculativeSample>,
     pub speculative_totals: SpeculativeTotals,
+    pub mtp_observations: MtpObservations,
     pub generation_totals: GenerationTotals,
     pub prefill_totals: GenerationTotals,
     pub peaks: RuntimeMemoryPeaks,
@@ -381,11 +382,42 @@ impl GenerationTotals {
     }
 }
 
+/// Paired, completed MTP observations from the same runtime timing event.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MtpObservations {
+    pub generation: GenerationTotals,
+    pub speculation: SpeculativeTotals,
+}
+
+impl MtpObservations {
+    fn observe(&mut self, tokens: u64, milliseconds: f64, sample: &SpeculativeSample) {
+        if sample.drafted == 0 || sample.accepted > sample.drafted || sample.accepted > tokens { return; }
+        let mut generation = self.generation.clone();
+        let mut speculation = self.speculation.clone();
+        generation.observe(tokens, milliseconds);
+        speculation.observe(sample);
+        if generation.measured_generations == self.generation.measured_generations
+            || speculation.measured_generations == self.speculation.measured_generations { return; }
+        self.generation = generation;
+        self.speculation = speculation;
+    }
+}
+
+fn mtp_timing_sample(t: &Value) -> Option<(u64, f64, SpeculativeSample)> {
+    let tokens = t.get("predicted_n")?.as_u64()?;
+    let ms = valid_timing(t.get("predicted_ms"))?;
+    let speculative = speculative_sample(t)?;
+    if tokens == 0 || ms <= 0.0 || speculative.drafted == 0 || speculative.accepted > tokens { return None; }
+    Some((tokens, ms, speculative))
+}
+
 #[derive(Default)]
 struct RuntimeMemoryHistory {
     generation_totals: GenerationTotals,
     prefill_totals: GenerationTotals,
     speculative_totals: SpeculativeTotals,
+    mtp_observations: MtpObservations,
     last_speculative: Option<SpeculativeSample>,
     peaks: RuntimeMemoryPeaks,
     latest: Option<(tokio::time::Instant, RuntimeMemorySample)>,
@@ -829,6 +861,7 @@ impl LlamaCppManager {
         let mut sample = sample.clone();
         sample.last_speculative = runtime.memory_history.last_speculative.clone();
         sample.speculative_totals = runtime.memory_history.speculative_totals.clone();
+        sample.mtp_observations = runtime.memory_history.mtp_observations.clone();
         sample.generation_totals = runtime.memory_history.generation_totals.clone();
         sample.prefill_totals = runtime.memory_history.prefill_totals.clone();
         Some(sample)
@@ -1382,6 +1415,7 @@ impl LlamaCppManager {
                             moe_requested_expert_weight_bytes: runtime.moe_requested_expert_weight_bytes,
                             last_speculative: runtime.memory_history.last_speculative.clone(),
                             speculative_totals: runtime.memory_history.speculative_totals.clone(),
+                            mtp_observations: runtime.memory_history.mtp_observations.clone(),
                             generation_totals: runtime.memory_history.generation_totals.clone(),
                             prefill_totals: runtime.memory_history.prefill_totals.clone(),
                             peaks: runtime.memory_history.peaks.clone(),
@@ -1561,6 +1595,7 @@ impl LlamaCppManager {
         let runtime_identity = self.active.lock().await.as_ref()
             .filter(|runtime| runtime.port == port).map(|runtime| runtime.identity.clone());
         let mut last_speculative = None;
+        let mut mtp_sample = None;
         let mut generation_sample = None;
         let mut prefill_sample = None;
         let serialized_messages: Vec<Value> = request
@@ -1701,6 +1736,7 @@ impl LlamaCppManager {
                 }
                 if let Some(t) = parsed.get("timings") {
                     last_speculative = speculative_sample(t).or(last_speculative);
+                    if let Some(sample) = mtp_timing_sample(t) { mtp_sample = Some(sample); }
                     if let Some((tokens, ms)) = t.get("prompt_n").and_then(Value::as_u64)
                         .zip(valid_timing(t.get("prompt_ms"))) {
                         if tokens > 0 && ms > 0.0 { prefill_sample = Some((tokens, ms)); }
@@ -1819,6 +1855,11 @@ impl LlamaCppManager {
                 if let Some((tokens, ms)) = prefill_sample {
                     runtime.memory_history.prefill_totals.observe(tokens, ms);
                 }
+                if runtime.mtp_enabled {
+                    if let Some((tokens, ms, sample)) = mtp_sample {
+                        runtime.memory_history.mtp_observations.observe(tokens, ms, &sample);
+                    }
+                }
                 runtime.memory_history.last_speculative = last_speculative;
             }
         }
@@ -1834,6 +1875,23 @@ impl LlamaCppManager {
 // Ignore invalid runtime measurements instead of replacing a valid sample.
 fn valid_timing(value: Option<&Value>) -> Option<f64> {
     value.and_then(Value::as_f64).filter(|n| n.is_finite() && *n >= 0.0)
+}
+
+#[cfg(test)]
+#[test]
+fn paired_mtp_observations_require_complete_consistent_timings() {
+    let valid = json!({"predicted_n": 80, "predicted_ms": 1000, "draft_n": 100, "draft_n_accepted": 60});
+    let (tokens, ms, sample) = mtp_timing_sample(&valid).unwrap();
+    let mut totals = MtpObservations::default();
+    totals.observe(tokens, ms, &sample);
+    totals.observe(0, 1000.0, &sample);
+    totals.observe(80, 0.0, &sample);
+    totals.observe(80, 1000.0, &SpeculativeSample { drafted: 0, accepted: 0 });
+    assert_eq!((totals.generation.measured_generations, totals.speculation.measured_generations), (1, 1));
+    assert_eq!((totals.generation.tokens, totals.speculation.drafted, totals.speculation.accepted), (80, 100, 60));
+    assert!(mtp_timing_sample(&json!({"predicted_n": 80, "predicted_ms": 1000})).is_none());
+    assert!(mtp_timing_sample(&json!({"predicted_n": 80, "predicted_ms": 1000, "draft_n": 100, "draft_n_accepted": 90})).is_none());
+    assert!(mtp_timing_sample(&json!({"predicted_n": 80, "draft_n": 100, "draft_n_accepted": 60})).is_none());
 }
 
 #[cfg(test)]
