@@ -1486,17 +1486,33 @@ async fn inspect_appcontainer_recovery(id: String) -> Result<Option<&'static str
 // The target shown here comes from the verified backend, not IPC input.
 #[cfg(windows)]
 fn confirm_recovery_restore(path: &std::path::Path) -> bool {
+    confirm_recovery_action(path, false)
+}
+
+#[cfg(windows)]
+fn confirm_recovery_discard(path: &std::path::Path) -> bool {
+    confirm_recovery_action(path, true)
+}
+
+#[cfg(windows)]
+fn confirm_recovery_action(path: &std::path::Path, discard: bool) -> bool {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "user32")]
     extern "system" {
         fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16,
             caption: *const u16, flags: u32) -> i32;
     }
-    let mut message = std::ffi::OsString::from(
+    let mut message = std::ffi::OsString::from(if discard {
+        "Permanently delete the selected recovery backup for this file?\n¿Eliminar definitivamente la copia de recuperación seleccionada de este archivo?\n\n"
+    } else {
         "Restore the original contents of this file?\n¿Restaurar el contenido original de este archivo?\n\n"
-    );
+    });
     message.push(path.as_os_str());
-    message.push("\n\nA new encrypted undo record will be saved.\nSe conservará una nueva copia cifrada para deshacer la restauración.");
+    message.push(if discard {
+        "\n\nThe project file will not be modified, but this backup cannot be restored.\nEl archivo del proyecto no se modificará, pero esta copia dejará de estar disponible."
+    } else {
+        "\n\nA new encrypted undo record will be saved.\nSe conservará una nueva copia cifrada para deshacer la restauración."
+    });
     let text: Vec<u16> = message.encode_wide().chain(Some(0)).collect();
     let caption: Vec<u16> = "Loors — File recovery".encode_utf16().chain(Some(0)).collect();
     // MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST.
@@ -1517,6 +1533,27 @@ async fn restore_appcontainer_recovery(id: String) -> Result<Option<&'static str
             let _interaction = interaction;
             tools::commands::restore_appcontainer_recovery(&id, &project, confirm_recovery_restore).map(Some)
         }).await.map_err(|_| "Recovery restore unavailable".to_owned())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = id;
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+async fn discard_appcontainer_recovery(id: String) -> Result<Option<&'static str>, String> {
+    #[cfg(windows)]
+    {
+        if !tools::commands::valid_appcontainer_recovery_id(&id) {
+            return Err("Invalid recovery record ID".into());
+        }
+        let interaction = RecoveryInteraction::acquire()?;
+        let Some(project) = pick_recovery_project().await? else { return Ok(None); };
+        tauri::async_runtime::spawn_blocking(move || {
+            let _interaction = interaction;
+            tools::commands::discard_appcontainer_recovery(&id, &project, confirm_recovery_discard).map(Some)
+        }).await.map_err(|_| "Recovery record deletion unavailable".to_owned())?
     }
     #[cfg(not(windows))]
     {
@@ -1566,6 +1603,7 @@ pub fn run() {
             list_appcontainer_recovery_records,
             inspect_appcontainer_recovery,
             restore_appcontainer_recovery,
+            discard_appcontainer_recovery,
             detect_hardware,
             get_runtime_status,
             check_runtime_updates,
