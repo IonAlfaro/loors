@@ -1717,7 +1717,7 @@ async fn export_appcontainer_recovery(id: String) -> Result<Option<&'static str>
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(EngineManager::default())
-        .manage(AgentChatState::default())
+        .manage(AgentChatState::desktop())
         .manage(ArchitectState::default())
         .manage(TriggerManager::default())
         .manage(ModelDownloadManager::default())
