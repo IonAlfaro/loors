@@ -282,13 +282,13 @@ impl AgentChatState {
 
     #[cfg(windows)]
     fn register_isolated_changes(&self, session: &str, turn: &AgentTurnState,
-        pending: crate::tools::commands::PendingAppContainerChanges) -> Result<usize, String> {
+        pending: crate::tools::commands::PendingAppContainerLifecycle) -> Result<usize, String> {
         let turns = self.turns.lock().map_err(|_| "Agent lock poisoned")?;
         if !self.desktop_isolated_enabled || turn.cancel.load(Ordering::Acquire)
             || !turns.get(session).is_some_and(|active| std::ptr::eq(active.as_ref(), turn)) {
             return Err("Isolated execution cancelled or expired".into());
         }
-        self.isolated_reviews.register(session, pending).map(|items| items.len())
+        self.isolated_reviews.register_lifecycle(session, pending).map(|items| items.len())
             .map_err(|_| "Unable to register isolated changes".into())
     }
 
@@ -1627,13 +1627,13 @@ where
             "type": "function",
             "function": {
                 "name": "run_isolated_cmd",
-                "description": "Windows desktop only. Run a PowerShell command in a private AppContainer using copies of explicitly selected existing project files. Requires native user approval every time. Successful replacements become pending review; they are NOT applied. No project file creation/deletion is exported. Do not retry a denied command or use another tool to bypass review.",
+                "description": "Windows desktop only. Run a PowerShell command in a private AppContainer with explicitly selected project-relative files, including intended new files whose parent directories already exist. Requires native user approval every time. Creations, modifications and deletions of selected files become pending review; they are NOT applied automatically. Unlisted paths and directory changes cannot be applied. Do not retry a denied command or bypass review.",
                 "parameters": {
                     "type": "object",
                     "additionalProperties": false,
                     "properties": {
                         "command": {"type":"string","maxLength":4096,"description":"Exact PowerShell script"},
-                        "files": {"type":"array","minItems":1,"maxItems":16,"items":{"type":"string"},"description":"Explicit project-relative file paths"}
+                        "files": {"type":"array","minItems":1,"maxItems":16,"items":{"type":"string"},"description":"Exact project-relative file paths to read, create, modify or delete; include all intended new files"}
                     },
                     "required":["command","files"]
                 }
@@ -2949,7 +2949,7 @@ fn confirm_isolated_agent_execution(root: &Path, files: &[String], script: &str)
     fn escaped(value: &str) -> String { value.chars().flat_map(char::escape_default).collect() }
     let Some(root) = root.to_str() else { return false; };
     let message = format!(
-        "Run this exact PowerShell script on copies of the listed files?\n¿Ejecutar este script sobre copias de los archivos indicados?\n\nProject / Proyecto: {}\n\nFiles / Archivos:\n{}\n\nScript (escaped):\n{}\n\nOutput may be returned to the configured model. Changes require separate approval.\nLa salida puede enviarse al modelo configurado. Los cambios requieren otra aprobación.",
+        "Run this exact PowerShell script in isolation, allowing proposed creations, modifications and deletions only for the listed paths?\n¿Ejecutar este script de forma aislada y permitir propuestas de creación, modificación y eliminación solo para las rutas indicadas?\n\nProject / Proyecto: {}\n\nFiles / Archivos:\n{}\n\nScript (escaped):\n{}\n\nExisting files are copied into isolation; listed absent files may be created there. Output may be returned to the configured model. Each project change requires separate approval.\nSe copian los archivos existentes al entorno aislado; allí podrán crearse los archivos ausentes indicados. La salida puede enviarse al modelo configurado. Cada cambio del proyecto requiere otra aprobación.",
         escaped(root), files.iter().map(|name| escaped(name)).collect::<Vec<_>>().join("\n"), escaped(script));
     if message.encode_utf16().count() > 6000 { return false; }
     static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -2975,21 +2975,24 @@ async fn run_isolated_agent_command(owner: &AgentChatState, turn: &AgentTurnStat
     if request.command.is_empty() || request.command.len() > 4096 || request.files.is_empty() || request.files.len() > 16 {
         return Err("Isolated command or file count exceeds review limits.".into());
     }
-    let pending = crate::tools::commands::propose_appcontainer_project_changes(
+    let pending = crate::tools::commands::propose_appcontainer_lifecycle(
         PathBuf::from(workspace), request.files, request.command, cancel.clone(),
         confirm_isolated_agent_execution,
     ).await.map_err(|_| "Isolated execution was denied, failed or cancelled. No proposals were applied.".to_owned())?;
-    let paths = pending.changed_paths().into_iter().map(str::to_owned).collect::<Vec<_>>();
+    let paths = pending.changed_paths().into_iter().map(|path| {
+        let operation = pending.review(path).map(|(operation, _, _)| operation).unwrap_or("unknown");
+        format!("{operation}: {path}")
+    }).collect::<Vec<_>>();
     let output = format!("AppContainer exit code: {}\nstdout{}:\n{}\nstderr{}:\n{}",
         pending.output.exit_code, if pending.output.stdout_truncated { " (truncated)" } else { "" },
         truncate_chars(&String::from_utf8_lossy(&pending.output.stdout), 2000),
         if pending.output.stderr_truncated { " (truncated)" } else { "" },
         truncate_chars(&String::from_utf8_lossy(&pending.output.stderr), 2000));
     if paths.is_empty() {
-        return Ok((format!("{output}\nNo existing-file replacements proposed. Project unchanged."), false));
+        return Ok((format!("{output}\nNo selected file changes proposed. Project unchanged."), false));
     }
     let count = owner.register_isolated_changes(session, turn, pending)?;
-    Ok((format!("{} existing-file replacements pending review:\n{}\nNo changes applied. Stop and wait for the user.",
+    Ok((format!("{} isolated file changes pending review:\n{}\nNo changes applied. Stop and wait for the user.",
         count, paths.join("\n")), true))
 }
 
