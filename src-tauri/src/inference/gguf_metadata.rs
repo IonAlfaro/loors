@@ -20,6 +20,8 @@ pub(super) struct GgufMetadata {
     pub expert_used_count: Option<u64>,
     pub expert_feed_forward_length: Option<u64>,
     pub routed_expert_storage_by_layer: Option<HashMap<u64, u64>>,
+    pub split_no: Option<u64>,
+    pub split_count: Option<u64>,
     pub embedding_length: Option<u64>,
     pub head_count: Option<u64>,
     pub head_count_kv: Option<u64>,
@@ -202,7 +204,11 @@ pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
     for _ in 0..fields {
         let key = header.text()?;
         let ty = header.u32()?;
-        if key == "general.alignment" {
+        if matches!(key.as_str(), "split.no" | "split.count") {
+            if !seen.insert(key.clone()) { return None; }
+            if matches!(ty, 0 | 2 | 4 | 10) { values.insert(key, header.unsigned(ty)?); }
+            else { header.skip_value(ty)?; }
+        } else if key == "general.alignment" {
             if !seen.insert(key) { return None; }
             if ty == 4 { alignment = Some(header.u32()? as u64); }
             else { header.skip_value(ty)?; alignment = None; }
@@ -278,13 +284,21 @@ pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
         qwen_recurrent_bytes(layers, get("ssm.conv_kernel")?, get("ssm.inner_size")?,
             get("ssm.state_size")?, get("ssm.group_count")?)
     })();
+    let split_no = values.get("split.no").copied();
+    let split_count = values.get("split.count").copied();
     let routed_expert_storage_by_layer = (|| {
+        // Do not mistake a single shard for a complete model.
+        if seen.contains("split.no") || seen.contains("split.count") {
+            if split_no != Some(0) || split_count != Some(1) { return None; }
+        }
         if !matches!(architecture.as_str(), "qwen2moe" | "qwen3moe" | "qwen35moe") { return None; }
         read_expert_descriptors(&mut header, tensor_count, get("expert_count")?,
             get("embedding_length")?, get("expert_feed_forward_length")?, get("block_count")?, alignment?, len)
     })();
     Some(GgufMetadata {
         routed_expert_storage_by_layer,
+        split_no,
+        split_count,
         architecture: architecture.clone(),
         hybrid_attention_layers,
         recurrent_bytes_per_sequence,
