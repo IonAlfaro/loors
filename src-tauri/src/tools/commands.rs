@@ -18,25 +18,69 @@ pub(super) fn restrict_shell_environment(cmd: &mut Command) {
     }
 }
 
-/// Ejecuta un comando de depuración con detección de crashes.
-pub async fn run_debug_crash(workspace: &str, cmd_str: &str, timeout_sec: u64) -> String {
+// Opt-in Linux isolation. Never fall back to a host shell when requested.
+pub(super) fn shell_command(root: &std::path::Path, script: &str) -> Result<Command, String> {
+    let mode = match std::env::var("LOORS_SHELL_ISOLATION") {
+        Ok(mode) => mode,
+        Err(std::env::VarError::NotPresent) => "host".into(),
+        Err(_) => return Err("Invalid shell isolation setting".into()),
+    };
+    if mode == "linux" {
+        #[cfg(target_os = "linux")]
+        {
+            if !root.is_absolute() || root.parent().is_none() || !root.is_dir() {
+                return Err("Invalid isolated workspace".into());
+            }
+            let binary = ["/usr/bin/bwrap", "/bin/bwrap"].into_iter()
+                .find(|path| std::path::Path::new(path).is_file())
+                .ok_or("Linux shell isolation requires bubblewrap")?;
+            let mut cmd = Command::new(binary);
+            cmd.env_clear().env("PATH", "/usr/bin:/bin").env("HOME", "/tmp")
+                .env("TMPDIR", "/tmp").env("LANG", "C");
+            cmd.args(["--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
+                "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
+            for path in ["/usr", "/bin", "/lib", "/lib64"] {
+                if std::path::Path::new(path).is_dir() {
+                    cmd.args(["--ro-bind", path, path]);
+                }
+            }
+            if std::path::Path::new("/etc/ld.so.cache").is_file() {
+                cmd.args(["--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache"]);
+            }
+            cmd.arg("--bind").arg(root).arg("/workspace")
+                .args(["--chdir", "/workspace", "--", "/bin/sh", "-c", script]);
+            return Ok(cmd);
+        }
+        #[cfg(not(target_os = "linux"))]
+        return Err("Linux shell isolation is unavailable on this platform".into());
+    }
+    if mode != "host" { return Err("Invalid LOORS_SHELL_ISOLATION (host or linux)".into()); }
     let mut cmd = if cfg!(target_os = "windows") {
         let mut c = Command::new("powershell");
-        c.args(["-NoProfile", "-NonInteractive", "-Command", cmd_str]);
+        c.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+        #[cfg(target_os = "windows")]
+        c.creation_flags(0x0800_0000);
         c
     } else {
         let mut c = Command::new("sh");
-        c.args(["-c", cmd_str]);
+        c.args(["-c", script]);
         c
     };
+    restrict_shell_environment(&mut cmd);
+    cmd.current_dir(root);
+    Ok(cmd)
+}
 
+/// Ejecuta un comando de depuración con detección de crashes.
+pub async fn run_debug_crash(workspace: &str, cmd_str: &str, timeout_sec: u64) -> String {
     let root = match workspace_root(workspace).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {
         Ok(p) if p.is_dir() => p,
         _ => return "Error: invalid workspace".into(),
     };
-    restrict_shell_environment(&mut cmd);
-    cmd.current_dir(root);
-
+    let mut cmd = match shell_command(&root, cmd_str) {
+        Ok(cmd) => cmd,
+        Err(e) => return format!("Error: {e}"),
+    };
     cmd.env(
         "ASAN_OPTIONS",
         "symbolize=1:abort_on_error=1:detect_leaks=0:halt_on_error=1",
@@ -77,21 +121,14 @@ pub async fn run_differential_test(workspace: &str, cmd_a: &str, cmd_b: &str) ->
         let ws = workspace.to_string();
         let cs = command_str.to_string();
         async move {
-            let mut cmd = if cfg!(target_os = "windows") {
-                let mut c = Command::new("powershell");
-                c.args(["-NoProfile", "-NonInteractive", "-Command", &cs]);
-                c
-            } else {
-                let mut c = Command::new("sh");
-                c.args(["-c", &cs]);
-                c
-            };
             let root = match workspace_root(&ws).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {
                 Ok(p) if p.is_dir() => p,
                 _ => return (-1, String::new(), "Invalid workspace".to_string()),
             };
-            restrict_shell_environment(&mut cmd);
-            cmd.current_dir(root);
+            let mut cmd = match shell_command(&root, &cs) {
+                Ok(cmd) => cmd,
+                Err(e) => return (-1, String::new(), e),
+            };
             cmd.kill_on_drop(true);
             match tokio::time::timeout(std::time::Duration::from_secs(30), bounded_output(&mut cmd, 60)).await {
                 Ok(Ok(out)) => (
@@ -312,22 +349,13 @@ pub async fn execute_command(workspace: &str, args: &Value) -> String {
         Ok(p) if p.is_dir() => p,
         _ => return "Error: invalid workspace directory".to_string(),
     };
-    let mut cmd = if cfg!(target_os = "windows") {
-        let mut c = Command::new("powershell");
-        c.args(["-NoProfile", "-NonInteractive", "-Command", cmd_str]);
-        #[cfg(target_os = "windows")]
-        c.creation_flags(0x0800_0000);
-        c
-    } else {
-        let mut c = Command::new("sh");
-        c.args(["-c", cmd_str]);
-        c
+    let mut cmd = match shell_command(&workspace_dir, cmd_str) {
+        Ok(cmd) => cmd,
+        Err(e) => return format!("Error: {e}"),
     };
     let limit = args.get("max_output").and_then(Value::as_u64).unwrap_or(1_048_576).clamp(1, 1_048_576) as usize;
     let timeout = args.get("timeout").and_then(Value::as_u64).unwrap_or(300).clamp(1, 900);
-    restrict_shell_environment(&mut cmd);
-    cmd.current_dir(workspace_dir)
-        .stdin(std::process::Stdio::null())
+    cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
