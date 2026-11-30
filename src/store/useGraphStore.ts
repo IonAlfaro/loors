@@ -10,6 +10,7 @@ import {
 import {
   NODE_BLUEPRINTS,
   parseGgufMetadata,
+  type LocalModelFile,
   type AppMode,
   type CustomNodeDef,
   type EngineEvent,
@@ -917,8 +918,17 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
         window.dispatchEvent(new CustomEvent("loors:models-changed"));
       }
       // A vision projector is an auxiliary weight file, never a standalone LLM.
-      if (!get().activeModelPath && !parseGgufMetadata(savedPath).isMmproj) {
-        get().setActiveModelPath(savedPath);
+      if (!get().activeModelPath) {
+        // Auto-select only after discovery confirms the downloaded file is a model.
+        try {
+          const models = await invoke<LocalModelFile[]>("scan_local_models");
+          const downloaded = models.find((m) => m.path.replace(/\\/g, "/") === savedPath.replace(/\\/g, "/"));
+          if (downloaded && !parseGgufMetadata(downloaded.path, undefined, downloaded.architecture).isMmproj && !get().activeModelPath) {
+            get().setActiveModelPath(savedPath);
+          }
+        } catch {
+          // A discovery failure must not turn a completed download into an error.
+        }
       }
       return savedPath;
     } catch (err) {

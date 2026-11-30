@@ -431,7 +431,7 @@ export function ModelsModal({
   const localFamilies = useMemo(() => {
     const fams = new Set<string>();
     for (const m of localModels) {
-      fams.add(parseGgufMetadata(m.path, m.size_mb * 1024 * 1024).family);
+      fams.add(parseGgufMetadata(m.path, m.size_mb * 1024 * 1024, m.architecture).family);
     }
     return ["Todos", ...Array.from(fams)];
   }, [localModels]);
@@ -450,7 +450,7 @@ export function ModelsModal({
     >();
 
     for (const file of localModels) {
-      const meta = parseGgufMetadata(file.path, file.size_mb * 1024 * 1024);
+      const meta = parseGgufMetadata(file.path, file.size_mb * 1024 * 1024, file.architecture);
       if (familyFilter !== "Todos" && meta.family !== familyFilter) continue;
       if (
         q &&
@@ -507,6 +507,8 @@ export function ModelsModal({
   if (!open) return null;
 
   const selectModel = (modelPath: string) => {
+    const local = localModels.find((m) => m.path === modelPath);
+    if (local && parseGgufMetadata(local.path, undefined, local.architecture).isMmproj) return;
     setActiveModelPath(modelPath);
     const short = modelPath.startsWith("cloud::")
       ? modelPath.split("::").slice(1).join("/")
@@ -1168,7 +1170,7 @@ export function ModelsModal({
                     const caps = detectModelModalities(group.baseName, false);
                     const hasLocalMmproj = group.items.some(({ file }) => {
                       const parent = file.path.replace(/\\/g, "/").split("/").slice(0, -1).join("/");
-                      return localModels.some((model) => parseGgufMetadata(model.name, model.size_mb * 1024 * 1024).isMmproj &&
+                      return localModels.some((model) => parseGgufMetadata(model.name, model.size_mb * 1024 * 1024, model.architecture).isMmproj &&
                         model.path.replace(/\\/g, "/").split("/").slice(0, -1).join("/") === parent);
                     });
                     return (

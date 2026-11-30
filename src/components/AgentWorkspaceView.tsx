@@ -463,7 +463,7 @@ export function AgentWorkspaceView() {
     invoke<LocalModelFile[]>("scan_local_models")
       .then((list) => {
         const mainModels = list.filter(
-          (m) => !m.name.toLowerCase().includes("mmproj")
+          (m) => !parseGgufMetadata(m.path, undefined, m.architecture).isMmproj
         );
         setLocalModels(mainModels);
         setSession((prev) => {
@@ -659,7 +659,8 @@ export function AgentWorkspaceView() {
       session.modelPath
         ? parseGgufMetadata(
             session.modelPath,
-            activeLocalFile ? activeLocalFile.size_mb * 1024 * 1024 : undefined
+            activeLocalFile ? activeLocalFile.size_mb * 1024 * 1024 : undefined,
+            activeLocalFile?.architecture
           )
         : null,
     [session.modelPath, activeLocalFile]

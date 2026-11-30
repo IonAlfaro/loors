@@ -1,3 +1,4 @@
+import { isLocalProjector } from "../types/graph";
 import { useReactFlow } from "@xyflow/react";
 ﻿import { useEffect, useState, type CSSProperties } from "react";
 import {
@@ -371,7 +372,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
 
   useEffect(() => {
     invoke<LocalModelFile[]>("scan_local_models")
-      .then((list) => setScannedModels(list))
+      .then((list) => setScannedModels(list.filter((m) => !isLocalProjector(m))))
       .catch(() => setScannedModels([]));
     invoke<CloudProviderConfig[]>("get_cloud_providers")
       .then((list) => setCloudProviders(list))

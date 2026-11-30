@@ -100,18 +100,19 @@ export function ModelTuningModal() {
       activePath
         ? parseGgufMetadata(
             activePath,
-            currentModelInfo ? currentModelInfo.size_mb * 1024 * 1024 : undefined
+            currentModelInfo ? currentModelInfo.size_mb * 1024 * 1024 : undefined,
+            currentModelInfo?.architecture
           )
         : null,
     [activePath, currentModelInfo]
   );
 
   const mmprojFiles = useMemo(
-    () => models.filter((m) => m.name.toLowerCase().includes("mmproj")),
+    () => models.filter((m) => parseGgufMetadata(m.path, undefined, m.architecture).isMmproj),
     [models]
   );
   const mainModels = useMemo(
-    () => models.filter((m) => !parseGgufMetadata(m.path).isMmproj),
+    () => models.filter((m) => !parseGgufMetadata(m.path, undefined, m.architecture).isMmproj),
     [models]
   );
   const projectorGroups = useMemo(() => {

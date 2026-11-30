@@ -2,6 +2,10 @@ pub mod cloud;
 pub mod llama_cpp;
 mod gguf_metadata;
 
+pub(crate) fn gguf_architecture(path: &std::path::Path) -> Option<String> {
+    gguf_metadata::read_metadata(path).map(|m| m.architecture)
+}
+
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

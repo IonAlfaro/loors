@@ -58,6 +58,7 @@ pub struct LocalModelFile {
     pub name: String,
     pub path: String,
     pub size_mb: u64,
+    pub architecture: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -375,6 +376,7 @@ fn collect_gguf(
                 name,
                 path: strip_windows_verbatim_prefix(&canon),
                 size_mb,
+                architecture: inference::gguf_architecture(&path),
             });
         }
     }

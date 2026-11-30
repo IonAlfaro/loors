@@ -186,10 +186,15 @@ export interface SwarmBoardLiveMessage {
   timestamp: string;
 }
 
+export function isLocalProjector(file: LocalModelFile): boolean {
+  return parseGgufMetadata(file.path, undefined, file.architecture).isMmproj;
+}
+
 export interface LocalModelFile {
   name: string;
   path: string;
   size_mb: number;
+  architecture?: string | null;
 }
 
 export interface ModelDownloadEvent {
@@ -1540,7 +1545,8 @@ export interface ParsedGgufMeta {
 
 export function parseGgufMetadata(
   filenameOrPath: string,
-  sizeBytes?: number
+  sizeBytes?: number,
+  architecture?: string | null
 ): ParsedGgufMeta {
   const norm = filenameOrPath.replace(/\\/g, "/");
   const lowerPath = norm.toLowerCase();
@@ -1558,7 +1564,7 @@ export function parseGgufMetadata(
   let stem = filename.replace(/\.gguf$/i, "");
   stem = stem.replace(/-\d{5}-of-\d{5}$/i, "");
 
-  const isMmproj = /mmproj/i.test(stem);
+  const isMmproj = architecture != null ? architecture === "clip" : /mmproj/i.test(stem);
 
   const quantRegex =
     /(?:^|[-._])((?:UD-)?(?:IQ[1-4]_[A-Z0-9_]+|Q[2-8](?:_[A-Z0-9]+)*|BF16|F16|FP16|F32|MXFP4(?:_MOE)?))$/i;
