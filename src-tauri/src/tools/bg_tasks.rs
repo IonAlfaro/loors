@@ -66,6 +66,8 @@ pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<
     if map.len() >= 32 { return Err("Background task limit reached".into()); }
     
     let mut cmd = super::commands::shell_command(&root, trimmed)?;
+    #[cfg(target_os = "linux")]
+    let scope = super::commands::LinuxScopeGuard::for_command(&cmd);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
     cmd.process_group(0);
@@ -93,6 +95,8 @@ pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<
     tokio::spawn(async move {
         #[cfg(windows)]
         let _job = job;
+        #[cfg(target_os = "linux")]
+        let _scope = scope;
         tokio::select! {
             status = child.wait() => {
                 if let Ok(st) = status {
@@ -105,7 +109,7 @@ pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<
             _ = tokio::time::sleep(Duration::from_secs(3600)) => {},
         }
         #[cfg(unix)]
-        if pid != 0 {
+        if child.id().is_some() && pid != 0 {
             let _ = tokio::process::Command::new("/bin/kill").args(["-KILL", "--", &format!("-{pid}")]).status().await;
         }
         #[cfg(windows)]
