@@ -179,13 +179,39 @@ impl Drop for ContainerCleanup {
             // Cleanup must survive cancellation of the async caller.
             let _ = std::thread::Builder::new().name("loors-docker-cleanup".into()).spawn(move || {
                 let _ = std::process::Command::new("docker")
-                    .args(["rm", "-f", &name])
+                    .args(["rm", "-f", "-v", &name])
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
                     .status();
             });
         }
+    }
+}
+
+// Docker --mount has a CSV-like grammar: reject ambiguous source paths.
+fn docker_workspace_mount(path: &std::path::Path) -> Result<String, String> {
+    let source = path.to_str().ok_or("Workspace path is not valid UTF-8")?;
+    if !path.is_absolute() || path.parent().is_none()
+        || source.chars().any(|c| c == ',' || c == '"' || c.is_control()) {
+        return Err("Unsafe Docker workspace mount path".into());
+    }
+    Ok(format!("type=bind,source={source},target=/workspace,readonly"))
+}
+
+#[cfg(test)]
+mod docker_mount_tests {
+    use super::docker_workspace_mount;
+    use std::path::Path;
+
+    #[test]
+    fn rejects_relative_and_ambiguous_mounts() {
+        assert!(docker_workspace_mount(Path::new("relative")).is_err());
+        let root = if cfg!(windows) { Path::new("C:\\") } else { Path::new("/") };
+        assert!(docker_workspace_mount(root).is_err());
+        assert!(docker_workspace_mount(&root.join("project,readonly=false")).is_err());
+        let valid = docker_workspace_mount(&root.join("project with spaces")).unwrap();
+        assert!(valid.ends_with(",target=/workspace,readonly"));
     }
 }
 
@@ -200,18 +226,34 @@ pub async fn run_docker_exec(workspace: &str, image: &str, command_str: &str) ->
     let mut random = [0u8; 16];
     if getrandom::fill(&mut random).is_err() { return "Error: cannot generate container identifier".into(); }
     let name = format!("loors-{}", hex::encode(random));
-    let mount = format!("{}:/workspace", ws.to_string_lossy());
+    let mount = match docker_workspace_mount(&ws) {
+        Ok(mount) => mount,
+        Err(e) => return format!("Error: {e}"),
+    };
+    // Run without root privileges, even if the image declares USER root.
+    #[cfg(unix)]
+    let user = {
+        use std::os::unix::fs::MetadataExt;
+        match std::fs::metadata(&ws) {
+            Ok(meta) if meta.uid() != 0 && meta.gid() != 0 => format!("{}:{}", meta.uid(), meta.gid()),
+            _ => "65534:65534".to_string(),
+        }
+    };
+    #[cfg(not(unix))]
+    let user = "65534:65534".to_string();
     let mut cmd = Command::new("docker");
     cmd.args(["run", "--rm", "--name", &name, "--network", "none",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        "--user", &user, "--pull", "never",
         "--memory", "512m", "--cpus", "1", "--pids-limit", "128",
-        "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m",
-        "-v", &mount, "-w", "/workspace", image, "sh", "-c", command_str]);
+        "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=64m",
+        "--mount", &mount, "-w", "/workspace", "--entrypoint", "/bin/sh",
+        image, "-c", command_str]);
     let mut cleanup_guard = ContainerCleanup(Some(name.clone()));
     let result = bounded_output(&mut cmd, 120).await;
     if result.is_err() {
         let mut cleanup = Command::new("docker");
-        cleanup.args(["rm", "-f", &name]);
+        cleanup.args(["rm", "-f", "-v", &name]);
         if matches!(bounded_output(&mut cleanup, 15).await, Ok(out) if out.status.success()) {
             cleanup_guard.0 = None;
         }
