@@ -908,6 +908,10 @@ mod broker_workspace {
     }
 
     impl LifecycleSnapshot {
+        pub(super) fn paths(&self) -> Vec<&str> {
+            self.entries.iter().map(|(relative, _)| relative.as_str()).collect()
+        }
+
         fn validate(&self) -> io::Result<()> {
             let paths: Vec<_> = self.entries.iter().map(|(relative, bytes)| ApprovedFile {
                 relative, bytes: bytes.as_deref().unwrap_or(&[]),
@@ -4200,6 +4204,8 @@ mod windows_appcontainer {
     pub(super) struct ContainedProcess {
         job: Option<super::WindowsJob>,
         process: OwnedHandle,
+        // Drop the pinned directory before Profile removes its workspace.
+        pinned_workspace: Option<std::fs::File>,
         _profile: Profile,
         workspace: Option<std::path::PathBuf>,
         stdio: CapturedStdio,
@@ -4226,6 +4232,20 @@ mod windows_appcontainer {
             let workspace = profile.private_workspace()?;
             super::broker_workspace::stage(&workspace, files)?;
             // Record the resolved root before untrusted code can run.
+            let verified_root = workspace.canonicalize()?;
+            Self::launch_with_profile(profile, executable, command_line, &workspace, Some(verified_root))
+        }
+
+        // Lifecycle-aware native execution remains internal until the
+        // new operation has its own supervisor and recovery workflow.
+        pub(super) fn launch_with_lifecycle(
+            executable: &std::path::Path,
+            command_line: &str,
+            snapshot: &super::broker_workspace::LifecycleSnapshot,
+        ) -> io::Result<Self> {
+            let profile = Profile::create()?;
+            let workspace = profile.private_workspace()?;
+            super::broker_workspace::stage_lifecycle(&workspace, snapshot)?;
             let verified_root = workspace.canonicalize()?;
             Self::launch_with_profile(profile, executable, command_line, &workspace, Some(verified_root))
         }
@@ -4257,6 +4277,8 @@ mod windows_appcontainer {
             let app = wide(executable.as_os_str())?;
             let cwd = wide(directory.as_os_str())?;
             let mut line = wide(std::ffi::OsStr::new(command_line))?;
+            let pinned_workspace = workspace.as_deref()
+                .map(super::broker_workspace::open_native_directory).transpose()?;
             let job = super::WindowsJob::new()?;
             let (child_stdio, stdio) = ChildStdio::create()?;
             // Persist uncertainty BEFORE creation. Even with atomic job
@@ -4316,7 +4338,7 @@ mod windows_appcontainer {
                 profile.cleanup_safe = terminate_and_drain_job(&job);
                 return Err(io::Error::other("Unexpected AppContainer thread suspension state"));
             }
-            Ok(Self { job: Some(job), process, _profile: profile, workspace, stdio })
+            Ok(Self { job: Some(job), process, pinned_workspace, _profile: profile, workspace, stdio })
         }
 
         // Drain both streams fairly, even after their individual caps are
@@ -4337,11 +4359,31 @@ mod windows_appcontainer {
                 return Err(io::Error::other("Cannot export unsuccessful AppContainer execution"));
             }
             let root = self.workspace.as_deref().ok_or_else(|| io::Error::other("Missing private workspace"))?;
+            let pinned = self.pinned_workspace.as_ref()
+                .ok_or_else(|| io::Error::other("Missing pinned private workspace"))?;
+            super::broker_workspace::verify_native_handle(pinned, root, true)?;
             let approved = original.files();
             let names: Vec<_> = approved.iter().map(|file| file.relative).collect();
             let modified = super::broker_workspace::read_verified_root(root, &names)?;
             let proposals = super::broker_workspace::propose(original, modified)?;
             Ok((output, proposals))
+        }
+
+        pub(super) fn capture_lifecycle_changes(
+            mut self, timeout: std::time::Duration,
+            original: &super::broker_workspace::LifecycleSnapshot,
+        ) -> io::Result<(CapturedOutput, Vec<super::broker_workspace::LifecycleChange>)> {
+            let output = self.capture_inner(timeout)?;
+            if output.exit_code != 0 || !self._profile.cleanup_safe || self.job.is_some() {
+                return Err(io::Error::other("Cannot export unsuccessful lifecycle execution"));
+            }
+            let root = self.workspace.as_deref()
+                .ok_or_else(|| io::Error::other("Missing private workspace"))?;
+            let pinned = self.pinned_workspace.as_ref()
+                .ok_or_else(|| io::Error::other("Missing pinned private workspace"))?;
+            super::broker_workspace::verify_native_handle(pinned, root, true)?;
+            let modified = super::broker_workspace::read_lifecycle_root(root, &original.paths(), true)?;
+            Ok((output, original.changes(modified)?))
         }
 
         fn capture_inner(&mut self, timeout: std::time::Duration) -> io::Result<CapturedOutput> {
@@ -4445,6 +4487,31 @@ mod windows_appcontainer {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        #[ignore = "requires a Windows user profile with AppContainer support"]
+        fn native_lifecycle_execution_exports_only_explicitly_selected_paths() {
+            use super::super::broker_workspace::{read_lifecycle_root, LifecycleChange};
+            let project = tempfile::tempdir().unwrap();
+            let root = project.path().canonicalize().unwrap();
+            std::fs::write(root.join("remove.txt"), b"keep original").unwrap();
+            std::fs::write(root.join("replace.txt"), b"old").unwrap();
+            let original = read_lifecycle_root(&root, &["remove.txt", "replace.txt", "create.txt"], true).unwrap();
+            let cmd = native_powershell().unwrap().parent().unwrap().parent().unwrap().parent().unwrap().join("cmd.exe");
+            let child = ContainedProcess::launch_with_lifecycle(&cmd,
+                "cmd.exe /d /c del remove.txt && echo updated>replace.txt && type nul>create.txt && echo ignored>unapproved.txt",
+                &original).unwrap();
+            let (output, changes) = child.capture_lifecycle_changes(std::time::Duration::from_secs(15), &original).unwrap();
+            assert_eq!(output.exit_code, 0);
+            assert_eq!(changes.len(), 3);
+            assert!(matches!(&changes[0], LifecycleChange::Delete { relative, .. } if relative == "remove.txt"));
+            assert!(matches!(&changes[1], LifecycleChange::Replace { relative, bytes, .. } if relative == "replace.txt" && bytes == b"updated\r\n"));
+            assert!(matches!(&changes[2], LifecycleChange::Create { relative, bytes } if relative == "create.txt" && bytes.is_empty()));
+            assert_eq!(std::fs::read(root.join("remove.txt")).unwrap(), b"keep original");
+            assert_eq!(std::fs::read(root.join("replace.txt")).unwrap(), b"old");
+            assert!(!root.join("create.txt").exists());
+            assert!(!root.join("unapproved.txt").exists());
+        }
 
         #[test]
         #[ignore = "requires a Windows user profile with AppContainer support"]
