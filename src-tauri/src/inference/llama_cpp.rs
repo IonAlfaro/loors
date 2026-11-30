@@ -379,6 +379,34 @@ async fn bounded_http_error(mut response: reqwest::Response) -> String {
     message
 }
 
+// An idle listener must fail three consecutive probes before being retired.
+// Busy periods reset the streak and defer probing, so slow inference is not
+// mistaken for an unhealthy idle server.
+struct IdleRuntimeWatchdog {
+    failures: u8,
+    next_probe: tokio::time::Instant,
+}
+
+impl IdleRuntimeWatchdog {
+    const INTERVAL: Duration = Duration::from_secs(15);
+
+    fn new() -> Self {
+        Self { failures: 0, next_probe: tokio::time::Instant::now() + Self::INTERVAL }
+    }
+    fn busy(&mut self) {
+        self.failures = 0;
+        self.next_probe = tokio::time::Instant::now() + Self::INTERVAL;
+    }
+    fn probe_due(&self) -> bool {
+        tokio::time::Instant::now() >= self.next_probe
+    }
+    fn record_probe(&mut self, responsive: bool) -> bool {
+        self.next_probe = tokio::time::Instant::now() + Self::INTERVAL;
+        self.failures = if responsive { 0 } else { self.failures.saturating_add(1) };
+        self.failures >= 3
+    }
+}
+
 impl LlamaCppManager {
     pub fn new() -> Self {
         Self::default()
@@ -798,7 +826,10 @@ impl LlamaCppManager {
     // Its identity check prevents an old child from clearing a newer runtime.
     fn monitor_runtime(&self, identity: Arc<()>) {
         let active = Arc::downgrade(&self.active);
+        let leases = Arc::downgrade(&self.leases);
+        let admission = Arc::downgrade(&self.admission);
         tokio::spawn(async move {
+            let mut watchdog = IdleRuntimeWatchdog::new();
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 let Some(active) = active.upgrade() else { break; };
@@ -812,6 +843,44 @@ impl LlamaCppManager {
                         format!("llama-server exited unexpectedly: {status}"));
                     break;
                 }
+                let port = runtime.port;
+                drop(guard);
+
+                let Some(leases) = leases.upgrade() else { break; };
+                let Some(admission) = admission.upgrade() else { break; };
+                // Preserve the normal lock order. Never interrupt a generation
+                // or delay an already queued model switch to run a health probe.
+                let Ok(_admission) = admission.try_lock() else {
+                    watchdog.busy();
+                    continue;
+                };
+                let Ok(_idle) = leases.try_write() else {
+                    watchdog.busy();
+                    continue;
+                };
+                if !watchdog.probe_due() { continue; }
+                let Ok(client) = local_client() else { continue; };
+                // Any HTTP response proves the listener is responsive; a 503
+                // may indicate server work continuing after request cancellation.
+                let responsive = client.get(format!("http://127.0.0.1:{port}/health"))
+                    .timeout(Duration::from_secs(2)).send().await.is_ok();
+                if !watchdog.record_probe(responsive) { continue; }
+
+                let mut guard = active.lock().await;
+                let Some(runtime) = guard.as_mut() else { break; };
+                if !Arc::ptr_eq(&runtime.identity, &identity) { break; }
+                let name = short_model_name(&runtime.config.model_path);
+                // Still holding the idle lease; no new request can enter
+                // between the failed probe and the termination.
+                if runtime.child.kill().await.is_err()
+                    && !matches!(runtime.child.try_wait(), Ok(Some(_))) {
+                    watchdog.busy();
+                    continue;
+                }
+                *guard = None;
+                emit_load_progress("crashed", &name, None,
+                    "llama-server did not respond to three idle health probes; the model will load again on the next request.");
+                break;
             }
         });
     }
@@ -1256,6 +1325,21 @@ mod tests {
         let legacy = parse_runtime_capabilities("--n-gpu-layers N\n--fit-ctx N");
         assert_eq!(gpu_layer_args(-2, &legacy).unwrap(), vec!["--n-gpu-layers", "-1"]);
         assert!(gpu_layer_args(-3, &caps).is_err());
+    }
+
+    #[tokio::test]
+    async fn idle_watchdog_requires_consecutive_failures_and_resets_when_busy() {
+        let mut watchdog = IdleRuntimeWatchdog::new();
+        assert!(!watchdog.probe_due());
+        assert!(!watchdog.record_probe(false));
+        assert!(!watchdog.record_probe(false));
+        watchdog.busy();
+        assert!(!watchdog.probe_due());
+        assert!(!watchdog.record_probe(false));
+        assert!(!watchdog.record_probe(true));
+        assert!(!watchdog.record_probe(false));
+        assert!(!watchdog.record_probe(false));
+        assert!(watchdog.record_probe(false));
     }
 
     #[test]
