@@ -904,6 +904,8 @@ export function AgentWorkspaceView() {
         setError(locale === "es" ? "Espera a que termine la respuesta para guardar los cambios." : "Wait for the response to finish before saving changes.");
         return;
       }
+      const previous = sessionRef.current;
+      const previousCompleted = completedTurns.current.get(next.id);
       if (activeSessionIdRef.current === next.id) {
         sessionRef.current = next;
         setSession(next);
@@ -913,7 +915,17 @@ export function AgentWorkspaceView() {
         await invoke("save_agent_session", { session: next });
         refreshSessions();
       } catch (err) {
-        if (activeSessionIdRef.current === next.id) setError(String(err));
+        // Do not roll back a newer edit or a turn that started meanwhile.
+        if (completedTurns.current.get(next.id) === next && previousCompleted) {
+          completedTurns.current.set(next.id, previousCompleted);
+        }
+        if (activeSessionIdRef.current === next.id) {
+          if (sessionRef.current === next && previous.id === next.id && !runningTurns.current.has(next.id)) {
+            sessionRef.current = previous;
+            setSession(previous);
+          }
+          setError(String(err));
+        }
       }
     },
     [locale, refreshSessions]
