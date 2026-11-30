@@ -656,11 +656,6 @@ pub(crate) fn resolve_load_config_from_profile(
     (load_cfg, profile)
 }
 
-pub fn compute_auto_context_size(model_path: &str) -> u32 {
-    let profile = load_model_profile_from(&profiles_file_path(), model_path);
-    compute_auto_context_size_for_cache(model_path, &profile.cache_type_k, &profile.cache_type_v)
-}
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelMemoryEstimate {
@@ -771,14 +766,6 @@ pub struct ChatResponse {
     pub content: String,
     pub tool_calls: Vec<ToolCall>,
     pub finish_reason: Option<String>,
-}
-
-// HTTP chunks can split UTF-8 code points, so decode only complete SSE lines.
-fn take_sse_line(buffer: &mut Vec<u8>) -> Option<String> {
-    let pos = buffer.iter().position(|&byte| byte == b'\n')?;
-    let line = String::from_utf8_lossy(&buffer[..=pos]).into_owned();
-    buffer.drain(..=pos);
-    Some(line)
 }
 
 #[cfg(test)]
