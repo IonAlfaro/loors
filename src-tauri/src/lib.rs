@@ -1186,8 +1186,9 @@ fn load_agent_session(id: String) -> Result<AgentSession, String> {
 }
 
 #[tauri::command]
-fn save_agent_session(session: AgentSession, agent_state: State<'_, AgentChatState>) -> Result<(), String> {
-    agent_state.with_idle_session(&session.id, || {
+fn save_agent_session(mut session: AgentSession, agent_state: State<'_, AgentChatState>) -> Result<AgentSession, String> {
+    let id = session.id.clone();
+    agent_state.with_idle_session(&id, || {
         // Ordinary history saves must not discard a valid review. A change
         // of workspace or permission policy must invalidate it.
         let dir = sessions_dir();
@@ -1207,7 +1208,8 @@ fn save_agent_session(session: AgentSession, agent_state: State<'_, AgentChatSta
         if invalidate {
             agent_state.invalidate_isolated_reviews(&session.id);
         }
-        save_session_in(&sessions_dir(), &session)
+        save_session_in(&sessions_dir(), &mut session)?;
+        Ok(session)
     })
 }
 

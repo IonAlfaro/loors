@@ -153,6 +153,8 @@ pub struct AgentSession {
     pub execution_checkpoint: Option<serde_json::Value>,
     #[serde(default)]
     pub updated_at: u64,
+    #[serde(default)]
+    pub revision: u64,
 }
 
 fn default_true() -> bool {
@@ -563,17 +565,21 @@ pub fn load_session_in(dir: &Path, id: &str) -> Result<AgentSession, String> {
     read_session_file(&session_file_path(dir, id)?)
 }
 
-pub fn save_session_in(dir: &Path, session: &AgentSession) -> Result<(), String> {
+pub fn save_session_in(dir: &Path, session: &mut AgentSession) -> Result<(), String> {
     use std::io::Write;
     let p = session_file_path(dir, &session.id)?;
     fs::create_dir_all(dir).map_err(|_| "Cannot create session directory")?;
     match fs::symlink_metadata(&p) {
         Ok(meta) if !meta.is_file() => return Err("Invalid session destination".into()),
-        Ok(_) => {},
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
-        Err(_) => return Err("Cannot inspect session destination".into()),
+        Ok(_) => {
+            if read_session_file(&p)?.revision != session.revision { return Err("Session changed; reload before saving.".into()); }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && session.revision == 0 => {},
+        Err(_) => return Err("Cannot inspect session destination or session was deleted".into()),
     }
-    let json = serde_json::to_vec(session).map_err(|_| "Session serialization failed")?;
+    let mut next = session.clone();
+    next.revision = session.revision.checked_add(1).ok_or("Session revision exhausted")?;
+    let json = serde_json::to_vec(&next).map_err(|_| "Session serialization failed")?;
     if json.len() > MAX_SESSION_BYTES { return Err("Session exceeds size limit".into()); }
     let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| "Cannot create temporary session file")?;
     #[cfg(unix)]
@@ -583,6 +589,7 @@ pub fn save_session_in(dir: &Path, session: &AgentSession) -> Result<(), String>
     }
     tmp.write_all(&json).and_then(|_| tmp.as_file().sync_all()).map_err(|_| "Session write failed")?;
     tmp.persist(&p).map_err(|_| "Session replacement failed")?;
+    session.revision = next.revision;
     // The file contents are synced above; on Unix also persist the directory
     // entry created by the atomic rename.
     #[cfg(unix)]
@@ -1173,7 +1180,7 @@ where
     match fs::symlink_metadata(&history_path) {
         Ok(_) => {
             let saved = read_session_file(&history_path)?;
-            if saved.updated_at > session.updated_at || saved.messages.len() > session.messages.len() {
+            if saved.revision != session.revision || saved.updated_at > session.updated_at || saved.messages.len() > session.messages.len() {
                 return Err("Conversation history changed. Reload the session before continuing.".into());
             }
         }
@@ -1292,7 +1299,7 @@ where
     }
 
     session.updated_at = now_epoch_secs();
-    save_session_in(&dir, &session)?;
+    save_session_in(&dir, &mut session)?;
 
     #[cfg(windows)]
     let owner_state = state;
@@ -2939,7 +2946,7 @@ where
                 }
             }
             session.updated_at = now_epoch_secs();
-            save_session_in(&dir, &session)?;
+            save_session_in(&dir, &mut session)?;
 
             emit(AgentChatEvent::ToolFinished {
                 session_id: session.id.clone(),
@@ -3027,7 +3034,7 @@ where
         }));
     }
     session.updated_at = now_epoch_secs();
-    save_session_in(&dir, &session)?;
+    save_session_in(&dir, &mut session)?;
 
     emit(AgentChatEvent::TurnFinished {
         session_id: session.id.clone(),
@@ -4407,7 +4414,7 @@ pub fn undo_tool_call_in_dir(
 
     call.undone = true;
     session.updated_at = now_epoch_secs();
-    save_session_in(dir, &session)?;
+    save_session_in(dir, &mut session)?;
     Ok(session)
 }
 
@@ -4530,7 +4537,7 @@ mod tests {
         // Simulate modification
         fs::write(&target, "estado roto\n").unwrap();
 
-        let sess = AgentSession {
+        let mut sess = AgentSession {
             id: "s1".to_string(),
             title: "Test".to_string(),
             workspace: ws_dir.to_string_lossy().to_string(),
@@ -4549,6 +4556,7 @@ mod tests {
             allowed_session_tools: Vec::new(),
             pinned: false,
             updated_at: 1,
+            revision: 0,
             execution_checkpoint: None,
             messages: vec![AgentChatMessage {
                 id: "m1".to_string(),
@@ -4583,7 +4591,7 @@ mod tests {
             }],
         };
 
-        save_session_in(&sess_dir, &sess).unwrap();
+        save_session_in(&sess_dir, &mut sess).unwrap();
         fs::write(&target, "new user edit").unwrap();
         assert!(undo_tool_call_in_dir(&sess_dir, "s1", "m1", "c1").is_err());
         assert_eq!(fs::read_to_string(&target).unwrap(), "new user edit");

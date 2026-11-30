@@ -912,7 +912,9 @@ export function AgentWorkspaceView() {
       }
       if (completedTurns.current.has(next.id)) completedTurns.current.set(next.id, next);
       try {
-        await invoke("save_agent_session", { session: next });
+        const saved = await invoke<AgentSession>("save_agent_session", { session: next });
+        if (sessionRef.current === next) { sessionRef.current = saved; setSession(saved); }
+        if (completedTurns.current.get(next.id) === next) completedTurns.current.set(next.id, saved);
         refreshSessions();
       } catch (err) {
         // Do not roll back a newer edit or a turn that started meanwhile.
@@ -1060,9 +1062,9 @@ export function AgentWorkspaceView() {
           ? session
           : await invoke<AgentSession>("load_agent_session", { id });
       const updated: AgentSession = { ...target, pinned: !target.pinned };
-      await invoke("save_agent_session", { session: updated });
+      const saved = await invoke<AgentSession>("save_agent_session", { session: updated });
       if (id === activeSessionIdRef.current) {
-        showSession(updated);
+        showSession(saved);
       }
       refreshSessions();
     } catch (err) {
@@ -1086,8 +1088,8 @@ export function AgentWorkspaceView() {
           ? session
           : await invoke<AgentSession>("load_agent_session", { id });
       const updated: AgentSession = { ...target, title: trimmed };
-      await invoke("save_agent_session", { session: updated });
-      if (id === activeSessionIdRef.current) showSession(updated);
+      const saved = await invoke<AgentSession>("save_agent_session", { session: updated });
+      if (id === activeSessionIdRef.current) showSession(saved);
       refreshSessions();
     } catch (err) {
       setError(String(err));

@@ -397,6 +397,7 @@ export interface AgentSession {
   allowedSessionTools: string[];
   messages: AgentChatMessage[];
   executionCheckpoint?: unknown;
+  revision?: number;
   updatedAt: number;
 }
 
