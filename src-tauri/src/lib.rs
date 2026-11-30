@@ -758,13 +758,15 @@ fn get_app_version() -> String {
 }
 
 #[tauri::command]
-fn get_mcp_servers() -> Vec<SavedMcpServer> {
-    mcp::public_mcp_servers()
+async fn get_mcp_servers() -> Result<Vec<SavedMcpServer>, String> {
+    tokio::task::spawn_blocking(mcp::public_mcp_servers)
+        .await.map_err(|_| "MCP configuration worker failed".to_string())
 }
 
 #[tauri::command]
-fn save_mcp_servers(servers: Vec<SavedMcpServer>) -> Result<(), String> {
-    mcp::save_public_mcp_servers(&servers)
+async fn save_mcp_servers(servers: Vec<SavedMcpServer>) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || mcp::save_public_mcp_servers(&servers))
+        .await.map_err(|_| "MCP configuration worker failed".to_string())?
 }
 
 #[tauri::command]
