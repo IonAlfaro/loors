@@ -848,6 +848,7 @@ async fn fetch_cloud_provider_models(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn architect_chat(
     app: AppHandle,
     engine: State<'_, EngineManager>,
@@ -1240,6 +1241,7 @@ async fn delete_agent_session(id: String, agent_state: State<'_, AgentChatState>
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn run_agent_turn(
     app: AppHandle,
     engine: State<'_, EngineManager>,

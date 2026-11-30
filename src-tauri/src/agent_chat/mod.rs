@@ -32,18 +32,15 @@ use tokio::sync::oneshot;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum PermissionMode {
     ReadOnly,
+    #[default]
     Ask,
     AutoReview,
     FullAuto,
 }
 
-impl Default for PermissionMode {
-    fn default() -> Self {
-        Self::Ask
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -925,7 +922,7 @@ fn read_session_storage_with_key(path: &Path, backup: bool, cache: &mut SessionR
         }
         // Only a successfully decrypted, filename-bound primary may
         // advance a missing or lagging anchor. Backup reads never do.
-        if authenticated && native_anchor.as_ref().map_or(true, |a| a.revision < session.revision) {
+        if authenticated && native_anchor.as_ref().is_none_or(|a| a.revision < session.revision) {
             cache.pending_anchor = Some(storage_crypto::RevisionAnchor {
                 revision: session.revision, digest,
             });
@@ -1757,7 +1754,7 @@ fn truncate_chars(s: &str, max: usize) -> String {
         s.to_string()
     } else {
         let p: String = s.chars().take(max).collect();
-        format!("{p}â€¦")
+        format!("{p}…")
     }
 }
 
@@ -2119,6 +2116,7 @@ fn isolated_text_references_reject_external_and_hidden_files() {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run_agent_turn<F>(
     llama: &LlamaCppManager,
     binary_path: String,
@@ -2135,6 +2133,7 @@ where
     run_agent_turn_with_retry(llama, binary_path, state, session, user_prompt, override_ctx, attachments, None, false, emit).await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run_agent_turn_with_retry<F>(
     llama: &LlamaCppManager,
     binary_path: String,
@@ -2343,8 +2342,7 @@ where
         let ctx = crate::inference::cloud::local_api_context(override_ctx, profile.context_size);
         (ctx, true, profile, None)
     } else if is_cloud {
-        let mut prof = crate::inference::ModelTuningProfile::default();
-        prof.max_tokens = 0;
+        let prof = crate::inference::ModelTuningProfile { max_tokens: 0, ..Default::default() };
         (128_000u32, true, prof, None)
     } else {
         let (load_cfg, profile) = resolve_load_config_with_profile(
@@ -2434,23 +2432,23 @@ where
         )
     } else if has_workspace {
         format!(
-            "Eres el Agente de IngenierÃ­a de Loors trabajando directamente sobre el proyecto del usuario.\n\
+            "Eres el Agente de Ingeniería de Loors trabajando directamente sobre el proyecto del usuario.\n\
              Workspace activo: `{}`\n\
              Modo de permisos: {:?}\n\n\
              REGLAS DE TRABAJO:\n\
              - Verifica siempre leyendo archivos reales antes de afirmar comportamientos o rutas.\n\
              - Si el usuario menciona un documento (.pdf, .docx, .xlsx, .csv, .pptx, .epub), usa `read_file` directamente.\n\
-             - Si te piden buscar en internet precios, productos, noticias o navegar por una web, usa `browser_action` (por ejemplo `action: \"goto\"` a `https://duckduckgo.com/?q=...` o `https://www.google.com/search?q=...` o a la tienda/web objetivo, seguido de `snapshot` / `click` / `type` / `scroll`) para que el usuario vea en tiempo real tu navegaciÃ³n y clics en el panel Navegador de la derecha. TambiÃ©n puedes complementar con `web_search` o `fetch_url`.\n\
-             - Responde en espaÃ±ol claro, conciso y con rutas/lÃ­neas o enlaces verificados.",
+             - Si te piden buscar en internet precios, productos, noticias o navegar por una web, usa `browser_action` (por ejemplo `action: \"goto\"` a `https://duckduckgo.com/?q=...` o `https://www.google.com/search?q=...` o a la tienda/web objetivo, seguido de `snapshot` / `click` / `type` / `scroll`) para que el usuario vea en tiempo real tu navegación y clics en el panel Navegador de la derecha. También puedes complementar con `web_search` o `fetch_url`.\n\
+             - Responde en español claro, conciso y con rutas/líneas o enlaces verificados.",
             session.workspace, session.permission_mode
         )
     } else {
-        "Eres el Agente de Loors en una conversaciÃ³n libre (sin proyecto enlazado).\n\
+        "Eres el Agente de Loors en una conversación libre (sin proyecto enlazado).\n\
          REGLAS DE TRABAJO:\n\
-         - Ayuda directamente con preguntas, anÃ¡lisis, redacciÃ³n, programaciÃ³n, documentos adjuntos o bÃºsqueda en internet.\n\
-         - Si el usuario te pide buscar informaciÃ³n actual, precios, noticias o navegar por una web, usa `browser_action`, `web_search` o `fetch_url`.\n\
-         - Si el usuario adjunta archivos o imÃ¡genes, analÃ­zalos directamente.\n\
-         - Responde en espaÃ±ol claro y conciso."
+         - Ayuda directamente con preguntas, análisis, redacción, programación, documentos adjuntos o búsqueda en internet.\n\
+         - Si el usuario te pide buscar información actual, precios, noticias o navegar por una web, usa `browser_action`, `web_search` o `fetch_url`.\n\
+         - Si el usuario adjunta archivos o imágenes, analízalos directamente.\n\
+         - Responde en español claro y conciso."
             .to_string()
     };
 
@@ -2505,7 +2503,7 @@ where
             }
             let tree = build_knowledge_tree(&idx, None, 2800);
             system_prompt.push_str(&format!(
-                "\n\n## MAPA DEL REPOSITORIO ({} archivos indexados Â· herramientas `search_knowledge` y `knowledge_tree` activas)\n{}",
+                "\n\n## MAPA DEL REPOSITORIO ({} archivos indexados · herramientas `search_knowledge` y `knowledge_tree` activas)\n{}",
                 stats.total_files, tree
             ));
             rag_index = Some(idx);
@@ -2620,7 +2618,7 @@ where
                 if is_image_attachment(att) {
                     if has_mmproj {
                         img_paths.push(att.clone());
-                        txt.push_str(&format!("\n\n[Imagen adjunta para visiÃ³n: `{fname}` ({att})]"));
+                        txt.push_str(&format!("\n\n[Imagen adjunta para visión: `{fname}` ({att})]"));
                     } else {
                         txt.push_str(&format!(
                             "\n\n[Imagen adjunta: `{fname}` ({att}). Nota: no hay proyector multimodal mmproj configurado en el modelo actual.]"
@@ -2747,12 +2745,12 @@ where
             "type": "function",
             "function": {
                 "name": "search_knowledge",
-                "description": "Busca fragmentos de cÃ³digo o documentaciÃ³n en el Ã­ndice RAG local (BM25).",
+                "description": "Busca fragmentos de código o documentación en el índice RAG local (BM25).",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "query": { "type": "string", "description": "Consulta tÃ©cnica, sÃ­mbolo o concepto" },
-                        "top_k": { "type": "integer", "description": "MÃ¡ximo de fragmentos (por defecto 5)" }
+                        "query": { "type": "string", "description": "Consulta técnica, símbolo o concepto" },
+                        "top_k": { "type": "integer", "description": "Máximo de fragmentos (por defecto 5)" }
                     },
                     "required": ["query"]
                 }
@@ -2762,7 +2760,7 @@ where
             "type": "function",
             "function": {
                 "name": "knowledge_tree",
-                "description": "Devuelve el Ã¡rbol de conocimiento (archivos y sÃ­mbolos) del repo o subcarpeta.",
+                "description": "Devuelve el árbol de conocimiento (archivos y símbolos) del repo o subcarpeta.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -3090,7 +3088,7 @@ where
     } else {
         compaction_threshold(context_size, target_compact_tokens)
     };
-    tool_defs.retain(|tool| tool["function"]["name"].as_str().map_or(false, |name|
+    tool_defs.retain(|tool| tool["function"]["name"].as_str().is_some_and(|name|
         work_mode.allows_tool(name) && (!strict_isolation || isolated_agent_tool_allowed(name, desktop_broker))));
     if strict_isolation {
         base_system_prompt.push_str("\nStrict isolation is enabled. Use only advertised isolated tools. Unsupported host operations and MCP are unavailable; never bypass this policy through another tool. On Windows, run_isolated_cmd is the only supported command execution tool, and only on desktop.");
@@ -3514,7 +3512,7 @@ where
                 llm_messages.push(ChatMessage {
                     role: "user".to_string(),
                     content: Some(
-                        "Tu turno anterior se cortÃ³ por lÃ­mite de longitud durante el razonamiento. ContinÃºa ejecutando la herramienta pendiente o entrega tu respuesta final."
+                        "Tu turno anterior se cortó por límite de longitud durante el razonamiento. Continúa ejecutando la herramienta pendiente o entrega tu respuesta final."
                             .to_string(),
                     ),
                     tool_calls: None,
@@ -3796,7 +3794,7 @@ where
                         denied = true;
                         record.status = "denied".to_string();
                         tool_output = format!(
-                            "Permiso denegado: la sesiÃ³n estÃ¡ en modo Solo Lectura; '{}' no estÃ¡ permitida.",
+                            "Permiso denegado: la sesión está en modo Solo Lectura; '{}' no está permitida.",
                             tc.function.name
                         );
                     } else if isolated_command_selected && tool_name != "run_isolated_cmd"
@@ -3957,10 +3955,10 @@ where
                                 tool_output = if permission_timed_out && record.status == "timeout" {
                                     "Permission request timed out; tool was not executed.".into()
                                 } else if cancel.load(Ordering::SeqCst) {
-                                    "Cancelado por el usuario mientras esperaba aprobaciÃ³n.".to_string()
+                                    "Cancelado por el usuario mientras esperaba aprobación.".to_string()
                                 } else {
                                     format!(
-                                        "Permiso no concedido paraÃ³ ejecutar '{}' ({}). Busca una alternativa o pregunta cÃ³mo proceder.",
+                                        "Permiso no concedido para ejecutar '{}' ({}). Busca una alternativa o pregunta cómo proceder.",
                                         tc.function.name,
                                         truncate_chars(&tc.function.arguments, 120)
                                     )
@@ -4149,7 +4147,7 @@ where
         if !attach_shots.is_empty() {
             llm_messages.push(ChatMessage {
                 role: "user".to_string(),
-                content: Some("[Captura de pantalla del navegador adjunta para inspecciÃ³n visual]".to_string()),
+                content: Some("[Captura de pantalla del navegador adjunta para inspección visual]".to_string()),
                 tool_calls: None,
                 tool_call_id: None,
                 image_paths: attach_shots,
@@ -4581,12 +4579,12 @@ where
                         record.status = "error".into();
                         return format!("Task {} modified files after its last successful command. Run a relevant verification command before completing it.", task.id);
                     }
-                    if task.status == PlanTaskStatus::Done && failures.get(&task.id).map_or(false, |commands| !commands.is_empty()) {
+                    if task.status == PlanTaskStatus::Done && failures.get(&task.id).is_some_and(|commands| !commands.is_empty()) {
                         record.status = "error".into();
                         return format!("Task {} has an unresolved failed command. Repair and rerun the same command successfully before completing it, or report the task as failed.", task.id);
                     }
                     if task.status == PlanTaskStatus::Done &&
-                        !evidence.get(&task.id).map_or(false, |ids| !ids.is_empty()) {
+                        !evidence.get(&task.id).is_some_and(|ids| !ids.is_empty()) {
                         record.status = "error".into();
                         return format!("Task {} has no successful recorded tool calls. Run a relevant check before completing it.", task.id);
                     }
@@ -4845,6 +4843,7 @@ struct SubagentReport {
     text: String,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_subagent_loop(
     workspace: &str,
     model_path: &str,
@@ -5546,7 +5545,7 @@ pub fn undo_tool_call_in_dir(
     let rel = call
         .file_path
         .as_deref()
-        .ok_or_else(|| "Esta herramienta no modificÃ³ ningÃºn archivo.".to_string())?;
+        .ok_or_else(|| "Esta herramienta no modificó ningún archivo.".to_string())?;
     if call.status != "success" || !matches!(call.name.as_str(), "edit_file" | "write_file" | "delete_file") {
         return Err("Only successful, verified text-file mutations can be undone".into());
     }
@@ -5838,7 +5837,7 @@ fn parse_safety_verdict(raw: &str) -> (bool, String) {
             .to_string();
         return (safe, reason);
     }
-    (false, "No se pudo verificar seguridad automÃ¡ticamente".to_string())
+    (false, "No se pudo verificar seguridad automáticamente".to_string())
 }
 
 async fn llm_check_tool_safety(
@@ -5894,7 +5893,7 @@ async fn llm_check_tool_safety(
 
     match res {
         Ok(resp) => parse_safety_verdict(&resp.content),
-        Err(_) => (false, "Error consultando verificaciÃ³n de seguridad IA".to_string()),
+        Err(_) => (false, "Error consultando verificación de seguridad IA".to_string()),
     }
 }
 

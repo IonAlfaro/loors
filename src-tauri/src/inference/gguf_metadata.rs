@@ -124,6 +124,7 @@ fn tensor_storage_checks_quantization_and_dimensions() {
 
 // Optional descriptor scan. Unknown expert formats invalidate the estimate,
  // but do not prevent ordinary metadata discovery.
+#[allow(clippy::too_many_arguments)]
 fn read_expert_descriptors(header: &mut Header, count: u64, experts: u64, embedding: u64, hidden: u64, blocks: u64, alignment: u64, file_len: u64) -> Option<HashMap<u64, (u8, u64)>> {
     if count == 0 || count > 262_144 { return None; }
     let mut layers = HashMap::<u64, u64>::new();
@@ -321,8 +322,8 @@ fn scalar_width(ty: u32) -> Option<u64> {
     match ty {
         0 | 1 | 7 => Some(1),
         2 | 3 => Some(2),
-        4 | 5 | 6 => Some(4),
-        10 | 11 | 12 => Some(8),
+        4..=6 => Some(4),
+        10..=12 => Some(8),
         _ => None,
     }
 }
@@ -475,9 +476,10 @@ fn read_metadata_inner(path: &Path, analyze_experts: bool, base: Option<&GgufMet
             let key = format!("{architecture}.{suffix}");
             if !seen.contains(&key) {
                 if let Some(value) = inherited { values.insert(key, value); }
-            } else if values.get(&key).copied().filter(|v| *v > 0) != inherited {
+            } else if values.get(&key).copied().filter(|v| *v > 0) != inherited
+                || !values.contains_key(&key) {
                 return None;
-            } else if !values.contains_key(&key) { return None; }
+            }
         }
     }
     if architecture.is_empty() { return None; }
@@ -574,6 +576,7 @@ fn cache_row_bytes(elements: u64, cache_type: &str) -> Option<u64> {
 impl GgufMetadata {
     /// Logical routed expert matrix elements per standard gated FFN layer.
     /// Not a byte estimate: quantization, padding and shared experts differ.
+    #[cfg(test)]
     pub(super) fn routed_expert_elements_per_layer(&self) -> Option<u64> {
         if !matches!(self.architecture.as_str(), "qwen2moe" | "qwen3moe" | "qwen35moe") {
             return None;

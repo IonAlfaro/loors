@@ -734,7 +734,7 @@ mod memory_tests {
     #[test]
     fn shared_memory_is_a_platform_hint_not_a_vram_limit() {
         let amd = GpuInfo { name: "AMD GPU".into(), vendor: "AMD".into(), vram_mb: None };
-        assert!(likely_shared_memory("AMD Ryzen AI Max+ 392", &[amd.clone()], "linux", "x86_64"));
+        assert!(likely_shared_memory("AMD Ryzen AI Max+ 392", std::slice::from_ref(&amd), "linux", "x86_64"));
         let nvidia = GpuInfo { name: "NVIDIA discrete GPU".into(), vendor: "NVIDIA".into(), vram_mb: Some(8192) };
         assert!(likely_shared_memory("AMD Ryzen AI Max+ 392", &[nvidia.clone(), amd.clone()], "windows", "x86_64"));
         assert!(!likely_shared_memory("AMD Ryzen AI Max+ 392", &[nvidia], "windows", "x86_64"));

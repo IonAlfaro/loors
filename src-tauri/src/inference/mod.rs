@@ -790,7 +790,7 @@ mod tests {
         let gib = 1024 * 1024 * 1024u64;
         assert_eq!(host_kv_context_budget(16 * gib, 12 * gib, 131072), Some(0));
         assert_eq!(host_kv_context_budget(16 * gib, 10 * gib, 131072), Some(0));
-        assert_eq!(host_kv_context_budget(16 * gib, 1 * gib, 0), None);
+        assert_eq!(host_kv_context_budget(16 * gib, gib, 0), None);
         let capacity = host_kv_context_budget(64 * gib, 32 * gib, 131072).unwrap();
         assert_eq!(capacity % 256, 0);
         assert!(capacity > 131072);
@@ -938,13 +938,15 @@ mod tests {
             "loors-prof-test-{}.json",
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
         ));
-        let mut prof = ModelTuningProfile::default();
-        prof.context_size = 131072;
-        prof.agent_parallelism = 1;
-        prof.cache_type_k = "q8_0".to_string();
-        prof.cache_type_v = "q4_0".to_string();
-        prof.flash_attn = false;
-        prof.batch_size = 4096;
+        let prof = ModelTuningProfile {
+            context_size: 131072,
+            agent_parallelism: 1,
+            cache_type_k: "q8_0".to_string(),
+            cache_type_v: "q4_0".to_string(),
+            flash_attn: false,
+            batch_size: 4096,
+            ..Default::default()
+        };
 
         save_model_profile_to(&tmp, "C:\\models\\Inkling-2-Mini-UD-Q4_K_XL.gguf", &prof).unwrap();
         let loaded = load_model_profile_from(&tmp, "C:\\models\\Inkling-2-Mini-UD-Q4_K_XL.gguf");

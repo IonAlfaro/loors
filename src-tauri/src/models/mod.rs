@@ -805,7 +805,7 @@ async fn resume_gguf_response(
         _ = wait_for_download_cancel(cancel) => return Err("Descarga cancelada por el usuario.".into()),
     };
     let identity_encoding = response.headers().get(reqwest::header::CONTENT_ENCODING)
-        .map_or(true, |v| v.to_str().is_ok_and(|s| s.eq_ignore_ascii_case("identity")));
+        .is_none_or(|v| v.to_str().is_ok_and(|s| s.eq_ignore_ascii_case("identity")));
     // A server may ignore Range. Accept a restart only when it supplies a full,
     // unencoded response with the exact expected length, not on transient failures.
     if allow_full_restart && response.status() == reqwest::StatusCode::OK
@@ -898,13 +898,11 @@ pub(crate) fn manage_model_partials(expected: Option<PartialDownloadStats>) -> R
         if stats != expected {
             return Err("Partial downloads changed; review the updated totals and confirm again".into());
         }
-        let mut removed = 0u64;
-        for (path, _) in entries {
+        for (removed, (path, _)) in entries.into_iter().enumerate() {
             if !fs::symlink_metadata(&path).map_err(|e| e.to_string())?.is_file() {
                 return Err(format!("Partial file changed after {removed} removals"));
             }
             fs::remove_file(&path).map_err(|e| format!("Partial cleanup stopped after {removed} removals: {e}"))?;
-            removed += 1;
         }
     }
     Ok(stats)
@@ -1293,7 +1291,7 @@ where
         }
 
         // Resume only verified, immutable LFS objects with known lengths.
-        if chunk.as_ref().map_or(true, |result| result.is_err()) {
+        if chunk.as_ref().is_none_or(|result| result.is_err()) {
             if let (Some(size), Some(_)) = (expected_size, expected_hash) {
                 if downloaded > 0 && downloaded < size && resume_attempts < 2 {
                     resume_attempts += 1;

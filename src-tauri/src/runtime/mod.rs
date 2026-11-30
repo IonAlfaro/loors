@@ -400,53 +400,6 @@ fn select_release_assets(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reports_only_newer_compatible_builds_for_managed_runtimes() {
-        let cpu_archive = if cfg!(target_os = "windows") {
-            "llama-bin-win-cpu-x64.zip"
-        } else if cfg!(target_os = "macos") {
-            if cfg!(target_arch = "aarch64") {
-                "llama-bin-macos-arm64.zip"
-            } else {
-                "llama-bin-macos-x64.zip"
-            }
-        } else {
-            "llama-bin-ubuntu-x64.zip"
-        };
-        let release = |tag: &str, draft, name: &str| GithubRelease {
-            tag_name: tag.into(),
-            draft,
-            assets: vec![GithubAsset {
-                name: name.into(),
-                browser_download_url: String::new(),
-                size: 0,
-            }],
-        };
-        let releases = [
-            release("b1002", true, cpu_archive),
-            release("b1001", false, "source.zip"),
-            release("b1000", false, cpu_archive),
-        ];
-        let runtime = |version: &str| RuntimeInstallInfo {
-            backend: RuntimeBackendKind::Cpu,
-            version: version.into(),
-            binary_path: String::new(),
-            asset_name: cpu_archive.into(),
-        };
-        assert_eq!(
-            available_runtime_updates(&[runtime("b999")], &releases),
-            BTreeMap::from([("cpu".into(), "b1000".into())]),
-        );
-        for version in ["b1000", "b1001", "custom"] {
-            assert!(available_runtime_updates(&[runtime(version)], &releases).is_empty());
-        }
-    }
-}
-
 async fn download_asset<F>(
     client: &reqwest::Client,
     asset: &GithubAsset,
@@ -544,4 +497,51 @@ fn find_file_recursive(dir: &Path, target_name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_only_newer_compatible_builds_for_managed_runtimes() {
+        let cpu_archive = if cfg!(target_os = "windows") {
+            "llama-bin-win-cpu-x64.zip"
+        } else if cfg!(target_os = "macos") {
+            if cfg!(target_arch = "aarch64") {
+                "llama-bin-macos-arm64.zip"
+            } else {
+                "llama-bin-macos-x64.zip"
+            }
+        } else {
+            "llama-bin-ubuntu-x64.zip"
+        };
+        let release = |tag: &str, draft, name: &str| GithubRelease {
+            tag_name: tag.into(),
+            draft,
+            assets: vec![GithubAsset {
+                name: name.into(),
+                browser_download_url: String::new(),
+                size: 0,
+            }],
+        };
+        let releases = [
+            release("b1002", true, cpu_archive),
+            release("b1001", false, "source.zip"),
+            release("b1000", false, cpu_archive),
+        ];
+        let runtime = |version: &str| RuntimeInstallInfo {
+            backend: RuntimeBackendKind::Cpu,
+            version: version.into(),
+            binary_path: String::new(),
+            asset_name: cpu_archive.into(),
+        };
+        assert_eq!(
+            available_runtime_updates(&[runtime("b999")], &releases),
+            BTreeMap::from([("cpu".into(), "b1000".into())]),
+        );
+        for version in ["b1000", "b1001", "custom"] {
+            assert!(available_runtime_updates(&[runtime(version)], &releases).is_empty());
+        }
+    }
 }

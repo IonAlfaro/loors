@@ -843,7 +843,7 @@ impl LlamaCppManager {
                         }, cancel).await?;
                         // Shared-memory systems cannot gain physical capacity merely by
                         // moving weights to CPU. Prefer a smaller placement change.
-                        let shared = hardware.as_ref().map_or(true, |h| h.shared_memory_likely || h.gpus.len() != 1);
+                        let shared = hardware.as_ref().is_none_or(|h| h.shared_memory_likely || h.gpus.len() != 1);
                         let available_ram = hardware.as_ref().and_then(|h| h.available_ram_mb);
                         let path = std::path::PathBuf::from(&config.model_path);
                         let expert_storage = wait_or_cancel(async move {
@@ -1183,7 +1183,7 @@ impl LlamaCppManager {
             emit_load_progress("starting", &target_name, Some(10), "Starting with MoE expert weights in CPU memory");
         }
         if cpu_moe_retry == MoeOffload::None && allow_mtp && capabilities.mtp && config.mmproj_path.is_none()
-            && slots.map_or(true, |n| n == 1)
+            && slots.is_none_or(|n| n == 1)
             && super::gguf_metadata::read_metadata(Path::new(&model_file))
                 .is_some_and(|m| mtp_eligible(&capabilities, &m, slots, false)) {
             cmd.args(["--spec-type", "draft-mtp"]);
@@ -2350,7 +2350,7 @@ fn moe_offload_args(mode: MoeOffload, caps: &RuntimeCapabilities,
 
 fn mtp_eligible(caps: &RuntimeCapabilities, metadata: &super::gguf_metadata::GgufMetadata,
     slots: Option<u32>, multimodal: bool) -> bool {
-    caps.mtp && !multimodal && slots.map_or(true, |n| n == 1)
+    caps.mtp && !multimodal && slots.is_none_or(|n| n == 1)
         && matches!(metadata.architecture.as_str(), "qwen35" | "qwen35moe")
         && metadata.nextn_predict_layers.is_some_and(|n| n > 0)
 }
@@ -2421,8 +2421,8 @@ fn initial_hardware_budget(h: &crate::hardware::HardwareProfile) -> Option<(u64,
 
 fn initial_available_memory_mb(shared: bool, gpu_count: usize, host_mb: Option<u64>, gpu_mb: Option<u64>) -> Option<u64> {
     if gpu_count != 1 { return None; }
-    let available = if shared { host_mb } else { gpu_mb };
-    available
+    
+    if shared { host_mb } else { gpu_mb }
 }
 
 #[cfg(test)]
@@ -3160,8 +3160,7 @@ mod tests {
         let candidate = dir.path().join("candidate.gguf");
         std::fs::write(&candidate, b"nonempty test model").unwrap();
         let missing_binary = dir.path().join("nonexistent-llama-server").to_string_lossy().into_owned();
-        let mut profile = crate::inference::ModelTuningProfile::default();
-        profile.gpu_layers = 0;
+        let profile = crate::inference::ModelTuningProfile { gpu_layers: 0, ..Default::default() };
         let (previous, _) = crate::inference::resolve_load_config_from_profile(
             missing_binary.clone(), missing.to_str().unwrap(), profile.clone(), Some(8192), None,
         );

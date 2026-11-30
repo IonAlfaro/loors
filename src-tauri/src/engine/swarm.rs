@@ -1795,7 +1795,7 @@ mod tests {
         fs::write(&second, b"second").unwrap();
         let (local_slots, _) = compute_hardware_concurrency(&hw, model_path, false);
         assert!(cloud_slots >= 6);
-        assert!(local_slots >= 2 && local_slots <= 4);
+        assert!((2..=4).contains(&local_slots));
         let mut constrained = hw.clone();
         constrained.available_ram_mb = Some(1024);
         assert_eq!(compute_hardware_concurrency(&constrained, model_path, false).0, 1);
@@ -1803,9 +1803,11 @@ mod tests {
 
     #[test]
     fn execution_context_renders_swarm_variables() {
-        let mut ctx = crate::engine::types::ExecutionContext::default();
-        ctx.last_swarm_output = "Feature shipped and verified".into();
-        ctx.last_swarm_board = "[#1 @coordinator -> @backend] Build API".into();
+        let ctx = crate::engine::types::ExecutionContext {
+            last_swarm_output: "Feature shipped and verified".into(),
+            last_swarm_board: "[#1 @coordinator -> @backend] Build API".into(),
+            ..Default::default()
+        };
         let rendered = ctx.render_template("OUT={{swarm_output}} | BOARD={{swarm_board}}");
         assert!(rendered.contains("Feature shipped and verified"));
         assert!(rendered.contains("[#1 @coordinator -> @backend] Build API"));

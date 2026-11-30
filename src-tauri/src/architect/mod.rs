@@ -898,6 +898,7 @@ fn is_image_file(path: &str) -> bool {
         || lower.ends_with(".bmp")
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run_architect_chat<F>(
     llama: &LlamaCppManager,
     cloud_model: Option<&str>,

@@ -42,6 +42,9 @@ sha2 = "0.10"
 hmac = "0.12"
 hex = "0.4"
 getrandom = "0.3"
+
+# Session encryption on Linux and macOS (Windows uses DPAPI).
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 ring = "0.17.14"
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -59,3 +62,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Stora
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 security-framework = "3.7"
+
+# storage_crypto tests run on every platform.
+[dev-dependencies]
+ring = "0.17.14"

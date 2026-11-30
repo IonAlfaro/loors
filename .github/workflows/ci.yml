@@ -53,6 +53,22 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
+  # DPAPI session storage, Credential Manager anchors, AppContainer isolation
+  # and the PowerShell host shell compile and run only on Windows.
+  rust-windows:
+    name: Backend (Rust on Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Run Clippy
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: Run Rust unit tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --skip e2e_browser --test-threads=1
+
   npm-audit:
     name: NPM Security Audit
     runs-on: ubuntu-latest

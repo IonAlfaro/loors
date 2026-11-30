@@ -396,6 +396,7 @@ pub async fn execute_graph(
     execute_graph_with_depth(run_id, graph, backend, llama, gate_slot, cancel, emit, 0, None, None).await
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_graph_with_depth(
     run_id: String,
     graph: WorkflowGraph,
@@ -684,6 +685,7 @@ enum NodeStepOutcome {
     Finish(RunOutcomeKind, String),
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_node(
     run_id: &str,
     node: &GraphNode,
@@ -1049,7 +1051,7 @@ async fn run_node(
                             ),
                         );
 
-                        match llama.lease_for_request(load_cfg, Some(&cancel)).await {
+                        match llama.lease_for_request(load_cfg, Some(cancel)).await {
                             Ok(lease) => {
                                 emit(EngineEvent::ModelState {
                                     loaded: true,
@@ -2143,7 +2145,7 @@ async fn run_node(
                             LogStreamKind::System,
                             format!("LLM Judge evaluando con '{}'...", model_path),
                         );
-                        (llama.lease_for_request(load_cfg, Some(&cancel)).await.map(Some), prof)
+                        (llama.lease_for_request(load_cfg, Some(cancel)).await.map(Some), prof)
                     };
 
                     match port_res {
@@ -2497,7 +2499,7 @@ async fn run_node(
                                     if raw_ctx > 0 { Some(raw_ctx) } else { None },
                                     opt_config_str(model_node, "mmprojPath"),
                                 );
-                                (llama.lease_for_request(load_cfg, Some(&cancel)).await.map(Some), prof)
+                                (llama.lease_for_request(load_cfg, Some(cancel)).await.map(Some), prof)
                             };
                             let temperature = config_f32(model_node, "temperature", model_profile.temperature);
                             match port_res {

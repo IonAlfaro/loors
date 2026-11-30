@@ -1,6 +1,6 @@
-/// Módulo para la ejecución de comandos y herramientas relacionadas.
-/// Extrae las funciones de run_cmd, debug_crash, differential_test, sql_query y docker_exec
-/// del módulo principal tools/mod.rs para reducir su tamaño.
+//! Módulo para la ejecución de comandos y herramientas relacionadas.
+//! Extrae las funciones de run_cmd, debug_crash, differential_test, sql_query y docker_exec
+//! del módulo principal tools/mod.rs para reducir su tamaño.
 
 use serde_json::{json, Value};
 use tokio::process::Command;
@@ -1631,7 +1631,7 @@ mod broker_workspace {
         fn check_capacity(root: &Path, additional: u64, slots: usize) -> io::Result<()> {
             let mut count = slots;
             let mut total = additional;
-            for (index, entry) in std::fs::read_dir(&root)?.enumerate() {
+            for (index, entry) in std::fs::read_dir(root)?.enumerate() {
                 if index >= 2048 { return Err(io::Error::other("Recovery storage scan limit reached")); }
                 let entry = entry?;
                 let name = entry.file_name();
@@ -1922,6 +1922,7 @@ mod broker_workspace {
             apply_bound_replacement(trusted_project, pinned_root, recovery_directory, original, proposal, None, None, None, None)
         }
 
+        #[allow(clippy::too_many_arguments)]
         fn apply_bound_replacement(
             trusted_project: &Path, pinned_root: Option<&File>, recovery_directory: &Path,
             original: &ApprovedSnapshot, proposal: &ProposedReplacement,
@@ -2268,6 +2269,7 @@ mod broker_workspace {
             apply_lifecycle_with_metadata(trusted_project, pinned_root, recovery_directory, original, change, None, None, None, None, None, group, None)
         }
 
+        #[allow(clippy::too_many_arguments)]
         fn apply_lifecycle_with_metadata(
             trusted_project: &Path, pinned_root: &File, recovery_directory: &Path,
             original: &LifecycleSnapshot, change: &LifecycleChange, times: Option<RecoveryTimes>,
@@ -2654,7 +2656,7 @@ mod broker_workspace {
             let mut directory_handles = Vec::new();
             let mut blocked = false;
             for entry in entries {
-                let (_, directory_handle, journal_handle, record) = open_recovery_record(&recovery, &entry.id, false)?;
+                let (_, directory_handle, journal_handle, record) = open_recovery_record(recovery, &entry.id, false)?;
                 let group = record.group.as_ref().ok_or_else(invalid)?;
                 if entry.group.as_ref() != Some(group) || group.id != group_id
                     || group.proposed != plan.proposed || !ordinals.insert(group.ordinal)
@@ -3409,6 +3411,7 @@ mod broker_workspace {
                 handles.push(source::open_checked(&directory, true)?);
             }
         }
+        #[allow(clippy::too_many_arguments)]
         fn walk(directory: &Path, prefix: &str, relative: &str, recursive: bool, depth: usize,
             limit: usize, scanned: &mut usize, names: &mut Vec<String>, partial: &mut bool) -> io::Result<()> {
             let pinned = source::open_checked(directory, true)?;
@@ -3667,7 +3670,7 @@ mod broker_workspace {
             let names = vec!["a.txt".to_owned(), "future.txt".to_owned()];
             std::fs::write(root.path().join("a.txt"), b"original").unwrap();
             let denied = prepare_authorized_lifecycle(root.path(), &names, &cancelled, |_, _| false)
-                .err().expect("denied");
+                .expect_err("denied");
             assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
             let unsafe_names = vec!["../secret.txt".to_owned()];
             assert!(prepare_authorized_lifecycle(root.path(), &unsafe_names, &cancelled,
@@ -3686,7 +3689,7 @@ mod broker_workspace {
             let error = prepare_authorized_lifecycle(root.path(), &names, &cancelled, |_, _| {
                 cancelled.store(true, Ordering::Release);
                 true
-            }).err().expect("cancelled");
+            }).expect_err("cancelled");
             assert_eq!(error.kind(), io::ErrorKind::Interrupted);
             assert!(!root.path().join("future.txt").exists());
         }
@@ -5266,15 +5269,6 @@ pub(crate) fn inspect_appcontainer_recovery(id: &str, selected_project: &std::pa
 }
 
 #[cfg(windows)]
-pub(crate) fn restore_appcontainer_recovery(id: &str, selected_project: &std::path::Path,
-    confirm: impl FnOnce(&std::path::Path) -> bool) -> Result<&'static str, String> {
-    let directory = dirs::data_local_dir().ok_or("Recovery directory unavailable")?
-        .join("loors").join("appcontainer-recovery");
-    broker_workspace::restore(&directory, id, selected_project, confirm)
-        .map_err(|_| "Recovery refused or failed; recovery records retained".to_owned())
-}
-
-#[cfg(windows)]
 pub(crate) use broker_workspace::RecoveryBatchPlan;
 
 #[cfg(windows)]
@@ -6786,13 +6780,13 @@ mod windows_appcontainer {
                 slashes += 1;
             } else {
                 let count = if ch == QUOTE { slashes * 2 + 1 } else { slashes };
-                line.extend(std::iter::repeat(SLASH).take(count));
+                line.extend(std::iter::repeat_n(SLASH, count));
                 line.push(ch);
                 slashes = 0;
             }
             if line.len() + slashes > 32765 { return Err(io::Error::other("Native tool argument too long")); }
         }
-        line.extend(std::iter::repeat(SLASH).take(slashes * 2));
+        line.extend(std::iter::repeat_n(SLASH, slashes * 2));
         line.push(QUOTE);
         if line.len() > 32766 { return Err(io::Error::other("Native tool command too long")); }
         Ok(())
@@ -7575,7 +7569,7 @@ mod windows_appcontainer {
             let text = String::from_utf16(&line[..line.len() - 1]).unwrap();
             let encoded = text.split_whitespace().last().unwrap();
             let bytes = STANDARD.decode(encoded).unwrap();
-            let decoded = String::from_utf16(&bytes.chunks_exact(2)
+            let decoded = String::from_utf16(&bytes.as_chunks::<2>().0.iter()
                 .map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect::<Vec<_>>()).unwrap();
             assert_eq!(decoded, script);
             assert_eq!(String::from_utf16(&environment).unwrap(),
@@ -8227,7 +8221,7 @@ impl PendingAppContainerChanges {
 #[cfg(windows)]
 #[allow(dead_code)]
 pub(crate) mod pending_review {
-    use super::{PendingAppContainerChanges, PendingAppContainerLifecycle, broker_workspace::{LifecycleChange, RecoveryGroup}};
+    use super::{PendingAppContainerChanges, PendingAppContainerLifecycle, ReviewEntry, broker_workspace::{LifecycleChange, RecoveryGroup}};
     use std::{collections::HashMap, io, path::Path, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
         time::{Duration, Instant}};
 
@@ -8281,7 +8275,7 @@ pub(crate) mod pending_review {
             match self { Self::Replacement(p) => p.changed_paths(), Self::Lifecycle(p) => p.changed_paths() }
         }
 
-        fn review(&self, relative: &str) -> Option<(&'static str, Option<&[u8]>, Option<&[u8]>)> {
+        fn review(&self, relative: &str) -> Option<ReviewEntry<'_>> {
             match self {
                 Self::Replacement(p) => p.review(relative).map(|(before, after)| ("replace", Some(before), Some(after))),
                 Self::Lifecycle(p) => p.review(relative),
@@ -8808,6 +8802,11 @@ pub(crate) async fn propose_appcontainer_project_changes(
 // replacement-only registry and recovery journal must not silently treat
 // creation/deletion as ordinary replacements. No writer or IPC entry point
 // accepts this value yet.
+/// One reviewed path: operation name, content before and content after.
+/// `None` means the file is absent on that side.
+#[cfg(windows)]
+pub(crate) type ReviewEntry<'a> = (&'static str, Option<&'a [u8]>, Option<&'a [u8]>);
+
 #[cfg(windows)]
 #[allow(dead_code)]
 pub(crate) struct PendingAppContainerLifecycle {
@@ -8832,7 +8831,7 @@ impl PendingAppContainerLifecycle {
 
     // The operation is explicit even when the file contains zero bytes.
     // Return complete bytes to a trusted reviewer; absence is None.
-    pub(crate) fn review(&self, relative: &str) -> Option<(&'static str, Option<&[u8]>, Option<&[u8]>)> {
+    pub(crate) fn review(&self, relative: &str) -> Option<ReviewEntry<'_>> {
         use broker_workspace::LifecycleChange;
         let before = self.original.state(relative)?;
         for change in &self.changes {
@@ -9106,9 +9105,12 @@ impl WindowsJob {
             Err(_) => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,
                 "Invalid Windows job CPU configuration")),
         };
-        let mut cpu = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION::default();
-        cpu.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
-        cpu.Anonymous.CpuRate = windows_job_cpu_rate(cpu_setting.as_deref())?;
+        let cpu = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
+            ControlFlags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+            Anonymous: windows_sys::Win32::System::JobObjects::JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 {
+                CpuRate: windows_job_cpu_rate(cpu_setting.as_deref())?,
+            },
+        };
         // SAFETY: cpu contains the rate-control structure for this information class.
         let ok = unsafe {
             SetInformationJobObject(job.0.as_raw_handle(), JobObjectCpuRateControlInformation,

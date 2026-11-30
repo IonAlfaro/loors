@@ -185,7 +185,7 @@ impl CdpActor {
                             "method": req.method,
                             "params": req.params
                         });
-                        if let Err(e) = ws.send(Message::Text(payload.to_string().into())).await {
+                        if let Err(e) = ws.send(Message::Text(payload.to_string())).await {
                             let _ = req.reply.send(Err(format!("Error enviando CDP '{}': {e}", req.method)));
                             break;
                         }
@@ -221,7 +221,7 @@ impl CdpActor {
                                         "method": "Page.screencastFrameAck",
                                         "params": { "sessionId": frame_sid }
                                     });
-                                    if ws.send(Message::Text(ack.to_string().into())).await.is_err() {
+                                    if ws.send(Message::Text(ack.to_string())).await.is_err() {
                                         break;
                                     }
                                     let meta = params.get("metadata");
@@ -845,7 +845,7 @@ pub async fn browser_interact(req: BrowserInteractRequest) -> Result<BrowserInte
                                     .unwrap_or("about:blank")
                                     .to_string();
                                 let _ = client
-                                    .get(&format!("http://127.0.0.1:{}/json/activate/{}", session.port, tid))
+                                    .get(format!("http://127.0.0.1:{}/json/activate/{}", session.port, tid))
                                     .send()
                                     .await;
                             }
@@ -874,7 +874,7 @@ pub async fn browser_interact(req: BrowserInteractRequest) -> Result<BrowserInte
                 let all_pages = list_cdp_tabs(session.port, &session.active_target_id).await;
                 if all_pages.len() > 1 {
                     let _ = client
-                        .get(&format!("http://127.0.0.1:{}/json/close/{}", session.port, tid))
+                        .get(format!("http://127.0.0.1:{}/json/close/{}", session.port, tid))
                         .send()
                         .await;
                 } else if validate_cdp_endpoint(&session.ws_url, session.port).is_ok() {
@@ -2110,7 +2110,7 @@ where
         "params": params
     });
 
-    tokio::time::timeout(Duration::from_secs(5), ws.send(Message::Text(payload.to_string().into())))
+    tokio::time::timeout(Duration::from_secs(5), ws.send(Message::Text(payload.to_string())))
         .await.map_err(|_| "CDP send timeout".to_string())?
         .map_err(|e| format!("Error enviando CDP '{method}': {e}"))?;
 

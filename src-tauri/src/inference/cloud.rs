@@ -190,11 +190,10 @@ pub fn load_cloud_providers() -> Vec<CloudProviderConfig> {
             if let Ok(_guard) = PROVIDER_CONFIG_WRITE_LOCK.lock() {
                 if let Ok(raw) = read_provider_config(&path) {
                     if let Ok(providers) = serde_json::from_str::<Vec<CloudProviderConfig>>(&raw) {
-                        if providers.iter().any(|p| !p.api_key.is_empty()) {
-                            if save_cloud_providers_unlocked(&path, &providers).is_err() {
+                        if providers.iter().any(|p| !p.api_key.is_empty())
+                            && save_cloud_providers_unlocked(&path, &providers).is_err() {
                                 eprintln!("Loors: credential migration could not complete; existing configuration preserved. Check the system credential store.");
                             }
-                        }
                     }
                 }
                 *last = Some(std::time::Instant::now());
@@ -759,7 +758,7 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
     }
 
     let api_key = provider_api_key(provider).await?;
-    let is_local_url = validate_provider_url(base_url.as_ref())?;
+    let is_local_url = validate_provider_url(base_url)?;
     if api_key.is_empty() && !is_local_url {
         return Err(format!(
             "Introduce tu API Key para '{}' antes de conectar.",

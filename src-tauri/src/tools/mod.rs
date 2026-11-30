@@ -2594,13 +2594,13 @@ fn parse_binary_header_summary(bytes: &[u8]) -> String {
     let mut dlls_or_libs = Vec::new();
     let mut apis_or_urls = Vec::new();
     for s in &interesting {
-        let val = s.splitn(2, ": ").nth(1).unwrap_or("");
+        let val = s.split_once(": ").map(|x| x.1).unwrap_or("");
         let low = val.to_lowercase();
         if low.ends_with(".dll") || low.contains(".so") || low.ends_with(".dylib") {
             if dlls_or_libs.len() < 35 && !dlls_or_libs.contains(&val.to_string()) {
                 dlls_or_libs.push(val.to_string());
             }
-        } else if low.starts_with("http://")
+        } else if (low.starts_with("http://")
             || low.starts_with("https://")
             || val.contains("VirtualAlloc")
             || val.contains("WriteProcessMemory")
@@ -2614,12 +2614,10 @@ fn parse_binary_header_summary(bytes: &[u8]) -> String {
             || val.contains("mprotect")
             || val.contains("memcpy")
             || val.contains("strcpy")
-            || val.contains("sprintf")
-        {
-            if apis_or_urls.len() < 40 && !apis_or_urls.contains(&val.to_string()) {
+            || val.contains("sprintf"))
+            && apis_or_urls.len() < 40 && !apis_or_urls.contains(&val.to_string()) {
                 apis_or_urls.push(val.to_string());
             }
-        }
     }
 
     if !dlls_or_libs.is_empty() {

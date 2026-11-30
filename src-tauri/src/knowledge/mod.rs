@@ -209,7 +209,7 @@ fn chunk_text(content: &str) -> Vec<RagChunk> {
     chunks
 }
 
-fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+fn collect_files(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
     if depth > 14 || out.len() >= MAX_INDEXED_FILES {
         return;
     }
@@ -228,7 +228,7 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>, depth: usize) 
             if IGNORED_DIRS.iter().any(|d| d.eq_ignore_ascii_case(name)) {
                 continue;
             }
-            collect_files(root, &p, out, depth + 1);
+            collect_files(&p, out, depth + 1);
         } else if p.is_file() {
             let ext = p
                 .extension()
@@ -343,7 +343,7 @@ pub fn build_or_update_index(
         .unwrap_or_default();
 
     let mut disk_files = Vec::new();
-    collect_files(&ws_root, &scan_root, &mut disk_files, 0);
+    collect_files(&scan_root, &mut disk_files, 0);
 
     let mut files = Vec::with_capacity(disk_files.len());
     let mut reindexed_files = 0usize;
