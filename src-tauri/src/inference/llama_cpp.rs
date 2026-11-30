@@ -1572,9 +1572,17 @@ impl LlamaCppManager {
                 Some(50),
                 format!("Unloading {prev_name} from VRAM…"),
             );
-            let _ = current.child.kill().await;
-            let _ = current.child.wait().await;
-            emit_load_progress("unloaded", &prev_name, None, "VRAM cleared");
+            if let Err(error) = current.child.kill().await {
+                if !matches!(current.child.try_wait(), Ok(Some(_))) {
+                    emit_load_progress("error", &prev_name, None, format!("Could not stop runtime: {error}"));
+                    return;
+                }
+            }
+            if let Err(error) = current.child.wait().await {
+                emit_load_progress("error", &prev_name, None, format!("Could not reap runtime: {error}"));
+                return;
+            }
+            emit_load_progress("unloaded", &prev_name, None, "Runtime stopped");
         }
         *guard = None;
     }
@@ -2171,7 +2179,7 @@ async fn reserve_shared_context(
     budget.acquire_many_owned(required).await.map_err(|err| err.to_string())
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct RuntimeCapabilities {
     unified_context: bool,
     auto_gpu_layers: bool,
@@ -2496,6 +2504,33 @@ fn gpu_layer_args(layers: i32, caps: &RuntimeCapabilities) -> Result<Vec<String>
 }
 
 async fn runtime_capabilities(binary: &str) -> RuntimeCapabilities {
+    type Entry = (std::path::PathBuf, super::ArchitectureFingerprint, std::time::Instant, RuntimeCapabilities);
+    static CACHE: OnceLock<std::sync::Mutex<VecDeque<Entry>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(VecDeque::new()));
+    let canonical = std::fs::canonicalize(binary).ok();
+    let before = canonical.as_deref().and_then(super::architecture_fingerprint);
+    if let (Some(path), Some(fingerprint)) = (&canonical, &before) {
+        if let Ok(entries) = cache.lock() {
+            if let Some((_, _, _, caps)) = entries.iter().find(|(p, f, t, _)| p == path && f == fingerprint && t.elapsed() < Duration::from_secs(60)) {
+                return caps.clone();
+            }
+        }
+    }
+    let Some(caps) = probe_runtime_capabilities(binary).await else { return RuntimeCapabilities::default(); };
+    if let (Some(path), Some(fingerprint)) = (canonical, before) {
+        if std::fs::canonicalize(binary).ok().as_ref() == Some(&path)
+            && super::architecture_fingerprint(&path).as_ref() == Some(&fingerprint) {
+            if let Ok(mut entries) = cache.lock() {
+                entries.retain(|(p, _, t, _)| p != &path && t.elapsed() < Duration::from_secs(60));
+                if entries.len() >= 16 { entries.pop_front(); }
+                entries.push_back((path, fingerprint, std::time::Instant::now(), caps.clone()));
+            }
+        }
+    }
+    caps
+}
+
+async fn probe_runtime_capabilities(binary: &str) -> Option<RuntimeCapabilities> {
     let mut command = Command::new(binary);
     #[cfg(target_os = "windows")]
     command.creation_flags(0x0800_0000);
@@ -2503,9 +2538,9 @@ async fn runtime_capabilities(binary: &str) -> RuntimeCapabilities {
     const MAX_HELP_BYTES: u64 = 512 * 1024;
     command.arg("--help").stdin(Stdio::null()).stdout(Stdio::piped())
         .stderr(Stdio::piped()).kill_on_drop(true);
-    let Ok(mut child) = command.spawn() else { return RuntimeCapabilities::default(); };
+    let Ok(mut child) = command.spawn() else { return None; };
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-        return RuntimeCapabilities::default();
+        return None;
     };
     let mut stdout = stdout.take(MAX_HELP_BYTES + 1);
     let mut stderr = stderr.take(MAX_HELP_BYTES + 1);
@@ -2513,13 +2548,13 @@ async fn runtime_capabilities(binary: &str) -> RuntimeCapabilities {
     let result = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::try_join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err), child.wait())
     }).await;
-    let Ok(Ok((_, _, status))) = result else { return RuntimeCapabilities::default(); };
+    let Ok(Ok((_, _, status))) = result else { return None; };
     if !status.success() || out.len() as u64 > MAX_HELP_BYTES || err.len() as u64 > MAX_HELP_BYTES {
-        return RuntimeCapabilities::default();
+        return None;
     }
     let stdout = String::from_utf8_lossy(&out);
     let stderr = String::from_utf8_lossy(&err);
-    parse_runtime_capabilities(&format!("{stdout}\n{stderr}"))
+    Some(parse_runtime_capabilities(&format!("{stdout}\n{stderr}")))
 }
 
 fn check_load_cancel(cancel: Option<&Arc<AtomicBool>>) -> Result<(), String> {
