@@ -1365,6 +1365,22 @@ async fn get_appcontainer_recovery_inventory() -> Result<serde_json::Value, Stri
     }
 }
 
+// Read-only metadata; no project path, file content or restore authority.
+#[tauri::command]
+async fn list_appcontainer_recovery_records() -> Result<serde_json::Value, String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(|| {
+            serde_json::to_value(tools::commands::appcontainer_recovery_listing())
+                .map_err(|_| "Cannot serialize recovery records".to_owned())
+        }).await.map_err(|_| "Recovery records unavailable".to_owned())?
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(serde_json::Value::Null)
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -1403,6 +1419,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_appcontainer_recovery_inventory,
+            list_appcontainer_recovery_records,
             detect_hardware,
             get_runtime_status,
             check_runtime_updates,
