@@ -1123,6 +1123,29 @@ mod broker_workspace {
         original_absent: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         replacement_absent: bool,
+        // Version 3 deletion records preserve native file timestamps.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        original_times: Option<RecoveryTimes>,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct RecoveryTimes {
+        created: u64,
+        accessed: u64,
+        modified: u64,
+    }
+
+    impl RecoveryTimes {
+        fn validate(&self) -> io::Result<()> {
+            // Exclude the zero and all-ones SetFileTime sentinels and values
+            // outside the signed Windows timestamp range.
+            if [self.created, self.accessed, self.modified].iter()
+                .any(|&value| value == 0 || value > i64::MAX as u64) {
+                return Err(invalid());
+            }
+            Ok(())
+        }
     }
 
     fn is_false(value: &bool) -> bool { !*value }
@@ -1151,6 +1174,7 @@ mod broker_workspace {
                 original_base64: STANDARD.encode(before),
                 original_absent: false,
                 replacement_absent: false,
+                original_times: None,
             })
         }
 
@@ -1171,7 +1195,18 @@ mod broker_workspace {
                 original_base64: before.map(|bytes| STANDARD.encode(bytes)).unwrap_or_default(),
                 original_absent: before.is_none(),
                 replacement_absent: after.is_none(),
+                original_times: None,
             };
+            record.original_state()?;
+            Ok(record)
+        }
+
+        #[cfg(windows)]
+        fn new_timed_deletion(project: &Path, relative: &str, before: &[u8],
+            times: RecoveryTimes) -> io::Result<Self> {
+            let mut record = Self::new_lifecycle(project, relative, Some(before), None)?;
+            record.version = 3;
+            record.original_times = Some(times);
             record.original_state()?;
             Ok(record)
         }
@@ -1179,13 +1214,15 @@ mod broker_workspace {
         fn original_state(&self) -> io::Result<Option<Vec<u8>>> {
             use base64::{engine::general_purpose::STANDARD, Engine};
             if !matches!((self.version, self.original_absent, self.replacement_absent),
-                (1, false, false) | (2, true, false) | (2, false, true))
+                (1, false, false) | (2, true, false) | (2, false, true) | (3, false, true))
+                || (self.version == 3) != self.original_times.is_some()
                 || (self.replacement_absent && self.replacement_sha256 != [0; 32])
                 || self.project.is_empty()
                 || self.project.len() > 131072
                 || self.original_base64.len() > MAX_FILE_BYTES.div_ceil(3) * 4 {
                 return Err(invalid());
             }
+            if let Some(times) = self.original_times { times.validate()?; }
             validate_path(&self.relative)?;
             if self.original_absent {
                 if !self.original_base64.is_empty() || self.original_sha256 != [0; 32] {
@@ -1517,6 +1554,40 @@ mod broker_workspace {
             Ok(Some(journal_path))
         }
 
+        fn recovery_times(info: &BY_HANDLE_FILE_INFORMATION) -> io::Result<RecoveryTimes> {
+            use windows_sys::Win32::Foundation::FILETIME;
+            let convert = |time: FILETIME| ((time.dwHighDateTime as u64) << 32) | time.dwLowDateTime as u64;
+            let times = RecoveryTimes {
+                created: convert(info.ftCreationTime),
+                accessed: convert(info.ftLastAccessTime),
+                modified: convert(info.ftLastWriteTime),
+            };
+            times.validate()?;
+            Ok(times)
+        }
+
+        pub(super) fn restore_times(file: &File, times: RecoveryTimes) -> io::Result<()> {
+            use windows_sys::Win32::Foundation::FILETIME;
+            use windows_sys::Win32::Storage::FileSystem::SetFileTime;
+            times.validate()?;
+            let convert = |value: u64| FILETIME {
+                dwLowDateTime: value as u32, dwHighDateTime: (value >> 32) as u32,
+            };
+            let (created, accessed, modified) = (convert(times.created), convert(times.accessed), convert(times.modified));
+            if unsafe { SetFileTime(file.as_raw_handle(), &created, &accessed, &modified) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            file.sync_all()?;
+            let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+            if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if recovery_times(&info)? != times {
+                return Err(io::Error::other("Restored file timestamps could not be verified"));
+            }
+            Ok(())
+        }
+
         // Internal lifecycle writer. Never expose a filesystem path or
         // a caller-provided approval flag over IPC. The caller must present
         // the operation and full original/replacement content for approval.
@@ -1524,10 +1595,21 @@ mod broker_workspace {
             trusted_project: &Path, pinned_root: &File, recovery_directory: &Path,
             original: &LifecycleSnapshot, change: &LifecycleChange,
         ) -> io::Result<PathBuf> {
+            apply_lifecycle_with_times(trusted_project, pinned_root, recovery_directory, original, change, None)
+        }
+
+        fn apply_lifecycle_with_times(
+            trusted_project: &Path, pinned_root: &File, recovery_directory: &Path,
+            original: &LifecycleSnapshot, change: &LifecycleChange, times: Option<RecoveryTimes>,
+        ) -> io::Result<PathBuf> {
             use windows_sys::Win32::Storage::FileSystem::{
                 SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO,
                 GetFileInformationByHandleEx, FileStreamInfo,
             };
+            if let Some(times) = times {
+                times.validate()?;
+                if !matches!(change, LifecycleChange::Create { .. }) { return Err(invalid()); }
+            }
             original.validate()?;
             let relative = match change {
                 LifecycleChange::Create { relative, .. } |
@@ -1608,6 +1690,8 @@ mod broker_workspace {
                         let mut check = Vec::new();
                         (&mut file).take((MAX_FILE_BYTES + 1) as u64).read_to_end(&mut check)?;
                         if check != *bytes { return Err(invalid()); }
+                        // Apply timestamps last, after all content verification reads.
+                        if let Some(times) = times { restore_times(&file, times)?; }
                         Ok(())
                     })();
                     if let Err(error) = result {
@@ -1654,7 +1738,7 @@ mod broker_workspace {
                     let mut current = Vec::new();
                     (&mut file).take((MAX_FILE_BYTES + 1) as u64).read_to_end(&mut current)?;
                     if current != before { return Err(io::Error::other("Original file changed since approval")); }
-                    let record = RecoveryRecord::new_lifecycle(&root, relative, Some(&current), None)?;
+                    let record = RecoveryRecord::new_timed_deletion(&root, relative, &current, recovery_times(&info)?)?;
                     let journal_path = journal::persist(&recovery, &record)?;
                     verify_handle(&file, &path, false)?;
                     mark_deleted(&file)?;
@@ -1797,7 +1881,7 @@ mod broker_workspace {
             if root.starts_with(&recovery) || recovery.starts_with(&root) {
                 return Err(invalid());
             }
-            let snapshot = match read_lifecycle_root(&root, &[record.relative.as_str()], record.version == 2) {
+            let snapshot = match read_lifecycle_root(&root, &[record.relative.as_str()], record.version >= 2) {
                 Ok(snapshot) => snapshot,
                 Err(_) => return Ok("unavailable"),
             };
@@ -1850,7 +1934,7 @@ mod broker_workspace {
             Ok("restored")
         }
 
-        // Version 2 recovery is deliberately separate from the legacy IPC
+        // Lifecycle recovery is deliberately separate from the legacy IPC
         // restore path. A trusted reviewer must approve the exact inverse
         // operation, including the bytes to create or remove.
         pub(in super::super) fn restore_lifecycle_recovery(
@@ -1859,7 +1943,7 @@ mod broker_workspace {
         ) -> io::Result<&'static str> {
             if !selected_project.is_absolute() { return Err(invalid()); }
             let (recovery, _directory, _journal, record) = open_recovery_record(directory, id, false)?;
-            if record.version != 2 { return Ok("unavailable"); }
+            if !matches!(record.version, 2 | 3) { return Ok("unavailable"); }
             let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
             super::super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
             if root.as_os_str() != std::ffi::OsStr::new(&record.project) {
@@ -1911,7 +1995,7 @@ mod broker_workspace {
             // approved snapshot under exclusive handles (or CREATE_NEW),
             // rejects unsupported metadata on deletion, and persists the
             // inverse journal before mutation. Keep the original journal too.
-            apply_lifecycle(&root, &pinned_root, &recovery, &snapshot, &change)?;
+            apply_lifecycle_with_times(&root, &pinned_root, &recovery, &snapshot, &change, record.original_times)?;
             drop(parents);
             Ok("restored")
         }
@@ -2778,6 +2862,45 @@ mod broker_workspace {
 
         #[cfg(windows)]
         #[test]
+        fn lifecycle_deletion_restores_native_timestamps() {
+            use std::os::windows::fs::MetadataExt;
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let target = root.join("a.txt");
+            std::fs::write(&target, b"old").unwrap();
+            // Whole-day values also avoid subsecond filesystem rounding.
+            let times = RecoveryTimes {
+                created: 132537600000000000,
+                accessed: 132538464000000000,
+                modified: 132539328000000000,
+            };
+            let file = std::fs::OpenOptions::new().read(true).write(true).open(&target).unwrap();
+            source::restore_times(&file, times).unwrap();
+            drop(file);
+            let original = read_lifecycle_root(&root, &["a.txt"], true).unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let change = LifecycleChange::Delete { relative: "a.txt".into(), original_sha256: digest(b"old") };
+            let journal_path = apply_lifecycle(&root, &pinned, &recovery, &original, &change).unwrap();
+            let id = journal_path.file_name().unwrap().to_str().unwrap();
+            let record = journal::decode(&std::fs::read(&journal_path).unwrap()).unwrap();
+            assert_eq!(record.version, 3);
+            let saved = record.original_times.unwrap();
+            assert_eq!(saved.created, times.created);
+            assert_eq!(saved.modified, times.modified);
+            assert_eq!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| true).unwrap(), "restored");
+            let metadata = std::fs::metadata(&target).unwrap();
+            assert_eq!(metadata.creation_time(), saved.created);
+            assert_eq!(metadata.last_write_time(), saved.modified);
+            assert_eq!(metadata.last_access_time(), saved.accessed);
+            assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        }
+
+        #[cfg(windows)]
+        #[test]
         fn lifecycle_undo_empty_creation_preserves_edits_and_records_inverse() {
             let outer = tempfile::tempdir().unwrap();
             let project = outer.path().join("project");
@@ -2928,6 +3051,7 @@ mod broker_workspace {
             let json = serde_json::to_value(&legacy).unwrap();
             assert!(json.get("original_absent").is_none());
             assert!(json.get("replacement_absent").is_none());
+            assert!(json.get("original_times").is_none());
             let decoded: RecoveryRecord = serde_json::from_value(json.clone()).unwrap();
             assert_eq!(decoded.original_bytes().unwrap(), b"old");
             assert_eq!(decoded.classify_state(None).unwrap(), RecoveryState::NeedsReview);
@@ -2944,6 +3068,16 @@ mod broker_workspace {
             assert!(deletion.original_state().is_err());
             deletion.replacement_sha256 = [0; 32];
             deletion.version = 3;
+            assert!(deletion.original_state().is_err());
+            let times = RecoveryTimes { created: 1, accessed: 2, modified: 3 };
+            deletion.original_times = Some(times);
+            assert_eq!(deletion.original_state().unwrap().unwrap(), b"old");
+            let decoded: RecoveryRecord = serde_json::from_slice(&serde_json::to_vec(&deletion).unwrap()).unwrap();
+            assert_eq!(decoded.original_times, Some(times));
+            deletion.version = 2;
+            assert!(deletion.original_state().is_err());
+            deletion.version = 3;
+            deletion.original_times = Some(RecoveryTimes { modified: u64::MAX, ..times });
             assert!(deletion.original_state().is_err());
         }
 
