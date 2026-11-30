@@ -777,6 +777,67 @@ pub fn list_sessions_in(dir: &Path) -> Vec<AgentSessionSummary> {
     list_sessions_checked(dir).unwrap_or_default()
 }
 
+// Migrate only valid legacy JSON, under the same lock as saves/deletes.
+// Preserve the original serialized bytes (including unknown future fields).
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn migrate_legacy_session_file(dir: &Path, path: &Path, backup: bool) -> Result<(), String> {
+    use std::io::Read;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    let file = match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err("Cannot inspect legacy session".into()),
+        Ok(_) => open_session_storage_file(path, options)?,
+    };
+    let mut prefix = Vec::new();
+    let mut file = file;
+    file.by_ref().take(64).read_to_end(&mut prefix).map_err(|_| "Cannot inspect legacy session")?;
+    // Only JSON objects are candidates. Never rewrite an encrypted or
+    // unrecognized format as if it were plaintext.
+    if prefix.iter().copied().find(|b| !b.is_ascii_whitespace()) != Some(b'{') { return Ok(()); }
+    let mut raw = prefix;
+    let remaining = MAX_SESSION_BYTES.saturating_sub(raw.len()) + 1;
+    file.take(remaining as u64).read_to_end(&mut raw).map_err(|_| "Cannot read legacy session")?;
+    if raw.len() > MAX_SESSION_BYTES { return Err("Legacy session exceeds size limit".into()); }
+    let session: AgentSession = match serde_json::from_slice(&raw) {
+        Ok(session) => session,
+        Err(_) => return Ok(()), // Preserve damaged data for explicit recovery.
+    };
+    let expected = if backup { session_backup_path(dir, &session.id)? }
+        else { session_file_path(dir, &session.id)? };
+    if expected != path { return Err("Legacy session identifier mismatch".into()); }
+    replace_session_storage_file(dir, path, &raw)?;
+    sync_session_directory(dir)
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn migrate_legacy_session_pair(dir: &Path, path: &Path) -> Result<(), String> {
+    let id = path.file_stem().and_then(|s| s.to_str()).ok_or("Invalid session identifier")?;
+    if session_file_path(dir, id)? != path { return Err("Invalid session path".into()); }
+    // Avoid creating lock files or consulting keyrings for already encrypted files.
+    use std::io::Read;
+    let backup = session_backup_path(dir, id)?;
+    let mut legacy = false;
+    for candidate in [path, backup.as_path()] {
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        match fs::symlink_metadata(candidate) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err("Cannot inspect session migration candidate".into()),
+            Ok(_) => {},
+        }
+        let mut prefix = Vec::new();
+        open_session_storage_file(candidate, options)?.take(64).read_to_end(&mut prefix)
+            .map_err(|_| "Cannot inspect session migration candidate")?;
+        legacy |= prefix.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'{');
+    }
+    if !legacy { return Ok(()); }
+    let _lock = lock_session_storage(dir, id)?;
+    // Reopen under the lock: another process may already have migrated it.
+    migrate_legacy_session_file(dir, &backup, true)?;
+    migrate_legacy_session_file(dir, path, false)
+}
+
 pub fn list_sessions_checked(dir: &Path) -> Result<Vec<AgentSessionSummary>, String> {
     match fs::symlink_metadata(dir) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -790,6 +851,8 @@ pub fn list_sessions_checked(dir: &Path) -> Result<Vec<AgentSessionSummary>, Str
         if list.len() >= 4096 { break; }
         let p = entry.path();
         if p.extension().and_then(|e| e.to_str()) != Some("json") { continue; }
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        migrate_legacy_session_pair(dir, &p)?;
         let (session, recovery_available) = match read_session_storage_with_key(&p, false, &mut cache) {
             Ok(session) => (Ok(session), false),
             Err(_) => {
