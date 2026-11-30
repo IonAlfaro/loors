@@ -827,6 +827,21 @@ async fn install_app_update(
 }
 
 #[tauri::command]
+fn get_shell_isolation() -> serde_json::Value {
+    serde_json::json!({
+        "mode": tools::commands::load_shell_isolation(),
+        "platform": std::env::consts::OS,
+        "overridden": tools::commands::shell_isolation_overridden(),
+    })
+}
+
+#[tauri::command]
+async fn set_shell_isolation(mode: tools::commands::ShellIsolation) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || tools::commands::save_shell_isolation(mode))
+        .await.map_err(|_| "Settings worker failed".to_string())?
+}
+
+#[tauri::command]
 async fn get_cloud_providers() -> Result<Vec<inference::cloud::CloudProviderConfig>, String> {
     tokio::task::spawn_blocking(inference::cloud::public_cloud_providers)
         .await.map_err(|_| "Provider configuration worker failed".to_string())
@@ -2041,6 +2056,8 @@ pub fn run() {
             check_app_update,
             install_app_update,
             get_cloud_providers,
+            get_shell_isolation,
+            set_shell_isolation,
             save_cloud_providers,
             fetch_cloud_provider_models,
             get_mcp_servers,

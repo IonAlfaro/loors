@@ -10,9 +10,13 @@ import {
   Moon,
   PlugZap,
   Settings,
+  Shield,
+  ShieldOff,
+  ShieldCheck,
   Sun,
   X,
 } from "lucide-react";
+import { invoke } from "../lib/bridge";
 import { useI18n, type AppLocale } from "../i18n";
 import { useGraphStore } from "../store/useGraphStore";
 import { useTheme, type ThemePreference } from "../lib/theme";
@@ -22,6 +26,13 @@ import { RuntimeModal } from "./RuntimeModal";
 import { UpdateModal, type UpdateCheckResult } from "./UpdateModal";
 
 export type SettingsTab = "general" | "models" | "cloud" | "mcp" | "runtime" | "updates";
+
+type ShellIsolation = "sandbox" | "host" | "strict";
+interface ShellIsolationState {
+  mode: ShellIsolation;
+  platform: string;
+  overridden: boolean;
+}
 
 interface SettingsModalProps {
   open: boolean;
@@ -46,12 +57,32 @@ export function SettingsModal({
   const setAutoSaveHarnesses = useGraphStore((s) => s.setAutoSaveHarnesses);
   const { preference: themePreference, setPreference: setThemePreference } = useTheme();
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [shell, setShell] = useState<ShellIsolationState | null>(null);
 
   useEffect(() => {
     if (open) {
       setTab(initialTab);
     }
   }, [open, initialTab]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    invoke<ShellIsolationState>("get_shell_isolation")
+      .then((state) => { if (!cancelled) setShell(state); })
+      .catch(() => { if (!cancelled) setShell(null); });
+    return () => { cancelled = true; };
+  }, [open]);
+
+  const changeShellIsolation = (mode: ShellIsolation) => {
+    if (!shell || shell.mode === mode) return;
+    const previous = shell;
+    setShell({ ...shell, mode });
+    invoke("set_shell_isolation", { mode }).catch((err) => {
+      setShell(previous);
+      onNotice(String(err));
+    });
+  };
 
   if (!open) return null;
 
@@ -101,6 +132,34 @@ export function SettingsModal({
     { id: "light", label: locale === "es" ? "Claro" : "Light", icon: <Sun size={14} /> },
     { id: "system", label: locale === "es" ? "Sistema" : "System", icon: <Monitor size={14} /> },
   ];
+
+  const shellModes: { id: ShellIsolation; label: string; icon: React.ReactNode; description: string }[] = [
+    {
+      id: "sandbox",
+      label: locale === "es" ? "Sandbox (recomendado)" : "Sandbox (recommended)",
+      icon: <ShieldCheck size={14} />,
+      description: locale === "es"
+        ? "Los comandos pueden leer el sistema, usar tus herramientas (cargo, npm, Homebrew…) y la red, pero solo escriben en el proyecto, en temporales y en las cachés de paquetes."
+        : "Commands can read the system, use your toolchains (cargo, npm, Homebrew…) and the network, but only write to the project, temporary files and package caches.",
+    },
+    {
+      id: "host",
+      label: locale === "es" ? "Sin sandbox" : "No sandbox",
+      icon: <ShieldOff size={14} />,
+      description: locale === "es"
+        ? "Los comandos se ejecutan directamente en tu sistema, como en Windows. Máxima compatibilidad; confía en las aprobaciones de cada comando."
+        : "Commands run directly on your system, as on Windows. Maximum compatibility; relies on per-command approvals.",
+    },
+    {
+      id: "strict",
+      label: locale === "es" ? "Estricto" : "Strict",
+      icon: <Shield size={14} />,
+      description: locale === "es"
+        ? "Solo herramientas del sistema, sin red y sin acceso a tu carpeta personal. Muchas herramientas de desarrollo no funcionarán."
+        : "System tools only, no network and no access to your home folder. Many development tools will not work.",
+    },
+  ];
+  const showShellSetting = shell !== null && shell.platform !== "windows";
 
   const languages: { code: AppLocale; label: string }[] = [
     { code: "en", label: "English" },
@@ -226,6 +285,40 @@ export function SettingsModal({
                       onChange={(event) => setAutoSaveHarnesses(event.target.checked)} />
                   </label>
                 </div>
+
+                {showShellSetting && (
+                  <div className="settings-group settings-preference-row">
+                    <div id="settings-shell-label" className="settings-group-title">
+                      {locale === "es" ? "Ejecución de comandos del agente" : "Agent command execution"}
+                    </div>
+                    <div className="settings-lang-grid settings-theme-grid" role="group" aria-labelledby="settings-shell-label">
+                      {shellModes.map((mode) => {
+                        const active = shell.mode === mode.id;
+                        return (
+                          <button
+                            key={mode.id}
+                            type="button"
+                            className={`settings-lang-card ${active ? "active" : ""}`}
+                            aria-pressed={active}
+                            disabled={shell.overridden}
+                            title={mode.description}
+                            onClick={() => changeShellIsolation(mode.id)}
+                          >
+                            {mode.icon}
+                            {mode.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <small style={{ display: "block", marginTop: 8, opacity: 0.75 }}>
+                      {shell.overridden
+                        ? (locale === "es"
+                          ? "Este modo lo fija la configuración del sistema (LOORS_SHELL_ISOLATION o aislamiento obligatorio)."
+                          : "This mode is fixed by system configuration (LOORS_SHELL_ISOLATION or required isolation).")
+                        : shellModes.find((mode) => mode.id === shell.mode)?.description}
+                    </small>
+                  </div>
+                )}
 
                 <details className="settings-group settings-shortcuts">
                   <summary className="settings-group-title">{locale === "es" ? "Atajos de teclado" : "Keyboard shortcuts"}</summary>

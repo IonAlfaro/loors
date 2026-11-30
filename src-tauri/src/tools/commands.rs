@@ -285,8 +285,57 @@ fn workspace_policy_uses_component_containment() {
     assert!(check_workspace_containment(&sibling.canonicalize().unwrap(), &allowed).is_err());
 }
 
+// Only the strict backends satisfy the operator-required isolation policy.
 fn shell_mode_allowed(mode: &str, required: bool) -> bool {
     !required || matches!(mode, "linux" | "linux-cgroup" | "macos")
+}
+
+/// User-selectable command isolation on Linux and macOS. Windows always runs
+/// host commands, each still subject to the agent permission policy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShellIsolation {
+    /// Read-only system and developer toolchains, network, writes limited to
+    /// the project and package caches.
+    #[default]
+    Sandbox,
+    /// Original policy: system binaries only, no network, project writes only.
+    Strict,
+    /// No sandbox.
+    Host,
+}
+
+fn shell_preference_path() -> Option<std::path::PathBuf> {
+    dirs::data_local_dir().map(|dir| dir.join("loors").join("shell.json"))
+}
+
+pub fn load_shell_isolation() -> ShellIsolation {
+    #[derive(serde::Deserialize)]
+    struct Saved { mode: ShellIsolation }
+    shell_preference_path()
+        .and_then(|path| std::fs::read(path).ok())
+        .filter(|raw| raw.len() <= 4096)
+        .and_then(|raw| serde_json::from_slice::<Saved>(&raw).ok())
+        .map_or_else(ShellIsolation::default, |saved| saved.mode)
+}
+
+pub fn save_shell_isolation(mode: ShellIsolation) -> Result<(), String> {
+    use std::io::Write;
+    let path = shell_preference_path().ok_or("Application data directory unavailable")?;
+    let dir = path.parent().ok_or("Invalid settings path")?;
+    std::fs::create_dir_all(dir).map_err(|_| "Cannot create settings directory")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| "Cannot write shell settings")?;
+    tmp.write_all(json!({ "mode": mode }).to_string().as_bytes())
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(|_| "Cannot write shell settings")?;
+    tmp.persist(&path).map_err(|_| "Cannot save shell settings")?;
+    Ok(())
+}
+
+/// Whether LOORS_SHELL_ISOLATION or the isolated-tools policy fixes the mode,
+/// so the UI preference has no effect.
+pub fn shell_isolation_overridden() -> bool {
+    std::env::var_os("LOORS_SHELL_ISOLATION").is_some() || isolated_tools_required()
 }
 
 #[cfg(test)]
@@ -302,12 +351,238 @@ fn required_isolation_rejects_host_shell() {
 // Automatically choose the supported platform's isolation mechanism.
 // Windows Job Objects provide resource/process containment, not filesystem or
 // network isolation; the restrictive policy must still reject that backend.
-fn automatic_shell_mode(platform: &str) -> &'static str {
-    match platform {
-        "linux" => "linux",
-        "macos" => "macos",
-        "windows" => "host",
+fn automatic_shell_mode(platform: &str, preference: ShellIsolation, required: bool) -> &'static str {
+    let preference = if required { ShellIsolation::Strict } else { preference };
+    match (platform, preference) {
+        ("windows", _) => "host",
+        ("linux" | "macos", ShellIsolation::Host) => "host",
+        ("linux", ShellIsolation::Strict) => "linux",
+        ("linux", ShellIsolation::Sandbox) => "linux-standard",
+        ("macos", ShellIsolation::Strict) => "macos",
+        ("macos", ShellIsolation::Sandbox) => "macos-standard",
         _ => "unsupported",
+    }
+}
+
+// The "sandbox" mode confines writes, not reads: commands can read the whole
+// system and HOME (toolchains, git and ssh configuration) and use the network,
+// but may only modify the project, temporary files and these per-user
+// toolchain and package-cache directories (relative to HOME).
+#[cfg(any(test, target_os = "linux"))]
+const SANDBOX_HOME_WRITABLE: &[&str] = &[
+    ".cache", ".cargo", ".rustup", ".npm", ".nvm", ".volta", ".fnm", ".bun", ".deno",
+    ".pyenv", ".rbenv", ".sdkman", ".local/bin", ".local/lib", ".local/share/pnpm",
+    ".local/share/fnm", "go", ".gradle", ".m2", ".yarn", "Library/Caches", "Library/pnpm",
+];
+
+/// PATH for sandboxed commands: the host PATH plus common per-user toolchain
+/// directories (desktop launchers often start apps with a minimal PATH).
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+fn sandbox_path(home: &str, host_path: Option<&str>, macos: bool) -> String {
+    let mut entries: Vec<String> = host_path.unwrap_or("").split(':')
+        .filter(|entry| entry.starts_with('/'))
+        .map(str::to_owned)
+        .collect();
+    let mut extra = vec![format!("{home}/.cargo/bin"), format!("{home}/.local/bin"),
+        format!("{home}/.bun/bin"), format!("{home}/.deno/bin"), format!("{home}/go/bin"),
+        format!("{home}/.volta/bin")];
+    if macos {
+        extra.extend(["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"].map(String::from));
+    } else {
+        extra.push("/home/linuxbrew/.linuxbrew/bin".into());
+    }
+    extra.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(String::from));
+    for entry in extra {
+        if !entries.contains(&entry) { entries.push(entry); }
+    }
+    entries.join(":")
+}
+
+/// bubblewrap arguments for the Linux "sandbox" mode: the filesystem is
+/// mounted read-only, the network is shared, and only the project, private
+/// temporary directories, toolchains and package caches are writable. /run is
+/// replaced so commands cannot reach the session D-Bus or keyring daemons;
+/// DNS configuration and the ssh agent socket are mounted back.
+#[cfg(any(test, target_os = "linux"))]
+fn linux_standard_bwrap_args(root: &str, home: &str, ssh_auth_sock: Option<&str>) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "--unshare-all", "--share-net", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
+        "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+        "--tmpfs", "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", "/run",
+        "--ro-bind-try", "/run/systemd/resolve", "/run/systemd/resolve",
+        "--ro-bind-try", "/run/NetworkManager", "/run/NetworkManager",
+        "--ro-bind-try", "/run/resolvconf", "/run/resolvconf",
+    ].map(String::from).to_vec();
+    if let Some(socket) = ssh_auth_sock.filter(|path| path.starts_with('/')) {
+        args.extend(["--bind-try".into(), socket.into(), socket.into()]);
+    }
+    if home.starts_with('/') && home != "/" {
+        for relative in SANDBOX_HOME_WRITABLE {
+            let path = format!("{home}/{relative}");
+            args.extend(["--bind-try".into(), path.clone(), path]);
+        }
+    }
+    // Mounted last so the project is writable wherever it lives.
+    args.extend(["--bind".into(), root.into(), root.into(), "--chdir".into(), root.into()]);
+    args
+}
+
+/// Seatbelt profile for the macOS "sandbox" mode. Later rules take
+/// precedence: everything is allowed (reads, network, processes), all writes
+/// are denied, then the project, temporary files, toolchains and package
+/// caches are writable again. Paths are parameters, never interpolated.
+#[cfg(any(test, target_os = "macos"))]
+const MACOS_STANDARD_PROFILE: &str = r#"
+(version 1)
+(allow default)
+(deny file-write*)
+(allow file-write*
+    (subpath (param "WORKSPACE"))
+    (subpath (param "TMPDIR"))
+    (subpath "/private/var/folders")
+    (subpath "/private/tmp")
+    (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty")
+    (literal "/dev/dtracehelper") (regex #"^/dev/fd/")
+    (subpath (string-append (param "HOME") "/.cache"))
+    (subpath (string-append (param "HOME") "/.cargo"))
+    (subpath (string-append (param "HOME") "/.rustup"))
+    (subpath (string-append (param "HOME") "/.npm"))
+    (subpath (string-append (param "HOME") "/.nvm"))
+    (subpath (string-append (param "HOME") "/.volta"))
+    (subpath (string-append (param "HOME") "/.fnm"))
+    (subpath (string-append (param "HOME") "/.bun"))
+    (subpath (string-append (param "HOME") "/.deno"))
+    (subpath (string-append (param "HOME") "/.pyenv"))
+    (subpath (string-append (param "HOME") "/.rbenv"))
+    (subpath (string-append (param "HOME") "/.sdkman"))
+    (subpath (string-append (param "HOME") "/.local/bin"))
+    (subpath (string-append (param "HOME") "/.local/lib"))
+    (subpath (string-append (param "HOME") "/go"))
+    (subpath (string-append (param "HOME") "/.gradle"))
+    (subpath (string-append (param "HOME") "/.m2"))
+    (subpath (string-append (param "HOME") "/.yarn"))
+    (subpath (string-append (param "HOME") "/Library/Caches"))
+    (subpath (string-append (param "HOME") "/Library/pnpm")))
+"#;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const SANDBOX_TOOLCHAIN_ENV: &[&str] = &[
+    "CARGO_HOME", "RUSTUP_HOME", "NVM_DIR", "PYENV_ROOT", "GOPATH", "GOROOT", "JAVA_HOME",
+    "VOLTA_HOME", "BUN_INSTALL", "SSH_AUTH_SOCK", "TERM",
+];
+
+#[cfg(target_os = "macos")]
+fn macos_standard_shell_command(root: &std::path::Path, script: &str) -> Result<Command, String> {
+    let binary = "/usr/bin/sandbox-exec";
+    if !std::path::Path::new(binary).is_file() {
+        return Err("macOS shell sandbox requires sandbox-exec".into());
+    }
+    let home = dirs::home_dir().ok_or("Home directory unavailable")?;
+    let home_text = home.to_str().ok_or("Home directory is not valid UTF-8")?;
+    let tmp = std::env::temp_dir().canonicalize().unwrap_or_else(|_| std::env::temp_dir());
+    let param = |name: &str, value: &std::path::Path| {
+        let mut parameter = std::ffi::OsString::from(format!("{name}="));
+        parameter.push(value);
+        parameter
+    };
+    let mut cmd = Command::new(binary);
+    cmd.env_clear()
+        .env("PATH", sandbox_path(home_text, std::env::var("PATH").ok().as_deref(), true))
+        .env("HOME", &home).env("TMPDIR", &tmp)
+        .env("LANG", std::env::var("LANG").unwrap_or_else(|_| "en_US.UTF-8".into()));
+    for key in SANDBOX_TOOLCHAIN_ENV {
+        if let Some(value) = std::env::var_os(key) { cmd.env(key, value); }
+    }
+    cmd.current_dir(root)
+        .args(["-p", MACOS_STANDARD_PROFILE])
+        .arg("-D").arg(param("WORKSPACE", root))
+        .arg("-D").arg(param("HOME", &home))
+        .arg("-D").arg(param("TMPDIR", &tmp))
+        .args(["/bin/sh", "-c", script]);
+    Ok(cmd)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_standard_shell_command(root: &std::path::Path, script: &str) -> Result<Command, String> {
+    let binary = ["/usr/bin/bwrap", "/bin/bwrap"].into_iter()
+        .find(|path| std::path::Path::new(path).is_file())
+        .ok_or("Linux shell sandbox requires bubblewrap (install the 'bubblewrap' package)")?;
+    let root_text = root.to_str().ok_or("Project path is not valid UTF-8")?;
+    let home = dirs::home_dir().ok_or("Home directory unavailable")?;
+    let home_text = home.to_str().ok_or("Home directory is not valid UTF-8")?;
+    let mut cmd = Command::new(binary);
+    cmd.env_clear()
+        .env("PATH", sandbox_path(home_text, std::env::var("PATH").ok().as_deref(), false))
+        .env("HOME", &home).env("TMPDIR", "/tmp")
+        .env("LANG", std::env::var("LANG").unwrap_or_else(|_| "C.UTF-8".into()));
+    for key in SANDBOX_TOOLCHAIN_ENV {
+        if let Some(value) = std::env::var_os(key) { cmd.env(key, value); }
+    }
+    let ssh_auth_sock = std::env::var("SSH_AUTH_SOCK").ok();
+    cmd.args(linux_standard_bwrap_args(root_text, home_text, ssh_auth_sock.as_deref()))
+        .args(["--", "/bin/sh", "-c", script]);
+    Ok(cmd)
+}
+
+#[cfg(test)]
+mod standard_sandbox_tests {
+    use super::*;
+
+    #[test]
+    fn linux_sandbox_confines_writes_but_keeps_reads_network_and_ssh_agent() {
+        let args = linux_standard_bwrap_args("/home/ana/src/app", "/home/ana", Some("/run/user/1000/ssh.sock"));
+        let joined = args.join(" ");
+        assert!(joined.contains("--share-net"));
+        assert!(joined.starts_with("--unshare-all"));
+        // Everything readable (including HOME), nothing writable by default.
+        assert!(joined.contains("--ro-bind / /"));
+        assert!(!joined.contains("--tmpfs /home"));
+        // Session runtime (D-Bus, keyrings) hidden; DNS and the ssh agent restored.
+        assert!(joined.contains("--tmpfs /run "));
+        assert!(joined.contains("--ro-bind-try /run/systemd/resolve /run/systemd/resolve"));
+        assert!(joined.contains("--bind-try /run/user/1000/ssh.sock /run/user/1000/ssh.sock"));
+        assert!(joined.contains("--bind-try /home/ana/.cargo /home/ana/.cargo"));
+        assert!(joined.contains("--bind-try /home/ana/.cache /home/ana/.cache"));
+        assert!(!joined.contains(".ssh ") && !joined.contains(".config") && !joined.contains("keyrings"));
+        // Writable mounts come after the read-only root and /run replacement.
+        let position = |needle: &str| args.iter().position(|arg| arg == needle).unwrap();
+        assert!(position("/home/ana/.cargo") > position("/run"));
+        assert_eq!(&args[args.len() - 5..], ["--bind", "/home/ana/src/app", "/home/ana/src/app", "--chdir", "/home/ana/src/app"]);
+        assert!(!linux_standard_bwrap_args("/p", "/h", Some("relative")).iter().any(|arg| arg == "relative"));
+    }
+
+    #[test]
+    fn sandbox_path_adds_user_toolchains_without_duplicates() {
+        let path = sandbox_path("/Users/ana", Some("/usr/bin:/bin:relative"), true);
+        assert!(path.starts_with("/usr/bin:/bin:"));
+        assert!(path.contains("/Users/ana/.cargo/bin"));
+        assert!(path.contains("/opt/homebrew/bin"));
+        assert!(!path.contains("relative"));
+        assert_eq!(path.matches("/usr/bin:").count(), 1);
+    }
+
+    #[test]
+    fn macos_profile_confines_writes_and_keeps_paths_as_parameters() {
+        assert!(MACOS_STANDARD_PROFILE.contains("(allow default)\n(deny file-write*)"));
+        assert!(!MACOS_STANDARD_PROFILE.contains("deny file-read"));
+        assert!(!MACOS_STANDARD_PROFILE.contains("deny network"));
+        assert!(!MACOS_STANDARD_PROFILE.contains("/Users/"));
+        assert!(!MACOS_STANDARD_PROFILE.contains(".ssh"));
+        assert_eq!(MACOS_STANDARD_PROFILE.matches('(').count(), MACOS_STANDARD_PROFILE.matches(')').count());
+    }
+
+    #[test]
+    fn preference_selects_backend_and_required_policy_forces_strict() {
+        use ShellIsolation::*;
+        assert_eq!(automatic_shell_mode("linux", Sandbox, false), "linux-standard");
+        assert_eq!(automatic_shell_mode("macos", Sandbox, false), "macos-standard");
+        assert_eq!(automatic_shell_mode("linux", Strict, false), "linux");
+        assert_eq!(automatic_shell_mode("macos", Host, false), "host");
+        assert_eq!(automatic_shell_mode("linux", Host, true), "linux");
+        assert_eq!(automatic_shell_mode("macos", Sandbox, true), "macos");
+        assert_eq!(automatic_shell_mode("windows", Strict, false), "host");
+        assert!(!shell_mode_allowed("linux-standard", true));
+        assert!(!shell_mode_allowed("macos-standard", true));
     }
 }
 
@@ -341,11 +616,11 @@ fn validate_sandbox_project(root: &std::path::Path) -> Result<(), String> {
 #[cfg(test)]
 #[test]
 fn automatic_shell_mode_selects_platform_backend_without_environment_settings() {
-    assert_eq!(automatic_shell_mode("linux"), "linux");
-    assert_eq!(automatic_shell_mode("macos"), "macos");
-    assert_eq!(automatic_shell_mode("windows"), "host");
-    assert_eq!(automatic_shell_mode("unknown"), "unsupported");
-    assert!(!shell_mode_allowed(automatic_shell_mode("windows"), true));
+    assert_eq!(automatic_shell_mode("linux", ShellIsolation::Strict, false), "linux");
+    assert_eq!(automatic_shell_mode("macos", ShellIsolation::Strict, false), "macos");
+    assert_eq!(automatic_shell_mode("windows", ShellIsolation::default(), false), "host");
+    assert_eq!(automatic_shell_mode("unknown", ShellIsolation::default(), false), "unsupported");
+    assert!(!shell_mode_allowed(automatic_shell_mode("windows", ShellIsolation::Strict, true), true));
 }
 
 pub(crate) fn shell_command(root: &std::path::Path, script: &str) -> Result<Command, String> {
@@ -353,13 +628,14 @@ pub(crate) fn shell_command(root: &std::path::Path, script: &str) -> Result<Comm
     let root = checked_root.as_path();
     let mode = match std::env::var("LOORS_SHELL_ISOLATION") {
         Ok(mode) => mode,
-        Err(std::env::VarError::NotPresent) => automatic_shell_mode(std::env::consts::OS).into(),
+        Err(std::env::VarError::NotPresent) => automatic_shell_mode(
+            std::env::consts::OS, load_shell_isolation(), isolated_tools_required()).into(),
         Err(_) => return Err("Invalid shell isolation setting".into()),
     };
     if !shell_mode_allowed(&mode, isolated_tools_required()) {
         return Err("Isolated tools policy requires a supported shell sandbox".into());
     }
-    if matches!(mode.as_str(), "linux" | "linux-cgroup" | "macos") {
+    if matches!(mode.as_str(), "linux" | "linux-cgroup" | "macos" | "linux-standard" | "macos-standard") {
         validate_sandbox_project(root)?;
     }
     if matches!(mode.as_str(), "linux" | "linux-cgroup") {
@@ -414,6 +690,18 @@ pub(crate) fn shell_command(root: &std::path::Path, script: &str) -> Result<Comm
         return macos_shell_command(root, script);
         #[cfg(not(target_os = "macos"))]
         return Err("macOS shell isolation is unavailable on this platform".into());
+    }
+    if mode == "macos-standard" {
+        #[cfg(target_os = "macos")]
+        return macos_standard_shell_command(root, script);
+        #[cfg(not(target_os = "macos"))]
+        return Err("macOS shell sandbox is unavailable on this platform".into());
+    }
+    if mode == "linux-standard" {
+        #[cfg(target_os = "linux")]
+        return linux_standard_shell_command(root, script);
+        #[cfg(not(target_os = "linux"))]
+        return Err("Linux shell sandbox is unavailable on this platform".into());
     }
     if mode != "host" { return Err("No supported shell isolation backend for this platform or configuration".into()); }
     let mut cmd = if cfg!(target_os = "windows") {
