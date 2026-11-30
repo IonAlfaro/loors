@@ -51,6 +51,18 @@ struct McpProcessGroup(Option<u32>);
 impl Drop for McpProcessGroup {
     fn drop(&mut self) {
         if let Some(pid) = self.0.take() {
+            #[cfg(target_os = "linux")]
+            if let Some(group) = rustix::process::Pid::from_raw(pid as i32) {
+                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::Kill);
+            }
+            #[cfg(target_os = "macos")]
+            if let Ok(group) = i32::try_from(pid) {
+                if group > 0 {
+                    // SAFETY: negative PID targets the dedicated process group.
+                    unsafe { libc::kill(-group, libc::SIGKILL); }
+                }
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             let _ = std::process::Command::new("/bin/kill")
                 .args(["-KILL", "--", &format!("-{pid}")])
                 .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
