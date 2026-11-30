@@ -93,11 +93,105 @@ function parseRecoveryInventory(value: unknown): RecoveryInventory | null {
   return { valid, unreadable, incomplete };
 }
 
+type RecoveryEntry = {
+  id: string;
+  relative: string | null;
+  status: "unverified" | "unreadable";
+};
+
+function parseRecoveryListing(value: unknown): { inventory: RecoveryInventory; entries: RecoveryEntry[] } {
+  if (typeof value !== "object" || value === null) throw new Error("Invalid recovery listing");
+  const raw = value as Record<string, unknown>;
+  const inventory = parseRecoveryInventory(raw.inventory);
+  if (!inventory || !Array.isArray(raw.entries) || raw.entries.length !== inventory.valid + inventory.unreadable) {
+    throw new Error("Invalid recovery listing");
+  }
+  const ids = new Set<string>();
+  let valid = 0;
+  const entries = raw.entries.map((entry: unknown): RecoveryEntry => {
+    if (typeof entry !== "object" || entry === null) throw new Error("Invalid recovery entry");
+    const { id, relative, status } = entry as Record<string, unknown>;
+    if (typeof id !== "string" || !/^loors-recovery-[0-9a-f]{32}\.bin$/.test(id) || ids.has(id)) {
+      throw new Error("Invalid recovery ID");
+    }
+    ids.add(id);
+    if (status === "unverified" && typeof relative === "string" && relative.length > 0 && relative.length <= 240) {
+      valid++;
+      return { id, relative, status };
+    }
+    if (status === "unreadable" && relative === null) return { id, relative, status };
+    throw new Error("Invalid recovery entry");
+  });
+  if (valid !== inventory.valid) throw new Error("Invalid recovery counts");
+  return { inventory, entries };
+}
+
+function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () => void }) {
+  const [listing, setListing] = useState<ReturnType<typeof parseRecoveryListing> | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [refresh, setRefresh] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setFailed(false);
+    setListing(null);
+    void invoke<unknown>("list_appcontainer_recovery_records")
+      .then(parseRecoveryListing)
+      .then((result) => { if (active) setListing(result); })
+      .catch(() => { if (active) setFailed(true); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [refresh]);
+
+  return (
+    <ModalBackdrop label={spanish ? "Registros de recuperación" : "Recovery records"} onClose={onClose}>
+      <div className="modal-card" style={{ maxWidth: 720, width: "min(720px, 94vw)" }}>
+        <div className="modal-header">
+          <strong>{spanish ? "Revisión de recuperación" : "Recovery review"}</strong>
+        </div>
+        <div className="modal-body" style={{ maxHeight: "60vh", overflowY: "auto" }}>
+          <p>{spanish
+            ? "Los registros válidos contienen una copia cifrada. Todavía no se ha comprobado el contenido actual del proyecto."
+            : "Valid records contain an encrypted backup. Current project contents have not yet been checked."}</p>
+          {loading && <p role="status">{spanish ? "Comprobando registros…" : "Checking records…"}</p>}
+          {failed && <p role="alert">{spanish ? "No se pudieron leer los registros." : "Could not read recovery records."}</p>}
+          {listing?.inventory.incomplete && <p role="alert">{spanish ? "Listado incompleto. Pueden existir más registros." : "Incomplete listing. More records may exist."}</p>}
+          {listing && listing.entries.length === 0 && !listing.inventory.incomplete && (
+            <p>{spanish ? "No hay registros." : "No recovery records found."}</p>
+          )}
+          {listing && listing.entries.length > 0 && (
+            <ul style={{ listStyle: "none", padding: 0, display: "grid", gap: 8 }}>
+              {listing.entries.map((entry) => (
+                <li key={entry.id} style={{ border: "1px solid var(--border-strong)", borderRadius: 6, padding: 10, overflowWrap: "anywhere" }}>
+                  <strong>{entry.relative ?? (spanish ? "Registro ilegible" : "Unreadable record")}</strong>
+                  <div style={{ color: "var(--muted)", fontSize: 12 }}>{entry.id}</div>
+                  <div>{entry.status === "unverified"
+                    ? (spanish ? "Copia válida · proyecto sin verificar" : "Valid backup · project unverified")
+                    : (spanish ? "No se puede validar o leer" : "Cannot validate or read")}</div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <div className="modal-footer">
+          <button type="button" className="btn-secondary" disabled={loading} onClick={() => setRefresh((n) => n + 1)}>
+            {spanish ? "Actualizar" : "Refresh"}
+          </button>
+          <button type="button" className="btn-primary" onClick={onClose}>{spanish ? "Cerrar" : "Close"}</button>
+        </div>
+      </div>
+    </ModalBackdrop>
+  );
+}
+
 function RecoveryNotice({ spanish }: { spanish: boolean }) {
   const [inventory, setInventory] = useState<RecoveryInventory | null>(null);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [reviewOpen, setReviewOpen] = useState(false);
 
   useEffect(() => {
     // The headless/web bridge must never invoke this desktop-only command.
@@ -149,6 +243,10 @@ function RecoveryNotice({ spanish }: { spanish: boolean }) {
         <RefreshCw size={13} aria-hidden="true" />
         {loading ? (spanish ? "Comprobando…" : "Checking…") : (spanish ? "Volver a comprobar" : "Check again")}
       </button>
+      <button type="button" className="btn-secondary" onClick={() => setReviewOpen(true)}>
+        {spanish ? "Revisar registros" : "Review records"}
+      </button>
+      {reviewOpen && <RecoveryReview spanish={spanish} onClose={() => setReviewOpen(false)} />}
     </section>
   );
 }
