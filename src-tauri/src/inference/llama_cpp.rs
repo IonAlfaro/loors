@@ -687,11 +687,8 @@ impl LlamaCppManager {
             // Shared-memory systems cannot gain physical capacity merely by
             // moving weights to CPU. Prefer a smaller placement change.
             let shared = hardware.as_ref().map_or(true, |h| h.shared_memory_likely || h.gpus.len() != 1);
-            let modes = if shared {
-                [MoeOffload::SmallPartial, MoeOffload::Partial]
-            } else {
-                [MoeOffload::Partial, MoeOffload::Full]
-            };
+            let available_ram = hardware.as_ref().and_then(|h| h.available_ram_mb);
+            let modes = moe_recovery_modes(shared, available_ram);
             for mode in modes {
                 check_load_cancel(cancel)?;
                 let mut ignored_mtp = false;
@@ -1845,6 +1842,27 @@ impl MoeOffload {
             Self::Full => "full",
         }
     }
+}
+
+// Host headroom is a safety gate, not an estimate of expert tensor size.
+fn moe_recovery_modes(shared: bool, available_ram_mb: Option<u64>) -> Vec<MoeOffload> {
+    match available_ram_mb {
+        Some(mb) if mb < 1024 => vec![],
+        None | Some(1024..=4095) => vec![MoeOffload::SmallPartial],
+        Some(_) if shared => vec![MoeOffload::SmallPartial, MoeOffload::Partial],
+        Some(_) => vec![MoeOffload::Partial, MoeOffload::Full],
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn moe_recovery_respects_host_headroom() {
+    assert!(moe_recovery_modes(false, Some(1023)).is_empty());
+    assert!(moe_recovery_modes(true, Some(1023)).is_empty());
+    assert!(moe_recovery_modes(false, None) == vec![MoeOffload::SmallPartial]);
+    assert!(moe_recovery_modes(false, Some(4095)) == vec![MoeOffload::SmallPartial]);
+    assert!(moe_recovery_modes(true, Some(4096)) == vec![MoeOffload::SmallPartial, MoeOffload::Partial]);
+    assert!(moe_recovery_modes(false, Some(4096)) == vec![MoeOffload::Partial, MoeOffload::Full]);
 }
 
 fn moe_offload_args(mode: MoeOffload, caps: &RuntimeCapabilities,
