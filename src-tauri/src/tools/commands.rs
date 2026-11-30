@@ -973,6 +973,38 @@ mod broker_workspace {
         use std::ptr::{null, null_mut};
 
         pub(super) const MAX_JOURNAL_BYTES: usize = 8 * 1024 * 1024;
+        const MAX_RETAINED_RECORDS: usize = 128;
+        const MAX_RETAINED_BYTES: u64 = 30 * 1024 * 1024;
+
+        // A persistent lock file serializes cooperating Loors processes.
+        // Never truncate it or follow a reparse point.
+        fn reserve(directory: &Path, additional: u64) -> io::Result<std::fs::File> {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+            let root = directory.canonicalize()?;
+            let lock_path = root.join("recovery.lock");
+            let lock = std::fs::OpenOptions::new().read(true).write(true)
+                .create(true).truncate(false).share_mode(0)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&lock_path)?;
+            super::source::verify_handle(&lock, &lock_path, false)?;
+            let mut count = 0usize;
+            let mut total = additional;
+            for (index, entry) in std::fs::read_dir(&root)?.enumerate() {
+                if index >= 255 { return Err(io::Error::other("Recovery storage scan limit reached")); }
+                let entry = entry?;
+                let name = entry.file_name();
+                if !name.to_str().is_some_and(recovery_filename) { continue; }
+                count += 1;
+                // Corrupt or inaccessible records still consume the quota.
+                let metadata = std::fs::symlink_metadata(entry.path())?;
+                total = total.checked_add(metadata.len()).ok_or_else(invalid)?;
+                if count >= MAX_RETAINED_RECORDS || total > MAX_RETAINED_BYTES {
+                    return Err(io::Error::other("Recovery storage full; review records before writing"));
+                }
+            }
+            if total > MAX_RETAINED_BYTES { return Err(invalid()); }
+            Ok(lock)
+        }
 
         fn transform(bytes: &[u8], protect: bool) -> io::Result<Vec<u8>> {
             if bytes.is_empty() || bytes.len() > MAX_JOURNAL_BYTES { return Err(invalid()); }
@@ -1014,6 +1046,7 @@ mod broker_workspace {
             record.original_bytes()?;
             let payload = serde_json::to_vec(record).map_err(|_| invalid())?;
             let encrypted = transform(&payload, true)?;
+            let _reservation = reserve(directory, encrypted.len() as u64)?;
             let mut nonce = [0u8; 16];
             getrandom::fill(&mut nonce).map_err(|_| io::Error::other("Cannot generate recovery journal name"))?;
             let path = directory.join(format!("loors-recovery-{}.bin", hex::encode(nonce)));
@@ -1069,7 +1102,7 @@ mod broker_workspace {
             Ok(file)
         }
 
-        fn verify_handle(file: &File, path: &Path, directory: bool) -> io::Result<()> {
+        pub(super) fn verify_handle(file: &File, path: &Path, directory: bool) -> io::Result<()> {
             let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
             if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
                 return Err(io::Error::last_os_error());
@@ -1252,7 +1285,7 @@ mod broker_workspace {
 
         // Open a bounded journal by validated ID and keep its handle alive
         // throughout the operation. Do not follow paths from its payload.
-        fn open_recovery_record(directory: &Path, id: &str)
+        fn open_recovery_record(directory: &Path, id: &str, for_delete: bool)
             -> io::Result<(PathBuf, File, File, RecoveryRecord)> {
             if !recovery_filename(id) { return Err(invalid()); }
             plain_directory(directory)?;
@@ -1262,7 +1295,17 @@ mod broker_workspace {
                 return Err(invalid());
             }
             let directory_handle = open_checked(&recovery, true)?;
-            let mut file = open_checked(&recovery.join(id), false)?;
+            let path = recovery.join(id);
+            let mut file = if for_delete {
+                // GENERIC_READ | DELETE; no concurrent opens. Deletion is
+                // requested only after explicit native confirmation.
+                let file = OpenOptions::new().access_mode(0x80000000 | 0x00010000)
+                    .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path)?;
+                verify_handle(&file, &path, false)?;
+                file
+            } else {
+                open_checked(&path, false)?
+            };
             let length = file.metadata()?.len();
             if length == 0 || length > journal::MAX_JOURNAL_BYTES as u64 {
                 return Err(invalid());
@@ -1280,7 +1323,7 @@ mod broker_workspace {
             directory: &Path, id: &str, selected_project: &Path,
         ) -> io::Result<&'static str> {
             if !selected_project.is_absolute() { return Err(invalid()); }
-            let (recovery, _directory, _journal, record) = open_recovery_record(directory, id)?;
+            let (recovery, _directory, _journal, record) = open_recovery_record(directory, id, false)?;
             let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
             super::super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
             // Exact matching is conservative; a moved project or different
@@ -1310,7 +1353,7 @@ mod broker_workspace {
             confirm: impl FnOnce(&Path) -> bool,
         ) -> io::Result<&'static str> {
             if !selected_project.is_absolute() { return Err(invalid()); }
-            let (recovery, _directory, _journal, record) = open_recovery_record(directory, id)?;
+            let (recovery, _directory, _journal, record) = open_recovery_record(directory, id, false)?;
             let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
             super::super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
             if root.as_os_str() != std::ffi::OsStr::new(&record.project) {
@@ -1339,6 +1382,57 @@ mod broker_workspace {
             // before mutation, including for interrupted recovery writes.
             apply_approved_replacement(&root, &recovery, &snapshot, &proposal)?;
             Ok("restored")
+        }
+
+        // Delete only the verified journal object, never a project file.
+        // The live project file remains open without write/delete sharing
+        // until deletion is marked on the original journal handle.
+        pub(in super::super) fn discard_recovery(
+            directory: &Path, id: &str, selected_project: &Path,
+            confirm: impl FnOnce(&Path) -> bool,
+        ) -> io::Result<&'static str> {
+            use windows_sys::Win32::Storage::FileSystem::{
+                SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO,
+            };
+            if !selected_project.is_absolute() { return Err(invalid()); }
+            let (recovery, _directory, journal_file, record) = open_recovery_record(directory, id, true)?;
+            let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
+            super::super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
+            if root.as_os_str() != std::ffi::OsStr::new(&record.project) { return Ok("project_mismatch"); }
+            if root.starts_with(&recovery) || recovery.starts_with(&root) { return Err(invalid()); }
+            let _root = open_checked(&root, true)?;
+            let mut path = root.clone();
+            let mut parents = Vec::new();
+            let mut parts = record.relative.split('/').peekable();
+            while let Some(part) = parts.next() {
+                path.push(part);
+                if parts.peek().is_some() { parents.push(open_checked(&path, true)?); }
+            }
+            let mut target = match open_checked(&path, false) {
+                Ok(file) => file,
+                Err(_) => return Ok("unavailable"),
+            };
+            let read_current = |file: &mut File| -> io::Result<Vec<u8>> {
+                file.seek(SeekFrom::Start(0))?;
+                let mut bytes = Vec::new();
+                file.take((MAX_FILE_BYTES + 1) as u64).read_to_end(&mut bytes)?;
+                if bytes.len() > MAX_FILE_BYTES { return Err(invalid()); }
+                Ok(bytes)
+            };
+            let current = read_current(&mut target)?;
+            if record.classify(&current)? == RecoveryState::NeedsReview { return Ok("needs_review"); }
+            if !confirm(&path) { return Ok("cancelled"); }
+            verify_handle(&target, &path, false)?;
+            if read_current(&mut target)? != current { return Ok("needs_review"); }
+            verify_handle(&journal_file, &recovery.join(id), false)?;
+            let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 as _ };
+            if unsafe { SetFileInformationByHandle(journal_file.as_raw_handle(), FileDispositionInfo,
+                (&mut disposition as *mut FILE_DISPOSITION_INFO).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            drop(journal_file);
+            Ok("discarded")
         }
 
         pub(in super::super) fn read_approved(
@@ -1434,6 +1528,12 @@ mod broker_workspace {
     pub(crate) fn restore(directory: &Path, id: &str, project: &Path,
         confirm: impl FnOnce(&Path) -> bool) -> io::Result<&'static str> {
         source::restore_recovery(directory, id, project, confirm)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn discard(directory: &Path, id: &str, project: &Path,
+        confirm: impl FnOnce(&Path) -> bool) -> io::Result<&'static str> {
+        source::discard_recovery(directory, id, project, confirm)
     }
 
     // The root must be a fresh, private, OS-provisioned directory owned by
@@ -1700,6 +1800,51 @@ mod broker_workspace {
 
         #[cfg(windows)]
         #[test]
+        fn discard_preserves_conflicts_and_requires_confirmation() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let target = project.join("a.txt");
+            let proposal = ProposedReplacement {
+                relative: "a.txt".into(), original_sha256: digest(b"old"),
+                replacement: b"new".to_vec(),
+            };
+            let record = RecoveryRecord::new(&project.canonicalize().unwrap(), &proposal, b"old").unwrap();
+            let path = journal::persist(&recovery, &record).unwrap();
+            let id = path.file_name().unwrap().to_str().unwrap();
+            std::fs::write(&target, b"user edit").unwrap();
+            assert_eq!(discard(&recovery, id, &project, |_| panic!("conflict")).unwrap(), "needs_review");
+            std::fs::write(&target, b"new").unwrap();
+            assert_eq!(discard(&recovery, id, &project, |_| false).unwrap(), "cancelled");
+            assert!(path.exists());
+            assert_eq!(discard(&recovery, id, &project, |_| {
+                assert!(std::fs::write(&target, b"racing edit").is_err());
+                true
+            }).unwrap(), "discarded");
+            assert!(!path.exists());
+            assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn recovery_quota_never_evicts_existing_records() {
+            let recovery = tempfile::tempdir().unwrap();
+            for index in 0..128 {
+                std::fs::write(recovery.path().join(format!("loors-recovery-{index:032x}.bin")), b"x").unwrap();
+            }
+            let proposal = ProposedReplacement {
+                relative: "a.txt".into(), original_sha256: digest(b"old"),
+                replacement: b"new".to_vec(),
+            };
+            let record = RecoveryRecord::new(Path::new("project"), &proposal, b"old").unwrap();
+            assert!(journal::persist(recovery.path(), &record).is_err());
+            assert_eq!(std::fs::read_dir(recovery.path()).unwrap().count(), 129);
+        }
+
+        #[cfg(windows)]
+        #[test]
         fn inventory_bounds_directory_enumeration() {
             let recovery = tempfile::tempdir().unwrap();
             for index in 0..257 {
@@ -1831,6 +1976,15 @@ pub(crate) fn restore_appcontainer_recovery(id: &str, selected_project: &std::pa
         .join("loors").join("appcontainer-recovery");
     broker_workspace::restore(&directory, id, selected_project, confirm)
         .map_err(|_| "Recovery refused or failed; recovery records retained".to_owned())
+}
+
+#[cfg(windows)]
+pub(crate) fn discard_appcontainer_recovery(id: &str, selected_project: &std::path::Path,
+    confirm: impl FnOnce(&std::path::Path) -> bool) -> Result<&'static str, String> {
+    let directory = dirs::data_local_dir().ok_or("Recovery directory unavailable")?
+        .join("loors").join("appcontainer-recovery");
+    broker_workspace::discard(&directory, id, selected_project, confirm)
+        .map_err(|_| "Recovery record deletion refused or failed".to_owned())
 }
 
 // Native AppContainer building blocks. Do not select this backend until
