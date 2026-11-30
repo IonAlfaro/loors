@@ -262,6 +262,8 @@ pub struct AgentChatState {
     turns: Mutex<HashMap<String, Arc<AgentTurnState>>>,
     #[cfg(windows)]
     pub(crate) isolated_reviews: crate::tools::commands::pending_review::Registry,
+    #[cfg(windows)]
+    reviewing_sessions: Mutex<HashSet<String>>,
     #[cfg(test)]
     benchmark: Option<local_model_benchmark::BenchmarkConfig>,
 }
@@ -276,9 +278,15 @@ impl AgentChatState {
         if turns.contains_key(id) {
             return Err("This conversation already has an active turn.".into());
         }
-        // A new turn must not inherit write proposals from an older turn.
+        // A new turn must not inherit write proposals from an older turn,
+        // or overlap a native review/write in this conversation.
         #[cfg(windows)]
-        self.isolated_reviews.clear_session(id);
+        {
+            if self.reviewing_sessions.lock().map_err(|_| "Review lock poisoned")?.contains(id) {
+                return Err("Finish reviewing isolated changes before starting another turn.".into());
+            }
+            self.isolated_reviews.clear_session(id);
+        }
         let turn = Arc::new(AgentTurnState { budget, ..Default::default() });
         turns.insert(id.to_owned(), turn.clone());
         Ok(turn)
@@ -293,16 +301,44 @@ impl AgentChatState {
         if turns.contains_key(id) {
             return Err("Wait for this conversation to finish before modifying its saved history.".into());
         }
+        #[cfg(windows)]
+        if self.reviewing_sessions.lock().map_err(|_| "Review lock poisoned")?.contains(id) {
+            return Err("Finish reviewing isolated changes first.".into());
+        }
+        operation()
+    }
+
+    // Reserve only this session. Do not hold the global turns mutex across
+    // a native confirmation dialog or a filesystem write.
+    #[cfg(windows)]
+    pub(crate) fn with_idle_review<T>(&self, id: &str,
+        operation: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        {
+            let turns = self.turns.lock().map_err(|_| "Agent lock poisoned")?;
+            if turns.contains_key(id) { return Err("Conversation is running.".into()); }
+            let mut reviewing = self.reviewing_sessions.lock().map_err(|_| "Review lock poisoned")?;
+            if !reviewing.insert(id.to_owned()) { return Err("Review already active.".into()); }
+        }
+        struct Reservation<'a> {
+            sessions: &'a Mutex<HashSet<String>>,
+            id: &'a str,
+        }
+        impl Drop for Reservation<'_> {
+            fn drop(&mut self) {
+                if let Ok(mut sessions) = self.sessions.lock() { sessions.remove(self.id); }
+            }
+        }
+        let _reservation = Reservation { sessions: &self.reviewing_sessions, id };
         operation()
     }
 
     pub fn stop_turn(&self, id: Option<&str>) {
-        #[cfg(windows)]
-        match id {
-            Some(session) => self.isolated_reviews.clear_session(session),
-            None => self.isolated_reviews.clear_all(),
-        }
         if let Ok(turns) = self.turns.lock() {
+            #[cfg(windows)]
+            match id {
+                Some(session) => self.isolated_reviews.clear_session(session),
+                None => self.isolated_reviews.clear_all(),
+            }
             for (session_id, turn) in turns.iter() {
                 if id.is_none() || id == Some(session_id.as_str()) {
                     turn.cancel.store(true, Ordering::SeqCst);
