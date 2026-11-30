@@ -245,14 +245,29 @@ pub fn profiles_file_path() -> PathBuf {
 
 pub fn model_key(model_path: &str) -> String {
     let trimmed = model_path.trim();
-    if cloud::is_local_api_model(trimmed) {
+    if trimmed.is_empty() || cloud::is_cloud_model(trimmed) {
         return trimmed.to_owned();
     }
-    trimmed
-        .rsplit(['/', '\\'])
-        .find(|seg| !seg.is_empty())
-        .map(|s| s.to_lowercase())
-        .unwrap_or_else(|| trimmed.to_lowercase())
+    let path = Path::new(trimmed);
+    // All fragments of a logical GGUF share a profile. Keep the directory and
+    // immutable revision in the identity, not just the basename.
+    let first = match path.file_name().and_then(|n| n.to_str())
+        .and_then(crate::models::split_gguf_name) {
+        Some((prefix, _, count)) => {
+            let ext = path.extension().and_then(|n| n.to_str()).unwrap_or("gguf");
+            path.with_file_name(format!("{prefix}-00001-of-{count:05}.{ext}"))
+        }
+        None => path.to_path_buf(),
+    };
+    let resolved = fs::canonicalize(&first).unwrap_or_else(|_| {
+        if first.is_absolute() { first.clone() } else {
+            std::env::current_dir().map(|dir| dir.join(&first)).unwrap_or(first)
+        }
+    });
+    let identity = resolved.to_string_lossy();
+    #[cfg(windows)]
+    let identity = identity.to_lowercase();
+    format!("gguf-path::{identity}")
 }
 
 pub fn load_model_profile_from(path: &Path, model_path: &str) -> ModelTuningProfile {
@@ -263,6 +278,8 @@ pub fn load_model_profile_from(path: &Path, model_path: &str) -> ModelTuningProf
     let Ok(map) = serde_json::from_str::<HashMap<String, ModelTuningProfile>>(&raw) else {
         return ModelTuningProfile::default();
     };
+    // Legacy basename-only entries are retained on disk but cannot safely be
+    // associated with a particular repository/revision. Do not apply them implicitly.
     let mut profile = map.get(&key).cloned().unwrap_or_default();
     profile.agent_parallelism = profile.agent_parallelism.min(2);
     profile
@@ -277,10 +294,11 @@ pub fn save_model_profile_to(
     if key.is_empty() {
         return Err("Ruta de modelo vacía al guardar perfil.".to_string());
     }
-    let mut map: HashMap<String, ModelTuningProfile> = fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default();
+    let mut map: HashMap<String, ModelTuningProfile> = match fs::read_to_string(path) {
+        Ok(raw) => serde_json::from_str(&raw).map_err(|e| format!("Invalid model profiles JSON: {e}"))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
+        Err(e) => return Err(format!("Cannot read model profiles: {e}")),
+    };
     let mut normalized = profile.clone();
     normalized.agent_parallelism = normalized.agent_parallelism.min(2);
     normalized.effective_context_size = 0;
@@ -295,7 +313,13 @@ pub fn save_model_profile_to(
     }
     let json_str = serde_json::to_string_pretty(&map)
         .map_err(|e| format!("Error serializando perfiles de modelo: {e}"))?;
-    fs::write(path, json_str).map_err(|e| format!("Error guardando model_profiles.json: {e}"))
+    use std::io::Write;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    temp.write_all(json_str.as_bytes()).map_err(|e| e.to_string())?;
+    temp.as_file().sync_all().map_err(|e| e.to_string())?;
+    temp.persist(path).map_err(|e| format!("Error guardando model_profiles.json: {e}"))?;
+    Ok(())
 }
 
 pub fn load_model_profile(model_path: &str) -> ModelTuningProfile {
@@ -486,6 +510,33 @@ mod tests {
     }
 
     #[test]
+    fn profiles_isolate_revisions_and_share_shards_without_reusing_legacy_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("repo/revision-a/model-00001-of-00002.gguf");
+        let second = first.with_file_name("model-00002-of-00002.gguf");
+        let other = dir.path().join("repo/revision-b/model-00001-of-00002.gguf");
+        assert_eq!(model_key(first.to_str().unwrap()), model_key(second.to_str().unwrap()));
+        assert_ne!(model_key(first.to_str().unwrap()), model_key(other.to_str().unwrap()));
+        let profiles = dir.path().join("profiles.json");
+        fs::write(&profiles, r#"{"model-00001-of-00002.gguf":{"contextSize":65536}}"#).unwrap();
+        assert_eq!(load_model_profile_from(&profiles, first.to_str().unwrap()).context_size, 0);
+        let profile = ModelTuningProfile { context_size: 16384, ..Default::default() };
+        save_model_profile_to(&profiles, first.to_str().unwrap(), &profile).unwrap();
+        assert_eq!(load_model_profile_from(&profiles, second.to_str().unwrap()).context_size, 16384);
+        assert_eq!(load_model_profile_from(&profiles, other.to_str().unwrap()).context_size, 0);
+        assert!(fs::read_to_string(&profiles).unwrap().contains("\"model-00001-of-00002.gguf\""));
+    }
+
+    #[test]
+    fn invalid_profiles_are_not_silently_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.json");
+        fs::write(&path, b"invalid json").unwrap();
+        assert!(save_model_profile_to(&path, "model.gguf", &ModelTuningProfile::default()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"invalid json");
+    }
+
+    #[test]
     fn legacy_model_profiles_default_to_automatic_agent_context() {
         let profile: ModelTuningProfile =
             serde_json::from_str(r#"{"contextSize":32768}"#).unwrap();
@@ -507,7 +558,8 @@ mod tests {
         prof.batch_size = 4096;
 
         save_model_profile_to(&tmp, "C:\\models\\Inkling-2-Mini-UD-Q4_K_XL.gguf", &prof).unwrap();
-        let loaded = load_model_profile_from(&tmp, "D:\\other\\Inkling-2-Mini-UD-Q4_K_XL.gguf");
+        let loaded = load_model_profile_from(&tmp, "C:\\models\\Inkling-2-Mini-UD-Q4_K_XL.gguf");
+        assert_eq!(load_model_profile_from(&tmp, "D:\\other\\Inkling-2-Mini-UD-Q4_K_XL.gguf").context_size, 0);
         assert_eq!(loaded.context_size, 131072);
         assert_eq!(loaded.agent_parallelism, 1);
         assert_eq!(loaded.cache_type_k, "q8_0");
