@@ -1115,11 +1115,13 @@ mod broker_workspace {
         original_base64: String,
         // Missing and empty files are distinct. Version 1 records omit
         // both flags; version 2 permits exactly one absent endpoint.
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "is_false")]
         original_absent: bool,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "is_false")]
         replacement_absent: bool,
     }
+
+    fn is_false(value: &bool) -> bool { !*value }
 
     #[derive(Debug, PartialEq, Eq)]
     enum RecoveryState {
@@ -2598,6 +2600,78 @@ mod broker_workspace {
             let result = scan_recovery(recovery.path());
             assert!(result.incomplete);
             assert_eq!(result.valid, 0);
+        }
+
+        #[test]
+        fn lifecycle_recovery_distinguishes_empty_files_and_absence() {
+            let creation = RecoveryRecord::new_lifecycle(Path::new("project"), "empty.txt", None, Some(b"")).unwrap();
+            assert!(creation.original_state().unwrap().is_none());
+            assert!(creation.original_bytes().is_err());
+            assert_eq!(creation.classify_state(None).unwrap(), RecoveryState::OriginalIntact);
+            assert_eq!(creation.classify_state(Some(b"")).unwrap(), RecoveryState::ReplacementPresent);
+            assert_eq!(creation.classify_state(Some(b"user edit")).unwrap(), RecoveryState::NeedsReview);
+
+            let deletion = RecoveryRecord::new_lifecycle(Path::new("project"), "empty.txt", Some(b""), None).unwrap();
+            assert_eq!(deletion.original_state().unwrap(), Some(Vec::new()));
+            assert_eq!(deletion.classify_state(Some(b"")).unwrap(), RecoveryState::OriginalIntact);
+            assert_eq!(deletion.classify_state(None).unwrap(), RecoveryState::ReplacementPresent);
+            assert_eq!(deletion.classify_state(Some(b"user edit")).unwrap(), RecoveryState::NeedsReview);
+            assert!(RecoveryRecord::new_lifecycle(Path::new("project"), "a.txt", None, None).is_err());
+            assert!(RecoveryRecord::new_lifecycle(Path::new("project"), "a.txt", Some(b"a"), Some(b"b")).is_err());
+            assert!(RecoveryRecord::new_lifecycle(Path::new("project"), "../outside", None, Some(b"x")).is_err());
+        }
+
+        #[test]
+        fn recovery_record_versions_reject_inconsistent_absent_states_and_keep_legacy_shape() {
+            let proposal = ProposedReplacement {
+                relative: "a.txt".into(), original_sha256: digest(b"old"), replacement: b"new".to_vec(),
+            };
+            let legacy = RecoveryRecord::new(Path::new("project"), &proposal, b"old").unwrap();
+            let json = serde_json::to_value(&legacy).unwrap();
+            assert!(json.get("original_absent").is_none());
+            assert!(json.get("replacement_absent").is_none());
+            let decoded: RecoveryRecord = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(decoded.original_bytes().unwrap(), b"old");
+            assert_eq!(decoded.classify_state(None).unwrap(), RecoveryState::NeedsReview);
+            let mut malformed = json;
+            malformed["original_absent"] = serde_json::json!(true);
+            let record: RecoveryRecord = serde_json::from_value(malformed).unwrap();
+            assert!(record.original_state().is_err());
+
+            let mut creation = RecoveryRecord::new_lifecycle(Path::new("project"), "a.txt", None, Some(b"new")).unwrap();
+            creation.original_sha256 = digest(b"");
+            assert!(creation.original_state().is_err());
+            let mut deletion = RecoveryRecord::new_lifecycle(Path::new("project"), "a.txt", Some(b"old"), None).unwrap();
+            deletion.replacement_sha256 = digest(b"");
+            assert!(deletion.original_state().is_err());
+            deletion.replacement_sha256 = [0; 32];
+            deletion.version = 3;
+            assert!(deletion.original_state().is_err());
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn encrypted_lifecycle_journals_support_inspection_but_not_legacy_restore() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let project = project.canonicalize().unwrap();
+            let recovery = recovery.canonicalize().unwrap();
+            let record = RecoveryRecord::new_lifecycle(&project, "a.txt", Some(b"original"), None).unwrap();
+            let journal_path = journal::persist(&recovery, &record).unwrap();
+            let encrypted = std::fs::read(&journal_path).unwrap();
+            let decoded = journal::decode(&encrypted).unwrap();
+            assert_eq!(decoded.original_bytes().unwrap(), b"original");
+            let id = journal_path.file_name().unwrap().to_str().unwrap();
+            assert_eq!(inspect(&recovery, id, &project).unwrap(), "replacement_present");
+            assert_eq!(restore(&recovery, id, &project, |_| panic!("lifecycle restore not enabled")).unwrap(), "unavailable");
+            std::fs::write(project.join("a.txt"), b"user edit").unwrap();
+            assert_eq!(inspect(&recovery, id, &project).unwrap(), "needs_review");
+            std::fs::write(project.join("a.txt"), b"original").unwrap();
+            assert_eq!(inspect(&recovery, id, &project).unwrap(), "original_intact");
+            assert_eq!(std::fs::read(project.join("a.txt")).unwrap(), b"original");
         }
 
         #[test]
