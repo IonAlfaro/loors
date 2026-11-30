@@ -48,6 +48,65 @@ fn emit_load_progress(stage: &str, model_name: &str, percent: Option<u8>, messag
     }
 }
 
+// Serialize progress emission with closing the gate so stderr from a previous
+// child cannot overwrite a terminal event or a subsequent load.
+struct LoadProgressGate(Arc<std::sync::Mutex<bool>>);
+
+impl LoadProgressGate {
+    fn new() -> Self { Self(Arc::new(std::sync::Mutex::new(true))) }
+    fn close(&self) {
+        if let Ok(mut open) = self.0.lock() { *open = false; }
+    }
+}
+
+impl Drop for LoadProgressGate {
+    fn drop(&mut self) { self.close(); }
+}
+
+fn emit_stderr_progress(
+    gate: &std::sync::Mutex<bool>, model: &str, percent: u8, message: impl Into<String>,
+) {
+    if let Ok(open) = gate.lock() {
+        if *open { emit_load_progress("loading", model, Some(percent), message); }
+    }
+}
+
+const MAX_STDERR_LINE: usize = 4096;
+const MAX_STDERR_TAIL: usize = 20;
+
+#[derive(Default)]
+struct BoundedStderrLine {
+    bytes: Vec<u8>,
+    truncated: bool,
+}
+
+impl BoundedStderrLine {
+    fn push(&mut self, byte: u8) -> Option<String> {
+        if byte == b'\n' { return self.finish(); }
+        if self.bytes.len() < MAX_STDERR_LINE {
+            self.bytes.push(byte);
+        } else {
+            self.truncated = true;
+        }
+        None
+    }
+    fn finish(&mut self) -> Option<String> {
+        let mut line = String::from_utf8_lossy(&self.bytes).trim().to_owned();
+        self.bytes.clear();
+        if std::mem::take(&mut self.truncated) {
+            line.push_str(" [truncated]");
+        }
+        if line.is_empty() { None } else { Some(line) }
+    }
+}
+
+fn push_stderr_tail(tail: &std::sync::Mutex<Vec<String>>, line: String) {
+    if let Ok(mut lines) = tail.lock() {
+        if lines.len() >= MAX_STDERR_TAIL { lines.remove(0); }
+        lines.push(line);
+    }
+}
+
 /// Extra arguments are tuning-only. Never permit overriding the model path,
 /// networking, file access, context budget, parallelism or managed runtime flags.
 pub(crate) fn validated_extra_args(raw: &str) -> Result<Vec<String>, String> {
@@ -372,15 +431,17 @@ impl LlamaCppManager {
             )
         })?;
 
+        let progress_gate = LoadProgressGate::new();
         let stderr_tail = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         if let Some(stderr) = child.stderr.take() {
+            let gate = progress_gate.0.clone();
             let tail_clone = stderr_tail.clone();
             let model_for_log = target_name.clone();
             tokio::spawn(async move {
                 use tokio::io::AsyncReadExt;
                 let mut reader = stderr;
                 let mut buf = [0u8; 512];
-                let mut pending_line = String::new();
+                let mut pending_line = BoundedStderrLine::default();
                 let mut dot_count: u32 = 0;
                 let mut last_pct: u8 = 10;
 
@@ -388,75 +449,56 @@ impl LlamaCppManager {
                     if n == 0 {
                         break;
                     }
-                    let chunk = String::from_utf8_lossy(&buf[..n]);
+                    let chunk = &buf[..n];
                     // llama.cpp prints progress dots '.' during tensor loading
-                    let dots_in_chunk = chunk.chars().filter(|&c| c == '.').count() as u32;
+                    let dots_in_chunk = chunk.iter().filter(|&&byte| byte == b'.').count() as u32;
                     if dots_in_chunk > 0 && last_pct < 82 {
                         dot_count = dot_count.saturating_add(dots_in_chunk);
                         // Typical GGUF load prints ~40-80 dots; ease smoothly 16% -> 82%
                         let next_pct = (16 + ((dot_count.min(66)) as u8)).min(82);
                         if next_pct > last_pct {
                             last_pct = next_pct;
-                            emit_load_progress(
-                                "loading",
-                                &model_for_log,
-                                Some(last_pct),
+                            emit_stderr_progress(
+                                &gate, &model_for_log, last_pct,
                                 format!("Loading tensors to GPU ({last_pct}%)…"),
                             );
                         }
                     }
 
-                    pending_line.push_str(&chunk);
-                    while let Some(pos) = pending_line.find('\n') {
-                        let line = pending_line[..pos].trim().to_string();
-                        pending_line.drain(..=pos);
-                        if line.is_empty() {
-                            continue;
-                        }
+                    for &byte in chunk {
+                        let Some(line) = pending_line.push(byte) else { continue; };
                         let lower = line.to_lowercase();
                         if lower.contains("llama_model_loader") && last_pct < 16 {
                             last_pct = 16;
-                            emit_load_progress(
-                                "loading",
-                                &model_for_log,
-                                Some(last_pct),
+                            emit_stderr_progress(
+                                &gate, &model_for_log, last_pct,
                                 "Reading GGUF metadata…",
                             );
-                        } else if lower.contains("offloaded") && lower.contains("layers") {
-                            if last_pct < 85 {
-                                last_pct = 85;
-                            }
-                            emit_load_progress(
-                                "loading",
-                                &model_for_log,
-                                Some(last_pct),
+                        } else if lower.contains("offloaded") && lower.contains("layers") && last_pct < 85 {
+                            last_pct = 85;
+                            emit_stderr_progress(
+                                &gate, &model_for_log, last_pct,
                                 format!("Layers offloaded to GPU ({last_pct}%)…"),
                             );
                         } else if (lower.contains("kv_cache") || lower.contains("create_context") || lower.contains("graph_reserve")) && last_pct < 92 {
                             last_pct = 92;
-                            emit_load_progress(
-                                "loading",
-                                &model_for_log,
-                                Some(last_pct),
+                            emit_stderr_progress(
+                                &gate, &model_for_log, last_pct,
                                 "Allocating KV cache and context…",
                             );
                         } else if (lower.contains("warming up") || lower.contains("server is listening") || lower.contains("model loaded")) && last_pct < 97 {
                             last_pct = 97;
-                            emit_load_progress(
-                                "loading",
-                                &model_for_log,
-                                Some(last_pct),
+                            emit_stderr_progress(
+                                &gate, &model_for_log, last_pct,
                                 "Finalizing initialization…",
                             );
                         }
 
-                        if let Ok(mut tbuf) = tail_clone.lock() {
-                            tbuf.push(line);
-                            if tbuf.len() > 20 {
-                                tbuf.remove(0);
-                            }
-                        }
+                        push_stderr_tail(&tail_clone, line);
                     }
+                }
+                if let Some(line) = pending_line.finish() {
+                    push_stderr_tail(&tail_clone, line);
                 }
             });
         }
@@ -469,6 +511,7 @@ impl LlamaCppManager {
         while tokio::time::Instant::now() < deadline {
             if check_load_cancel(cancel).is_err() { break; }
             if let Ok(Some(status)) = child.try_wait() {
+                progress_gate.close();
                 let tail = stderr_tail
                     .lock()
                     .map(|b| b.join("\n"))
@@ -505,6 +548,7 @@ impl LlamaCppManager {
             }
         }
 
+        progress_gate.close();
         if check_load_cancel(cancel).is_err() {
             let _ = child.kill().await;
             let _ = child.wait().await;
@@ -910,6 +954,35 @@ fn pick_free_port() -> Result<u16, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stderr_buffer_limits_unterminated_lines_and_retains_recent_errors() {
+        let mut line = BoundedStderrLine::default();
+        for _ in 0..(MAX_STDERR_LINE * 4) {
+            assert!(line.push(b'x').is_none());
+        }
+        assert_eq!(line.bytes.len(), MAX_STDERR_LINE);
+        let output = line.push(b'\n').unwrap();
+        assert!(output.ends_with(" [truncated]"));
+        assert!(line.bytes.is_empty());
+        for byte in b"final error" { assert!(line.push(*byte).is_none()); }
+        assert_eq!(line.finish().as_deref(), Some("final error"));
+        assert!(line.finish().is_none());
+        let tail = std::sync::Mutex::new(Vec::new());
+        for i in 0..25 { push_stderr_tail(&tail, i.to_string()); }
+        let lines = tail.lock().unwrap();
+        assert_eq!(lines.len(), MAX_STDERR_TAIL);
+        assert_eq!(lines.first().map(String::as_str), Some("5"));
+    }
+
+    #[test]
+    fn progress_gate_closes_even_on_drop() {
+        let gate = LoadProgressGate::new();
+        let observer = gate.0.clone();
+        assert!(*observer.lock().unwrap());
+        drop(gate);
+        assert!(!*observer.lock().unwrap());
+    }
 
     #[tokio::test]
     async fn cancellation_while_waiting_for_admission_does_not_acquire_lock() {
