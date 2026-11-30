@@ -58,6 +58,7 @@ interface RuntimeMemorySample {
   mtpEnabled?: boolean;
   moeOffloadMode?: string;
   lastSpeculative?: { drafted: number; accepted: number } | null;
+  speculativeTotals?: { measuredGenerations: number; drafted: number; accepted: number };
   peaks?: {
     sampleCount: number;
     residentBytes: number;
@@ -450,6 +451,15 @@ export function ModelTuningModal() {
                   : runtimeMemory.lastSpeculative.drafted === 0
                     ? L("No draft tokens proposed", "Sin tokens especulativos propuestos")
                     : `${(100 * runtimeMemory.lastSpeculative.accepted / runtimeMemory.lastSpeculative.drafted).toFixed(1)}% (${runtimeMemory.lastSpeculative.accepted.toLocaleString()} / ${runtimeMemory.lastSpeculative.drafted.toLocaleString()})`}.
+              </p>
+            )}
+            {runtimeMemory?.modelPath === activePath && runtimeMemory.mtpEnabled === true && runtimeMemory.speculativeTotals != null && runtimeMemory.speculativeTotals.measuredGenerations > 0 && (
+              <p className="context-hint">
+                <strong>{L("Session speculative acceptance", "Aceptación especulativa de la sesión")}:</strong>{" "}
+                {runtimeMemory.speculativeTotals.drafted > 0
+                  ? `${(100 * runtimeMemory.speculativeTotals.accepted / runtimeMemory.speculativeTotals.drafted).toFixed(1)}% (${runtimeMemory.speculativeTotals.accepted.toLocaleString()} / ${runtimeMemory.speculativeTotals.drafted.toLocaleString()})`
+                  : L("No draft tokens proposed", "Sin tokens especulativos propuestos")}.
+                {" "}{L("Measured generations", "Generaciones medidas")}: {runtimeMemory.speculativeTotals.measuredGenerations.toLocaleString()}.
               </p>
             )}
             {runtimeMemory?.modelPath === activePath && runtimeMemory.moeOffloadMode != null && runtimeMemory.moeOffloadMode !== "none" && (
