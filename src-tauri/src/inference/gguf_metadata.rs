@@ -326,7 +326,7 @@ pub(super) fn expert_shard_paths(path: &Path) -> Option<Vec<std::path::PathBuf>>
     let mut paths = Vec::new();
     for i in 1..=count {
         let shard = path.with_file_name(format!("{prefix}-{i:05}-of-{count:05}.{ext}"));
-        let metadata = std::fs::metadata(&shard).ok()?;
+        let metadata = std::fs::symlink_metadata(&shard).ok()?;
         if !metadata.is_file() || metadata.len() == 0 { return None; }
         paths.push(shard);
     }
@@ -335,11 +335,7 @@ pub(super) fn expert_shard_paths(path: &Path) -> Option<Vec<std::path::PathBuf>>
 
 /// On-disk size, not an estimate of resident GPU or host memory.
 pub(super) fn model_file_storage_bytes(path: &Path) -> Option<u64> {
-    expert_shard_paths(path)?.iter().try_fold(0u64, |total, shard| {
-        let metadata = std::fs::metadata(shard).ok()?;
-        if !metadata.is_file() || metadata.len() == 0 { return None; }
-        total.checked_add(metadata.len())
-    })
+    crate::models::gguf_weight_bytes(path)
 }
 
 #[cfg(test)]
