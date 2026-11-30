@@ -50,8 +50,9 @@ function FileTextView({ value, label }: { value: string; label: string }) {
   return <section className="isolated-review-text">
     <strong>{label}</strong>
     <pre tabIndex={0} dir="ltr">{lines.map((line, i) =>
-      <div key={i}><span className="isolated-review-line-number">{i + 1} </span>{line.replace(/\r/g, "␍").replace(/\t/g, "⇥")}{i < lines.length - 1 ? "↵" : " ⟨EOF⟩"}</div>
-    )}</pre>
+      (i + 1).toString().padStart(6) + " | " + line.replace(/\\/g, "\\\\").replace(/\r/g, "\\r").replace(/\t/g, "\\t") +
+      (i < lines.length - 1 ? "\\n" : " [EOF]")
+    ).join("\n")}</pre>
   </section>;
 }
 
@@ -138,7 +139,7 @@ export function IsolatedChangeReview({ sessionId, running, spanish, onApplied }:
       <strong>{selected.relative}</strong>
       {review && <>
         <div className="isolated-review-hashes">
-          <div>{spanish ? "Original" : "Original"}: {review.before_bytes} B <code>{review.before_sha256}</code></div>
+          <div>Original: {review.before_bytes} B <code>{review.before_sha256}</code></div>
           <div>{spanish ? "Nuevo" : "Replacement"}: {review.after_bytes} B <code>{review.after_sha256}</code></div>
         </div>
         {review.reviewable && review.before !== null && review.after !== null
