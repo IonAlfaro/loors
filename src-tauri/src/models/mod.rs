@@ -694,7 +694,8 @@ async fn resume_gguf_response(
     offset: u64,
     total: u64,
     cancel: &AtomicBool,
-) -> Result<reqwest::Response, String> {
+    allow_full_restart: bool,
+) -> Result<(reqwest::Response, bool), String> {
     let response = tokio::select! {
         response = client.get(url.clone())
             .header(reqwest::header::RANGE, format!("bytes={offset}-"))
@@ -702,17 +703,26 @@ async fn resume_gguf_response(
             .send() => response.map_err(|e| format!("Error resuming GGUF: {e}"))?,
         _ = wait_for_download_cancel(cancel) => return Err("Descarga cancelada por el usuario.".into()),
     };
+    let identity_encoding = response.headers().get(reqwest::header::CONTENT_ENCODING)
+        .map_or(true, |v| v.to_str().is_ok_and(|s| s.eq_ignore_ascii_case("identity")));
+    // A server may ignore Range. Accept a restart only when it supplies a full,
+    // unencoded response with the exact expected length, not on transient failures.
+    if allow_full_restart && response.status() == reqwest::StatusCode::OK
+        && !response.headers().contains_key(reqwest::header::CONTENT_RANGE)
+        && response.content_length() == Some(total) && identity_encoding
+    {
+        return Ok((response, true));
+    }
     let range = response.headers().get(reqwest::header::CONTENT_RANGE)
         .and_then(|v| v.to_str().ok()).unwrap_or("");
     if response.status() != reqwest::StatusCode::PARTIAL_CONTENT
         || !valid_resume_range(range, offset, total)
         || response.content_length().is_some_and(|len| len != total - offset)
-        || response.headers().get(reqwest::header::CONTENT_ENCODING)
-            .is_some_and(|v| v.to_str().map_or(true, |s| !s.eq_ignore_ascii_case("identity")))
+        || !identity_encoding
     {
         return Err("Hugging Face returned an invalid GGUF continuation".into());
     }
-    Ok(response)
+    Ok((response, false))
 }
 
 // Only immutable objects with a known digest can be retained across sessions.
@@ -917,7 +927,15 @@ where
             downloaded = 0;
         }
     }
-    let initial_downloaded = downloaded;
+    if downloaded > 0 {
+        on_progress(ModelDownloadEvent {
+            repo_id: repo_id.to_owned(), filename: filename.to_owned(),
+            downloaded_bytes: downloaded, total_bytes: expected_size,
+            percent: expected_size.map(|size| (downloaded as f64 / size as f64 * 100.0) as f32),
+            speed_bps: None, saved_path: None, stage: "starting".into(),
+            message: format!("Recovered {downloaded} bytes from a previous session"),
+        });
+    }
 
     // Check only the remaining bytes on the destination filesystem.
     if let Some(required) = expected_size.map(|size| size.saturating_sub(downloaded)) {
@@ -936,7 +954,7 @@ where
                 );
                 on_progress(ModelDownloadEvent {
                     repo_id: repo_id.to_owned(), filename: filename.to_owned(),
-                    downloaded_bytes: 0, total_bytes: Some(required), percent: None,
+                    downloaded_bytes: downloaded, total_bytes: expected_size, percent: None,
                     speed_bps: None, saved_path: None, stage: "error".into(),
                     message: message.clone(),
                 });
@@ -957,7 +975,24 @@ where
     let mut attempt = 1u32;
     let resp = if downloaded > 0 {
         let size = expected_size.ok_or("Missing GGUF partial size")?;
-        resume_gguf_response(&client, &url, downloaded, size, &cancel).await?
+        let (response, restart) = resume_gguf_response(&client, &url, downloaded, size, &cancel, true).await?;
+        if restart {
+            use std::io::{Seek, SeekFrom};
+            if cancel.load(Ordering::SeqCst) {
+                return Err("Descarga cancelada por el usuario.".into());
+            }
+            staging.file.set_len(0).map_err(|e| format!("Cannot reset GGUF partial: {e}"))?;
+            staging.file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+            downloaded = 0;
+            hasher = Sha256::new();
+            on_progress(ModelDownloadEvent {
+                repo_id: repo_id.to_owned(), filename: filename.to_owned(),
+                downloaded_bytes: 0, total_bytes: Some(size), percent: Some(0.0),
+                speed_bps: None, saved_path: None, stage: "starting".into(),
+                message: "Server does not support resumption; restarting GGUF download".into(),
+            });
+        }
+        response
     } else {
     let response = loop {
         let response = tokio::select! {
@@ -1034,6 +1069,7 @@ where
     }
     resp
     };
+    let initial_downloaded = downloaded;
     let total = expected_size.or(resp.content_length());
     let mut stream = resp.bytes_stream();
     let mut last_reported_bytes = downloaded;
@@ -1085,7 +1121,8 @@ where
                         _ = tokio::time::sleep(std::time::Duration::from_secs(resume_attempts as u64)) => {},
                         _ = wait_for_download_cancel(&cancel) => return Err("Descarga cancelada por el usuario.".into()),
                     }
-                    stream = resume_gguf_response(&client, &url, downloaded, size, &cancel).await?.bytes_stream();
+                    let (response, _) = resume_gguf_response(&client, &url, downloaded, size, &cancel, false).await?;
+                    stream = response.bytes_stream();
                     continue;
                 }
             }
