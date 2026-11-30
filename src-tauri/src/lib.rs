@@ -116,6 +116,18 @@ pub fn run_appcontainer_broker_diagnostic() -> i32 {
 
 #[cfg(windows)]
 #[doc(hidden)]
+pub fn run_appcontainer_broker_pipe(nonce: Option<&std::ffi::OsStr>, parent: Option<&std::ffi::OsStr>) -> i32 {
+    let Some(nonce) = nonce.and_then(std::ffi::OsStr::to_str) else { return 2; };
+    let Some(parent) = parent.and_then(std::ffi::OsStr::to_str) else { return 2; };
+    if parent.is_empty() || parent.len() > 10 || !parent.bytes().all(|b| b.is_ascii_digit()) {
+        return 2;
+    }
+    let Ok(parent_pid) = parent.parse::<u32>() else { return 2; };
+    tools::commands::run_appcontainer_pipe_diagnostic(nonce, parent_pid)
+}
+
+#[cfg(windows)]
+#[doc(hidden)]
 pub fn run_appcontainer_broker_request(argument: Option<&std::ffi::OsStr>) -> i32 {
     use appcontainer_broker_protocol::{parse, Operation};
     match argument.map(parse) {
