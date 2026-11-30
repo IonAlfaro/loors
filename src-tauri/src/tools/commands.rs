@@ -1473,6 +1473,25 @@ mod broker_workspace {
         entries: Vec<RecoveryEntry>,
     }
 
+    // Preflight is informational, never a capability or authorization.
+    // The writer must repeat all checks against live handles.
+    #[derive(Debug, serde::Serialize)]
+    pub(crate) struct RecoveryBatchStep {
+        id: String,
+        relative: String,
+        ordinal: usize,
+        inverse: &'static str,
+        status: &'static str,
+    }
+
+    #[derive(Debug, serde::Serialize)]
+    pub(crate) struct RecoveryBatchPlan {
+        group_id: String,
+        proposed: usize,
+        status: &'static str,
+        steps: Vec<RecoveryBatchStep>,
+    }
+
     #[cfg(windows)]
     mod journal {
         use super::*;
@@ -2356,6 +2375,83 @@ mod broker_workspace {
             Ok((recovery, directory_handle, file, record))
         }
 
+        // Only a complete, unambiguous group is eligible for a full
+        // reversal. Gaps may mean rejected proposals, discarded journals
+        // or failed writes. Never silently treat them as completed work.
+        pub(in super::super) fn preflight_recovery_batch(
+            directory: &Path, group_id: &str, selected_project: &Path,
+        ) -> io::Result<RecoveryBatchPlan> {
+            if group_id.len() != 32 || !group_id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || !selected_project.is_absolute() {
+                return Err(invalid());
+            }
+            let mut plan = RecoveryBatchPlan {
+                group_id: group_id.to_owned(), proposed: 0, status: "unavailable", steps: Vec::new(),
+            };
+            let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
+            super::super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
+            plain_directory(directory)?;
+            let recovery = directory.canonicalize()?;
+            if root.starts_with(&recovery) || recovery.starts_with(&root) { return Err(invalid()); }
+            let _project = open_checked(&root, true)?;
+            let _recovery = open_checked(&recovery, true)?;
+            // Serialize against cooperating journal writers during discovery.
+            // No project files are created, modified or deleted.
+            let _lock = journal::lock(&recovery)?;
+            let listing = recovery_listing(&recovery)?;
+            if listing.inventory.incomplete || listing.inventory.unreadable != 0 {
+                plan.status = "incomplete_inventory";
+                return Ok(plan);
+            }
+            let mut entries: Vec<_> = listing.entries.into_iter()
+                .filter(|entry| entry.group.as_ref().is_some_and(|group| group.id == group_id))
+                .collect();
+            if entries.is_empty() { return Ok(plan); }
+            plan.proposed = entries[0].group.as_ref().ok_or_else(invalid)?.proposed;
+            entries.sort_by_key(|entry| std::cmp::Reverse(entry.group.as_ref().map_or(0, |group| group.ordinal)));
+            let mut ordinals = std::collections::HashSet::new();
+            let mut paths = std::collections::HashSet::new();
+            let mut journal_handles = Vec::new();
+            let mut directory_handles = Vec::new();
+            let mut blocked = false;
+            for entry in entries {
+                let (_, directory_handle, journal_handle, record) = open_recovery_record(&recovery, &entry.id, false)?;
+                let group = record.group.as_ref().ok_or_else(invalid)?;
+                if entry.group.as_ref() != Some(group) || group.id != group_id
+                    || group.proposed != plan.proposed || !ordinals.insert(group.ordinal)
+                    || !paths.insert(record.relative.to_ascii_lowercase()) {
+                    plan.status = "ambiguous_group";
+                    plan.steps.clear();
+                    return Ok(plan);
+                }
+                // Refuse to inspect any recorded project other than the
+                // one explicitly selected by the user.
+                if root.as_os_str() != std::ffi::OsStr::new(&record.project) {
+                    plan.status = "project_mismatch";
+                    plan.steps.clear();
+                    return Ok(plan);
+                }
+                let inverse = if record.original_absent { "delete" }
+                    else if record.replacement_absent { "create" } else { "replace" };
+                let status = match pin_recovery_directories(&root, &record) {
+                    Ok((pinned, parents, _)) => {
+                        directory_handles.push(pinned);
+                        directory_handles.extend(parents);
+                        inspect_recovery(&recovery, &entry.id, &root)?
+                    }
+                    Err(_) => "needs_review",
+                };
+                if status != "replacement_present" { blocked = true; }
+                plan.steps.push(RecoveryBatchStep {
+                    id: entry.id, relative: record.relative, ordinal: group.ordinal, inverse, status,
+                });
+                journal_handles.push((directory_handle, journal_handle));
+            }
+            plan.status = if ordinals.len() != plan.proposed { "incomplete_group" }
+                else if blocked { "needs_review" } else { "ready_for_recheck" };
+            Ok(plan)
+        }
+
         // Inspect only a single journal and only the explicitly selected
         // project. Never resolve a project path supplied by a journal.
         pub(in super::super) fn inspect_recovery(
@@ -2873,6 +2969,13 @@ mod broker_workspace {
     pub(crate) fn restore(directory: &Path, id: &str, project: &Path,
         confirm: impl FnOnce(&Path) -> bool) -> io::Result<&'static str> {
         source::restore_recovery(directory, id, project, confirm)
+    }
+
+    #[cfg(windows)]
+    #[allow(dead_code)]
+    pub(crate) fn preflight_batch(directory: &Path, group_id: &str, project: &Path)
+        -> io::Result<RecoveryBatchPlan> {
+        source::preflight_recovery_batch(directory, group_id, project)
     }
 
     #[cfg(windows)]
@@ -3431,6 +3534,42 @@ mod broker_workspace {
             assert!(path.exists());
             assert_eq!(scan_recovery(&recovery).valid, 2);
             assert_eq!(restore(&recovery, id, &project, |_| panic!("already restored")).unwrap(), "original_intact");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn batch_preflight_is_read_only_and_refuses_conflicts_or_missing_records() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let a = root.join("a.txt");
+            let b = root.join("b.txt");
+            let pinned = open_native_directory(&root).unwrap();
+            let snapshot = read_lifecycle_root(&root, &["a.txt", "b.txt"], true).unwrap();
+            let mut group = RecoveryGroup { id: "0123456789abcdef0123456789abcdef".into(), ordinal: 1, proposed: 2 };
+            let first = apply_grouped_lifecycle(&root, &pinned, &recovery, &snapshot,
+                &LifecycleChange::Create { relative: "a.txt".into(), bytes: b"a".to_vec() }, Some(&group)).unwrap();
+            let partial = preflight_batch(&recovery, &group.id, &root).unwrap();
+            assert_eq!(partial.status, "incomplete_group");
+            group.ordinal = 2;
+            let second = apply_grouped_lifecycle(&root, &pinned, &recovery, &snapshot,
+                &LifecycleChange::Create { relative: "b.txt".into(), bytes: b"b".to_vec() }, Some(&group)).unwrap();
+            let plan = preflight_batch(&recovery, &group.id, &root).unwrap();
+            assert_eq!(plan.status, "ready_for_recheck");
+            assert_eq!(plan.steps.iter().map(|step| step.ordinal).collect::<Vec<_>>(), vec![2, 1]);
+            assert_eq!(plan.steps[0].inverse, "delete");
+            std::fs::write(&b, b"user edit").unwrap();
+            let conflict = preflight_batch(&recovery, &group.id, &root).unwrap();
+            assert_eq!(conflict.status, "needs_review");
+            assert_eq!(std::fs::read(&a).unwrap(), b"a");
+            assert_eq!(std::fs::read(&b).unwrap(), b"user edit");
+            assert!(first.exists() && second.exists());
+            let corrupt = recovery.join("loors-recovery-ffffffffffffffffffffffffffffffff.bin");
+            std::fs::write(&corrupt, b"corrupt").unwrap();
+            assert_eq!(preflight_batch(&recovery, &group.id, &root).unwrap().status, "incomplete_inventory");
         }
 
         #[cfg(windows)]
