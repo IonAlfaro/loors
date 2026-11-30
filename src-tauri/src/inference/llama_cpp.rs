@@ -192,6 +192,7 @@ fn short_model_name(path: &str) -> String {
 }
 
 struct ActiveRuntime {
+    identity: Arc<()>,
     config: ModelLoadConfig,
     slots: Option<u32>,
     shared_context: Option<Arc<Semaphore>>,
@@ -580,7 +581,9 @@ impl LlamaCppManager {
             format!("{target_name} ready"),
         );
 
+        let identity = Arc::new(());
         *guard = Some(ActiveRuntime {
+            identity: identity.clone(),
             shared_context: shared_context
                 .then(|| Arc::new(Semaphore::new(config.context_size as usize))),
             config,
@@ -589,7 +592,30 @@ impl LlamaCppManager {
             child,
             _model_file_locks: model_file_locks,
         });
+        self.monitor_runtime(identity);
         Ok(port)
+    }
+
+    // The watcher owns no strong reference to the manager or model locks.
+    // Its identity check prevents an old child from clearing a newer runtime.
+    fn monitor_runtime(&self, identity: Arc<()>) {
+        let active = Arc::downgrade(&self.active);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let Some(active) = active.upgrade() else { break; };
+                let mut guard = active.lock().await;
+                let Some(runtime) = guard.as_mut() else { break; };
+                if !Arc::ptr_eq(&runtime.identity, &identity) { break; }
+                if let Ok(Some(status)) = runtime.child.try_wait() {
+                    let name = short_model_name(&runtime.config.model_path);
+                    *guard = None;
+                    emit_load_progress("crashed", &name, None,
+                        format!("llama-server exited unexpectedly: {status}"));
+                    break;
+                }
+            }
+        });
     }
 
     pub async fn shutdown(&self) {
@@ -1087,6 +1113,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn runtime_monitor_reaps_exited_child_and_releases_state() {
+        let manager = LlamaCppManager::new();
+        let (config, _) = crate::inference::resolve_load_config_from_profile(
+            "unused".into(), "monitor-test.gguf",
+            crate::inference::ModelTuningProfile::default(), Some(8192), None,
+        );
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = Command::new("cmd.exe");
+            command.args(["/d", "/c", "exit", "7"]);
+            command
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut command = Command::new("sh");
+            command.args(["-c", "exit 7"]);
+            command
+        };
+        let child = command.kill_on_drop(true).spawn().unwrap();
+        let identity = Arc::new(());
+        *manager.active.lock().await = Some(ActiveRuntime {
+            identity: identity.clone(), config, slots: None, shared_context: None,
+            port: 12345, child, _model_file_locks: Vec::new(),
+        });
+        manager.monitor_runtime(Arc::new(()));
+        // A watcher for another generation must not clear this runtime.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert!(manager.active.lock().await.is_some());
+        manager.monitor_runtime(identity);
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                if manager.active.lock().await.is_none() { break; }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }).await.expect("watcher must reap exited runtime");
+    }
+
+    #[tokio::test]
     async fn compatible_agent_turns_share_runtime_until_both_leases_drop() {
         let manager = LlamaCppManager::new();
         let (config, _) = crate::inference::resolve_load_config_with_profile(
@@ -1112,6 +1176,7 @@ mod tests {
             .spawn()
             .unwrap();
         *manager.active.lock().await = Some(ActiveRuntime {
+            identity: Arc::new(()),
             config: config.clone(),
             slots: Some(2),
             shared_context: None,
@@ -1145,7 +1210,8 @@ mod tests {
         let result = tokio::time::timeout(Duration::from_secs(2), switch)
             .await
             .expect("reload should proceed once both leases are released");
-        assert!(result.is_err(), "the replacement binary is intentionally missing");
-        assert!(manager.active.lock().await.is_none());
+        assert!(result.is_err(), "the replacement model is intentionally missing");
+        assert!(manager.active.lock().await.is_some(), "failed preflight must preserve the active child");
+        manager.shutdown().await;
     }
 }
