@@ -157,13 +157,6 @@ impl StartupDiagnostics {
     }
 }
 
-fn push_stderr_tail(tail: &std::sync::Mutex<Vec<String>>, line: String) {
-    if let Ok(mut lines) = tail.lock() {
-        if lines.len() >= MAX_STDERR_TAIL { lines.remove(0); }
-        lines.push(line);
-    }
-}
-
 async fn finish_startup_diagnostics(reader: &mut Option<tokio::task::JoinHandle<()>>) {
     if let Some(mut task) = reader.take() {
         // After exit, wait briefly for the final stderr lines. A descendant
@@ -558,6 +551,15 @@ fn append_sse_piece(buffer: &mut Vec<u8>, piece: &[u8]) -> Result<(), String> {
     }
     buffer.extend_from_slice(piece);
     Ok(())
+}
+
+// Accumulate transport fragments and decode only a complete UTF-8 line.
+fn take_sse_piece(buffer: &mut Vec<u8>, piece: &[u8]) -> Result<Option<String>, String> {
+    append_sse_piece(buffer, piece)?;
+    if !piece.ends_with(b"\n") { return Ok(None); }
+    let raw = std::mem::take(buffer);
+    String::from_utf8(raw).map(Some)
+        .map_err(|_| "Invalid UTF-8 in llama-server SSE stream".into())
 }
 
 fn count_generated_bytes(total: &mut usize, bytes: usize) -> Result<(), String> {
@@ -1789,11 +1791,8 @@ impl LlamaCppManager {
             for piece in chunk.split_inclusive(|&byte| byte == b'\n') {
                 check_load_cancel(cancel)?;
                 watchdog.check(tokio::time::Instant::now())?;
-                append_sse_piece(&mut line_buf, piece)?;
-                if !piece.ends_with(b"\n") { continue; }
-                let raw = std::mem::take(&mut line_buf);
-                let raw_line = std::str::from_utf8(&raw)
-                    .map_err(|_| "Invalid UTF-8 in llama-server SSE stream")?.trim();
+                let Some(raw) = take_sse_piece(&mut line_buf, piece)? else { continue; };
+                let raw_line = raw.trim();
 
                 let Some(data) = raw_line.strip_prefix("data:") else {
                     continue;
@@ -2856,11 +2855,10 @@ mod tests {
         for byte in b"final error" { assert!(line.push(*byte).is_none()); }
         assert_eq!(line.finish().as_deref(), Some("final error"));
         assert!(line.finish().is_none());
-        let tail = std::sync::Mutex::new(Vec::new());
-        for i in 0..25 { push_stderr_tail(&tail, i.to_string()); }
-        let lines = tail.lock().unwrap();
-        assert_eq!(lines.len(), MAX_STDERR_TAIL);
-        assert_eq!(lines.first().map(String::as_str), Some("5"));
+        let mut diagnostics = StartupDiagnostics::default();
+        for i in 0..25 { diagnostics.record(i.to_string()); }
+        assert_eq!(diagnostics.tail.len(), MAX_STDERR_TAIL);
+        assert_eq!(diagnostics.tail.first().map(String::as_str), Some("5"));
     }
 
     #[test]
@@ -3057,12 +3055,22 @@ mod tests {
     fn sse_preserves_utf8_across_chunk_boundaries() {
         let input = "data: café 🦀\r\n".as_bytes();
         for split in 0..input.len() {
-            let mut buffer = input[..split].to_vec();
-            assert!(super::super::take_sse_line(&mut buffer).is_none());
-            buffer.extend_from_slice(&input[split..]);
-            assert_eq!(super::super::take_sse_line(&mut buffer).unwrap().trim(), "data: café 🦀");
+            let mut buffer = Vec::new();
+            assert!(take_sse_piece(&mut buffer, &input[..split]).unwrap().is_none());
+            assert_eq!(take_sse_piece(&mut buffer, &input[split..]).unwrap().unwrap().trim(), "data: café 🦀");
             assert!(buffer.is_empty());
         }
+    }
+
+    #[test]
+    fn live_sse_framing_rejects_invalid_utf8_and_oversized_lines() {
+        let mut buffer = Vec::new();
+        assert!(take_sse_piece(&mut buffer, b"data: \xff").unwrap().is_none());
+        assert!(take_sse_piece(&mut buffer, b"\n").is_err());
+        assert!(buffer.is_empty());
+        assert!(take_sse_piece(&mut buffer, &vec![b'x'; MAX_SSE_LINE_BYTES]).unwrap().is_none());
+        assert!(take_sse_piece(&mut buffer, b"\n").is_err());
+        assert_eq!(buffer.len(), MAX_SSE_LINE_BYTES);
     }
 
     #[tokio::test]
