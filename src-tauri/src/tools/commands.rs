@@ -1435,6 +1435,63 @@ mod broker_workspace {
             Ok("discarded")
         }
 
+        // Export the original bytes into a NEW, inertly named file in a
+        // directory explicitly selected by the user. Do not open the project,
+        // alter its files, or delete the recovery record.
+        pub(in super::super) fn export_recovery(
+            directory: &Path, id: &str, selected_destination: &Path,
+            confirm: impl FnOnce(&Path) -> bool,
+        ) -> io::Result<&'static str> {
+            use windows_sys::Win32::Storage::FileSystem::{
+                SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO,
+            };
+            if !selected_destination.is_absolute() { return Err(invalid()); }
+            let (recovery, _directory, _journal, record) = open_recovery_record(directory, id, false)?;
+            plain_directory(selected_destination)?;
+            let destination = selected_destination.canonicalize()?;
+            if !matches!(destination.components().next(),
+                Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_)))
+                || destination.starts_with(&recovery)
+                || destination.starts_with(Path::new(&record.project)) {
+                return Err(invalid());
+            }
+            let _destination = open_checked(&destination, true)?;
+            let bytes = record.original_bytes()?;
+            // No extension or path from the backed-up file is used. Even
+            // executable backups are exported with a non-executable suffix.
+            let nonce = id.strip_prefix("loors-recovery-").and_then(|n| n.strip_suffix(".bin"))
+                .ok_or_else(invalid)?;
+            let target = destination.join(format!("loors-recovered-{nonce}.bin"));
+            if !confirm(&target) { return Ok("cancelled"); }
+            verify_handle(&_destination, &destination, true)?;
+            // CREATE_NEW is atomic with respect to existence. No overwrite,
+            // even if another process creates the name during confirmation.
+            let mut file = OpenOptions::new().write(true)
+                .access_mode(0x80000000 | 0x40000000 | 0x00010000)
+                .share_mode(0).create_new(true)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&target)?;
+            let result = (|| -> io::Result<()> {
+                verify_handle(&file, &target, false)?;
+                file.write_all(&bytes)?;
+                file.sync_all()?;
+                file.seek(SeekFrom::Start(0))?;
+                let mut check = Vec::new();
+                (&mut file).take((MAX_FILE_BYTES + 1) as u64).read_to_end(&mut check)?;
+                if digest(&check) != record.original_sha256 { return Err(invalid()); }
+                Ok(())
+            })();
+            if let Err(error) = result {
+                // Best-effort cleanup of this newly created object only.
+                // Keep the journal regardless of export outcome.
+                let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 as _ };
+                unsafe { SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfo,
+                    (&mut disposition as *mut FILE_DISPOSITION_INFO).cast(),
+                    std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32); }
+                return Err(error);
+            }
+            Ok("exported")
+        }
+
         pub(in super::super) fn read_approved(
             trusted_project: &Path, names: &[&str],
         ) -> io::Result<ApprovedSnapshot> {
@@ -1534,6 +1591,12 @@ mod broker_workspace {
     pub(crate) fn discard(directory: &Path, id: &str, project: &Path,
         confirm: impl FnOnce(&Path) -> bool) -> io::Result<&'static str> {
         source::discard_recovery(directory, id, project, confirm)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn export(directory: &Path, id: &str, destination: &Path,
+        confirm: impl FnOnce(&Path) -> bool) -> io::Result<&'static str> {
+        source::export_recovery(directory, id, destination, confirm)
     }
 
     // The root must be a fresh, private, OS-provisioned directory owned by
@@ -1845,6 +1908,37 @@ mod broker_workspace {
 
         #[cfg(windows)]
         #[test]
+        fn export_preserves_conflicts_and_never_overwrites() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            let destination = outer.path().join("export");
+            for path in [&project, &recovery, &destination] { std::fs::create_dir(path).unwrap(); }
+            let current = project.join("a.txt");
+            std::fs::write(&current, b"user edit or partial write").unwrap();
+            let proposal = ProposedReplacement {
+                relative: "a.txt".into(), original_sha256: digest(b"old"),
+                replacement: b"new".to_vec(),
+            };
+            let record = RecoveryRecord::new(&project.canonicalize().unwrap(), &proposal, b"old").unwrap();
+            let journal_path = journal::persist(&recovery, &record).unwrap();
+            let id = journal_path.file_name().unwrap().to_str().unwrap();
+            assert!(export(&recovery, id, &project, |_| panic!("project refused")).is_err());
+            assert!(export(&recovery, id, &recovery, |_| panic!("journal directory refused")).is_err());
+            assert_eq!(export(&recovery, id, &destination, |_| false).unwrap(), "cancelled");
+            assert!(std::fs::read_dir(&destination).unwrap().next().is_none());
+            assert_eq!(export(&recovery, id, &destination, |_| true).unwrap(), "exported");
+            let saved = std::fs::read_dir(&destination).unwrap().next().unwrap().unwrap().path();
+            assert_eq!(std::fs::read(&saved).unwrap(), b"old");
+            std::fs::write(&saved, b"keep existing").unwrap();
+            assert!(export(&recovery, id, &destination, |_| true).is_err());
+            assert_eq!(std::fs::read(&saved).unwrap(), b"keep existing");
+            assert_eq!(std::fs::read(&current).unwrap(), b"user edit or partial write");
+            assert!(journal_path.exists());
+        }
+
+        #[cfg(windows)]
+        #[test]
         fn inventory_bounds_directory_enumeration() {
             let recovery = tempfile::tempdir().unwrap();
             for index in 0..257 {
@@ -1985,6 +2079,15 @@ pub(crate) fn discard_appcontainer_recovery(id: &str, selected_project: &std::pa
         .join("loors").join("appcontainer-recovery");
     broker_workspace::discard(&directory, id, selected_project, confirm)
         .map_err(|_| "Recovery record deletion refused or failed".to_owned())
+}
+
+#[cfg(windows)]
+pub(crate) fn export_appcontainer_recovery(id: &str, destination: &std::path::Path,
+    confirm: impl FnOnce(&std::path::Path) -> bool) -> Result<&'static str, String> {
+    let directory = dirs::data_local_dir().ok_or("Recovery directory unavailable")?
+        .join("loors").join("appcontainer-recovery");
+    broker_workspace::export(&directory, id, destination, confirm)
+        .map_err(|_| "Recovery export refused or failed; backup retained".to_owned())
 }
 
 // Native AppContainer building blocks. Do not select this backend until
