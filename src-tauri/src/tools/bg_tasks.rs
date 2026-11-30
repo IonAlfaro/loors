@@ -1,10 +1,11 @@
 use std::collections::{HashMap, VecDeque};
+#[cfg(not(windows))]
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, Duration};
+#[cfg(not(windows))]
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::Command;
 use tokio::sync::oneshot;
 
 const MAX_LOG_LINES: usize = 200;
@@ -35,6 +36,7 @@ fn push_log(logs: &Arc<Mutex<VecDeque<String>>>, line: String) {
     }
 }
 
+#[cfg(not(windows))]
 async fn read_logs<R: AsyncRead + Unpin>(mut reader: R, logs: Arc<Mutex<VecDeque<String>>>, prefix: &str) {
     let mut chunk = [0u8; 4096];
     let mut line = Vec::with_capacity(4096);
@@ -49,6 +51,55 @@ async fn read_logs<R: AsyncRead + Unpin>(mut reader: R, logs: Arc<Mutex<VecDeque
         }
     }
     if !line.is_empty() { push_log(&logs, format!("{prefix}{}", String::from_utf8_lossy(&line))); }
+}
+
+#[cfg(windows)]
+fn append_native_lines(logs: &Arc<Mutex<VecDeque<String>>>, pending: &mut Vec<u8>,
+    bytes: &[u8], prefix: &str) {
+    for &byte in bytes {
+        if byte == b'\n' || pending.len() == 4096 {
+            push_log(logs, format!("{prefix}{}", String::from_utf8_lossy(pending)));
+            pending.clear();
+        }
+        if byte != b'\n' { pending.push(byte); }
+    }
+}
+
+#[cfg(windows)]
+async fn run_native_background(mut child: super::commands::NativeBackgroundShell,
+    mut kill_rx: oneshot::Receiver<()>, logs: Arc<Mutex<VecDeque<String>>>,
+    running: Arc<AtomicBool>, exit_code: Arc<Mutex<Option<i32>>>) {
+    let deadline = Instant::now() + Duration::from_secs(3600);
+    let mut stdout_line = Vec::with_capacity(4096);
+    let mut stderr_line = Vec::with_capacity(4096);
+    loop {
+        if Instant::now() >= deadline { break; }
+        tokio::select! {
+            biased;
+            _ = &mut kill_rx => break,
+            _ = tokio::time::sleep(Duration::from_millis(5)) => {},
+        }
+        match child.poll() {
+            Ok((stdout, stderr, status)) => {
+                append_native_lines(&logs, &mut stdout_line, &stdout, "");
+                append_native_lines(&logs, &mut stderr_line, &stderr, "[stderr] ");
+                if let Some(code) = status {
+                    if let Ok(mut slot) = exit_code.lock() { *slot = Some(code); }
+                    break;
+                }
+            }
+            Err(_) => {
+                push_log(&logs, "[system] Failed to read background process output.".into());
+                break;
+            }
+        }
+    }
+    // Dropping the owner closes the job and terminates descendants on every
+    // path, including cancellation of this task by the async runtime.
+    drop(child);
+    if !stdout_line.is_empty() { push_log(&logs, String::from_utf8_lossy(&stdout_line).into_owned()); }
+    if !stderr_line.is_empty() { push_log(&logs, format!("[stderr] {}", String::from_utf8_lossy(&stderr_line))); }
+    running.store(false, Ordering::SeqCst);
 }
 
 pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<String, String> {
@@ -66,19 +117,21 @@ pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<
     if map.len() >= 32 { return Err("Background task limit reached".into()); }
     
     let mut cmd = super::commands::shell_command(&root, trimmed)?;
+    #[cfg(windows)]
+    let child = super::commands::NativeBackgroundShell::start(&cmd)
+        .map_err(|e| format!("Failed to start background task: {e}"))?;
+    #[cfg(windows)]
+    let pid = child.id();
     #[cfg(target_os = "linux")]
     let scope = super::commands::LinuxScopeGuard::for_command(&cmd);
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    #[cfg(unix)]
-    cmd.process_group(0);
-
-    #[cfg(windows)]
-    let job = super::commands::WindowsJob::new().map_err(|e| format!("Failed to create Windows process job: {e}"))?;
-    #[cfg(windows)]
-    let spawned = job.spawn(&mut cmd);
     #[cfg(not(windows))]
-    let spawned = cmd.spawn();
-    let mut child = spawned.map_err(|e| format!("Failed to start background task: {e}"))?;
+    let mut child = {
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
+        cmd.spawn().map_err(|e| format!("Failed to start background task: {e}"))?
+    };
+    #[cfg(not(windows))]
     let pid = child.id().unwrap_or(0);
     let task_id = format!("bg-{}", crate::headless::generate_random_token());
 
@@ -87,14 +140,17 @@ pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<
     let logs = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES)));
     let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
 
+    #[cfg(not(windows))]
     let stdout_task = child.stdout.take().map(|stdout| tokio::spawn(read_logs(stdout, logs.clone(), "")));
+    #[cfg(not(windows))]
     let stderr_task = child.stderr.take().map(|stderr| tokio::spawn(read_logs(stderr, logs.clone(), "[stderr] ")));
 
     let run_flag = running.clone();
     let code_slot = exit_code.clone();
+    #[cfg(windows)]
+    tokio::spawn(run_native_background(child, kill_rx, logs.clone(), run_flag, code_slot));
+    #[cfg(not(windows))]
     tokio::spawn(async move {
-        #[cfg(windows)]
-        let _job = job;
         #[cfg(target_os = "linux")]
         let _scope = scope;
         tokio::select! {
@@ -112,8 +168,6 @@ pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<
         if child.id().is_some() && pid != 0 {
             let _ = tokio::process::Command::new("/bin/kill").args(["-KILL", "--", &format!("-{pid}")]).status().await;
         }
-        #[cfg(windows)]
-        drop(_job);
         let _ = child.kill().await;
         if let Some(task) = stdout_task { task.abort(); }
         if let Some(task) = stderr_task { task.abort(); }
