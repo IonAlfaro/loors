@@ -199,7 +199,7 @@ pub async fn search_hf_models(query: &str, sort: Option<&str>) -> Result<Vec<HfM
         .collect())
 }
 
-pub async fn list_hf_gguf_files(repo_id: &str) -> Result<Vec<HfGgufFile>, String> {
+async fn list_hf_raw_gguf_files(repo_id: &str) -> Result<Vec<HfGgufFile>, String> {
     let client = reqwest::Client::builder()
         .user_agent("loors-studio/0.1")
         .build()
@@ -241,6 +241,52 @@ pub async fn list_hf_gguf_files(repo_id: &str) -> Result<Vec<HfGgufFile>, String
     Ok(files)
 }
 
+// llama.cpp split GGUF names use five-digit, one-based shard indices.
+fn split_gguf_name(name: &str) -> Option<(&str, u32, u32)> {
+    let stem = name.strip_suffix(".gguf")?;
+    let (left, count) = stem.rsplit_once("-of-")?;
+    let (prefix, index) = left.rsplit_once('-')?;
+    if index.len() != 5 || count.len() != 5
+        || !index.bytes().all(|b| b.is_ascii_digit())
+        || !count.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (index, count): (u32, u32) = (index.parse().ok()?, count.parse().ok()?);
+    (count > 1 && index > 0 && index <= count).then_some((prefix, index, count))
+}
+
+fn complete_gguf_groups(files: Vec<HfGgufFile>) -> Vec<Vec<HfGgufFile>> {
+    let mut groups = HashMap::<(String, u32), Vec<HfGgufFile>>::new();
+    let mut result = Vec::new();
+    for file in files {
+        if let Some((prefix, _, count)) = split_gguf_name(&file.filename) {
+            groups.entry((prefix.to_owned(), count)).or_default().push(file);
+        } else {
+            result.push(vec![file]);
+        }
+    }
+    for ((_, count), mut group) in groups {
+        group.sort_by(|a, b| a.filename.cmp(&b.filename));
+        if group.len() == count as usize && group.iter().enumerate().all(|(i, f)| {
+            split_gguf_name(&f.filename).map(|(_, index, _)| index == i as u32 + 1).unwrap_or(false)
+        }) {
+            result.push(group);
+        }
+    }
+    result
+}
+
+pub async fn list_hf_gguf_files(repo_id: &str) -> Result<Vec<HfGgufFile>, String> {
+    let mut files: Vec<_> = complete_gguf_groups(list_hf_raw_gguf_files(repo_id).await?)
+        .into_iter().map(|group| {
+            let mut first = group[0].clone();
+            first.size_bytes = group.iter().map(|f| f.size_bytes).sum();
+            first
+        }).collect();
+    files.sort_by_key(|f| f.size_bytes);
+    Ok(files)
+}
+
 pub async fn download_hf_model<F>(
     repo_id: &str,
     filename: &str,
@@ -259,6 +305,58 @@ where
 }
 
 pub async fn download_hf_model_cancellable<F>(
+    repo_id: &str,
+    filename: &str,
+    cancel: Arc<AtomicBool>,
+    on_progress: F,
+) -> Result<String, String>
+where
+    F: Fn(ModelDownloadEvent) + Send + Sync,
+{
+    if let Some((prefix, _, count)) = split_gguf_name(filename) {
+        let group = complete_gguf_groups(list_hf_raw_gguf_files(repo_id).await?)
+            .into_iter().find(|g| split_gguf_name(&g[0].filename)
+                .map(|(p, _, c)| p == prefix && c == count).unwrap_or(false))
+            .ok_or_else(|| "Incomplete split GGUF model on Hugging Face".to_string())?;
+        let total: u64 = group.iter().map(|f| f.size_bytes).sum();
+        let mut completed = 0u64;
+        let mut first_path = None;
+        // Download the first shard last so local scanners cannot discover it prematurely.
+        for part in group.iter().skip(1).chain(group.iter().take(1)) {
+            if cancel.load(Ordering::SeqCst) {
+                return Err("Descarga cancelada por el usuario.".into());
+            }
+            let path = download_single_gguf(repo_id, &part.filename, cancel.clone(), |mut ev| {
+                ev.filename = filename.to_owned();
+                ev.downloaded_bytes = completed.saturating_add(ev.downloaded_bytes.min(part.size_bytes));
+                ev.total_bytes = Some(total);
+                ev.percent = Some(if total == 0 { 0.0 } else {
+                    100.0 * ev.downloaded_bytes as f32 / total as f32
+                });
+                if ev.stage == "done" {
+                    ev.stage = "downloading".into();
+                    ev.saved_path = None;
+                }
+                on_progress(ev);
+            }).await?;
+            completed += part.size_bytes;
+            if part.filename == group[0].filename {
+                first_path = Some(path);
+            }
+        }
+        let path = first_path.ok_or_else(|| "Missing first GGUF shard".to_string())?;
+        on_progress(ModelDownloadEvent {
+            repo_id: repo_id.to_owned(), filename: filename.to_owned(),
+            downloaded_bytes: total, total_bytes: Some(total), percent: Some(100.0),
+            speed_bps: None, saved_path: Some(path.clone()), stage: "done".into(),
+            message: format!("Modelo descargado en {path}"),
+        });
+        return Ok(path);
+    }
+    download_single_gguf(repo_id, filename, cancel, on_progress).await
+}
+
+async fn download_single_gguf<F>(
     repo_id: &str,
     filename: &str,
     cancel: Arc<AtomicBool>,
@@ -465,4 +563,35 @@ where
     });
 
     Ok(final_str)
+}
+
+#[cfg(test)]
+mod split_gguf_tests {
+    use super::*;
+
+    fn file(name: &str, size: u64) -> HfGgufFile {
+        HfGgufFile { filename: name.into(), size_bytes: size, download_url: String::new() }
+    }
+
+    #[test]
+    fn groups_complete_shards_in_order_and_keeps_single_files() {
+        let groups = complete_gguf_groups(vec![
+            file("q4/model-00002-of-00002.gguf", 20),
+            file("q4/model-00001-of-00002.gguf", 30),
+            file("single.gguf", 10),
+            file("q8/model-00001-of-00002.gguf", 40),
+        ]);
+        assert_eq!(groups.len(), 2);
+        let split = groups.iter().find(|g| g.len() == 2).unwrap();
+        assert_eq!(split[0].filename, "q4/model-00001-of-00002.gguf");
+        assert_eq!(split.iter().map(|f| f.size_bytes).sum::<u64>(), 50);
+    }
+
+    #[test]
+    fn duplicate_shards_do_not_form_complete_group() {
+        assert!(complete_gguf_groups(vec![
+            file("model-00001-of-00002.gguf", 10),
+            file("model-00001-of-00002.gguf", 10),
+        ]).is_empty());
+    }
 }
