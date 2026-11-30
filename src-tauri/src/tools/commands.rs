@@ -1113,6 +1113,12 @@ mod broker_workspace {
         original_sha256: [u8; 32],
         replacement_sha256: [u8; 32],
         original_base64: String,
+        // Missing and empty files are distinct. Version 1 records omit
+        // both flags; version 2 permits exactly one absent endpoint.
+        #[serde(default)]
+        original_absent: bool,
+        #[serde(default)]
+        replacement_absent: bool,
     }
 
     #[derive(Debug, PartialEq, Eq)]
@@ -1137,31 +1143,74 @@ mod broker_workspace {
                 original_sha256: proposal.original_sha256,
                 replacement_sha256: digest(&proposal.replacement),
                 original_base64: STANDARD.encode(before),
+                original_absent: false,
+                replacement_absent: false,
             })
         }
 
-        fn original_bytes(&self) -> io::Result<Vec<u8>> {
+        fn new_lifecycle(project: &Path, relative: &str, before: Option<&[u8]>,
+            after: Option<&[u8]>) -> io::Result<Self> {
             use base64::{engine::general_purpose::STANDARD, Engine};
-            if self.version != 1 || self.project.is_empty()
+            if before.is_none() == after.is_none()
+                || before.is_some_and(|bytes| bytes.len() > MAX_FILE_BYTES)
+                || after.is_some_and(|bytes| bytes.len() > MAX_FILE_BYTES) {
+                return Err(invalid());
+            }
+            let record = Self {
+                version: 2,
+                project: project.to_str().ok_or_else(invalid)?.to_owned(),
+                relative: relative.to_owned(),
+                original_sha256: before.map(digest).unwrap_or([0; 32]),
+                replacement_sha256: after.map(digest).unwrap_or([0; 32]),
+                original_base64: before.map(|bytes| STANDARD.encode(bytes)).unwrap_or_default(),
+                original_absent: before.is_none(),
+                replacement_absent: after.is_none(),
+            };
+            record.original_state()?;
+            Ok(record)
+        }
+
+        fn original_state(&self) -> io::Result<Option<Vec<u8>>> {
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            if !matches!((self.version, self.original_absent, self.replacement_absent),
+                (1, false, false) | (2, true, false) | (2, false, true))
+                || (self.replacement_absent && self.replacement_sha256 != [0; 32])
+                || self.project.is_empty()
                 || self.project.len() > 131072
                 || self.original_base64.len() > MAX_FILE_BYTES.div_ceil(3) * 4 {
                 return Err(invalid());
             }
             validate_path(&self.relative)?;
+            if self.original_absent {
+                if !self.original_base64.is_empty() || self.original_sha256 != [0; 32] {
+                    return Err(invalid());
+                }
+                return Ok(None);
+            }
             let bytes = STANDARD.decode(&self.original_base64).map_err(|_| invalid())?;
             if bytes.len() > MAX_FILE_BYTES || digest(&bytes) != self.original_sha256 {
                 return Err(invalid());
             }
-            Ok(bytes)
+            Ok(Some(bytes))
+        }
+
+        fn original_bytes(&self) -> io::Result<Vec<u8>> {
+            self.original_state()?.ok_or_else(invalid)
         }
 
         fn classify(&self, current: &[u8]) -> io::Result<RecoveryState> {
-            self.original_bytes()?;
-            if current.len() > MAX_FILE_BYTES { return Ok(RecoveryState::NeedsReview); }
-            let hash = digest(current);
-            if hash == self.original_sha256 {
+            self.classify_state(Some(current))
+        }
+
+        fn classify_state(&self, current: Option<&[u8]>) -> io::Result<RecoveryState> {
+            self.original_state()?;
+            if current.is_some_and(|bytes| bytes.len() > MAX_FILE_BYTES) {
+                return Ok(RecoveryState::NeedsReview);
+            }
+            let hash = current.map(digest);
+            if hash == (!self.original_absent).then_some(self.original_sha256) {
                 Ok(RecoveryState::OriginalIntact)
-            } else if hash == self.replacement_sha256 {
+            } else if hash == (!self.replacement_absent).then_some(self.replacement_sha256) {
                 Ok(RecoveryState::ReplacementPresent)
             } else {
                 // A partial write and a later user edit cannot be reliably
@@ -1282,7 +1331,7 @@ mod broker_workspace {
         pub(super) fn persist(directory: &Path, record: &RecoveryRecord) -> io::Result<PathBuf> {
             use std::os::windows::fs::OpenOptionsExt;
             use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-            record.original_bytes()?;
+            record.original_state()?;
             let payload = serde_json::to_vec(record).map_err(|_| invalid())?;
             let encrypted = transform(&payload, true)?;
             let _reservation = reserve(directory, encrypted.len() as u64)?;
@@ -1301,7 +1350,7 @@ mod broker_workspace {
         pub(super) fn decode(encrypted: &[u8]) -> io::Result<RecoveryRecord> {
             let payload = transform(encrypted, false)?;
             let record: RecoveryRecord = serde_json::from_slice(&payload).map_err(|_| invalid())?;
-            record.original_bytes()?;
+            record.original_state()?;
             Ok(record)
         }
     }
@@ -1594,12 +1643,12 @@ mod broker_workspace {
             if root.starts_with(&recovery) || recovery.starts_with(&root) {
                 return Err(invalid());
             }
-            let snapshot = match read_verified_root(&root, &[record.relative.as_str()]) {
+            let snapshot = match read_lifecycle_root(&root, &[record.relative.as_str()], record.version == 2) {
                 Ok(snapshot) => snapshot,
                 Err(_) => return Ok("unavailable"),
             };
-            let current = snapshot.files.first().ok_or_else(invalid)?;
-            match record.classify(&current.1)? {
+            let current = snapshot.entries.first().ok_or_else(invalid)?;
+            match record.classify_state(current.1.as_deref())? {
                 RecoveryState::OriginalIntact => Ok("original_intact"),
                 RecoveryState::ReplacementPresent => Ok("replacement_present"),
                 RecoveryState::NeedsReview => Ok("needs_review"),
@@ -1621,6 +1670,9 @@ mod broker_workspace {
             }
             if root.starts_with(&recovery) || recovery.starts_with(&root) { return Err(invalid()); }
             let _root = open_checked(&root, true)?;
+            // Until lifecycle recovery has a verified writer, never run
+            // a version 2 record through the replacement-only undo path.
+            if record.version != 1 { return Ok("unavailable"); }
             let snapshot = match read_verified_root(&root, &[record.relative.as_str()]) {
                 Ok(snapshot) => snapshot,
                 Err(_) => return Ok("unavailable"),
@@ -1656,6 +1708,8 @@ mod broker_workspace {
             };
             if !selected_project.is_absolute() { return Err(invalid()); }
             let (recovery, _directory, journal_file, record) = open_recovery_record(directory, id, true)?;
+            // Lifecycle discard must check absence as well as file hashes.
+            if record.version != 1 { return Ok("unavailable"); }
             let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
             super::super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
             if root.as_os_str() != std::ffi::OsStr::new(&record.project) { return Ok("project_mismatch"); }
@@ -1716,7 +1770,7 @@ mod broker_workspace {
                 return Err(invalid());
             }
             let _destination = open_checked(&destination, true)?;
-            let bytes = record.original_bytes()?;
+            let Some(bytes) = record.original_state()? else { return Ok("unavailable"); };
             // No extension or path from the backed-up file is used. Even
             // executable backups are exported with a non-executable suffix.
             let nonce = id.strip_prefix("loors-recovery-").and_then(|n| n.strip_suffix(".bin"))
