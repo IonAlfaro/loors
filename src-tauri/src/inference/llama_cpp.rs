@@ -2,7 +2,8 @@ use crate::inference::{ChatRequest, ChatResponse, ModelLoadConfig, ToolCall, Too
 use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use sha2::{Digest, Sha256};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::Stdio;
@@ -260,6 +261,7 @@ struct ActiveRuntime {
     child: Child,
     // Keep shared file locks for the lifetime of the child runtime.
     _model_file_locks: Vec<std::fs::File>,
+    prompt_counts: PromptCountCache,
 }
 
 pub struct RuntimeLease<'a> {
@@ -859,6 +861,7 @@ impl LlamaCppManager {
             port,
             child,
             _model_file_locks: model_file_locks,
+            prompt_counts: PromptCountCache::default(),
         });
         self.monitor_runtime(identity);
         Ok(port)
@@ -950,12 +953,21 @@ impl LlamaCppManager {
         if body["messages"].as_array()?.iter().any(|message| message["content"].is_array()) {
             return None;
         }
+        let inputs = prompt_template_inputs(body);
+        let key = prompt_count_key(&inputs)?;
+        let identity = {
+            let mut active = self.active.lock().await;
+            let runtime = active.as_mut().filter(|runtime| runtime.port == port)?;
+            if !matches!(runtime.child.try_wait(), Ok(None)) { return None; }
+            if let Some(tokens) = runtime.prompt_counts.get(&key) { return Some(tokens); }
+            runtime.identity.clone()
+        };
         let base = format!("http://127.0.0.1:{port}");
         let client = local_client().ok()?;
         let formatted = bounded_tokenizer_json(client
             .post(format!("{base}/apply-template"))
             .timeout(Duration::from_secs(5))
-            .json(body)
+            .json(&inputs)
             .send().await.ok()?).await?;
         let prompt = formatted["prompt"].as_str()?;
         let tokenized = bounded_tokenizer_json(client
@@ -967,7 +979,15 @@ impl LlamaCppManager {
         if !tokens.iter().all(|token| token.as_u64().is_some_and(|n| n <= u32::MAX as u64)) {
             return None;
         }
-        u32::try_from(tokens.len()).ok()
+        let count = u32::try_from(tokens.len()).ok()?;
+        // Never reuse a count from a replaced server, even if its port was
+        // assigned to a different model. Failed probes are not cached.
+        let mut active = self.active.lock().await;
+        let runtime = active.as_mut().filter(|runtime|
+            runtime.port == port && Arc::ptr_eq(&runtime.identity, &identity))?;
+        if !matches!(runtime.child.try_wait(), Ok(None)) { return None; }
+        runtime.prompt_counts.insert(key, count);
+        Some(count)
     }
 
     /// Ask the running model to render its chat template and tokenize the
@@ -1255,6 +1275,48 @@ impl LlamaCppManager {
 // Tokenizer endpoints are auxiliary, not a reason to accept unbounded
 // response bodies. An unavailable estimate falls back to an exclusive lease.
 const MAX_TOKENIZER_JSON_BYTES: usize = 8 * 1024 * 1024;
+const MAX_PROMPT_COUNTS: usize = 16;
+
+// Both preflight and generation use precisely these template inputs. Sampling
+// parameters and output limits do not participate in the rendered prompt.
+fn prompt_template_inputs(body: &Value) -> BTreeMap<&str, &Value> {
+    ["model", "messages", "tools", "tool_choice", "chat_template_kwargs",
+        "reasoning_effort", "reasoning_budget"]
+        .into_iter().filter_map(|key| body.get(key).map(|value| (key, value))).collect()
+}
+
+// Hash incrementally without storing prompt text or allocating a serialized
+// copy of a potentially large conversation. Oversized requests skip counting.
+fn prompt_count_key(inputs: &BTreeMap<&str, &Value>) -> Option<[u8; 32]> {
+    struct BoundedHash { digest: Sha256, remaining: usize }
+    impl std::io::Write for BoundedHash {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.remaining = self.remaining.checked_sub(bytes.len())
+                .ok_or_else(|| std::io::Error::other("Prompt exceeds tokenizer request budget"))?;
+            self.digest.update(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let mut writer = BoundedHash { digest: Sha256::new(), remaining: MAX_TOKENIZER_JSON_BYTES };
+    serde_json::to_writer(&mut writer, inputs).ok()?;
+    Some(writer.digest.finalize().into())
+}
+
+#[derive(Default)]
+struct PromptCountCache {
+    entries: VecDeque<([u8; 32], u32)>,
+}
+impl PromptCountCache {
+    fn get(&self, key: &[u8; 32]) -> Option<u32> {
+        self.entries.iter().find(|(digest, _)| digest == key).map(|(_, tokens)| *tokens)
+    }
+    fn insert(&mut self, key: [u8; 32], tokens: u32) {
+        self.entries.retain(|(digest, _)| digest != &key);
+        if self.entries.len() >= MAX_PROMPT_COUNTS { self.entries.pop_front(); }
+        self.entries.push_back((key, tokens));
+    }
+}
 
 async fn bounded_tokenizer_json(response: reqwest::Response) -> Option<Value> {
     let response = response.error_for_status().ok()?;
@@ -1641,6 +1703,38 @@ mod tests {
     }
 
     #[test]
+    fn prompt_count_cache_is_bounded_and_keys_include_template_options() {
+        let base = json!({"model":"local-gguf","messages":[{"role":"user","content":"hello"}]});
+        let key = |body: &Value| prompt_count_key(&prompt_template_inputs(body)).unwrap();
+        let original = key(&base);
+        let mut changed = base.clone();
+        changed["temperature"] = json!(0.8);
+        changed["max_tokens"] = json!(2048);
+        assert_eq!(key(&changed), original);
+        changed["chat_template_kwargs"] = json!({"enable_thinking":false});
+        assert_ne!(key(&changed), original);
+        changed = base.clone();
+        changed["tools"] = json!([{"type":"function","function":{"name":"read_file"}}]);
+        assert_ne!(key(&changed), original);
+        changed = base.clone();
+        changed["messages"][0]["content"] = json!("different");
+        assert_ne!(key(&changed), original);
+
+        let mut cache = PromptCountCache::default();
+        for n in 0..=MAX_PROMPT_COUNTS {
+            cache.insert([n as u8; 32], n as u32);
+        }
+        assert_eq!(cache.entries.len(), MAX_PROMPT_COUNTS);
+        assert_eq!(cache.get(&[0; 32]), None);
+        assert_eq!(cache.get(&[1; 32]), Some(1));
+        cache.insert([1; 32], 42);
+        assert_eq!(cache.entries.len(), MAX_PROMPT_COUNTS);
+        assert_eq!(cache.get(&[1; 32]), Some(42));
+        let oversized = json!({"messages":[{"content":"x".repeat(MAX_TOKENIZER_JSON_BYTES)}]});
+        assert!(prompt_count_key(&prompt_template_inputs(&oversized)).is_none());
+    }
+
+    #[test]
     fn shared_context_rejects_prompts_without_generation_space() {
         assert!(required_context_permits(32, Some(32), Some(1)).is_err());
         assert!(required_context_permits(32, Some(33), None).is_err());
@@ -1712,6 +1806,7 @@ mod tests {
         *manager.active.lock().await = Some(ActiveRuntime {
             identity: identity.clone(), config, slots: None, shared_context: None,
             port: 12345, child, _model_file_locks: Vec::new(),
+            prompt_counts: PromptCountCache::default(),
         });
         manager.monitor_runtime(Arc::new(()));
         // A watcher for another generation must not clear this runtime.
@@ -1755,6 +1850,7 @@ mod tests {
         *manager.active.lock().await = Some(ActiveRuntime {
             identity: Arc::new(()), config: previous, slots: Some(1), shared_context: None,
             port: 12345, child, _model_file_locks: Vec::new(),
+            prompt_counts: PromptCountCache::default(),
         });
         let cancel = Arc::new(AtomicBool::new(true));
         assert!(matches!(manager.lease_for_agent(next.clone(), 1, &cancel).await,
@@ -1799,6 +1895,7 @@ mod tests {
             port: 12345,
             child,
             _model_file_locks: Vec::new(),
+            prompt_counts: PromptCountCache::default(),
         });
 
         let cancel = Arc::new(AtomicBool::new(false));
