@@ -2722,6 +2722,58 @@ mod windows_appcontainer {
         fn GetNamedPipeServerProcessId(pipe: HANDLE, pid: *mut u32) -> i32;
     }
 
+    // Fixed-size binary request: magic, protocol version, operation, reserved.
+    // No serialized paths, command lines or caller-supplied executable names.
+    const REQUEST_BYTES: usize = 8;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum BrokerOperation {
+        SelfTest,
+        StagedReadTest,
+    }
+
+    impl BrokerOperation {
+        fn frame(self) -> [u8; REQUEST_BYTES] {
+            [b'L', b'O', b'O', b'R', 1, match self {
+                Self::SelfTest => 1,
+                Self::StagedReadTest => 2,
+            }, 0, 0]
+        }
+
+        fn parse(frame: [u8; REQUEST_BYTES]) -> io::Result<Self> {
+            match frame {
+                [b'L', b'O', b'O', b'R', 1, 1, 0, 0] => Ok(Self::SelfTest),
+                [b'L', b'O', b'O', b'R', 1, 2, 0, 0] => Ok(Self::StagedReadTest),
+                _ => Err(io::Error::new(io::ErrorKind::InvalidData, "Unknown broker request")),
+            }
+        }
+
+        fn run(self) -> io::Result<()> {
+            match self {
+                Self::SelfTest => super::windows_appcontainer_self_test(),
+                Self::StagedReadTest => staged_read_test(),
+            }
+        }
+    }
+
+    fn staged_read_test() -> io::Result<()> {
+        // The entire manifest is trusted, fixed data; no real user file is
+        // read by the broker or made accessible to the isolated process.
+        let executable = native_powershell()?.parent()
+            .and_then(|path| path.parent()).and_then(|path| path.parent())
+            .ok_or_else(|| io::Error::other("Missing system directory"))?.join("cmd.exe");
+        let files = [super::broker_workspace::ApprovedFile {
+            relative: "fixture.txt", bytes: b"loors-staged-read-v1",
+        }];
+        let child = ContainedProcess::launch_with_staged_files(
+            &executable, "cmd.exe /d /c type fixture.txt", &files)?;
+        let output = child.capture(std::time::Duration::from_secs(15))?;
+        if output.exit_code != 0 || output.stdout_truncated || output.stderr_truncated
+            || output.stdout != b"loors-staged-read-v1" || !output.stderr.is_empty() {
+            return Err(io::Error::other("Staged read diagnostic failed"));
+        }
+        Ok(())
+    }
+
     pub(super) fn run_pipe_diagnostic(nonce: &str, parent_pid: u32) -> i32 {
         use std::io::{Read, Write};
         use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
@@ -2737,11 +2789,14 @@ mod windows_appcontainer {
         let mut server_pid = 0;
         if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut server_pid) } == 0
             || server_pid != parent_pid { return 1; }
-        let (status, response): (i32, &[u8]) = match super::windows_appcontainer_self_test() {
+        let mut pipe = std::fs::File::from(pipe);
+        let mut request = [0u8; REQUEST_BYTES];
+        if pipe.read_exact(&mut request).is_err() { return 2; }
+        let Ok(operation) = BrokerOperation::parse(request) else { return 2; };
+        let (status, response): (i32, &[u8]) = match operation.run() {
             Ok(()) => (0, b"{\"version\":1,\"ok\":true}\n"),
             Err(_) => (1, b"{\"version\":1,\"ok\":false}\n"),
         };
-        let mut pipe = std::fs::File::from(pipe);
         if pipe.write_all(response).is_err() { return 1; }
         // Keep the connection alive until the supervisor has verified our PID
         // and consumed the frame. The supervisor's job enforces its deadline.
@@ -2885,6 +2940,16 @@ mod windows_appcontainer {
     }
 
     pub(super) async fn supervise_fixed_broker(cancelled: &std::sync::atomic::AtomicBool) -> io::Result<()> {
+        supervise_broker_operation(BrokerOperation::SelfTest, cancelled).await
+    }
+
+    #[allow(dead_code)]
+    pub(super) async fn supervise_staged_read(cancelled: &std::sync::atomic::AtomicBool) -> io::Result<()> {
+        supervise_broker_operation(BrokerOperation::StagedReadTest, cancelled).await
+    }
+
+    async fn supervise_broker_operation(operation: BrokerOperation,
+        cancelled: &std::sync::atomic::AtomicBool) -> io::Result<()> {
         use std::sync::atomic::Ordering;
         use std::time::{Duration, Instant};
         use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING};
@@ -2931,6 +2996,12 @@ mod windows_appcontainer {
                 if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut peer) } == 0
                     || peer != expected_pid {
                     break Err(io::Error::new(io::ErrorKind::PermissionDenied, "Unverified diagnostic pipe peer"));
+                }
+                let request = operation.frame();
+                let mut written = 0u32;
+                if unsafe { WriteFile(pipe.as_raw_handle(), request.as_ptr(), request.len() as u32,
+                    &mut written, null_mut()) } == 0 || written as usize != request.len() {
+                    break Err(io::Error::other("Broker request write failed"));
                 }
                 connected = true;
             }
@@ -3811,6 +3882,25 @@ mod windows_appcontainer {
             let error = host_shell_output(&command, 1, 1024).await.unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::TimedOut);
             assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        }
+
+        #[test]
+        fn typed_broker_frames_reject_unknown_version_operation_and_flags() {
+            for op in [BrokerOperation::SelfTest, BrokerOperation::StagedReadTest] {
+                assert_eq!(BrokerOperation::parse(op.frame()).unwrap(), op);
+            }
+            let valid = BrokerOperation::SelfTest.frame();
+            for index in 0..REQUEST_BYTES {
+                let mut invalid = valid;
+                invalid[index] = 255;
+                assert!(BrokerOperation::parse(invalid).is_err());
+            }
+        }
+
+        #[test]
+        #[ignore = "requires a Windows user profile with AppContainer support"]
+        fn staged_read_fixture_is_visible_only_inside_private_workspace() {
+            staged_read_test().unwrap();
         }
 
         #[test]
