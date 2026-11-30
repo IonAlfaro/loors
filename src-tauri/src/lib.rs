@@ -10,6 +10,8 @@ mod inference;
 mod linux_secret;
 mod knowledge;
 mod mcp;
+#[cfg(any(windows, target_os = "macos"))]
+mod native_credentials;
 mod models;
 mod runtime;
 mod skills;

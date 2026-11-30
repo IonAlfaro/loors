@@ -336,18 +336,16 @@ pub(crate) fn keyring_reference_parts(reference: &str) -> Option<(&str, &str)> {
 // No environment variable can opt out of secure persistence.
 #[cfg(target_os = "macos")]
 fn macos_keychain(reference: &str, secret: Option<&str>) -> Result<String, String> {
-    use security_framework::passwords::{get_generic_password, set_generic_password};
+    use crate::native_credentials::macos;
     let (binding, nonce) = keyring_reference_parts(reference).ok_or("Invalid native credential reference")?;
     let account = format!("{binding}/{nonce}");
     const SERVICE: &str = "dev.loors.studio.cloud.v1";
     if let Some(secret) = secret {
         if !valid_native_secret(secret) { return Err("Invalid native credential".into()); }
-        set_generic_password(SERVICE, &account, secret.as_bytes())
-            .map_err(|_| "macOS Keychain rejected credential storage")?;
+        macos::write(SERVICE, &account, secret.as_bytes())?;
         return Ok(String::new());
     }
-    let bytes = get_generic_password(SERVICE, &account)
-        .map_err(|_| "macOS Keychain credential unavailable")?;
+    let bytes = macos::read(SERVICE, &account)?.ok_or("macOS Keychain credential unavailable")?;
     let text = String::from_utf8(bytes).map_err(|_| "Invalid native credential encoding")?;
     if !valid_native_secret(&text) { return Err("Invalid native credential".into()); }
     Ok(text)
@@ -374,51 +372,18 @@ fn linux_secret_service_operation(reference: &str, secret: Option<&str>, remove:
 
 #[cfg(windows)]
 fn windows_credential_manager(reference: &str, secret: Option<&str>) -> Result<String, String> {
-    use windows_sys::Win32::Security::Credentials::{
-        CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_TYPE_GENERIC,
-        CRED_PERSIST_LOCAL_MACHINE, CRED_MAX_CREDENTIAL_BLOB_SIZE,
-    };
     let (binding, nonce) = keyring_reference_parts(reference).ok_or("Invalid native credential reference")?;
-    let mut target: Vec<u16> = format!("Loors/cloud/v1/{binding}/{nonce}").encode_utf16().chain(Some(0)).collect();
-    if let Some(secret) = secret {
-        if !valid_native_secret(secret) || secret.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
-            return Err("API key exceeds Windows Credential Manager limits".into());
-        }
-        let mut username: Vec<u16> = "Loors".encode_utf16().chain(Some(0)).collect();
-        let mut blob = secret.as_bytes().to_vec();
-        let mut credential: CREDENTIALW = unsafe { std::mem::zeroed() };
-        credential.Type = CRED_TYPE_GENERIC;
-        credential.TargetName = target.as_mut_ptr();
-        credential.UserName = username.as_mut_ptr();
-        credential.CredentialBlobSize = blob.len() as u32;
-        credential.CredentialBlob = blob.as_mut_ptr();
-        credential.Persist = CRED_PERSIST_LOCAL_MACHINE;
-        // All pointers refer to buffers alive until CredWriteW returns.
-        let ok = unsafe { CredWriteW(&credential, 0) };
-        for byte in &mut blob { unsafe { std::ptr::write_volatile(byte, 0) }; }
-        if ok == 0 { return Err("Windows Credential Manager rejected credential storage".into()); }
+    let target = format!("Loors/cloud/v1/{binding}/{nonce}");
+    if let Some(value) = secret {
+        if !valid_native_secret(value) { return Err("Invalid native credential".into()); }
+        crate::native_credentials::windows::write(&target, value.as_bytes())?;
         return Ok(String::new());
     }
-    let mut raw: *mut CREDENTIALW = std::ptr::null_mut();
-    if unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut raw) } == 0 || raw.is_null() {
-        return Err("Windows Credential Manager credential unavailable".into());
-    }
-    struct CredentialGuard(*mut CREDENTIALW);
-    impl Drop for CredentialGuard {
-        fn drop(&mut self) { unsafe { CredFree(self.0.cast()) }; }
-    }
-    let guard = CredentialGuard(raw);
-    // The OS owns the returned allocation; keep it alive until the bytes are copied.
-    let credential = unsafe { &*guard.0 };
-    let len = credential.CredentialBlobSize as usize;
-    if credential.Type != CRED_TYPE_GENERIC || len == 0
-        || len > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize || credential.CredentialBlob.is_null() {
-        return Err("Invalid native credential blob".into());
-    }
-    let bytes = unsafe { std::slice::from_raw_parts(credential.CredentialBlob, len) };
-    let text = std::str::from_utf8(bytes).map_err(|_| "Invalid native credential encoding")?;
-    if !valid_native_secret(text) { return Err("Invalid native credential".into()); }
-    Ok(text.to_owned())
+    let bytes = crate::native_credentials::windows::read(&target)?
+        .ok_or("Windows Credential Manager credential unavailable")?;
+    let text = String::from_utf8(bytes).map_err(|_| "Invalid native credential encoding")?;
+    if !valid_native_secret(&text) { return Err("Invalid native credential".into()); }
+    Ok(text)
 }
 
 fn valid_native_secret(secret: &str) -> bool {
@@ -432,23 +397,11 @@ pub(crate) fn remove_native_credential(reference: &str) -> Result<(), String> {
     { linux_secret_service_operation(reference, None, true).map(|_| ()) }
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
-        use windows_sys::Win32::Foundation::{GetLastError, ERROR_NOT_FOUND};
-        let target: Vec<u16> = format!("Loors/cloud/v1/{_binding}/{_nonce}").encode_utf16().chain(Some(0)).collect();
-        if unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) } != 0
-            || unsafe { GetLastError() } == ERROR_NOT_FOUND {
-            Ok(())
-        } else { Err("Windows credential removal failed".into()) }
+        crate::native_credentials::windows::remove(&format!("Loors/cloud/v1/{_binding}/{_nonce}"))
     }
     #[cfg(target_os = "macos")]
     {
-        use security_framework::passwords::delete_generic_password;
-        let account = format!("{_binding}/{_nonce}");
-        match delete_generic_password("dev.loors.studio.cloud.v1", &account) {
-            Ok(()) => Ok(()),
-            Err(e) if e.code() == -25300 => Ok(()), // errSecItemNotFound
-            Err(_) => Err("macOS credential removal failed".into()),
-        }
+        crate::native_credentials::macos::remove("dev.loors.studio.cloud.v1", &format!("{_binding}/{_nonce}"))
     }
     #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     { Err("Native credential removal unsupported".into()) }

@@ -64,16 +64,16 @@ mod tests {
 
 #[cfg(target_os = "macos")]
 pub(super) fn macos_key(dir: &std::path::Path, create: bool) -> Result<[u8; 32], String> {
-    use security_framework::passwords::{get_generic_password, set_generic_password};
+    use crate::native_credentials::macos;
     use std::io::Read;
     const SERVICE: &str = "dev.loors.studio.sessions.v1";
     const ACCOUNT: &str = "aes-256-gcm";
     // Serialize first-use key creation across cooperating processes.
     let _lock = super::lock_session_storage(dir, "_session_crypto_key")?;
-    match get_generic_password(SERVICE, ACCOUNT) {
-        Ok(bytes) => return bytes.try_into().map_err(|_| "Invalid Keychain session key".into()),
-        Err(error) if error.code() == -25300 && create => {},
-        Err(_) => return Err("Session encryption key unavailable in macOS Keychain".into()),
+    match macos::read(SERVICE, ACCOUNT)? {
+        Some(bytes) => return bytes.try_into().map_err(|_| "Invalid Keychain session key".into()),
+        None if create => {},
+        None => return Err("Session encryption key unavailable in macOS Keychain".into()),
     }
     // Never generate a replacement key while encrypted histories exist.
     for entry in std::fs::read_dir(dir).map_err(|_| "Cannot inspect session storage")? {
@@ -93,10 +93,8 @@ pub(super) fn macos_key(dir: &std::path::Path, create: bool) -> Result<[u8; 32],
     }
     let mut key = [0u8; 32];
     getrandom::fill(&mut key).map_err(|_| "Cannot generate session encryption key")?;
-    set_generic_password(SERVICE, ACCOUNT, &key)
-        .map_err(|_| "Cannot store session encryption key in macOS Keychain")?;
-    let stored = get_generic_password(SERVICE, ACCOUNT)
-        .map_err(|_| "Cannot verify Keychain session key")?;
+    macos::write(SERVICE, ACCOUNT, &key)?;
+    let stored = macos::read(SERVICE, ACCOUNT)?.ok_or("Cannot verify Keychain session key")?;
     if stored.as_slice() != key.as_slice() {
         return Err("Keychain session key verification failed".into());
     }
@@ -254,22 +252,16 @@ fn anchor_account(path: &std::path::Path) -> String {
 
 #[cfg(target_os = "macos")]
 pub(super) fn read_anchor(path: &std::path::Path) -> Result<Option<RevisionAnchor>, String> {
-    use security_framework::passwords::get_generic_password;
-    match get_generic_password(ANCHOR_SERVICE, &anchor_account(path)) {
-        Ok(bytes) => RevisionAnchor::decode(&bytes).map(Some),
-        Err(error) if error.code() == -25300 => Ok(None),
-        Err(_) => Err("Native session revision anchor unavailable".into()),
-    }
+    crate::native_credentials::macos::read(ANCHOR_SERVICE, &anchor_account(path))?
+        .map(|bytes| RevisionAnchor::decode(&bytes)).transpose()
 }
 
 #[cfg(target_os = "macos")]
 pub(super) fn write_anchor(path: &std::path::Path, anchor: &RevisionAnchor) -> Result<(), String> {
-    use security_framework::passwords::set_generic_password;
     if let Some(previous) = read_anchor(path)? {
         previous.validate_successor(anchor)?;
     }
-    set_generic_password(ANCHOR_SERVICE, &anchor_account(path), &anchor.encode())
-        .map_err(|_| "Cannot persist native session revision anchor")?;
+    crate::native_credentials::macos::write(ANCHOR_SERVICE, &anchor_account(path), &anchor.encode())?;
     if read_anchor(path)?.as_ref() != Some(anchor) {
         return Err("Cannot verify native session revision anchor".into());
     }
@@ -305,56 +297,22 @@ mod anchor_tests {
 }
 
 #[cfg(windows)]
-fn windows_anchor_target(path: &std::path::Path) -> Vec<u16> {
+fn windows_anchor_target(path: &std::path::Path) -> String {
     format!("Loors/session-revisions/v1/{}", anchor_account(path))
-        .encode_utf16().chain(Some(0)).collect()
 }
 
 #[cfg(windows)]
 pub(super) fn read_anchor(path: &std::path::Path) -> Result<Option<RevisionAnchor>, String> {
-    use windows_sys::Win32::Foundation::{GetLastError, ERROR_NOT_FOUND};
-    use windows_sys::Win32::Security::Credentials::{CredReadW, CredFree, CREDENTIALW, CRED_TYPE_GENERIC};
-    let target = windows_anchor_target(path);
-    let mut raw: *mut CREDENTIALW = std::ptr::null_mut();
-    if unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut raw) } == 0 {
-        return if unsafe { GetLastError() } == ERROR_NOT_FOUND { Ok(None) }
-            else { Err("Native session revision anchor unavailable".into()) };
-    }
-    if raw.is_null() { return Err("Invalid native session revision anchor".into()); }
-    struct Guard(*mut CREDENTIALW);
-    impl Drop for Guard {
-        fn drop(&mut self) { unsafe { CredFree(self.0.cast()) }; }
-    }
-    let guard = Guard(raw);
-    let credential = unsafe { &*guard.0 };
-    if credential.Type != CRED_TYPE_GENERIC || credential.CredentialBlobSize != 40
-        || credential.CredentialBlob.is_null() {
-        return Err("Invalid native session revision anchor".into());
-    }
-    RevisionAnchor::decode(unsafe {
-        std::slice::from_raw_parts(credential.CredentialBlob, 40)
-    }).map(Some)
+    crate::native_credentials::windows::read(&windows_anchor_target(path))?
+        .map(|bytes| RevisionAnchor::decode(&bytes)).transpose()
 }
 
 #[cfg(windows)]
 pub(super) fn write_anchor(path: &std::path::Path, anchor: &RevisionAnchor) -> Result<(), String> {
-    use windows_sys::Win32::Security::Credentials::{CredWriteW, CREDENTIALW, CRED_TYPE_GENERIC, CRED_PERSIST_LOCAL_MACHINE};
     if let Some(previous) = read_anchor(path)? {
         previous.validate_successor(anchor)?;
     }
-    let mut target = windows_anchor_target(path);
-    let mut username: Vec<u16> = "Loors".encode_utf16().chain(Some(0)).collect();
-    let mut blob = anchor.encode();
-    let mut credential: CREDENTIALW = unsafe { std::mem::zeroed() };
-    credential.Type = CRED_TYPE_GENERIC;
-    credential.TargetName = target.as_mut_ptr();
-    credential.UserName = username.as_mut_ptr();
-    credential.CredentialBlobSize = blob.len() as u32;
-    credential.CredentialBlob = blob.as_mut_ptr();
-    credential.Persist = CRED_PERSIST_LOCAL_MACHINE;
-    if unsafe { CredWriteW(&credential, 0) } == 0 {
-        return Err("Cannot persist native session revision anchor".into());
-    }
+    crate::native_credentials::windows::write(&windows_anchor_target(path), &anchor.encode())?;
     if read_anchor(path)?.as_ref() != Some(anchor) {
         return Err("Cannot verify native session revision anchor".into());
     }
