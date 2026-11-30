@@ -2416,7 +2416,7 @@ mod windows_appcontainer {
 
         fn attributes<'a>(&'a self, stdio: &'a ChildStdio,
             job: &'a super::WindowsJob) -> io::Result<Attributes<'a>> {
-            Attributes::new(self, stdio, job)
+            Attributes::new(Some(self), stdio, job)
         }
     }
 
@@ -2448,8 +2448,8 @@ mod windows_appcontainer {
         // entire lifetime of the native attribute list.
         storage: Vec<usize>,
         list: LPPROC_THREAD_ATTRIBUTE_LIST,
-        _capabilities: Box<SECURITY_CAPABILITIES>,
-        _profile: &'a Profile,
+        _capabilities: Option<Box<SECURITY_CAPABILITIES>>,
+        _profile: Option<&'a Profile>,
         _stdio: &'a ChildStdio,
         _job: &'a super::WindowsJob,
         handles: Box<[HANDLE; 3]>,
@@ -2457,33 +2457,36 @@ mod windows_appcontainer {
     }
 
     impl<'a> Attributes<'a> {
-        fn new(profile: &'a Profile, stdio: &'a ChildStdio,
+        fn new(profile: Option<&'a Profile>, stdio: &'a ChildStdio,
             job: &'a super::WindowsJob) -> io::Result<Self> {
+            let count = if profile.is_some() { 3 } else { 2 };
             let mut bytes = 0usize;
-            unsafe { InitializeProcThreadAttributeList(null_mut(), 3, 0, &mut bytes); }
+            unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut bytes); }
             if bytes == 0 || bytes > 64 * 1024 {
                 return Err(io::Error::other("Invalid AppContainer attribute allocation size"));
             }
             let mut storage = vec![0usize; bytes.div_ceil(std::mem::size_of::<usize>())];
             let list: LPPROC_THREAD_ATTRIBUTE_LIST = storage.as_mut_ptr().cast();
-            if unsafe { InitializeProcThreadAttributeList(list, 3, 0, &mut bytes) } == 0 {
+            if unsafe { InitializeProcThreadAttributeList(list, count, 0, &mut bytes) } == 0 {
                 return Err(io::Error::last_os_error());
             }
-            let capabilities = Box::new(SECURITY_CAPABILITIES {
+            let capabilities = profile.map(|profile| Box::new(SECURITY_CAPABILITIES {
                 AppContainerSid: profile.sid,
                 Capabilities: null_mut(),
                 CapabilityCount: 0,
                 Reserved: 0,
-            });
+            }));
             let attributes = Self { storage, list, _capabilities: capabilities, _profile: profile,
                 _stdio: stdio, _job: job, handles: Box::new(stdio.handles()),
                 jobs: Box::new([job.0.as_raw_handle()]) };
-            let ok = unsafe { UpdateProcThreadAttribute(
-                attributes.list, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
-                (&*attributes._capabilities as *const SECURITY_CAPABILITIES).cast(),
-                std::mem::size_of::<SECURITY_CAPABILITIES>(), null_mut(), null(),
-            ) };
-            if ok == 0 { return Err(io::Error::last_os_error()); }
+            if let Some(capabilities) = &attributes._capabilities {
+                let ok = unsafe { UpdateProcThreadAttribute(
+                    attributes.list, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
+                    (&**capabilities as *const SECURITY_CAPABILITIES).cast(),
+                    std::mem::size_of::<SECURITY_CAPABILITIES>(), null_mut(), null(),
+                ) };
+                if ok == 0 { return Err(io::Error::last_os_error()); }
+            }
             let ok = unsafe { UpdateProcThreadAttribute(
                 attributes.list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
                 attributes.handles.as_ptr().cast(), std::mem::size_of::<[HANDLE; 3]>(),
@@ -2665,6 +2668,128 @@ mod windows_appcontainer {
         pub(super) stderr: Vec<u8>,
         pub(super) stdout_truncated: bool,
         pub(super) stderr_truncated: bool,
+    }
+
+    // The supervisor is trusted desktop code, not an AppContainer. It
+    // receives only fixed diagnostic arguments and the allowlisted environment.
+    fn broker_environment() -> io::Result<Vec<u16>> {
+        use std::os::windows::ffi::OsStrExt;
+        // Windows environment blocks require case-insensitive sorted names.
+        let mut block = Vec::new();
+        for key in ["APPDATA", "LOCALAPPDATA", "LOORS_WINDOWS_JOB_CPU_PERCENT",
+            "LOORS_WINDOWS_JOB_MEMORY_MIB", "SystemRoot", "TEMP", "TMP", "USERPROFILE", "WINDIR"] {
+            if let Some(value) = std::env::var_os(key) {
+                let value: Vec<u16> = value.encode_wide().collect();
+                if value.contains(&0) { return Err(io::Error::other("Invalid broker environment")); }
+                block.extend(key.encode_utf16());
+                block.push(b'=' as u16);
+                block.extend(value);
+                block.push(0);
+                if block.len() >= 32767 { return Err(io::Error::other("Oversized broker environment")); }
+            }
+        }
+        if block.is_empty() { block.push(0); }
+        block.push(0);
+        Ok(block)
+    }
+
+    fn launch_fixed_broker() -> io::Result<(super::WindowsJob, OwnedHandle, CapturedStdio)> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+        use windows_sys::Win32::System::Threading::{
+            CreateProcessW, PROCESS_INFORMATION, STARTUPINFOEXW, CREATE_SUSPENDED,
+            CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
+            STARTF_USESTDHANDLES, ResumeThread, TerminateProcess,
+        };
+        let executable = std::env::current_exe()?;
+        let directory = executable.parent().ok_or_else(|| io::Error::other("Missing executable directory"))?;
+        if !executable.is_absolute() || !executable.is_file() {
+            return Err(io::Error::other("Invalid broker executable"));
+        }
+        fn wide(value: &std::ffi::OsStr) -> io::Result<Vec<u16>> {
+            let mut result: Vec<u16> = value.encode_wide().collect();
+            if result.contains(&0) || result.len() >= 32767 {
+                return Err(io::Error::other("Invalid broker launch string"));
+            }
+            result.push(0);
+            Ok(result)
+        }
+        let app = wide(executable.as_os_str())?;
+        let cwd = wide(directory.as_os_str())?;
+        // lpApplicationName selects the executable. argv[0] is fixed; the
+        // quoted JSON is a single argv element under Windows CRT parsing.
+        let mut command: Vec<u16> = r#"loors --appcontainer-broker "{\"version\":1,\"operation\":\"self_test\"}""#
+            .encode_utf16().chain(Some(0)).collect();
+        let environment = broker_environment()?;
+        let job = super::WindowsJob::new_broker_supervisor()?;
+        let (child_stdio, capture) = ChildStdio::create()?;
+        let (process, thread) = child_stdio.with_inheritance(|stdio| {
+            let attrs = Attributes::new(None, stdio, &job)?;
+            let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+            startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+            startup.lpAttributeList = attrs.as_ptr();
+            startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            startup.StartupInfo.hStdInput = stdio.stdin.as_raw_handle();
+            startup.StartupInfo.hStdOutput = stdio.stdout.as_raw_handle();
+            startup.StartupInfo.hStdError = stdio.stderr.as_raw_handle();
+            let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+            let ok = unsafe { CreateProcessW(app.as_ptr(), command.as_mut_ptr(), null(), null(), 1,
+                CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                environment.as_ptr().cast(), cwd.as_ptr(), &startup.StartupInfo, &mut info) };
+            if ok == 0 { return Err(io::Error::last_os_error()); }
+            Ok(unsafe { (OwnedHandle::from_raw_handle(info.hProcess), OwnedHandle::from_raw_handle(info.hThread)) })
+        })?;
+        let mut member = 0;
+        let verified = unsafe { IsProcessInJob(process.as_raw_handle(), job.0.as_raw_handle(), &mut member) };
+        if verified == 0 || member == 0 {
+            unsafe { TerminateProcess(process.as_raw_handle(), 1); }
+            return Err(io::Error::other("Broker missing verified job membership"));
+        }
+        if unsafe { ResumeThread(thread.as_raw_handle()) } != 1 {
+            unsafe { TerminateProcess(process.as_raw_handle(), 1); }
+            return Err(io::Error::other("Unexpected broker suspension state"));
+        }
+        Ok((job, process, capture))
+    }
+
+    pub(super) async fn supervise_fixed_broker(cancelled: &std::sync::atomic::AtomicBool) -> io::Result<()> {
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+        use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+        const MAX_RESPONSE: usize = 256;
+        let start = Instant::now();
+        if cancelled.load(Ordering::Acquire) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "AppContainer broker cancelled"));
+        }
+        let (job, process, mut capture) = launch_fixed_broker()?;
+        // The owned job is also dropped if this future is cancelled.
+        let result = loop {
+            if cancelled.load(Ordering::Acquire) {
+                break Err(io::Error::new(io::ErrorKind::Interrupted, "AppContainer broker cancelled"));
+            }
+            if start.elapsed() >= Duration::from_secs(30) {
+                break Err(io::Error::new(io::ErrorKind::TimedOut, "AppContainer broker timed out"));
+            }
+            capture.stdout.drain_chunk()?;
+            capture.stderr.drain_chunk()?;
+            if capture.stdout.truncated || capture.stdout.bytes.len() > MAX_RESPONSE {
+                break Err(io::Error::new(io::ErrorKind::InvalidData, "Oversized AppContainer broker response"));
+            }
+            if process_has_exited(&process, 0) && capture.stdout.closed {
+                let mut code = 0u32;
+                if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } == 0 {
+                    break Err(io::Error::last_os_error());
+                }
+                break super::validate_broker_diagnostic_response(i32::try_from(code).ok(), &capture.stdout.bytes);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        drop(job);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !process_has_exited(&process, 0) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        result
     }
 
     // No inherited environment or project access. This backend remains
@@ -3199,74 +3324,7 @@ fn validate_broker_diagnostic_response(code: Option<i32>, bytes: &[u8]) -> std::
 pub(crate) async fn supervise_appcontainer_diagnostic(
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> std::io::Result<()> {
-    use std::io;
-    use std::process::Stdio;
-    use std::sync::atomic::Ordering;
-    use std::time::Duration;
-    use tokio::io::AsyncReadExt;
-
-    const MAX_RESPONSE: usize = 256;
-    const DEADLINE: Duration = Duration::from_secs(30);
-
-    if cancelled.load(Ordering::Acquire) {
-        return Err(io::Error::new(io::ErrorKind::Interrupted, "AppContainer broker cancelled"));
-    }
-    let executable = std::env::current_exe()?;
-    let directory = executable.parent().ok_or_else(|| io::Error::other("Missing executable directory"))?;
-    if !executable.is_absolute() || !executable.is_file() {
-        return Err(io::Error::other("Invalid broker executable"));
-    }
-    let mut command = Command::new(&executable);
-    command.args(["--appcontainer-broker", r#"{"version":1,"operation":"self_test"}"#])
-        .current_dir(directory)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    // The trusted broker needs normal user-profile context but must not
-    // receive arbitrary provider keys from the parent environment.
-    command.env_clear();
-    for key in ["SystemRoot", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
-        "TEMP", "TMP", "LOORS_WINDOWS_JOB_MEMORY_MIB", "LOORS_WINDOWS_JOB_CPU_PERCENT"] {
-        if let Some(value) = std::env::var_os(key) { command.env(key, value); }
-    }
-
-    // Outer job contains the broker and its descendants. No CPU/memory
-    // controls here: the inner AppContainer job applies those limits.
-    // Dropping this future also closes the outer kill-on-close job.
-    let job = WindowsJob::new_broker_supervisor()?;
-    let mut child = job.spawn(&mut command)?;
-    let stdout = child.stdout.take().ok_or_else(|| io::Error::other("Missing broker stdout"))?;
-
-    let collect = async {
-        let read = async {
-            let mut bytes = Vec::new();
-            stdout.take((MAX_RESPONSE + 1) as u64).read_to_end(&mut bytes).await?;
-            if bytes.len() > MAX_RESPONSE {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "Oversized AppContainer broker response"));
-            }
-            Ok::<_, io::Error>(bytes)
-        };
-        let (bytes, status) = tokio::try_join!(read, child.wait())?;
-        validate_broker_diagnostic_response(status.code(), &bytes)
-    };
-    let cancellation = async {
-        while !cancelled.load(Ordering::Acquire) {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    };
-    let result = tokio::select! {
-        biased;
-        _ = cancellation => Err(io::Error::new(io::ErrorKind::Interrupted, "AppContainer broker cancelled")),
-        result = tokio::time::timeout(DEADLINE, collect) => match result {
-            Ok(value) => value,
-            Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "AppContainer broker timed out")),
-        },
-    };
-    // Kill the full outer job even if a malformed response or cancellation
-    // interrupts collection. The child also has kill_on_drop enabled.
-    drop(job);
-    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-    result
+    windows_appcontainer::supervise_fixed_broker(cancelled).await
 }
 
 #[cfg(test)]
