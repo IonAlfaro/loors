@@ -809,12 +809,39 @@ fn validate_tool_input(name: &str, args: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn isolated_dispatch_allowed(name: &str) -> bool {
+    // These operations use the workspace file APIs or the central shell launcher.
+    // Other tools may start host executables, contact services or run outside the sandbox.
+    matches!(name, "list_files" | "find_files" | "grep_search" | "read_file" |
+        "edit_file" | "write_file" | "delete_file" | "run_cmd" |
+        "debug_crash" | "differential_test" | "code_symbols")
+}
+
+fn enforce_isolated_dispatch(name: &str) -> Result<(), String> {
+    if commands::isolated_tools_required() && !isolated_dispatch_allowed(name) {
+        return Err("Tool disabled by isolated tools policy".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn isolated_dispatch_rejects_alternative_host_tools() {
+    for name in ["sql_query", "docker_exec", "browser_action", "binary_inspect",
+        "git_diff", "git_log", "fetch_url", "web_search", "unknown"] {
+        assert!(!isolated_dispatch_allowed(name));
+    }
+    assert!(isolated_dispatch_allowed("run_cmd"));
+    assert!(isolated_dispatch_allowed("read_file"));
+}
+
 pub(crate) async fn execute_tool_result_cancellable(
     workspace: &str,
     name: &str,
     args: &Value,
     cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<String, String> {
+    enforce_isolated_dispatch(name)?;
     validate_tool_input(name, args)?;
     let execute = async {
         if name == "read_file" {
@@ -879,6 +906,7 @@ async fn read_file_result(workspace: &str, args: &Value) -> Result<String, Strin
 }
 
 pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
+    if let Err(error) = enforce_isolated_dispatch(name) { return format!("Error: {error}"); }
     if let Err(error) = validate_tool_input(name, args) { return format!("Error: {error}"); }
     match name {
         "list_files" => {
