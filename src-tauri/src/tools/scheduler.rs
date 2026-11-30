@@ -87,18 +87,7 @@ pub fn schedule_task(
                 }
             }
 
-            let mut cmd = if cfg!(target_os = "windows") {
-                let mut c = tokio::process::Command::new("powershell");
-                c.args(["-NoProfile", "-NonInteractive", "-Command", &cmd_owned]);
-                #[cfg(target_os = "windows")]
-                c.creation_flags(0x0800_0000);
-                c
-            } else {
-                let mut c = tokio::process::Command::new("sh");
-                c.args(["-c", &cmd_owned]);
-                c
-            };
-            super::commands::restrict_shell_environment(&mut cmd);
+            
             let root = match std::fs::canonicalize(&ws_owned) {
                 Ok(root) if root.is_dir() => root,
                 _ => {
@@ -107,7 +96,14 @@ pub fn schedule_task(
                     return;
                 }
             };
-            cmd.current_dir(root);
+            let mut cmd = match super::commands::shell_command(&root, &cmd_owned) {
+                Ok(cmd) => cmd,
+                Err(e) => {
+                    if let Ok(mut guard) = out_clone.lock() { *guard = e; }
+                    active_clone.store(false, Ordering::SeqCst);
+                    return;
+                }
+            };
             cmd.stdin(std::process::Stdio::null());
             let result = tokio::select! {
                 result = super::commands::bounded_output(&mut cmd, 120) => result,
