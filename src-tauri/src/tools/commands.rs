@@ -930,6 +930,15 @@ mod broker_workspace {
     #[derive(Debug, PartialEq, Eq)]
     pub(super) struct LifecycleSnapshot {
         entries: Vec<(String, Option<Vec<u8>>)>,
+        // Native host-only metadata. It is never included in the broker
+        // wire format or accepted from a decoded sandbox reply.
+        bindings: HashMap<String, LifecycleBinding>,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct LifecycleBinding {
+        directories: Vec<RecoveryFileIdentity>,
+        identity: Option<RecoveryFileIdentity>,
     }
 
     #[derive(Debug, PartialEq, Eq)]
@@ -995,7 +1004,7 @@ mod broker_workspace {
             }
             let mut entries: Vec<_> = present.files.into_iter().map(|(name, bytes)| (name, Some(bytes))).collect();
             entries.extend(absent.files.into_iter().map(|(name, _)| (name, None)));
-            let snapshot = Self { entries };
+            let snapshot = Self { entries, bindings: HashMap::new() };
             snapshot.validate()?;
             Ok(snapshot)
         }
@@ -1143,6 +1152,32 @@ mod broker_workspace {
         replacement_identity: Option<RecoveryFileIdentity>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         replacement_directories: Option<Vec<RecoveryFileIdentity>>,
+        // Optional association with an agent review batch. This is metadata
+        // only, not authorization to apply or undo the entire batch.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<RecoveryGroup>,
+        // Source journal for an inverse performed by a batch. This link
+        // is persisted inside DPAPI, never accepted from the renderer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inverse_of: Option<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct RecoveryGroup {
+        pub(super) id: String,
+        pub(super) ordinal: usize,
+        pub(super) proposed: usize,
+    }
+
+    impl RecoveryGroup {
+        fn validate(&self) -> io::Result<()> {
+            if self.id.len() != 32 || !self.id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || self.ordinal == 0 || self.ordinal > self.proposed || self.proposed > MAX_FILES {
+                return Err(invalid());
+            }
+            Ok(())
+        }
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1166,6 +1201,7 @@ mod broker_workspace {
         // Only a protected discretionary ACL, never an owner, group, audit
         // or unprotected ACL supplied by the recovery record.
         if !sddl.starts_with("D:P") || sddl.len() > MAX_RECOVERY_SECURITY_BYTES
+            || sddl.matches("D:").count() != 1
             || sddl.contains('\0') || sddl.contains("O:") || sddl.contains("G:")
             || sddl.contains("S:") || sddl.contains("NO_ACCESS_CONTROL") {
             return Err(invalid());
@@ -1242,6 +1278,8 @@ mod broker_workspace {
                 created_identity: None,
                 replacement_identity: None,
                 replacement_directories: None,
+                group: None,
+                inverse_of: None,
             })
         }
 
@@ -1268,6 +1306,8 @@ mod broker_workspace {
                 created_identity: None,
                 replacement_identity: None,
                 replacement_directories: None,
+                group: None,
+                inverse_of: None,
             };
             record.original_state()?;
             Ok(record)
@@ -1297,22 +1337,23 @@ mod broker_workspace {
 
         #[cfg(windows)]
         fn new_protected_deletion(project: &Path, relative: &str, before: &[u8],
-            times: RecoveryTimes, security: &[u8], dacl: Option<String>) -> io::Result<Self> {
+            times: RecoveryTimes, security: &[u8], dacl: Option<String>,
+            directories: Vec<RecoveryFileIdentity>) -> io::Result<Self> {
             let mut record = Self::new_secured_deletion(project, relative, before, times, security)?;
-            if let Some(dacl) = dacl {
-                record.version = 5;
-                record.original_protected_dacl = Some(dacl);
-                record.original_state()?;
-            }
+            record.version = 9;
+            record.original_protected_dacl = dacl;
+            record.replacement_directories = Some(directories);
+            record.original_state()?;
             Ok(record)
         }
 
         #[cfg(windows)]
         fn new_verified_creation(project: &Path, relative: &str, bytes: &[u8],
-            identity: RecoveryFileIdentity) -> io::Result<Self> {
+            identity: RecoveryFileIdentity, directories: Vec<RecoveryFileIdentity>) -> io::Result<Self> {
             let mut record = Self::new_lifecycle(project, relative, None, Some(bytes))?;
-            record.version = 6;
+            record.version = 8;
             record.created_identity = Some(identity);
+            record.replacement_directories = Some(directories);
             record.original_state()?;
             Ok(record)
         }
@@ -1331,18 +1372,31 @@ mod broker_workspace {
         fn original_state(&self) -> io::Result<Option<Vec<u8>>> {
             use base64::{engine::general_purpose::STANDARD, Engine};
             if !matches!((self.version, self.original_absent, self.replacement_absent),
-                (1, false, false) | (2, true, false) | (2, false, true) | (3, false, true) | (4, false, true) | (5, false, true) | (6, true, false) | (7, false, false))
-                || matches!(self.version, 3..=5) != self.original_times.is_some()
-                || matches!(self.version, 4 | 5) != self.original_security.is_some()
-                || (self.version == 5) != self.original_protected_dacl.is_some()
-                || (self.version == 6) != self.created_identity.is_some()
+                (1, false, false) | (2, true, false) | (2, false, true) | (3, false, true) | (4, false, true) | (5, false, true) | (6, true, false) | (7, false, false) | (8, true, false) | (9, false, true))
+                || matches!(self.version, 3..=5 | 9) != self.original_times.is_some()
+                || matches!(self.version, 4 | 5 | 9) != self.original_security.is_some()
+                || (self.version == 5 && self.original_protected_dacl.is_none())
+                || (!matches!(self.version, 5 | 9) && self.original_protected_dacl.is_some())
+                || matches!(self.version, 6 | 8) != self.created_identity.is_some()
                 || (self.version == 7) != self.replacement_identity.is_some()
-                || (self.version == 7) != self.replacement_directories.is_some()
+                || matches!(self.version, 7..=9) != self.replacement_directories.is_some()
                 || (self.replacement_absent && self.replacement_sha256 != [0; 32])
                 || self.project.is_empty()
                 || self.project.len() > 131072
                 || self.original_base64.len() > MAX_FILE_BYTES.div_ceil(3) * 4 {
                 return Err(invalid());
+            }
+            if let Some(source) = &self.inverse_of {
+                if !recovery_filename(source) || self.group.is_some()
+                    || (!matches!(self.version, 7..=9) && !(self.version == 2 && self.original_absent)) {
+                    return Err(invalid());
+                }
+            }
+            if let Some(group) = &self.group {
+                group.validate()?;
+                if !matches!(self.version, 7..=9) && !(self.version == 2 && self.original_absent) {
+                    return Err(invalid());
+                }
             }
             if let Some(identity) = self.created_identity { identity.validate()?; }
             if let Some(identity) = self.replacement_identity { identity.validate()?; }
@@ -1355,6 +1409,11 @@ mod broker_workspace {
             if let Some(times) = self.original_times { times.validate()?; }
             if let Some(security) = &self.original_security {
                 let bytes = decode_recovery_security(security)?;
+                // A v9 record must carry the protected DACL if its
+                // native descriptor says that inheritance is disabled.
+                if self.version == 9 && (bytes[3] & 0x10 != 0) != self.original_protected_dacl.is_some() {
+                    return Err(invalid());
+                }
                 if let Some(dacl) = &self.original_protected_dacl {
                     validate_protected_dacl(dacl)?;
                     if bytes[3] & 0x10 == 0 || bytes[2] & 0x04 == 0
@@ -1415,6 +1474,10 @@ mod broker_workspace {
     pub(crate) struct RecoveryInventory {
         pub(crate) valid: usize,
         pub(crate) unreadable: usize,
+        pub(crate) unbound: usize,
+        pub(crate) creation_without_identity: usize,
+        pub(crate) stored_bytes: u64,
+        pub(crate) capacity_reached: bool,
         pub(crate) incomplete: bool,
     }
 
@@ -1425,12 +1488,55 @@ mod broker_workspace {
         id: String,
         relative: Option<String>,
         status: &'static str,
+        operation: Option<&'static str>,
+        identity_bound: bool,
+        has_original: bool,
+        group: Option<RecoveryGroup>,
+        inverse_of: Option<String>,
     }
 
     #[derive(Debug, Default, serde::Serialize)]
     pub(crate) struct RecoveryListing {
         inventory: RecoveryInventory,
         entries: Vec<RecoveryEntry>,
+    }
+
+    // Preflight is informational, never a capability or authorization.
+    // The writer must repeat all checks against live handles.
+    #[derive(Debug, PartialEq, Eq, serde::Serialize)]
+    pub(crate) struct RecoveryBatchStep {
+        pub(crate) id: String,
+        pub(crate) relative: String,
+        pub(crate) ordinal: usize,
+        pub(crate) inverse: &'static str,
+        pub(crate) status: &'static str,
+        pub(crate) current_sha256: Option<String>,
+        pub(crate) restored_sha256: Option<String>,
+        inverse_record: Option<String>,
+        // Bind review to all validated journal metadata, not just hashes
+        // of the file endpoints displayed to the user.
+        record_digest: String,
+    }
+
+    #[derive(Debug, PartialEq, Eq, serde::Serialize)]
+    pub(crate) struct RecoveryBatchPlan {
+        pub(crate) group_id: String,
+        pub(crate) proposed: usize,
+        pub(crate) status: &'static str,
+        pub(crate) steps: Vec<RecoveryBatchStep>,
+    }
+
+    impl RecoveryBatchPlan {
+        pub(super) fn fingerprint(&self) -> io::Result<String> {
+            let bytes = serde_json::to_vec(self).map_err(|_| invalid())?;
+            Ok(hex::encode(digest(&bytes)))
+        }
+    }
+
+    #[derive(Debug, serde::Serialize)]
+    pub(crate) struct RecoveryBatchResult {
+        status: &'static str,
+        steps: Vec<RecoveryBatchStep>,
     }
 
     #[cfg(windows)]
@@ -1444,12 +1550,15 @@ mod broker_workspace {
         use std::ptr::{null, null_mut};
 
         pub(super) const MAX_JOURNAL_BYTES: usize = 8 * 1024 * 1024;
-        const MAX_RETAINED_RECORDS: usize = 128;
-        const MAX_RETAINED_BYTES: u64 = 30 * 1024 * 1024;
+        pub(super) const MAX_RETAINED_RECORDS: usize = 128;
+        pub(super) const MAX_RETAINED_BYTES: u64 = 30 * 1024 * 1024;
+        // Creation records contain no original bytes. Reserve a bounded
+        // allowance for the final identity, path and directory chain.
+        const CREATION_COMPLETION_BUDGET: u64 = 1024 * 1024;
 
         // A persistent lock file serializes cooperating Loors processes.
         // Never truncate it or follow a reparse point.
-        fn reserve(directory: &Path, additional: u64) -> io::Result<std::fs::File> {
+        pub(super) fn lock(directory: &Path) -> io::Result<std::fs::File> {
             use std::os::windows::fs::OpenOptionsExt;
             use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
             let root = directory.canonicalize()?;
@@ -1458,7 +1567,18 @@ mod broker_workspace {
                 .create(true).truncate(false).share_mode(0)
                 .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&lock_path)?;
             super::source::verify_handle(&lock, &lock_path, false)?;
-            let mut count = 0usize;
+            Ok(lock)
+        }
+
+        fn reserve(directory: &Path, additional: u64, slots: usize) -> io::Result<std::fs::File> {
+            let root = directory.canonicalize()?;
+            let lock = lock(&root)?;
+            check_capacity(&root, additional, slots)?;
+            Ok(lock)
+        }
+
+        fn check_capacity(root: &Path, additional: u64, slots: usize) -> io::Result<()> {
+            let mut count = slots;
             let mut total = additional;
             for (index, entry) in std::fs::read_dir(&root)?.enumerate() {
                 if index >= 255 { return Err(io::Error::other("Recovery storage scan limit reached")); }
@@ -1469,12 +1589,40 @@ mod broker_workspace {
                 // Corrupt or inaccessible records still consume the quota.
                 let metadata = std::fs::symlink_metadata(entry.path())?;
                 total = total.checked_add(metadata.len()).ok_or_else(invalid)?;
-                if count >= MAX_RETAINED_RECORDS || total > MAX_RETAINED_BYTES {
+                if count > MAX_RETAINED_RECORDS || total > MAX_RETAINED_BYTES {
                     return Err(io::Error::other("Recovery storage full; review records before writing"));
                 }
             }
-            if total > MAX_RETAINED_BYTES { return Err(invalid()); }
-            Ok(lock)
+            if count > MAX_RETAINED_RECORDS || total > MAX_RETAINED_BYTES { return Err(invalid()); }
+            Ok(())
+        }
+
+        // Hold one quota lock for the entire execution, rather than
+        // reacquiring it inside every inverse operation. Charge before
+        // writing each journal; unused capacity is released on drop.
+        pub(super) struct BatchReservation {
+            _lock: std::fs::File,
+            directory: PathBuf,
+            remaining_bytes: u64,
+            remaining_slots: usize,
+            pub(super) source_id: Option<String>,
+        }
+
+        impl BatchReservation {
+            pub(super) fn begin(directory: &Path, lock: std::fs::File, bytes: u64, slots: usize) -> io::Result<Self> {
+                let directory = directory.canonicalize()?;
+                check_capacity(&directory, bytes, slots)?;
+                Ok(Self { _lock: lock, directory, remaining_bytes: bytes, remaining_slots: slots, source_id: None })
+            }
+
+            fn charge(&mut self, directory: &Path, bytes: u64, slots: usize) -> io::Result<()> {
+                if directory != self.directory || bytes > self.remaining_bytes || slots > self.remaining_slots {
+                    return Err(io::Error::other("Batch recovery reservation exhausted"));
+                }
+                self.remaining_bytes -= bytes;
+                self.remaining_slots -= slots;
+                Ok(())
+            }
         }
 
         fn transform(bytes: &[u8], protect: bool) -> io::Result<Vec<u8>> {
@@ -1511,22 +1659,85 @@ mod broker_workspace {
             Ok(result)
         }
 
-        pub(super) fn persist(directory: &Path, record: &RecoveryRecord) -> io::Result<PathBuf> {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        fn encode(record: &RecoveryRecord) -> io::Result<Vec<u8>> {
             record.original_state()?;
             let payload = serde_json::to_vec(record).map_err(|_| invalid())?;
-            let encrypted = transform(&payload, true)?;
-            let _reservation = reserve(directory, encrypted.len() as u64)?;
+            transform(&payload, true)
+        }
+
+        pub(super) fn persist(directory: &Path, record: &RecoveryRecord) -> io::Result<PathBuf> {
+            let encrypted = encode(record)?;
+            let _reservation = reserve(directory, encrypted.len() as u64, 1)?;
+            persist_reserved(directory, &encrypted)
+        }
+
+        pub(super) fn persist_with_batch(directory: &Path, record: &RecoveryRecord,
+            batch: Option<&mut BatchReservation>) -> io::Result<PathBuf> {
+            if let Some(batch) = batch {
+                let encrypted = encode(record)?;
+                batch.charge(directory, encrypted.len() as u64, 1)?;
+                persist_reserved(directory, &encrypted)
+            } else {
+                persist(directory, record)
+            }
+        }
+
+        pub(super) struct CreationReservation {
+            _lock: Option<std::fs::File>,
+            pub(super) pending: PathBuf,
+            directory: PathBuf,
+            completion_started: bool,
+        }
+
+        impl CreationReservation {
+            pub(super) fn begin(directory: &Path, record: &RecoveryRecord) -> io::Result<Self> {
+                Self::begin_with_batch(directory, record, None)
+            }
+
+            pub(super) fn begin_with_batch(directory: &Path, record: &RecoveryRecord,
+                batch: Option<&mut BatchReservation>) -> io::Result<Self> {
+                if record.version != 2 || !record.original_absent { return Err(invalid()); }
+                let directory = directory.canonicalize()?;
+                let encrypted = encode(record)?;
+                let budget = (encrypted.len() as u64).checked_add(CREATION_COMPLETION_BUDGET).ok_or_else(invalid)?;
+                let lock = if let Some(batch) = batch {
+                    batch.charge(&directory, budget, 2)?;
+                    None
+                } else { Some(reserve(&directory, budget, 2)?) };
+                let pending = persist_reserved(&directory, &encrypted)?;
+                Ok(Self { _lock: lock, pending, directory, completion_started: false })
+            }
+
+            // Single-use publication; retain the lock through cleanup.
+            pub(super) fn complete(&mut self, record: &RecoveryRecord) -> io::Result<PathBuf> {
+                if self.completion_started || record.version != 8 { return Err(invalid()); }
+                self.completion_started = true;
+                let encrypted = encode(record)?;
+                if encrypted.len() as u64 > CREATION_COMPLETION_BUDGET { return Err(invalid()); }
+                persist_reserved(&self.directory, &encrypted)
+            }
+        }
+
+        fn persist_reserved(directory: &Path, encrypted: &[u8]) -> io::Result<PathBuf> {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+            plain_directory(directory)?;
+            let directory = directory.canonicalize()?;
+            let _directory = super::source::open_checked(&directory, true)?;
             let mut nonce = [0u8; 16];
             getrandom::fill(&mut nonce).map_err(|_| io::Error::other("Cannot generate recovery journal name"))?;
             let path = directory.join(format!("loors-recovery-{}.bin", hex::encode(nonce)));
-            let mut file = std::fs::OpenOptions::new().write(true).create_new(true)
-                .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path)?;
-            file.write_all(&encrypted)?;
-            file.sync_all()?;
-            // Keep records until an authorized recovery/cleanup operation.
-            // A crash before sync cannot cause a subsequent project write.
+            let mut file = std::fs::OpenOptions::new().write(true)
+                .access_mode(0x80000000 | 0x40000000 | 0x00010000)
+                .create_new(true).share_mode(0)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path)?;
+            if let Err(error) = super::source::write_verified(&mut file, &path, encrypted, MAX_JOURNAL_BYTES) {
+                // Publication failed before any project write was allowed.
+                if super::source::remove_new_file(&file, &path).is_err() {
+                    return Err(io::Error::other("Journal publication and cleanup failed; recovery review required"));
+                }
+                return Err(error);
+            }
             Ok(path)
         }
 
@@ -1592,6 +1803,48 @@ mod broker_workspace {
             Ok(())
         }
 
+        // Use the same exclusive handle for writing, syncing and readback.
+        pub(super) fn write_verified(file: &mut File, path: &Path, bytes: &[u8], limit: usize) -> io::Result<()> {
+            if bytes.len() > limit { return Err(invalid()); }
+            verify_handle(file, path, false)?;
+            file.seek(SeekFrom::Start(0))?;
+            file.write_all(bytes)?;
+            file.set_len(bytes.len() as u64)?;
+            file.sync_all()?;
+            if file.metadata()?.len() != bytes.len() as u64 {
+                return Err(io::Error::other("Written file length did not match"));
+            }
+            file.seek(SeekFrom::Start(0))?;
+            let mut buffer = [0u8; 8192];
+            for chunk in bytes.chunks(8192) {
+                file.read_exact(&mut buffer[..chunk.len()])?;
+                if &buffer[..chunk.len()] != chunk {
+                    return Err(io::Error::other("Written file content did not match"));
+                }
+            }
+            if file.read(&mut buffer[..1])? != 0 { return Err(invalid()); }
+            verify_handle(file, path, false)?;
+            Ok(())
+        }
+
+        fn mark_deleted(file: &File) -> io::Result<()> {
+            use windows_sys::Win32::Storage::FileSystem::{
+                SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO,
+            };
+            let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 as _ };
+            if unsafe { SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfo,
+                (&mut disposition as *mut FILE_DISPOSITION_INFO).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
+        pub(super) fn remove_new_file(file: &File, path: &Path) -> io::Result<()> {
+            verify_handle(file, path, false)?;
+            mark_deleted(file)
+        }
+
         // Internal primitive only. The caller must obtain explicit approval
         // for this exact replacement. Never expose it as a sandbox operation.
         // In-place writes preserve the verified handle and prevent a
@@ -1615,13 +1868,14 @@ mod broker_workspace {
             original: &ApprovedSnapshot,
             proposal: &ProposedReplacement,
         ) -> io::Result<Option<PathBuf>> {
-            apply_bound_replacement(trusted_project, pinned_root, recovery_directory, original, proposal, None)
+            apply_bound_replacement(trusted_project, pinned_root, recovery_directory, original, proposal, None, None, None, None)
         }
 
         fn apply_bound_replacement(
             trusted_project: &Path, pinned_root: Option<&File>, recovery_directory: &Path,
             original: &ApprovedSnapshot, proposal: &ProposedReplacement,
-            expected: Option<&RecoveryRecord>,
+            expected: Option<&RecoveryRecord>, group: Option<&RecoveryGroup>,
+            batch: Option<&mut journal::BatchReservation>, approved: Option<&LifecycleBinding>,
         ) -> io::Result<Option<PathBuf>> {
             verify_originals(std::slice::from_ref(proposal), original)?;
             let root = super::super::authorize_workspace(trusted_project)
@@ -1664,6 +1918,9 @@ mod broker_workspace {
             }
 
             let directories = directory_identities(&_root, &parents)?;
+            if approved.is_some_and(|binding| binding.directories != directories) {
+                return Err(io::Error::other("Approved project directories changed"));
+            }
             if let Some(record) = expected {
                 if record.replacement_directories.as_deref() != Some(directories.as_slice()) {
                     return Err(io::Error::other("Recovery project directory identity changed"));
@@ -1677,6 +1934,9 @@ mod broker_workspace {
                 .open(&path)?;
             verify_handle(&file, &path, false)?;
             let identity = recovery_file_identity(&file)?;
+            if approved.is_some_and(|binding| binding.identity != Some(identity)) {
+                return Err(io::Error::other("Approved project file identity changed"));
+            }
             if let Some(record) = expected {
                 if record.replacement_identity != Some(identity) {
                     return Err(io::Error::other("Recovery file identity changed"));
@@ -1695,21 +1955,17 @@ mod broker_workspace {
 
             // A recovery record is mandatory and must reach sync_all
             // before the original file can be mutated.
-            let record = RecoveryRecord::new_verified_replacement(&root, proposal, &before, identity, directories)?;
-            let journal_path = journal::persist(&recovery, &record)?;
+            let mut record = RecoveryRecord::new_verified_replacement(&root, proposal, &before, identity, directories)?;
+            record.group = group.cloned();
+                    record.inverse_of = batch.as_ref().and_then(|b| b.source_id.clone());
+            let journal_path = journal::persist_with_batch(&recovery, &record, batch)?;
             verify_handle(&file, &path, false)?;
 
-            fn write_bytes(file: &mut File, bytes: &[u8]) -> io::Result<()> {
-                file.seek(SeekFrom::Start(0))?;
-                file.write_all(bytes)?;
-                file.set_len(bytes.len() as u64)?;
-                file.sync_all()
-            }
-
-            if let Err(error) = write_bytes(&mut file, &proposal.replacement) {
-                if write_bytes(&mut file, &before).is_err() {
-                    return Err(io::Error::other("Project write and rollback failed; manual recovery required"));
+            if let Err(error) = write_verified(&mut file, &path, &proposal.replacement, MAX_FILE_BYTES) {
+                if write_verified(&mut file, &path, &before, MAX_FILE_BYTES).is_err() {
+                    return Err(io::Error::other("Project write and rollback could not be verified; manual recovery required"));
                 }
+                // Retain the journal even when the original bytes were restored.
                 return Err(error);
             }
             Ok(Some(journal_path))
@@ -1759,7 +2015,7 @@ mod broker_workspace {
 
         fn recovery_security_with_dacl(file: &File, capture_dacl: bool)
             -> io::Result<(Vec<u8>, Option<String>)> {
-            use windows_sys::Win32::Security::GetKernelObjectSecurity;
+            use windows_sys::Win32::Security::{GetKernelObjectSecurity, IsValidSecurityDescriptor};
             use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
             const QUERY: u32 = 0x01 | 0x02 | 0x04 | 0x10 | 0x20 | 0x40;
             let mut needed = 0u32;
@@ -1777,6 +2033,11 @@ mod broker_workspace {
                 return Err(io::Error::last_os_error());
             }
             if needed < 20 || needed > capacity { return Err(invalid()); }
+            // Validate only the aligned native output, never a descriptor
+            // reconstructed from the encrypted journal.
+            if unsafe { IsValidSecurityDescriptor(buffer.as_mut_ptr().cast()) } == 0 {
+                return Err(invalid());
+            }
             let bytes = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), needed as usize) }.to_vec();
             if bytes[0] != 1 || bytes[3] & 0x80 == 0 { return Err(invalid()); }
             let dacl = if capture_dacl && bytes[3] & 0x10 != 0 {
@@ -1815,7 +2076,8 @@ mod broker_workspace {
             use std::os::windows::ffi::OsStrExt;
             use std::os::windows::io::FromRawHandle;
             use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree};
-            use windows_sys::Win32::Security::{SECURITY_ATTRIBUTES, PSECURITY_DESCRIPTOR};
+            use windows_sys::Win32::Security::{SECURITY_ATTRIBUTES, PSECURITY_DESCRIPTOR,
+                IsValidSecurityDescriptor, GetSecurityDescriptorLength};
             use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
             use windows_sys::Win32::Storage::FileSystem::{CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL};
             validate_protected_dacl(sddl)?;
@@ -1827,6 +2089,28 @@ mod broker_workspace {
                 return Err(io::Error::last_os_error());
             }
             if descriptor.is_null() { return Err(invalid()); }
+            // The parser, not the journal's string filter, is authoritative.
+            // Only a self-relative, protected, non-null discretionary ACL
+            // with no owner, primary group or system ACL may reach CreateFileW.
+            let descriptor_valid = unsafe {
+                if IsValidSecurityDescriptor(descriptor) == 0 {
+                    false
+                } else {
+                    let len = GetSecurityDescriptorLength(descriptor) as usize;
+                    if !(20..=MAX_RECOVERY_SECURITY_BYTES).contains(&len) {
+                        false
+                    } else {
+                        let bytes = std::slice::from_raw_parts(descriptor.cast::<u8>(), len);
+                        bytes[0] == 1 && bytes[3] & 0x90 == 0x90
+                            && bytes[2] & 0x14 == 0x04
+                            && bytes[4..16] == [0; 12] && bytes[16..20] != [0; 4]
+                    }
+                }
+            };
+            if !descriptor_valid {
+                unsafe { LocalFree(descriptor.cast()); }
+                return Err(invalid());
+            }
             let attributes = SECURITY_ATTRIBUTES {
                 nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
                 lpSecurityDescriptor: descriptor,
@@ -1877,14 +2161,14 @@ mod broker_workspace {
             Ok(identity)
         }
 
-        fn directory_identities(root: &File, parents: &[File]) -> io::Result<Vec<RecoveryFileIdentity>> {
+        pub(super) fn directory_identities(root: &File, parents: &[File]) -> io::Result<Vec<RecoveryFileIdentity>> {
             if parents.len() >= 256 { return Err(invalid()); }
             std::iter::once(root).chain(parents.iter()).map(recovery_file_identity).collect()
         }
 
         // Pin every approved directory and compare the actual objects,
         // not just their path names. Keep the handles through confirmation.
-        fn pin_replacement_directories(root: &Path, record: &RecoveryRecord)
+        fn pin_recovery_directories(root: &Path, record: &RecoveryRecord)
             -> io::Result<(File, Vec<File>, PathBuf)> {
             let pinned = open_checked(root, true)?;
             let mut path = root.to_path_buf();
@@ -1922,7 +2206,14 @@ mod broker_workspace {
             trusted_project: &Path, pinned_root: &File, recovery_directory: &Path,
             original: &LifecycleSnapshot, change: &LifecycleChange,
         ) -> io::Result<PathBuf> {
-            apply_lifecycle_with_metadata(trusted_project, pinned_root, recovery_directory, original, change, None, None, None, None)
+            apply_grouped_lifecycle(trusted_project, pinned_root, recovery_directory, original, change, None)
+        }
+
+        pub(in super::super) fn apply_grouped_lifecycle(
+            trusted_project: &Path, pinned_root: &File, recovery_directory: &Path,
+            original: &LifecycleSnapshot, change: &LifecycleChange, group: Option<&RecoveryGroup>,
+        ) -> io::Result<PathBuf> {
+            apply_lifecycle_with_metadata(trusted_project, pinned_root, recovery_directory, original, change, None, None, None, None, None, group, None)
         }
 
         fn apply_lifecycle_with_metadata(
@@ -1930,11 +2221,10 @@ mod broker_workspace {
             original: &LifecycleSnapshot, change: &LifecycleChange, times: Option<RecoveryTimes>,
             security: Option<&[u8]>, protected_dacl: Option<&str>,
             expected_identity: Option<RecoveryFileIdentity>,
+            expected_directories: Option<&[RecoveryFileIdentity]>, group: Option<&RecoveryGroup>,
+            batch: Option<&mut journal::BatchReservation>,
         ) -> io::Result<PathBuf> {
-            use windows_sys::Win32::Storage::FileSystem::{
-                SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO,
-                GetFileInformationByHandleEx, FileStreamInfo,
-            };
+            use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandleEx, FileStreamInfo};
             if let Some(times) = times {
                 times.validate()?;
                 if !matches!(change, LifecycleChange::Create { .. }) { return Err(invalid()); }
@@ -1959,14 +2249,16 @@ mod broker_workspace {
             validate_path(relative)?;
             let before = original.entries.iter().find(|(name, _)| name == relative)
                 .ok_or_else(invalid)?.1.as_deref();
+            let binding = original.bindings.get(relative).ok_or_else(invalid)?;
+            if binding.identity.is_some() != before.is_some() { return Err(invalid()); }
             if let LifecycleChange::Replace { original_sha256, bytes, .. } = change {
                 let before = before.ok_or_else(invalid)?;
                 let snapshot = ApprovedSnapshot { files: vec![(relative.clone(), before.to_vec())] };
                 let replacement = ProposedReplacement {
                     relative: relative.clone(), original_sha256: *original_sha256, replacement: bytes.clone(),
                 };
-                return apply_pinned_replacement(trusted_project, Some(pinned_root),
-                    recovery_directory, &snapshot, &replacement)?.ok_or_else(invalid);
+                return apply_bound_replacement(trusted_project, Some(pinned_root),
+                    recovery_directory, &snapshot, &replacement, None, group, batch, Some(binding))?.ok_or_else(invalid);
             }
 
             let root = super::super::authorize_workspace(trusted_project).map_err(|_| invalid())?;
@@ -1996,14 +2288,14 @@ mod broker_workspace {
                 if parts.peek().is_some() { parents.push(open_checked(&path, true)?); }
             }
 
-            fn mark_deleted(file: &File) -> io::Result<()> {
-                let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 as _ };
-                if unsafe { SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfo,
-                    (&mut disposition as *mut FILE_DISPOSITION_INFO).cast(),
-                    std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) } == 0 {
-                    return Err(io::Error::last_os_error());
+            let directories = directory_identities(&_root, &parents)?;
+            if binding.directories != directories {
+                return Err(io::Error::other("Approved project directories changed"));
+            }
+            if let Some(expected) = expected_directories {
+                if expected != directories.as_slice() {
+                    return Err(io::Error::other("Recovery directory identity changed"));
                 }
-                Ok(())
             }
 
             match change {
@@ -2016,8 +2308,11 @@ mod broker_workspace {
                     }
                     // Journal before creating the final name. If another
                     // process wins CREATE_NEW, leave its file untouched.
-                    let record = RecoveryRecord::new_lifecycle(&root, relative, None, Some(bytes))?;
-                    let pending_path = journal::persist(&recovery, &record)?;
+                    let mut record = RecoveryRecord::new_lifecycle(&root, relative, None, Some(bytes))?;
+                    record.group = group.cloned();
+                    record.inverse_of = batch.as_ref().and_then(|b| b.source_id.clone());
+                    let mut reservation = journal::CreationReservation::begin_with_batch(&recovery, &record, batch)?;
+                    let pending_path = reservation.pending.clone();
                     let mut file = if let Some(dacl) = protected_dacl {
                         create_with_protected_dacl(&path, dacl)?
                     } else {
@@ -2032,31 +2327,28 @@ mod broker_workspace {
                         // whose inherited access controls differ. The newly
                         // created empty object is removed by handle on error.
                         if let Some(expected) = security { verify_recovery_security(&file, expected)?; }
-                        file.write_all(bytes)?;
-                        file.sync_all()?;
-                        file.seek(SeekFrom::Start(0))?;
-                        let mut check = Vec::new();
-                        (&mut file).take((MAX_FILE_BYTES + 1) as u64).read_to_end(&mut check)?;
-                        if check != *bytes { return Err(invalid()); }
+                        write_verified(&mut file, &path, bytes, MAX_FILE_BYTES)?;
                         // Apply timestamps last, after all content verification reads.
                         if let Some(times) = times { restore_times(&file, times)?; }
                         if let Some(expected) = security { verify_recovery_security(&file, expected)?; }
                         // A pending record cannot authorize deletion. Publish
                         // the identity-bound record while the exact file is
                         // still open exclusively, only after successful write.
-                        let completed = RecoveryRecord::new_verified_creation(&root, relative, bytes,
-                            recovery_file_identity(&file)?)?;
-                        journal::persist(&recovery, &completed)
+                        let mut completed = RecoveryRecord::new_verified_creation(&root, relative, bytes,
+                            recovery_file_identity(&file)?, directories.clone())?;
+                        completed.group = group.cloned();
+                        completed.inverse_of = record.inverse_of.clone();
+                        reservation.complete(&completed)
                     })();
                     let journal_path = match result {
                         Ok(path) => path,
                         Err(error) => {
                         // Only delete the newly created object, by handle.
                         // A failed cleanup leaves an encrypted journal.
-                        if mark_deleted(&file).is_err() {
+                        if remove_new_file(&file, &path).is_err() {
                             return Err(io::Error::other("Creation and cleanup failed; manual review required"));
                         }
-                            return Err(error);
+                        return Err(error);
                         }
                     };
                     // Retire only this verified, superseded pending record.
@@ -2065,11 +2357,14 @@ mod broker_workspace {
                         if let Ok((_, _directory, pending, stored)) = open_recovery_record(&recovery, id, true) {
                             if stored.version == 2 && stored.original_absent
                                 && stored.project == record.project && stored.relative == record.relative
-                                && stored.replacement_sha256 == record.replacement_sha256 {
+                                && stored.replacement_sha256 == record.replacement_sha256 && stored.group == record.group
+                                && stored.inverse_of == record.inverse_of {
                                 let _ = mark_deleted(&pending);
                             }
                         }
                     }
+                    drop(file);
+                    drop(reservation);
                     Ok(journal_path)
                 }
                 LifecycleChange::Delete { original_sha256, .. } => {
@@ -2078,6 +2373,9 @@ mod broker_workspace {
                     let mut file = OpenOptions::new().access_mode(0x80000000 | 0x00010000)
                         .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path)?;
                     verify_handle(&file, &path, false)?;
+                    if recovery_file_identity(&file).ok() != binding.identity {
+                        return Err(io::Error::other("Approved project file identity changed"));
+                    }
                     if let Some(identity) = expected_identity { verify_creation_identity(&file, identity)?; }
                     // Content-only recovery cannot restore alternate data
                     // streams or special file attributes. Reject these
@@ -2108,9 +2406,11 @@ mod broker_workspace {
                     (&mut file).take((MAX_FILE_BYTES + 1) as u64).read_to_end(&mut current)?;
                     if current != before { return Err(io::Error::other("Original file changed since approval")); }
                     let (security, protected_dacl) = recovery_security_with_dacl(&file, true)?;
-                    let record = RecoveryRecord::new_protected_deletion(&root, relative, &current,
-                        recovery_times(&info)?, &security, protected_dacl)?;
-                    let journal_path = journal::persist(&recovery, &record)?;
+                    let mut record = RecoveryRecord::new_protected_deletion(&root, relative, &current,
+                        recovery_times(&info)?, &security, protected_dacl, directories)?;
+                    record.group = group.cloned();
+                    record.inverse_of = batch.as_ref().and_then(|b| b.source_id.clone());
+                    let journal_path = journal::persist_with_batch(&recovery, &record, batch)?;
                     verify_handle(&file, &path, false)?;
                     verify_recovery_security(&file, &security)?;
                     if let Some(identity) = expected_identity { verify_creation_identity(&file, identity)?; }
@@ -2160,7 +2460,11 @@ mod broker_workspace {
                 let name = entry.file_name();
                 let Some(name) = name.to_str() else { continue; };
                 if !recovery_filename(name) { continue; }
-                let result = (|| -> io::Result<String> {
+                match std::fs::symlink_metadata(entry.path()) {
+                    Ok(metadata) => inventory.stored_bytes = inventory.stored_bytes.saturating_add(metadata.len()),
+                    Err(_) => inventory.incomplete = true,
+                }
+                let result = (|| -> io::Result<RecoveryRecord> {
                     // Reparse points, hard links and conflicting opens are
                     // rejected by the same handle checks as project files.
                     let file = open_checked(&root.join(name), false)?;
@@ -2177,20 +2481,29 @@ mod broker_workspace {
                     let mut encrypted = Vec::new();
                     file.take(length + 1).read_to_end(&mut encrypted)?;
                     if encrypted.len() as u64 != length { return Err(invalid()); }
-                    let record = journal::decode(&encrypted)?;
-                    Ok(record.relative)
+                    journal::decode(&encrypted)
                 })();
                 match result {
-                    Ok(relative) => {
+                    Ok(record) => {
                         inventory.valid += 1;
+                        let identity_bound = record.replacement_directories.is_some();
+                        if !identity_bound { inventory.unbound += 1; }
+                        if record.original_absent && record.created_identity.is_none() {
+                            inventory.creation_without_identity += 1;
+                        }
+                        let operation = if record.original_absent { "create" }
+                            else if record.replacement_absent { "delete" } else { "replace" };
                         entries.push(RecoveryEntry {
-                            id: name.to_owned(), relative: Some(relative), status: "unverified",
+                            id: name.to_owned(), relative: Some(record.relative), status: "unverified",
+                            operation: Some(operation), identity_bound, has_original: !record.original_absent,
+                            group: record.group, inverse_of: record.inverse_of,
                         });
                     }
                     Err(_) => {
                         inventory.unreadable += 1;
                         entries.push(RecoveryEntry {
                             id: name.to_owned(), relative: None, status: "unreadable",
+                            operation: None, identity_bound: false, has_original: false, group: None, inverse_of: None,
                         });
                     }
                 }
@@ -2199,6 +2512,8 @@ mod broker_workspace {
                     break;
                 }
             }
+            inventory.capacity_reached = entries.len() >= journal::MAX_RETAINED_RECORDS
+                || inventory.stored_bytes >= journal::MAX_RETAINED_BYTES;
             entries.sort_by(|a, b| a.id.cmp(&b.id));
             Ok(RecoveryListing { inventory, entries })
         }
@@ -2237,6 +2552,266 @@ mod broker_workspace {
             Ok((recovery, directory_handle, file, record))
         }
 
+        // Only a complete, unambiguous group is eligible for a full
+        // reversal. Gaps may mean rejected proposals, discarded journals
+        // or failed writes. Never silently treat them as completed work.
+        pub(in super::super) fn preflight_recovery_batch(
+            directory: &Path, group_id: &str, selected_project: &Path,
+        ) -> io::Result<RecoveryBatchPlan> {
+            if group_id.len() != 32 || !group_id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || !selected_project.is_absolute() {
+                return Err(invalid());
+            }
+            let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
+            super::super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
+            plain_directory(directory)?;
+            let recovery = directory.canonicalize()?;
+            if root.starts_with(&recovery) || recovery.starts_with(&root) { return Err(invalid()); }
+            let _project = open_checked(&root, true)?;
+            let _recovery = open_checked(&recovery, true)?;
+            // Serialize against cooperating journal writers during discovery.
+            // No project files are created, modified or deleted.
+            let _lock = journal::lock(&recovery)?;
+            preflight_locked(&recovery, group_id, &root)
+        }
+
+        fn preflight_locked(recovery: &Path, group_id: &str, root: &Path) -> io::Result<RecoveryBatchPlan> {
+            let mut plan = RecoveryBatchPlan {
+                group_id: group_id.to_owned(), proposed: 0, status: "unavailable", steps: Vec::new(),
+            };
+            let listing = recovery_listing(recovery)?;
+            if listing.inventory.incomplete || listing.inventory.unreadable != 0 {
+                plan.status = "incomplete_inventory";
+                return Ok(plan);
+            }
+            let mut inverses: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+            for entry in &listing.entries {
+                if let Some(source) = &entry.inverse_of {
+                    inverses.entry(source.clone()).or_default().push(entry.id.clone());
+                }
+            }
+            let mut entries: Vec<_> = listing.entries.into_iter()
+                .filter(|entry| entry.group.as_ref().is_some_and(|group| group.id == group_id))
+                .collect();
+            if entries.is_empty() { return Ok(plan); }
+            plan.proposed = entries[0].group.as_ref().ok_or_else(invalid)?.proposed;
+            entries.sort_by_key(|entry| std::cmp::Reverse(entry.group.as_ref().map_or(0, |group| group.ordinal)));
+            let mut ordinals = std::collections::HashSet::new();
+            let mut paths = std::collections::HashSet::new();
+            let mut journal_handles = Vec::new();
+            let mut directory_handles = Vec::new();
+            let mut blocked = false;
+            for entry in entries {
+                let (_, directory_handle, journal_handle, record) = open_recovery_record(&recovery, &entry.id, false)?;
+                let group = record.group.as_ref().ok_or_else(invalid)?;
+                if entry.group.as_ref() != Some(group) || group.id != group_id
+                    || group.proposed != plan.proposed || !ordinals.insert(group.ordinal)
+                    || !paths.insert(record.relative.to_ascii_lowercase()) {
+                    plan.status = "ambiguous_group";
+                    plan.steps.clear();
+                    return Ok(plan);
+                }
+                // Refuse to inspect any recorded project other than the
+                // one explicitly selected by the user.
+                if root.as_os_str() != std::ffi::OsStr::new(&record.project) {
+                    plan.status = "project_mismatch";
+                    plan.steps.clear();
+                    return Ok(plan);
+                }
+                let inverse = if record.original_absent { "delete" }
+                    else if record.replacement_absent { "create" } else { "replace" };
+                let mut status = match pin_recovery_directories(root, &record) {
+                    Ok((pinned, parents, _)) => {
+                        directory_handles.push(pinned);
+                        directory_handles.extend(parents);
+                        inspect_recovery(recovery, &entry.id, root)?
+                    }
+                    Err(_) => "needs_review",
+                };
+                let mut inverse_record = None;
+                if let Some(ids) = inverses.get(&entry.id) {
+                    // Duplicate, provisional or inconsistent inverse
+                    // records are ambiguous; never replay their source.
+                    if ids.len() == 1 && status == "original_intact"
+                        && verify_completed_inverse(recovery, root, &entry.id, &record, &ids[0])? {
+                        status = "already_restored";
+                        inverse_record = Some(ids[0].clone());
+                        let (_, directory, journal, _) = open_recovery_record(recovery, &ids[0], false)?;
+                        journal_handles.push((directory, journal));
+                    } else { status = "needs_review"; }
+                }
+                if !matches!(status, "replacement_present" | "already_restored") { blocked = true; }
+                let record_digest = hex::encode(digest(&serde_json::to_vec(&record).map_err(|_| invalid())?));
+                plan.steps.push(RecoveryBatchStep {
+                    id: entry.id, relative: record.relative, ordinal: group.ordinal, inverse, status,
+                    current_sha256: (!record.replacement_absent).then(|| hex::encode(record.replacement_sha256)),
+                    restored_sha256: (!record.original_absent).then(|| hex::encode(record.original_sha256)),
+                    inverse_record, record_digest,
+                });
+                journal_handles.push((directory_handle, journal_handle));
+            }
+            plan.status = if ordinals.len() != plan.proposed { "incomplete_group" }
+                else if blocked { "needs_review" }
+                else if plan.steps.iter().all(|step| step.status == "already_restored") { "already_restored" }
+                else { "ready_for_recheck" };
+            Ok(plan)
+        }
+
+        // Require a uniquely linked inverse with reversed endpoints,
+        // identical project/directory bindings and a verified live result.
+        // This establishes a safe skip, not proof of who performed a write.
+        fn verify_completed_inverse(recovery: &Path, root: &Path, source_id: &str,
+            source: &RecoveryRecord, inverse_id: &str) -> io::Result<bool> {
+            let (_, _directory, _journal, inverse) = open_recovery_record(recovery, inverse_id, false)?;
+            if inverse.inverse_of.as_deref() != Some(source_id) || inverse.group.is_some()
+                || !matches!((source.version, inverse.version), (7, 7) | (8, 9) | (9, 8))
+                || source.project != inverse.project || source.relative != inverse.relative
+                || source.replacement_directories != inverse.replacement_directories
+                || source.original_absent != inverse.replacement_absent
+                || source.replacement_absent != inverse.original_absent
+                || source.original_sha256 != inverse.replacement_sha256
+                || source.replacement_sha256 != inverse.original_sha256
+                || (source.version == 7 && source.replacement_identity != inverse.replacement_identity) {
+                return Ok(false);
+            }
+            if inspect_recovery(recovery, inverse_id, root)? != "replacement_present" {
+                return Ok(false);
+            }
+            if source.version == 9 {
+                let (_pinned, _parents, path) = pin_recovery_directories(root, source)?;
+                let file = open_checked(&path, false)?;
+                if recovery_file_identity(&file).ok() != inverse.created_identity { return Ok(false); }
+                let security = source.original_security.as_deref().ok_or_else(invalid)
+                    .and_then(decode_recovery_security)?;
+                if recovery_security(&file)? != security { return Ok(false); }
+                let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+                if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let actual = recovery_times(&info)?;
+                let expected = source.original_times.ok_or_else(invalid)?;
+                if actual.created != expected.created || actual.modified != expected.modified {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+
+        // Trusted internal entry point only. Approval covers the exact
+        // ordered plan and its endpoint hashes. No atomicity is promised.
+        pub(in super::super) fn execute_recovery_batch(
+            directory: &Path, group_id: &str, selected_project: &Path,
+            expected_fingerprint: Option<&str>,
+            confirm: impl FnOnce(&RecoveryBatchPlan) -> bool,
+        ) -> io::Result<RecoveryBatchResult> {
+            let plan = preflight_recovery_batch(directory, group_id, selected_project)?;
+            if let Some(expected) = expected_fingerprint {
+                if plan.fingerprint()? != expected {
+                    return Ok(RecoveryBatchResult { status: "plan_changed", steps: plan.steps });
+                }
+            }
+            if plan.status != "ready_for_recheck" {
+                return Ok(RecoveryBatchResult { status: plan.status, steps: plan.steps });
+            }
+            if !confirm(&plan) {
+                return Ok(RecoveryBatchResult { status: "cancelled", steps: plan.steps });
+            }
+            let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
+            super::super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
+            plain_directory(directory)?;
+            let recovery = directory.canonicalize()?;
+            if root.starts_with(&recovery) || recovery.starts_with(&root) { return Err(invalid()); }
+            let _project = open_checked(&root, true)?;
+            let _recovery = open_checked(&recovery, true)?;
+            let lock = journal::lock(&recovery)?;
+            let checked = preflight_locked(&recovery, group_id, &root)?;
+            if checked != plan {
+                return Ok(RecoveryBatchResult { status: "plan_changed", steps: checked.steps });
+            }
+            // Pin all source journals and parent chains before mutation.
+            // Reserve a conservative upper allowance based on live sizes;
+            // the actual encrypted bytes are charged by the writer.
+            let mut journals = Vec::new();
+            let mut directories = Vec::new();
+            let mut bytes = 0u64;
+            let mut slots = 0usize;
+            for step in &plan.steps {
+                let (_, directory_handle, journal_handle, record) = open_recovery_record(&recovery, &step.id, false)?;
+                let group = record.group.as_ref().ok_or_else(invalid)?;
+                let inverse = if record.original_absent { "delete" }
+                    else if record.replacement_absent { "create" } else { "replace" };
+                if group.id != group_id || group.ordinal != step.ordinal || group.proposed != plan.proposed
+                    || record.relative != step.relative || inverse != step.inverse
+                    || root.as_os_str() != std::ffi::OsStr::new(&record.project)
+                    || (!record.replacement_absent).then(|| hex::encode(record.replacement_sha256)) != step.current_sha256
+                    || (!record.original_absent).then(|| hex::encode(record.original_sha256)) != step.restored_sha256
+                    || hex::encode(digest(&serde_json::to_vec(&record).map_err(|_| invalid())?)) != step.record_digest {
+                    return Err(invalid());
+                }
+                let (pinned, parents, path) = pin_recovery_directories(&root, &record)?;
+                directories.push(pinned);
+                directories.extend(parents);
+                if step.status == "already_restored" {
+                    let inverse_id = step.inverse_record.as_deref().ok_or_else(invalid)?;
+                    let (_, inverse_dir, inverse_file, _) = open_recovery_record(&recovery, inverse_id, false)?;
+                    if !verify_completed_inverse(&recovery, &root, &step.id, &record, inverse_id)? {
+                        return Ok(RecoveryBatchResult { status: "plan_changed", steps: Vec::new() });
+                    }
+                    journals.push((inverse_dir, inverse_file));
+                    journals.push((directory_handle, journal_handle));
+                    continue;
+                }
+                let allowance = if inverse == "create" {
+                    slots += 2;
+                    2 * 1024 * 1024
+                } else {
+                    slots += 1;
+                    let file = open_checked(&path, false)?;
+                    let length = file.metadata()?.len();
+                    if length > MAX_FILE_BYTES as u64 { return Err(invalid()); }
+                    let overhead = 512 * 1024 + (record.project.len() as u64) * 6
+                        + if inverse == "delete" { 1024 * 1024 } else { 0 };
+                    (length.div_ceil(3) * 4 + overhead).min(journal::MAX_JOURNAL_BYTES as u64)
+                };
+                bytes = bytes.checked_add(allowance).ok_or_else(invalid)?;
+                journals.push((directory_handle, journal_handle));
+            }
+            let mut reservation = match journal::BatchReservation::begin(&recovery, lock, bytes, slots) {
+                Ok(reservation) => reservation,
+                Err(_) => return Ok(RecoveryBatchResult { status: "capacity_unavailable", steps: plan.steps }),
+            };
+            // Check every member again immediately before the first write.
+            // Each individual writer repeats its own exclusive-handle
+            // verification. Later concurrent edits may still stop a batch.
+            if preflight_locked(&recovery, group_id, &root)? != plan {
+                return Ok(RecoveryBatchResult { status: "plan_changed", steps: plan.steps });
+            }
+            let mut steps = plan.steps;
+            let mut stopped = false;
+            let mut restored = 0usize;
+            for step in &mut steps {
+                if step.status == "already_restored" { restored += 1; continue; }
+                if stopped { step.status = "not_attempted"; continue; }
+                reservation.source_id = Some(step.id.clone());
+                let expected_path = root.join(&step.relative);
+                let result = restore_any_reserved(&recovery, &step.id, &root,
+                    |path, operation, before, after| {
+                        path == expected_path && operation == step.inverse
+                            && before.map(|bytes| hex::encode(digest(bytes))) == step.current_sha256
+                            && after.map(|bytes| hex::encode(digest(bytes))) == step.restored_sha256
+                    }, Some(&mut reservation));
+                step.status = match result {
+                    Ok("restored") => { restored += 1; "restored" }
+                    Ok(status) => { stopped = true; status }
+                    Err(_) => { stopped = true; "unverified_failure" }
+                };
+            }
+            // Never attempt an automatic compensating write: that could
+            // overwrite edits made after an earlier inverse completed.
+            Ok(RecoveryBatchResult { status: if !stopped { "restored" }
+                else if restored == 0 { "stopped" } else { "partial" }, steps })
+        }
+
         // Inspect only a single journal and only the explicitly selected
         // project. Never resolve a project path supplied by a journal.
         pub(in super::super) fn inspect_recovery(
@@ -2259,21 +2834,18 @@ mod broker_workspace {
                 Err(_) => return Ok("unavailable"),
             };
             let current = snapshot.entries.first().ok_or_else(invalid)?;
-            if record.version == 7 {
-                let (_pinned, _parents, path) = match pin_replacement_directories(&root, &record) {
-                    Ok(handles) => handles,
-                    Err(_) => return Ok("needs_review"),
-                };
-                if open_checked(&path, false).and_then(|file| recovery_file_identity(&file)).ok()
-                    != record.replacement_identity {
+            let binding = snapshot.bindings.get(&record.relative).ok_or_else(invalid)?;
+            if let Some(directories) = &record.replacement_directories {
+                if binding.directories != *directories { return Ok("needs_review"); }
+                if record.version == 7 && binding.identity != record.replacement_identity {
                     return Ok("needs_review");
                 }
             }
             match record.classify_state(current.1.as_deref())? {
                 RecoveryState::OriginalIntact => Ok("original_intact"),
-                RecoveryState::ReplacementPresent if record.version == 1 => Ok("needs_review"),
+                RecoveryState::ReplacementPresent if record.replacement_directories.is_none() => Ok("needs_review"),
                 RecoveryState::ReplacementPresent if record.original_absent
-                    && !creation_identity_matches(&root.join(&record.relative), &record) => Ok("needs_review"),
+                    && binding.identity != record.created_identity => Ok("needs_review"),
                 RecoveryState::ReplacementPresent => Ok("replacement_present"),
                 RecoveryState::NeedsReview => Ok("needs_review"),
             }
@@ -2285,6 +2857,37 @@ mod broker_workspace {
             directory: &Path, id: &str, selected_project: &Path,
             confirm: impl FnOnce(&Path) -> bool,
         ) -> io::Result<&'static str> {
+            restore_replacement_with_review(directory, id, selected_project,
+                |path, _, _, _| confirm(path), None)
+        }
+
+        // Dispatch from the authenticated record, never a renderer-supplied
+        // operation. Pin the journal throughout dispatch and confirmation.
+        pub(in super::super) fn restore_any_recovery(
+            directory: &Path, id: &str, selected_project: &Path,
+            confirm: impl FnOnce(&Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+        ) -> io::Result<&'static str> {
+            restore_any_reserved(directory, id, selected_project, confirm, None)
+        }
+
+        fn restore_any_reserved(
+            directory: &Path, id: &str, selected_project: &Path,
+            confirm: impl FnOnce(&Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+            batch: Option<&mut journal::BatchReservation>,
+        ) -> io::Result<&'static str> {
+            let (_directory_path, _directory, _journal, record) = open_recovery_record(directory, id, false)?;
+            if record.original_absent || record.replacement_absent {
+                restore_lifecycle_reserved(directory, id, selected_project, confirm, batch)
+            } else {
+                restore_replacement_with_review(directory, id, selected_project, confirm, batch)
+            }
+        }
+
+        fn restore_replacement_with_review(
+            directory: &Path, id: &str, selected_project: &Path,
+            confirm: impl FnOnce(&Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+            batch: Option<&mut journal::BatchReservation>,
+        ) -> io::Result<&'static str> {
             if !selected_project.is_absolute() { return Err(invalid()); }
             let (recovery, _directory, _journal, record) = open_recovery_record(directory, id, false)?;
             let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
@@ -2295,7 +2898,7 @@ mod broker_workspace {
             if root.starts_with(&recovery) || recovery.starts_with(&root) { return Err(invalid()); }
             if record.version == 1 { return Ok("needs_review"); }
             if record.version != 7 { return Ok("unavailable"); }
-            let (pinned, _parents, path) = match pin_replacement_directories(&root, &record) {
+            let (pinned, _parents, path) = match pin_recovery_directories(&root, &record) {
                 Ok(handles) => handles,
                 Err(_) => return Ok("needs_review"),
             };
@@ -2318,11 +2921,11 @@ mod broker_workspace {
                 original_sha256: record.replacement_sha256,
                 replacement: record.original_bytes()?,
             };
-            if !confirm(&root.join(&record.relative)) { return Ok("cancelled"); }
+            if !confirm(&path, "replace", Some(current), Some(&proposal.replacement)) { return Ok("cancelled"); }
             // Reuse the exclusive-handle writer. It rechecks the exact
             // pre-confirmation hash and persists a new encrypted undo record
             // before mutation, including for interrupted recovery writes.
-            apply_bound_replacement(&root, Some(&pinned), &recovery, &snapshot, &proposal, Some(&record))?;
+            apply_bound_replacement(&root, Some(&pinned), &recovery, &snapshot, &proposal, Some(&record), None, batch, None)?;
             Ok("restored")
         }
 
@@ -2333,30 +2936,30 @@ mod broker_workspace {
             directory: &Path, id: &str, selected_project: &Path,
             confirm: impl FnOnce(&Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
         ) -> io::Result<&'static str> {
+            restore_lifecycle_reserved(directory, id, selected_project, confirm, None)
+        }
+
+        fn restore_lifecycle_reserved(
+            directory: &Path, id: &str, selected_project: &Path,
+            confirm: impl FnOnce(&Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+            batch: Option<&mut journal::BatchReservation>,
+        ) -> io::Result<&'static str> {
             if !selected_project.is_absolute() { return Err(invalid()); }
             let (recovery, _directory, _journal, record) = open_recovery_record(directory, id, false)?;
-            if !matches!(record.version, 2 | 3 | 4 | 5 | 6) { return Ok("unavailable"); }
+            if !matches!(record.version, 2..=6 | 8 | 9) { return Ok("unavailable"); }
             let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
             super::super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
             if root.as_os_str() != std::ffi::OsStr::new(&record.project) {
                 return Ok("project_mismatch");
             }
             if root.starts_with(&recovery) || recovery.starts_with(&root) { return Err(invalid()); }
-            let pinned_root = open_checked(&root, true)?;
-            // Keep the approved parent chain pinned through confirmation and
-            // mutation. Missing parents and reparse points are not absence.
-            let mut path = root.clone();
-            let mut parents = Vec::new();
-            let mut parts = record.relative.split('/').peekable();
-            while let Some(part) = parts.next() {
-                path.push(part);
-                if parts.peek().is_some() {
-                    match open_checked(&path, true) {
-                        Ok(handle) => parents.push(handle),
-                        Err(_) => return Ok("unavailable"),
-                    }
-                }
-            }
+            // Legacy journals lack a verified directory chain. Keep them
+            // available for inspection/export, never automatic mutation.
+            if record.replacement_directories.is_none() { return Ok("needs_review"); }
+            let (pinned_root, parents, path) = match pin_recovery_directories(&root, &record) {
+                Ok(handles) => handles,
+                Err(_) => return Ok("needs_review"),
+            };
             let snapshot = match read_lifecycle_root(&root, &[record.relative.as_str()], true) {
                 Ok(snapshot) => snapshot,
                 Err(_) => return Ok("unavailable"),
@@ -2395,7 +2998,7 @@ mod broker_workspace {
             let security = record.original_security.as_deref().map(decode_recovery_security).transpose()?;
             apply_lifecycle_with_metadata(&root, &pinned_root, &recovery, &snapshot, &change,
                 record.original_times, security.as_deref(), record.original_protected_dacl.as_deref(),
-                record.created_identity)?;
+                record.created_identity, record.replacement_directories.as_deref(), None, batch)?;
             drop(parents);
             Ok("restored")
         }
@@ -2407,18 +3010,35 @@ mod broker_workspace {
             directory: &Path, id: &str, selected_project: &Path,
             confirm: impl FnOnce(&Path) -> bool,
         ) -> io::Result<&'static str> {
-            use windows_sys::Win32::Storage::FileSystem::{
-                SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO,
-            };
             if !selected_project.is_absolute() { return Err(invalid()); }
-            let (recovery, _directory, journal_file, record) = open_recovery_record(directory, id, true)?;
-            // Lifecycle discard must check absence as well as file hashes.
-            if !matches!(record.version, 1 | 7) { return Ok("unavailable"); }
+            // All discard operations share the same nonblocking journal
+            // lock as writers and batch execution. Acquire it before the
+            // exclusive journal handle to avoid inverted lock ordering.
+            plain_directory(directory)?;
+            let recovery_root = directory.canonicalize()?;
+            let _recovery_root = open_checked(&recovery_root, true)?;
+            let _lock = journal::lock(&recovery_root)?;
+            let (recovery, _directory, journal_file, record) = open_recovery_record(&recovery_root, id, true)?;
+            // A legacy or pending creation contains no original bytes and
+            // cannot authorize mutation. It can be explicitly discarded.
+            let unbound_creation = record.original_absent && record.replacement_directories.is_none();
+            if !unbound_creation && !matches!(record.version, 1 | 7 | 8 | 9) {
+                return Ok("unavailable");
+            }
             let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
             super::super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
             if root.as_os_str() != std::ffi::OsStr::new(&record.project) { return Ok("project_mismatch"); }
             if root.starts_with(&recovery) || recovery.starts_with(&root) { return Err(invalid()); }
             let _root = open_checked(&root, true)?;
+            if unbound_creation {
+                // The shared journal lock is already held. No project
+                // file is opened or changed.
+                if !confirm(&root.join(&record.relative)) { return Ok("cancelled"); }
+                verify_handle(&journal_file, &recovery.join(id), false)?;
+                mark_deleted(&journal_file)?;
+                drop(journal_file);
+                return Ok("discarded");
+            }
             let mut path = root.clone();
             let mut parents = Vec::new();
             let mut parts = record.relative.split('/').peekable();
@@ -2426,8 +3046,22 @@ mod broker_workspace {
                 path.push(part);
                 if parts.peek().is_some() { parents.push(open_checked(&path, true)?); }
             }
+            if record.replacement_directories.is_some()
+                && record.replacement_directories.as_deref() != Some(directory_identities(&_root, &parents)?.as_slice()) {
+                return Ok("needs_review");
+            }
+            // Only a missing final component is absence. A dangling
+            // reparse point or an inaccessible path must not qualify.
+            let absent = || -> io::Result<bool> {
+                match std::fs::symlink_metadata(&path) {
+                    Err(error) if error.raw_os_error() == Some(2) => Ok(true),
+                    Err(error) => Err(error),
+                    Ok(_) => Ok(false),
+                }
+            };
             let mut target = match open_checked(&path, false) {
-                Ok(file) => file,
+                Ok(file) => Some(file),
+                Err(error) if record.version == 8 && error.raw_os_error() == Some(2) && absent()? => None,
                 Err(_) => return Ok("unavailable"),
             };
             let read_current = |file: &mut File| -> io::Result<Vec<u8>> {
@@ -2437,22 +3071,48 @@ mod broker_workspace {
                 if bytes.len() > MAX_FILE_BYTES { return Err(invalid()); }
                 Ok(bytes)
             };
-            if record.version == 7 && (record.replacement_identity != Some(recovery_file_identity(&target)?)
-                || record.replacement_directories.as_deref() != Some(directory_identities(&_root, &parents)?.as_slice())) {
+            let check_target = |file: &File| -> io::Result<bool> {
+                if let Some(identity) = record.replacement_identity.or(record.created_identity) {
+                    if recovery_file_identity(file)? != identity { return Ok(false); }
+                }
+                if record.version == 9 {
+                    // A deletion journal may hold the only copy of the
+                    // original. Require matching access controls and stable
+                    // timestamps as well as restored content. Last-access
+                    // time can legitimately change when reading the file.
+                    let security = record.original_security.as_deref().ok_or_else(invalid)
+                        .and_then(decode_recovery_security)?;
+                    if recovery_security(file)? != security { return Ok(false); }
+                    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+                    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    let actual = recovery_times(&info)?;
+                    let saved = record.original_times.ok_or_else(invalid)?;
+                    if actual.created != saved.created || actual.modified != saved.modified { return Ok(false); }
+                }
+                Ok(true)
+            };
+            let current = if let Some(file) = target.as_mut() {
+                if !check_target(file)? { return Ok("needs_review"); }
+                Some(read_current(file)?)
+            } else { None };
+            let state = record.classify_state(current.as_deref())?;
+            if state == RecoveryState::NeedsReview
+                || (record.version == 9 && state != RecoveryState::OriginalIntact) {
                 return Ok("needs_review");
             }
-            let current = read_current(&mut target)?;
-            if record.classify(&current)? == RecoveryState::NeedsReview { return Ok("needs_review"); }
             if !confirm(&path) { return Ok("cancelled"); }
-            verify_handle(&target, &path, false)?;
-            if read_current(&mut target)? != current { return Ok("needs_review"); }
-            verify_handle(&journal_file, &recovery.join(id), false)?;
-            let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 as _ };
-            if unsafe { SetFileInformationByHandle(journal_file.as_raw_handle(), FileDispositionInfo,
-                (&mut disposition as *mut FILE_DISPOSITION_INFO).cast(),
-                std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) } == 0 {
-                return Err(io::Error::last_os_error());
+            if let Some(file) = target.as_mut() {
+                verify_handle(file, &path, false)?;
+                if Some(read_current(file)?) != current || !check_target(file)? { return Ok("needs_review"); }
+            } else if !absent()? {
+                // There is no file to pin, so never delete a project object
+                // here. An intervening creation keeps the journal instead.
+                return Ok("needs_review");
             }
+            verify_handle(&journal_file, &recovery.join(id), false)?;
+            mark_deleted(&journal_file)?;
             drop(journal_file);
             Ok("discarded")
         }
@@ -2464,9 +3124,6 @@ mod broker_workspace {
             directory: &Path, id: &str, selected_destination: &Path,
             confirm: impl FnOnce(&Path) -> bool,
         ) -> io::Result<&'static str> {
-            use windows_sys::Win32::Storage::FileSystem::{
-                SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO,
-            };
             if !selected_destination.is_absolute() { return Err(invalid()); }
             let (recovery, _directory, _journal, record) = open_recovery_record(directory, id, false)?;
             plain_directory(selected_destination)?;
@@ -2492,23 +3149,10 @@ mod broker_workspace {
                 .access_mode(0x80000000 | 0x40000000 | 0x00010000)
                 .share_mode(0).create_new(true)
                 .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&target)?;
-            let result = (|| -> io::Result<()> {
-                verify_handle(&file, &target, false)?;
-                file.write_all(&bytes)?;
-                file.sync_all()?;
-                file.seek(SeekFrom::Start(0))?;
-                let mut check = Vec::new();
-                (&mut file).take((MAX_FILE_BYTES + 1) as u64).read_to_end(&mut check)?;
-                if digest(&check) != record.original_sha256 { return Err(invalid()); }
-                Ok(())
-            })();
-            if let Err(error) = result {
-                // Best-effort cleanup of this newly created object only.
-                // Keep the journal regardless of export outcome.
-                let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 as _ };
-                unsafe { SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfo,
-                    (&mut disposition as *mut FILE_DISPOSITION_INFO).cast(),
-                    std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32); }
+            if let Err(error) = write_verified(&mut file, &target, &bytes, MAX_FILE_BYTES) {
+                if remove_new_file(&file, &target).is_err() {
+                    return Err(io::Error::other("Export and cleanup failed; inspect destination and retained journal"));
+                }
                 return Err(error);
             }
             Ok("exported")
@@ -2564,6 +3208,7 @@ mod broker_workspace {
             // while reading. The trusted root must not be a mutable alias.
             let _root_handle = open_checked(root, true)?;
             let mut entries = Vec::with_capacity(names.len());
+            let mut bindings = HashMap::with_capacity(names.len());
             let mut remaining = MAX_TOTAL_BYTES;
             for &relative in names {
                 let mut path = root.to_path_buf();
@@ -2575,6 +3220,7 @@ mod broker_workspace {
                         parents.push(open_checked(&path, true)?);
                     }
                 }
+                let directories = directory_identities(&_root_handle, &parents)?;
                 let file = match open_checked(&path, false) {
                     Ok(file) => file,
                     Err(error) if allow_absent && error.raw_os_error() == Some(2) => {
@@ -2586,10 +3232,12 @@ mod broker_workspace {
                             Ok(_) => return Err(invalid()),
                         }
                         entries.push((relative.to_owned(), None));
+                        bindings.insert(relative.to_owned(), LifecycleBinding { directories, identity: None });
                         continue;
                     }
                     Err(error) => return Err(error),
                 };
+                let identity = recovery_file_identity(&file)?;
                 let cap = remaining.min(MAX_FILE_BYTES);
                 if file.metadata()?.len() > cap as u64 { return Err(invalid()); }
                 let mut bytes = Vec::new();
@@ -2597,15 +3245,16 @@ mod broker_workspace {
                 if bytes.len() > cap { return Err(invalid()); }
                 remaining -= bytes.len();
                 entries.push((relative.to_owned(), Some(bytes)));
+                bindings.insert(relative.to_owned(), LifecycleBinding { directories, identity: Some(identity) });
                 // Keep ancestor handles alive until the read is complete.
                 drop(parents);
             }
-            Ok(LifecycleSnapshot { entries })
+            Ok(LifecycleSnapshot { entries, bindings })
         }
     }
 
     #[cfg(windows)]
-    pub(super) use source::{apply_approved_replacement, apply_pinned_replacement, apply_lifecycle, read_approved,
+    pub(super) use source::{apply_approved_replacement, apply_pinned_replacement, apply_lifecycle, apply_grouped_lifecycle, read_approved,
         read_lifecycle_root, read_verified_root};
 
     #[cfg(windows)]
@@ -2676,6 +3325,33 @@ mod broker_workspace {
     pub(crate) fn restore(directory: &Path, id: &str, project: &Path,
         confirm: impl FnOnce(&Path) -> bool) -> io::Result<&'static str> {
         source::restore_recovery(directory, id, project, confirm)
+    }
+
+    #[cfg(windows)]
+    #[allow(dead_code)]
+    pub(crate) fn preflight_batch(directory: &Path, group_id: &str, project: &Path)
+        -> io::Result<RecoveryBatchPlan> {
+        source::preflight_recovery_batch(directory, group_id, project)
+    }
+
+    #[cfg(windows)]
+    #[allow(dead_code)]
+    pub(crate) fn execute_batch(directory: &Path, group_id: &str, project: &Path,
+        confirm: impl FnOnce(&RecoveryBatchPlan) -> bool) -> io::Result<RecoveryBatchResult> {
+        source::execute_recovery_batch(directory, group_id, project, None, confirm)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn execute_reviewed_batch(directory: &Path, group_id: &str, project: &Path,
+        expected_fingerprint: &str, confirm: impl FnOnce(&RecoveryBatchPlan) -> bool) -> io::Result<RecoveryBatchResult> {
+        source::execute_recovery_batch(directory, group_id, project, Some(expected_fingerprint), confirm)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn restore_any(directory: &Path, id: &str, project: &Path,
+        confirm: impl FnOnce(&Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+    ) -> io::Result<&'static str> {
+        source::restore_any_recovery(directory, id, project, confirm)
     }
 
     #[cfg(windows)]
@@ -2767,11 +3443,11 @@ mod broker_workspace {
 
         #[test]
         fn lifecycle_distinguishes_empty_creation_deletion_and_replacement() {
-            let original = LifecycleSnapshot { entries: vec![
+            let original = LifecycleSnapshot { bindings: HashMap::new(), entries: vec![
                 ("a.txt".into(), None), ("b.txt".into(), Some(Vec::new())),
                 ("c.txt".into(), Some(b"old".to_vec())), ("d.txt".into(), None),
             ] };
-            let after = LifecycleSnapshot { entries: vec![
+            let after = LifecycleSnapshot { bindings: HashMap::new(), entries: vec![
                 ("a.txt".into(), Some(Vec::new())), ("b.txt".into(), None),
                 ("c.txt".into(), Some(b"new".to_vec())), ("d.txt".into(), None),
             ] };
@@ -2789,7 +3465,7 @@ mod broker_workspace {
 
         #[test]
         fn lifecycle_rejects_missing_unapproved_and_case_aliased_paths() {
-            let original = LifecycleSnapshot { entries: vec![
+            let original = LifecycleSnapshot { bindings: HashMap::new(), entries: vec![
                 ("src/a.txt".into(), Some(b"old".to_vec())),
                 ("src/b.txt".into(), None),
             ] };
@@ -2799,7 +3475,7 @@ mod broker_workspace {
                 vec![("src/A.txt".into(), None), ("src/b.txt".into(), None)],
                 vec![("src/a.txt".into(), None), ("src/A.txt".into(), Some(Vec::new()))],
             ] {
-                assert!(original.changes(LifecycleSnapshot { entries }).is_err());
+                assert!(original.changes(LifecycleSnapshot { entries, bindings: HashMap::new() }).is_err());
             }
             // Construct a wire reply with an absent entry carrying data.
             let present = encode_wire(&[]).unwrap();
@@ -2877,7 +3553,7 @@ mod broker_workspace {
         #[test]
         fn lifecycle_staging_preserves_absence_without_placeholder_files() {
             let root = tempfile::tempdir().unwrap();
-            let snapshot = LifecycleSnapshot { entries: vec![
+            let snapshot = LifecycleSnapshot { bindings: HashMap::new(), entries: vec![
                 ("src/empty.txt".into(), Some(Vec::new())),
                 ("new/future.txt".into(), None),
             ] };
@@ -3068,6 +3744,26 @@ mod broker_workspace {
 
         #[cfg(windows)]
         #[test]
+        fn verified_writer_truncates_and_refuses_wrong_path_or_oversized_input() {
+            use std::os::windows::fs::OpenOptionsExt;
+            let outer = tempfile::tempdir().unwrap();
+            let root = outer.path().canonicalize().unwrap();
+            let target = root.join("a.txt");
+            std::fs::write(&target, b"original-long").unwrap();
+            let mut file = std::fs::OpenOptions::new().read(true).write(true).share_mode(0)
+                .open(&target).unwrap();
+            assert!(source::write_verified(&mut file, &root.join("other.txt"), b"bad", 10).is_err());
+            assert!(source::write_verified(&mut file, &target, b"too long", 3).is_err());
+            assert_eq!(file.metadata().unwrap().len(), 13);
+            source::write_verified(&mut file, &target, b"new", 10).unwrap();
+            assert_eq!(file.metadata().unwrap().len(), 3);
+            source::write_verified(&mut file, &target, b"", 10).unwrap();
+            drop(file);
+            assert_eq!(std::fs::read(&target).unwrap(), b"");
+        }
+
+        #[cfg(windows)]
+        #[test]
         fn replacement_rechecks_live_content_and_preserves_unapproved_files() {
             let outer = tempfile::tempdir().unwrap();
             let root = outer.path().join("project");
@@ -3231,6 +3927,244 @@ mod broker_workspace {
 
         #[cfg(windows)]
         #[test]
+        fn lifecycle_writer_rejects_same_content_file_substitution_and_parent_replacement() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            std::fs::create_dir(root.join("src")).unwrap();
+            std::fs::write(root.join("a.txt"), b"same").unwrap();
+            std::fs::write(root.join("b.txt"), b"same").unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let snapshot = read_lifecycle_root(&root, &["a.txt", "b.txt", "src/new.txt"], true).unwrap();
+            for name in ["a.txt", "b.txt"] {
+                std::fs::rename(root.join(name), root.join(format!("{name}.previous"))).unwrap();
+                std::fs::write(root.join(name), b"same").unwrap();
+            }
+            std::fs::rename(root.join("src"), root.join("src.previous")).unwrap();
+            std::fs::create_dir(root.join("src")).unwrap();
+            for change in [
+                LifecycleChange::Replace { relative: "a.txt".into(), original_sha256: digest(b"same"), bytes: b"new".to_vec() },
+                LifecycleChange::Delete { relative: "b.txt".into(), original_sha256: digest(b"same") },
+                LifecycleChange::Create { relative: "src/new.txt".into(), bytes: b"new".to_vec() },
+            ] {
+                assert!(apply_lifecycle(&root, &pinned, &recovery, &snapshot, &change).is_err());
+            }
+            assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"same");
+            assert_eq!(std::fs::read(root.join("b.txt")).unwrap(), b"same");
+            assert!(!root.join("src/new.txt").exists());
+            assert!(list_recovery(&recovery).entries.is_empty());
+            // The broker cannot transmit native host bindings.
+            let decoded = LifecycleSnapshot::decode(&snapshot.encode().unwrap()).unwrap();
+            assert!(decoded.bindings.is_empty());
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn batch_execution_stops_after_first_failed_inverse() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let names = ["a.txt", "b.txt", "c.txt"];
+            for name in names { std::fs::write(root.join(name), b"old").unwrap(); }
+            let pinned = open_native_directory(&root).unwrap();
+            let snapshot = read_lifecycle_root(&root, &names, true).unwrap();
+            let mut group = RecoveryGroup { id: "0123456789abcdef0123456789abcdef".into(), ordinal: 1, proposed: 3 };
+            let mut originals = Vec::new();
+            for (index, name) in names.iter().enumerate() {
+                group.ordinal = index + 1;
+                originals.push(apply_grouped_lifecycle(&root, &pinned, &recovery, &snapshot,
+                    &LifecycleChange::Replace { relative: (*name).into(), original_sha256: digest(b"old"), bytes: b"new".to_vec() },
+                    Some(&group)).unwrap());
+            }
+            // Read sharing permits preflight but prevents the writer from
+            // acquiring its required non-sharing handle on the second step.
+            let held = std::fs::File::open(root.join("b.txt")).unwrap();
+            assert_eq!(preflight_batch(&recovery, &group.id, &root).unwrap().status, "ready_for_recheck");
+            let result = execute_batch(&recovery, &group.id, &root, |_| true).unwrap();
+            drop(held);
+            assert_eq!(result.status, "partial");
+            assert_eq!(result.steps.iter().map(|step| step.status).collect::<Vec<_>>(),
+                vec!["restored", "unverified_failure", "not_attempted"]);
+            assert_eq!(std::fs::read(root.join("c.txt")).unwrap(), b"old");
+            assert_eq!(std::fs::read(root.join("b.txt")).unwrap(), b"new");
+            assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"new");
+            assert!(originals.iter().all(|path| path.exists()));
+            assert_eq!(list_recovery(&recovery).entries.len(), 4);
+            let plan = preflight_batch(&recovery, &group.id, &root).unwrap();
+            assert_eq!(plan.status, "ready_for_recheck");
+            assert_eq!(plan.steps[0].status, "already_restored");
+            let resumed = execute_batch(&recovery, &group.id, &root, |_| true).unwrap();
+            assert_eq!(resumed.status, "restored");
+            assert_eq!(resumed.steps[0].status, "already_restored");
+            assert!(names.iter().all(|name| std::fs::read(root.join(name)).unwrap() == b"old"));
+            assert_eq!(list_recovery(&recovery).entries.len(), 6);
+            assert_eq!(preflight_batch(&recovery, &group.id, &root).unwrap().status, "already_restored");
+            // A later edit invalidates the previously completed step.
+            std::fs::write(root.join("c.txt"), b"user").unwrap();
+            assert_eq!(preflight_batch(&recovery, &group.id, &root).unwrap().status, "needs_review");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn batch_execution_rechecks_approval_and_retains_source_records() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let a = root.join("a.txt");
+            let b = root.join("b.txt");
+            std::fs::write(&a, b"old").unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let snapshot = read_lifecycle_root(&root, &["a.txt", "b.txt"], true).unwrap();
+            let mut group = RecoveryGroup { id: "0123456789abcdef0123456789abcdef".into(), ordinal: 1, proposed: 2 };
+            let first = apply_grouped_lifecycle(&root, &pinned, &recovery, &snapshot,
+                &LifecycleChange::Replace { relative: "a.txt".into(), original_sha256: digest(b"old"), bytes: b"new".to_vec() }, Some(&group)).unwrap();
+            group.ordinal = 2;
+            let second = apply_grouped_lifecycle(&root, &pinned, &recovery, &snapshot,
+                &LifecycleChange::Create { relative: "b.txt".into(), bytes: b"created".to_vec() }, Some(&group)).unwrap();
+            let reviewed = preflight_batch(&recovery, &group.id, &root).unwrap().fingerprint().unwrap();
+            assert_eq!(execute_reviewed_batch(&recovery, &group.id, &root, &"0".repeat(64),
+                |_| panic!("Stale plan must not request approval")).unwrap().status, "plan_changed");
+            assert_eq!(execute_reviewed_batch(&recovery, &group.id, &root, &reviewed,
+                |_| false).unwrap().status, "cancelled");
+            assert_eq!(execute_batch(&recovery, &group.id, &root, |_| false).unwrap().status, "cancelled");
+            assert_eq!(execute_batch(&recovery, &group.id, &root, |_| {
+                std::fs::write(&a, b"user edit").unwrap();
+                true
+            }).unwrap().status, "plan_changed");
+            assert_eq!(std::fs::read(&b).unwrap(), b"created");
+            std::fs::write(&a, b"new").unwrap();
+            let result = execute_batch(&recovery, &group.id, &root, |plan| {
+                assert_eq!(plan.steps[0].inverse, "delete");
+                assert_eq!(plan.steps[1].inverse, "replace");
+                true
+            }).unwrap();
+            assert_eq!(result.status, "restored");
+            assert!(result.steps.iter().all(|step| step.status == "restored"));
+            assert_eq!(std::fs::read(&a).unwrap(), b"old");
+            assert!(!b.exists());
+            assert!(first.exists() && second.exists());
+            assert_eq!(list_recovery(&recovery).entries.len(), 4);
+            assert_eq!(preflight_batch(&recovery, &group.id, &root).unwrap().status, "already_restored");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn batch_preflight_is_read_only_and_refuses_conflicts_or_missing_records() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let a = root.join("a.txt");
+            let b = root.join("b.txt");
+            let pinned = open_native_directory(&root).unwrap();
+            let snapshot = read_lifecycle_root(&root, &["a.txt", "b.txt"], true).unwrap();
+            let mut group = RecoveryGroup { id: "0123456789abcdef0123456789abcdef".into(), ordinal: 1, proposed: 2 };
+            let first = apply_grouped_lifecycle(&root, &pinned, &recovery, &snapshot,
+                &LifecycleChange::Create { relative: "a.txt".into(), bytes: b"a".to_vec() }, Some(&group)).unwrap();
+            let partial = preflight_batch(&recovery, &group.id, &root).unwrap();
+            assert_eq!(partial.status, "incomplete_group");
+            group.ordinal = 2;
+            let second = apply_grouped_lifecycle(&root, &pinned, &recovery, &snapshot,
+                &LifecycleChange::Create { relative: "b.txt".into(), bytes: b"b".to_vec() }, Some(&group)).unwrap();
+            let plan = preflight_batch(&recovery, &group.id, &root).unwrap();
+            assert_eq!(plan.status, "ready_for_recheck");
+            assert_eq!(plan.steps.iter().map(|step| step.ordinal).collect::<Vec<_>>(), vec![2, 1]);
+            assert_eq!(plan.steps[0].inverse, "delete");
+            std::fs::write(&b, b"user edit").unwrap();
+            let conflict = preflight_batch(&recovery, &group.id, &root).unwrap();
+            assert_eq!(conflict.status, "needs_review");
+            assert_eq!(std::fs::read(&a).unwrap(), b"a");
+            assert_eq!(std::fs::read(&b).unwrap(), b"user edit");
+            assert!(first.exists() && second.exists());
+            let corrupt = recovery.join("loors-recovery-ffffffffffffffffffffffffffffffff.bin");
+            std::fs::write(&corrupt, b"corrupt").unwrap();
+            assert_eq!(preflight_batch(&recovery, &group.id, &root).unwrap().status, "incomplete_inventory");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn lifecycle_group_is_persisted_before_each_mutation() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            std::fs::write(root.join("replace.txt"), b"old").unwrap();
+            std::fs::write(root.join("delete.txt"), b"old").unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let snapshot = read_lifecycle_root(&root, &["replace.txt", "delete.txt", "create.txt"], true).unwrap();
+            let changes = [
+                LifecycleChange::Replace { relative: "replace.txt".into(), original_sha256: digest(b"old"), bytes: b"new".to_vec() },
+                LifecycleChange::Delete { relative: "delete.txt".into(), original_sha256: digest(b"old") },
+                LifecycleChange::Create { relative: "create.txt".into(), bytes: b"new".to_vec() },
+            ];
+            let mut group = RecoveryGroup { id: "0123456789abcdef0123456789abcdef".into(), ordinal: 1, proposed: 3 };
+            for (index, change) in changes.iter().enumerate() {
+                group.ordinal = index + 1;
+                let path = apply_grouped_lifecycle(&root, &pinned, &recovery, &snapshot, change, Some(&group)).unwrap();
+                let record = journal::decode(&std::fs::read(path).unwrap()).unwrap();
+                assert_eq!(record.group.as_ref(), Some(&group));
+            }
+            let listing = list_recovery(&recovery);
+            assert_eq!(listing.entries.len(), 3);
+            assert!(listing.entries.iter().all(|entry| entry.group.as_ref().is_some_and(|g| g.id == group.id)));
+            let mut record = RecoveryRecord::new_lifecycle(&root, "other.txt", None, Some(b"x")).unwrap();
+            group.ordinal = 4;
+            record.group = Some(group);
+            assert!(record.original_state().is_err());
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn unified_recovery_dispatch_uses_authenticated_operation() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            std::fs::write(root.join("replace.txt"), b"old").unwrap();
+            std::fs::write(root.join("delete.txt"), b"removed").unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let snapshot = read_lifecycle_root(&root, &["replace.txt", "delete.txt", "create.txt"], true).unwrap();
+            let changes = [
+                (LifecycleChange::Replace { relative: "replace.txt".into(), original_sha256: digest(b"old"), bytes: b"new".to_vec() },
+                    "replace", Some(&b"new"[..]), Some(&b"old"[..])),
+                (LifecycleChange::Delete { relative: "delete.txt".into(), original_sha256: digest(b"removed") },
+                    "create", None, Some(&b"removed"[..])),
+                (LifecycleChange::Create { relative: "create.txt".into(), bytes: b"added".to_vec() },
+                    "delete", Some(&b"added"[..]), None),
+            ];
+            for (change, expected, before, after) in changes {
+                let journal = apply_lifecycle(&root, &pinned, &recovery, &snapshot, &change).unwrap();
+                let id = journal.file_name().unwrap().to_str().unwrap();
+                assert_eq!(restore_any(&recovery, id, &root, |_, operation, actual_before, actual_after| {
+                    assert_eq!(operation, expected);
+                    assert_eq!(actual_before, before);
+                    assert_eq!(actual_after, after);
+                    false
+                }).unwrap(), "cancelled");
+                assert_eq!(restore_any(&recovery, id, &root, |_, _, _, _| true).unwrap(), "restored");
+            }
+            assert_eq!(std::fs::read(root.join("replace.txt")).unwrap(), b"old");
+            assert_eq!(std::fs::read(root.join("delete.txt")).unwrap(), b"removed");
+            assert!(!root.join("create.txt").exists());
+        }
+
+        #[cfg(windows)]
+        #[test]
         fn replacement_recovery_rejects_recreated_file_and_project_directory() {
             let outer = tempfile::tempdir().unwrap();
             let project = outer.path().join("project");
@@ -3278,8 +4212,11 @@ mod broker_workspace {
             std::fs::create_dir(&recovery).unwrap();
             let root = project.canonicalize().unwrap();
             let target = root.join("a.txt");
-            let record = RecoveryRecord::new_lifecycle(&root, "a.txt", Some(b"old"), None).unwrap();
-            let journal_path = journal::persist(&recovery, &record).unwrap();
+            std::fs::write(&target, b"old").unwrap();
+            let original = read_lifecycle_root(&root, &["a.txt"], true).unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let change = LifecycleChange::Delete { relative: "a.txt".into(), original_sha256: digest(b"old") };
+            let journal_path = apply_lifecycle(&root, &pinned, &recovery, &original, &change).unwrap();
             let id = journal_path.file_name().unwrap().to_str().unwrap();
             assert_eq!(restore(&recovery, id, &root, |_| panic!("legacy restore")).unwrap(), "unavailable");
             assert_eq!(restore_lifecycle(&recovery, id, &root, |path, op, before, after| {
@@ -3302,6 +4239,41 @@ mod broker_workspace {
             assert!(journal_path.exists());
             assert_eq!(scan_recovery(&recovery).valid, 2);
             assert_eq!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| panic!("already restored")).unwrap(), "original_intact");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn lifecycle_recovery_rejects_recreated_parent_even_with_original_file() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let parent = root.join("src");
+            let moved = root.join("moved");
+            std::fs::create_dir(&parent).unwrap();
+            std::fs::write(parent.join("deleted.txt"), b"old").unwrap();
+            let snapshot = read_lifecycle_root(&root, &["src/deleted.txt", "src/created.txt"], true).unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let delete = LifecycleChange::Delete { relative: "src/deleted.txt".into(), original_sha256: digest(b"old") };
+            let create = LifecycleChange::Create { relative: "src/created.txt".into(), bytes: b"new".to_vec() };
+            let deletion = apply_lifecycle(&root, &pinned, &recovery, &snapshot, &delete).unwrap();
+            let creation = apply_lifecycle(&root, &pinned, &recovery, &snapshot, &create).unwrap();
+            drop(pinned);
+            let deletion_id = deletion.file_name().unwrap().to_str().unwrap();
+            let creation_id = creation.file_name().unwrap().to_str().unwrap();
+            assert_eq!(inspect(&recovery, deletion_id, &root).unwrap(), "replacement_present");
+            assert_eq!(inspect(&recovery, creation_id, &root).unwrap(), "replacement_present");
+            std::fs::rename(&parent, &moved).unwrap();
+            std::fs::create_dir(&parent).unwrap();
+            std::fs::rename(moved.join("created.txt"), parent.join("created.txt")).unwrap();
+            for id in [deletion_id, creation_id] {
+                assert_eq!(inspect(&recovery, id, &root).unwrap(), "needs_review");
+                assert_eq!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| panic!("wrong parent")).unwrap(), "needs_review");
+            }
+            assert!(!parent.join("deleted.txt").exists());
+            assert_eq!(std::fs::read(parent.join("created.txt")).unwrap(), b"new");
         }
 
         #[cfg(windows)]
@@ -3331,7 +4303,7 @@ mod broker_workspace {
             let journal_path = apply_lifecycle(&root, &pinned, &recovery, &original, &change).unwrap();
             let id = journal_path.file_name().unwrap().to_str().unwrap();
             let record = journal::decode(&std::fs::read(&journal_path).unwrap()).unwrap();
-            assert!(matches!(record.version, 4 | 5));
+            assert_eq!(record.version, 9);
             let saved_security = decode_recovery_security(record.original_security.as_deref().unwrap()).unwrap();
             let saved = record.original_times.unwrap();
             assert_eq!(saved.created, times.created);
@@ -3350,8 +4322,44 @@ mod broker_workspace {
         fn protected_dacl_records_reject_unprotected_or_unrelated_security() {
             assert!(validate_protected_dacl("D:P(A;;FA;;;OW)").is_ok());
             for invalid in ["D:(A;;FA;;;OW)", "D:PNO_ACCESS_CONTROL", "O:SYD:P(A;;FA;;;OW)",
+                "D:P(A;;FA;;;OW)D:(A;;FA;;;WD)",
                 "D:P(A;;FA;;;OW)S:(AU;SA;FA;;;WD)", "D:P\0(A;;FA;;;OW)"] {
                 assert!(validate_protected_dacl(invalid).is_err());
+            }
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn protected_deletion_record_requires_matching_dacl_metadata() {
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            let outer = tempfile::tempdir().unwrap();
+            let root = outer.path().canonicalize().unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let times = RecoveryTimes { created: 132537600000000000,
+                accessed: 132538464000000000, modified: 132539328000000000 };
+            let mut record = RecoveryRecord::new_timed_deletion(&root, "a.txt", b"secret", times).unwrap();
+            record.version = 9;
+            record.replacement_directories = Some(source::directory_identities(&pinned, &[]).unwrap());
+            let mut descriptor = vec![0u8; 20];
+            descriptor[0] = 1;
+            descriptor[3] = 0x90; // Self-relative and protected.
+            record.original_security = Some(STANDARD.encode(&descriptor));
+            assert!(record.original_state().is_err());
+            // A protected NULL DACL is never accepted for recreation.
+            record.original_protected_dacl = Some("D:P(A;;FA;;;OW)".into());
+            assert!(record.original_state().is_err());
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn native_dacl_validation_rejects_non_dacl_sections_before_creation() {
+            let outer = tempfile::tempdir().unwrap();
+            let root = outer.path().canonicalize().unwrap();
+            let target = root.join("private.txt");
+            for sddl in ["D:P(A;;FA;;;OW)D:(A;;FA;;;WD)", "D:PNO_ACCESS_CONTROL",
+                "D:P(A;;FA;;;OW)S:(AU;SA;FA;;;WD)"] {
+                assert!(source::create_with_protected_dacl(&target, sddl).is_err());
+                assert!(!target.exists());
             }
         }
 
@@ -3376,7 +4384,7 @@ mod broker_workspace {
             let change = LifecycleChange::Delete { relative: "custom.txt".into(), original_sha256: digest(b"private") };
             let journal_path = apply_lifecycle(&root, &pinned, &recovery, &original, &change).unwrap();
             let record = journal::decode(&std::fs::read(&journal_path).unwrap()).unwrap();
-            assert_eq!(record.version, 5);
+            assert_eq!(record.version, 9);
             assert!(record.original_protected_dacl.as_deref().unwrap().starts_with("D:P"));
             let id = journal_path.file_name().unwrap().to_str().unwrap();
             assert_eq!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| true).unwrap(), "restored");
@@ -3404,8 +4412,10 @@ mod broker_workspace {
             security[0] = 1;
             security[3] = 0x80;
             let mut record = RecoveryRecord::new_timed_deletion(&root, "a.txt", b"secret", times).unwrap();
-            record.version = 4;
+            record.version = 9;
             record.original_security = Some(STANDARD.encode(&security));
+            let pinned = open_native_directory(&root).unwrap();
+            record.replacement_directories = Some(source::directory_identities(&pinned, &[]).unwrap());
             let journal_path = journal::persist(&recovery, &record).unwrap();
             let id = journal_path.file_name().unwrap().to_str().unwrap();
             assert!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| true).is_err());
@@ -3430,7 +4440,7 @@ mod broker_workspace {
             let journal_path = apply_lifecycle(&root, &pinned, &recovery, &snapshot, &change).unwrap();
             let id = journal_path.file_name().unwrap().to_str().unwrap();
             let record = journal::decode(&std::fs::read(&journal_path).unwrap()).unwrap();
-            assert_eq!(record.version, 6);
+            assert_eq!(record.version, 8);
             assert!(record.created_identity.is_some());
             assert_eq!(restore_lifecycle(&recovery, id, &root, |path, op, before, after| {
                 assert_eq!(path, target.as_path());
@@ -3515,6 +4525,185 @@ mod broker_workspace {
             }).unwrap(), "discarded");
             assert!(!path.exists());
             assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn lifecycle_discard_preserves_deleted_backup_until_restored() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let target = root.join("a.txt");
+            std::fs::write(&target, b"old").unwrap();
+            let snapshot = read_lifecycle_root(&root, &["a.txt"], true).unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let change = LifecycleChange::Delete { relative: "a.txt".into(), original_sha256: digest(b"old") };
+            let journal_path = apply_lifecycle(&root, &pinned, &recovery, &snapshot, &change).unwrap();
+            let id = journal_path.file_name().unwrap().to_str().unwrap();
+            assert_eq!(discard(&recovery, id, &root, |_| panic!("only backup")).unwrap(), "unavailable");
+            assert!(journal_path.exists());
+            assert_eq!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| true).unwrap(), "restored");
+            assert_eq!(discard(&recovery, id, &root, |_| false).unwrap(), "cancelled");
+            assert!(journal_path.exists());
+            assert_eq!(discard(&recovery, id, &root, |_| true).unwrap(), "discarded");
+            assert!(!journal_path.exists());
+            assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn discard_cannot_remove_a_record_during_batch_reservation() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let snapshot = read_lifecycle_root(&root, &["a.txt"], true).unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let path = apply_lifecycle(&root, &pinned, &recovery, &snapshot,
+                &LifecycleChange::Create { relative: "a.txt".into(), bytes: b"new".to_vec() }).unwrap();
+            let id = path.file_name().unwrap().to_str().unwrap();
+            let lock = journal::lock(&recovery).unwrap();
+            assert!(discard(&recovery, id, &root, |_| panic!("active reservation")).is_err());
+            assert!(path.exists());
+            drop(lock);
+            assert_eq!(discard(&recovery, id, &root, |_| true).unwrap(), "discarded");
+            assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"new");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn lifecycle_discard_never_deletes_project_files() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let target = root.join("a.txt");
+            let snapshot = read_lifecycle_root(&root, &["a.txt"], true).unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let change = LifecycleChange::Create { relative: "a.txt".into(), bytes: b"new".to_vec() };
+            let journal_path = apply_lifecycle(&root, &pinned, &recovery, &snapshot, &change).unwrap();
+            let id = journal_path.file_name().unwrap().to_str().unwrap();
+            assert_eq!(discard(&recovery, id, &root, |_| false).unwrap(), "cancelled");
+            assert_eq!(discard(&recovery, id, &root, |_| true).unwrap(), "discarded");
+            assert_eq!(std::fs::read(&target).unwrap(), b"new");
+            let snapshot = read_lifecycle_root(&root, &["b.txt"], true).unwrap();
+            let change = LifecycleChange::Create { relative: "b.txt".into(), bytes: b"new".to_vec() };
+            let journal_path = apply_lifecycle(&root, &pinned, &recovery, &snapshot, &change).unwrap();
+            let id = journal_path.file_name().unwrap().to_str().unwrap();
+            let target = root.join("b.txt");
+            std::fs::remove_file(&target).unwrap();
+            assert_eq!(discard(&recovery, id, &root, |_| {
+                std::fs::write(&target, b"user").unwrap();
+                true
+            }).unwrap(), "needs_review");
+            assert!(journal_path.exists());
+            assert_eq!(std::fs::read(&target).unwrap(), b"user");
+            std::fs::remove_file(&target).unwrap();
+            assert_eq!(discard(&recovery, id, &root, |_| true).unwrap(), "discarded");
+            assert!(!target.exists());
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn batch_quota_reserves_every_required_slot_without_eviction() {
+            let recovery = tempfile::tempdir().unwrap();
+            for index in 0..127 {
+                std::fs::write(recovery.path().join(format!("loors-recovery-{index:032x}.bin")), b"x").unwrap();
+            }
+            let lock = journal::lock(recovery.path()).unwrap();
+            assert!(journal::BatchReservation::begin(recovery.path(), lock, 4096, 2).is_err());
+            let lock = journal::lock(recovery.path()).unwrap();
+            let reservation = journal::BatchReservation::begin(recovery.path(), lock, 4096, 1).unwrap();
+            assert!(journal::lock(recovery.path()).is_err());
+            drop(reservation);
+            assert!(journal::lock(recovery.path()).is_ok());
+            assert_eq!(scan_recovery(recovery.path()).unreadable, 127);
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn creation_completion_is_single_use_and_retains_reservation() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let pending = RecoveryRecord::new_lifecycle(&root, "a.txt", None, Some(b"new")).unwrap();
+            let mut reservation = journal::CreationReservation::begin(&recovery, &pending).unwrap();
+            let identity = RecoveryFileIdentity { volume: 1, file_id: [1; 16], created: 1 };
+            let completed = RecoveryRecord::new_verified_creation(&root, "a.txt", b"new", identity, vec![identity]).unwrap();
+            let path = reservation.complete(&completed).unwrap();
+            assert!(path.exists());
+            assert!(journal::lock(&recovery).is_err());
+            assert!(reservation.complete(&completed).is_err());
+            drop(reservation);
+            assert!(journal::lock(&recovery).is_ok());
+            assert_eq!(list_recovery(&recovery).entries.len(), 2);
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn creation_quota_reserves_both_records_before_mutation() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            for index in 0..127 {
+                std::fs::write(recovery.join(format!("loors-recovery-{index:032x}.bin")), b"x").unwrap();
+            }
+            let snapshot = read_lifecycle_root(&root, &["a.txt"], true).unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let change = LifecycleChange::Create { relative: "a.txt".into(), bytes: b"new".to_vec() };
+            assert!(apply_lifecycle(&root, &pinned, &recovery, &snapshot, &change).is_err());
+            assert!(!root.join("a.txt").exists());
+            assert_eq!(scan_recovery(&recovery).unreadable, 127);
+            std::fs::remove_file(recovery.join(format!("loors-recovery-{:032x}.bin", 0))).unwrap();
+            let completed = apply_lifecycle(&root, &pinned, &recovery, &snapshot, &change).unwrap();
+            assert!(completed.exists());
+            let inventory = scan_recovery(&recovery);
+            assert_eq!(inventory.valid, 1);
+            assert_eq!(inventory.creation_without_identity, 0);
+            assert_eq!(inventory.unreadable, 126);
+            assert!(inventory.stored_bytes > 126);
+            assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"new");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn unbound_creation_cleanup_requires_confirmation_and_preserves_live_files() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let record = RecoveryRecord::new_lifecycle(&root, "a.txt", None, Some(b"new")).unwrap();
+            let reservation = journal::CreationReservation::begin(&recovery, &record).unwrap();
+            let pending = reservation.pending.clone();
+            let id = pending.file_name().unwrap().to_str().unwrap();
+            std::fs::write(root.join("a.txt"), b"user").unwrap();
+            assert!(discard(&recovery, id, &root, |_| panic!("active reservation")).is_err());
+            drop(reservation);
+            let listing = list_recovery(&recovery);
+            assert_eq!(listing.inventory.creation_without_identity, 1);
+            assert_eq!(listing.inventory.unbound, 1);
+            assert_eq!(listing.entries[0].operation, Some("create"));
+            assert!(!listing.entries[0].has_original);
+            assert_eq!(discard(&recovery, id, &root, |_| false).unwrap(), "cancelled");
+            assert!(pending.exists());
+            assert_eq!(discard(&recovery, id, &root, |_| true).unwrap(), "discarded");
+            assert!(!pending.exists());
+            assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"user");
         }
 
         #[cfg(windows)]
@@ -3610,6 +4799,7 @@ mod broker_workspace {
             assert!(json.get("created_identity").is_none());
             assert!(json.get("replacement_identity").is_none());
             assert!(json.get("replacement_directories").is_none());
+            assert!(json.get("group").is_none());
             let decoded: RecoveryRecord = serde_json::from_value(json.clone()).unwrap();
             assert_eq!(decoded.original_bytes().unwrap(), b"old");
             assert_eq!(decoded.classify_state(None).unwrap(), RecoveryState::NeedsReview);
@@ -3655,7 +4845,8 @@ mod broker_workspace {
             let decoded = journal::decode(&encrypted).unwrap();
             assert_eq!(decoded.original_bytes().unwrap(), b"original");
             let id = journal_path.file_name().unwrap().to_str().unwrap();
-            assert_eq!(inspect(&recovery, id, &project).unwrap(), "replacement_present");
+            assert_eq!(inspect(&recovery, id, &project).unwrap(), "needs_review");
+            assert_eq!(restore_lifecycle(&recovery, id, &project, |_, _, _, _| panic!("unbound legacy deletion")).unwrap(), "needs_review");
             assert_eq!(restore(&recovery, id, &project, |_| panic!("lifecycle restore not enabled")).unwrap(), "unavailable");
             std::fs::write(project.join("a.txt"), b"user edit").unwrap();
             assert_eq!(inspect(&recovery, id, &project).unwrap(), "needs_review");
@@ -3815,11 +5006,11 @@ pub(crate) fn appcontainer_recovery_inventory() -> impl serde::Serialize {
 #[cfg(windows)]
 pub(crate) fn appcontainer_recovery_listing() -> impl serde::Serialize {
     let Some(directory) = dirs::data_local_dir() else {
-        return serde_json::json!({"inventory":{"valid":0,"unreadable":0,"incomplete":true},"entries":[]});
+        return serde_json::json!({"inventory":{"valid":0,"unreadable":0,"unbound":0,"creation_without_identity":0,"stored_bytes":0,"capacity_reached":false,"incomplete":true},"entries":[]});
     };
     serde_json::to_value(broker_workspace::list_recovery(
         &directory.join("loors").join("appcontainer-recovery")
-    )).unwrap_or_else(|_| serde_json::json!({"inventory":{"valid":0,"unreadable":0,"incomplete":true},"entries":[]}))
+    )).unwrap_or_else(|_| serde_json::json!({"inventory":{"valid":0,"unreadable":0,"unbound":0,"creation_without_identity":0,"stored_bytes":0,"capacity_reached":false,"incomplete":true},"entries":[]}))
 }
 
 #[cfg(windows)]
@@ -3842,6 +5033,44 @@ pub(crate) fn restore_appcontainer_recovery(id: &str, selected_project: &std::pa
     let directory = dirs::data_local_dir().ok_or("Recovery directory unavailable")?
         .join("loors").join("appcontainer-recovery");
     broker_workspace::restore(&directory, id, selected_project, confirm)
+        .map_err(|_| "Recovery refused or failed; recovery records retained".to_owned())
+}
+
+#[cfg(windows)]
+pub(crate) use broker_workspace::RecoveryBatchPlan;
+
+#[cfg(windows)]
+pub(crate) fn preflight_appcontainer_recovery_batch(group_id: &str, project: &std::path::Path)
+    -> Result<serde_json::Value, String> {
+    let directory = dirs::data_local_dir().ok_or("Recovery directory unavailable")?
+        .join("loors").join("appcontainer-recovery");
+    let plan = broker_workspace::preflight_batch(&directory, group_id, project)
+        .map_err(|_| "Recovery batch could not be verified")?;
+    let fingerprint = plan.fingerprint().map_err(|_| "Recovery plan unavailable")?;
+    Ok(serde_json::json!({"plan": plan, "fingerprint": fingerprint}))
+}
+
+#[cfg(windows)]
+pub(crate) fn execute_appcontainer_recovery_batch(group_id: &str, project: &std::path::Path,
+    expected_fingerprint: &str, confirm: impl FnOnce(&RecoveryBatchPlan) -> bool)
+    -> Result<serde_json::Value, String> {
+    if expected_fingerprint.len() != 64 || !expected_fingerprint.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err("Invalid recovery plan fingerprint".into());
+    }
+    let directory = dirs::data_local_dir().ok_or("Recovery directory unavailable")?
+        .join("loors").join("appcontainer-recovery");
+    let result = broker_workspace::execute_reviewed_batch(&directory, group_id, project, expected_fingerprint, confirm)
+        .map_err(|_| "Recovery batch stopped; inspect recovery records before retrying")?;
+    serde_json::to_value(result).map_err(|_| "Recovery result unavailable".to_owned())
+}
+
+#[cfg(windows)]
+pub(crate) fn restore_any_appcontainer_recovery(id: &str, selected_project: &std::path::Path,
+    confirm: impl FnOnce(&std::path::Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+) -> Result<&'static str, String> {
+    let directory = dirs::data_local_dir().ok_or("Recovery directory unavailable")?
+        .join("loors").join("appcontainer-recovery");
+    broker_workspace::restore_any(&directory, id, selected_project, confirm)
         .map_err(|_| "Recovery refused or failed; recovery records retained".to_owned())
 }
 
@@ -4659,13 +5888,14 @@ mod windows_appcontainer {
         Proposals(super::AppContainerCommandResult, Vec<super::broker_workspace::ProposedReplacement>),
     }
 
-    fn decode_supervised_reply(operation: BrokerOperation, reply: &[u8],
-        original: Option<&[super::broker_workspace::ApprovedFile<'_>]>) -> io::Result<BrokerReply> {
-        if operation != BrokerOperation::ExecuteAndPropose || reply == b"{\"version\":1,\"ok\":false}\n" {
-            return decode_broker_reply(operation, reply);
-        }
-        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid broker proposal response");
-        if reply.len() < 24 || reply.len() > MAX_PROPOSAL_REPLY { return Err(invalid()); }
+    // Proposal and lifecycle replies share one bounded execution frame
+    // followed by exactly one length-prefixed manifest. Validate the
+    // envelope once, before interpreting either manifest format.
+    fn decode_change_envelope(reply: &[u8], max_manifest: usize)
+        -> io::Result<(super::AppContainerCommandResult, &[u8])> {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid broker change response");
+        let maximum = MAX_EXEC_REPLY.checked_add(4).and_then(|n| n.checked_add(max_manifest)).ok_or_else(invalid)?;
+        if reply.len() < 24 || reply.len() > maximum { return Err(invalid()); }
         let out = u32::from_le_bytes(reply[12..16].try_into().map_err(|_| invalid())?) as usize;
         let err = u32::from_le_bytes(reply[16..20].try_into().map_err(|_| invalid())?) as usize;
         if out > CAPTURE_LIMIT || err > CAPTURE_LIMIT { return Err(invalid()); }
@@ -4675,31 +5905,28 @@ mod windows_appcontainer {
             else { return Err(invalid()); };
         if output.exit_code != 0 { return Err(invalid()); }
         let length = u32::from_le_bytes(reply[end..end+4].try_into().map_err(|_| invalid())?) as usize;
-        if length > super::broker_workspace::MAX_WIRE_BYTES || reply.len() - end - 4 != length {
+        if length == 0 || length > max_manifest || reply.len() - end - 4 != length {
             return Err(invalid());
         }
-        let proposals = super::broker_workspace::proposals_from_wire(original.ok_or_else(invalid)?, &reply[end+4..])?;
+        Ok((output, &reply[end+4..]))
+    }
+
+    fn decode_supervised_reply(operation: BrokerOperation, reply: &[u8],
+        original: Option<&[super::broker_workspace::ApprovedFile<'_>]>) -> io::Result<BrokerReply> {
+        if operation != BrokerOperation::ExecuteAndPropose || reply == b"{\"version\":1,\"ok\":false}\n" {
+            return decode_broker_reply(operation, reply);
+        }
+        let (output, manifest) = decode_change_envelope(reply, super::broker_workspace::MAX_WIRE_BYTES)?;
+        let original = original.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Missing original manifest"))?;
+        let proposals = super::broker_workspace::proposals_from_wire(original, manifest)?;
         Ok(BrokerReply::Proposals(output, proposals))
     }
 
     fn decode_lifecycle_reply(original: &super::broker_workspace::LifecycleSnapshot,
         reply: &[u8]) -> io::Result<BrokerReply> {
         if reply == b"{\"version\":1,\"ok\":false}\n" { return Ok(BrokerReply::Diagnostic(false)); }
-        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid lifecycle response");
-        if reply.len() < 24 || reply.len() > MAX_LIFECYCLE_REPLY { return Err(invalid()); }
-        let out = u32::from_le_bytes(reply[12..16].try_into().map_err(|_| invalid())?) as usize;
-        let err = u32::from_le_bytes(reply[16..20].try_into().map_err(|_| invalid())?) as usize;
-        if out > CAPTURE_LIMIT || err > CAPTURE_LIMIT { return Err(invalid()); }
-        let end = 20 + out + err;
-        if reply.len() < end + 4 { return Err(invalid()); }
-        let BrokerReply::Execution(output) = decode_broker_reply(BrokerOperation::ExecuteSnapshot, &reply[..end])?
-            else { return Err(invalid()); };
-        if output.exit_code != 0 { return Err(invalid()); }
-        let length = u32::from_le_bytes(reply[end..end+4].try_into().map_err(|_| invalid())?) as usize;
-        if length > super::broker_workspace::MAX_LIFECYCLE_BYTES || reply.len() - end - 4 != length {
-            return Err(invalid());
-        }
-        let after = super::broker_workspace::LifecycleSnapshot::decode(&reply[end+4..])?;
+        let (output, manifest) = decode_change_envelope(reply, super::broker_workspace::MAX_LIFECYCLE_BYTES)?;
+        let after = super::broker_workspace::LifecycleSnapshot::decode(manifest)?;
         Ok(BrokerReply::Lifecycle(output, original.changes(after)?))
     }
 
@@ -5215,10 +6442,26 @@ mod windows_appcontainer {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         };
+        // A successful primary exit is not proof that its descendants
+        // are gone. Keep the outer job open while querying termination.
+        // On cancellation of this future, kill-on-close remains the fallback.
+        drop(pipe);
+        use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+        unsafe { TerminateJobObject(job.0.as_raw_handle(), 1); }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let drained = loop {
+            match job_is_empty(&job) {
+                Ok(true) if process_has_exited(&process, 0) => break true,
+                Ok(_) if Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(25)).await,
+                _ => break false,
+            }
+        };
         drop(job);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !process_has_exited(&process, 0) && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+        if cancelled.load(Ordering::Acquire) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "AppContainer broker cancelled"));
+        }
+        if !drained {
+            return Err(io::Error::other("AppContainer broker job termination could not be verified"));
         }
         result
     }
@@ -5802,29 +7045,34 @@ mod windows_appcontainer {
         (unsafe { WaitForSingleObject(process.as_raw_handle(), timeout_ms) }) == WAIT_OBJECT_0
     }
 
+    fn job_is_empty(job: &super::WindowsJob) -> io::Result<bool> {
+        use windows_sys::Win32::System::JobObjects::{
+            JobObjectBasicAccountingInformation, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+            QueryInformationJobObject,
+        };
+        let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe { QueryInformationJobObject(job.0.as_raw_handle(), JobObjectBasicAccountingInformation,
+            (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+            std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32, null_mut()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(info.ActiveProcesses == 0)
+    }
+
     // Waiting for the primary process alone is insufficient: descendants
     // can still hold profile resources after their parent has exited.
     fn terminate_and_drain_job(job: &super::WindowsJob) -> bool {
         use std::time::{Duration, Instant};
-        use windows_sys::Win32::System::JobObjects::{
-            JobObjectBasicAccountingInformation, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-            QueryInformationJobObject, TerminateJobObject,
-        };
-        let handle = job.0.as_raw_handle();
+        use windows_sys::Win32::System::JobObjects::TerminateJobObject;
         // Even if termination reports an error, an already empty job is safe.
-        unsafe { TerminateJobObject(handle, 1); }
+        unsafe { TerminateJobObject(job.0.as_raw_handle(), 1); }
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
-            let ok = unsafe {
-                QueryInformationJobObject(handle, JobObjectBasicAccountingInformation,
-                    (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
-                    std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32, null_mut())
-            };
-            if ok == 0 { return false; }
-            if info.ActiveProcesses == 0 { return true; }
-            if Instant::now() >= deadline { return false; }
-            std::thread::sleep(Duration::from_millis(25));
+            match job_is_empty(job) {
+                Ok(true) => return true,
+                Ok(false) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+                _ => return false,
+            }
         }
     }
 
@@ -6251,6 +7499,39 @@ mod windows_appcontainer {
             assert!(broker_request_with_script(BrokerOperation::VerifySnapshot, Some(&files), Some(script)).is_err());
             for bad in ["", " ", "echo\0x"] { assert!(isolated_script_line(bad).is_err()); }
             assert!(isolated_script_line(&"x".repeat(MAX_SCRIPT_BYTES + 1)).is_err());
+        }
+
+        #[test]
+        fn change_envelope_requires_exact_nonempty_manifest_and_successful_exit() {
+            let output = CapturedOutput {
+                exit_code: 0, stdout: b"out".to_vec(), stderr: b"err".to_vec(),
+                stdout_truncated: false, stderr_truncated: false,
+            };
+            let mut reply = encode_execution_reply(&output).unwrap();
+            let offset = reply.len();
+            reply.extend_from_slice(&3u32.to_le_bytes());
+            reply.extend_from_slice(b"abc");
+            assert_eq!(decode_change_envelope(&reply, 3).unwrap().1, b"abc");
+            assert!(decode_change_envelope(&reply, 2).is_err());
+            for n in 0..reply.len() {
+                assert!(decode_change_envelope(&reply[..n], 3).is_err());
+            }
+            let mut trailing = reply.clone();
+            trailing.push(0);
+            assert!(decode_change_envelope(&trailing, 4).is_err());
+            let mut failed = reply.clone();
+            failed[8..12].copy_from_slice(&1u32.to_le_bytes());
+            assert!(decode_change_envelope(&failed, 3).is_err());
+            reply.truncate(offset);
+            reply.extend_from_slice(&0u32.to_le_bytes());
+            assert!(decode_change_envelope(&reply, 3).is_err());
+        }
+
+        #[test]
+        fn empty_outer_job_is_verified_before_release() {
+            let job = super::super::WindowsJob::new_broker_supervisor().unwrap();
+            assert!(job_is_empty(&job).unwrap());
+            assert!(terminate_and_drain_job(&job));
         }
 
         #[test]
@@ -6696,7 +7977,7 @@ impl PendingAppContainerChanges {
 #[cfg(windows)]
 #[allow(dead_code)]
 pub(crate) mod pending_review {
-    use super::PendingAppContainerChanges;
+    use super::{PendingAppContainerChanges, PendingAppContainerLifecycle, broker_workspace::{LifecycleChange, RecoveryGroup}};
     use std::{collections::HashMap, io, path::Path, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
         time::{Duration, Instant}};
 
@@ -6719,6 +8000,9 @@ pub(crate) mod pending_review {
         pub(crate) after_bytes: usize,
         pub(crate) before_sha256: String,
         pub(crate) after_sha256: String,
+        pub(crate) operation: &'static str,
+        pub(crate) before_absent: bool,
+        pub(crate) after_absent: bool,
         pub(crate) reviewable: bool,
     }
 
@@ -6733,8 +8017,53 @@ pub(crate) mod pending_review {
         pub(crate) decisions: Vec<ReviewDecision>,
     }
 
+    enum Pending {
+        Replacement(PendingAppContainerChanges),
+        Lifecycle(PendingAppContainerLifecycle),
+    }
+
+    impl Pending {
+        fn project(&self) -> &Path {
+            match self { Self::Replacement(p) => &p.project, Self::Lifecycle(p) => &p.project }
+        }
+
+        fn changed_paths(&self) -> Vec<&str> {
+            match self { Self::Replacement(p) => p.changed_paths(), Self::Lifecycle(p) => p.changed_paths() }
+        }
+
+        fn review(&self, relative: &str) -> Option<(&'static str, Option<&[u8]>, Option<&[u8]>)> {
+            match self {
+                Self::Replacement(p) => p.review(relative).map(|(before, after)| ("replace", Some(before), Some(after))),
+                Self::Lifecycle(p) => p.review(relative),
+            }
+        }
+
+        fn remove(&mut self, relative: &str) {
+            match self {
+                Self::Replacement(p) => p.proposals.retain(|p| p.relative != relative),
+                Self::Lifecycle(p) => p.changes.retain(|change| match change {
+                    LifecycleChange::Create { relative: name, .. } |
+                    LifecycleChange::Replace { relative: name, .. } |
+                    LifecycleChange::Delete { relative: name, .. } => name != relative,
+                }),
+            }
+        }
+
+        fn apply(&mut self, relative: &str, cancelled: &AtomicBool, group: &RecoveryGroup,
+            approve: impl FnOnce(&Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+        ) -> io::Result<std::path::PathBuf> {
+            match self {
+                Self::Replacement(p) => p.apply_one(relative, cancelled,
+                    |path, before, after| approve(path, "replace", Some(before), Some(after))),
+                Self::Lifecycle(p) => p.apply_one_grouped(relative, cancelled, Some(group), approve),
+            }
+        }
+    }
+
     struct Batch {
-        pending: Option<PendingAppContainerChanges>,
+        pending: Option<Pending>,
+        group_id: String,
+        proposed: usize,
         project: std::path::PathBuf,
         tickets: HashMap<String, String>,
         decisions: Vec<ReviewDecision>,
@@ -6794,17 +8123,20 @@ pub(crate) mod pending_review {
         Some(text.to_owned())
     }
 
-    fn review_content(relative: &str, before: &[u8], after: &[u8]) -> ReviewContent {
+    fn review_content(relative: &str, operation: &'static str, before: Option<&[u8]>, after: Option<&[u8]>) -> ReviewContent {
         use sha2::{Digest, Sha256};
-        let before_text = safe_text(before);
-        let after_text = safe_text(after);
-        let reviewable = before_text.is_some() && after_text.is_some();
+        let before_text = before.and_then(safe_text);
+        let after_text = after.and_then(safe_text);
+        let shape = matches!((operation, before.is_some(), after.is_some()),
+            ("create", false, true) | ("delete", true, false) | ("replace", true, true));
+        let reviewable = shape && (before.is_none() || before_text.is_some())
+            && (after.is_none() || after_text.is_some());
         ReviewContent {
             relative: relative.to_owned(), before: before_text, after: after_text,
-            before_bytes: before.len(), after_bytes: after.len(),
-            before_sha256: hex::encode(Sha256::digest(before)),
-            after_sha256: hex::encode(Sha256::digest(after)),
-            reviewable,
+            before_bytes: before.map_or(0, |bytes| bytes.len()), after_bytes: after.map_or(0, |bytes| bytes.len()),
+            before_sha256: before.map(|bytes| hex::encode(Sha256::digest(bytes))).unwrap_or_default(),
+            after_sha256: after.map(|bytes| hex::encode(Sha256::digest(bytes))).unwrap_or_default(),
+            operation, before_absent: before.is_none(), after_absent: after.is_none(), reviewable,
         }
     }
 
@@ -6828,6 +8160,15 @@ pub(crate) mod pending_review {
 
         pub(crate) fn register(&self, session: &str, pending: PendingAppContainerChanges)
             -> io::Result<Vec<ReviewItem>> {
+            self.register_pending(session, Pending::Replacement(pending))
+        }
+
+        pub(crate) fn register_lifecycle(&self, session: &str, pending: PendingAppContainerLifecycle)
+            -> io::Result<Vec<ReviewItem>> {
+            self.register_pending(session, Pending::Lifecycle(pending))
+        }
+
+        fn register_pending(&self, session: &str, pending: Pending) -> io::Result<Vec<ReviewItem>> {
             if !valid_session(session) { return Err(unavailable()); }
             let mut sessions = self.sessions.lock().map_err(|_| busy())?;
             Self::prune(&mut sessions);
@@ -6848,7 +8189,8 @@ pub(crate) mod pending_review {
                     expires: Instant::now() + TTL,
                     cancelled: AtomicBool::new(false),
                     batch: Mutex::new(Batch {
-                        project: pending.project.clone(), pending: Some(pending),
+                        group_id: ticket()?, proposed: items.len(),
+                        project: pending.project().to_path_buf(), pending: Some(pending),
                         tickets, decisions: Vec::new(),
                     }),
                 }));
@@ -6886,9 +8228,9 @@ pub(crate) mod pending_review {
             let batch = entry.batch.try_lock().map_err(|_| busy())?;
             Self::ensure_live(&entry)?;
             let relative = batch.tickets.get(id).ok_or_else(unavailable)?;
-            let (before, after) = batch.pending.as_ref().and_then(|pending| pending.review(relative))
+            let (operation, before, after) = batch.pending.as_ref().and_then(|pending| pending.review(relative))
                 .ok_or_else(unavailable)?;
-            Ok(review_content(relative, before, after))
+            Ok(review_content(relative, operation, before, after))
         }
 
         pub(crate) fn reject(&self, session: &str, id: &str) -> io::Result<()> {
@@ -6898,7 +8240,7 @@ pub(crate) mod pending_review {
             Self::ensure_live(&entry)?;
             let relative = batch.tickets.remove(id).ok_or_else(unavailable)?;
             if let Some(pending) = batch.pending.as_mut() {
-                pending.proposals.retain(|p| p.relative != relative);
+                pending.remove(&relative);
             }
             batch.finish(relative, "rejected");
             drop(batch);
@@ -6908,6 +8250,16 @@ pub(crate) mod pending_review {
 
         pub(crate) fn apply(&self, session: &str, id: &str,
             approve: impl FnOnce(&Path, &[u8], &[u8]) -> bool) -> io::Result<()> {
+            self.apply_lifecycle(session, id, |path, operation, before, after| {
+                match (operation, before, after) {
+                    ("replace", Some(before), Some(after)) => approve(path, before, after),
+                    _ => false,
+                }
+            })
+        }
+
+        pub(crate) fn apply_lifecycle(&self, session: &str, id: &str,
+            approve: impl FnOnce(&Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool) -> io::Result<()> {
             if !valid_ticket(id) { return Err(unavailable()); }
             let entry = self.entry(session)?;
             // No global registry lock is held during the confirmation or
@@ -6915,20 +8267,23 @@ pub(crate) mod pending_review {
             let mut batch = entry.batch.try_lock().map_err(|_| busy())?;
             Self::ensure_live(&entry)?;
             let relative = batch.tickets.get(id).ok_or_else(unavailable)?.clone();
-            let (before, after) = batch.pending.as_ref().and_then(|pending| pending.review(&relative))
+            let (operation, before, after) = batch.pending.as_ref().and_then(|pending| pending.review(&relative))
                 .ok_or_else(unavailable)?;
-            if safe_text(before).is_none() || safe_text(after).is_none() {
+            if !review_content(&relative, operation, before, after).reviewable {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Full text review unavailable"));
             }
             // Consume the ticket even when confirmation is denied or a
             // conflict is discovered. A retry requires a fresh proposal.
             batch.tickets.remove(id);
+            let group = RecoveryGroup {
+                id: batch.group_id.clone(), ordinal: batch.decisions.len() + 1, proposed: batch.proposed,
+            };
             let pending = batch.pending.as_mut().ok_or_else(unavailable)?;
-            let result = pending.apply_one(&relative, &entry.cancelled, |path, before, after| {
-                Self::ensure_live(&entry).is_ok() && approve(path, before, after)
+            let result = pending.apply(&relative, &entry.cancelled, &group, |path, operation, before, after| {
+                Self::ensure_live(&entry).is_ok() && approve(path, operation, before, after)
                     && Self::ensure_live(&entry).is_ok()
             });
-            pending.proposals.retain(|p| p.relative != relative);
+            pending.remove(&relative);
             let status = match &result {
                 Ok(_) => "applied",
                 Err(error) if error.kind() == io::ErrorKind::PermissionDenied => "not_approved",
@@ -6997,8 +8352,22 @@ pub(crate) mod pending_review {
                 assert!(safe_text(bytes).is_none());
             }
             assert!(safe_text(&vec![b'a'; MAX_TEXT_BYTES + 1]).is_none());
-            assert!(!review_content("a.bin", b"\xff", b"new").reviewable);
-            assert!(review_content("a.txt", b"old", b"new").reviewable);
+            assert!(!review_content("a.bin", "replace", Some(b"\xff"), Some(b"new")).reviewable);
+            assert!(review_content("a.txt", "replace", Some(b"old"), Some(b"new")).reviewable);
+        }
+
+        #[test]
+        fn lifecycle_review_distinguishes_empty_and_absent() {
+            let creation = review_content("a.txt", "create", None, Some(b""));
+            assert!(creation.reviewable && creation.before_absent && !creation.after_absent);
+            assert_eq!(creation.before, None);
+            assert_eq!(creation.after.as_deref(), Some(""));
+            assert!(creation.before_sha256.is_empty());
+            assert_eq!(creation.after_sha256.len(), 64);
+            let deletion = review_content("a.txt", "delete", Some(b""), None);
+            assert!(deletion.reviewable && deletion.after_absent && !deletion.before_absent);
+            assert!(!review_content("a.txt", "replace", None, Some(b"")).reviewable);
+            assert!(!review_content("a.txt", "create", None, Some(b"\xff")).reviewable);
         }
 
         fn pending(project: &Path) -> PendingAppContainerChanges {
@@ -7020,6 +8389,49 @@ pub(crate) mod pending_review {
                 },
                 project, pinned_root, original, proposals,
             }
+        }
+
+        #[test]
+        fn lifecycle_registry_uses_one_session_gate_for_all_operations() {
+            use super::super::{broker_workspace, AppContainerCommandResult};
+            let root = tempfile::tempdir().unwrap();
+            let project = root.path().canonicalize().unwrap();
+            std::fs::write(project.join("delete.txt"), b"old").unwrap();
+            let original = broker_workspace::read_lifecycle_root(&project, &["create.txt", "delete.txt"], true).unwrap();
+            let pinned_root = broker_workspace::open_native_directory(&project).unwrap();
+            let changes = vec![
+                LifecycleChange::Create { relative: "create.txt".into(), bytes: Vec::new() },
+                LifecycleChange::Delete { relative: "delete.txt".into(), original_sha256: {
+                    use sha2::{Digest, Sha256};
+                    Sha256::digest(b"old").into()
+                }},
+            ];
+            let pending = PendingAppContainerLifecycle {
+                output: AppContainerCommandResult {
+                    exit_code: 0, stdout: Vec::new(), stderr: Vec::new(),
+                    stdout_truncated: false, stderr_truncated: false,
+                },
+                project: project.clone(), pinned_root, original, changes,
+            };
+            let registry = Registry::default();
+            let items = registry.register_lifecycle("session-a", pending).unwrap();
+            let create = items.iter().find(|i| i.relative == "create.txt").unwrap();
+            let delete = items.iter().find(|i| i.relative == "delete.txt").unwrap();
+            assert!(registry.review("session-b", &create.id).is_err());
+            assert!(registry.take_receipt("session-a").is_err());
+            let review = registry.review("session-a", &create.id).unwrap();
+            assert!(review.reviewable && review.before_absent && !review.after_absent);
+            assert!(registry.apply_lifecycle("session-a", &create.id, |_, op, before, after| {
+                assert_eq!(op, "create");
+                assert_eq!(before, None);
+                assert_eq!(after, Some(&b""[..]));
+                false
+            }).is_err());
+            assert!(registry.review("session-a", &create.id).is_err());
+            registry.reject("session-a", &delete.id).unwrap();
+            assert_eq!(registry.take_receipt("session-a").unwrap().unwrap().decisions.len(), 2);
+            assert!(!project.join("create.txt").exists());
+            assert_eq!(std::fs::read(project.join("delete.txt")).unwrap(), b"old");
         }
 
         #[test]
@@ -7159,6 +8571,15 @@ pub(crate) struct PendingAppContainerLifecycle {
 #[cfg(windows)]
 #[allow(dead_code)]
 impl PendingAppContainerLifecycle {
+    pub(crate) fn changed_paths(&self) -> Vec<&str> {
+        use broker_workspace::LifecycleChange;
+        self.changes.iter().map(|change| match change {
+            LifecycleChange::Create { relative, .. } |
+            LifecycleChange::Replace { relative, .. } |
+            LifecycleChange::Delete { relative, .. } => relative.as_str(),
+        }).collect()
+    }
+
     // The operation is explicit even when the file contains zero bytes.
     // Return complete bytes to a trusted reviewer; absence is None.
     pub(crate) fn review(&self, relative: &str) -> Option<(&'static str, Option<&[u8]>, Option<&[u8]>)> {
@@ -7184,12 +8605,26 @@ impl PendingAppContainerLifecycle {
         cancelled: &std::sync::atomic::AtomicBool,
         approve: impl FnOnce(&std::path::Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
     ) -> std::io::Result<std::path::PathBuf> {
+        self.apply_one_grouped(relative, cancelled, None, approve)
+    }
+
+    fn apply_one_grouped(&mut self, relative: &str,
+        cancelled: &std::sync::atomic::AtomicBool, group: Option<&broker_workspace::RecoveryGroup>,
+        approve: impl FnOnce(&std::path::Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+    ) -> std::io::Result<std::path::PathBuf> {
         let base = dirs::data_local_dir().ok_or_else(|| std::io::Error::other("Local application data unavailable"))?;
-        self.apply_one_in(&base, relative, cancelled, approve)
+        self.apply_one_grouped_in(&base, relative, cancelled, group, approve)
     }
 
     fn apply_one_in(&mut self, base: &std::path::Path, relative: &str,
         cancelled: &std::sync::atomic::AtomicBool,
+        approve: impl FnOnce(&std::path::Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+    ) -> std::io::Result<std::path::PathBuf> {
+        self.apply_one_grouped_in(base, relative, cancelled, None, approve)
+    }
+
+    fn apply_one_grouped_in(&mut self, base: &std::path::Path, relative: &str,
+        cancelled: &std::sync::atomic::AtomicBool, group: Option<&broker_workspace::RecoveryGroup>,
         approve: impl FnOnce(&std::path::Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
     ) -> std::io::Result<std::path::PathBuf> {
         use std::io::{Error, ErrorKind};
@@ -7213,7 +8648,7 @@ impl PendingAppContainerLifecycle {
         // Consume an attempted change even on error. Its journal may exist
         // and a partial write may require manual review; never replay it.
         let change = self.changes.remove(index);
-        broker_workspace::apply_lifecycle(&self.project, &self.pinned_root, &recovery, &self.original, &change)
+        broker_workspace::apply_grouped_lifecycle(&self.project, &self.pinned_root, &recovery, &self.original, &change, group)
     }
 }
 

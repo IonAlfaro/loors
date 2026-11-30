@@ -1603,7 +1603,8 @@ fn reject_isolated_change_review(window: tauri::WebviewWindow,
 }
 
 #[cfg(windows)]
-fn confirm_isolated_change(path: &std::path::Path, before: &[u8], after: &[u8]) -> bool {
+fn confirm_isolated_change(path: &std::path::Path, operation: &str,
+    before: Option<&[u8]>, after: Option<&[u8]>) -> bool {
     use sha2::{Digest, Sha256};
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "user32")]
@@ -1611,11 +1612,21 @@ fn confirm_isolated_change(path: &std::path::Path, before: &[u8], after: &[u8]) 
         fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16,
             caption: *const u16, flags: u32) -> i32;
     }
-    let mut message = std::ffi::OsString::from(
-        "Apply the isolated replacement you reviewed in Loors?\n¿Aplicar el cambio aislado que has revisado en Loors?\n\n");
+    let prompt = match (operation, before.is_some(), after.is_some()) {
+        ("create", false, true) => "Create this reviewed file?\n¿Crear el archivo revisado?",
+        ("replace", true, true) => "Apply the reviewed modification?\n¿Aplicar la modificación revisada?",
+        ("delete", true, false) => "Delete this reviewed file?\n¿Eliminar el archivo revisado?",
+        _ => return false,
+    };
+    let describe = |bytes: Option<&[u8]>| match bytes {
+        Some(bytes) => format!("{} bytes\nSHA-256: {}", bytes.len(), hex::encode(Sha256::digest(bytes))),
+        None => "Absent / Ausente".to_owned(),
+    };
+    let mut message = std::ffi::OsString::from(prompt);
+    message.push("\n\n");
     message.push(path.as_os_str());
-    message.push(format!("\n\nOriginal: {} bytes\nSHA-256: {}\n\nReplacement / Nuevo: {} bytes\nSHA-256: {}\n\nAn encrypted undo record will be saved.\nSe guardará una copia cifrada para deshacer el cambio.",
-        before.len(), hex::encode(Sha256::digest(before)), after.len(), hex::encode(Sha256::digest(after))));
+    message.push(format!("\n\nOriginal: {}\n\nResult / Resultado: {}\n\nAn encrypted recovery record will be saved.\nSe guardará un registro cifrado para deshacer el cambio.",
+        describe(before), describe(after)));
     let text: Vec<u16> = message.encode_wide().chain(Some(0)).collect();
     let caption: Vec<u16> = "Loors — Isolated change review".encode_utf16().chain(Some(0)).collect();
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), 0x0004 | 0x0030 | 0x0100 | 0x40000) == 6 }
@@ -1632,7 +1643,7 @@ async fn apply_isolated_change_review(window: tauri::WebviewWindow,
             let _interaction = interaction;
             let state = app.state::<AgentChatState>();
             state.with_idle_review(&session_id, || {
-                state.isolated_reviews.apply(&session_id, &id, confirm_isolated_change)
+                state.isolated_reviews.apply_lifecycle(&session_id, &id, confirm_isolated_change)
                     .map_err(|error| match error.kind() {
                         std::io::ErrorKind::PermissionDenied => "Change not approved".into(),
                         std::io::ErrorKind::Interrupted => "Review cancelled".into(),
@@ -1646,7 +1657,8 @@ async fn apply_isolated_change_review(window: tauri::WebviewWindow,
 }
 
 #[tauri::command]
-async fn inspect_appcontainer_recovery(id: String) -> Result<Option<&'static str>, String> {
+async fn inspect_appcontainer_recovery(window: tauri::WebviewWindow, id: String) -> Result<Option<&'static str>, String> {
+    if window.label() != "main" { return Err("Recovery unavailable".into()); }
     #[cfg(windows)]
     {
         if !tools::commands::valid_appcontainer_recovery_id(&id) {
@@ -1669,8 +1681,33 @@ async fn inspect_appcontainer_recovery(id: String) -> Result<Option<&'static str
 // A native confirmation is mandatory. A frontend boolean is not approval.
 // The target shown here comes from the verified backend, not IPC input.
 #[cfg(windows)]
-fn confirm_recovery_restore(path: &std::path::Path) -> bool {
-    confirm_recovery_action(path, "restore")
+fn confirm_recovery_restore(path: &std::path::Path, operation: &str,
+    before: Option<&[u8]>, after: Option<&[u8]>) -> bool {
+    use sha2::{Digest, Sha256};
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16,
+            caption: *const u16, flags: u32) -> i32;
+    }
+    let prompt = match (operation, before.is_some(), after.is_some()) {
+        ("replace", true, true) => "Restore the original contents?\n¿Restaurar el contenido original?",
+        ("create", false, true) => "Recreate the deleted file?\n¿Recuperar el archivo eliminado?",
+        ("delete", true, false) => "Undo creation by deleting this file?\n¿Deshacer la creación eliminando este archivo?",
+        _ => return false,
+    };
+    let describe = |bytes: Option<&[u8]>| match bytes {
+        Some(bytes) => format!("{} bytes · SHA-256: {}", bytes.len(), hex::encode(Sha256::digest(bytes))),
+        None => "Absent / Ausente".to_owned(),
+    };
+    let mut message = std::ffi::OsString::from(prompt);
+    message.push("\n\n");
+    message.push(path.as_os_str());
+    message.push(format!("\n\nCurrent / Actual: {}\nAfter / Resultado: {}\n\nAn encrypted undo record will be saved.\nSe guardará un registro cifrado para deshacer la operación.",
+        describe(before), describe(after)));
+    let text: Vec<u16> = message.encode_wide().chain(Some(0)).collect();
+    let caption: Vec<u16> = "Loors — File recovery".encode_utf16().chain(Some(0)).collect();
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), 0x0004 | 0x0030 | 0x0100 | 0x40000) == 6 }
 }
 
 #[cfg(windows)]
@@ -1713,8 +1750,93 @@ fn confirm_recovery_action(path: &std::path::Path, action: &str) -> bool {
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), 0x0004 | 0x0030 | 0x0100 | 0x40000) == 6 }
 }
 
+// All native confirmation pages must be accepted before the first write.
+#[cfg(windows)]
+fn confirm_recovery_batch(project: &std::path::Path, plan: &tools::commands::RecoveryBatchPlan) -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16,
+            caption: *const u16, flags: u32) -> i32;
+    }
+    let Some(project) = project.to_str() else { return false; };
+    let escaped = |s: &str| s.chars().flat_map(char::escape_default).collect::<String>();
+    let pending: Vec<_> = plan.steps.iter().filter(|step| step.status == "replacement_present").collect();
+    if plan.status != "ready_for_recheck" || pending.is_empty() || pending.len() > 256 {
+        return false;
+    }
+    let skipped = plan.steps.len() - pending.len();
+    let caption: Vec<u16> = "Loors — Batch recovery".encode_utf16().chain(Some(0)).collect();
+    // Bound each page rather than truncating paths or hashes. No is default.
+    for (index, step) in pending.iter().enumerate() {
+        let operation = match step.inverse {
+            "create" => "Recreate deleted file / Recuperar archivo eliminado",
+            "delete" => "Undo creation by deleting file / Deshacer creación eliminando archivo",
+            "replace" => "Restore original contents / Restaurar contenido original",
+            _ => return false,
+        };
+        let message = format!(
+            "Approve batch recovery step {}/{}? / ¿Autorizar paso {}/{}?\n\nProject / Proyecto: {}\nBatch / Lote: {}\nFile / Archivo: {}\n{}\n\nCurrent SHA-256: {}\nResult SHA-256: {}\n\nPreviously restored / Ya restaurados: {}\n\nNo file changes until all confirmations are accepted. A failure may leave a partial recovery; all original records are retained.\nNo se modificará ningún archivo hasta aceptar todas las confirmaciones. Un fallo puede dejar una restauración parcial; se conservan los registros originales.",
+            index + 1, pending.len(), index + 1, pending.len(), escaped(project), plan.group_id,
+            escaped(&step.relative), operation,
+            step.current_sha256.as_deref().unwrap_or("Absent / Ausente"),
+            step.restored_sha256.as_deref().unwrap_or("Absent / Ausente"), skipped);
+        if message.encode_utf16().count() > 6000 { return false; }
+        let text: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
+        if unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(),
+            0x0004 | 0x0030 | 0x0100 | 0x40000) } != 6 { return false; }
+    }
+    true
+}
+
+#[cfg(windows)]
+fn valid_recovery_batch_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 #[tauri::command]
-async fn restore_appcontainer_recovery(id: String) -> Result<Option<&'static str>, String> {
+async fn inspect_appcontainer_recovery_batch(window: tauri::WebviewWindow, group_id: String)
+    -> Result<Option<serde_json::Value>, String> {
+    if window.label() != "main" { return Err("Recovery unavailable".into()); }
+    #[cfg(windows)]
+    {
+        if !valid_recovery_batch_id(&group_id) { return Err("Invalid recovery batch ID".into()); }
+        let interaction = RecoveryInteraction::acquire()?;
+        let Some(project) = pick_recovery_project().await? else { return Ok(None); };
+        tauri::async_runtime::spawn_blocking(move || {
+            let _interaction = interaction;
+            tools::commands::preflight_appcontainer_recovery_batch(&group_id, &project).map(Some)
+        }).await.map_err(|_| "Recovery batch review unavailable".to_owned())?
+    }
+    #[cfg(not(windows))]
+    { let _ = group_id; Ok(None) }
+}
+
+#[tauri::command]
+async fn restore_appcontainer_recovery_batch(window: tauri::WebviewWindow, group_id: String, fingerprint: String)
+    -> Result<Option<serde_json::Value>, String> {
+    if window.label() != "main" { return Err("Recovery unavailable".into()); }
+    #[cfg(windows)]
+    {
+        if !valid_recovery_batch_id(&group_id) || fingerprint.len() != 64
+            || !fingerprint.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            return Err("Invalid recovery batch review".into());
+        }
+        let interaction = RecoveryInteraction::acquire()?;
+        let Some(project) = pick_recovery_project().await? else { return Ok(None); };
+        tauri::async_runtime::spawn_blocking(move || {
+            let _interaction = interaction;
+            let root = tools::commands::authorize_workspace(&project)?;
+            tools::commands::execute_appcontainer_recovery_batch(&group_id, &root, &fingerprint,
+                |plan| confirm_recovery_batch(&root, plan)).map(Some)
+        }).await.map_err(|_| "Recovery batch restore unavailable".to_owned())?
+    }
+    #[cfg(not(windows))]
+    { let _ = (group_id, fingerprint); Ok(None) }
+}
+
+#[tauri::command]
+async fn restore_appcontainer_recovery(window: tauri::WebviewWindow, id: String) -> Result<Option<&'static str>, String> {
+    if window.label() != "main" { return Err("Recovery unavailable".into()); }
     #[cfg(windows)]
     {
         if !tools::commands::valid_appcontainer_recovery_id(&id) {
@@ -1724,7 +1846,7 @@ async fn restore_appcontainer_recovery(id: String) -> Result<Option<&'static str
         let Some(project) = pick_recovery_project().await? else { return Ok(None); };
         tauri::async_runtime::spawn_blocking(move || {
             let _interaction = interaction;
-            tools::commands::restore_appcontainer_recovery(&id, &project, confirm_recovery_restore).map(Some)
+            tools::commands::restore_any_appcontainer_recovery(&id, &project, confirm_recovery_restore).map(Some)
         }).await.map_err(|_| "Recovery restore unavailable".to_owned())?
     }
     #[cfg(not(windows))]
@@ -1735,7 +1857,8 @@ async fn restore_appcontainer_recovery(id: String) -> Result<Option<&'static str
 }
 
 #[tauri::command]
-async fn discard_appcontainer_recovery(id: String) -> Result<Option<&'static str>, String> {
+async fn discard_appcontainer_recovery(window: tauri::WebviewWindow, id: String) -> Result<Option<&'static str>, String> {
+    if window.label() != "main" { return Err("Recovery unavailable".into()); }
     #[cfg(windows)]
     {
         if !tools::commands::valid_appcontainer_recovery_id(&id) {
@@ -1756,7 +1879,8 @@ async fn discard_appcontainer_recovery(id: String) -> Result<Option<&'static str
 }
 
 #[tauri::command]
-async fn export_appcontainer_recovery(id: String) -> Result<Option<&'static str>, String> {
+async fn export_appcontainer_recovery(window: tauri::WebviewWindow, id: String) -> Result<Option<&'static str>, String> {
+    if window.label() != "main" { return Err("Recovery unavailable".into()); }
     #[cfg(windows)]
     {
         if !tools::commands::valid_appcontainer_recovery_id(&id) {
@@ -1801,7 +1925,7 @@ pub fn run() {
                 let recovery_handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     let summary = get_appcontainer_recovery_inventory().await.unwrap_or_else(|_| {
-                        serde_json::json!({"valid":0,"unreadable":0,"incomplete":true})
+                        serde_json::json!({"valid":0,"unreadable":0,"unbound":0,"creation_without_identity":0,"stored_bytes":0,"capacity_reached":false,"incomplete":true})
                     });
                     let _ = recovery_handle.emit("loors://appcontainer-recovery-inventory", summary);
                 });
@@ -1827,6 +1951,8 @@ pub fn run() {
             get_appcontainer_recovery_inventory,
             list_appcontainer_recovery_records,
             inspect_appcontainer_recovery,
+            inspect_appcontainer_recovery_batch,
+            restore_appcontainer_recovery_batch,
             restore_appcontainer_recovery,
             discard_appcontainer_recovery,
             export_appcontainer_recovery,
