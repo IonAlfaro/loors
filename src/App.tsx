@@ -102,6 +102,19 @@ function parseRecoveryInventory(value: unknown): RecoveryInventory | null {
   return { valid, unreadable, unbound, creation_without_identity, stored_bytes, capacity_reached, incomplete };
 }
 
+type RecoveryGroup = { id: string; ordinal: number; proposed: number };
+
+function parseRecoveryGroup(value: unknown): RecoveryGroup | null {
+  if (value === null) return null;
+  if (typeof value !== "object" || value === null) throw new Error("Invalid recovery group");
+  const { id, ordinal, proposed } = value as Record<string, unknown>;
+  if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id) ||
+      typeof ordinal !== "number" || !Number.isSafeInteger(ordinal) ||
+      typeof proposed !== "number" || !Number.isSafeInteger(proposed) ||
+      ordinal < 1 || ordinal > proposed || proposed > 16) throw new Error("Invalid recovery group");
+  return { id, ordinal, proposed };
+}
+
 type RecoveryEntry = {
   id: string;
   relative: string | null;
@@ -109,6 +122,7 @@ type RecoveryEntry = {
   operation: "create" | "delete" | "replace" | null;
   identity_bound: boolean;
   has_original: boolean;
+  group: RecoveryGroup | null;
 };
 
 function parseRecoveryListing(value: unknown): { inventory: RecoveryInventory; entries: RecoveryEntry[] } {
@@ -123,7 +137,8 @@ function parseRecoveryListing(value: unknown): { inventory: RecoveryInventory; e
   let unbound = 0;
   const entries = raw.entries.map((entry: unknown): RecoveryEntry => {
     if (typeof entry !== "object" || entry === null) throw new Error("Invalid recovery entry");
-    const { id, relative, status, operation, identity_bound, has_original } = entry as Record<string, unknown>;
+    const { id, relative, status, operation, identity_bound, has_original, group: rawGroup } = entry as Record<string, unknown>;
+    const group = parseRecoveryGroup(rawGroup);
     if (typeof id !== "string" || !/^loors-recovery-[0-9a-f]{32}\.bin$/.test(id) || ids.has(id)) {
       throw new Error("Invalid recovery ID");
     }
@@ -133,15 +148,22 @@ function parseRecoveryListing(value: unknown): { inventory: RecoveryInventory; e
         typeof identity_bound === "boolean" && has_original === (operation !== "create")) {
       valid++;
       if (!identity_bound) unbound++;
-      return { id, relative, status, operation, identity_bound, has_original };
+      return { id, relative, status, operation, identity_bound, has_original, group };
     }
     if (status === "unreadable" && relative === null && operation === null &&
-        identity_bound === false && has_original === false) {
-      return { id, relative, status, operation, identity_bound, has_original };
+        identity_bound === false && has_original === false && group === null) {
+      return { id, relative, status, operation, identity_bound, has_original, group };
     }
     throw new Error("Invalid recovery entry");
   });
   if (valid !== inventory.valid || unbound !== inventory.unbound) throw new Error("Invalid recovery counts");
+  // Group metadata describes association, not completion: a journal
+  // may precede a failed write or represent an interrupted creation.
+  entries.sort((a, b) => {
+    if (a.group && b.group) return a.group.id.localeCompare(b.group.id) ||
+      b.group.ordinal - a.group.ordinal || a.id.localeCompare(b.id);
+    return a.group ? -1 : b.group ? 1 : a.id.localeCompare(b.id);
+  });
   return { inventory, entries };
 }
 
@@ -244,6 +266,9 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
           {listing && <p>{spanish
             ? `${listing.inventory.valid + listing.inventory.unreadable} de 128 registros · ${(listing.inventory.stored_bytes / 1048576).toFixed(2)} MiB de 30 MiB · ${listing.inventory.unbound} sin identidad verificada`
             : `${listing.inventory.valid + listing.inventory.unreadable} of 128 records · ${(listing.inventory.stored_bytes / 1048576).toFixed(2)} MiB of 30 MiB · ${listing.inventory.unbound} without verified identity`}</p>}
+          {listing?.entries.some(entry => entry.group !== null) && <p>{spanish
+            ? "Los registros agrupados pertenecen a una misma revisión del agente. Pueden faltar propuestas rechazadas, fallidas o registros descartados. Comprueba cada archivo antes de deshacerlo."
+            : "Grouped records belong to the same agent review. Rejected or failed proposals and discarded records may be missing. Verify each file before undoing it."}</p>}
           {listing?.inventory.capacity_reached && <p role="alert">{spanish ? "Almacenamiento de recuperación lleno. Revisa los registros antes de aplicar cambios." : "Recovery storage is full. Review records before applying changes."}</p>}
           {listing?.inventory.incomplete && <p role="alert">{spanish ? "Listado incompleto. Pueden existir más registros." : "Incomplete listing. More records may exist."}</p>}
           {listing && listing.entries.length === 0 && !listing.inventory.incomplete && (
@@ -255,6 +280,11 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
                 <li key={entry.id} style={{ border: "1px solid var(--border-strong)", borderRadius: 6, padding: 10, overflowWrap: "anywhere" }}>
                   <strong>{entry.relative ?? (spanish ? "Registro ilegible" : "Unreadable record")}</strong>
                   <div style={{ color: "var(--muted)", fontSize: 12 }}>{entry.id}</div>
+                  {entry.group && <div style={{ color: "var(--muted)", fontSize: 12 }}>
+                    {spanish ? "Lote" : "Batch"}: <code>{entry.group.id}</code>
+                    {" · "}{spanish ? "Decisión" : "Decision"} {entry.group.ordinal}/{entry.group.proposed}
+                    {!entry.identity_bound && (spanish ? " · Registro provisional o antiguo" : " · Pending or legacy record")}
+                  </div>}
                   <div>{entry.status === "unverified"
                     ? (entry.operation === "create" ? (spanish ? "Creación" : "Creation")
                       : entry.operation === "delete" ? (spanish ? "Eliminación" : "Deletion")
