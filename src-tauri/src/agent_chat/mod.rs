@@ -583,6 +583,11 @@ pub fn save_session_in(dir: &Path, session: &AgentSession) -> Result<(), String>
     }
     tmp.write_all(&json).and_then(|_| tmp.as_file().sync_all()).map_err(|_| "Session write failed")?;
     tmp.persist(&p).map_err(|_| "Session replacement failed")?;
+    // The file contents are synced above; on Unix also persist the directory
+    // entry created by the atomic rename.
+    #[cfg(unix)]
+    fs::File::open(dir).and_then(|directory| directory.sync_all())
+        .map_err(|_| "Session replaced, but directory durability could not be confirmed")?;
     Ok(())
 }
 
