@@ -187,6 +187,24 @@ fn scalar_width(ty: u32) -> Option<u64> {
     }
 }
 
+/// Resolve a bounded, ordered shard set using the same naming rules as model loading.
+pub(super) fn expert_shard_paths(path: &Path) -> Option<Vec<std::path::PathBuf>> {
+    let name = path.file_name()?.to_str()?;
+    let Some((prefix, index, count)) = crate::models::split_gguf_name(name) else {
+        return Some(vec![path.to_path_buf()]);
+    };
+    if count == 0 || count > 256 || index == 0 || index > count { return None; }
+    let ext = path.extension()?.to_str()?;
+    let mut paths = Vec::new();
+    for i in 1..=count {
+        let shard = path.with_file_name(format!("{prefix}-{i:05}-of-{count:05}.{ext}"));
+        let metadata = std::fs::metadata(&shard).ok()?;
+        if !metadata.is_file() || metadata.len() == 0 { return None; }
+        paths.push(shard);
+    }
+    Some(paths)
+}
+
 pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
     let file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
