@@ -448,6 +448,19 @@ pub async fn dispatch_rpc(
             Ok(json!(state.downloads.cancel(&repo_id, &filename)))
         }
         "list_active_model_downloads" => Ok(json!(state.downloads.list_active())),
+        "model_partial_stats" => {
+            let stats = tokio::task::spawn_blocking(|| crate::models::manage_model_partials(None))
+                .await.map_err(|e| e.to_string())??;
+            Ok(json!(stats))
+        }
+        "clear_model_partials" => {
+            let expected: crate::models::PartialDownloadStats = serde_json::from_value(
+                args.get("expected").cloned().unwrap_or(Value::Null)
+            ).map_err(|e| e.to_string())?;
+            let stats = tokio::task::spawn_blocking(move || crate::models::manage_model_partials(Some(expected)))
+                .await.map_err(|e| e.to_string())??;
+            Ok(json!(stats))
+        }
         "delete_local_model" => {
             let model_path = get_str(&args, &["path", "modelPath", "model_path"]);
             let _operation = crate::MODEL_FILE_OPERATIONS.try_write()

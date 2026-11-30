@@ -279,6 +279,7 @@ export function ModelsModal({
     initialTab ?? "local"
   );
   const [localModels, setLocalModels] = useState<LocalModelFile[]>([]);
+  const [clearingPartials, setClearingPartials] = useState(false);
   const [cloudProviders, setCloudProviders] = useState<CloudProviderConfig[]>([]);
   const [savingCloud, setSavingCloud] = useState(false);
   const [fetchingProviderId, setFetchingProviderId] = useState<string | null>(null);
@@ -599,6 +600,28 @@ export function ModelsModal({
   };
 
   const enabledCloudCount = cloudProviders.filter((p) => p.enabled).length;
+
+  const handleClearPartials = async () => {
+    setClearingPartials(true);
+    setError(null);
+    try {
+      const stats = await invoke<{ files: number; bytes: number }>("model_partial_stats");
+      if (stats.files === 0) {
+        onNotice(locale === "es" ? "No hay descargas parciales guardadas." : "No saved partial downloads.");
+        return;
+      }
+      const confirmed = window.confirm(locale === "es"
+        ? `¿Descartar todas las descargas parciales (${stats.files} archivos, ${formatBytes(stats.bytes)})? No se eliminarán modelos completos, pero perderás el progreso guardado.`
+        : `Discard all saved partial downloads (${stats.files} files, ${formatBytes(stats.bytes)})? Complete models will not be deleted, but saved progress will be lost.`);
+      if (!confirmed) return;
+      const removed = await invoke<{ files: number; bytes: number }>("clear_model_partials", { expected: stats });
+      onNotice(locale === "es" ? `Liberados ${formatBytes(removed.bytes)} de descargas parciales.` : `Freed ${formatBytes(removed.bytes)} of partial downloads.`);
+    } catch (err) {
+      setError(typeof err === "string" ? err : String(err));
+    } finally {
+      setClearingPartials(false);
+    }
+  };
 
   const handleDeleteLocalModel = async (file: LocalModelFile) => {
     if (
@@ -1049,6 +1072,10 @@ export function ModelsModal({
           })() : hubTab === "local" ? (
             <div className="hub-local-view">
               <div className="hub-toolbar local-model-toolbar">
+                <button type="button" className="btn-secondary" disabled={clearingPartials} onClick={() => void handleClearPartials()}>
+                  <Trash2 size={14} />
+                  <span>{locale === "es" ? "Limpiar parciales" : "Clear partials"}</span>
+                </button>
                 <div className="hub-search-box">
                   <Search size={14} className="hub-search-icon" />
                   <input

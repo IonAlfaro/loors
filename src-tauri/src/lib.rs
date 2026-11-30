@@ -265,6 +265,18 @@ fn list_active_model_downloads(
     downloads.list_active()
 }
 
+#[tauri::command]
+async fn model_partial_stats() -> Result<models::PartialDownloadStats, String> {
+    tokio::task::spawn_blocking(|| models::manage_model_partials(None))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn clear_model_partials(expected: models::PartialDownloadStats) -> Result<models::PartialDownloadStats, String> {
+    tokio::task::spawn_blocking(move || models::manage_model_partials(Some(expected)))
+        .await.map_err(|e| e.to_string())?
+}
+
 fn local_model_roots() -> Vec<PathBuf> {
     let mut candidate_roots: Vec<PathBuf> = Vec::new();
     if let Some(home) = dirs::home_dir() {
@@ -1346,6 +1358,8 @@ pub fn run() {
             download_hf_model,
             cancel_model_download,
             list_active_model_downloads,
+            model_partial_stats,
+            clear_model_partials,
             list_saved_workflows,
             save_workflow_to_library,
             load_workflow_from_library,

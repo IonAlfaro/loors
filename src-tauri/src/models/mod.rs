@@ -726,6 +726,89 @@ async fn resume_gguf_response(
 }
 
 // Only immutable objects with a known digest can be retained across sessions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartialDownloadStats {
+    pub files: u64,
+    pub bytes: u64,
+}
+
+fn is_persistent_partial(name: &str) -> bool {
+    name.strip_prefix(".gguf-resume-").and_then(|s| s.strip_suffix(".part"))
+        .is_some_and(|key| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn collect_persistent_partials(root: &std::path::Path) -> Result<Vec<(PathBuf, u64)>, String> {
+    let mut result = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let kind = entry.file_type().map_err(|e| e.to_string())?;
+            let path = entry.path();
+            if kind.is_symlink() { continue; }
+            if kind.is_dir() {
+                let canonical = fs::canonicalize(&path).map_err(|e| e.to_string())?;
+                if canonical.starts_with(root) && canonical == path {
+                    pending.push(path);
+                }
+                continue;
+            }
+            if !kind.is_file() || !entry.file_name().to_str().is_some_and(is_persistent_partial) {
+                continue;
+            }
+            let relative = path.strip_prefix(root).map_err(|_| "Invalid partial path")?;
+            let mut parts = relative.components();
+            if parts.next().is_none() || parts.next().is_none() { continue; }
+            let Some(revision) = parts.next().and_then(|c| c.as_os_str().to_str().map(str::to_owned)) else { continue; };
+            if revision.len() != 40 || !revision.bytes().all(|b| b.is_ascii_hexdigit())
+                || parts.next().is_none() { continue; }
+            let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            if meta.is_file() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if meta.nlink() != 1 { continue; }
+                }
+                result.push((path, meta.len()));
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn partial_stats(entries: &[(PathBuf, u64)]) -> Result<PartialDownloadStats, String> {
+    let bytes = entries.iter().try_fold(0u64, |sum, (_, size)| sum.checked_add(*size))
+        .ok_or("Partial download size overflow")?;
+    Ok(PartialDownloadStats { files: entries.len() as u64, bytes })
+}
+
+pub(crate) fn manage_model_partials(expected: Option<PartialDownloadStats>) -> Result<PartialDownloadStats, String> {
+    // Exclusive in-process and filesystem locks for cleanup; preview may run
+    // concurrently with downloads, but the count and size are rechecked on deletion.
+    let _operation = if expected.is_some() {
+        Some(crate::MODEL_FILE_OPERATIONS.try_write()
+            .map_err(|_| "Cannot clear partial downloads while model operations are active")?)
+    } else { None };
+    let _filesystem = lock_model_operations(expected.is_some())?;
+    let root = fs::canonicalize(models_dir()).map_err(|e| e.to_string())?;
+    let entries = collect_persistent_partials(&root)?;
+    let stats = partial_stats(&entries)?;
+    if let Some(expected) = expected {
+        if stats != expected {
+            return Err("Partial downloads changed; review the updated totals and confirm again".into());
+        }
+        let mut removed = 0u64;
+        for (path, _) in entries {
+            if !fs::symlink_metadata(&path).map_err(|e| e.to_string())?.is_file() {
+                return Err(format!("Partial file changed after {removed} removals"));
+            }
+            fs::remove_file(&path).map_err(|e| format!("Partial cleanup stopped after {removed} removals: {e}"))?;
+            removed += 1;
+        }
+    }
+    Ok(stats)
+}
+
 fn persistent_partial_path(destination: &std::path::Path, hash: &str) -> PathBuf {
     let identity = format!("{}:{}", destination.file_name().unwrap_or_default().to_string_lossy(), hash.to_ascii_lowercase());
     let key = format!("{:x}", Sha256::digest(identity.as_bytes()));
@@ -1267,6 +1350,22 @@ where
 #[cfg(test)]
 mod split_gguf_tests {
     use super::*;
+
+    #[test]
+    fn partial_cleanup_selects_only_managed_resume_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let revision = root.join("owner/repo").join("a".repeat(40));
+        fs::create_dir_all(&revision).unwrap();
+        let partial = revision.join(format!(".gguf-resume-{}.part", "b".repeat(64)));
+        fs::write(&partial, b"abc").unwrap();
+        fs::write(revision.join("model.gguf"), b"abcd").unwrap();
+        fs::write(revision.join("unrelated.part"), b"x").unwrap();
+        fs::write(root.join(format!(".gguf-resume-{}.part", "b".repeat(64))), b"x").unwrap();
+        let found = collect_persistent_partials(&root).unwrap();
+        assert_eq!(found, vec![(partial, 3)]);
+        assert_eq!(partial_stats(&found).unwrap(), PartialDownloadStats { files: 1, bytes: 3 });
+    }
 
     #[tokio::test]
     async fn persistent_staging_reopens_and_hashes_saved_bytes() {
