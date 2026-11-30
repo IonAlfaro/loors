@@ -1,7 +1,7 @@
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,7 +50,11 @@ pub struct ModelDownloadManager {
 
 impl ModelDownloadManager {
     pub fn key(repo_id: &str, filename: &str) -> String {
-        format!("{repo_id}::{filename}")
+        if let Some((prefix, _, count)) = split_gguf_name(filename) {
+            format!("{repo_id}::{prefix}-00001-of-{count:05}.gguf")
+        } else {
+            format!("{repo_id}::{filename}")
+        }
     }
 
     pub fn register(&self, repo_id: &str, filename: &str) -> Result<Arc<AtomicBool>, String> {
@@ -151,6 +155,28 @@ pub fn models_dir() -> PathBuf {
         .join("models")
 }
 
+fn hf_destination(repo_id: &str, filename: &str) -> Result<PathBuf, String> {
+    fn valid_component(s: &str) -> bool {
+        !s.is_empty() && s != "." && s != ".."
+            && !s.ends_with('.') && !s.ends_with(' ')
+            && !s.chars().any(|c| c.is_control() || matches!(c, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '#' | '%'))
+            && !matches!(s.split('.').next().unwrap_or("").to_ascii_uppercase().as_str(),
+                "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9")
+    }
+    let repo: Vec<_> = repo_id.split('/').collect();
+    if repo.len() != 2 || !repo.iter().all(|s| valid_component(s) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))) {
+        return Err("Invalid Hugging Face repository ID".into());
+    }
+    if !filename.to_ascii_lowercase().ends_with(".gguf") || !filename.split('/').all(valid_component) {
+        return Err("Invalid GGUF filename".into());
+    }
+    let mut path = models_dir();
+    for component in repo.into_iter().chain(filename.split('/')) {
+        path.push(component);
+    }
+    Ok(path)
+}
+
 pub async fn search_hf_models(query: &str, sort: Option<&str>) -> Result<Vec<HfModelRepo>, String> {
     let client = reqwest::Client::builder()
         .user_agent("loors-studio/0.1")
@@ -205,6 +231,7 @@ async fn list_hf_raw_gguf_files(repo_id: &str) -> Result<Vec<HfGgufFile>, String
         .build()
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
 
+    hf_destination(repo_id, "validation.gguf")?;
     let mut url = reqwest::Url::parse(&format!("https://huggingface.co/api/models/{repo_id}/tree/main"))
         .map_err(|e| format!("Invalid Hugging Face repository URL: {e}"))?;
     url.query_pairs_mut().append_pair("recursive", "true");
@@ -339,6 +366,7 @@ pub async fn download_hf_model_cancellable<F>(
 where
     F: Fn(ModelDownloadEvent) + Send + Sync,
 {
+    hf_destination(repo_id, filename)?;
     if let Some((prefix, _, count)) = split_gguf_name(filename) {
         let group = complete_gguf_groups(list_hf_raw_gguf_files(repo_id).await?)
             .into_iter().find(|g| split_gguf_name(&g[0].filename)
@@ -392,13 +420,13 @@ async fn download_single_gguf<F>(
 where
     F: Fn(ModelDownloadEvent) + Send + Sync,
 {
-    let dest_dir = models_dir();
-    fs::create_dir_all(&dest_dir)
+    let final_path = hf_destination(repo_id, filename)?;
+    let dest_dir = final_path.parent().ok_or("Invalid GGUF destination")?;
+    fs::create_dir_all(dest_dir)
         .map_err(|e| format!("No se pudo crear carpeta de modelos: {e}"))?;
-
-    let safe_file = filename.replace('/', "_").replace('\\', "_");
-    let final_path = dest_dir.join(&safe_file);
-    let part_path = dest_dir.join(format!("{safe_file}.part"));
+    let mut part_name = final_path.as_os_str().to_os_string();
+    part_name.push(".part");
+    let part_path = PathBuf::from(part_name);
 
     let url = format!("https://huggingface.co/{repo_id}/resolve/main/{filename}");
     on_progress(ModelDownloadEvent {
@@ -473,7 +501,7 @@ where
     if let (Some(expected), Some(actual)) = (expected_size, resp.content_length()) {
         if expected != actual { return Err("GGUF response length differs from repository metadata".into()); }
     }
-    let mut file = File::create(&part_path)
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&part_path)
         .map_err(|e| format!("No se pudo crear archivo temporal: {e}"))?;
     let mut stream = resp.bytes_stream();
     let mut downloaded: u64 = 0;
