@@ -1620,6 +1620,8 @@ struct RuntimeCapabilities {
     auto_gpu_layers: bool,
     fit: bool,
     mtp: bool,
+    cpu_moe: bool,
+    n_cpu_moe: bool,
 }
 
 // Keep eligibility independent of process startup so incompatible combinations
@@ -1644,6 +1646,8 @@ fn parse_runtime_capabilities(help: &str) -> RuntimeCapabilities {
                 .any(|word| word.trim_end_matches(',') == flag);
             caps.unified_context |= has_flag("--kv-unified");
             caps.fit |= has_flag("--fit");
+            caps.cpu_moe |= has_flag("--cpu-moe");
+            caps.n_cpu_moe |= has_flag("--n-cpu-moe");
             spec_option = has_flag("--spec-type");
             gpu_option = has_flag("--n-gpu-layers") || has_flag("--gpu-layers") || has_flag("-ngl");
             mentions_auto = false;
@@ -1839,6 +1843,20 @@ mod tests {
         model.nextn_predict_layers = Some(1);
         model.architecture = "llama".into();
         assert!(!mtp_eligible(&caps, &model, None, false));
+    }
+
+    #[test]
+    fn moe_capabilities_distinguish_full_and_partial_offload() {
+        let caps = parse_runtime_capabilities("-cmoe, --cpu-moe\n-ncmoe, --n-cpu-moe N");
+        assert!(caps.cpu_moe && caps.n_cpu_moe);
+        let full = parse_runtime_capabilities("--cpu-moe");
+        assert!(full.cpu_moe && !full.n_cpu_moe);
+        let partial = parse_runtime_capabilities("--n-cpu-moe N");
+        assert!(!partial.cpu_moe && partial.n_cpu_moe);
+        let unrelated = parse_runtime_capabilities("--cpu-moe-other\n--other --n-cpu-moe-description");
+        assert!(!unrelated.cpu_moe && !unrelated.n_cpu_moe);
+        let legacy = parse_runtime_capabilities("--other N\n    mentions --cpu-moe and --n-cpu-moe");
+        assert!(!legacy.cpu_moe && !legacy.n_cpu_moe);
     }
 
     #[test]
