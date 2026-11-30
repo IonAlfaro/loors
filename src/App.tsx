@@ -126,7 +126,7 @@ function parseRecoveryListing(value: unknown): { inventory: RecoveryInventory; e
   return { inventory, entries };
 }
 
-type RecoveryFileState = "original_intact" | "replacement_present" | "needs_review" | "project_mismatch" | "unavailable" | "restored" | "cancelled";
+type RecoveryFileState = "original_intact" | "replacement_present" | "needs_review" | "project_mismatch" | "unavailable" | "restored" | "cancelled" | "discarded";
 
 function recoveryFileMessage(state: RecoveryFileState, spanish: boolean): string {
   switch (state) {
@@ -136,7 +136,8 @@ function recoveryFileMessage(state: RecoveryFileState, spanish: boolean): string
     case "project_mismatch": return spanish ? "La carpeta seleccionada no corresponde al proyecto del registro." : "The selected folder does not match the recorded project.";
     case "unavailable": return spanish ? "No se puede leer o verificar el archivo actual." : "The current file cannot be read or verified.";
     case "restored": return spanish ? "Contenido original restaurado. Se conserva una nueva copia cifrada." : "Original contents restored. A new encrypted undo record is retained.";
-    case "cancelled": return spanish ? "Restauración cancelada." : "Restoration cancelled.";
+    case "cancelled": return spanish ? "Operación cancelada." : "Operation cancelled.";
+    case "discarded": return spanish ? "Copia de recuperación eliminada." : "Recovery backup deleted.";
   }
 }
 
@@ -146,35 +147,45 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
   const [loading, setLoading] = useState(true);
   const [refresh, setRefresh] = useState(0);
   const [checking, setChecking] = useState<string | null>(null);
-  const [restoring, setRestoring] = useState(false);
+  const [action, setAction] = useState<"inspect" | "restore" | "discard">("inspect");
   const [results, setResults] = useState<Record<string, RecoveryFileState | "error">>({});
   const checkingRef = useRef(false);
 
-  const inspectRecord = async (id: string, restore = false) => {
+  const inspectRecord = async (id: string, operation: "inspect" | "restore" | "discard" = "inspect") => {
     if (checkingRef.current) return;
     checkingRef.current = true;
     setChecking(id);
-    setRestoring(restore);
+    setAction(operation);
     setResults((old) => {
       const next = { ...old };
       delete next[id];
       return next;
     });
     try {
-      const result = await invoke<unknown>(restore ? "restore_appcontainer_recovery" : "inspect_appcontainer_recovery", { id });
+      const command = operation === "restore" ? "restore_appcontainer_recovery"
+        : operation === "discard" ? "discard_appcontainer_recovery" : "inspect_appcontainer_recovery";
+      const result = await invoke<unknown>(command, { id });
       if (result === null) return;
       if (result !== "original_intact" && result !== "replacement_present" &&
           result !== "needs_review" && result !== "project_mismatch" && result !== "unavailable" &&
-          !(restore && (result === "restored" || result === "cancelled"))) {
+          !(operation === "restore" && result === "restored") &&
+          !(operation === "discard" && result === "discarded") &&
+          !(operation !== "inspect" && result === "cancelled")) {
         throw new Error("Invalid recovery state");
       }
       setResults((old) => ({ ...old, [id]: result }));
+      if (result === "discarded") {
+        setListing((old) => old ? {
+          inventory: { ...old.inventory, valid: Math.max(0, old.inventory.valid - 1) },
+          entries: old.entries.filter((entry) => entry.id !== id),
+        } : old);
+      }
     } catch {
       setResults((old) => ({ ...old, [id]: "error" }));
     } finally {
       checkingRef.current = false;
       setChecking(null);
-      setRestoring(false);
+      setAction("inspect");
     }
   };
 
@@ -204,6 +215,7 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
             : "Select the original project folder to check the file. Only a verified replacement can be restored, with additional native confirmation. Conflicting edits are not overwritten."}</p>
           {loading && <p role="status">{spanish ? "Comprobando registros…" : "Checking records…"}</p>}
           {failed && <p role="alert">{spanish ? "No se pudieron leer los registros." : "Could not read recovery records."}</p>}
+          {Object.values(results).includes("discarded") && <p role="status">{spanish ? "Se ha eliminado la copia seleccionada, sin modificar el proyecto." : "The selected backup was deleted without modifying the project."}</p>}
           {listing?.inventory.incomplete && <p role="alert">{spanish ? "Listado incompleto. Pueden existir más registros." : "Incomplete listing. More records may exist."}</p>}
           {listing && listing.entries.length === 0 && !listing.inventory.incomplete && (
             <p>{spanish ? "No hay registros." : "No recovery records found."}</p>
@@ -220,17 +232,26 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
                   {entry.status === "unverified" && (
                     <button type="button" className="btn-secondary" style={{ marginTop: 8 }} disabled={checking !== null || loading}
                       onClick={() => void inspectRecord(entry.id)}>
-                      {checking === entry.id && !restoring
+                      {checking === entry.id && action === "inspect"
                         ? (spanish ? "Comprobando…" : "Checking…")
                         : (spanish ? "Comprobar archivo" : "Check file")}
                     </button>
                   )}
-                  {(results[entry.id] === "replacement_present" || (checking === entry.id && restoring)) && (
+                  {(results[entry.id] === "replacement_present" || (checking === entry.id && action === "restore")) && (
                     <button type="button" className="btn-secondary" style={{ marginTop: 8, marginInlineStart: 8 }}
-                      disabled={checking !== null || loading} onClick={() => void inspectRecord(entry.id, true)}>
-                      {checking === entry.id && restoring
+                      disabled={checking !== null || loading} onClick={() => void inspectRecord(entry.id, "restore")}>
+                      {checking === entry.id && action === "restore"
                         ? (spanish ? "Restaurando…" : "Restoring…")
                         : (spanish ? "Restaurar original" : "Restore original")}
+                    </button>
+                  )}
+                  {(results[entry.id] === "original_intact" || results[entry.id] === "replacement_present" ||
+                    results[entry.id] === "restored" || (checking === entry.id && action === "discard")) && (
+                    <button type="button" className="btn-secondary" style={{ marginTop: 8, marginInlineStart: 8 }}
+                      disabled={checking !== null || loading} onClick={() => void inspectRecord(entry.id, "discard")}>
+                      {checking === entry.id && action === "discard"
+                        ? (spanish ? "Eliminando…" : "Deleting…")
+                        : (spanish ? "Eliminar copia" : "Delete backup")}
                     </button>
                   )}
                   {results[entry.id] && (
