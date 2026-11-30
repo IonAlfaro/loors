@@ -240,9 +240,16 @@ fn likely_shared_memory(cpu: &str, gpus: &[GpuInfo], os: &str, arch: &str) -> bo
     let cpu = cpu.to_ascii_lowercase();
     gpus.iter().any(|gpu| {
         let name = gpu.name.to_ascii_lowercase();
-        gpu.vendor.eq_ignore_ascii_case("amd") &&
-            (cpu.contains("ryzen ai max") || name.contains("strix halo")
-             || ["radeon 8060s", "radeon 8050s", "radeon 8040s"].iter().any(|hint| name.contains(*hint)))
+        let amd = gpu.vendor.eq_ignore_ascii_case("amd");
+        let intel = gpu.vendor.eq_ignore_ascii_case("intel");
+        (amd && (cpu.contains("ryzen ai max") || name.contains("strix halo")
+             || ["radeon 8060s", "radeon 8050s", "radeon 8040s", "radeon 780m",
+                 "radeon 760m", "radeon 740m", "radeon 890m", "radeon 880m",
+                 "radeon 860m", "radeon 840m", "radeon 680m", "radeon 660m"]
+                 .iter().any(|hint| name.contains(*hint))))
+            || (intel && ["uhd graphics", "hd graphics", "iris xe graphics", "iris plus graphics", "iris pro graphics"]
+                .iter().any(|hint| name.contains(*hint)) && !name.contains("iris xe max"))
+            || ((amd || intel) && name.contains("integrated"))
     })
 }
 
@@ -734,5 +741,11 @@ mod memory_tests {
         assert!(!likely_shared_memory("AMD Ryzen 5 2600", &[amd], "linux", "x86_64"));
         assert!(likely_shared_memory("Apple", &[], "macos", "aarch64"));
         assert!(!likely_shared_memory("Intel", &[], "macos", "x86_64"));
+        let intel = |name: &str| GpuInfo { name: name.into(), vendor: "Intel".into(), vram_mb: None };
+        assert!(likely_shared_memory("Intel Core", &[intel("Intel UHD Graphics 770")], "windows", "x86_64"));
+        assert!(!likely_shared_memory("Intel Core", &[intel("Intel Arc A770")], "windows", "x86_64"));
+        assert!(!likely_shared_memory("Intel Core", &[intel("Intel Iris Xe MAX Graphics")], "windows", "x86_64"));
+        let apu = GpuInfo { name: "AMD Radeon 780M".into(), vendor: "AMD".into(), vram_mb: None };
+        assert!(likely_shared_memory("AMD Ryzen 7", &[apu], "linux", "x86_64"));
     }
 }
