@@ -64,20 +64,9 @@ pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<
     let mut map = registry().lock().map_err(|_| "Background registry unavailable")?;
     map.retain(|_, rec| rec.running.load(Ordering::SeqCst) || rec.started_at.elapsed() < Duration::from_secs(3600));
     if map.len() >= 32 { return Err("Background task limit reached".into()); }
-    let mut cmd = if cfg!(target_os = "windows") {
-        let mut c = Command::new("powershell");
-        c.args(["-NoProfile", "-NonInteractive", "-Command", trimmed]);
-        #[cfg(target_os = "windows")]
-        c.creation_flags(0x0800_0000);
-        c
-    } else {
-        let mut c = Command::new("sh");
-        c.args(["-c", trimmed]);
-        c
-    };
-
-    super::commands::restrict_shell_environment(&mut cmd);
-    cmd.current_dir(&root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    
+    let mut cmd = super::commands::shell_command(&root, trimmed)?;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
     cmd.process_group(0);
 
