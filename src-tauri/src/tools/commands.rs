@@ -1850,6 +1850,72 @@ mod broker_workspace {
             Ok("restored")
         }
 
+        // Version 2 recovery is deliberately separate from the legacy IPC
+        // restore path. A trusted reviewer must approve the exact inverse
+        // operation, including the bytes to create or remove.
+        pub(in super::super) fn restore_lifecycle_recovery(
+            directory: &Path, id: &str, selected_project: &Path,
+            confirm: impl FnOnce(&Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+        ) -> io::Result<&'static str> {
+            if !selected_project.is_absolute() { return Err(invalid()); }
+            let (recovery, _directory, _journal, record) = open_recovery_record(directory, id, false)?;
+            if record.version != 2 { return Ok("unavailable"); }
+            let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
+            super::super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
+            if root.as_os_str() != std::ffi::OsStr::new(&record.project) {
+                return Ok("project_mismatch");
+            }
+            if root.starts_with(&recovery) || recovery.starts_with(&root) { return Err(invalid()); }
+            let pinned_root = open_checked(&root, true)?;
+            // Keep the approved parent chain pinned through confirmation and
+            // mutation. Missing parents and reparse points are not absence.
+            let mut path = root.clone();
+            let mut parents = Vec::new();
+            let mut parts = record.relative.split('/').peekable();
+            while let Some(part) = parts.next() {
+                path.push(part);
+                if parts.peek().is_some() {
+                    match open_checked(&path, true) {
+                        Ok(handle) => parents.push(handle),
+                        Err(_) => return Ok("unavailable"),
+                    }
+                }
+            }
+            let snapshot = match read_lifecycle_root(&root, &[record.relative.as_str()], true) {
+                Ok(snapshot) => snapshot,
+                Err(_) => return Ok("unavailable"),
+            };
+            let current = snapshot.state(&record.relative).ok_or_else(invalid)?;
+            match record.classify_state(current)? {
+                RecoveryState::OriginalIntact => return Ok("original_intact"),
+                RecoveryState::NeedsReview => return Ok("needs_review"),
+                RecoveryState::ReplacementPresent => (),
+            }
+            let original = record.original_state()?;
+            let operation = if record.original_absent { "delete" } else { "create" };
+            if !confirm(&path, operation, current, original.as_deref()) {
+                return Ok("cancelled");
+            }
+            let change = if record.original_absent {
+                LifecycleChange::Delete {
+                    relative: record.relative.clone(),
+                    original_sha256: record.replacement_sha256,
+                }
+            } else {
+                LifecycleChange::Create {
+                    relative: record.relative.clone(),
+                    bytes: original.ok_or_else(invalid)?,
+                }
+            };
+            // The same writer used for forward operations rechecks the
+            // approved snapshot under exclusive handles (or CREATE_NEW),
+            // rejects unsupported metadata on deletion, and persists the
+            // inverse journal before mutation. Keep the original journal too.
+            apply_lifecycle(&root, &pinned_root, &recovery, &snapshot, &change)?;
+            drop(parents);
+            Ok("restored")
+        }
+
         // Delete only the verified journal object, never a project file.
         // The live project file remains open without write/delete sharing
         // until deletion is marked on the original journal handle.
@@ -2122,6 +2188,14 @@ mod broker_workspace {
     pub(crate) fn restore(directory: &Path, id: &str, project: &Path,
         confirm: impl FnOnce(&Path) -> bool) -> io::Result<&'static str> {
         source::restore_recovery(directory, id, project, confirm)
+    }
+
+    #[cfg(windows)]
+    #[allow(dead_code)]
+    pub(crate) fn restore_lifecycle(directory: &Path, id: &str, project: &Path,
+        confirm: impl FnOnce(&Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+    ) -> io::Result<&'static str> {
+        source::restore_lifecycle_recovery(directory, id, project, confirm)
     }
 
     #[cfg(windows)]
@@ -2664,6 +2738,78 @@ mod broker_workspace {
             assert!(path.exists());
             assert_eq!(scan_recovery(&recovery).valid, 2);
             assert_eq!(restore(&recovery, id, &project, |_| panic!("already restored")).unwrap(), "original_intact");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn lifecycle_restore_deleted_file_never_overwrites_a_new_file() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let target = root.join("a.txt");
+            let record = RecoveryRecord::new_lifecycle(&root, "a.txt", Some(b"old"), None).unwrap();
+            let journal_path = journal::persist(&recovery, &record).unwrap();
+            let id = journal_path.file_name().unwrap().to_str().unwrap();
+            assert_eq!(restore(&recovery, id, &root, |_| panic!("legacy restore")).unwrap(), "unavailable");
+            assert_eq!(restore_lifecycle(&recovery, id, &root, |path, op, before, after| {
+                assert_eq!(path, target.as_path());
+                assert_eq!(op, "create");
+                assert_eq!(before, None);
+                assert_eq!(after, Some(&b"old"[..]));
+                false
+            }).unwrap(), "cancelled");
+            assert!(!target.exists());
+            assert!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| {
+                std::fs::write(&target, b"user file").unwrap();
+                true
+            }).is_err());
+            assert_eq!(std::fs::read(&target).unwrap(), b"user file");
+            assert_eq!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| panic!("conflict")).unwrap(), "needs_review");
+            std::fs::remove_file(&target).unwrap();
+            assert_eq!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| true).unwrap(), "restored");
+            assert_eq!(std::fs::read(&target).unwrap(), b"old");
+            assert!(journal_path.exists());
+            assert_eq!(scan_recovery(&recovery).valid, 2);
+            assert_eq!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| panic!("already restored")).unwrap(), "original_intact");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn lifecycle_undo_empty_creation_preserves_edits_and_records_inverse() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let target = root.join("empty.txt");
+            let record = RecoveryRecord::new_lifecycle(&root, "empty.txt", None, Some(b"")).unwrap();
+            let journal_path = journal::persist(&recovery, &record).unwrap();
+            let id = journal_path.file_name().unwrap().to_str().unwrap();
+            std::fs::write(&target, b"").unwrap();
+            assert_eq!(restore_lifecycle(&recovery, id, &root, |path, op, before, after| {
+                assert_eq!(path, target.as_path());
+                assert_eq!(op, "delete");
+                assert_eq!(before, Some(&b""[..]));
+                assert_eq!(after, None);
+                false
+            }).unwrap(), "cancelled");
+            assert!(target.is_file());
+            assert!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| {
+                std::fs::write(&target, b"user edit").unwrap();
+                true
+            }).is_err());
+            assert_eq!(std::fs::read(&target).unwrap(), b"user edit");
+            assert_eq!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| panic!("conflict")).unwrap(), "needs_review");
+            std::fs::write(&target, b"").unwrap();
+            assert_eq!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| true).unwrap(), "restored");
+            assert!(!target.exists());
+            assert_eq!(scan_recovery(&recovery).valid, 2);
+            assert!(journal_path.exists());
+            assert_eq!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| panic!("already restored")).unwrap(), "original_intact");
         }
 
         #[cfg(windows)]
