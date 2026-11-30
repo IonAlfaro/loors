@@ -5888,13 +5888,14 @@ mod windows_appcontainer {
         Proposals(super::AppContainerCommandResult, Vec<super::broker_workspace::ProposedReplacement>),
     }
 
-    fn decode_supervised_reply(operation: BrokerOperation, reply: &[u8],
-        original: Option<&[super::broker_workspace::ApprovedFile<'_>]>) -> io::Result<BrokerReply> {
-        if operation != BrokerOperation::ExecuteAndPropose || reply == b"{\"version\":1,\"ok\":false}\n" {
-            return decode_broker_reply(operation, reply);
-        }
-        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid broker proposal response");
-        if reply.len() < 24 || reply.len() > MAX_PROPOSAL_REPLY { return Err(invalid()); }
+    // Proposal and lifecycle replies share one bounded execution frame
+    // followed by exactly one length-prefixed manifest. Validate the
+    // envelope once, before interpreting either manifest format.
+    fn decode_change_envelope(reply: &[u8], max_manifest: usize)
+        -> io::Result<(super::AppContainerCommandResult, &[u8])> {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid broker change response");
+        let maximum = MAX_EXEC_REPLY.checked_add(4).and_then(|n| n.checked_add(max_manifest)).ok_or_else(invalid)?;
+        if reply.len() < 24 || reply.len() > maximum { return Err(invalid()); }
         let out = u32::from_le_bytes(reply[12..16].try_into().map_err(|_| invalid())?) as usize;
         let err = u32::from_le_bytes(reply[16..20].try_into().map_err(|_| invalid())?) as usize;
         if out > CAPTURE_LIMIT || err > CAPTURE_LIMIT { return Err(invalid()); }
@@ -5904,31 +5905,28 @@ mod windows_appcontainer {
             else { return Err(invalid()); };
         if output.exit_code != 0 { return Err(invalid()); }
         let length = u32::from_le_bytes(reply[end..end+4].try_into().map_err(|_| invalid())?) as usize;
-        if length > super::broker_workspace::MAX_WIRE_BYTES || reply.len() - end - 4 != length {
+        if length == 0 || length > max_manifest || reply.len() - end - 4 != length {
             return Err(invalid());
         }
-        let proposals = super::broker_workspace::proposals_from_wire(original.ok_or_else(invalid)?, &reply[end+4..])?;
+        Ok((output, &reply[end+4..]))
+    }
+
+    fn decode_supervised_reply(operation: BrokerOperation, reply: &[u8],
+        original: Option<&[super::broker_workspace::ApprovedFile<'_>]>) -> io::Result<BrokerReply> {
+        if operation != BrokerOperation::ExecuteAndPropose || reply == b"{\"version\":1,\"ok\":false}\n" {
+            return decode_broker_reply(operation, reply);
+        }
+        let (output, manifest) = decode_change_envelope(reply, super::broker_workspace::MAX_WIRE_BYTES)?;
+        let original = original.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Missing original manifest"))?;
+        let proposals = super::broker_workspace::proposals_from_wire(original, manifest)?;
         Ok(BrokerReply::Proposals(output, proposals))
     }
 
     fn decode_lifecycle_reply(original: &super::broker_workspace::LifecycleSnapshot,
         reply: &[u8]) -> io::Result<BrokerReply> {
         if reply == b"{\"version\":1,\"ok\":false}\n" { return Ok(BrokerReply::Diagnostic(false)); }
-        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid lifecycle response");
-        if reply.len() < 24 || reply.len() > MAX_LIFECYCLE_REPLY { return Err(invalid()); }
-        let out = u32::from_le_bytes(reply[12..16].try_into().map_err(|_| invalid())?) as usize;
-        let err = u32::from_le_bytes(reply[16..20].try_into().map_err(|_| invalid())?) as usize;
-        if out > CAPTURE_LIMIT || err > CAPTURE_LIMIT { return Err(invalid()); }
-        let end = 20 + out + err;
-        if reply.len() < end + 4 { return Err(invalid()); }
-        let BrokerReply::Execution(output) = decode_broker_reply(BrokerOperation::ExecuteSnapshot, &reply[..end])?
-            else { return Err(invalid()); };
-        if output.exit_code != 0 { return Err(invalid()); }
-        let length = u32::from_le_bytes(reply[end..end+4].try_into().map_err(|_| invalid())?) as usize;
-        if length > super::broker_workspace::MAX_LIFECYCLE_BYTES || reply.len() - end - 4 != length {
-            return Err(invalid());
-        }
-        let after = super::broker_workspace::LifecycleSnapshot::decode(&reply[end+4..])?;
+        let (output, manifest) = decode_change_envelope(reply, super::broker_workspace::MAX_LIFECYCLE_BYTES)?;
+        let after = super::broker_workspace::LifecycleSnapshot::decode(manifest)?;
         Ok(BrokerReply::Lifecycle(output, original.changes(after)?))
     }
 
@@ -6444,10 +6442,26 @@ mod windows_appcontainer {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         };
+        // A successful primary exit is not proof that its descendants
+        // are gone. Keep the outer job open while querying termination.
+        // On cancellation of this future, kill-on-close remains the fallback.
+        drop(pipe);
+        use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+        unsafe { TerminateJobObject(job.0.as_raw_handle(), 1); }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let drained = loop {
+            match job_is_empty(&job) {
+                Ok(true) if process_has_exited(&process, 0) => break true,
+                Ok(_) if Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(25)).await,
+                _ => break false,
+            }
+        };
         drop(job);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !process_has_exited(&process, 0) && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+        if cancelled.load(Ordering::Acquire) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "AppContainer broker cancelled"));
+        }
+        if !drained {
+            return Err(io::Error::other("AppContainer broker job termination could not be verified"));
         }
         result
     }
@@ -7031,29 +7045,34 @@ mod windows_appcontainer {
         (unsafe { WaitForSingleObject(process.as_raw_handle(), timeout_ms) }) == WAIT_OBJECT_0
     }
 
+    fn job_is_empty(job: &super::WindowsJob) -> io::Result<bool> {
+        use windows_sys::Win32::System::JobObjects::{
+            JobObjectBasicAccountingInformation, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+            QueryInformationJobObject,
+        };
+        let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe { QueryInformationJobObject(job.0.as_raw_handle(), JobObjectBasicAccountingInformation,
+            (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+            std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32, null_mut()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(info.ActiveProcesses == 0)
+    }
+
     // Waiting for the primary process alone is insufficient: descendants
     // can still hold profile resources after their parent has exited.
     fn terminate_and_drain_job(job: &super::WindowsJob) -> bool {
         use std::time::{Duration, Instant};
-        use windows_sys::Win32::System::JobObjects::{
-            JobObjectBasicAccountingInformation, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-            QueryInformationJobObject, TerminateJobObject,
-        };
-        let handle = job.0.as_raw_handle();
+        use windows_sys::Win32::System::JobObjects::TerminateJobObject;
         // Even if termination reports an error, an already empty job is safe.
-        unsafe { TerminateJobObject(handle, 1); }
+        unsafe { TerminateJobObject(job.0.as_raw_handle(), 1); }
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
-            let ok = unsafe {
-                QueryInformationJobObject(handle, JobObjectBasicAccountingInformation,
-                    (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
-                    std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32, null_mut())
-            };
-            if ok == 0 { return false; }
-            if info.ActiveProcesses == 0 { return true; }
-            if Instant::now() >= deadline { return false; }
-            std::thread::sleep(Duration::from_millis(25));
+            match job_is_empty(job) {
+                Ok(true) => return true,
+                Ok(false) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+                _ => return false,
+            }
         }
     }
 
@@ -7480,6 +7499,39 @@ mod windows_appcontainer {
             assert!(broker_request_with_script(BrokerOperation::VerifySnapshot, Some(&files), Some(script)).is_err());
             for bad in ["", " ", "echo\0x"] { assert!(isolated_script_line(bad).is_err()); }
             assert!(isolated_script_line(&"x".repeat(MAX_SCRIPT_BYTES + 1)).is_err());
+        }
+
+        #[test]
+        fn change_envelope_requires_exact_nonempty_manifest_and_successful_exit() {
+            let output = CapturedOutput {
+                exit_code: 0, stdout: b"out".to_vec(), stderr: b"err".to_vec(),
+                stdout_truncated: false, stderr_truncated: false,
+            };
+            let mut reply = encode_execution_reply(&output).unwrap();
+            let offset = reply.len();
+            reply.extend_from_slice(&3u32.to_le_bytes());
+            reply.extend_from_slice(b"abc");
+            assert_eq!(decode_change_envelope(&reply, 3).unwrap().1, b"abc");
+            assert!(decode_change_envelope(&reply, 2).is_err());
+            for n in 0..reply.len() {
+                assert!(decode_change_envelope(&reply[..n], 3).is_err());
+            }
+            let mut trailing = reply.clone();
+            trailing.push(0);
+            assert!(decode_change_envelope(&trailing, 4).is_err());
+            let mut failed = reply.clone();
+            failed[8..12].copy_from_slice(&1u32.to_le_bytes());
+            assert!(decode_change_envelope(&failed, 3).is_err());
+            reply.truncate(offset);
+            reply.extend_from_slice(&0u32.to_le_bytes());
+            assert!(decode_change_envelope(&reply, 3).is_err());
+        }
+
+        #[test]
+        fn empty_outer_job_is_verified_before_release() {
+            let job = super::super::WindowsJob::new_broker_supervisor().unwrap();
+            assert!(job_is_empty(&job).unwrap());
+            assert!(terminate_and_drain_job(&job));
         }
 
         #[test]
