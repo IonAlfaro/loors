@@ -231,6 +231,26 @@ fn local_client() -> Result<&'static reqwest::Client, String> {
         .as_ref().map_err(Clone::clone)
 }
 
+const MAX_SSE_LINE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_GENERATED_BYTES: usize = 32 * 1024 * 1024;
+const MAX_TOOL_CALLS: usize = 64;
+
+fn append_sse_piece(buffer: &mut Vec<u8>, piece: &[u8]) -> Result<(), String> {
+    if piece.len() > MAX_SSE_LINE_BYTES.saturating_sub(buffer.len()) {
+        return Err("llama-server SSE line exceeds 2 MiB".into());
+    }
+    buffer.extend_from_slice(piece);
+    Ok(())
+}
+
+fn count_generated_bytes(total: &mut usize, bytes: usize) -> Result<(), String> {
+    if bytes > MAX_GENERATED_BYTES.saturating_sub(*total) {
+        return Err("llama-server generated output exceeds 32 MiB".into());
+    }
+    *total += bytes;
+    Ok(())
+}
+
 async fn bounded_http_error(mut response: reqwest::Response) -> String {
     const LIMIT: usize = 8192;
     let mut bytes = Vec::new();
@@ -821,9 +841,11 @@ impl LlamaCppManager {
         let mut full_content = String::new();
         let mut tool_acc: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
         let mut finish_reason: Option<String> = None;
+        let mut received_done = false;
+        let mut generated_bytes = 0usize;
         let (mut tokens_per_second, mut prefill_ms, mut generation_ms, mut prompt_tokens) = (None, None, None, None);
 
-        loop {
+        'stream: loop {
             if let Some(flag) = cancel {
                 if flag.load(std::sync::atomic::Ordering::SeqCst) {
                     return Err("__CANCELLED__".to_string());
@@ -845,22 +867,30 @@ impl LlamaCppManager {
                 break;
             };
             let chunk = chunk_res.map_err(|e| format!("Error leyendo stream de tokens: {e}"))?;
-            line_buf.extend_from_slice(&chunk);
-
-            while let Some(raw_line) = super::take_sse_line(&mut line_buf) {
-                let raw_line = raw_line.trim();
+            // Process one line at a time, even if a transport chunk contains
+            // many events. Never accumulate an unbounded unterminated line.
+            for piece in chunk.split_inclusive(|&byte| byte == b'\n') {
+                append_sse_piece(&mut line_buf, piece)?;
+                if !piece.ends_with(b"\n") { continue; }
+                let raw = std::mem::take(&mut line_buf);
+                let raw_line = std::str::from_utf8(&raw)
+                    .map_err(|_| "Invalid UTF-8 in llama-server SSE stream")?.trim();
 
                 let Some(data) = raw_line.strip_prefix("data:") else {
                     continue;
                 };
                 let data = data.trim();
-                if data.is_empty() || data == "[DONE]" {
-                    continue;
+                if data.is_empty() { continue; }
+                if data == "[DONE]" {
+                    received_done = true;
+                    break 'stream;
                 }
 
-                let Ok(parsed) = serde_json::from_str::<Value>(data) else {
-                    continue;
-                };
+                let parsed = serde_json::from_str::<Value>(data)
+                    .map_err(|_| "Invalid JSON event in llama-server SSE stream")?;
+                if parsed.get("error").is_some_and(|error| !error.is_null()) {
+                    return Err("llama-server reported an error during generation".into());
+                }
                 if let Some(t) = parsed.get("timings") {
                     tokens_per_second = t.get("predicted_per_second").and_then(Value::as_f64).or(tokens_per_second);
                     prefill_ms = t.get("prompt_ms").and_then(Value::as_f64).or(prefill_ms);
@@ -886,12 +916,14 @@ impl LlamaCppManager {
                     .and_then(|v| v.as_str())
                 {
                     if !thinking.is_empty() {
+                        count_generated_bytes(&mut generated_bytes, thinking.len())?;
                         on_token(true, thinking);
                     }
                 }
 
                 if let Some(text) = delta.get("content").and_then(|v| v.as_str()) {
                     if !text.is_empty() {
+                        count_generated_bytes(&mut generated_bytes, text.len())?;
                         full_content.push_str(text);
                         on_token(false, text);
                     }
@@ -899,23 +931,31 @@ impl LlamaCppManager {
 
                 if let Some(tcs) = delta.get("tool_calls").and_then(|v| v.as_array()) {
                     for tc in tcs {
-                        let idx = tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                        let idx = tc.get("index").and_then(Value::as_u64)
+                            .ok_or("Missing or invalid tool call index")?;
+                        if idx >= MAX_TOOL_CALLS as u64 {
+                            return Err("llama-server tool call index exceeds limit".into());
+                        }
+                        let idx = idx as usize;
                         let entry = tool_acc.entry(idx).or_insert_with(|| {
                             (format!("call_{idx}"), String::new(), String::new())
                         });
                         if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
                             if !id.is_empty() {
+                                count_generated_bytes(&mut generated_bytes, id.len())?;
                                 entry.0 = id.to_string();
                             }
                         }
                         if let Some(func) = tc.get("function") {
                             if let Some(name) = func.get("name").and_then(|v| v.as_str()) {
+                                count_generated_bytes(&mut generated_bytes, name.len())?;
                                 if entry.1.is_empty() && !name.is_empty() {
                                     on_token(true, &format!("\n[Preparando llamada a herramienta: {name}...]\n"));
                                 }
                                 entry.1.push_str(name);
                             }
                             if let Some(args) = func.get("arguments").and_then(|v| v.as_str()) {
+                                count_generated_bytes(&mut generated_bytes, args.len())?;
                                 entry.2.push_str(args);
                             }
                         }
@@ -924,6 +964,14 @@ impl LlamaCppManager {
             }
         }
 
+        // A clean EOF without a completion marker is not a successful
+        // generation. Do not return partial tool calls to the executor.
+        if !received_done && (finish_reason.is_none() || !line_buf.is_empty()) {
+            return Err("llama-server stream ended before completion".into());
+        }
+        if !tool_acc.is_empty() && finish_reason.as_deref() != Some("tool_calls") {
+            return Err("llama-server returned tool calls without a tool_calls finish reason".into());
+        }
         let tool_calls = tool_acc
             .into_values()
             .filter(|(_, name, _)| !name.is_empty())
@@ -1017,6 +1065,18 @@ fn pick_free_port() -> Result<u16, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sse_limits_reject_oversized_lines_and_aggregate_output() {
+        let mut line = Vec::new();
+        append_sse_piece(&mut line, &vec![b'x'; MAX_SSE_LINE_BYTES]).unwrap();
+        assert!(append_sse_piece(&mut line, b"x").is_err());
+        assert_eq!(line.len(), MAX_SSE_LINE_BYTES);
+        let mut total = MAX_GENERATED_BYTES - 1;
+        count_generated_bytes(&mut total, 1).unwrap();
+        assert!(count_generated_bytes(&mut total, 1).is_err());
+        assert_eq!(total, MAX_GENERATED_BYTES);
+    }
 
     #[tokio::test]
     async fn local_http_client_does_not_follow_redirects() {
