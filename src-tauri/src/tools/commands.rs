@@ -369,7 +369,64 @@ impl WindowsJob {
         Ok(job)
     }
 
-    pub(super) fn assign(&self, child: &mut tokio::process::Child) -> std::io::Result<()> {
+    // Tokio retains the process handle but not the primary thread handle.
+    // Start suspended, assign the process to the job, then resume its sole thread.
+    pub(super) fn spawn(&self, cmd: &mut Command) -> std::io::Result<tokio::process::Child> {
+        use windows_sys::Win32::System::Threading::{CREATE_SUSPENDED, CREATE_NO_WINDOW};
+        cmd.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW).kill_on_drop(true);
+        let mut child = cmd.spawn()?;
+        if let Err(error) = self.assign(&mut child).and_then(|_| Self::resume_initial_thread(&child)) {
+            let _ = child.start_kill();
+            return Err(error);
+        }
+        Ok(child)
+    }
+
+    fn resume_initial_thread(child: &tokio::process::Child) -> std::io::Result<()> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, ERROR_NO_MORE_FILES};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+        };
+        use windows_sys::Win32::System::Threading::{
+            OpenThread, GetProcessIdOfThread, ResumeThread, THREAD_SUSPEND_RESUME, THREAD_QUERY_LIMITED_INFORMATION,
+        };
+        let pid = child.id().ok_or_else(|| std::io::Error::other("Missing suspended process ID"))?;
+        // SAFETY: snapshot and thread handles are checked and transferred into OwnedHandle.
+        unsafe {
+            let raw = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            if raw == INVALID_HANDLE_VALUE { return Err(std::io::Error::last_os_error()); }
+            let snapshot = OwnedHandle::from_raw_handle(raw);
+            let mut entry: THREADENTRY32 = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+            let mut more = Thread32First(snapshot.as_raw_handle(), &mut entry);
+            let mut tid = None;
+            while more != 0 {
+                if entry.th32OwnerProcessID == pid {
+                    if tid.replace(entry.th32ThreadID).is_some() {
+                        return Err(std::io::Error::other("Unexpected multiple threads in suspended process"));
+                    }
+                }
+                entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+                more = Thread32Next(snapshot.as_raw_handle(), &mut entry);
+            }
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) { return Err(error); }
+            let tid = tid.ok_or_else(|| std::io::Error::other("Suspended thread not found"))?;
+            let raw_thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_QUERY_LIMITED_INFORMATION, 0, tid);
+            if raw_thread.is_null() { return Err(std::io::Error::last_os_error()); }
+            let thread = OwnedHandle::from_raw_handle(raw_thread);
+            if GetProcessIdOfThread(thread.as_raw_handle()) != pid {
+                return Err(std::io::Error::other("Suspended thread owner changed"));
+            }
+            if ResumeThread(thread.as_raw_handle()) != 1 {
+                return Err(std::io::Error::other("Unexpected initial thread suspension count"));
+            }
+        }
+        Ok(())
+    }
+
+    fn assign(&self, child: &mut tokio::process::Child) -> std::io::Result<()> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
         let process = child.raw_handle().ok_or_else(|| std::io::Error::other("Child handle unavailable"))?;
@@ -409,14 +466,14 @@ pub async fn execute_command(workspace: &str, args: &Value) -> String {
         Ok(job) => job,
         Err(e) => return format!("Error creating Windows process job: {e}"),
     };
-    let mut child = match cmd.spawn() {
+    #[cfg(windows)]
+    let spawned = job.spawn(&mut cmd);
+    #[cfg(not(windows))]
+    let spawned = cmd.spawn();
+    let mut child = match spawned {
         Ok(child) => child,
         Err(e) => return format!("Error executing command: {e}"),
     };
-    #[cfg(windows)]
-    if let Err(e) = job.assign(&mut child) {
-        return format!("Error assigning Windows process job: {e}");
-    }
     #[cfg(unix)]
     let mut group = ProcessGroupGuard(child.id());
     let stdout = child.stdout.take().expect("piped stdout");
@@ -448,9 +505,10 @@ pub(crate) async fn bounded_output(cmd: &mut Command, seconds: u64) -> std::io::
     cmd.process_group(0);
     #[cfg(windows)]
     let job = WindowsJob::new()?;
-    let mut child = cmd.spawn()?;
     #[cfg(windows)]
-    job.assign(&mut child)?;
+    let mut child = job.spawn(cmd)?;
+    #[cfg(not(windows))]
+    let mut child = cmd.spawn()?;
     #[cfg(unix)]
     let mut group = ProcessGroupGuard(child.id());
     let stdout = child.stdout.take().expect("piped stdout");
