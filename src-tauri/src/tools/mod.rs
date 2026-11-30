@@ -852,7 +852,7 @@ fn isolated_dispatch_allowed(name: &str) -> bool {
     // These operations use the workspace file APIs or the central shell launcher.
     // Other tools may start host executables, contact services or run outside the sandbox.
     matches!(name, "run_cmd" | "debug_crash" | "differential_test")
-        || (cfg!(target_os = "linux") && matches!(name, "read_file" | "write_file" | "list_files" | "find_files"))
+        || (cfg!(target_os = "linux") && matches!(name, "read_file" | "write_file" | "list_files" | "find_files" | "grep_search"))
 }
 
 fn enforce_isolated_dispatch(name: &str) -> Result<(), String> {
@@ -1004,7 +1004,13 @@ fn isolated_listing_skips_symlinks_and_hardlinks() {
 // Read the already-open descriptor. No second path lookup by a document parser.
 #[cfg(target_os = "linux")]
 fn isolated_read_text(root: &Path, requested: &Path) -> Result<String, String> {
+    isolated_read_text_with_limit(root, requested, docs::MAX_FILE_SIZE)
+}
+
+#[cfg(target_os = "linux")]
+fn isolated_read_text_with_limit(root: &Path, requested: &Path, limit: u64) -> Result<String, String> {
     use rustix::fs::{open, openat2, Mode, OFlags, ResolveFlags};
+    use std::os::fd::AsRawFd;
     use std::io::Read;
     use std::os::unix::fs::MetadataExt;
     let relative = if requested.is_absolute() {
@@ -1020,19 +1026,102 @@ fn isolated_read_text(root: &Path, requested: &Path) -> Result<String, String> {
     let directory = openat2(&system_root, root_relative,
         OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty(), flags)
         .map_err(|e| format!("Cannot securely open workspace: {e}"))?;
-    let fd = openat2(&directory, relative,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
+    let fd = openat2(&directory, relative, OFlags::PATH | OFlags::CLOEXEC,
         Mode::empty(), flags | ResolveFlags::NO_XDEV)
         .map_err(|e| format!("Cannot securely open workspace file: {e}"))?;
-    let file = fs::File::from(fd);
-    let metadata = file.metadata().map_err(|e| e.to_string())?;
-    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > docs::MAX_FILE_SIZE {
-        return Err("Isolated reads require a regular, singly linked file of at most 2 MiB".into());
+    // Inspect with O_PATH first: do not perform I/O on a device or FIFO.
+    let pinned = fs::File::from(fd);
+    let metadata = pinned.metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > limit {
+        return Err("Isolated reads require a regular, singly linked file within the byte limit".into());
+    }
+    // Reopen only the inode already pinned by our descriptor, not the workspace path.
+    let file = fs::File::from(open(format!("/proc/self/fd/{}", pinned.as_raw_fd()),
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
+        Mode::empty()).map_err(|e| e.to_string())?);
+    let opened = file.metadata().map_err(|e| e.to_string())?;
+    if !opened.is_file() || opened.dev() != metadata.dev() || opened.ino() != metadata.ino()
+        || opened.nlink() != 1 || opened.len() > limit {
+        return Err("File changed during isolated open".into());
     }
     let mut text = String::new();
-    file.take(docs::MAX_FILE_SIZE + 1).read_to_string(&mut text).map_err(|e| e.to_string())?;
-    if text.len() as u64 > docs::MAX_FILE_SIZE { return Err("File exceeds read limit".into()); }
+    file.take(limit + 1).read_to_string(&mut text).map_err(|e| e.to_string())?;
+    if text.len() as u64 > limit { return Err("File exceeds read limit".into()); }
     Ok(text)
+}
+
+#[cfg(target_os = "linux")]
+fn isolated_grep(root: &Path, requested: &Path, pattern: &str) -> Result<String, String> {
+    const MAX_FILES: usize = 256;
+    const MAX_ATTEMPTED_BYTES: u64 = 32 * 1024 * 1024;
+    const MAX_FILE_BYTES: u64 = 1024 * 1024;
+    const MAX_HITS: usize = 80;
+    if pattern.is_empty() || pattern.len() > 4096 {
+        return Err("Search pattern must contain 1 to 4096 bytes".into());
+    }
+    if requested.is_absolute() || requested.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_))) {
+        return Err("Invalid isolated search path".into());
+    }
+    let re = regex::RegexBuilder::new(pattern).case_insensitive(true)
+        .size_limit(1024 * 1024).dfa_size_limit(1024 * 1024)
+        .nest_limit(64).build().map_err(|_| "Invalid or overly complex search regex")?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let (files, mut partial) = match isolated_list_paths(root, requested, true, MAX_FILES) {
+        Ok((names, partial)) => (names.into_iter().map(|name| requested.join(name)).collect::<Vec<_>>(), partial),
+        Err(_) => (vec![requested.to_owned()], false),
+    };
+    let mut attempted = 0u64;
+    let mut hits = Vec::new();
+    for path in files {
+        if attempted >= MAX_ATTEMPTED_BYTES || hits.len() >= MAX_HITS || std::time::Instant::now() >= deadline {
+            partial = true;
+            break;
+        }
+        // Charge the full read allowance even on errors (e.g. invalid UTF-8).
+        attempted += MAX_FILE_BYTES;
+        let content = match isolated_read_text_with_limit(root, &path, MAX_FILE_BYTES - 1) {
+            Ok(text) => text,
+            Err(_) => { partial = true; continue; }
+        };
+        if content.contains('\0') { partial = true; continue; }
+        for (i, line) in content.lines().enumerate() {
+            if std::time::Instant::now() >= deadline {
+                partial = true;
+                break;
+            }
+            if re.is_match(line) {
+                let display: String = path.to_string_lossy().chars().filter(|c| !c.is_control()).take(1024).collect();
+                let preview: String = line.trim().chars().filter(|c| !c.is_control()).take(1024).collect();
+                hits.push(format!("{display}:{}: {preview}", i + 1));
+                if hits.len() >= MAX_HITS {
+                    partial = true;
+                    break;
+                }
+            }
+        }
+    }
+    if hits.is_empty() { hits.push("No matches in scanned files.".into()); }
+    if partial { hits.push("[Partial search: resource limit or inaccessible/unsupported files]".into()); }
+    Ok(hits.join("\n"))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn isolated_grep_matches_nested_text_but_not_linked_external_content() {
+    use std::os::unix::fs::symlink;
+    let project = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    fs::create_dir(root.join("nested")).unwrap();
+    fs::write(root.join("nested/local.txt"), "needle visible").unwrap();
+    fs::write(outside.path().join("secret.txt"), "needle external").unwrap();
+    symlink(outside.path().join("secret.txt"), root.join("escape.txt")).unwrap();
+    let output = isolated_grep(&root, Path::new("."), "NEEDLE").unwrap();
+    assert!(output.contains("needle visible"));
+    assert!(!output.contains("needle external"));
+    assert!(isolated_grep(&root, Path::new("nested/local.txt"), "visible").unwrap().contains("needle visible"));
+    assert!(isolated_grep(&root, Path::new(".."), "needle").is_err());
+    assert!(isolated_grep(&root, Path::new("."), "[").is_err());
 }
 
 // Publish a new file atomically without following an existing destination.
@@ -1255,6 +1344,20 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                 return "Falta el parámetro obligatorio 'pattern'.".to_string();
             };
             let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            #[cfg(target_os = "linux")]
+            if commands::isolated_tools_required() {
+                let root = match workspace_root(workspace) {
+                    Ok(root) => root,
+                    Err(e) => return format!("Error: {e}"),
+                };
+                let path = PathBuf::from(rel);
+                let pattern = pattern.to_owned();
+                return match tokio::task::spawn_blocking(move || isolated_grep(&root, &path, &pattern)).await {
+                    Ok(Ok(output)) => output,
+                    Ok(Err(e)) => format!("Error: {e}"),
+                    Err(_) => "Error: isolated search worker failed".into(),
+                };
+            }
             let compiled_re = regex::RegexBuilder::new(pattern)
                 .case_insensitive(true)
                 .build()
