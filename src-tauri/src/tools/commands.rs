@@ -2986,7 +2986,7 @@ mod windows_appcontainer {
     const MAX_SCRIPT_BYTES: usize = 8192;
     const MAX_EXEC_REPLY: usize = 20 + 2 * CAPTURE_LIMIT;
 
-    fn isolated_script_line(script: &str) -> io::Result<String> {
+    pub(super) fn isolated_script_line(script: &str) -> io::Result<String> {
         use base64::{engine::general_purpose::STANDARD, Engine};
         if script.trim().is_empty() || script.len() > MAX_SCRIPT_BYTES || script.contains('\0') {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid isolated script"));
@@ -4287,6 +4287,71 @@ mod windows_appcontainer {
         }
 
         #[test]
+        fn execution_request_requires_script_and_manifest_and_preserves_exact_bytes() {
+            let files = [super::super::broker_workspace::ApprovedFile {
+                relative: "src/a.txt", bytes: b"original",
+            }];
+            let script = "Write-Output 'ñ';\nexit 7";
+            let request = broker_request_with_script(BrokerOperation::ExecuteSnapshot, Some(&files), Some(script)).unwrap();
+            let manifest_len = u32::from_le_bytes(request[8..12].try_into().unwrap()) as usize;
+            let offset = 12 + manifest_len;
+            let script_len = u32::from_le_bytes(request[offset..offset+4].try_into().unwrap()) as usize;
+            assert_eq!(script_len, script.len());
+            assert_eq!(&request[offset+4..], script.as_bytes());
+            assert!(broker_request_with_script(BrokerOperation::ExecuteSnapshot, None, Some(script)).is_err());
+            assert!(broker_request_with_script(BrokerOperation::ExecuteSnapshot, Some(&files), None).is_err());
+            assert!(broker_request_with_script(BrokerOperation::VerifySnapshot, Some(&files), Some(script)).is_err());
+            for bad in ["", " ", "echo\0x"] { assert!(isolated_script_line(bad).is_err()); }
+            assert!(isolated_script_line(&"x".repeat(MAX_SCRIPT_BYTES + 1)).is_err());
+        }
+
+        #[test]
+        fn execution_reply_preserves_binary_streams_and_rejects_malformed_frames() {
+            let output = CapturedOutput {
+                exit_code: 7, stdout: b"\0\xff\n".to_vec(), stderr: b"error\n".to_vec(),
+                stdout_truncated: true, stderr_truncated: false,
+            };
+            let encoded = encode_execution_reply(&output).unwrap();
+            match decode_broker_reply(BrokerOperation::ExecuteSnapshot, &encoded).unwrap() {
+                BrokerReply::Execution(result) => {
+                    assert_eq!(result.exit_code, 7);
+                    assert_eq!(result.stdout, output.stdout);
+                    assert_eq!(result.stderr, output.stderr);
+                    assert!(result.stdout_truncated && !result.stderr_truncated);
+                }
+                _ => panic!("missing execution result"),
+            }
+            for len in 0..encoded.len() {
+                assert!(decode_broker_reply(BrokerOperation::ExecuteSnapshot, &encoded[..len]).is_err());
+            }
+            let mut trailing = encoded.clone();
+            trailing.push(0);
+            assert!(decode_broker_reply(BrokerOperation::ExecuteSnapshot, &trailing).is_err());
+            let mut flags = encoded.clone();
+            flags[5] = 4;
+            assert!(decode_broker_reply(BrokerOperation::ExecuteSnapshot, &flags).is_err());
+            let mut oversized = encoded.clone();
+            oversized[12..16].copy_from_slice(&((CAPTURE_LIMIT+1) as u32).to_le_bytes());
+            assert!(decode_broker_reply(BrokerOperation::ExecuteSnapshot, &oversized).is_err());
+            assert!(decode_broker_reply(BrokerOperation::VerifySnapshot, &encoded).is_err());
+        }
+
+        #[test]
+        #[ignore = "requires a Windows user profile with AppContainer and PowerShell support"]
+        fn isolated_execution_reads_and_changes_only_private_snapshot() {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("input.txt");
+            std::fs::write(&path, b"original").unwrap();
+            let snapshot = super::super::broker_workspace::read_approved(root.path(), &["input.txt"]).unwrap();
+            let output = execute_snapshot(&snapshot,
+                "$x = [IO.File]::ReadAllText('input.txt'); [Console]::Write($x); [IO.File]::WriteAllText('input.txt','changed'); exit 7")
+                .unwrap();
+            assert_eq!(output.exit_code, 7);
+            assert_eq!(output.stdout, b"original");
+            assert_eq!(std::fs::read(path).unwrap(), b"original");
+        }
+
+        #[test]
         fn snapshot_request_requires_valid_nonempty_manifest_and_no_other_payload() {
             let files = [super::super::broker_workspace::ApprovedFile {
                 relative: "src/a.txt", bytes: b"test\0bytes",
@@ -4544,6 +4609,19 @@ pub(crate) struct AppContainerCommandResult {
     pub(crate) stderr_truncated: bool,
 }
 
+#[cfg(windows)]
+struct BrokerCancelOnDrop {
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    armed: bool,
+}
+
+#[cfg(windows)]
+impl Drop for BrokerCancelOnDrop {
+    fn drop(&mut self) {
+        if self.armed { self.flag.store(true, std::sync::atomic::Ordering::Release); }
+    }
+}
+
 // Trusted backend entry point only, deliberately not a Tauri command.
 // The caller must implement an actual user authorization callback, not
 // a boolean supplied by the frontend or generated by the model.
@@ -4554,25 +4632,39 @@ pub(crate) async fn verify_appcontainer_project_files(
     cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     approve: impl FnOnce(&std::path::Path, &[String]) -> bool + Send + 'static,
 ) -> std::io::Result<()> {
-    use std::sync::atomic::Ordering;
-    // Dropping the future also prevents the worker from reading after an
-    // outstanding approval dialog returns. No background transfer continues.
-    struct CancelOnDrop {
-        flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        armed: bool,
-    }
-    impl Drop for CancelOnDrop {
-        fn drop(&mut self) {
-            if self.armed { self.flag.store(true, Ordering::Release); }
-        }
-    }
-    let mut guard = CancelOnDrop { flag: cancelled.clone(), armed: true };
+    // A dropped request cancels any future transfer. A blocking filesystem
+    // read already in progress may still finish.
+    let mut guard = BrokerCancelOnDrop { flag: cancelled.clone(), armed: true };
     let worker_flag = cancelled.clone();
     let result = async {
         let snapshot = tokio::task::spawn_blocking(move || {
             broker_workspace::prepare_authorized_snapshot(&project, &names, &worker_flag, approve)
         }).await.map_err(|_| std::io::Error::other("Snapshot preparation unavailable"))??;
         windows_appcontainer::supervise_approved_snapshot(&snapshot, &cancelled).await
+    }.await;
+    guard.armed = false;
+    result
+}
+
+// The approval callback must authorize this exact script and file list
+// together. No approval flags or arbitrary executable paths cross the IPC.
+#[cfg(windows)]
+#[allow(dead_code)]
+pub(crate) async fn execute_appcontainer_project_files(
+    project: std::path::PathBuf, names: Vec<String>, script: String,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    approve: impl FnOnce(&std::path::Path, &[String], &str) -> bool + Send + 'static,
+) -> std::io::Result<AppContainerCommandResult> {
+    windows_appcontainer::isolated_script_line(&script)?;
+    let mut guard = BrokerCancelOnDrop { flag: cancelled.clone(), armed: true };
+    let worker_flag = cancelled.clone();
+    let approved_script = script.clone();
+    let result = async {
+        let snapshot = tokio::task::spawn_blocking(move || {
+            broker_workspace::prepare_authorized_snapshot(&project, &names, &worker_flag,
+                |root, files| approve(root, files, &approved_script))
+        }).await.map_err(|_| std::io::Error::other("Snapshot preparation unavailable"))??;
+        windows_appcontainer::supervise_snapshot_execution(&snapshot, &script, &cancelled).await
     }.await;
     guard.armed = false;
     result
