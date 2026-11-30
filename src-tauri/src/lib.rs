@@ -37,7 +37,7 @@ mod appcontainer_broker_protocol {
 
     pub(super) fn parse(argument: &OsStr) -> Result<Operation, ()> {
         let text = argument.to_str().ok_or(())?;
-        if text.is_empty() || text.len() > MAX_REQUEST_BYTES || text.contains('\0') {
+        if text.len() > MAX_REQUEST_BYTES || !text.trim_start().starts_with('{') || text.contains('\0') {
             return Err(());
         }
         let request: Request = serde_json::from_str(text).map_err(|_| ())?;
@@ -68,6 +68,7 @@ mod appcontainer_broker_protocol {
                 r#"{"version":1,"operation":"self_test"}{}"#,
                 r#"{"version":"1","operation":"self_test"}"#,
                 "[]",
+                r#"[1,"self_test"]"#,
             ] {
                 assert!(parse(OsStr::new(invalid)).is_err(), "{invalid}");
             }
