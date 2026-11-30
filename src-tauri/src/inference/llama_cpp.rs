@@ -616,7 +616,18 @@ impl LlamaCppManager {
         }
         // Bound recovery to one partial and one full expert offload attempt.
         if gpu_oom && config.gpu_layers == super::GPU_LAYERS_AUTO {
-            for mode in [MoeOffload::Partial, MoeOffload::Full] {
+            let hardware = wait_or_cancel(async {
+                tokio::task::spawn_blocking(crate::hardware::detect_hardware_profile).await.ok()
+            }, cancel).await?;
+            // Shared-memory systems cannot gain physical capacity merely by
+            // moving weights to CPU. Prefer a smaller placement change.
+            let shared = hardware.as_ref().is_some_and(|h| h.shared_memory_likely);
+            let modes = if shared {
+                [MoeOffload::SmallPartial, MoeOffload::Partial]
+            } else {
+                [MoeOffload::Partial, MoeOffload::Full]
+            };
+            for mode in modes {
                 check_load_cancel(cancel)?;
                 let mut ignored_mtp = false;
                 let mut retry_oom = false;
@@ -1656,17 +1667,18 @@ struct RuntimeCapabilities {
 // Keep eligibility independent of process startup so incompatible combinations
 // can be tested without a llama-server executable.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum MoeOffload { None, Partial, Full }
+enum MoeOffload { None, SmallPartial, Partial, Full }
 
 fn moe_offload_args(mode: MoeOffload, caps: &RuntimeCapabilities,
     metadata: &super::gguf_metadata::GgufMetadata) -> Option<Vec<String>> {
     let (total, used) = metadata.expert_count.zip(metadata.expert_used_count)?;
     if used == 0 || used > total { return None; }
     match mode {
-        MoeOffload::Partial if caps.n_cpu_moe => {
+        MoeOffload::SmallPartial | MoeOffload::Partial if caps.n_cpu_moe => {
             let layers = metadata.block_count?;
             if !(2..=4096).contains(&layers) { return None; }
-            Some(vec!["--n-cpu-moe".into(), (layers / 4).max(1).to_string()])
+            let divisor = if mode == MoeOffload::SmallPartial { 8 } else { 4 };
+            Some(vec!["--n-cpu-moe".into(), (layers / divisor).max(1).to_string()])
         }
         MoeOffload::Full if caps.cpu_moe => Some(vec!["--cpu-moe".into()]),
         _ => None,
