@@ -602,7 +602,12 @@ fn save_mcp_servers_to(path: &std::path::Path, servers: &[SavedMcpServer]) -> Re
     temp.persist(path).map_err(|e| e.to_string())?;
     transaction.commit();
     if path == mcp_servers_path() {
-        let active = mcp_native_references(&sanitized);
+        // Protect every reference still present in the committed document.
+        // A failed keyring lookup must never make a live credential deletable.
+        let active: std::collections::HashSet<String> = sanitized.iter()
+            .flat_map(|server| server.args.iter().chain(server.env.values()))
+            .filter(|value| keyring_reference_parts(value).is_some())
+            .cloned().collect();
         for reference in old_refs.difference(&active) {
             if remove_native_credential(reference).is_err() {
                 eprintln!("Loors: obsolete MCP credential could not be removed");
