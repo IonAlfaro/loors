@@ -635,8 +635,17 @@ impl LlamaCppManager {
         });
         let mut gpu_oom = false;
         let mut mtp_attempted = false;
-        let mut error = match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom, true, &mut mtp_attempted, MoeOffload::None, &mut false, None).await {
-            Ok(port) => return Ok(port),
+        let mut effective_config = config.clone();
+        let preventive = if previous.is_none() { Some(&mut effective_config) } else { None };
+        let mut error = match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom, true, &mut mtp_attempted, MoeOffload::None, &mut false, None, preventive).await {
+            Ok(port) => {
+                if effective_config != config {
+                    if let Some(runtime) = self.active.lock().await.as_mut() {
+                        runtime.retry_original = Some(config.clone());
+                    }
+                }
+                return Ok(port);
+            },
             Err(error) => error,
         };
         // A cancellation should not trigger a potentially expensive recovery.
@@ -652,8 +661,15 @@ impl LlamaCppManager {
             emit_load_progress("starting", &short_model_name(&config.model_path), Some(10),
                 "MTP startup failed. Retrying without speculative decoding.");
             let mut ignored_mtp = false;
-            match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom, false, &mut ignored_mtp, MoeOffload::None, &mut false, None).await {
-                Ok(port) => return Ok(port),
+            match self.load_runtime(effective_config.clone(), slots, cancel, &mut gpu_oom, false, &mut ignored_mtp, MoeOffload::None, &mut false, None, None).await {
+                Ok(port) => {
+                    if effective_config != config {
+                        if let Some(runtime) = self.active.lock().await.as_mut() {
+                            runtime.retry_original = Some(config.clone());
+                        }
+                    }
+                    return Ok(port);
+                },
                 Err(retry_error) => {
                     if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
                         return Err("__CANCELLED__".into());
@@ -662,15 +678,15 @@ impl LlamaCppManager {
                 }
             }
         }
-        let mut moe_retry_config = config.clone();
-        if let Some(retry) = memory_retry_config(&config, gpu_oom) {
+        let mut moe_retry_config = effective_config.clone();
+        if let Some(retry) = memory_retry_config(&effective_config, gpu_oom) {
             moe_retry_config = retry.clone();
             check_load_cancel(cancel)?;
             emit_load_progress("starting", &short_model_name(&config.model_path), Some(10),
                 format!("GPU memory exhausted. Retrying once with microbatch {} instead of {}.",
                     retry.ubatch_size, config.ubatch_size));
             let mut ignored_mtp = false;
-            match self.load_runtime(retry, slots, cancel, &mut gpu_oom, false, &mut ignored_mtp, MoeOffload::None, &mut false, None).await {
+            match self.load_runtime(retry, slots, cancel, &mut gpu_oom, false, &mut ignored_mtp, MoeOffload::None, &mut false, None, None).await {
                 Ok(port) => {
                     if let Some(runtime) = self.active.lock().await.as_mut() {
                         runtime.retry_original = Some(config);
@@ -725,7 +741,7 @@ impl LlamaCppManager {
                             let mut ignored_mtp = false;
                             let mut retry_oom = false;
                             let mut unsupported = false;
-                            match self.load_runtime(moe_retry_config.clone(), slots, cancel, &mut retry_oom, false, &mut ignored_mtp, mode, &mut unsupported, Some(&expert_storage)).await {
+                            match self.load_runtime(moe_retry_config.clone(), slots, cancel, &mut retry_oom, false, &mut ignored_mtp, mode, &mut unsupported, Some(&expert_storage), None).await {
                                 Ok(port) => {
                                     if let Some(runtime) = self.active.lock().await.as_mut() {
                                         runtime.retry_original = Some(config.clone());
@@ -757,7 +773,7 @@ impl LlamaCppManager {
         // Attempt recovery once only; don't recurse into replace_runtime.
         let mut ignored = false;
         let mut ignored_mtp = false;
-        match self.load_runtime(previous_config, previous_slots, cancel, &mut ignored, previous_mtp, &mut ignored_mtp, previous_moe, &mut false, None).await {
+        match self.load_runtime(previous_config, previous_slots, cancel, &mut ignored, previous_mtp, &mut ignored_mtp, previous_moe, &mut false, None, None).await {
             Ok(_) => {
                 if let Some(runtime) = self.active.lock().await.as_mut() {
                     runtime.retry_original = previous_original;
@@ -863,7 +879,7 @@ impl LlamaCppManager {
 
     async fn load_runtime(
         &self,
-        config: ModelLoadConfig,
+        mut config: ModelLoadConfig,
         slots: Option<u32>,
         cancel: Option<&Arc<AtomicBool>>,
         gpu_oom: &mut bool,
@@ -872,6 +888,7 @@ impl LlamaCppManager {
         cpu_moe_retry: MoeOffload,
         moe_unsupported: &mut bool,
         recovery_storage: Option<&Option<std::collections::HashMap<u64, u64>>>,
+        preventive_config: Option<&mut ModelLoadConfig>,
     ) -> Result<u16, String> {
         *gpu_oom = false;
         *mtp_attempted = false;
@@ -893,8 +910,8 @@ impl LlamaCppManager {
         // Capability discovery is read-only and can be cancelled before the old
         // runtime is disturbed.
         let capabilities = wait_or_cancel(runtime_capabilities(&config.binary_path), cancel).await?;
-        // Advisory only: native fitting remains responsible for placement.
-        // Skip recovery attempts and explicit GPU configurations.
+        // Native fitting remains responsible for placement. Only the initial cold
+        // load may reduce the default microbatch; restoration keeps its settings.
         if allow_mtp && config.gpu_layers == super::GPU_LAYERS_AUTO && cpu_moe_retry == MoeOffload::None {
             let path = std::path::PathBuf::from(&model_file);
             let context_tokens = u64::from(config.context_size);
@@ -927,6 +944,15 @@ impl LlamaCppManager {
             if pressure == Some(true) {
                 emit_load_progress("starting", &short_model_name(&config.model_path), Some(5),
                     "Model and estimated context storage may approach available memory. Automatic placement may be needed.");
+                if let Some(effective) = preventive_config {
+                    if let Some(reduced) = memory_retry_config(&config, true) {
+                        emit_load_progress("starting", &short_model_name(&config.model_path), Some(5),
+                            format!("Memory pressure detected. Starting with microbatch {} instead of {}.",
+                                reduced.ubatch_size, config.ubatch_size));
+                        config = reduced;
+                        *effective = config.clone();
+                    }
+                }
             }
         }
         let shared_context = slots == Some(0) && capabilities.unified_context;
