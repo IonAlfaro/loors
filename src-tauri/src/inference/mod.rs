@@ -1,5 +1,6 @@
 pub mod cloud;
 pub mod llama_cpp;
+mod gguf_metadata;
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
@@ -397,7 +398,7 @@ pub fn compute_auto_context_size(model_path: &str) -> u32 {
     // Reserve ~6 GB for OS + Loors + apps
     let headroom_gb = (total_ram_gb - model_gb - 6.0).max(0.0);
 
-    if headroom_gb >= 24.0 {
+    let suggested = if headroom_gb >= 24.0 {
         65536
     } else if headroom_gb >= 12.0 {
         32768
@@ -405,7 +406,10 @@ pub fn compute_auto_context_size(model_path: &str) -> u32 {
         16384
     } else {
         8192
-    }
+    };
+    gguf_metadata::read_metadata(Path::new(model_path))
+        .and_then(|metadata| metadata.context_length)
+        .map_or(suggested, |limit| suggested.min(limit))
 }
 
 #[derive(Debug, Clone)]

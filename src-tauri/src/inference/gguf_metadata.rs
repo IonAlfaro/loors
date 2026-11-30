@@ -1,0 +1,189 @@
+//! Bounded reader of little-endian GGUF v2/v3 metadata. Tensor data is never read.
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::path::Path;
+
+const MAX_HEADER: u64 = 64 * 1024 * 1024;
+const MAX_FIELDS: u64 = 65_536;
+const MAX_ARRAY_ITEMS: u64 = 1_000_000;
+const MAX_TEXT: u64 = 4096;
+
+#[derive(Debug, Default)]
+pub(super) struct GgufMetadata {
+    pub architecture: String,
+    pub context_length: Option<u32>,
+    pub block_count: Option<u64>,
+    pub embedding_length: Option<u64>,
+    pub head_count: Option<u64>,
+    pub head_count_kv: Option<u64>,
+    pub key_length: Option<u64>,
+    pub value_length: Option<u64>,
+}
+
+struct Header {
+    reader: BufReader<File>,
+    remaining: u64,
+}
+
+impl Header {
+    fn read<const N: usize>(&mut self) -> Option<[u8; N]> {
+        self.remaining = self.remaining.checked_sub(N as u64)?;
+        let mut bytes = [0u8; N];
+        self.reader.read_exact(&mut bytes).ok()?;
+        Some(bytes)
+    }
+    fn u32(&mut self) -> Option<u32> { Some(u32::from_le_bytes(self.read()?)) }
+    fn u64(&mut self) -> Option<u64> { Some(u64::from_le_bytes(self.read()?)) }
+    fn skip(&mut self, len: u64) -> Option<()> {
+        self.remaining = self.remaining.checked_sub(len)?;
+        self.reader.seek(SeekFrom::Current(i64::try_from(len).ok()?)).ok()?;
+        Some(())
+    }
+    fn text(&mut self) -> Option<String> {
+        let len = self.u64()?;
+        if len > MAX_TEXT { return None; }
+        self.remaining = self.remaining.checked_sub(len)?;
+        let mut bytes = vec![0u8; len as usize];
+        self.reader.read_exact(&mut bytes).ok()?;
+        String::from_utf8(bytes).ok()
+    }
+    fn skip_string(&mut self) -> Option<()> {
+        let len = self.u64()?;
+        self.skip(len)
+    }
+    fn unsigned(&mut self, ty: u32) -> Option<u64> {
+        match ty {
+            0 => Some(u8::from_le_bytes(self.read()?) as u64),
+            2 => Some(u16::from_le_bytes(self.read()?) as u64),
+            4 => Some(self.u32()? as u64),
+            10 => self.u64(),
+            _ => None,
+        }
+    }
+    fn skip_value(&mut self, ty: u32) -> Option<()> {
+        if let Some(width) = scalar_width(ty) { return self.skip(width); }
+        match ty {
+            8 => self.skip_string(),
+            9 => {
+                let element = self.u32()?;
+                let count = self.u64()?;
+                if count > MAX_ARRAY_ITEMS { return None; }
+                if let Some(width) = scalar_width(element) {
+                    return self.skip(width.checked_mul(count)?);
+                }
+                // GGUF arrays cannot contain nested arrays.
+                if element != 8 { return None; }
+                for _ in 0..count { self.skip_string()?; }
+                Some(())
+            }
+            _ => None,
+        }
+    }
+}
+
+fn scalar_width(ty: u32) -> Option<u64> {
+    match ty {
+        0 | 1 | 7 => Some(1),
+        2 | 3 => Some(2),
+        4 | 5 | 6 => Some(4),
+        10 | 11 | 12 => Some(8),
+        _ => None,
+    }
+}
+
+pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
+    let file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut header = Header { reader: BufReader::new(file), remaining: len.min(MAX_HEADER) };
+    if &header.read::<4>()? != b"GGUF" { return None; }
+    if !matches!(header.u32()?, 2 | 3) { return None; }
+    let _tensor_count = header.u64()?;
+    let fields = header.u64()?;
+    if fields > MAX_FIELDS { return None; }
+    let mut architecture = None;
+    let mut values = HashMap::new();
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..fields {
+        let key = header.text()?;
+        let ty = header.u32()?;
+        if key == "general.architecture" {
+            if ty != 8 || architecture.is_some() { return None; }
+            architecture = Some(header.text()?);
+        } else if matches!(key.split_once('.').map(|(_, suffix)| suffix),
+            Some("context_length" | "block_count" | "embedding_length" |
+                 "attention.head_count" | "attention.head_count_kv" |
+                 "attention.key_length" | "attention.value_length")) {
+            if !seen.insert(key.clone()) { return None; }
+            if matches!(ty, 0 | 2 | 4 | 10) {
+                values.insert(key, header.unsigned(ty)?);
+            } else {
+                header.skip_value(ty)?;
+            }
+        } else {
+            header.skip_value(ty)?;
+        }
+    }
+    let architecture = architecture?;
+    if architecture.is_empty() { return None; }
+    let get = |suffix: &str| values.get(&format!("{architecture}.{suffix}")).copied().filter(|n| *n > 0);
+    Some(GgufMetadata {
+        architecture: architecture.clone(),
+        context_length: get("context_length").and_then(|v| u32::try_from(v).ok()),
+        block_count: get("block_count"),
+        embedding_length: get("embedding_length"),
+        head_count: get("attention.head_count"),
+        head_count_kv: get("attention.head_count_kv"),
+        key_length: get("attention.key_length"),
+        value_length: get("attention.value_length"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    fn text(buf: &mut Vec<u8>, s: &str) {
+        buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
+        buf.extend_from_slice(s.as_bytes());
+    }
+    #[test]
+    fn parses_architecture_specific_fields_and_skips_tokenizer_arrays() {
+        let mut bytes = b"GGUF".to_vec();
+        bytes.extend_from_slice(&3u32.to_le_bytes());
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.extend_from_slice(&4u64.to_le_bytes());
+        text(&mut bytes, "llama.context_length");
+        bytes.extend_from_slice(&4u32.to_le_bytes());
+        bytes.extend_from_slice(&4096u32.to_le_bytes());
+        text(&mut bytes, "tokenizer.ggml.tokens");
+        bytes.extend_from_slice(&9u32.to_le_bytes());
+        bytes.extend_from_slice(&8u32.to_le_bytes());
+        bytes.extend_from_slice(&2u64.to_le_bytes());
+        text(&mut bytes, "a"); text(&mut bytes, "b");
+        text(&mut bytes, "general.architecture");
+        bytes.extend_from_slice(&8u32.to_le_bytes());
+        text(&mut bytes, "llama");
+        text(&mut bytes, "llama.attention.head_count_kv");
+        bytes.extend_from_slice(&4u32.to_le_bytes());
+        bytes.extend_from_slice(&8u32.to_le_bytes());
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(&bytes).unwrap();
+        let metadata = read_metadata(file.path()).unwrap();
+        assert_eq!(metadata.context_length, Some(4096));
+        assert_eq!(metadata.head_count_kv, Some(8));
+        file.as_file().set_len((bytes.len() - 1) as u64).unwrap();
+        assert!(read_metadata(file.path()).is_none());
+    }
+
+    #[test]
+    fn rejects_excessive_metadata_counts() {
+        let mut bytes = b"GGUF".to_vec();
+        bytes.extend_from_slice(&3u32.to_le_bytes());
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.extend_from_slice(&(MAX_FIELDS + 1).to_le_bytes());
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(&bytes).unwrap();
+        assert!(read_metadata(file.path()).is_none());
+    }
+}
