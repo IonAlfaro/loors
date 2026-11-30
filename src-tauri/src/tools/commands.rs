@@ -2414,8 +2414,9 @@ mod broker_workspace {
             };
             if !selected_project.is_absolute() { return Err(invalid()); }
             let (recovery, _directory, journal_file, record) = open_recovery_record(directory, id, true)?;
-            // Lifecycle discard must check absence as well as file hashes.
-            if !matches!(record.version, 1 | 7) { return Ok("unavailable"); }
+            // Legacy lifecycle records have no verified directory chain.
+            // Pending creations are handled by a separate internal cleanup.
+            if !matches!(record.version, 1 | 7 | 8 | 9) { return Ok("unavailable"); }
             let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
             super::super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
             if root.as_os_str() != std::ffi::OsStr::new(&record.project) { return Ok("project_mismatch"); }
@@ -2428,8 +2429,22 @@ mod broker_workspace {
                 path.push(part);
                 if parts.peek().is_some() { parents.push(open_checked(&path, true)?); }
             }
+            if record.replacement_directories.is_some()
+                && record.replacement_directories.as_deref() != Some(directory_identities(&_root, &parents)?.as_slice()) {
+                return Ok("needs_review");
+            }
+            // Only a missing final component is absence. A dangling
+            // reparse point or an inaccessible path must not qualify.
+            let absent = || -> io::Result<bool> {
+                match std::fs::symlink_metadata(&path) {
+                    Err(error) if error.raw_os_error() == Some(2) => Ok(true),
+                    Err(error) => Err(error),
+                    Ok(_) => Ok(false),
+                }
+            };
             let mut target = match open_checked(&path, false) {
-                Ok(file) => file,
+                Ok(file) => Some(file),
+                Err(error) if record.version == 8 && error.raw_os_error() == Some(2) && absent()? => None,
                 Err(_) => return Ok("unavailable"),
             };
             let read_current = |file: &mut File| -> io::Result<Vec<u8>> {
@@ -2439,15 +2454,46 @@ mod broker_workspace {
                 if bytes.len() > MAX_FILE_BYTES { return Err(invalid()); }
                 Ok(bytes)
             };
-            if record.version == 7 && (record.replacement_identity != Some(recovery_file_identity(&target)?)
-                || record.replacement_directories.as_deref() != Some(directory_identities(&_root, &parents)?.as_slice())) {
+            let check_target = |file: &File| -> io::Result<bool> {
+                if let Some(identity) = record.replacement_identity.or(record.created_identity) {
+                    if recovery_file_identity(file)? != identity { return Ok(false); }
+                }
+                if record.version == 9 {
+                    // A deletion journal may hold the only copy of the
+                    // original. Require matching access controls and stable
+                    // timestamps as well as restored content. Last-access
+                    // time can legitimately change when reading the file.
+                    let security = record.original_security.as_deref().ok_or_else(invalid)
+                        .and_then(decode_recovery_security)?;
+                    if recovery_security(file)? != security { return Ok(false); }
+                    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+                    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    let actual = recovery_times(&info)?;
+                    let saved = record.original_times.ok_or_else(invalid)?;
+                    if actual.created != saved.created || actual.modified != saved.modified { return Ok(false); }
+                }
+                Ok(true)
+            };
+            let current = if let Some(file) = target.as_mut() {
+                if !check_target(file)? { return Ok("needs_review"); }
+                Some(read_current(file)?)
+            } else { None };
+            let state = record.classify_state(current.as_deref())?;
+            if state == RecoveryState::NeedsReview
+                || (record.version == 9 && state != RecoveryState::OriginalIntact) {
                 return Ok("needs_review");
             }
-            let current = read_current(&mut target)?;
-            if record.classify(&current)? == RecoveryState::NeedsReview { return Ok("needs_review"); }
             if !confirm(&path) { return Ok("cancelled"); }
-            verify_handle(&target, &path, false)?;
-            if read_current(&mut target)? != current { return Ok("needs_review"); }
+            if let Some(file) = target.as_mut() {
+                verify_handle(file, &path, false)?;
+                if Some(read_current(file)?) != current || !check_target(file)? { return Ok("needs_review"); }
+            } else if !absent()? {
+                // There is no file to pin, so never delete a project object
+                // here. An intervening creation keeps the journal instead.
+                return Ok("needs_review");
+            }
             verify_handle(&journal_file, &recovery.join(id), false)?;
             let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 as _ };
             if unsafe { SetFileInformationByHandle(journal_file.as_raw_handle(), FileDispositionInfo,
@@ -3557,6 +3603,67 @@ mod broker_workspace {
             }).unwrap(), "discarded");
             assert!(!path.exists());
             assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn lifecycle_discard_preserves_deleted_backup_until_restored() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let target = root.join("a.txt");
+            std::fs::write(&target, b"old").unwrap();
+            let snapshot = read_lifecycle_root(&root, &["a.txt"], true).unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let change = LifecycleChange::Delete { relative: "a.txt".into(), original_sha256: digest(b"old") };
+            let journal_path = apply_lifecycle(&root, &pinned, &recovery, &snapshot, &change).unwrap();
+            let id = journal_path.file_name().unwrap().to_str().unwrap();
+            assert_eq!(discard(&recovery, id, &root, |_| panic!("only backup")).unwrap(), "unavailable");
+            assert!(journal_path.exists());
+            assert_eq!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| true).unwrap(), "restored");
+            assert_eq!(discard(&recovery, id, &root, |_| false).unwrap(), "cancelled");
+            assert!(journal_path.exists());
+            assert_eq!(discard(&recovery, id, &root, |_| true).unwrap(), "discarded");
+            assert!(!journal_path.exists());
+            assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn lifecycle_discard_never_deletes_project_files() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let target = root.join("a.txt");
+            let snapshot = read_lifecycle_root(&root, &["a.txt"], true).unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let change = LifecycleChange::Create { relative: "a.txt".into(), bytes: b"new".to_vec() };
+            let journal_path = apply_lifecycle(&root, &pinned, &recovery, &snapshot, &change).unwrap();
+            let id = journal_path.file_name().unwrap().to_str().unwrap();
+            assert_eq!(discard(&recovery, id, &root, |_| false).unwrap(), "cancelled");
+            assert_eq!(discard(&recovery, id, &root, |_| true).unwrap(), "discarded");
+            assert_eq!(std::fs::read(&target).unwrap(), b"new");
+            let snapshot = read_lifecycle_root(&root, &["b.txt"], true).unwrap();
+            let change = LifecycleChange::Create { relative: "b.txt".into(), bytes: b"new".to_vec() };
+            let journal_path = apply_lifecycle(&root, &pinned, &recovery, &snapshot, &change).unwrap();
+            let id = journal_path.file_name().unwrap().to_str().unwrap();
+            let target = root.join("b.txt");
+            std::fs::remove_file(&target).unwrap();
+            assert_eq!(discard(&recovery, id, &root, |_| {
+                std::fs::write(&target, b"user").unwrap();
+                true
+            }).unwrap(), "needs_review");
+            assert!(journal_path.exists());
+            assert_eq!(std::fs::read(&target).unwrap(), b"user");
+            std::fs::remove_file(&target).unwrap();
+            assert_eq!(discard(&recovery, id, &root, |_| true).unwrap(), "discarded");
+            assert!(!target.exists());
         }
 
         #[cfg(windows)]
