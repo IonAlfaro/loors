@@ -722,9 +722,26 @@ mod windows_appcontainer {
         PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, OpenProcessToken,
     };
 
+    // This Userenv export returns a COM-allocated path. Bind it explicitly
+    // because its generated module location varies across Windows SDK bindings.
+    #[link(name = "userenv")]
+    extern "system" {
+        fn GetAppContainerFolderPath(sid: *const u16, path: *mut *mut u16) -> i32;
+    }
+
     pub(super) struct Profile {
         name: Vec<u16>,
         sid: PSID,
+    }
+
+    fn read_native_wide(ptr: *const u16) -> io::Result<std::ffi::OsString> {
+        use std::os::windows::ffi::OsStringExt;
+        if ptr.is_null() { return Err(io::Error::other("Missing native string")); }
+        // Windows owns this NUL-terminated allocation until the caller frees it.
+        let mut len = 0;
+        while len < 32767 && unsafe { *ptr.add(len) } != 0 { len += 1; }
+        if len == 32767 { return Err(io::Error::other("Oversized native string")); }
+        Ok(std::ffi::OsString::from_wide(unsafe { std::slice::from_raw_parts(ptr, len) }))
     }
 
     impl Profile {
@@ -747,6 +764,40 @@ mod windows_appcontainer {
                 return Err(io::Error::other("AppContainer profile returned no SID"));
             }
             Ok(Self { name, sid })
+        }
+
+        // Use the OS-provisioned AppContainer data directory and inherited
+        // access control instead of granting access to the real project.
+        fn private_workspace(&self) -> io::Result<std::path::PathBuf> {
+            use std::os::windows::ffi::OsStrExt;
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Foundation::LocalFree;
+            use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+            use windows_sys::Win32::System::Com::CoTaskMemFree;
+            let mut sid_text = null_mut();
+            if unsafe { ConvertSidToStringSidW(self.sid, &mut sid_text) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let sid = read_native_wide(sid_text);
+            unsafe { LocalFree(sid_text.cast()); }
+            let sid: Vec<u16> = sid?.encode_wide().chain(Some(0)).collect();
+            let mut raw_path = null_mut();
+            let hr = unsafe { GetAppContainerFolderPath(sid.as_ptr(), &mut raw_path) };
+            if hr < 0 || raw_path.is_null() {
+                if !raw_path.is_null() { unsafe { CoTaskMemFree(raw_path.cast()); } }
+                return Err(io::Error::other("Cannot locate AppContainer data directory"));
+            }
+            let path = read_native_wide(raw_path);
+            unsafe { CoTaskMemFree(raw_path.cast()); }
+            let path = std::path::PathBuf::from(path?);
+            let meta = std::fs::symlink_metadata(&path)?;
+            if !path.is_absolute() || !meta.is_dir() || meta.file_attributes() & 0x400 != 0 {
+                return Err(io::Error::other("Invalid AppContainer data directory"));
+            }
+            // Fresh directory, no reuse, no ACL changes to external files.
+            let workspace = path.join("loors-workspace");
+            std::fs::create_dir(&workspace)?;
+            Ok(workspace)
         }
 
         pub(super) fn attributes(&self) -> io::Result<Attributes<'_>> {
@@ -855,11 +906,27 @@ mod windows_appcontainer {
         job: Option<super::WindowsJob>,
         process: OwnedHandle,
         _profile: Profile,
+        workspace: Option<std::path::PathBuf>,
     }
 
     impl ContainedProcess {
         pub(super) fn launch(executable: &std::path::Path, command_line: &str,
             directory: &std::path::Path) -> io::Result<Self> {
+            Self::launch_with_profile(Profile::create()?, executable, command_line, directory, None)
+        }
+
+        pub(super) fn launch_in_private_workspace(executable: &std::path::Path, command_line: &str) -> io::Result<Self> {
+            let profile = Profile::create()?;
+            let workspace = profile.private_workspace()?;
+            Self::launch_with_profile(profile, executable, command_line, &workspace, Some(workspace.clone()))
+        }
+
+        pub(super) fn workspace(&self) -> Option<&std::path::Path> {
+            self.workspace.as_deref()
+        }
+
+        fn launch_with_profile(profile: Profile, executable: &std::path::Path, command_line: &str,
+            directory: &std::path::Path, workspace: Option<std::path::PathBuf>) -> io::Result<Self> {
             use std::os::windows::ffi::OsStrExt;
             use windows_sys::Win32::System::Threading::{
                 CreateProcessW, PROCESS_INFORMATION, STARTUPINFOEXW,
@@ -881,7 +948,6 @@ mod windows_appcontainer {
             let app = wide(executable.as_os_str())?;
             let cwd = wide(directory.as_os_str())?;
             let mut line = wide(std::ffi::OsStr::new(command_line))?;
-            let profile = Profile::create()?;
             let job = super::WindowsJob::new()?;
             let attrs = profile.attributes()?;
             let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
@@ -910,7 +976,7 @@ mod windows_appcontainer {
                 return Err(io::Error::other("Unexpected AppContainer thread suspension state"));
             }
             drop(attrs);
-            Ok(Self { job: Some(job), process, _profile: profile })
+            Ok(Self { job: Some(job), process, _profile: profile, workspace })
         }
 
         pub(super) fn wait(&self, milliseconds: u32) -> io::Result<Option<u32>> {
@@ -948,6 +1014,22 @@ mod windows_appcontainer {
             let cmd = system.join("cmd.exe");
             let child = ContainedProcess::launch(&cmd, "cmd.exe /d /c exit 37", &system).expect("launch AppContainer");
             assert_eq!(child.wait(15000).unwrap(), Some(37));
+        }
+
+        #[test]
+        #[ignore = "requires a Windows user profile with AppContainer support"]
+        fn private_workspace_can_be_written_without_touching_original_project() {
+            let outside = tempfile::tempdir().unwrap();
+            let original = outside.path().join("result.txt");
+            std::fs::write(&original, "original").unwrap();
+            let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot")).join("System32");
+            let cmd = system.join("cmd.exe");
+            let child = ContainedProcess::launch_in_private_workspace(&cmd,
+                "cmd.exe /d /c echo isolated>result.txt").expect("launch private workspace");
+            assert_eq!(child.wait(15000).unwrap(), Some(0));
+            let result = child.workspace().unwrap().join("result.txt");
+            assert_eq!(std::fs::read_to_string(result).unwrap().trim(), "isolated");
+            assert_eq!(std::fs::read_to_string(original).unwrap(), "original");
         }
 
         #[test]
