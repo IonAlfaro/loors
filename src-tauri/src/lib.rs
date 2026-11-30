@@ -1437,6 +1437,30 @@ try {
     Ok(Some(path))
 }
 
+// Shared gate for review and restoration. Only one native recovery
+// interaction can run at a time, independently of frontend state.
+#[cfg(windows)]
+static RECOVERY_INTERACTION_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+struct RecoveryInteraction;
+#[cfg(windows)]
+impl RecoveryInteraction {
+    fn acquire() -> Result<Self, String> {
+        if RECOVERY_INTERACTION_ACTIVE.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return Err("Recovery interaction already in progress".into());
+        }
+        Ok(Self)
+    }
+}
+#[cfg(windows)]
+impl Drop for RecoveryInteraction {
+    fn drop(&mut self) {
+        RECOVERY_INTERACTION_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 #[tauri::command]
 async fn inspect_appcontainer_recovery(id: String) -> Result<Option<&'static str>, String> {
     #[cfg(windows)]
@@ -1444,21 +1468,55 @@ async fn inspect_appcontainer_recovery(id: String) -> Result<Option<&'static str
         if !tools::commands::valid_appcontainer_recovery_id(&id) {
             return Err("Invalid recovery record ID".into());
         }
-        // Prevent overlapping picker requests, including from repeated clicks.
-        static PICKER_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        use std::sync::atomic::Ordering;
-        if PICKER_ACTIVE.swap(true, Ordering::AcqRel) {
-            return Err("Recovery review already in progress".into());
-        }
-        struct Reset;
-        impl Drop for Reset {
-            fn drop(&mut self) { PICKER_ACTIVE.store(false, Ordering::Release); }
-        }
-        let _reset = Reset;
+        let interaction = RecoveryInteraction::acquire()?;
         let Some(project) = pick_recovery_project().await? else { return Ok(None); };
         tauri::async_runtime::spawn_blocking(move || {
+            let _interaction = interaction;
             tools::commands::inspect_appcontainer_recovery(&id, &project).map(Some)
         }).await.map_err(|_| "Recovery review unavailable".to_owned())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = id;
+        Ok(None)
+    }
+}
+
+// A native confirmation is mandatory. A frontend boolean is not approval.
+// The target shown here comes from the verified backend, not IPC input.
+#[cfg(windows)]
+fn confirm_recovery_restore(path: &std::path::Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16,
+            caption: *const u16, flags: u32) -> i32;
+    }
+    let mut message = std::ffi::OsString::from(
+        "Restore the original contents of this file?\n¿Restaurar el contenido original de este archivo?\n\n"
+    );
+    message.push(path.as_os_str());
+    message.push("\n\nA new encrypted undo record will be saved.\nSe conservará una nueva copia cifrada para deshacer la restauración.");
+    let text: Vec<u16> = message.encode_wide().chain(Some(0)).collect();
+    let caption: Vec<u16> = "Loors — File recovery".encode_utf16().chain(Some(0)).collect();
+    // MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST.
+    // No is the default; failure and cancellation both deny mutation.
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), 0x0004 | 0x0030 | 0x0100 | 0x40000) == 6 }
+}
+
+#[tauri::command]
+async fn restore_appcontainer_recovery(id: String) -> Result<Option<&'static str>, String> {
+    #[cfg(windows)]
+    {
+        if !tools::commands::valid_appcontainer_recovery_id(&id) {
+            return Err("Invalid recovery record ID".into());
+        }
+        let interaction = RecoveryInteraction::acquire()?;
+        let Some(project) = pick_recovery_project().await? else { return Ok(None); };
+        tauri::async_runtime::spawn_blocking(move || {
+            let _interaction = interaction;
+            tools::commands::restore_appcontainer_recovery(&id, &project, confirm_recovery_restore).map(Some)
+        }).await.map_err(|_| "Recovery restore unavailable".to_owned())?
     }
     #[cfg(not(windows))]
     {
@@ -1507,6 +1565,7 @@ pub fn run() {
             get_appcontainer_recovery_inventory,
             list_appcontainer_recovery_records,
             inspect_appcontainer_recovery,
+            restore_appcontainer_recovery,
             detect_hardware,
             get_runtime_status,
             check_runtime_updates,
