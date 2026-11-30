@@ -1842,7 +1842,7 @@ mod broker_workspace {
             use windows_sys::Win32::Storage::FileSystem::{
                 SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO,
             };
-            let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 as _ };
+            let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
             if unsafe { SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfo,
                 (&mut disposition as *mut FILE_DISPOSITION_INFO).cast(),
                 std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) } == 0 {
@@ -5200,7 +5200,7 @@ mod windows_appcontainer {
         }
 
         fn remove_marker(file: &File) -> io::Result<()> {
-            let mut info = FILE_DISPOSITION_INFO { DeleteFile: 1 as _ };
+            let mut info = FILE_DISPOSITION_INFO { DeleteFile: true };
             if unsafe { SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfo,
                 (&mut info as *mut FILE_DISPOSITION_INFO).cast(),
                 std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) } == 0 {

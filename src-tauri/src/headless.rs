@@ -1,5 +1,5 @@
 use crate::agent_chat::{
-    clear_workspace_memory_file, delete_session_in, list_sessions_in, load_session_in,
+    clear_workspace_memory_file, delete_session_in, list_sessions_checked, load_session_in,
     read_workspace_memory_files, run_agent_turn, save_session_in, sessions_dir,
     undo_tool_call_in_dir, AgentChatState, AgentSession, PermissionDecision, QuestionDecision,
 };
@@ -38,7 +38,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
@@ -746,17 +746,22 @@ pub async fn dispatch_rpc(
             "harnessRunning": state.engine.is_running(),
             "agentRunning": state.agent.is_running(),
         })),
-        "list_agent_sessions" => Ok(json!(list_sessions_in(&sessions_dir()))),
+        "list_agent_sessions" => {
+            let sessions = tokio::task::spawn_blocking(|| list_sessions_checked(&sessions_dir()))
+                .await.map_err(|_| "Session listing worker failed".to_string())??;
+            Ok(json!(sessions))
+        },
         "load_agent_session" => {
             let id = get_str(&args, &["id"]);
             Ok(json!(load_session_in(&sessions_dir(), &id)?))
         }
         "save_agent_session" => {
-            let session: AgentSession =
+            let mut session: AgentSession =
                 serde_json::from_value(args.get("session").cloned().unwrap_or(Value::Null))
                     .map_err(|e| format!("Invalid session: {e}"))?;
-            state.agent.with_idle_session(&session.id, || save_session_in(&sessions_dir(), &session))?;
-            Ok(json!(null))
+            let id = session.id.clone();
+            state.agent.with_idle_session(&id, || save_session_in(&sessions_dir(), &mut session))?;
+            Ok(json!(session))
         }
         "delete_agent_session" => {
             let id = get_str(&args, &["id"]);

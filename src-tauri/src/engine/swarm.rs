@@ -1112,11 +1112,18 @@ async fn run_single_swarm_agent_turn(
         };
         let wrap_res = if is_cloud {
             crate::inference::cloud::chat_stream_cloud(model_path, wrap_req, Some(cancel), |_, _| {}).await
-        } else if let Some(port) = local_port {
-            let _permit = gpu_semaphore.acquire().await.map_err(|_| "Semaphore closed".to_string())?;
-            llama.chat_stream(port, wrap_req, Some(cancel), |_, _| {}).await
         } else {
-            Err("No model port".into())
+            let _permit = tokio::select! {
+                permit = gpu_semaphore.acquire() => permit.map_err(|_| "Semaphore closed".to_string())?,
+                _ = async {
+                    while !cancel.load(Ordering::SeqCst) {
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                } => return Err("__CANCELLED__".into()),
+            };
+            let cfg = local_config.as_ref().ok_or("Missing local model configuration")?;
+            let lease = llama.lease_for_request(cfg.clone(), Some(cancel)).await?;
+            llama.chat_stream(lease.port, wrap_req, Some(cancel), |_, _| {}).await
         };
         if let Ok(wresp) = wrap_res {
             if !wresp.content.trim().is_empty() {

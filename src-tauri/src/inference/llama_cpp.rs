@@ -433,7 +433,7 @@ fn sample_process_memory(pid: u32) -> Option<(u64, u64)> {
     let mut system = System::new();
     if system.refresh_processes_specifics(
         ProcessesToUpdate::Some(&[pid]), true,
-        ProcessRefreshKind::nothing().with_memory().without_tasks(),
+        ProcessRefreshKind::nothing().with_memory(),
     ) == 0 { return None; }
     let process = system.process(pid)?;
     let resident = process.memory();

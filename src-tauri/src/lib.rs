@@ -160,7 +160,6 @@ use custom_nodes::{
 use engine::{capture_git_diff, EngineManager, HumanDecision, WorkflowGraph};
 use hardware::{detect_hardware_profile, HardwareProfile, RuntimeBackendKind};
 use mcp::{
-    load_saved_mcp_servers,
     McpServerConfig, McpToolInfo, SavedMcpServer,
 };
 use models::{
@@ -947,8 +946,8 @@ fn stop_architect_chat(architect_state: State<'_, ArchitectState>) -> Result<(),
 #[tauri::command]
 async fn runtime_memory_sample(
     engine: State<'_, EngineManager>,
-) -> Option<inference::llama_cpp::RuntimeMemorySample> {
-    engine.llama.runtime_memory_sample().await
+) -> Result<Option<inference::llama_cpp::RuntimeMemorySample>, String> {
+    Ok(engine.llama.runtime_memory_sample().await)
 }
 
 #[tauri::command]
