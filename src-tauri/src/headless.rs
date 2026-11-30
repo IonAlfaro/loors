@@ -854,6 +854,8 @@ pub async fn dispatch_rpc(
             let current_graph_json = get_str(&args, &["currentGraphJson", "current_graph_json"]);
 
             let is_cloud = inference::cloud::is_cloud_model(&model_path);
+            let turn = state.architect.start_guard();
+            let cancel = &turn.cancel;
             let (port, has_mmproj, cloud_opt, _runtime_lease) = if is_cloud {
                 (0u16, true, Some(model_path.as_str()), None)
             } else {
@@ -866,11 +868,10 @@ pub async fn dispatch_rpc(
                     None,
                 );
                 let has_mm = cfg.mmproj_path.is_some();
-                let lease = state.engine.llama.lease_for_request(cfg, None).await?;
+                let lease = state.engine.llama.lease_for_request(cfg, Some(cancel)).await?;
                 (lease.port, has_mm, None, Some(lease))
             };
 
-            let cancel = state.architect.start_turn();
             let st = state.clone();
             let reply = run_architect_chat(
                 &state.engine.llama,
@@ -880,13 +881,12 @@ pub async fn dispatch_rpc(
                 reasoning_effort,
                 messages,
                 current_graph_json,
-                Some(&cancel),
+                Some(cancel),
                 move |ev| {
                     st.emit_event("loors://architect-event", ev);
                 },
             )
             .await;
-            state.architect.clear_turn();
             Ok(json!(reply?))
         }
         "get_trigger_status" => Ok(json!(state.triggers.status())),
