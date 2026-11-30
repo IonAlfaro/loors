@@ -389,9 +389,11 @@ pub fn compute_auto_context_size(model_path: &str) -> u32 {
     let mut sys = sysinfo::System::new();
     sys.refresh_memory();
     let total_ram_gb = sys.total_memory() as f64 / (1024.0 * 1024.0 * 1024.0);
-    let model_gb = fs::metadata(model_path)
-        .map(|m| m.len() as f64 / (1024.0 * 1024.0 * 1024.0))
-        .unwrap_or(8.0);
+    let Some(weight_bytes) = crate::models::gguf_weight_bytes(Path::new(model_path)) else {
+        // An incomplete or unknown local model must not receive an optimistic context.
+        return 8192;
+    };
+    let model_gb = weight_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
     // Reserve ~6 GB for OS + Loors + apps
     let headroom_gb = (total_ram_gb - model_gb - 6.0).max(0.0);
 

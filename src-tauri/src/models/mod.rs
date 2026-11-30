@@ -454,6 +454,28 @@ pub(crate) fn split_gguf_name(name: &str) -> Option<(&str, u32, u32)> {
     (count > 1 && index > 0 && index <= count).then_some((prefix, index, count))
 }
 
+// Count all shards, not just the selected first file. Incomplete sets are unknown.
+pub(crate) fn gguf_weight_bytes(path: &std::path::Path) -> Option<u64> {
+    let filename = path.file_name()?.to_str()?;
+    let regular_size = |p: &std::path::Path| {
+        let meta = fs::symlink_metadata(p).ok()?;
+        if meta.is_file() && meta.len() > 0 { Some(meta.len()) } else { None }
+    };
+    if let Some((prefix, _, count)) = split_gguf_name(filename) {
+        let parent = path.parent()?;
+        let ext = path.extension()?.to_str()?;
+        let mut total = 0u64;
+        for index in 1..=count {
+            let shard = parent.join(format!("{prefix}-{index:05}-of-{count:05}.{ext}"));
+            total = total.checked_add(regular_size(&shard)?)?;
+        }
+        Some(total)
+    } else {
+        regular_size(path)
+    }
+}
+
+
 // Multimodal projectors are companion weights, not standalone language models.
 pub(crate) fn is_gguf_projector(filename: &str) -> bool {
     let name = filename.rsplit('/').next().unwrap_or(filename).to_ascii_lowercase();
@@ -1350,6 +1372,20 @@ where
 #[cfg(test)]
 mod split_gguf_tests {
     use super::*;
+
+    #[test]
+    fn local_weight_size_counts_complete_sets_from_any_shard() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("model-00001-of-00002.gguf");
+        let second = dir.path().join("model-00002-of-00002.gguf");
+        fs::write(&first, b"abc").unwrap();
+        assert_eq!(gguf_weight_bytes(&first), None);
+        fs::write(&second, b"defg").unwrap();
+        assert_eq!(gguf_weight_bytes(&first), Some(7));
+        assert_eq!(gguf_weight_bytes(&second), Some(7));
+        fs::write(&second, b"").unwrap();
+        assert_eq!(gguf_weight_bytes(&first), None);
+    }
 
     #[test]
     fn partial_cleanup_selects_only_managed_resume_files() {

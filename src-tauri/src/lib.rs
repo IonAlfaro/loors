@@ -361,31 +361,10 @@ fn collect_gguf(
                 continue;
             }
             let Some(filename) = path.file_name().and_then(|n| n.to_str()) else { continue; };
-            let size_bytes = if let Some((prefix, index, count)) = models::split_gguf_name(filename) {
-                if index != 1 { continue; }
-                let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("gguf");
-                let mut total = 0u64;
-                let mut complete = true;
-                for shard in 1..=count {
-                    let sibling = dir.join(format!("{prefix}-{shard:05}-of-{count:05}.{extension}"));
-                    match fs::symlink_metadata(sibling) {
-                        Ok(meta) if meta.is_file() && meta.len() > 0 => {
-                            match total.checked_add(meta.len()) {
-                                Some(value) => total = value,
-                                None => { complete = false; break; }
-                            }
-                        }
-                        _ => { complete = false; break; }
-                    }
-                }
-                if !complete { continue; }
-                total
-            } else {
-                match entry.metadata() {
-                    Ok(meta) if meta.is_file() && meta.len() > 0 => meta.len(),
-                    _ => continue,
-                }
-            };
+            if models::split_gguf_name(filename).is_some_and(|(_, index, _)| index != 1) {
+                continue;
+            }
+            let Some(size_bytes) = models::gguf_weight_bytes(&path) else { continue; };
             let size_mb = size_bytes / (1024 * 1024);
             let name = canon
                 .file_name()
