@@ -1190,8 +1190,21 @@ fn save_agent_session(session: AgentSession, agent_state: State<'_, AgentChatSta
     agent_state.with_idle_session(&session.id, || {
         // Ordinary history saves must not discard a valid review. A change
         // of workspace or permission policy must invalidate it.
-        if load_session_in(&sessions_dir(), &session.id).map_or(true, |previous|
-            previous.workspace != session.workspace || previous.permission_mode != session.permission_mode) {
+        let dir = sessions_dir();
+        // Validate the identifier before constructing a filesystem path.
+        if session.id.is_empty() || session.id.len() > 128 ||
+            !session.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            return Err("Invalid session identifier".into());
+        }
+        let invalidate = match std::fs::symlink_metadata(dir.join(format!("{}.json", session.id))) {
+            Ok(_) => {
+                let previous = load_session_in(&dir, &session.id)?;
+                previous.workspace != session.workspace || previous.permission_mode != session.permission_mode
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(_) => return Err("Cannot inspect existing session".into()),
+        };
+        if invalidate {
             agent_state.invalidate_isolated_reviews(&session.id);
         }
         save_session_in(&sessions_dir(), &session)
