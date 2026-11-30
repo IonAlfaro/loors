@@ -998,7 +998,10 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
     if (typeof window !== "undefined") {
       window.localStorage.setItem("loors_active_model_path", modelPath);
     }
-    const shortName = modelPath.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || "";
+    // Cloud URIs are "cloud::provider::model"; local models are file paths.
+    const shortName = modelPath.startsWith("cloud::")
+      ? modelPath.split("::").slice(2).join("::")
+      : modelPath.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || "";
     set({
       activeModelPath: modelPath,
       nodes: get().nodes.map((n) =>

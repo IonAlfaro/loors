@@ -87,7 +87,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                       }}
                                     >
                                       <Cloud size={11} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
-                                      <span className="model-pop-quality truncate-text" style={{ flex: 1, color: "var(--info-fg)" }}>
+                                      <span className="model-pop-quality truncate-text" style={{ flex: 1, color: "var(--text)" }}>
                                         {item.label}
                                       </span>
                                       <span className="composer-model-quant">{item.badge}</span>
@@ -140,7 +140,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                       }}
                                     >
                                       <span className="composer-model-quant">{meta.quant}</span>
-                                      <span className="model-pop-quality truncate-text" style={{ color: "var(--info-fg)" }}>
+                                      <span className="model-pop-quality truncate-text" style={{ color: "var(--text)" }}>
                                         {meta.baseName}
                                       </span>
                                       <span className="model-pop-size tabular-nums">
@@ -236,7 +236,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                             onSelect(uri);
                                           }}
                                         >
-                                          <span className="model-pop-quality truncate-text" style={{ flex: 1, color: "var(--info-fg)" }}>
+                                          <span className="model-pop-quality truncate-text" style={{ flex: 1, color: "var(--text)" }}>
                                             {mid}
                                           </span>
                                           <div className={`model-pop-row-actions ${isPinned ? "has-pinned" : ""}`}>

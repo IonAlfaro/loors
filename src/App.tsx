@@ -1697,6 +1697,7 @@ function LoorsStudioInner() {
               <button
                 type="button"
                 className="harness-tab-add"
+                aria-label={locale === "es" ? "Nuevo arnés" : "New harness"}
                 title={locale === "es" ? "Nueva pestaña de arnés" : "New harness tab"}
                 onClick={() => setLauncherOpen(true)}
               >

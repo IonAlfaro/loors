@@ -391,7 +391,7 @@ body,
 }
 
 .palette-item:hover {
-  border-color: var(--info);
+  border-color: var(--border-strong);
 }
 
 .palette-accent {
@@ -1651,7 +1651,7 @@ dialog.loors-dialog::backdrop {
 }
 
 .palette-item:hover {
-  background: var(--accent-strong);
+  background: var(--panel-3);
   border-color: color-mix(in srgb, var(--overlay) 34%, transparent);
   transform: translateY(-1px);
 }
@@ -3470,7 +3470,7 @@ dialog.loors-dialog::backdrop {
 }
 
 .dot-free {
-  background: var(--info);
+  background: var(--line);
 }
 
 .tuning-section-title {
@@ -9806,7 +9806,7 @@ dialog.loors-dialog::backdrop {
 
 .loors-node.is-selected .loors-port-label,
 .loors-node:hover .loors-port-label {
-  color: var(--info-fg);
+  color: var(--text-2);
 }
 
 .attachment-help {
