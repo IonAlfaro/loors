@@ -53,11 +53,13 @@ pub struct ModelDownloadManager {
 
 impl ModelDownloadManager {
     pub fn key(repo_id: &str, filename: &str) -> String {
-        if let Some((prefix, _, count)) = split_gguf_name(filename) {
+        let key = if let Some((prefix, _, count)) = split_gguf_name(filename) {
             format!("{repo_id}::{prefix}-00001-of-{count:05}.gguf")
         } else {
             format!("{repo_id}::{filename}")
-        }
+        };
+        // Also serialize case aliases on case-insensitive filesystems.
+        key.to_ascii_lowercase()
     }
 
     pub fn register(&self, repo_id: &str, filename: &str) -> Result<Arc<AtomicBool>, String> {
@@ -471,8 +473,8 @@ where
         });
         return Ok(path);
     }
-    let file = files.iter().find(|f| f.filename == filename)
-        .ok_or_else(|| "GGUF file not found in pinned revision".to_string())?;
+    let file = files.iter().find(|f| f.filename == filename && f.size_bytes > 0)
+        .ok_or_else(|| "Non-empty GGUF file not found in pinned revision".to_string())?;
     download_single_gguf(repo_id, &revision, filename, Some(file.size_bytes), file.sha256.as_deref(), cancel, on_progress).await
 }
 
@@ -899,6 +901,18 @@ mod split_gguf_tests {
         let split = groups.iter().find(|g| g.len() == 2).unwrap();
         assert_eq!(split[0].filename, "q4/model-00001-of-00002.gguf");
         assert_eq!(split.iter().map(|f| f.size_bytes).sum::<u64>(), 50);
+    }
+
+    #[test]
+    fn download_keys_serialize_case_aliases_and_shards() {
+        assert_eq!(
+            ModelDownloadManager::key("Owner/Repo", "Q4/Model-00002-of-00002.GGUF"),
+            ModelDownloadManager::key("owner/repo", "q4/model-00001-of-00002.gguf")
+        );
+        assert_ne!(
+            ModelDownloadManager::key("owner/repo", "q4/model.gguf"),
+            ModelDownloadManager::key("owner/repo", "q8/model.gguf")
+        );
     }
 
     #[test]
