@@ -816,15 +816,17 @@ async fn install_app_update(
 }
 
 #[tauri::command]
-fn get_cloud_providers() -> Vec<inference::cloud::CloudProviderConfig> {
-    inference::cloud::public_cloud_providers()
+async fn get_cloud_providers() -> Result<Vec<inference::cloud::CloudProviderConfig>, String> {
+    tokio::task::spawn_blocking(inference::cloud::public_cloud_providers)
+        .await.map_err(|_| "Provider configuration worker failed".to_string())
 }
 
 #[tauri::command]
-fn save_cloud_providers(
+async fn save_cloud_providers(
     providers: Vec<inference::cloud::CloudProviderConfig>,
 ) -> Result<(), String> {
-    inference::cloud::save_public_cloud_providers(&providers)
+    tokio::task::spawn_blocking(move || inference::cloud::save_public_cloud_providers(&providers))
+        .await.map_err(|_| "Provider configuration worker failed".to_string())?
 }
 
 #[tauri::command]
