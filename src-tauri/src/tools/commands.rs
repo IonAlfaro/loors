@@ -892,7 +892,102 @@ mod broker_workspace {
         }
     }
 
-    // A proposal contains only replacements of previously approved files.
+    // A lifecycle snapshot records the state of every explicitly selected
+    // path, including absent destinations. Empty files are not absent files.
+    // No directory mutation or unrestricted discovery is authorized here.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) struct LifecycleSnapshot {
+        entries: Vec<(String, Option<Vec<u8>>)>,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum LifecycleChange {
+        Create { relative: String, bytes: Vec<u8> },
+        Replace { relative: String, original_sha256: [u8; 32], bytes: Vec<u8> },
+        Delete { relative: String, original_sha256: [u8; 32] },
+    }
+
+    impl LifecycleSnapshot {
+        fn validate(&self) -> io::Result<()> {
+            let paths: Vec<_> = self.entries.iter().map(|(relative, bytes)| ApprovedFile {
+                relative, bytes: bytes.as_deref().unwrap_or(&[]),
+            }).collect();
+            validate(&paths)
+        }
+
+        // Separate manifests encode present files and explicitly absent
+        // paths. Both are validated again as one namespace after decoding.
+        // No absent entry can carry bytes or collide with a present entry.
+        pub(super) fn encode(&self) -> io::Result<Vec<u8>> {
+            self.validate()?;
+            let mut present = Vec::new();
+            let mut absent = Vec::new();
+            for (relative, bytes) in &self.entries {
+                match bytes {
+                    Some(bytes) => present.push(ApprovedFile { relative, bytes }),
+                    None => absent.push(ApprovedFile { relative, bytes: &[] }),
+                }
+            }
+            let present = encode_wire(&present)?;
+            let absent = encode_wire(&absent)?;
+            let mut wire = b"LOL1".to_vec();
+            wire.extend_from_slice(&(present.len() as u32).to_le_bytes());
+            wire.extend_from_slice(&present);
+            wire.extend_from_slice(&absent);
+            Ok(wire)
+        }
+
+        pub(super) fn decode(wire: &[u8]) -> io::Result<Self> {
+            const MAX_LIFECYCLE_BYTES: usize = 8 + MAX_WIRE_BYTES + 2 + MAX_FILES * (2 + 4 + 32 + 240);
+            if wire.len() < 12 || wire.len() > MAX_LIFECYCLE_BYTES || &wire[..4] != b"LOL1" {
+                return Err(invalid());
+            }
+            let length = u32::from_le_bytes(wire[4..8].try_into().map_err(|_| invalid())?) as usize;
+            if length > MAX_WIRE_BYTES || length > wire.len() - 8 { return Err(invalid()); }
+            let present = decode_wire(&wire[8..8+length])?;
+            let absent = decode_wire(&wire[8+length..])?;
+            if present.files.len() + absent.files.len() > MAX_FILES
+                || absent.files.iter().any(|(_, bytes)| !bytes.is_empty()) {
+                return Err(invalid());
+            }
+            let mut entries: Vec<_> = present.files.into_iter().map(|(name, bytes)| (name, Some(bytes))).collect();
+            entries.extend(absent.files.into_iter().map(|(name, _)| (name, None)));
+            let snapshot = Self { entries };
+            snapshot.validate()?;
+            Ok(snapshot)
+        }
+
+        pub(super) fn changes(&self, after: Self) -> io::Result<Vec<LifecycleChange>> {
+            self.validate()?;
+            after.validate()?;
+            if self.entries.len() != after.entries.len() { return Err(invalid()); }
+            let mut after: HashMap<_, _> = after.entries.into_iter().collect();
+            let mut changes = Vec::new();
+            // Derive every proposal from the supervisor's original state.
+            // A missing entry in a reply is malformed, not a deletion.
+            for (relative, before) in &self.entries {
+                let current = after.remove(relative).ok_or_else(invalid)?;
+                match (before, current) {
+                    (None, None) => (),
+                    (None, Some(bytes)) => changes.push(LifecycleChange::Create {
+                        relative: relative.clone(), bytes,
+                    }),
+                    (Some(before), None) => changes.push(LifecycleChange::Delete {
+                        relative: relative.clone(), original_sha256: digest(before),
+                    }),
+                    (Some(before), Some(bytes)) if before != &bytes => changes.push(LifecycleChange::Replace {
+                        relative: relative.clone(), original_sha256: digest(before), bytes,
+                    }),
+                    (Some(_), Some(_)) => (),
+                }
+            }
+            if !after.is_empty() { return Err(invalid()); }
+            Ok(changes)
+        }
+    }
+
+    // Existing replacement-only protocol remains unchanged until lifecycle
+    // approval, recovery and application are implemented end to end.
     // No implicit creations, deletions, or writes to the original project.
     pub(super) struct ProposedReplacement {
         pub(super) relative: String,
@@ -1796,9 +1891,102 @@ mod broker_workspace {
         Ok(())
     }
 
+    // Prepare parent directories in the PRIVATE workspace only. A path
+    // approved as absent must remain absent at launch; never create a
+    // placeholder file that changes its lifecycle semantics.
+    pub(super) fn stage_lifecycle(root: &Path, snapshot: &LifecycleSnapshot) -> io::Result<()> {
+        snapshot.validate()?;
+        let present: Vec<_> = snapshot.entries.iter().filter_map(|(relative, bytes)|
+            bytes.as_ref().map(|bytes| ApprovedFile { relative, bytes })).collect();
+        stage(root, &present)?;
+        for (relative, state) in &snapshot.entries {
+            if state.is_some() { continue; }
+            let mut path = root.to_path_buf();
+            let mut parts = relative.split('/').peekable();
+            while let Some(part) = parts.next() {
+                path.push(part);
+                if parts.peek().is_some() {
+                    match std::fs::create_dir(&path) {
+                        Ok(()) => (),
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+                        Err(error) => return Err(error),
+                    }
+                    plain_directory(&path)?;
+                } else {
+                    match std::fs::symlink_metadata(&path) {
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                        Err(error) => return Err(error),
+                        Ok(_) => return Err(invalid()),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn lifecycle_distinguishes_empty_creation_deletion_and_replacement() {
+            let original = LifecycleSnapshot { entries: vec![
+                ("a.txt".into(), None), ("b.txt".into(), Some(Vec::new())),
+                ("c.txt".into(), Some(b"old".to_vec())), ("d.txt".into(), None),
+            ] };
+            let after = LifecycleSnapshot { entries: vec![
+                ("a.txt".into(), Some(Vec::new())), ("b.txt".into(), None),
+                ("c.txt".into(), Some(b"new".to_vec())), ("d.txt".into(), None),
+            ] };
+            let encoded = after.encode().unwrap();
+            let decoded = LifecycleSnapshot::decode(&encoded).unwrap();
+            assert_eq!(original.changes(decoded).unwrap(), vec![
+                LifecycleChange::Create { relative: "a.txt".into(), bytes: Vec::new() },
+                LifecycleChange::Delete { relative: "b.txt".into(), original_sha256: digest(b"") },
+                LifecycleChange::Replace { relative: "c.txt".into(), original_sha256: digest(b"old"), bytes: b"new".to_vec() },
+            ]);
+            for len in 0..encoded.len() {
+                assert!(LifecycleSnapshot::decode(&encoded[..len]).is_err());
+            }
+        }
+
+        #[test]
+        fn lifecycle_rejects_missing_unapproved_and_case_aliased_paths() {
+            let original = LifecycleSnapshot { entries: vec![
+                ("src/a.txt".into(), Some(b"old".to_vec())),
+                ("src/b.txt".into(), None),
+            ] };
+            for entries in [
+                vec![("src/b.txt".into(), None)],
+                vec![("src/a.txt".into(), None), ("src/new.txt".into(), None)],
+                vec![("src/A.txt".into(), None), ("src/b.txt".into(), None)],
+                vec![("src/a.txt".into(), None), ("src/A.txt".into(), Some(Vec::new()))],
+            ] {
+                assert!(original.changes(LifecycleSnapshot { entries }).is_err());
+            }
+            // Construct a wire reply with an absent entry carrying data.
+            let present = encode_wire(&[]).unwrap();
+            let absent = encode_wire(&[ApprovedFile { relative: "a.txt", bytes: b"not absent" }]).unwrap();
+            let mut malformed = b"LOL1".to_vec();
+            malformed.extend_from_slice(&(present.len() as u32).to_le_bytes());
+            malformed.extend_from_slice(&present);
+            malformed.extend_from_slice(&absent);
+            assert!(LifecycleSnapshot::decode(&malformed).is_err());
+        }
+
+        #[test]
+        fn lifecycle_staging_preserves_absence_without_placeholder_files() {
+            let root = tempfile::tempdir().unwrap();
+            let snapshot = LifecycleSnapshot { entries: vec![
+                ("src/empty.txt".into(), Some(Vec::new())),
+                ("new/future.txt".into(), None),
+            ] };
+            stage_lifecycle(root.path(), &snapshot).unwrap();
+            assert!(root.path().join("src/empty.txt").is_file());
+            assert!(root.path().join("new").is_dir());
+            assert!(!root.path().join("new/future.txt").exists());
+            assert!(stage_lifecycle(root.path(), &snapshot).is_err());
+        }
 
         #[test]
         fn returned_proposals_are_bound_to_exact_original_names_and_bytes() {
