@@ -34,21 +34,25 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, 
                   !msg.content &&
                   !msg.toolCalls.length;
                 const thinkOpen = thinkingOpen;
+                const es = locale === "es";
+                // Cloud URIs are "cloud::provider::model"; local models are file paths.
+                const modelLabel = modelPath.startsWith("cloud::")
+                  ? modelPath.split("::").slice(2).join("::")
+                  : modelPath.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || (es ? "Agente Loors" : "Loors Agent");
+                const seconds = (ms: number) => (ms < 10_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms / 1000)} s`);
 
                 return (
                   <div style={historyStyle} className={`agent-assistant-row${continuation ? " agent-assistant-continuation" : ""}`}>
                     <div className="agent-assistant-head">
-                      <span className="agent-model-tag">
-                        {!continuation && <Bot size={13} style={{ color: "var(--accent-fg)" }} />}
-                        <span>
-                          {continuation ? (locale === "es" ? "Continuación" : "Continuation") : (modelPath.split(/[\\/]/).pop() || "Agente Loors")}
-                        </span>
+                      <span className="agent-model-tag agent-model-name" title={modelPath || undefined}>
+                        {!continuation && <span className="agent-avatar" aria-hidden="true"><Bot size={12} /></span>}
+                        <span>{continuation ? (es ? "Continuación" : "Continuation") : modelLabel}</span>
                       </span>
                       {msg.tokensPerSecond != null && <span className="agent-model-tag">{msg.tokensPerSecond.toFixed(1)} tok/s</span>}
                       <AgentContextMeter tokens={msg.promptTokens} capacity={msg.contextCapacity} locale={locale} />
-                      {msg.prefillMs != null && <span className="agent-model-tag">Prefill {(msg.prefillMs / 1000).toFixed(2)} s</span>}
-                      {msg.generationMs != null && <span className="agent-model-tag">Gen {(msg.generationMs / 1000).toFixed(2)} s</span>}
-                      {msg.inferenceMs != null && <span className="agent-model-tag" title={locale === "es" ? "Duración de inferencia / primer fragmento" : "Inference duration / first chunk"}>{(msg.inferenceMs / 1000).toFixed(2)} s{msg.firstTokenMs != null ? ` · TTFT ${(msg.firstTokenMs / 1000).toFixed(2)} s` : ""}</span>}
+                      {msg.prefillMs != null && <span className="agent-model-tag" title={es ? "Procesado del prompt" : "Prompt processing"}>Prefill {seconds(msg.prefillMs)}</span>}
+                      {msg.generationMs != null && <span className="agent-model-tag" title={es ? "Generación" : "Generation"}>Gen {seconds(msg.generationMs)}</span>}
+                      {msg.inferenceMs != null && <span className="agent-model-tag" title={es ? "Duración de inferencia / primer fragmento" : "Inference duration / first chunk"}>{seconds(msg.inferenceMs)}{msg.firstTokenMs != null ? ` · TTFT ${seconds(msg.firstTokenMs)}` : ""}</span>}
                       {msg.content && (
                         <button
                           type="button"

@@ -592,7 +592,7 @@ export function ModelsModal({
   const handleDeleteLocalModel = async (file: LocalModelFile) => {
     if (
       !window.confirm(
-        `¿Seguro que quieres eliminar permanentemente "${file.name}" del disco?`
+        (locale === "es" ? `¿Seguro que quieres eliminar permanentemente "${file.name}" del disco?` : `Permanently delete "${file.name}" from disk?`)
       )
     ) {
       return;
@@ -605,7 +605,7 @@ export function ModelsModal({
       }
       refreshLocal();
       window.dispatchEvent(new CustomEvent("loors:models-changed"));
-      onNotice(`Modelo eliminado: ${file.name}`);
+      onNotice(locale === "es" ? `Modelo eliminado: ${file.name}` : `Model deleted: ${file.name}`);
     } catch (err) {
       setError(typeof err === "string" ? err : String(err));
     }

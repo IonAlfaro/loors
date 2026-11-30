@@ -1307,7 +1307,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
     }
 
     const titleFallback =
-      attachmentsToSend[0]?.split(/[\\/]/).pop() ?? "Archivo adjunto";
+      attachmentsToSend[0]?.split(/[\\/]/).pop() ?? (locale === "es" ? "Archivo adjunto" : "Attachment");
     const userMsg: AgentChatMessage = {
       id: `u-${Date.now()}`,
       role: "user",
@@ -1807,7 +1807,8 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
               <button
                 type="button"
                 className="icon-btn"
-                title="Añadir carpeta de proyecto"
+                title={locale === "es" ? "Añadir carpeta de proyecto" : "Add project folder"}
+                aria-label={locale === "es" ? "Añadir carpeta de proyecto" : "Add project folder"}
                 onClick={() => void handleAddProject()}
               >
                 <FolderPlus size={14} />
@@ -1877,7 +1878,8 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                         <button
                           type="button"
                           className="icon-btn"
-                          title={`Nueva conversación en ${projName}`}
+                          title={locale === "es" ? `Nueva conversación en ${projName}` : `New conversation in ${projName}`}
+                          aria-label={locale === "es" ? `Nueva conversación en ${projName}` : `New conversation in ${projName}`}
                           onClick={(e) => {
                             e.stopPropagation();
                             handleNewSession(projPath);
@@ -2244,7 +2246,9 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                       className="btn-secondary"
                       onClick={() => void handlePermission(true, true)}
                     >
-                      Permitir siempre {permissionReq.toolName} en esta sesión
+                      {locale === "es"
+                        ? `Permitir siempre ${permissionReq.toolName} en esta sesión`
+                        : `Always allow ${permissionReq.toolName} in this session`}
                     </button>
                     <button
                       type="button"
@@ -2261,7 +2265,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                 <div className="permission-card" style={{ borderColor: "color-mix(in srgb, var(--accent) 50%, transparent)" }}>
                   <div className="permission-head">
                     <Zap size={15} style={{ color: "var(--accent-fg)" }} />
-                    <span>El Arnés está usando llama-server (GPU) ahora mismo</span>
+                    <span>{locale === "es" ? "El arnés está usando llama-server (GPU) ahora mismo" : "A harness is using llama-server (GPU) right now"}</span>
                   </div>
                   <div className="permission-actions">
                     <button
@@ -2269,14 +2273,14 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                       className="btn-primary"
                       onClick={() => void sendTurn(gpuBusyPrompt, true)}
                     >
-                      Detener arnés y enviar ahora
+                      {locale === "es" ? "Detener arnés y enviar ahora" : "Stop harness and send now"}
                     </button>
                     <button
                       type="button"
                       className="btn-secondary"
                       onClick={() => setGpuBusyPrompt(null)}
                     >
-                      Esperar
+                      {locale === "es" ? "Esperar" : "Wait"}
                     </button>
                   </div>
                 </div>
@@ -2775,7 +2779,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                   <button
                     type="button"
                     className={`composer-env-pill ${!session.workspace || session.workspace === "." ? "is-none" : ""}`}
-                    title={session.workspace || "Sin proyecto enlazado"}
+                    title={session.workspace || (locale === "es" ? "Sin proyecto enlazado" : "No linked project")}
                     onClick={() => setWsMenuOpen((v) => !v)}
                   >
                     <Folder size={12} />
@@ -3122,7 +3126,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                           className="btn-mini"
                           onClick={() => setSelectedPreviewFile(null)}
                         >
-                          ← Volver al árbol
+                          ← {locale === "es" ? "Volver al árbol" : "Back to file tree"}
                         </button>
                         <span className="truncate-text" style={{ flex: 1, fontSize: 11.5, fontWeight: 600 }}>
                           {selectedPreviewFile}
@@ -3131,7 +3135,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                           type="button"
                           className={`btn-mini ${session.pinnedFiles.includes(selectedPreviewFile) ? "btn-active" : ""}`}
                           onClick={() => togglePinFile(selectedPreviewFile)}
-                          title="Fijar archivo al contexto del chat"
+                          title={locale === "es" ? "Fijar archivo al contexto del chat" : "Pin file to chat context"}
                         >
                           <Pin size={11} />
                           <span>
@@ -3151,7 +3155,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                         </div>
                       ) : workspaceFiles.length === 0 ? (
                         <div className="muted-empty" style={{ padding: 14 }}>
-                          Sin archivos que coincidan.
+                          {locale === "es" ? "Sin archivos que coincidan." : "No matching files."}
                         </div>
                       ) : (
                         <WorkspaceFileTree

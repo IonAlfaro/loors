@@ -21,8 +21,12 @@ export interface HarnessReadiness {
 }
 
 /** What still has to be set up before a harness can run. */
-export function getHarnessReadiness(nodes: LoorsFlowNode[], edges: LoorsFlowEdge[]): HarnessReadiness {
-  const issues = validateGraphBeforeRun(nodes, edges);
+export function getHarnessReadiness(
+  nodes: LoorsFlowNode[],
+  edges: LoorsFlowEdge[],
+  locale: "en" | "es" = "en",
+): HarnessReadiness {
+  const issues = validateGraphBeforeRun(nodes, edges, locale);
   const taskNode = nodes.find((item) => item.data.kind === "task_input");
   const modelNode = nodes.find((item) => item.data.kind === "local_model");
   const project = String(taskNode?.data.config.workspace ?? "").trim();

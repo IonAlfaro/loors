@@ -365,7 +365,7 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
         setPendingAttachments((prev) => Array.from(new Set([...prev, ...stagedPaths])));
       }
     } catch (err) {
-      setError(`Error adjuntando archivo: ${String(err)}`);
+      setError(locale === "es" ? `Error adjuntando archivo: ${String(err)}` : `Couldn't attach the file: ${String(err)}`);
     } finally {
       setStagingFiles(false);
     }
@@ -488,7 +488,7 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
               id: `a-${Date.now()}`,
               tabId,
               role: "assistant",
-              content: "Generación detenida por el usuario.",
+              content: locale === "es" ? "Generación detenida por el usuario." : "Generation stopped by the user.",
               thinking: streamThinkingRef.current || undefined,
               toolCalls:
                 streamToolsRef.current.length > 0 ? [...streamToolsRef.current] : undefined,

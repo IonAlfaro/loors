@@ -279,6 +279,7 @@ function WorkspaceField({
   placeholder?: string;
   onChange: (val: string) => void;
 }) {
+  const { locale } = useI18n();
   const handlePick = async () => {
     try {
       const picked = await invoke<string | null>("pick_folder", {
@@ -305,7 +306,8 @@ function WorkspaceField({
           type="button"
           className="btn-secondary"
           style={{ padding: "0 8px", flexShrink: 0 }}
-          title="Elegir carpeta..."
+          title={locale === "es" ? "Elegir carpeta…" : "Choose folder…"}
+          aria-label={locale === "es" ? "Elegir carpeta" : "Choose folder"}
           onClick={handlePick}
         >
           <FolderOpen size={14} />
@@ -443,7 +445,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
       try {
         envObj = JSON.parse(String(cfg.envJson ?? "{}"));
       } catch {
-        throw new Error("El campo Env JSON no es un JSON válido.");
+        throw new Error(L("The Env JSON field is not valid JSON.", "El campo Env JSON no es un JSON válido."));
       }
       const args = String(cfg.args ?? "")
         .trim()
@@ -567,7 +569,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
       );
     }
 
-    const readiness = getHarnessReadiness(nodes, edges);
+    const readiness = getHarnessReadiness(nodes, edges, locale);
     const { hasProject, hasTask, modelIssueNode, otherIssue } = readiness;
     const otherIssueNode = nodes.find((item) => item.id === otherIssue?.nodeId);
     const project = String(taskNode?.data.config.workspace ?? "").trim();
@@ -694,7 +696,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
   const nodeEdges = edges.filter((edge) => edge.source === node.id || edge.target === node.id);
   const modelEdge = nodeEdges.find((edge) => edge.target === node.id && edge.targetHandle === "model_ref");
   const connectedModel = nodes.find((item) => item.id === modelEdge?.source);
-  const nodeIssues = validateGraphBeforeRun(nodes, edges).filter((issue) => issue.nodeId === node.id);
+  const nodeIssues = validateGraphBeforeRun(nodes, edges, locale).filter((issue) => issue.nodeId === node.id);
   const fieldWarning = (field: "botToken" | "workspace" | "modelPath", english: string) => {
     const issue = nodeIssues.find((item) => item.field === field);
     return issue && <small className="inspector-port-warning">{L(english, issue.message)}</small>;
@@ -1175,7 +1177,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   className="btn-secondary"
                   style={{ padding: "0 9px", flexShrink: 0 }}
                   disabled={!String(cfg.modelPath ?? "").trim()}
-                  title="Opciones del modelo (Contexto, KV Cache, Compactación, GPU, Temperatura)"
+                  title={L("Model options (context, KV cache, compaction, GPU, temperature)", "Opciones del modelo (contexto, KV cache, compactación, GPU, temperatura)")}
                   onClick={() => openTuningModal(String(cfg.modelPath ?? ""))}
                 >
                   <Settings size={14} />
@@ -1545,7 +1547,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
             <WorkspaceField
               label={L("Workspace override (optional, multi-project)", "Workspace override (opcional, multi-proyecto)")}
               value={String(cfg.workspace ?? "")}
-              placeholder="Vacío = heredar de Task Input"
+              placeholder={L("Empty = inherit from Task Input", "Vacío = heredar de Task Input")}
               onChange={(val) => updateNodeConfig(node.id, { workspace: val })}
             />
           </>
@@ -1568,7 +1570,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
               <span>Docker Image (Sandbox opcional)</span>
               <input
                 type="text"
-                placeholder="Vacío = host local | Ej: ubuntu:24.04 o rust:1.85"
+                placeholder={L("Empty = local host · e.g. ubuntu:24.04 or rust:1.85", "Vacío = host local · Ej.: ubuntu:24.04 o rust:1.85")}
                 value={String(cfg.dockerImage ?? "")}
                 onChange={(e) =>
                   updateNodeConfig(node.id, { dockerImage: e.target.value })
@@ -1591,7 +1593,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
             <WorkspaceField
               label={L("Workspace override (optional, multi-project)", "Workspace override (opcional, multi-proyecto)")}
               value={String(cfg.workspace ?? "")}
-              placeholder="Vacío = heredar de Task Input"
+              placeholder={L("Empty = inherit from Task Input", "Vacío = heredar de Task Input")}
               onChange={(val) => updateNodeConfig(node.id, { workspace: val })}
             />
           </>
@@ -1739,7 +1741,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
             <WorkspaceField
               label={L("Workspace override (optional, multi-project)", "Workspace override (opcional, multi-proyecto)")}
               value={String(cfg.workspace ?? "")}
-              placeholder="Vacío = heredar de Task Input"
+              placeholder={L("Empty = inherit from Task Input", "Vacío = heredar de Task Input")}
               onChange={(val) => updateNodeConfig(node.id, { workspace: val })}
             />
           </>
@@ -1931,7 +1933,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
             <WorkspaceField
               label={L("Workspace override (optional, multi-project)", "Workspace override (opcional, multi-proyecto)")}
               value={String(cfg.workspace ?? "")}
-              placeholder="Vacío = heredar de Task Input"
+              placeholder={L("Empty = inherit from Task Input", "Vacío = heredar de Task Input")}
               onChange={(val) => updateNodeConfig(node.id, { workspace: val })}
             />
           </>
@@ -2048,7 +2050,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
               />
             </label>
             <label className="field">
-              <span>Body JSON (para POST/PUT/PATCH)</span>
+              <span>{L("JSON body (for POST/PUT/PATCH)", "Body JSON (para POST/PUT/PATCH)")}</span>
               <textarea
                 rows={4}
                 value={String(cfg.bodyTemplate ?? "")}
@@ -2398,7 +2400,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
         {node.data.kind === "parallel_fanout" && (
           <>
             <label className="field">
-              <span>Aislamiento con Git Worktrees</span>
+              <span>{L("Isolation with Git worktrees", "Aislamiento con Git worktrees")}</span>
               <select
                 value={cfg.useWorktrees === false ? "false" : "true"}
                 onChange={(e) =>
@@ -2604,7 +2606,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                     <span>Bot Token</span>
                     <input
                       type="password"
-                      placeholder="Vacío = heredar del Trigger Telegram o ${TELEGRAM_BOT_TOKEN}"
+                      placeholder={L("Empty = inherit from the Telegram Trigger or ${TELEGRAM_BOT_TOKEN}", "Vacío = heredar del Trigger de Telegram o ${TELEGRAM_BOT_TOKEN}")}
                       value={String(cfg.botToken ?? "")}
                       onChange={(e) =>
                         updateNodeConfig(node.id, { botToken: e.target.value })
@@ -2615,7 +2617,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                     <span>Chat ID destino</span>
                     <input
                       type="text"
-                      placeholder="Vacío = responder al mismo chat del Trigger"
+                      placeholder={L("Empty = reply in the Trigger's chat", "Vacío = responder al mismo chat del Trigger")}
                       value={String(cfg.chatId ?? "")}
                       onChange={(e) =>
                         updateNodeConfig(node.id, { chatId: e.target.value })

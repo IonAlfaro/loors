@@ -982,7 +982,7 @@ function LoorsStudioInner() {
     return () => observer.disconnect();
   }, [appMode, activeHarnessTabId, nodesInitialized, fitReadable, setViewport]);
 
-  const readiness = useMemo(() => getHarnessReadiness(nodes, edges), [nodes, edges]);
+  const readiness = useMemo(() => getHarnessReadiness(nodes, edges, locale), [nodes, edges, locale]);
 
   const openSetupChecklist = () => {
     setRightPanelOpen(true);
@@ -1028,7 +1028,9 @@ function LoorsStudioInner() {
 
     if (agentRunning) {
       const stopFirst = window.confirm(
-        "El Modo Agente está respondiendo ahora mismo usando la GPU local.\n¿Detener al Agente para liberar la GPU y ejecutar este Arnés?"
+        locale === "es"
+          ? "El Modo Agente está respondiendo ahora mismo usando la GPU local.\n¿Detener al Agente para liberar la GPU y ejecutar este Arnés?"
+          : "Agent Mode is responding right now on the local GPU.\nStop the agent to free the GPU and run this harness?"
       );
       if (!stopFirst) return;
       try {
@@ -1047,7 +1049,7 @@ function LoorsStudioInner() {
       try {
         const picked = await invoke<string | null>("pick_folder", { initialDir: null });
         if (!picked) {
-          setBanner("Elige una carpeta de proyecto antes de ejecutar.");
+          setBanner(locale === "es" ? "Elige una carpeta de proyecto antes de ejecutar." : "Choose a project folder before running.");
           return;
         }
         updateNodeConfig(ti.id, { workspace: picked });
@@ -1064,7 +1066,7 @@ function LoorsStudioInner() {
       }
     }
 
-    const issues = validateGraphBeforeRun(graph.nodes, graph.edges);
+    const issues = validateGraphBeforeRun(graph.nodes, graph.edges, locale);
     if (issues.length > 0) {
       setBanner(`${issues[0].title}: ${issues[0].message}`);
       if (issues[0].nodeId) setSelectedNodeId(issues[0].nodeId);
@@ -1091,7 +1093,9 @@ function LoorsStudioInner() {
           });
           setTriggerArmed(true);
           setConsoleOpen(true);
-          setBanner("Bot de Telegram escuchando mensajes. Envía un mensaje a tu bot para disparar el arnés.");
+          setBanner(locale === "es"
+            ? "Bot de Telegram escuchando mensajes. Envía un mensaje a tu bot para disparar el arnés."
+            : "Telegram bot is listening. Send your bot a message to trigger the harness.");
           return;
         }
         if (tType === "interval") {
@@ -1122,7 +1126,9 @@ function LoorsStudioInner() {
       setBanner(
         typeof err === "string"
           ? err
-          : "Ejecuta Loors con Tauri (`npm run tauri dev`) para lanzar el motor Rust."
+          : locale === "es"
+            ? "Ejecuta Loors con Tauri (`npm run tauri dev`) para lanzar el motor Rust."
+            : "Run Loors with Tauri (`npm run tauri dev`) to start the Rust engine."
       );
       applyEngineEvent({
         type: "run_finished",
@@ -1160,7 +1166,7 @@ function LoorsStudioInner() {
   const handleUnloadModel = async () => {
     try {
       await invoke("unload_model");
-      setBanner("Modelo descargado de VRAM.");
+      setBanner(locale === "es" ? "Modelo descargado de la VRAM." : "Model unloaded from VRAM.");
     } catch {
       // ignore
     }
@@ -1178,15 +1184,15 @@ function LoorsStudioInner() {
     const file = e.dataTransfer.files?.[0];
     if (!file) return;
     if (!file.name.endsWith(".json")) {
-      setBanner("Arrastra un archivo .loors.json válido.");
+      setBanner(locale === "es" ? "Arrastra un archivo .loors.json válido." : "Drop a valid .loors.json file.");
       return;
     }
     try {
       const parsed = parseWorkflowJson(await file.text());
       importWorkflow(parsed);
-      setBanner(`Arnés importado: ${parsed.name}`);
+      setBanner(locale === "es" ? `Arnés importado: ${parsed.name}` : `Harness imported: ${parsed.name}`);
     } catch (err) {
-      setBanner(err instanceof Error ? err.message : "JSON de arnés inválido.");
+      setBanner(err instanceof Error ? err.message : locale === "es" ? "JSON de arnés inválido." : "Invalid harness JSON.");
     }
   };
 
@@ -1394,19 +1400,20 @@ function LoorsStudioInner() {
               <div className="bg-run-pill is-agent">
                 <span className="live-pulse" />
                 <span className="truncate-text" style={{ maxWidth: 160 }}>
-                  Agente: {agentActiveTitle || "respondiendo"}
+                  {locale === "es" ? "Agente" : "Agent"}: {agentActiveTitle || (locale === "es" ? "respondiendo" : "responding")}
                 </span>
                 <button
                   type="button"
                   className="bg-pill-link"
                   onClick={() => setAppMode("agent")}
                 >
-                  Ver
+                  {locale === "es" ? "Ver" : "View"}
                 </button>
                 <button
                   type="button"
                   className="vram-unload"
-                  title="Detener agente"
+                  title={locale === "es" ? "Detener agente" : "Stop agent"}
+                  aria-label={locale === "es" ? "Detener agente" : "Stop agent"}
                   onClick={() => void handleStopAgentFromTopbar()}
                 >
                   <Square size={11} />

@@ -246,7 +246,8 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
                 <button
                   type="button"
                   className="icon-btn"
-                  title="Editar nodo custom"
+                  title={locale === "es" ? "Editar nodo personalizado" : "Edit custom node"}
+                  aria-label={locale === "es" ? "Editar nodo personalizado" : "Edit custom node"}
                   onClick={(e) => {
                     e.stopPropagation();
                     setEditingCustomNode(def);
@@ -258,7 +259,8 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
                 <button
                   type="button"
                   className="icon-btn danger"
-                  title="Eliminar nodo custom"
+                  title={locale === "es" ? "Eliminar nodo personalizado" : "Delete custom node"}
+                  aria-label={locale === "es" ? "Eliminar nodo personalizado" : "Delete custom node"}
                   onClick={(e) => handleDeleteCustom(e, def.id)}
                 >
                   <Trash2 size={12} />

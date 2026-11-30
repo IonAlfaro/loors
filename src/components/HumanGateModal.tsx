@@ -3,11 +3,14 @@ import { useState } from "react";
 import { Check, MessageSquareWarning, ShieldAlert } from "lucide-react";
 import { invoke } from "../lib/bridge";
 import { useGraphStore } from "../store/useGraphStore";
+import { useI18n } from "../i18n";
 
 export function HumanGateModal() {
   const pendingGate = useGraphStore((s) => s.pendingGate);
   const activeHarnessTabId = useGraphStore((s) => s.activeHarnessTabId);
   const clearPendingGate = useGraphStore((s) => s.clearPendingGate);
+  const { locale } = useI18n();
+  const L = (en: string, es: string) => (locale === "es" ? es : en);
   const [feedback, setFeedback] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -38,7 +41,7 @@ export function HumanGateModal() {
           <div className="modal-title">
             <ShieldAlert size={18} style={{ color: "var(--warning)" }} />
             <span>
-              {pendingGate.nodeTitle} · Iteración #{pendingGate.iteration}
+              {pendingGate.nodeTitle} · {L("Iteration", "Iteración")} #{pendingGate.iteration}
             </span>
           </div>
         </div>
@@ -47,17 +50,17 @@ export function HumanGateModal() {
           <div className="hw-note">{pendingGate.message}</div>
 
           <div className="field">
-            <span>Git Diff / Estado actual del workspace</span>
+            <span>{L("Git diff / current workspace state", "Git diff / estado actual del workspace")}</span>
             <pre className="diff-viewer">
-              {pendingGate.gitDiff.trim() || "(Sin cambios detectados en git)"}
+              {pendingGate.gitDiff.trim() || L("(No changes detected in Git)", "(Sin cambios detectados en Git)")}
             </pre>
           </div>
 
           <label className="field">
-            <span>Feedback para el agente (si rechazas / pides otra iteración)</span>
+            <span>{L("Feedback for the agent (if you reject or ask for another iteration)", "Comentarios para el agente (si rechazas o pides otra iteración)")}</span>
             <textarea
               rows={3}
-              placeholder="Ej: Falta cubrir el caso de borde cuando el array está vacío..."
+              placeholder={L("e.g. Cover the edge case where the array is empty", "Ej.: falta cubrir el caso en que el array está vacío")}
               value={feedback}
               onChange={(e) => setFeedback(e.target.value)}
             />
@@ -71,7 +74,7 @@ export function HumanGateModal() {
               onClick={() => submit(false)}
             >
               <MessageSquareWarning size={14} />
-              <span>Rechazar y reintentar con feedback</span>
+              <span>{L("Reject and retry with feedback", "Rechazar y reintentar con comentarios")}</span>
             </button>
             <button
               type="button"
@@ -80,7 +83,7 @@ export function HumanGateModal() {
               onClick={() => submit(true)}
             >
               <Check size={14} />
-              <span>Aprobar y continuar</span>
+              <span>{L("Approve and continue", "Aprobar y continuar")}</span>
             </button>
           </div>
         </div>

@@ -588,10 +588,17 @@ export function workflowRevision({ name, nodes, edges }: LoorsWorkflowFile): str
   });
 }
 
+/** UI language saved by the app, for messages produced outside React components. */
+function uiSpanish(): boolean {
+  return typeof window !== "undefined" && window.localStorage?.getItem("loors_locale") === "es";
+}
+
 export function parseWorkflowJson(raw: string): LoorsWorkflowFile {
   const parsed = JSON.parse(raw) as Partial<LoorsWorkflowFile>;
   if (!Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) {
-    throw new Error("El JSON no contiene arrays válidos de 'nodes' y 'edges'.");
+    throw new Error(uiSpanish()
+      ? "El JSON no contiene arrays válidos de 'nodes' y 'edges'."
+      : "The JSON has no valid 'nodes' and 'edges' arrays.");
   }
   return {
     schemaVersion: 1,
@@ -1452,16 +1459,18 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
 
 export function validateGraphBeforeRun(
   nodes: LoorsFlowNode[],
-  edges: LoorsFlowEdge[]
+  edges: LoorsFlowEdge[],
+  locale: "en" | "es" = "en",
 ): GraphValidationIssue[] {
+  const L = (en: string, es: string) => (locale === "es" ? es : en);
   const issues: GraphValidationIssue[] = [];
   const taskInput = nodes.find((n) => n.data.kind === "task_input");
   const triggerNode = nodes.find((n) => n.data.kind === "trigger");
   if (!taskInput && !triggerNode) {
     issues.push({
       nodeId: nodes[0]?.id ?? "",
-      title: "Flujo",
-      message: "Falta un nodo de entrada (Task Input o Trigger).",
+      title: L("Flow", "Flujo"),
+      message: L("Add an input node (Task Input or Trigger).", "Falta un nodo de entrada (Task Input o Trigger)."),
     });
   }
   if (triggerNode) {
@@ -1470,7 +1479,7 @@ export function validateGraphBeforeRun(
       issues.push({
         nodeId: triggerNode.id,
         title: triggerNode.data.title,
-        message: "Conecta la salida 'exec' del Trigger al siguiente paso.",
+        message: L("Connect the Trigger's 'exec' output to the next step.", "Conecta la salida 'exec' del Trigger al siguiente paso."),
         port: { direction: "output", id: "exec" },
       });
     }
@@ -1481,7 +1490,7 @@ export function validateGraphBeforeRun(
       issues.push({
         nodeId: triggerNode.id,
         title: triggerNode.data.title,
-        message: "Introduce el Bot Token de Telegram (@BotFather) o ${TELEGRAM_BOT_TOKEN}.",
+        message: L("Enter the Telegram bot token (@BotFather) or ${TELEGRAM_BOT_TOKEN}.", "Introduce el Bot Token de Telegram (@BotFather) o ${TELEGRAM_BOT_TOKEN}."),
         field: "botToken",
       });
     }
@@ -1492,7 +1501,7 @@ export function validateGraphBeforeRun(
       issues.push({
         nodeId: taskInput.id,
         title: taskInput.data.title,
-        message: "Elige una carpeta de proyecto (Workspace) válida.",
+        message: L("Choose a valid project folder (Workspace).", "Elige una carpeta de proyecto (Workspace) válida."),
         field: "workspace",
       });
     }
@@ -1501,7 +1510,7 @@ export function validateGraphBeforeRun(
       issues.push({
         nodeId: taskInput.id,
         title: taskInput.data.title,
-        message: "Conecta la salida 'exec' de Task Input al primer paso.",
+        message: L("Connect Task Input's 'exec' output to the first step.", "Conecta la salida 'exec' de Task Input al primer paso."),
         port: { direction: "output", id: "exec" },
       });
     }
@@ -1514,7 +1523,7 @@ export function validateGraphBeforeRun(
         issues.push({
           nodeId: n.id,
           title: n.data.title,
-          message: "Selecciona un modelo GGUF local o un modelo Cloud/API en este nodo.",
+          message: L("Select a local GGUF model or a cloud/API model in this node.", "Selecciona un modelo GGUF local o un modelo Cloud/API en este nodo."),
           field: "modelPath",
         });
       }
@@ -1527,7 +1536,7 @@ export function validateGraphBeforeRun(
         issues.push({
           nodeId: n.id,
           title: n.data.title,
-          message: "Falta conectar un nodo Local Model al puerto 'model'.",
+          message: L("Connect a Model node to the 'model' port.", "Falta conectar un nodo Local Model al puerto 'model'."),
           port: { direction: "input", id: "model_ref" },
         });
       }
@@ -1540,7 +1549,7 @@ export function validateGraphBeforeRun(
         issues.push({
           nodeId: n.id,
           title: n.data.title,
-          message: "Conecta el puerto 'retry' del Loop Guard hacia atrás para cerrar el bucle.",
+          message: L("Connect the Loop Guard's 'retry' port back to an earlier step to close the loop.", "Conecta el puerto 'retry' del Loop Guard hacia atrás para cerrar el bucle."),
           port: { direction: "output", id: "retry" },
         });
       }
@@ -1614,7 +1623,7 @@ export function parseGgufMetadata(
 
   const lowName = baseName.toLowerCase();
   let family = "GGUF";
-  if (isMmproj) family = "Visión / mmproj";
+  if (isMmproj) family = "Vision / mmproj";
   else if (lowName.includes("qwen")) family = "Qwen";
   else if (lowName.includes("gemma")) family = "Gemma";
   else if (lowName.includes("deepseek")) family = "DeepSeek";

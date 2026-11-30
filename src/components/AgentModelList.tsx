@@ -293,8 +293,8 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                             cloudProviders.some((p) => p.enabled && p.models.length > 0) ? null : (
                               <div className="muted-empty" style={{ padding: 10 }}>
                                 {localModels.length === 0
-                                  ? "No hay modelos descargados ni APIs activas todavía."
-                                  : "Sin coincidencias en tus modelos locales."}
+                                  ? (locale === "es" ? "No hay modelos descargados ni APIs activas todavía." : "No downloaded models or active APIs yet.")
+                                  : (locale === "es" ? "Sin coincidencias en tus modelos locales." : "No matches in your local models.")}
                               </div>
                             )
                           ) : (
