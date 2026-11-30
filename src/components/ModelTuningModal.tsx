@@ -61,6 +61,10 @@ interface RuntimeMemorySample {
   moeRequestedExpertWeightBytes?: number | null;
   lastSpeculative?: { drafted: number; accepted: number } | null;
   speculativeTotals?: { measuredGenerations: number; drafted: number; accepted: number };
+  mtpObservations?: {
+    generation: { measuredGenerations: number; tokens: number; milliseconds: number };
+    speculation: { measuredGenerations: number; drafted: number; accepted: number };
+  };
   generationTotals?: { measuredGenerations: number; tokens: number; milliseconds: number };
   prefillTotals?: { measuredGenerations: number; tokens: number; milliseconds: number };
   peaks?: {
@@ -482,6 +486,19 @@ export function ModelTuningModal() {
                 {" "}{L("Measured generations", "Generaciones medidas")}: {runtimeMemory.speculativeTotals.measuredGenerations.toLocaleString()}.
               </p>
             )}
+            {runtimeMemory?.modelPath === activePath && runtimeMemory.mtpEnabled === true &&
+              runtimeMemory.mtpObservations != null &&
+              runtimeMemory.mtpObservations.generation.measuredGenerations > 0 &&
+              runtimeMemory.mtpObservations.generation.milliseconds > 0 &&
+              runtimeMemory.mtpObservations.speculation.drafted > 0 && (
+              <p className="context-hint">
+                <strong>{L("Paired MTP measurements", "Mediciones MTP correlacionadas")}:</strong>{" "}
+                {(1000 * runtimeMemory.mtpObservations.generation.tokens / runtimeMemory.mtpObservations.generation.milliseconds).toFixed(1)} tok/s
+                {" · "}{(100 * runtimeMemory.mtpObservations.speculation.accepted / runtimeMemory.mtpObservations.speculation.drafted).toFixed(1)}%
+                {" · "}{runtimeMemory.mtpObservations.generation.measuredGenerations.toLocaleString()} {L("generations", "generaciones")}.
+                {" "}{L("Same timing samples; not a comparison against MTP disabled.", "Mismas muestras temporales; no es una comparación con MTP desactivado.")}
+              </p>
+            )}
             {runtimeMemory?.modelPath === activePath && runtimeMemory.moeOffloadMode != null && runtimeMemory.moeOffloadMode !== "none" && (
               <p className="context-hint">
                 <strong>{L("Requested MoE CPU placement", "Distribución MoE solicitada en CPU")}:</strong>{" "}
@@ -500,7 +517,7 @@ export function ModelTuningModal() {
             )}
             {runtimeMemory?.modelPath === activePath && runtimeMemory.memoryRetryUsed && (
               <p className="context-hint">
-                {L("GPU memory recovery is active. Runtime microbatch: ", "Recuperación de memoria GPU activa. Microbatch del runtime: ")}
+                {L("Runtime memory placement has changed. Effective microbatch: ", "La distribución de memoria del runtime ha cambiado. Microbatch efectivo: ")}
                 {runtimeMemory.effectiveUbatchSize?.toLocaleString()}.
                 {" "}{L("Your saved tuning profile is unchanged.", "Tu perfil de configuración guardado no se ha modificado.")}
               </p>
