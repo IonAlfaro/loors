@@ -613,12 +613,13 @@ export function ModelsModal({
   };
 
   const findLocalMatch = (repoId: string, file: HfGgufFile): LocalModelFile | undefined => {
-    const suffix = `/${repoId}/${file.filename}`;
+    const revision = file.download_url.split("/resolve/")[1]?.split("/")[0];
+    if (!revision || !/^[a-f0-9]{40}$/i.test(revision)) return undefined;
+    const suffix = `/${repoId}/${revision}/${file.filename}`;
     return localModels.find((model) => {
       const normalized = model.path.replace(/\\/g, "/");
-      const matchesPath = normalized.endsWith(suffix);
-      // Local sizes are rounded down to MiB by the backend.
-      return matchesPath && model.size_mb === Math.floor(file.size_bytes / (1024 * 1024));
+      return normalized.endsWith(suffix) &&
+        model.size_mb === Math.floor(file.size_bytes / (1024 * 1024));
     });
   };
 
