@@ -19,7 +19,7 @@ type Review = {
 const ticket = /^[0-9a-f]{32}$/;
 const hash = /^[0-9a-f]{64}$/;
 function parseList(raw: unknown): Item[] {
-  if (!Array.isArray(raw) || raw.length > 256) throw Error("Invalid review list");
+  if (!Array.isArray(raw) || raw.length > 512) throw Error("Invalid review list");
   const ids = new Set<string>();
   return raw.map((entry: unknown) => {
     if (!entry || typeof entry !== "object") throw Error("Invalid review item");
@@ -46,7 +46,7 @@ function parseReview(raw: unknown, item: Item): Review {
         (typeof digest !== "string" || !hash.test(digest))) throw Error("Invalid file state");
   }
   for (const n of [v.before_bytes, v.after_bytes]) {
-    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0 || n > 4 * 1024 * 1024) throw Error("Invalid size");
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0 || n > 8 * 1024 * 1024) throw Error("Invalid size");
   }
   for (const t of [v.before, v.after]) {
     if (t !== null && (typeof t !== "string" || t.length > 65536)) throw Error("Invalid review text");

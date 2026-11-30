@@ -1761,7 +1761,7 @@ fn confirm_recovery_batch(project: &std::path::Path, plan: &tools::commands::Rec
     let Some(project) = project.to_str() else { return false; };
     let escaped = |s: &str| s.chars().flat_map(char::escape_default).collect::<String>();
     let pending: Vec<_> = plan.steps.iter().filter(|step| step.status == "replacement_present").collect();
-    if plan.status != "ready_for_recheck" || pending.is_empty() || pending.len() > 256 {
+    if plan.status != "ready_for_recheck" || pending.is_empty() || pending.len() > 512 {
         return false;
     }
     let skipped = plan.steps.len() - pending.len();

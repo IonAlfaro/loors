@@ -709,9 +709,9 @@ mod broker_workspace {
     use std::io::{self, Write};
     use std::path::Path;
 
-    const MAX_FILES: usize = 256;
-    const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
-    const MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+    const MAX_FILES: usize = 512;
+    const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
+    const MAX_TOTAL_BYTES: usize = 32 * 1024 * 1024;
 
     pub(super) struct ApprovedFile<'a> {
         pub(super) relative: &'a str,
@@ -1560,9 +1560,9 @@ mod broker_workspace {
         };
         use std::ptr::{null, null_mut};
 
-        pub(super) const MAX_JOURNAL_BYTES: usize = 8 * 1024 * 1024;
-        pub(super) const MAX_RETAINED_RECORDS: usize = 128;
-        pub(super) const MAX_RETAINED_BYTES: u64 = 30 * 1024 * 1024;
+        pub(super) const MAX_JOURNAL_BYTES: usize = 16 * 1024 * 1024;
+        pub(super) const MAX_RETAINED_RECORDS: usize = 1024;
+        pub(super) const MAX_RETAINED_BYTES: u64 = 128 * 1024 * 1024;
         // Creation records contain no original bytes. Reserve a bounded
         // allowance for the final identity, path and directory chain.
         const CREATION_COMPLETION_BUDGET: u64 = 1024 * 1024;
@@ -1592,7 +1592,7 @@ mod broker_workspace {
             let mut count = slots;
             let mut total = additional;
             for (index, entry) in std::fs::read_dir(&root)?.enumerate() {
-                if index >= 255 { return Err(io::Error::other("Recovery storage scan limit reached")); }
+                if index >= 2048 { return Err(io::Error::other("Recovery storage scan limit reached")); }
                 let entry = entry?;
                 let name = entry.file_name();
                 if !name.to_str().is_some_and(recovery_filename) { continue; }
@@ -2434,8 +2434,8 @@ mod broker_workspace {
         }
 
         pub(in super::super) fn recovery_listing(directory: &Path) -> io::Result<RecoveryListing> {
-            const MAX_ENTRIES: usize = 256;
-            const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
+            const MAX_ENTRIES: usize = 2048;
+            const MAX_SCAN_BYTES: u64 = 128 * 1024 * 1024;
             let root = match directory.canonicalize() {
                 Ok(root) => root,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -4726,7 +4726,7 @@ mod broker_workspace {
         #[test]
         fn recovery_quota_never_evicts_existing_records() {
             let recovery = tempfile::tempdir().unwrap();
-            for index in 0..128 {
+            for index in 0..journal::MAX_RETAINED_RECORDS {
                 std::fs::write(recovery.path().join(format!("loors-recovery-{index:032x}.bin")), b"x").unwrap();
             }
             let proposal = ProposedReplacement {
@@ -4735,7 +4735,7 @@ mod broker_workspace {
             };
             let record = RecoveryRecord::new(Path::new("project"), &proposal, b"old").unwrap();
             assert!(journal::persist(recovery.path(), &record).is_err());
-            assert_eq!(std::fs::read_dir(recovery.path()).unwrap().count(), 129);
+            assert_eq!(std::fs::read_dir(recovery.path()).unwrap().count(), journal::MAX_RETAINED_RECORDS + 1);
         }
 
         #[cfg(windows)]

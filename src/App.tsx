@@ -91,7 +91,7 @@ function parseRecoveryInventory(value: unknown): RecoveryInventory | null {
   const { valid, unreadable, unbound, creation_without_identity, stored_bytes, capacity_reached, incomplete } = value as Record<string, unknown>;
   if (typeof valid !== "number" || !Number.isSafeInteger(valid) || valid < 0 ||
       typeof unreadable !== "number" || !Number.isSafeInteger(unreadable) || unreadable < 0 ||
-      valid + unreadable > 256 || typeof incomplete !== "boolean" ||
+      valid + unreadable > 2048 || typeof incomplete !== "boolean" ||
       typeof unbound !== "number" || !Number.isSafeInteger(unbound) || unbound < 0 || unbound > valid ||
       typeof creation_without_identity !== "number" || !Number.isSafeInteger(creation_without_identity) ||
       creation_without_identity < 0 || creation_without_identity > unbound ||
@@ -111,7 +111,7 @@ function parseRecoveryGroup(value: unknown): RecoveryGroup | null {
   if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id) ||
       typeof ordinal !== "number" || !Number.isSafeInteger(ordinal) ||
       typeof proposed !== "number" || !Number.isSafeInteger(proposed) ||
-      ordinal < 1 || ordinal > proposed || proposed > 256) throw new Error("Invalid recovery group");
+      ordinal < 1 || ordinal > proposed || proposed > 512) throw new Error("Invalid recovery group");
   return { id, ordinal, proposed };
 }
 
@@ -192,7 +192,7 @@ function parseRecoveryBatchOutcome(value: unknown): RecoveryBatchOutcome {
   if (typeof value !== "object" || value === null) throw new Error("Invalid batch outcome");
   const { status, steps } = value as Record<string, unknown>;
   if (typeof status !== "string" || !recoveryBatchStates.has(status) ||
-      !Array.isArray(steps) || steps.length > 256) throw new Error("Invalid batch outcome");
+      !Array.isArray(steps) || steps.length > 512) throw new Error("Invalid batch outcome");
   const ids = new Set<string>();
   const ordinals = new Set<number>();
   const hash = (v: unknown): v is string | null => v === null || (typeof v === "string" && /^[0-9a-f]{64}$/.test(v));
@@ -201,7 +201,7 @@ function parseRecoveryBatchOutcome(value: unknown): RecoveryBatchOutcome {
     const { id, relative, ordinal, inverse, status, current_sha256, restored_sha256 } = step as Record<string, unknown>;
     if (typeof id !== "string" || !/^loors-recovery-[0-9a-f]{32}\.bin$/.test(id) || ids.has(id) ||
         typeof relative !== "string" || !relative || relative.length > 240 ||
-        typeof ordinal !== "number" || !Number.isSafeInteger(ordinal) || ordinal < 1 || ordinal > 256 || ordinals.has(ordinal) ||
+        typeof ordinal !== "number" || !Number.isSafeInteger(ordinal) || ordinal < 1 || ordinal > 512 || ordinals.has(ordinal) ||
         (inverse !== "create" && inverse !== "replace" && inverse !== "delete") ||
         typeof status !== "string" || !recoveryBatchStepStates.has(status) ||
         !hash(current_sha256) || !hash(restored_sha256) ||
@@ -221,7 +221,7 @@ function parseRecoveryBatchReview(value: unknown, groupId: string): RecoveryBatc
   const { group_id, proposed } = plan as Record<string, unknown>;
   const parsed = parseRecoveryBatchOutcome(plan);
   if (group_id !== groupId || typeof proposed !== "number" || !Number.isSafeInteger(proposed) ||
-      proposed < 0 || proposed > 256 || parsed.steps.some(step => step.ordinal > proposed) ||
+      proposed < 0 || proposed > 512 || parsed.steps.some(step => step.ordinal > proposed) ||
       (parsed.status === "ready_for_recheck" &&
         (parsed.steps.length !== proposed || !parsed.steps.some(step => step.status === "replacement_present") ||
           parsed.steps.some(step => step.status !== "replacement_present" && step.status !== "already_restored")))) {
@@ -393,8 +393,8 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
           {failed && <p role="alert">{spanish ? "No se pudieron leer los registros." : "Could not read recovery records."}</p>}
           {notice && <p role="status">{recoveryFileMessage(notice, spanish)}</p>}
           {listing && <p>{spanish
-            ? `${listing.inventory.valid + listing.inventory.unreadable} de 128 registros · ${(listing.inventory.stored_bytes / 1048576).toFixed(2)} MiB de 30 MiB · ${listing.inventory.unbound} sin identidad verificada`
-            : `${listing.inventory.valid + listing.inventory.unreadable} of 128 records · ${(listing.inventory.stored_bytes / 1048576).toFixed(2)} MiB of 30 MiB · ${listing.inventory.unbound} without verified identity`}</p>}
+            ? `${listing.inventory.valid + listing.inventory.unreadable} de 1024 registros · ${(listing.inventory.stored_bytes / 1048576).toFixed(2)} MiB de 128 MiB · ${listing.inventory.unbound} sin identidad verificada`
+            : `${listing.inventory.valid + listing.inventory.unreadable} of 1024 records · ${(listing.inventory.stored_bytes / 1048576).toFixed(2)} MiB of 128 MiB · ${listing.inventory.unbound} without verified identity`}</p>}
           {listing?.entries.some(entry => entry.group !== null) && <p>{spanish
             ? "Los registros agrupados pertenecen a una misma revisión del agente. Pueden faltar propuestas rechazadas, fallidas o registros descartados. Comprueba cada archivo antes de deshacerlo."
             : "Grouped records belong to the same agent review. Rejected or failed proposals and discarded records may be missing. Verify each file before undoing it."}</p>}
