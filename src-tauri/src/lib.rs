@@ -346,6 +346,7 @@ fn collect_gguf(
                 continue;
             }
             let Some(filename) = path.file_name().and_then(|n| n.to_str()) else { continue; };
+            if models::is_gguf_projector(filename) { continue; }
             let size_bytes = if let Some((prefix, index, count)) = models::split_gguf_name(filename) {
                 if index != 1 { continue; }
                 let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("gguf");
