@@ -205,18 +205,43 @@ async fn list_hf_raw_gguf_files(repo_id: &str) -> Result<Vec<HfGgufFile>, String
         .build()
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
 
-    let url = format!("https://huggingface.co/api/models/{repo_id}/tree/main");
-    let entries: Vec<HfTreeEntry> = client
-        .get(&url)
-        .query(&[("recursive", "true")])
-        .send()
-        .await
-        .map_err(|e| format!("Error listando archivos de '{repo_id}': {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("Error HTTP listando '{repo_id}': {e}"))?
-        .json()
-        .await
-        .map_err(|e| format!("Error parseando árbol de archivos: {e}"))?;
+    let mut url = reqwest::Url::parse(&format!("https://huggingface.co/api/models/{repo_id}/tree/main"))
+        .map_err(|e| format!("Invalid Hugging Face repository URL: {e}"))?;
+    url.query_pairs_mut().append_pair("recursive", "true");
+    let expected_path = url.path().to_owned();
+    let mut visited = std::collections::HashSet::new();
+    let mut entries = Vec::<HfTreeEntry>::new();
+    loop {
+        if !visited.insert(url.clone()) || visited.len() > 1000 {
+            return Err("Invalid or excessive Hugging Face pagination".into());
+        }
+        let response = client.get(url.clone()).send().await
+            .map_err(|e| format!("Error listando archivos de '{repo_id}': {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("Error HTTP listando '{repo_id}': {e}"))?;
+        let next = response.headers().get_all(reqwest::header::LINK).iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .find_map(|link| {
+                let (target, params) = link.trim().split_once('>')?;
+                if !params.split(';').any(|p| matches!(p.trim(), "rel=\"next\"" | "rel=next")) {
+                    return None;
+                }
+                target.strip_prefix('<').map(str::to_owned)
+            });
+        let page: Vec<HfTreeEntry> = response.json().await
+            .map_err(|e| format!("Error parseando árbol de archivos: {e}"))?;
+        entries.extend(page);
+        let Some(next) = next else { break; };
+        let candidate = url.join(&next).map_err(|e| format!("Invalid pagination URL: {e}"))?;
+        if candidate.scheme() != "https" || candidate.host_str() != Some("huggingface.co")
+            || candidate.port_or_known_default() != Some(443)
+            || !candidate.username().is_empty() || candidate.password().is_some()
+            || candidate.path() != expected_path {
+            return Err("Unexpected Hugging Face pagination URL".into());
+        }
+        url = candidate;
+    }
 
     let mut files: Vec<HfGgufFile> = entries
         .into_iter()
