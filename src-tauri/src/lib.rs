@@ -33,7 +33,7 @@ use custom_nodes::{
 use engine::{capture_git_diff, EngineManager, HumanDecision, WorkflowGraph};
 use hardware::{detect_hardware_profile, HardwareProfile, RuntimeBackendKind};
 use mcp::{
-    load_saved_mcp_servers, probe_mcp_server, save_mcp_servers as do_save_mcp_servers,
+    load_saved_mcp_servers,
     McpServerConfig, McpToolInfo, SavedMcpServer,
 };
 use models::{
@@ -390,7 +390,7 @@ async fn test_mcp_server(
     config: McpServerConfig,
     workspace: String,
 ) -> Result<Vec<McpToolInfo>, String> {
-    probe_mcp_server(config, workspace).await
+    mcp::probe_public_mcp_server(config, workspace).await
 }
 
 #[tauri::command]
@@ -614,12 +614,12 @@ fn get_app_version() -> String {
 
 #[tauri::command]
 fn get_mcp_servers() -> Vec<SavedMcpServer> {
-    load_saved_mcp_servers()
+    mcp::public_mcp_servers()
 }
 
 #[tauri::command]
 fn save_mcp_servers(servers: Vec<SavedMcpServer>) -> Result<(), String> {
-    do_save_mcp_servers(&servers)
+    mcp::save_public_mcp_servers(&servers)
 }
 
 #[tauri::command]
