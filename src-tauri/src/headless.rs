@@ -18,7 +18,7 @@ use crate::engine::{
 use crate::hardware::{detect_hardware_profile, RuntimeBackendKind};
 use crate::inference;
 use crate::mcp::{
-    load_saved_mcp_servers, probe_mcp_server, save_mcp_servers, McpServerConfig, SavedMcpServer,
+    McpServerConfig, SavedMcpServer,
 };
 use crate::models::{download_hf_model, list_hf_gguf_files, search_hf_models};
 use crate::runtime::{
@@ -169,19 +169,13 @@ pub fn list_workflows_json() -> Value {
 }
 
 // A redacted value is a UI placeholder, never a credential to persist.
-const SECRET_PLACEHOLDER: &str = "__LOORS_SECRET_REDACTED__";
 
 fn public_cloud_providers() -> Vec<inference::cloud::CloudProviderConfig> {
     inference::cloud::public_cloud_providers()
 }
 
 fn public_mcp_servers() -> Vec<SavedMcpServer> {
-    let mut servers = load_saved_mcp_servers();
-    for s in &mut servers {
-        for value in s.env.values_mut() { *value = SECRET_PLACEHOLDER.into(); }
-        for arg in &mut s.args { *arg = SECRET_PLACEHOLDER.into(); }
-    }
-    servers
+    crate::mcp::public_mcp_servers()
 }
 
 pub fn list_models_json() -> Value {
@@ -610,25 +604,10 @@ pub async fn dispatch_rpc(
         }
         "get_mcp_servers" => Ok(json!(public_mcp_servers())),
         "save_mcp_servers" => {
-            let mut servers: Vec<SavedMcpServer> = serde_json::from_value(
+            let servers: Vec<SavedMcpServer> = serde_json::from_value(
                 args.get("servers").cloned().unwrap_or(json!([])),
-            )
-            .map_err(|e| format!("Invalid servers: {e}"))?;
-            let previous = load_saved_mcp_servers();
-            for server in &mut servers {
-                if server.args.iter().any(|a| a == SECRET_PLACEHOLDER) || server.env.values().any(|v| v == SECRET_PLACEHOLDER) {
-                    let old = previous.iter().find(|s| s.id == server.id).ok_or("Unknown MCP server for retained credentials")?;
-                    if server.command != old.command { return Err("Re-enter MCP arguments and credentials when changing command".into()); }
-                    for (i, arg) in server.args.iter_mut().enumerate() {
-                        if arg == SECRET_PLACEHOLDER { *arg = old.args.get(i).ok_or("Invalid retained argument")?.clone(); }
-                    }
-                    for (key, value) in &mut server.env {
-                        if value == SECRET_PLACEHOLDER { *value = old.env.get(key).ok_or("Invalid retained environment value")?.clone(); }
-                    }
-                    if server.args != old.args && server.env.values().any(|v| old.env.values().any(|old_v| old_v == v)) { return Err("Re-enter MCP credentials when changing arguments".into()); }
-                }
-            }
-            save_mcp_servers(&servers)?;
+            ).map_err(|_| "Invalid MCP servers configuration")?;
+            crate::mcp::save_public_mcp_servers(&servers)?;
             Ok(json!(null))
         }
         "test_mcp_server" => {
@@ -637,7 +616,7 @@ pub async fn dispatch_rpc(
             )
             .map_err(|e| format!("Invalid MCP config: {e}"))?;
             let workspace = get_str(&args, &["workspace"]);
-            let tools = probe_mcp_server(config, workspace).await?;
+            let tools = crate::mcp::probe_public_mcp_server(config, workspace).await?;
             Ok(json!(tools))
         }
         "list_saved_workflows" => Ok(json!(crate::list_saved_workflows())),
