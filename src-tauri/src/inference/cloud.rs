@@ -516,25 +516,55 @@ fn store_bound_native_credential(binding: &str, secret: &str) -> Result<String, 
     let reference = format!("keyring:loors-v1:{}:{}", binding, hex::encode(nonce));
     #[cfg(target_os = "linux")]
     {
-        linux_secret_service(&reference, Some(secret))?;
-        if linux_secret_service(&reference, None)? != secret {
-            return Err("Native credential verification failed".into());
+        let result = linux_secret_service(&reference, Some(secret)).and_then(|_| {
+            if linux_secret_service(&reference, None)? != secret {
+                return Err("Native credential verification failed".into());
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
+            // A failed store or read-back may still have created the entry.
+            // The fresh random reference belongs only to this attempt.
+            if remove_native_credential(&reference).is_err() {
+                eprintln!("Loors: failed to clean up an unverified native credential");
+            }
+            return Err(error);
         }
         Ok(reference)
     }
     #[cfg(windows)]
     {
-        windows_credential_manager(&reference, Some(secret))?;
-        if windows_credential_manager(&reference, None)? != secret {
-            return Err("Native credential verification failed".into());
+        let result = windows_credential_manager(&reference, Some(secret)).and_then(|_| {
+            if windows_credential_manager(&reference, None)? != secret {
+                return Err("Native credential verification failed".into());
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
+            // A failed store or read-back may still have created the entry.
+            // The fresh random reference belongs only to this attempt.
+            if remove_native_credential(&reference).is_err() {
+                eprintln!("Loors: failed to clean up an unverified native credential");
+            }
+            return Err(error);
         }
         Ok(reference)
     }
     #[cfg(target_os = "macos")]
     {
-        macos_keychain(&reference, Some(secret))?;
-        if macos_keychain(&reference, None)? != secret {
-            return Err("Native credential verification failed".into());
+        let result = macos_keychain(&reference, Some(secret)).and_then(|_| {
+            if macos_keychain(&reference, None)? != secret {
+                return Err("Native credential verification failed".into());
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
+            // A failed store or read-back may still have created the entry.
+            // The fresh random reference belongs only to this attempt.
+            if remove_native_credential(&reference).is_err() {
+                eprintln!("Loors: failed to clean up an unverified native credential");
+            }
+            return Err(error);
         }
         Ok(reference)
     }
@@ -705,7 +735,7 @@ pub fn expand_env_key(raw: &str) -> String {
     if let Some(name) = trimmed.strip_prefix("env:").or_else(|| trimmed.strip_prefix("${").and_then(|s| s.strip_suffix('}'))) {
         std::env::var(name).unwrap_or_default()
     } else if trimmed.starts_with("keyring:") {
-        // Native keyring support is not implemented; never send the reference as a secret.
+        // Native references require provider-bound resolution; never send the reference as a secret.
         String::new()
     } else {
         trimmed.to_string()
