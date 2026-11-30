@@ -947,6 +947,21 @@ mod broker_workspace {
         pub(crate) incomplete: bool,
     }
 
+    // Detailed listing is requested explicitly, not broadcast at startup.
+    // The record ID is the validated journal filename, never a project path.
+    #[derive(Debug, serde::Serialize)]
+    pub(crate) struct RecoveryEntry {
+        id: String,
+        relative: Option<String>,
+        status: &'static str,
+    }
+
+    #[derive(Debug, Default, serde::Serialize)]
+    pub(crate) struct RecoveryListing {
+        inventory: RecoveryInventory,
+        entries: Vec<RecoveryEntry>,
+    }
+
     #[cfg(windows)]
     mod journal {
         use super::*;
@@ -1154,7 +1169,7 @@ mod broker_workspace {
             Ok(Some(journal_path))
         }
 
-        pub(in super::super) fn recovery_inventory(directory: &Path) -> io::Result<RecoveryInventory> {
+        pub(in super::super) fn recovery_listing(directory: &Path) -> io::Result<RecoveryListing> {
             const MAX_ENTRIES: usize = 256;
             const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
             let root = match directory.canonicalize() {
@@ -1162,7 +1177,7 @@ mod broker_workspace {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     // A dangling junction is not the same as a missing folder.
                     return match std::fs::symlink_metadata(directory) {
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(RecoveryInventory::default()),
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(RecoveryListing::default()),
                         _ => Err(invalid()),
                     };
                 }
@@ -1175,6 +1190,7 @@ mod broker_workspace {
             }
             let _root = open_checked(&root, true)?;
             let mut inventory = RecoveryInventory::default();
+            let mut entries = Vec::new();
             let mut remaining = MAX_SCAN_BYTES;
             for (index, entry) in std::fs::read_dir(&root)?.enumerate() {
                 if index >= MAX_ENTRIES {
@@ -1191,7 +1207,7 @@ mod broker_workspace {
                 let name = entry.file_name();
                 let Some(name) = name.to_str() else { continue; };
                 if !recovery_filename(name) { continue; }
-                let result = (|| -> io::Result<()> {
+                let result = (|| -> io::Result<String> {
                     // Reparse points, hard links and conflicting opens are
                     // rejected by the same handle checks as project files.
                     let file = open_checked(&root.join(name), false)?;
@@ -1208,20 +1224,30 @@ mod broker_workspace {
                     let mut encrypted = Vec::new();
                     file.take(length + 1).read_to_end(&mut encrypted)?;
                     if encrypted.len() as u64 != length { return Err(invalid()); }
-                    journal::decode(&encrypted)?;
-                    Ok(())
+                    let record = journal::decode(&encrypted)?;
+                    Ok(record.relative)
                 })();
-                if result.is_ok() {
-                    inventory.valid += 1;
-                } else {
-                    inventory.unreadable += 1;
+                match result {
+                    Ok(relative) => {
+                        inventory.valid += 1;
+                        entries.push(RecoveryEntry {
+                            id: name.to_owned(), relative: Some(relative), status: "unverified",
+                        });
+                    }
+                    Err(_) => {
+                        inventory.unreadable += 1;
+                        entries.push(RecoveryEntry {
+                            id: name.to_owned(), relative: None, status: "unreadable",
+                        });
+                    }
                 }
                 if remaining == 0 {
                     inventory.incomplete = true;
                     break;
                 }
             }
-            Ok(inventory)
+            entries.sort_by(|a, b| a.id.cmp(&b.id));
+            Ok(RecoveryListing { inventory, entries })
         }
 
         pub(in super::super) fn read_approved(
@@ -1291,10 +1317,16 @@ mod broker_workspace {
     pub(super) use source::{apply_approved_replacement, read_approved, read_verified_root};
 
     #[cfg(windows)]
-    pub(crate) fn scan_recovery(directory: &Path) -> RecoveryInventory {
-        source::recovery_inventory(directory).unwrap_or_else(|_| RecoveryInventory {
-            incomplete: true, ..RecoveryInventory::default()
+    pub(crate) fn list_recovery(directory: &Path) -> RecoveryListing {
+        source::recovery_listing(directory).unwrap_or_else(|_| RecoveryListing {
+            inventory: RecoveryInventory { incomplete: true, ..RecoveryInventory::default() },
+            entries: Vec::new(),
         })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn scan_recovery(directory: &Path) -> RecoveryInventory {
+        list_recovery(directory).inventory
     }
 
     // The root must be a fresh, private, OS-provisioned directory owned by
@@ -1483,6 +1515,15 @@ mod broker_workspace {
             assert_eq!(result.unreadable, 1);
             assert!(!result.incomplete);
             assert!(valid.exists() && invalid.exists());
+            let listing = list_recovery(&recovery);
+            assert_eq!(listing.entries.len(), 2);
+            assert!(listing.entries.iter().any(|entry| entry.relative.as_deref() == Some("a.txt")
+                && entry.status == "unverified"));
+            assert!(listing.entries.iter().any(|entry| entry.relative.is_none()
+                && entry.status == "unreadable"));
+            let json = serde_json::to_string(&listing).unwrap();
+            assert!(!json.contains("original_base64"));
+            assert!(!json.contains("missing-project"));
         }
 
         #[cfg(windows)]
@@ -1585,6 +1626,16 @@ pub(crate) fn appcontainer_recovery_inventory() -> impl serde::Serialize {
         };
     };
     broker_workspace::scan_recovery(&directory.join("loors").join("appcontainer-recovery"))
+}
+
+#[cfg(windows)]
+pub(crate) fn appcontainer_recovery_listing() -> impl serde::Serialize {
+    let Some(directory) = dirs::data_local_dir() else {
+        return serde_json::json!({"inventory":{"valid":0,"unreadable":0,"incomplete":true},"entries":[]});
+    };
+    serde_json::to_value(broker_workspace::list_recovery(
+        &directory.join("loors").join("appcontainer-recovery")
+    )).unwrap_or_else(|_| serde_json::json!({"inventory":{"valid":0,"unreadable":0,"incomplete":true},"entries":[]}))
 }
 
 // Native AppContainer building blocks. Do not select this backend until
