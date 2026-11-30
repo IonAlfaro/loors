@@ -3060,6 +3060,60 @@ mod windows_appcontainer {
             assert!(output.stdout_truncated);
         }
 
+        // Exercise the actual native creation path without ever resuming the
+        // primary thread. Closing the job must terminate the suspended child.
+        #[test]
+        #[ignore = "requires Windows 10+ with AppContainer and job-list support"]
+        fn job_membership_exists_before_resume_and_closing_job_kills_child() {
+            use std::os::windows::ffi::OsStrExt;
+            use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+            use windows_sys::Win32::System::Threading::{
+                CreateProcessW, PROCESS_INFORMATION, STARTUPINFOEXW, CREATE_SUSPENDED,
+                CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
+                STARTF_USESTDHANDLES, TerminateProcess,
+            };
+            let mut profile = Profile::create().unwrap();
+            let workspace = profile.private_workspace().unwrap();
+            let job = super::super::WindowsJob::new().unwrap();
+            let (stdio, _capture) = ChildStdio::create().unwrap();
+            let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+            let app: Vec<u16> = system.join("cmd.exe").as_os_str().encode_wide().chain(Some(0)).collect();
+            let cwd: Vec<u16> = workspace.as_os_str().encode_wide().chain(Some(0)).collect();
+            let mut command: Vec<u16> = "cmd.exe /d /c exit 0".encode_utf16().chain(Some(0)).collect();
+            let environment = [0u16; 2];
+            profile.lease.mark(false).unwrap();
+            profile.cleanup_safe = false;
+            let (process, _thread) = stdio.with_inheritance(|stdio| {
+                let attrs = profile.attributes(stdio, &job)?;
+                let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+                startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+                startup.lpAttributeList = attrs.as_ptr();
+                startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+                startup.StartupInfo.hStdInput = stdio.stdin.as_raw_handle();
+                startup.StartupInfo.hStdOutput = stdio.stdout.as_raw_handle();
+                startup.StartupInfo.hStdError = stdio.stderr.as_raw_handle();
+                let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+                if unsafe { CreateProcessW(app.as_ptr(), command.as_mut_ptr(), null(), null(), 1,
+                    CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                    environment.as_ptr().cast(), cwd.as_ptr(), &startup.StartupInfo, &mut info) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(unsafe { (OwnedHandle::from_raw_handle(info.hProcess), OwnedHandle::from_raw_handle(info.hThread)) })
+            }).unwrap();
+            let mut member = 0;
+            let verified = unsafe { IsProcessInJob(process.as_raw_handle(), job.0.as_raw_handle(), &mut member) } != 0
+                && member != 0;
+            let was_suspended = !process_has_exited(&process, 0);
+            drop(job);
+            let killed_by_job = process_has_exited(&process, 5000);
+            if !killed_by_job {
+                // Even a regression in the test must not leave a suspended process.
+                unsafe { TerminateProcess(process.as_raw_handle(), 1); }
+            }
+            profile.cleanup_safe = process_has_exited(&process, 5000);
+            assert!(verified && was_suspended && killed_by_job);
+        }
+
         #[test]
         #[ignore = "requires a Windows user profile with AppContainer support"]
         fn profile_and_security_attributes_can_be_created() {
