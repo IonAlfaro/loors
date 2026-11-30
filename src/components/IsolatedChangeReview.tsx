@@ -1,0 +1,159 @@
+import { useEffect, useRef, useState } from "react";
+import { invoke, isTauriDesktop } from "../lib/bridge";
+
+type Item = { id: string; relative: string };
+type Review = {
+  relative: string;
+  before: string | null;
+  after: string | null;
+  before_bytes: number;
+  after_bytes: number;
+  before_sha256: string;
+  after_sha256: string;
+  reviewable: boolean;
+};
+
+const ticket = /^[0-9a-f]{32}$/;
+const hash = /^[0-9a-f]{64}$/;
+function parseList(raw: unknown): Item[] {
+  if (!Array.isArray(raw) || raw.length > 256) throw Error("Invalid review list");
+  const ids = new Set<string>();
+  return raw.map((entry: unknown) => {
+    if (!entry || typeof entry !== "object") throw Error("Invalid review item");
+    const { id, relative } = entry as Record<string, unknown>;
+    if (typeof id !== "string" || !ticket.test(id) || ids.has(id) ||
+        typeof relative !== "string" || !relative || relative.length > 240) throw Error("Invalid review item");
+    ids.add(id);
+    return { id, relative };
+  });
+}
+function parseReview(raw: unknown, item: Item): Review {
+  if (!raw || typeof raw !== "object") throw Error("Invalid review");
+  const v = raw as Record<string, unknown>;
+  if (v.relative !== item.relative || typeof v.reviewable !== "boolean" ||
+      typeof v.before_sha256 !== "string" || !hash.test(v.before_sha256) ||
+      typeof v.after_sha256 !== "string" || !hash.test(v.after_sha256)) throw Error("Invalid review");
+  for (const n of [v.before_bytes, v.after_bytes]) {
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0 || n > 4 * 1024 * 1024) throw Error("Invalid size");
+  }
+  for (const t of [v.before, v.after]) {
+    if (t !== null && (typeof t !== "string" || t.length > 65536)) throw Error("Invalid review text");
+  }
+  if (v.reviewable !== (typeof v.before === "string" && typeof v.after === "string")) throw Error("Invalid review state");
+  return v as Review;
+}
+
+function FileTextView({ value, label }: { value: string; label: string }) {
+  // Display CR and TAB explicitly. React renders the original content as
+  // text, never as HTML or Markdown. Include line numbers and EOF marker.
+  const lines = value.split("\n");
+  return <section className="isolated-review-text">
+    <strong>{label}</strong>
+    <pre tabIndex={0} dir="ltr">{lines.map((line, i) =>
+      <div key={i}><span className="isolated-review-line-number">{i + 1} </span>{line.replace(/\r/g, "␍").replace(/\t/g, "⇥")}{i < lines.length - 1 ? "↵" : " ⟨EOF⟩"}</div>
+    )}</pre>
+  </section>;
+}
+
+// Mount with a session-specific key. Results from a prior conversation
+// must never populate the current conversation's review card.
+export function IsolatedChangeReview({ sessionId, running, spanish, onApplied }: {
+  sessionId: string; running: boolean; spanish: boolean; onApplied: () => void;
+}) {
+  const [items, setItems] = useState<Item[]>([]);
+  const [selected, setSelected] = useState<Item | null>(null);
+  const [review, setReview] = useState<Review | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const mounted = useRef(false);
+  const inFlight = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  useEffect(() => {
+    if (!isTauriDesktop() || running) {
+      setItems([]); setSelected(null); setReview(null);
+      return;
+    }
+    let live = true;
+    const load = async () => {
+      if (inFlight.current) return;
+      try {
+        const next = parseList(await invoke<unknown>("list_isolated_change_reviews", { sessionId }));
+        if (live && !inFlight.current) {
+          setItems(next);
+          if (selected && !next.some(item => item.id === selected.id)) {
+            setSelected(null); setReview(null);
+          }
+        }
+      } catch {
+        if (live) { setItems([]); setSelected(null); setReview(null); }
+      }
+    };
+    void load();
+    const timer = setInterval(() => void load(), 5000);
+    return () => { live = false; clearInterval(timer); };
+  }, [sessionId, running, refresh, selected]);
+
+  async function inspect(item: Item) {
+    if (running || inFlight.current) return;
+    inFlight.current = true; setBusy(true); setError(""); setSelected(item); setReview(null);
+    try {
+      const data = parseReview(await invoke<unknown>("read_isolated_change_review", { sessionId, id: item.id }), item);
+      if (mounted.current) setReview(data);
+    } catch {
+      if (mounted.current) setError(spanish ? "No se pudo cargar la propuesta." : "Unable to load proposal.");
+    } finally { inFlight.current = false; if (mounted.current) setBusy(false); }
+  }
+  async function decide(apply: boolean) {
+    if (running || inFlight.current || !selected || (apply && !review?.reviewable)) return;
+    inFlight.current = true; setBusy(true); setError("");
+    try {
+      await invoke(apply ? "apply_isolated_change_review" : "reject_isolated_change_review", { sessionId, id: selected.id });
+      if (mounted.current && apply) onApplied();
+    } catch {
+      if (mounted.current) setError(spanish
+        ? "La operación no se completó. Comprueba el archivo y las copias de recuperación antes de reintentar."
+        : "Operation not completed. Check the file and recovery backups before retrying.");
+    } finally {
+      inFlight.current = false;
+      if (mounted.current) {
+        setBusy(false); setSelected(null); setReview(null); setRefresh(n => n + 1);
+      }
+    }
+  }
+
+  if (!isTauriDesktop() || running || (!items.length && !error)) return null;
+  return <div className="permission-card isolated-change-review">
+    <div className="permission-head"><strong>{spanish ? "Cambios aislados pendientes" : "Pending isolated changes"}</strong></div>
+    <p>{spanish ? "Revisa cada archivo. Las propuestas caducan y no se aplican automáticamente." : "Review each file. Proposals expire and are never applied automatically."}</p>
+    <div className="isolated-review-list">
+      {items.map(item => <button key={item.id} type="button" className="btn-secondary"
+        disabled={busy} aria-pressed={selected?.id === item.id} onClick={() => void inspect(item)}>{item.relative}</button>)}
+    </div>
+    {error && <p role="alert">{error}</p>}
+    {selected && <div>
+      <strong>{selected.relative}</strong>
+      {review && <>
+        <div className="isolated-review-hashes">
+          <div>{spanish ? "Original" : "Original"}: {review.before_bytes} B <code>{review.before_sha256}</code></div>
+          <div>{spanish ? "Nuevo" : "Replacement"}: {review.after_bytes} B <code>{review.after_sha256}</code></div>
+        </div>
+        {review.reviewable && review.before !== null && review.after !== null
+          ? <div className="isolated-review-columns">
+              <FileTextView value={review.before} label={spanish ? "Antes" : "Before"} />
+              <FileTextView value={review.after} label={spanish ? "Después" : "After"} />
+            </div>
+          : <p>{spanish ? "No se puede revisar todo el contenido de forma segura. Solo se permite rechazar." : "Full safe text review is unavailable. Only rejection is allowed."}</p>}
+      </>}
+      <div className="permission-actions">
+        <button type="button" className="btn-primary" disabled={busy || !review?.reviewable}
+          onClick={() => void decide(true)}>{spanish ? "Aplicar con confirmación" : "Apply with confirmation"}</button>
+        <button type="button" className="btn-secondary" disabled={busy} onClick={() => void decide(false)}>
+          {spanish ? "Rechazar" : "Reject"}</button>
+      </div>
+    </div>}
+  </div>;
+}
