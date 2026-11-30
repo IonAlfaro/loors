@@ -58,6 +58,7 @@ interface RuntimeMemorySample {
   mtpEnabled?: boolean;
   moeOffloadMode?: string;
   moeRequestedCpuLayers?: number | null;
+  moeRequestedExpertWeightBytes?: number | null;
   lastSpeculative?: { drafted: number; accepted: number } | null;
   speculativeTotals?: { measuredGenerations: number; drafted: number; accepted: number };
   generationTotals?: { measuredGenerations: number; tokens: number; milliseconds: number };
@@ -491,6 +492,9 @@ export function ModelTuningModal() {
                   : L("Unknown", "Desconocido")}.
                 {typeof runtimeMemory.moeRequestedCpuLayers === "number" && Number.isSafeInteger(runtimeMemory.moeRequestedCpuLayers) && runtimeMemory.moeRequestedCpuLayers > 0 && (
                   <> {L("Requested CPU expert layers", "Capas de expertos solicitadas en CPU")}: {runtimeMemory.moeRequestedCpuLayers.toLocaleString()}.</>
+                )}
+                {typeof runtimeMemory.moeRequestedExpertWeightBytes === "number" && Number.isSafeInteger(runtimeMemory.moeRequestedExpertWeightBytes) && runtimeMemory.moeRequestedExpertWeightBytes > 0 && (
+                  <> {L("Routed expert weight storage requested on CPU (not measured RAM or freed VRAM)", "Almacenamiento de pesos de expertos solicitado en CPU (no equivale a RAM medida ni VRAM liberada)")}: {(runtimeMemory.moeRequestedExpertWeightBytes / (1024 ** 3)).toLocaleString(undefined, { maximumFractionDigits: 3 })} GiB.</>
                 )}
               </p>
             )}
