@@ -1540,7 +1540,8 @@ fn reject_isolated_change_review(window: tauri::WebviewWindow,
 }
 
 #[cfg(windows)]
-fn confirm_isolated_change(path: &std::path::Path, before: &[u8], after: &[u8]) -> bool {
+fn confirm_isolated_change(path: &std::path::Path, operation: &str,
+    before: Option<&[u8]>, after: Option<&[u8]>) -> bool {
     use sha2::{Digest, Sha256};
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "user32")]
@@ -1548,11 +1549,21 @@ fn confirm_isolated_change(path: &std::path::Path, before: &[u8], after: &[u8]) 
         fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16,
             caption: *const u16, flags: u32) -> i32;
     }
-    let mut message = std::ffi::OsString::from(
-        "Apply the isolated replacement you reviewed in Loors?\n¿Aplicar el cambio aislado que has revisado en Loors?\n\n");
+    let prompt = match (operation, before.is_some(), after.is_some()) {
+        ("create", false, true) => "Create this reviewed file?\n¿Crear el archivo revisado?",
+        ("replace", true, true) => "Apply the reviewed modification?\n¿Aplicar la modificación revisada?",
+        ("delete", true, false) => "Delete this reviewed file?\n¿Eliminar el archivo revisado?",
+        _ => return false,
+    };
+    let describe = |bytes: Option<&[u8]>| match bytes {
+        Some(bytes) => format!("{} bytes\nSHA-256: {}", bytes.len(), hex::encode(Sha256::digest(bytes))),
+        None => "Absent / Ausente".to_owned(),
+    };
+    let mut message = std::ffi::OsString::from(prompt);
+    message.push("\n\n");
     message.push(path.as_os_str());
-    message.push(format!("\n\nOriginal: {} bytes\nSHA-256: {}\n\nReplacement / Nuevo: {} bytes\nSHA-256: {}\n\nAn encrypted undo record will be saved.\nSe guardará una copia cifrada para deshacer el cambio.",
-        before.len(), hex::encode(Sha256::digest(before)), after.len(), hex::encode(Sha256::digest(after))));
+    message.push(format!("\n\nOriginal: {}\n\nResult / Resultado: {}\n\nAn encrypted recovery record will be saved.\nSe guardará un registro cifrado para deshacer el cambio.",
+        describe(before), describe(after)));
     let text: Vec<u16> = message.encode_wide().chain(Some(0)).collect();
     let caption: Vec<u16> = "Loors — Isolated change review".encode_utf16().chain(Some(0)).collect();
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), 0x0004 | 0x0030 | 0x0100 | 0x40000) == 6 }
@@ -1569,7 +1580,7 @@ async fn apply_isolated_change_review(window: tauri::WebviewWindow,
             let _interaction = interaction;
             let state = app.state::<AgentChatState>();
             state.with_idle_review(&session_id, || {
-                state.isolated_reviews.apply(&session_id, &id, confirm_isolated_change)
+                state.isolated_reviews.apply_lifecycle(&session_id, &id, confirm_isolated_change)
                     .map_err(|error| match error.kind() {
                         std::io::ErrorKind::PermissionDenied => "Change not approved".into(),
                         std::io::ErrorKind::Interrupted => "Review cancelled".into(),
