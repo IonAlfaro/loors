@@ -1120,12 +1120,23 @@ fn load_agent_session(id: String) -> Result<AgentSession, String> {
 
 #[tauri::command]
 fn save_agent_session(session: AgentSession, agent_state: State<'_, AgentChatState>) -> Result<(), String> {
-    agent_state.with_idle_session(&session.id, || save_session_in(&sessions_dir(), &session))
+    agent_state.with_idle_session(&session.id, || {
+        // Ordinary history saves must not discard a valid review. A change
+        // of workspace or permission policy must invalidate it.
+        if load_session_in(&sessions_dir(), &session.id).map_or(true, |previous|
+            previous.workspace != session.workspace || previous.permission_mode != session.permission_mode) {
+            agent_state.invalidate_isolated_reviews(&session.id);
+        }
+        save_session_in(&sessions_dir(), &session)
+    })
 }
 
 #[tauri::command]
 fn delete_agent_session(id: String, agent_state: State<'_, AgentChatState>) -> Result<(), String> {
-    agent_state.with_idle_session(&id, || delete_session_in(&sessions_dir(), &id))
+    agent_state.with_idle_session(&id, || {
+        agent_state.invalidate_isolated_reviews(&id);
+        delete_session_in(&sessions_dir(), &id)
+    })
 }
 
 #[tauri::command]
@@ -1483,6 +1494,94 @@ impl Drop for RecoveryInteraction {
     }
 }
 
+// Review requests originate only in the main desktop webview. They never
+// accept filesystem paths, replacement bytes, or model-supplied approvals.
+#[tauri::command]
+fn list_isolated_change_reviews(window: tauri::WebviewWindow,
+    agent_state: State<'_, AgentChatState>, session_id: String) -> Result<serde_json::Value, String> {
+    if window.label() != "main" { return Err("Review unavailable".into()); }
+    #[cfg(windows)]
+    {
+        match agent_state.isolated_reviews.list(&session_id) {
+            Ok(items) => serde_json::to_value(items).map_err(|_| "Review unavailable".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::json!([])),
+            Err(_) => Err("Review unavailable".into()),
+        }
+    }
+    #[cfg(not(windows))]
+    { let _ = (agent_state, session_id); Ok(serde_json::json!([])) }
+}
+
+#[tauri::command]
+fn read_isolated_change_review(window: tauri::WebviewWindow,
+    agent_state: State<'_, AgentChatState>, session_id: String, id: String) -> Result<serde_json::Value, String> {
+    if window.label() != "main" { return Err("Review unavailable".into()); }
+    #[cfg(windows)]
+    {
+        let content = agent_state.isolated_reviews.review(&session_id, &id)
+            .map_err(|_| "Review unavailable")?;
+        serde_json::to_value(content).map_err(|_| "Review unavailable".into())
+    }
+    #[cfg(not(windows))]
+    { let _ = (agent_state, session_id, id); Err("Review unavailable".into()) }
+}
+
+#[tauri::command]
+fn reject_isolated_change_review(window: tauri::WebviewWindow,
+    agent_state: State<'_, AgentChatState>, session_id: String, id: String) -> Result<(), String> {
+    if window.label() != "main" { return Err("Review unavailable".into()); }
+    #[cfg(windows)]
+    {
+        agent_state.with_idle_session(&session_id, || agent_state.isolated_reviews.reject(&session_id, &id)
+            .map_err(|_| "Review unavailable".into()))
+    }
+    #[cfg(not(windows))]
+    { let _ = (agent_state, session_id, id); Err("Review unavailable".into()) }
+}
+
+#[cfg(windows)]
+fn confirm_isolated_change(path: &std::path::Path, before: &[u8], after: &[u8]) -> bool {
+    use sha2::{Digest, Sha256};
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16,
+            caption: *const u16, flags: u32) -> i32;
+    }
+    let mut message = std::ffi::OsString::from(
+        "Apply the isolated replacement you reviewed in Loors?\n¿Aplicar el cambio aislado que has revisado en Loors?\n\n");
+    message.push(path.as_os_str());
+    message.push(format!("\n\nOriginal: {} bytes\nSHA-256: {}\n\nReplacement / Nuevo: {} bytes\nSHA-256: {}\n\nAn encrypted undo record will be saved.\nSe guardará una copia cifrada para deshacer el cambio.",
+        before.len(), hex::encode(Sha256::digest(before)), after.len(), hex::encode(Sha256::digest(after))));
+    let text: Vec<u16> = message.encode_wide().chain(Some(0)).collect();
+    let caption: Vec<u16> = "Loors — Isolated change review".encode_utf16().chain(Some(0)).collect();
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), 0x0004 | 0x0030 | 0x0100 | 0x40000) == 6 }
+}
+
+#[tauri::command]
+async fn apply_isolated_change_review(window: tauri::WebviewWindow,
+    app: AppHandle, session_id: String, id: String) -> Result<(), String> {
+    if window.label() != "main" { return Err("Review unavailable".into()); }
+    #[cfg(windows)]
+    {
+        let interaction = RecoveryInteraction::acquire()?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let _interaction = interaction;
+            let state = app.state::<AgentChatState>();
+            state.with_idle_review(&session_id, || {
+                state.isolated_reviews.apply(&session_id, &id, confirm_isolated_change)
+                    .map_err(|error| match error.kind() {
+                        std::io::ErrorKind::PermissionDenied => "Change not approved".into(),
+                        std::io::ErrorKind::Interrupted => "Review cancelled".into(),
+                        _ => "Change not applied; check current file and recovery inventory".into(),
+                    })
+            })
+        }).await.map_err(|_| "Review unavailable".to_owned())?
+    }
+    #[cfg(not(windows))]
+    { let _ = (app, session_id, id); Err("Review unavailable".into()) }
+}
+
 #[tauri::command]
 async fn inspect_appcontainer_recovery(id: String) -> Result<Option<&'static str>, String> {
     #[cfg(windows)]
@@ -1668,6 +1767,10 @@ pub fn run() {
             restore_appcontainer_recovery,
             discard_appcontainer_recovery,
             export_appcontainer_recovery,
+            list_isolated_change_reviews,
+            read_isolated_change_review,
+            reject_isolated_change_review,
+            apply_isolated_change_review,
             detect_hardware,
             get_runtime_status,
             check_runtime_updates,
