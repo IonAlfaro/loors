@@ -350,6 +350,8 @@ struct ActiveRuntime {
     // Preserve the requested configuration for lease matching after a
     // transient memory retry. The actual config is still used for rollback.
     retry_original: Option<ModelLoadConfig>,
+    moe_offload: MoeOffload,
+    mtp_enabled: bool,
     slots: Option<u32>,
     shared_context: Option<Arc<Semaphore>>,
     port: u16,
@@ -562,7 +564,7 @@ impl LlamaCppManager {
         check_load_cancel(cancel)?;
         let previous = self.active.lock().await.as_mut().and_then(|current| {
             matches!(current.child.try_wait(), Ok(None))
-                .then(|| (current.config.clone(), current.slots, current.retry_original.clone()))
+                .then(|| (current.config.clone(), current.slots, current.retry_original.clone(), current.moe_offload, current.mtp_enabled))
         });
         let mut gpu_oom = false;
         let mut mtp_attempted = false;
@@ -642,14 +644,14 @@ impl LlamaCppManager {
                 }
             }
         }
-        let Some((previous_config, previous_slots, previous_original)) = previous else {
+        let Some((previous_config, previous_slots, previous_original, previous_moe, previous_mtp)) = previous else {
             return Err(error);
         };
         check_load_cancel(cancel)?;
         // Attempt recovery once only; don't recurse into replace_runtime.
         let mut ignored = false;
         let mut ignored_mtp = false;
-        match self.load_runtime(previous_config, previous_slots, cancel, &mut ignored, false, &mut ignored_mtp, MoeOffload::None).await {
+        match self.load_runtime(previous_config, previous_slots, cancel, &mut ignored, previous_mtp, &mut ignored_mtp, previous_moe).await {
             Ok(_) => {
                 if let Some(runtime) = self.active.lock().await.as_mut() {
                     runtime.retry_original = previous_original;
@@ -1072,6 +1074,8 @@ impl LlamaCppManager {
             _model_file_locks: model_file_locks,
             prompt_counts: PromptCountCache::default(),
             retry_original: None,
+            moe_offload: cpu_moe_retry,
+            mtp_enabled: *mtp_attempted,
             memory_history: RuntimeMemoryHistory::default(),
         });
         self.monitor_memory(identity.clone());
@@ -1116,7 +1120,7 @@ impl LlamaCppManager {
                             virtual_bytes, macos_physical_footprint_bytes, amd_gpu_memory, nvidia_gpu_memory, windows_gpu_memory,
                             context_size: runtime.config.context_size,
                             effective_ubatch_size: runtime.config.ubatch_size,
-                            memory_retry_used: runtime.retry_original.is_some(),
+                            memory_retry_used: runtime.retry_original.is_some() || runtime.moe_offload != MoeOffload::None,
                             peaks: runtime.memory_history.peaks.clone(),
                         }));
                     } else {
@@ -2312,6 +2316,8 @@ mod tests {
             port: 12345, child, _model_file_locks: Vec::new(),
             prompt_counts: PromptCountCache::default(),
             retry_original: None,
+            moe_offload: MoeOffload::None,
+            mtp_enabled: false,
             memory_history: RuntimeMemoryHistory::default(),
         });
         manager.monitor_runtime(Arc::new(()));
@@ -2358,6 +2364,8 @@ mod tests {
             port: 12345, child, _model_file_locks: Vec::new(),
             prompt_counts: PromptCountCache::default(),
             retry_original: None,
+            moe_offload: MoeOffload::None,
+            mtp_enabled: false,
             memory_history: RuntimeMemoryHistory::default(),
         });
         let cancel = Arc::new(AtomicBool::new(true));
@@ -2405,6 +2413,8 @@ mod tests {
             _model_file_locks: Vec::new(),
             prompt_counts: PromptCountCache::default(),
             retry_original: None,
+            moe_offload: MoeOffload::None,
+            mtp_enabled: false,
             memory_history: RuntimeMemoryHistory::default(),
         });
 
