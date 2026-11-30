@@ -692,6 +692,8 @@ impl LlamaCppManager {
             // moving weights to CPU. Prefer a smaller placement change.
             let shared = hardware.as_ref().map_or(true, |h| h.shared_memory_likely || h.gpus.len() != 1);
             let available_ram = hardware.as_ref().and_then(|h| h.available_ram_mb);
+            // Keep the model stable across budget calculation and all recovery attempts.
+            let _recovery_model_lock = crate::models::lock_model_use(Path::new(&config.model_path), false)?;
             let path = std::path::PathBuf::from(&config.model_path);
             let budgeted = if let Some(ram) = available_ram {
                 wait_or_cancel(async move {
