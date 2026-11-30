@@ -739,7 +739,7 @@ async fn architect_chat(
         );
     }
 
-    let (port, has_mmproj, cloud_model_opt) = if is_cloud {
+    let (port, has_mmproj, cloud_model_opt, _runtime_lease) = if is_cloud {
         let model_short = inference::cloud::parse_cloud_model(&model_path)
             .map(|(p, m)| format!("{p}/{m}"))
             .unwrap_or_else(|| model_path.clone());
@@ -751,7 +751,7 @@ async fn architect_chat(
                 context_size: Some(128_000),
             },
         );
-        (0u16, true, Some(model_path.as_str()))
+        (0u16, true, Some(model_path.as_str()), None)
     } else {
         let rt = runtime::find_installed_binary(backend.unwrap_or(RuntimeBackendKind::Auto))
             .ok_or_else(|| {
@@ -779,7 +779,8 @@ async fn architect_chat(
         );
 
         let has_mmproj = load_cfg.mmproj_path.is_some();
-        let port = engine.llama.ensure_loaded(load_cfg).await?;
+        let lease = engine.llama.lease_for_request(load_cfg, None).await?;
+        let port = lease.port;
 
         let _ = app.emit(
             "loors://engine-event",
@@ -789,7 +790,7 @@ async fn architect_chat(
                 context_size: Some(effective_ctx),
             },
         );
-        (port, has_mmproj, None)
+        (port, has_mmproj, None, Some(lease))
     };
 
     let cancel = architect_state.start_turn();
