@@ -120,11 +120,13 @@ fn tensor_storage_checks_quantization_and_dimensions() {
 
 // Optional descriptor scan. Unknown expert formats invalidate the estimate,
  // but do not prevent ordinary metadata discovery.
-fn read_expert_descriptors(header: &mut Header, count: u64, experts: u64, embedding: u64, hidden: u64, blocks: u64) -> Option<HashMap<u64, u64>> {
+fn read_expert_descriptors(header: &mut Header, count: u64, experts: u64, embedding: u64, hidden: u64, blocks: u64, alignment: u64, file_len: u64) -> Option<HashMap<u64, u64>> {
     if count == 0 || count > 262_144 { return None; }
     let mut layers = HashMap::<u64, u64>::new();
     let mut names = std::collections::HashSet::new();
     let mut masks = HashMap::<u64, u8>::new();
+    let mut ranges = Vec::new();
+    if !alignment.is_power_of_two() || alignment > 65536 { return None; }
     for _ in 0..count {
         let name = header.text()?;
         let n = header.u32()?;
@@ -132,7 +134,7 @@ fn read_expert_descriptors(header: &mut Header, count: u64, experts: u64, embedd
         let mut dims = [0u64; 4];
         for dim in &mut dims[..n as usize] { *dim = header.u64()?; }
         let ty = header.u32()?;
-        let _offset = header.u64()?;
+        let offset = header.u64()?;
         let Some(rest) = name.strip_prefix("blk.") else { continue; };
         let Some((layer, suffix)) = rest.split_once('.') else { continue; };
         let bit = match suffix {
@@ -155,8 +157,18 @@ fn read_expert_descriptors(header: &mut Header, count: u64, experts: u64, embedd
         if dims[..3] != expected { return None; }
         *mask |= bit;
         let bytes = tensor_storage_bytes(ty, &dims[..n as usize])?;
+        if offset % alignment != 0 { return None; }
+        ranges.push((offset, offset.checked_add(bytes)?));
         let total = layers.entry(layer).or_default();
         *total = total.checked_add(bytes)?;
+    }
+    let position = header.reader.stream_position().ok()?;
+    let data_start = position.checked_add(alignment - 1)? & !(alignment - 1);
+    ranges.sort_unstable();
+    let mut previous_end = 0;
+    for (start, end) in ranges {
+        if start < previous_end || data_start.checked_add(end)? > file_len { return None; }
+        previous_end = end;
     }
     // A layer must contain gate/up/down or fused gate-up plus down.
     if masks.values().any(|mask| !matches!(*mask, 7 | 12)) { return None; }
@@ -183,13 +195,18 @@ pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
     let fields = header.u64()?;
     if fields > MAX_FIELDS { return None; }
     let mut architecture = None;
+    let mut alignment = Some(32u64);
     let mut values = HashMap::new();
     let mut seen = std::collections::HashSet::new();
     let mut recurrent_layouts = HashMap::new();
     for _ in 0..fields {
         let key = header.text()?;
         let ty = header.u32()?;
-        if key == "general.architecture" {
+        if key == "general.alignment" {
+            if !seen.insert(key) { return None; }
+            if ty == 4 { alignment = Some(header.u32()? as u64); }
+            else { header.skip_value(ty)?; alignment = None; }
+        } else if key == "general.architecture" {
             if ty != 8 || architecture.is_some() { return None; }
             architecture = Some(header.text()?);
         } else if key.split_once('.').is_some_and(|(_, suffix)| suffix == "attention.recurrent_layers") {
@@ -264,7 +281,7 @@ pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
     let routed_expert_storage_by_layer = (|| {
         if !matches!(architecture.as_str(), "qwen2moe" | "qwen3moe" | "qwen35moe") { return None; }
         read_expert_descriptors(&mut header, tensor_count, get("expert_count")?,
-            get("embedding_length")?, get("expert_feed_forward_length")?, get("block_count")?)
+            get("embedding_length")?, get("expert_feed_forward_length")?, get("block_count")?, alignment?, len)
     })();
     Some(GgufMetadata {
         routed_expert_storage_by_layer,
