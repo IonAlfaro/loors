@@ -1475,19 +1475,27 @@ mod broker_workspace {
 
     // Preflight is informational, never a capability or authorization.
     // The writer must repeat all checks against live handles.
-    #[derive(Debug, serde::Serialize)]
+    #[derive(Debug, PartialEq, Eq, serde::Serialize)]
     pub(crate) struct RecoveryBatchStep {
         id: String,
         relative: String,
         ordinal: usize,
         inverse: &'static str,
         status: &'static str,
+        current_sha256: Option<String>,
+        restored_sha256: Option<String>,
     }
 
-    #[derive(Debug, serde::Serialize)]
+    #[derive(Debug, PartialEq, Eq, serde::Serialize)]
     pub(crate) struct RecoveryBatchPlan {
         group_id: String,
         proposed: usize,
+        status: &'static str,
+        steps: Vec<RecoveryBatchStep>,
+    }
+
+    #[derive(Debug, serde::Serialize)]
+    pub(crate) struct RecoveryBatchResult {
         status: &'static str,
         steps: Vec<RecoveryBatchStep>,
     }
@@ -1526,6 +1534,11 @@ mod broker_workspace {
         fn reserve(directory: &Path, additional: u64, slots: usize) -> io::Result<std::fs::File> {
             let root = directory.canonicalize()?;
             let lock = lock(&root)?;
+            check_capacity(&root, additional, slots)?;
+            Ok(lock)
+        }
+
+        fn check_capacity(root: &Path, additional: u64, slots: usize) -> io::Result<()> {
             let mut count = slots;
             let mut total = additional;
             for (index, entry) in std::fs::read_dir(&root)?.enumerate() {
@@ -1542,7 +1555,34 @@ mod broker_workspace {
                 }
             }
             if count > MAX_RETAINED_RECORDS || total > MAX_RETAINED_BYTES { return Err(invalid()); }
-            Ok(lock)
+            Ok(())
+        }
+
+        // Hold one quota lock for the entire execution, rather than
+        // reacquiring it inside every inverse operation. Charge before
+        // writing each journal; unused capacity is released on drop.
+        pub(super) struct BatchReservation {
+            _lock: std::fs::File,
+            directory: PathBuf,
+            remaining_bytes: u64,
+            remaining_slots: usize,
+        }
+
+        impl BatchReservation {
+            pub(super) fn begin(directory: &Path, lock: std::fs::File, bytes: u64, slots: usize) -> io::Result<Self> {
+                let directory = directory.canonicalize()?;
+                check_capacity(&directory, bytes, slots)?;
+                Ok(Self { _lock: lock, directory, remaining_bytes: bytes, remaining_slots: slots })
+            }
+
+            fn charge(&mut self, directory: &Path, bytes: u64, slots: usize) -> io::Result<()> {
+                if directory != self.directory || bytes > self.remaining_bytes || slots > self.remaining_slots {
+                    return Err(io::Error::other("Batch recovery reservation exhausted"));
+                }
+                self.remaining_bytes -= bytes;
+                self.remaining_slots -= slots;
+                Ok(())
+            }
         }
 
         fn transform(bytes: &[u8], protect: bool) -> io::Result<Vec<u8>> {
@@ -1591,19 +1631,38 @@ mod broker_workspace {
             persist_reserved(directory, &encrypted)
         }
 
+        pub(super) fn persist_with_batch(directory: &Path, record: &RecoveryRecord,
+            batch: Option<&mut BatchReservation>) -> io::Result<PathBuf> {
+            if let Some(batch) = batch {
+                let encrypted = encode(record)?;
+                batch.charge(directory, encrypted.len() as u64, 1)?;
+                persist_reserved(directory, &encrypted)
+            } else {
+                persist(directory, record)
+            }
+        }
+
         pub(super) struct CreationReservation {
-            _lock: std::fs::File,
+            _lock: Option<std::fs::File>,
             pub(super) pending: PathBuf,
             directory: PathBuf,
         }
 
         impl CreationReservation {
             pub(super) fn begin(directory: &Path, record: &RecoveryRecord) -> io::Result<Self> {
+                Self::begin_with_batch(directory, record, None)
+            }
+
+            pub(super) fn begin_with_batch(directory: &Path, record: &RecoveryRecord,
+                batch: Option<&mut BatchReservation>) -> io::Result<Self> {
                 if record.version != 2 || !record.original_absent { return Err(invalid()); }
                 let directory = directory.canonicalize()?;
                 let encrypted = encode(record)?;
                 let budget = (encrypted.len() as u64).checked_add(CREATION_COMPLETION_BUDGET).ok_or_else(invalid)?;
-                let lock = reserve(&directory, budget, 2)?;
+                let lock = if let Some(batch) = batch {
+                    batch.charge(&directory, budget, 2)?;
+                    None
+                } else { Some(reserve(&directory, budget, 2)?) };
                 let pending = persist_reserved(&directory, &encrypted)?;
                 Ok(Self { _lock: lock, pending, directory })
             }
@@ -1718,13 +1777,14 @@ mod broker_workspace {
             original: &ApprovedSnapshot,
             proposal: &ProposedReplacement,
         ) -> io::Result<Option<PathBuf>> {
-            apply_bound_replacement(trusted_project, pinned_root, recovery_directory, original, proposal, None, None)
+            apply_bound_replacement(trusted_project, pinned_root, recovery_directory, original, proposal, None, None, None)
         }
 
         fn apply_bound_replacement(
             trusted_project: &Path, pinned_root: Option<&File>, recovery_directory: &Path,
             original: &ApprovedSnapshot, proposal: &ProposedReplacement,
             expected: Option<&RecoveryRecord>, group: Option<&RecoveryGroup>,
+            batch: Option<&mut journal::BatchReservation>,
         ) -> io::Result<Option<PathBuf>> {
             verify_originals(std::slice::from_ref(proposal), original)?;
             let root = super::super::authorize_workspace(trusted_project)
@@ -1800,7 +1860,7 @@ mod broker_workspace {
             // before the original file can be mutated.
             let mut record = RecoveryRecord::new_verified_replacement(&root, proposal, &before, identity, directories)?;
             record.group = group.cloned();
-            let journal_path = journal::persist(&recovery, &record)?;
+            let journal_path = journal::persist_with_batch(&recovery, &record, batch)?;
             verify_handle(&file, &path, false)?;
 
             fn write_bytes(file: &mut File, bytes: &[u8]) -> io::Result<()> {
@@ -2033,7 +2093,7 @@ mod broker_workspace {
             trusted_project: &Path, pinned_root: &File, recovery_directory: &Path,
             original: &LifecycleSnapshot, change: &LifecycleChange, group: Option<&RecoveryGroup>,
         ) -> io::Result<PathBuf> {
-            apply_lifecycle_with_metadata(trusted_project, pinned_root, recovery_directory, original, change, None, None, None, None, None, group)
+            apply_lifecycle_with_metadata(trusted_project, pinned_root, recovery_directory, original, change, None, None, None, None, None, group, None)
         }
 
         fn apply_lifecycle_with_metadata(
@@ -2042,6 +2102,7 @@ mod broker_workspace {
             security: Option<&[u8]>, protected_dacl: Option<&str>,
             expected_identity: Option<RecoveryFileIdentity>,
             expected_directories: Option<&[RecoveryFileIdentity]>, group: Option<&RecoveryGroup>,
+            batch: Option<&mut journal::BatchReservation>,
         ) -> io::Result<PathBuf> {
             use windows_sys::Win32::Storage::FileSystem::{
                 SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO,
@@ -2078,7 +2139,7 @@ mod broker_workspace {
                     relative: relative.clone(), original_sha256: *original_sha256, replacement: bytes.clone(),
                 };
                 return apply_bound_replacement(trusted_project, Some(pinned_root),
-                    recovery_directory, &snapshot, &replacement, None, group)?.ok_or_else(invalid);
+                    recovery_directory, &snapshot, &replacement, None, group, batch)?.ok_or_else(invalid);
             }
 
             let root = super::super::authorize_workspace(trusted_project).map_err(|_| invalid())?;
@@ -2137,7 +2198,7 @@ mod broker_workspace {
                     // process wins CREATE_NEW, leave its file untouched.
                     let mut record = RecoveryRecord::new_lifecycle(&root, relative, None, Some(bytes))?;
                     record.group = group.cloned();
-                    let reservation = journal::CreationReservation::begin(&recovery, &record)?;
+                    let reservation = journal::CreationReservation::begin_with_batch(&recovery, &record, batch)?;
                     let pending_path = reservation.pending.clone();
                     let mut file = if let Some(dacl) = protected_dacl {
                         create_with_protected_dacl(&path, dacl)?
@@ -2233,7 +2294,7 @@ mod broker_workspace {
                     let mut record = RecoveryRecord::new_protected_deletion(&root, relative, &current,
                         recovery_times(&info)?, &security, protected_dacl, directories)?;
                     record.group = group.cloned();
-                    let journal_path = journal::persist(&recovery, &record)?;
+                    let journal_path = journal::persist_with_batch(&recovery, &record, batch)?;
                     verify_handle(&file, &path, false)?;
                     verify_recovery_security(&file, &security)?;
                     if let Some(identity) = expected_identity { verify_creation_identity(&file, identity)?; }
@@ -2385,9 +2446,6 @@ mod broker_workspace {
                 || !selected_project.is_absolute() {
                 return Err(invalid());
             }
-            let mut plan = RecoveryBatchPlan {
-                group_id: group_id.to_owned(), proposed: 0, status: "unavailable", steps: Vec::new(),
-            };
             let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
             super::super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
             plain_directory(directory)?;
@@ -2398,7 +2456,14 @@ mod broker_workspace {
             // Serialize against cooperating journal writers during discovery.
             // No project files are created, modified or deleted.
             let _lock = journal::lock(&recovery)?;
-            let listing = recovery_listing(&recovery)?;
+            preflight_locked(&recovery, group_id, &root)
+        }
+
+        fn preflight_locked(recovery: &Path, group_id: &str, root: &Path) -> io::Result<RecoveryBatchPlan> {
+            let mut plan = RecoveryBatchPlan {
+                group_id: group_id.to_owned(), proposed: 0, status: "unavailable", steps: Vec::new(),
+            };
+            let listing = recovery_listing(recovery)?;
             if listing.inventory.incomplete || listing.inventory.unreadable != 0 {
                 plan.status = "incomplete_inventory";
                 return Ok(plan);
@@ -2444,12 +2509,110 @@ mod broker_workspace {
                 if status != "replacement_present" { blocked = true; }
                 plan.steps.push(RecoveryBatchStep {
                     id: entry.id, relative: record.relative, ordinal: group.ordinal, inverse, status,
+                    current_sha256: (!record.replacement_absent).then(|| hex::encode(record.replacement_sha256)),
+                    restored_sha256: (!record.original_absent).then(|| hex::encode(record.original_sha256)),
                 });
                 journal_handles.push((directory_handle, journal_handle));
             }
             plan.status = if ordinals.len() != plan.proposed { "incomplete_group" }
                 else if blocked { "needs_review" } else { "ready_for_recheck" };
             Ok(plan)
+        }
+
+        // Trusted internal entry point only. Approval covers the exact
+        // ordered plan and its endpoint hashes. No atomicity is promised.
+        pub(in super::super) fn execute_recovery_batch(
+            directory: &Path, group_id: &str, selected_project: &Path,
+            confirm: impl FnOnce(&RecoveryBatchPlan) -> bool,
+        ) -> io::Result<RecoveryBatchResult> {
+            let plan = preflight_recovery_batch(directory, group_id, selected_project)?;
+            if plan.status != "ready_for_recheck" {
+                return Ok(RecoveryBatchResult { status: plan.status, steps: plan.steps });
+            }
+            if !confirm(&plan) {
+                return Ok(RecoveryBatchResult { status: "cancelled", steps: plan.steps });
+            }
+            let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
+            super::super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
+            plain_directory(directory)?;
+            let recovery = directory.canonicalize()?;
+            if root.starts_with(&recovery) || recovery.starts_with(&root) { return Err(invalid()); }
+            let _project = open_checked(&root, true)?;
+            let _recovery = open_checked(&recovery, true)?;
+            let lock = journal::lock(&recovery)?;
+            let checked = preflight_locked(&recovery, group_id, &root)?;
+            if checked != plan {
+                return Ok(RecoveryBatchResult { status: "plan_changed", steps: checked.steps });
+            }
+            // Pin all source journals and parent chains before mutation.
+            // Reserve a conservative upper allowance based on live sizes;
+            // the actual encrypted bytes are charged by the writer.
+            let mut journals = Vec::new();
+            let mut directories = Vec::new();
+            let mut bytes = 0u64;
+            let mut slots = 0usize;
+            for step in &plan.steps {
+                let (_, directory_handle, journal_handle, record) = open_recovery_record(&recovery, &step.id, false)?;
+                let group = record.group.as_ref().ok_or_else(invalid)?;
+                let inverse = if record.original_absent { "delete" }
+                    else if record.replacement_absent { "create" } else { "replace" };
+                if group.id != group_id || group.ordinal != step.ordinal || group.proposed != plan.proposed
+                    || record.relative != step.relative || inverse != step.inverse
+                    || root.as_os_str() != std::ffi::OsStr::new(&record.project)
+                    || (!record.replacement_absent).then(|| hex::encode(record.replacement_sha256)) != step.current_sha256
+                    || (!record.original_absent).then(|| hex::encode(record.original_sha256)) != step.restored_sha256 {
+                    return Err(invalid());
+                }
+                let (pinned, parents, path) = pin_recovery_directories(&root, &record)?;
+                directories.push(pinned);
+                directories.extend(parents);
+                let allowance = if inverse == "create" {
+                    slots += 2;
+                    2 * 1024 * 1024
+                } else {
+                    slots += 1;
+                    let file = open_checked(&path, false)?;
+                    let length = file.metadata()?.len();
+                    if length > MAX_FILE_BYTES as u64 { return Err(invalid()); }
+                    let overhead = 512 * 1024 + (record.project.len() as u64) * 6
+                        + if inverse == "delete" { 1024 * 1024 } else { 0 };
+                    (length.div_ceil(3) * 4 + overhead).min(journal::MAX_JOURNAL_BYTES as u64)
+                };
+                bytes = bytes.checked_add(allowance).ok_or_else(invalid)?;
+                journals.push((directory_handle, journal_handle));
+            }
+            let mut reservation = match journal::BatchReservation::begin(&recovery, lock, bytes, slots) {
+                Ok(reservation) => reservation,
+                Err(_) => return Ok(RecoveryBatchResult { status: "capacity_unavailable", steps: plan.steps }),
+            };
+            // Check every member again immediately before the first write.
+            // Each individual writer repeats its own exclusive-handle
+            // verification. Later concurrent edits may still stop a batch.
+            if preflight_locked(&recovery, group_id, &root)? != plan {
+                return Ok(RecoveryBatchResult { status: "plan_changed", steps: plan.steps });
+            }
+            let mut steps = plan.steps;
+            let mut stopped = false;
+            let mut restored = 0usize;
+            for step in &mut steps {
+                if stopped { step.status = "not_attempted"; continue; }
+                let expected_path = root.join(&step.relative);
+                let result = restore_any_reserved(&recovery, &step.id, &root,
+                    |path, operation, before, after| {
+                        path == expected_path && operation == step.inverse
+                            && before.map(|bytes| hex::encode(digest(bytes))) == step.current_sha256
+                            && after.map(|bytes| hex::encode(digest(bytes))) == step.restored_sha256
+                    }, Some(&mut reservation));
+                step.status = match result {
+                    Ok("restored") => { restored += 1; "restored" }
+                    Ok(status) => { stopped = true; status }
+                    Err(_) => { stopped = true; "unverified_failure" }
+                };
+            }
+            // Never attempt an automatic compensating write: that could
+            // overwrite edits made after an earlier inverse completed.
+            Ok(RecoveryBatchResult { status: if !stopped { "restored" }
+                else if restored == 0 { "stopped" } else { "partial" }, steps })
         }
 
         // Inspect only a single journal and only the explicitly selected
@@ -2501,7 +2664,7 @@ mod broker_workspace {
             confirm: impl FnOnce(&Path) -> bool,
         ) -> io::Result<&'static str> {
             restore_replacement_with_review(directory, id, selected_project,
-                |path, _, _, _| confirm(path))
+                |path, _, _, _| confirm(path), None)
         }
 
         // Dispatch from the authenticated record, never a renderer-supplied
@@ -2510,17 +2673,26 @@ mod broker_workspace {
             directory: &Path, id: &str, selected_project: &Path,
             confirm: impl FnOnce(&Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
         ) -> io::Result<&'static str> {
+            restore_any_reserved(directory, id, selected_project, confirm, None)
+        }
+
+        fn restore_any_reserved(
+            directory: &Path, id: &str, selected_project: &Path,
+            confirm: impl FnOnce(&Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+            batch: Option<&mut journal::BatchReservation>,
+        ) -> io::Result<&'static str> {
             let (_directory_path, _directory, _journal, record) = open_recovery_record(directory, id, false)?;
             if record.original_absent || record.replacement_absent {
-                restore_lifecycle_recovery(directory, id, selected_project, confirm)
+                restore_lifecycle_reserved(directory, id, selected_project, confirm, batch)
             } else {
-                restore_replacement_with_review(directory, id, selected_project, confirm)
+                restore_replacement_with_review(directory, id, selected_project, confirm, batch)
             }
         }
 
         fn restore_replacement_with_review(
             directory: &Path, id: &str, selected_project: &Path,
             confirm: impl FnOnce(&Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+            batch: Option<&mut journal::BatchReservation>,
         ) -> io::Result<&'static str> {
             if !selected_project.is_absolute() { return Err(invalid()); }
             let (recovery, _directory, _journal, record) = open_recovery_record(directory, id, false)?;
@@ -2559,7 +2731,7 @@ mod broker_workspace {
             // Reuse the exclusive-handle writer. It rechecks the exact
             // pre-confirmation hash and persists a new encrypted undo record
             // before mutation, including for interrupted recovery writes.
-            apply_bound_replacement(&root, Some(&pinned), &recovery, &snapshot, &proposal, Some(&record), None)?;
+            apply_bound_replacement(&root, Some(&pinned), &recovery, &snapshot, &proposal, Some(&record), None, batch)?;
             Ok("restored")
         }
 
@@ -2569,6 +2741,14 @@ mod broker_workspace {
         pub(in super::super) fn restore_lifecycle_recovery(
             directory: &Path, id: &str, selected_project: &Path,
             confirm: impl FnOnce(&Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+        ) -> io::Result<&'static str> {
+            restore_lifecycle_reserved(directory, id, selected_project, confirm, None)
+        }
+
+        fn restore_lifecycle_reserved(
+            directory: &Path, id: &str, selected_project: &Path,
+            confirm: impl FnOnce(&Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+            batch: Option<&mut journal::BatchReservation>,
         ) -> io::Result<&'static str> {
             if !selected_project.is_absolute() { return Err(invalid()); }
             let (recovery, _directory, _journal, record) = open_recovery_record(directory, id, false)?;
@@ -2624,7 +2804,7 @@ mod broker_workspace {
             let security = record.original_security.as_deref().map(decode_recovery_security).transpose()?;
             apply_lifecycle_with_metadata(&root, &pinned_root, &recovery, &snapshot, &change,
                 record.original_times, security.as_deref(), record.original_protected_dacl.as_deref(),
-                record.created_identity, record.replacement_directories.as_deref(), None)?;
+                record.created_identity, record.replacement_directories.as_deref(), None, batch)?;
             drop(parents);
             Ok("restored")
         }
@@ -2976,6 +3156,13 @@ mod broker_workspace {
     pub(crate) fn preflight_batch(directory: &Path, group_id: &str, project: &Path)
         -> io::Result<RecoveryBatchPlan> {
         source::preflight_recovery_batch(directory, group_id, project)
+    }
+
+    #[cfg(windows)]
+    #[allow(dead_code)]
+    pub(crate) fn execute_batch(directory: &Path, group_id: &str, project: &Path,
+        confirm: impl FnOnce(&RecoveryBatchPlan) -> bool) -> io::Result<RecoveryBatchResult> {
+        source::execute_recovery_batch(directory, group_id, project, confirm)
     }
 
     #[cfg(windows)]
@@ -3534,6 +3721,46 @@ mod broker_workspace {
             assert!(path.exists());
             assert_eq!(scan_recovery(&recovery).valid, 2);
             assert_eq!(restore(&recovery, id, &project, |_| panic!("already restored")).unwrap(), "original_intact");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn batch_execution_rechecks_approval_and_retains_source_records() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let a = root.join("a.txt");
+            let b = root.join("b.txt");
+            std::fs::write(&a, b"old").unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let snapshot = read_lifecycle_root(&root, &["a.txt", "b.txt"], true).unwrap();
+            let mut group = RecoveryGroup { id: "0123456789abcdef0123456789abcdef".into(), ordinal: 1, proposed: 2 };
+            let first = apply_grouped_lifecycle(&root, &pinned, &recovery, &snapshot,
+                &LifecycleChange::Replace { relative: "a.txt".into(), original_sha256: digest(b"old"), bytes: b"new".to_vec() }, Some(&group)).unwrap();
+            group.ordinal = 2;
+            let second = apply_grouped_lifecycle(&root, &pinned, &recovery, &snapshot,
+                &LifecycleChange::Create { relative: "b.txt".into(), bytes: b"created".to_vec() }, Some(&group)).unwrap();
+            assert_eq!(execute_batch(&recovery, &group.id, &root, |_| false).unwrap().status, "cancelled");
+            assert_eq!(execute_batch(&recovery, &group.id, &root, |_| {
+                std::fs::write(&a, b"user edit").unwrap();
+                true
+            }).unwrap().status, "plan_changed");
+            assert_eq!(std::fs::read(&b).unwrap(), b"created");
+            std::fs::write(&a, b"new").unwrap();
+            let result = execute_batch(&recovery, &group.id, &root, |plan| {
+                assert_eq!(plan.steps[0].inverse, "delete");
+                assert_eq!(plan.steps[1].inverse, "replace");
+                true
+            }).unwrap();
+            assert_eq!(result.status, "restored");
+            assert!(result.steps.iter().all(|step| step.status == "restored"));
+            assert_eq!(std::fs::read(&a).unwrap(), b"old");
+            assert!(!b.exists());
+            assert!(first.exists() && second.exists());
+            assert_eq!(list_recovery(&recovery).entries.len(), 4);
         }
 
         #[cfg(windows)]
