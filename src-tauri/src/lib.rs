@@ -901,6 +901,25 @@ async fn delete_local_model(
     if !target.exists() {
         return Err("El archivo del modelo no existe en disco.".to_string());
     }
+    let filename = target.file_name().and_then(|n| n.to_str())
+        .ok_or("Invalid GGUF filename")?;
+    let mut targets = vec![target.to_path_buf()];
+    if let Some((prefix, _, count)) = models::split_gguf_name(filename) {
+        let parent = target.parent().ok_or("Invalid GGUF directory")?;
+        let ext = target.extension().and_then(|e| e.to_str()).unwrap_or("gguf");
+        targets.clear();
+        for index in 1..=count {
+            let sibling = parent.join(format!("{prefix}-{index:05}-of-{count:05}.{ext}"));
+            match fs::symlink_metadata(&sibling) {
+                Ok(meta) if meta.is_file() => targets.push(sibling),
+                Ok(_) => return Err("Refusing to delete non-regular GGUF shard".into()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+                Err(e) => return Err(format!("Error inspecting GGUF shard: {e}")),
+            }
+        }
+    } else if !fs::symlink_metadata(target).map_err(|e| e.to_string())?.is_file() {
+        return Err("Refusing to delete non-regular GGUF file".into());
+    }
     engine.llama.shutdown().await;
     let _ = app.emit(
         "loors://engine-event",
@@ -910,8 +929,10 @@ async fn delete_local_model(
             context_size: None,
         },
     );
-    fs::remove_file(target)
-        .map_err(|e| format!("No se pudo eliminar el archivo GGUF del disco: {e}"))?;
+    for shard in targets {
+        fs::remove_file(&shard)
+            .map_err(|e| format!("No se pudo eliminar {}: {e}", shard.display()))?;
+    }
     Ok(())
 }
 
