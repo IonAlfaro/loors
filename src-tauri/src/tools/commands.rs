@@ -722,19 +722,30 @@ mod broker_workspace {
         io::Error::new(io::ErrorKind::InvalidInput, "Invalid staged workspace manifest")
     }
 
+    // Restrict non-ASCII names to Latin-1 letters with simple case pairs.
+    // Avoid compatibility characters, combining marks and ambiguous NTFS aliases.
+    fn path_key(path: &str) -> String {
+        path.to_lowercase()
+    }
+
     fn validate_path(path: &str) -> io::Result<String> {
         if path.is_empty() || path.len() > 240 { return Err(invalid()); }
         let mut depth = 0;
         for component in path.split('/') {
             depth += 1;
+            let lower = path_key(component);
+            let safe_hidden = matches!(lower.as_str(), ".gitignore" | ".gitattributes"
+                | ".editorconfig" | ".dockerignore" | ".prettierignore" | ".eslintignore");
             if depth > 16 || component.is_empty() || component.len() > 100
-                || component.starts_with('.') || component.ends_with('.')
-                || !component.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                || (component.starts_with('.') && !safe_hidden)
+                || component.starts_with(' ') || component.ends_with(' ') || component.ends_with('.')
+                || !component.chars().all(|c| c.is_ascii_alphanumeric()
+                    || matches!(c, '.' | '_' | '-' | ' ' | '\u{00c0}'..='\u{00d6}'
+                        | '\u{00d8}'..='\u{00de}' | '\u{00e0}'..='\u{00f6}' | '\u{00f8}'..='\u{00fe}'))
             {
                 return Err(invalid());
             }
-            let lower = component.to_ascii_lowercase();
-            let stem = lower.split('.').next().unwrap_or("");
+            let stem = lower.split('.').next().unwrap_or("").trim_end_matches(' ');
             if matches!(stem, "con" | "prn" | "aux" | "nul" | "com0" | "com1" | "com2" | "com3"
                 | "com4" | "com5" | "com6" | "com7" | "com8" | "com9" | "lpt0" | "lpt1" | "lpt2"
                 | "lpt3" | "lpt4" | "lpt5" | "lpt6" | "lpt7" | "lpt8" | "lpt9"
@@ -744,7 +755,7 @@ mod broker_workspace {
                 return Err(invalid());
             }
         }
-        Ok(path.to_ascii_lowercase())
+        Ok(path_key(path))
     }
 
     pub(super) fn validate(files: &[ApprovedFile<'_>]) -> io::Result<()> {
@@ -763,7 +774,7 @@ mod broker_workspace {
             // the same directory structure.
             let mut prefix = file.relative;
             while let Some((parent, _)) = prefix.rsplit_once('/') {
-                let key = parent.to_ascii_lowercase();
+                let key = path_key(parent);
                 if let Some(previous) = directories.insert(key, parent) {
                     if previous != parent { return Err(invalid()); }
                 }
@@ -2606,7 +2617,7 @@ mod broker_workspace {
                 let group = record.group.as_ref().ok_or_else(invalid)?;
                 if entry.group.as_ref() != Some(group) || group.id != group_id
                     || group.proposed != plan.proposed || !ordinals.insert(group.ordinal)
-                    || !paths.insert(record.relative.to_ascii_lowercase()) {
+                    || !paths.insert(path_key(&record.relative)) {
                     plan.status = "ambiguous_group";
                     plan.steps.clear();
                     return Ok(plan);
@@ -3648,10 +3659,15 @@ mod broker_workspace {
         fn rejects_unsafe_or_ambiguous_windows_paths() {
             for path in ["", "/src/a", "../a", "src/../a", "C:/a", "a:b", "src\\a",
                 "src//a", "a.", "a ", "NUL.txt", "COM1.rs", "LPT9", ".git/config",
-                ".env.production", "secrets/token", "id_rsa", "cert.PEM", "src/é.rs"] {
+                ".env.production", "secrets/token", "id_rsa", "cert.PEM", "NUL .txt", "src/中.rs", ".ssh/config", "a~1.txt"] {
                 assert!(validate_path(path).is_err(), "{path}");
             }
             assert_eq!(validate_path("src/Main.rs").unwrap(), "src/main.rs");
+            assert_eq!(validate_path("src/Éléments utiles.rs").unwrap(), "src/éléments utiles.rs");
+            assert!(validate_path(".gitignore").is_ok());
+            assert!(validate_path("src/.editorconfig").is_ok());
+            let accented = ["src/É.rs", "src/é.rs"].map(|relative| ApprovedFile { relative, bytes: b"x" });
+            assert!(validate(&accented).is_err());
             for paths in [["src/A.rs", "SRC/a.rs"], ["src/A.rs", "SRC/b.rs"], ["src", "src/a.rs"]] {
                 let files = paths.map(|relative| ApprovedFile { relative, bytes: b"x" });
                 assert!(validate(&files).is_err());
