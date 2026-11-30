@@ -45,6 +45,14 @@ interface RuntimeMemorySample {
   amdGpuMemory?: { vramBytes: number | null; gttBytes: number | null } | null;
   nvidiaGpuMemory?: { gpuUuid: string; usedBytes: number | null }[];
   contextSize: number;
+  peaks?: {
+    sampleCount: number;
+    residentBytes: number;
+    virtualBytes: number;
+    amdVramBytes: number | null;
+    amdGttBytes: number | null;
+    nvidiaBytesByUuid: Record<string, number>;
+  };
 }
 
 interface ModelMemoryEstimate {
@@ -403,7 +411,7 @@ export function ModelTuningModal() {
                 {" · "}{L("PID", "PID")} {runtimeMemory.pid}
                 {" · "}{L("Loaded context", "Contexto cargado")}: {runtimeMemory.contextSize.toLocaleString()}
                 {" · "}{L("Virtual address space", "Espacio virtual")}: {(runtimeMemory.virtualBytes / 1073741824).toFixed(2)} GiB.
-                {" "}{L("Resident process memory, sampled every 5 seconds; not dedicated GPU memory or total system usage.", "Memoria residente del proceso, medida cada 5 segundos; no equivale a VRAM dedicada ni al consumo total del sistema.")}
+                {" "}{L("Resident process memory, sampled periodically (5 seconds between probes); not dedicated GPU memory or total system usage.", "Memoria residente del proceso, medida periódicamente (5 segundos entre consultas); no equivale a VRAM dedicada ni al consumo total del sistema.")}
               </p>
             )}
             {runtimeMemory?.modelPath === activePath && runtimeMemory.amdGpuMemory && (
@@ -425,6 +433,19 @@ export function ModelTuningModal() {
                   </div>
                 ))}
                 {L("Compute-process memory reported by the driver. Windows WDDM and other configurations may not expose it.", "Memoria del proceso de cómputo comunicada por el controlador. Windows WDDM y otras configuraciones pueden no exponerla.")}
+              </div>
+            )}
+            {runtimeMemory?.modelPath === activePath && runtimeMemory.peaks && (
+              <div className="context-hint">
+                <strong>{L("Observed peaks since runtime startup", "Picos observados desde el inicio del runtime")}</strong>
+                <div>{L("Resident memory", "Memoria residente")}: {(runtimeMemory.peaks.residentBytes / 1073741824).toFixed(2)} GiB
+                  {" · "}{L("Virtual address space", "Espacio virtual")}: {(runtimeMemory.peaks.virtualBytes / 1073741824).toFixed(2)} GiB</div>
+                {runtimeMemory.peaks.amdVramBytes != null && <div>AMD VRAM: {(runtimeMemory.peaks.amdVramBytes / 1073741824).toFixed(2)} GiB</div>}
+                {runtimeMemory.peaks.amdGttBytes != null && <div>AMD GTT: {(runtimeMemory.peaks.amdGttBytes / 1073741824).toFixed(2)} GiB</div>}
+                {Object.entries(runtimeMemory.peaks.nvidiaBytesByUuid).map(([uuid, bytes]) => (
+                  <div key={uuid} title={uuid}>NVIDIA {uuid.slice(0, 20)}…: {(bytes / 1073741824).toFixed(2)} GiB</div>
+                ))}
+                {runtimeMemory.peaks.sampleCount.toLocaleString()} {L("samples. Independent maxima, not simultaneous or additive. Short spikes may be missed.", "muestras. Máximos independientes, no simultáneos ni sumables. Pueden omitirse picos breves.")}
               </div>
             )}
             {hybridAttentionKvGb != null && (

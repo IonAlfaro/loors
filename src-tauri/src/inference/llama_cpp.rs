@@ -262,7 +262,50 @@ pub struct RuntimeMemorySample {
     pub amd_gpu_memory: Option<crate::hardware::AmdProcessMemory>,
     pub nvidia_gpu_memory: Vec<crate::hardware::NvidiaProcessMemory>,
     pub context_size: u32,
+    pub peaks: RuntimeMemoryPeaks,
 }
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeMemoryPeaks {
+    pub sample_count: u64,
+    pub resident_bytes: u64,
+    pub virtual_bytes: u64,
+    pub amd_vram_bytes: Option<u64>,
+    pub amd_gtt_bytes: Option<u64>,
+    pub nvidia_bytes_by_uuid: BTreeMap<String, u64>,
+}
+
+impl RuntimeMemoryPeaks {
+    fn observe(&mut self, resident: u64, virtual_bytes: u64,
+        amd: Option<&crate::hardware::AmdProcessMemory>,
+        nvidia: &[crate::hardware::NvidiaProcessMemory]) {
+        self.sample_count = self.sample_count.saturating_add(1);
+        self.resident_bytes = self.resident_bytes.max(resident);
+        self.virtual_bytes = self.virtual_bytes.max(virtual_bytes);
+        if let Some(amd) = amd {
+            self.amd_vram_bytes = self.amd_vram_bytes.max(amd.vram_bytes);
+            self.amd_gtt_bytes = self.amd_gtt_bytes.max(amd.gtt_bytes);
+        }
+        for gpu in nvidia {
+            let Some(bytes) = gpu.used_bytes else { continue; };
+            if let Some(peak) = self.nvidia_bytes_by_uuid.get_mut(&gpu.gpu_uuid) {
+                *peak = (*peak).max(bytes);
+            } else if self.nvidia_bytes_by_uuid.len() < 64 {
+                self.nvidia_bytes_by_uuid.insert(gpu.gpu_uuid.clone(), bytes);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct RuntimeMemoryHistory {
+    peaks: RuntimeMemoryPeaks,
+    latest: Option<(tokio::time::Instant, RuntimeMemorySample)>,
+}
+
+const MEMORY_SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
+const MEMORY_SAMPLE_MAX_AGE: Duration = Duration::from_secs(20);
 
 fn sample_process_memory(pid: u32) -> Option<(u64, u64)> {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
@@ -289,6 +332,7 @@ struct ActiveRuntime {
     // Keep shared file locks for the lifetime of the child runtime.
     _model_file_locks: Vec<std::fs::File>,
     prompt_counts: PromptCountCache,
+    memory_history: RuntimeMemoryHistory,
 }
 
 pub struct RuntimeLease<'a> {
@@ -527,29 +571,14 @@ impl LlamaCppManager {
         }
     }
 
-    /// Observe the managed child without blocking inference or holding the
-    /// active-runtime mutex across OS process enumeration.
+    /// Return the most recent periodic measurement, without starting another
+    /// OS probe for every UI or headless client.
     pub(crate) async fn runtime_memory_sample(&self) -> Option<RuntimeMemorySample> {
-        let (identity, pid, model_path, context_size) = {
-            let mut active = self.active.try_lock().ok()?;
-            let runtime = active.as_mut()?;
-            if !matches!(runtime.child.try_wait(), Ok(None)) { return None; }
-            (runtime.identity.clone(), runtime.child.id()?,
-                runtime.config.model_path.clone(), runtime.config.context_size)
-        };
-        let ((resident_bytes, virtual_bytes), amd_gpu_memory, nvidia_gpu_memory) = tokio::task::spawn_blocking(move || {
-            let memory = sample_process_memory(pid)?;
-            Some((memory, crate::hardware::amd_process_memory(pid), crate::hardware::nvidia_process_memory(pid)))
-        }).await.ok()??;
-        // A switch or exit during sampling invalidates the observation,
-        // including the case where the OS reuses a process identifier.
         let mut active = self.active.try_lock().ok()?;
         let runtime = active.as_mut()?;
-        if !Arc::ptr_eq(&runtime.identity, &identity) || runtime.child.id() != Some(pid)
-            || !matches!(runtime.child.try_wait(), Ok(None)) {
-            return None;
-        }
-        Some(RuntimeMemorySample { model_path, pid, resident_bytes, virtual_bytes, amd_gpu_memory, nvidia_gpu_memory, context_size })
+        if !matches!(runtime.child.try_wait(), Ok(None)) { return None; }
+        let (measured_at, sample) = runtime.memory_history.latest.as_ref()?;
+        (measured_at.elapsed() <= MEMORY_SAMPLE_MAX_AGE).then(|| sample.clone())
     }
 
     pub(crate) async fn active_model(&self) -> Option<(String, u32)> {
@@ -914,9 +943,58 @@ impl LlamaCppManager {
             child,
             _model_file_locks: model_file_locks,
             prompt_counts: PromptCountCache::default(),
+            memory_history: RuntimeMemoryHistory::default(),
         });
+        self.monitor_memory(identity.clone());
         self.monitor_runtime(identity);
         Ok(port)
+    }
+
+    // Sampling is independent of the idle watchdog and UI polling. It can
+    // observe busy runtimes without acquiring admission or inference leases.
+    fn monitor_memory(&self, identity: Arc<()>) {
+        let weak = Arc::downgrade(&self.active);
+        tokio::spawn(async move {
+            loop {
+                let Some(active) = weak.upgrade() else { break; };
+                let pid = {
+                    let mut guard = active.lock().await;
+                    let Some(runtime) = guard.as_mut() else { break; };
+                    if !Arc::ptr_eq(&runtime.identity, &identity)
+                        || !matches!(runtime.child.try_wait(), Ok(None)) { break; }
+                    let Some(pid) = runtime.child.id() else { break; };
+                    pid
+                };
+                drop(active);
+                let measured = tokio::task::spawn_blocking(move || {
+                    let memory = sample_process_memory(pid)?;
+                    Some((memory, crate::hardware::amd_process_memory(pid),
+                        crate::hardware::nvidia_process_memory(pid)))
+                }).await.ok().flatten();
+                let Some(active) = weak.upgrade() else { break; };
+                {
+                    let mut guard = active.lock().await;
+                    let Some(runtime) = guard.as_mut() else { break; };
+                    if !Arc::ptr_eq(&runtime.identity, &identity) || runtime.child.id() != Some(pid)
+                        || !matches!(runtime.child.try_wait(), Ok(None)) { break; }
+                    if let Some(((resident_bytes, virtual_bytes), amd_gpu_memory, nvidia_gpu_memory)) = measured {
+                        runtime.memory_history.peaks.observe(resident_bytes, virtual_bytes,
+                            amd_gpu_memory.as_ref(), &nvidia_gpu_memory);
+                        runtime.memory_history.latest = Some((tokio::time::Instant::now(), RuntimeMemorySample {
+                            model_path: runtime.config.model_path.clone(), pid, resident_bytes,
+                            virtual_bytes, amd_gpu_memory, nvidia_gpu_memory,
+                            context_size: runtime.config.context_size,
+                            peaks: runtime.memory_history.peaks.clone(),
+                        }));
+                    } else {
+                        runtime.memory_history.latest = None;
+                    }
+                }
+                drop(active);
+                // One probe at a time; no catch-up burst if a driver is slow.
+                tokio::time::sleep(MEMORY_SAMPLE_INTERVAL).await;
+            }
+        });
     }
 
     // The watcher owns no strong reference to the manager or model locks.
@@ -1755,6 +1833,25 @@ mod tests {
     }
 
     #[test]
+    fn observed_memory_peaks_are_independent_and_preserve_known_values() {
+        let mut peaks = RuntimeMemoryPeaks::default();
+        let amd = crate::hardware::AmdProcessMemory { vram_bytes: Some(20), gtt_bytes: Some(0) };
+        let gpu = |bytes| crate::hardware::NvidiaProcessMemory { gpu_uuid: "GPU-test".into(), used_bytes: bytes };
+        peaks.observe(100, 200, Some(&amd), &[gpu(Some(80))]);
+        peaks.observe(90, 300, None, &[gpu(None)]);
+        peaks.observe(120, 250, Some(&crate::hardware::AmdProcessMemory {
+            vram_bytes: Some(10), gtt_bytes: Some(40),
+        }), &[gpu(Some(60))]);
+        assert_eq!(peaks.sample_count, 3);
+        assert_eq!(peaks.resident_bytes, 120);
+        assert_eq!(peaks.virtual_bytes, 300);
+        assert_eq!(peaks.amd_vram_bytes, Some(20));
+        assert_eq!(peaks.amd_gtt_bytes, Some(40));
+        assert_eq!(peaks.nvidia_bytes_by_uuid.get("GPU-test"), Some(&80));
+        assert_eq!(RuntimeMemoryHistory::default().peaks.sample_count, 0);
+    }
+
+    #[test]
     fn process_memory_sampling_handles_missing_pid() {
         assert!(sample_process_memory(u32::MAX).is_none());
         if let Some((resident, _)) = sample_process_memory(std::process::id()) {
@@ -1867,6 +1964,7 @@ mod tests {
             identity: identity.clone(), config, slots: None, shared_context: None,
             port: 12345, child, _model_file_locks: Vec::new(),
             prompt_counts: PromptCountCache::default(),
+            memory_history: RuntimeMemoryHistory::default(),
         });
         manager.monitor_runtime(Arc::new(()));
         // A watcher for another generation must not clear this runtime.
@@ -1911,6 +2009,7 @@ mod tests {
             identity: Arc::new(()), config: previous, slots: Some(1), shared_context: None,
             port: 12345, child, _model_file_locks: Vec::new(),
             prompt_counts: PromptCountCache::default(),
+            memory_history: RuntimeMemoryHistory::default(),
         });
         let cancel = Arc::new(AtomicBool::new(true));
         assert!(matches!(manager.lease_for_agent(next.clone(), 1, &cancel).await,
@@ -1956,6 +2055,7 @@ mod tests {
             child,
             _model_file_locks: Vec::new(),
             prompt_counts: PromptCountCache::default(),
+            memory_history: RuntimeMemoryHistory::default(),
         });
 
         let cancel = Arc::new(AtomicBool::new(false));
