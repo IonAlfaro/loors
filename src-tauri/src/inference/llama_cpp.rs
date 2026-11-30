@@ -51,8 +51,8 @@ fn emit_load_progress(stage: &str, model_name: &str, percent: Option<u8>, messag
 fn validate_model_files(model_path: &str, projector: Option<&str>) -> Result<String, String> {
     let path = Path::new(model_path);
     let name = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid model filename")?;
-    if !name.to_ascii_lowercase().ends_with(".gguf") || name.to_ascii_lowercase().contains("mmproj") {
-        return Err("Select a GGUF language model, not a vision projector".into());
+    if !name.to_ascii_lowercase().ends_with(".gguf") {
+        return Err("Select a GGUF language model".into());
     }
     let first = if let Some((prefix, _, count)) = crate::models::split_gguf_name(name) {
         let ext = path.extension().and_then(|e| e.to_str()).ok_or("Invalid GGUF extension")?;
@@ -61,15 +61,27 @@ fn validate_model_files(model_path: &str, projector: Option<&str>) -> Result<Str
     if crate::models::gguf_weight_bytes(&first).is_none() {
         return Err(format!("Missing, empty or incomplete GGUF model: {}", first.display()));
     }
+    let model_metadata = super::gguf_metadata::read_metadata(&first);
+    if model_metadata.as_ref().is_some_and(|m| m.architecture == "clip")
+        || (model_metadata.is_none() && name.to_ascii_lowercase().contains("mmproj"))
+    {
+        return Err("Select a GGUF language model, not a multimodal projector".into());
+    }
     if let Some(projector) = projector {
         let p = Path::new(projector);
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if !name.to_ascii_lowercase().ends_with(".gguf")
-            || !name.to_ascii_lowercase().contains("mmproj")
             || crate::models::split_gguf_name(name).is_some()
             || crate::models::gguf_weight_bytes(p).is_none()
         {
-            return Err(format!("Missing or invalid vision projector: {projector}"));
+            return Err(format!("Missing or invalid multimodal projector: {projector}"));
+        }
+        // llama.cpp's mtmd projectors use the GGUF clip architecture.
+        // This identifies the file role, not compatibility with the text model.
+        let metadata = super::gguf_metadata::read_metadata(p)
+            .ok_or_else(|| format!("Cannot read GGUF projector metadata: {projector}"))?;
+        if metadata.architecture != "clip" {
+            return Err(format!("Expected a multimodal projector (clip architecture), found {}: {projector}", metadata.architecture));
         }
     }
     first.to_str().map(str::to_owned).ok_or_else(|| "Invalid GGUF path encoding".into())
@@ -791,6 +803,20 @@ fn pick_free_port() -> Result<u16, String> {
 mod tests {
     use super::*;
 
+    fn gguf_architecture_header(architecture: &str) -> Vec<u8> {
+        let mut bytes = b"GGUF".to_vec();
+        bytes.extend_from_slice(&3u32.to_le_bytes());
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        let key = b"general.architecture";
+        bytes.extend_from_slice(&(key.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(key);
+        bytes.extend_from_slice(&8u32.to_le_bytes());
+        bytes.extend_from_slice(&(architecture.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(architecture.as_bytes());
+        bytes
+    }
+
     #[test]
     fn model_preflight_rejects_incomplete_shards_and_missing_projectors() {
         let dir = tempfile::tempdir().unwrap();
@@ -802,9 +828,16 @@ mod tests {
         std::fs::write(&second, b"b").unwrap();
         assert_eq!(validate_model_files(second.to_str().unwrap(), None).unwrap(), first.to_str().unwrap());
         assert!(validate_model_files(first.to_str().unwrap(), projector.to_str()).is_err());
-        std::fs::write(&projector, b"c").unwrap();
+        // A file named mmproj is not necessarily a projector.
+        std::fs::write(&projector, gguf_architecture_header("llama")).unwrap();
+        assert!(validate_model_files(first.to_str().unwrap(), projector.to_str()).is_err());
+        std::fs::write(&projector, gguf_architecture_header("clip")).unwrap();
         assert!(validate_model_files(first.to_str().unwrap(), projector.to_str()).is_ok());
         assert!(validate_model_files(projector.to_str().unwrap(), None).is_err());
+        let renamed = dir.path().join("encoder.gguf");
+        std::fs::rename(&projector, &renamed).unwrap();
+        assert!(validate_model_files(first.to_str().unwrap(), renamed.to_str()).is_ok());
+        assert!(validate_model_files(renamed.to_str().unwrap(), None).is_err());
     }
 
     #[tokio::test]
