@@ -626,6 +626,35 @@ mod tests {
     }
 
     #[test]
+    fn secondary_shard_inherits_layout_but_rejects_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("model-00001-of-00002.gguf");
+        let b = dir.path().join("model-00002-of-00002.gguf");
+        std::fs::write(&a, expert_shard_fixture(0, 2, &["ffn_gate_exps"])).unwrap();
+        // Rebuild a secondary header containing only the two split fields.
+        let full = expert_shard_fixture(1, 2, &["ffn_up_exps", "ffn_down_exps"]);
+        let marker = b"split.no";
+        let offset = full.windows(marker.len()).position(|w| w == marker).unwrap() - 8;
+        let mut minimal = full[..24].to_vec();
+        minimal[16..24].copy_from_slice(&2u64.to_le_bytes());
+        // Two split fields plus two tensor descriptors; rebuild data alignment.
+        let descriptors_end = offset + (8 + 8 + 4 + 2) + (8 + 11 + 4 + 2)
+            + (8 + "blk.0.ffn_up_exps.weight".len() + 4 + 24 + 4 + 8)
+            + (8 + "blk.0.ffn_down_exps.weight".len() + 4 + 24 + 4 + 8);
+        minimal.extend_from_slice(&full[offset..descriptors_end]);
+        let aligned = (minimal.len() + 31) & !31;
+        minimal.resize(aligned + 8192, 0);
+        std::fs::write(&b, minimal).unwrap();
+        assert_eq!(aggregate_expert_storage(&a), Some(HashMap::from([(0, 12288)])));
+        let mut conflict = full;
+        let marker = b"qwen3moe.embedding_length";
+        let value = conflict.windows(marker.len()).position(|w| w == marker).unwrap() + marker.len() + 4;
+        conflict[value..value+4].copy_from_slice(&64u32.to_le_bytes());
+        std::fs::write(&b, conflict).unwrap();
+        assert!(aggregate_expert_storage(&a).is_none());
+    }
+
+    #[test]
     fn aggregates_split_experts_and_rejects_duplicate_or_missing_shards() {
         let dir = tempfile::tempdir().unwrap();
         let a = dir.path().join("model-00001-of-00002.gguf");
