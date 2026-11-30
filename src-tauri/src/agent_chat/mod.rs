@@ -3429,6 +3429,21 @@ where
                     record.status = "error".into();
                     return "Only one task may be in progress at a time.".into();
                 }
+                // A retry must earn fresh successful evidence. Keep failed
+                // command checks and review attempt counts to prevent bypassing
+                // unresolved failures or the review budget by resetting status.
+                if let Some(previous) = slot.as_ref() {
+                    let retries: Vec<_> = plan.tasks.iter().filter(|task|
+                        task.status == PlanTaskStatus::Pending && previous.tasks.iter().any(|old|
+                            old.id == task.id && old.status == PlanTaskStatus::Failed))
+                        .map(|task| task.id.clone()).collect();
+                    if !retries.is_empty() {
+                        let Ok(mut evidence) = state.task_evidence.lock() else {
+                            record.status = "error".into(); return "Evidence lock poisoned.".into();
+                        };
+                        for id in retries { evidence.remove(&id); }
+                    }
+                }
                 *slot = Some(plan.clone());
             },
             Err(_) => { record.status = "error".into(); return "Plan lock poisoned.".into(); }
