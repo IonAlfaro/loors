@@ -2878,17 +2878,18 @@ mod windows_appcontainer {
             .join(r"WindowsPowerShell\v1.0\powershell.exe"))
     }
 
-    // The synchronous server handle becomes the child's stdin. The parent
-    // writes through an overlapped Tokio client, so timeout/cancellation
-    // never needs to wait for a blocked synchronous writer thread.
-    fn input_pipe() -> io::Result<(OwnedHandle, tokio::net::windows::named_pipe::NamedPipeClient)> {
+    // Child reads a blocking byte pipe. The parent writes with PIPE_NOWAIT
+    // in small chunks, so no outstanding overlapped write can be lost when
+    // signalling EOF, and cancellation needs no blocked writer thread.
+    fn input_pipe() -> io::Result<(OwnedHandle, OwnedHandle)> {
         use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, ERROR_PIPE_CONNECTED};
-        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND};
-        use windows_sys::Win32::System::Pipes::{
-            CreateNamedPipeW, ConnectNamedPipe, PIPE_TYPE_BYTE, PIPE_READMODE_BYTE,
-            PIPE_WAIT, PIPE_REJECT_REMOTE_CLIENTS,
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND, OPEN_EXISTING,
         };
-        use tokio::net::windows::named_pipe::ClientOptions;
+        use windows_sys::Win32::System::Pipes::{
+            CreateNamedPipeW, ConnectNamedPipe, SetNamedPipeHandleState,
+            PIPE_TYPE_BYTE, PIPE_READMODE_BYTE, PIPE_WAIT, PIPE_NOWAIT, PIPE_REJECT_REMOTE_CLIENTS,
+        };
         let mut nonce = [0u8; 16];
         getrandom::fill(&mut nonce).map_err(|_| io::Error::other("Cannot generate stdin pipe identity"))?;
         let name = format!(r"\\.\pipe\loors-stdin-{}", hex::encode(nonce));
@@ -2899,7 +2900,16 @@ mod windows_appcontainer {
             1, 0, 65536, 0, null()) };
         if raw == INVALID_HANDLE_VALUE { return Err(io::Error::last_os_error()); }
         let reader = unsafe { OwnedHandle::from_raw_handle(raw) };
-        let writer = ClientOptions::new().read(false).write(true).open(&name)?;
+        // GENERIC_WRITE, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION.
+        // The child's server handle must not be able to impersonate us.
+        let raw = unsafe { CreateFileW(wide.as_ptr(), 0x40000000, 0, null(),
+            OPEN_EXISTING, 0x00110000, null_mut()) };
+        if raw == INVALID_HANDLE_VALUE { return Err(io::Error::last_os_error()); }
+        let writer = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mode = PIPE_NOWAIT;
+        if unsafe { SetNamedPipeHandleState(writer.as_raw_handle(), &mode, null(), null()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
         // The client is already connected. ConnectNamedPipe therefore
         // returns ERROR_PIPE_CONNECTED rather than waiting for a peer.
         if unsafe { ConnectNamedPipe(reader.as_raw_handle(), null_mut()) } == 0 {
@@ -2912,7 +2922,6 @@ mod windows_appcontainer {
     async fn native_input_output(executable: &std::path::Path, directory: &std::path::Path,
         line: Vec<u16>, environment: Vec<u16>, seconds: u64, limit: usize, input: Option<&[u8]>)
         -> io::Result<std::process::Output> {
-        use tokio::io::AsyncWriteExt;
         if input.is_some_and(|bytes| bytes.len() > 4 * 1024 * 1024) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Command input exceeds 4 MiB"));
         }
@@ -2927,10 +2936,25 @@ mod windows_appcontainer {
         let (job, process, capture) = launch_job_process_with_stdio(executable, directory,
             line, environment, super::WindowsJob::new()?, stdio, capture)?;
         let send = async move {
-            if let (Some(mut writer), Some(bytes)) = (writer, input) {
-                writer.write_all(bytes).await?;
-                // Close the parent endpoint to signal EOF. Do not call
-                // FlushFileBuffers, which can wait for an unresponsive child.
+            if let (Some(writer), Some(bytes)) = (writer, input) {
+                use windows_sys::Win32::Storage::FileSystem::WriteFile;
+                let mut offset = 0usize;
+                while offset < bytes.len() {
+                    let end = (offset + 8192).min(bytes.len());
+                    let mut written = 0u32;
+                    let ok = unsafe { WriteFile(writer.as_raw_handle(),
+                        bytes[offset..end].as_ptr(), (end - offset) as u32, &mut written, null_mut()) };
+                    if ok == 0 { return Err(io::Error::last_os_error()); }
+                    if written as usize > end - offset { return Err(io::Error::other("Invalid stdin write count")); }
+                    offset += written as usize;
+                    if written == 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    } else {
+                        tokio::task::yield_now().await;
+                    }
+                }
+                // Every byte has been accepted by the kernel pipe buffer.
+                // Closing the writer signals EOF without a blocking flush.
                 drop(writer);
             }
             Ok::<(), io::Error>(())
