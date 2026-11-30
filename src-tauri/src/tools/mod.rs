@@ -703,6 +703,7 @@ fn atomic_write_workspace_file(path: &Path, content: &str) -> std::io::Result<()
 }
 
 pub fn capture_file_state(workspace: &str, rel_path: &str) -> Result<(PathBuf, Option<String>), String> {
+    if commands::isolated_tools_required() { return Err("Direct snapshots disabled in isolated tools mode".into()); }
     let abs = resolve_safe_path(workspace, rel_path)?;
     let existing = match fs::metadata(&abs) {
         Ok(m) if m.is_file() && m.len() <= 2 * 1024 * 1024 => Some(fs::read_to_string(&abs).map_err(|e| e.to_string())?),
@@ -817,9 +818,8 @@ fn validate_tool_input(name: &str, args: &Value) -> Result<(), String> {
 fn isolated_dispatch_allowed(name: &str) -> bool {
     // These operations use the workspace file APIs or the central shell launcher.
     // Other tools may start host executables, contact services or run outside the sandbox.
-    matches!(name, "list_files" | "find_files" | "grep_search" | "read_file" |
-        "edit_file" | "write_file" | "delete_file" | "run_cmd" |
-        "debug_crash" | "differential_test" | "code_symbols")
+    matches!(name, "run_cmd" | "debug_crash" | "differential_test")
+        || (cfg!(target_os = "linux") && name == "read_file")
 }
 
 fn enforce_isolated_dispatch(name: &str) -> Result<(), String> {
@@ -837,7 +837,8 @@ fn isolated_dispatch_rejects_alternative_host_tools() {
         assert!(!isolated_dispatch_allowed(name));
     }
     assert!(isolated_dispatch_allowed("run_cmd"));
-    assert!(isolated_dispatch_allowed("read_file"));
+    assert_eq!(isolated_dispatch_allowed("read_file"), cfg!(target_os = "linux"));
+    assert!(!isolated_dispatch_allowed("write_file"));
 }
 
 pub(crate) async fn execute_tool_result_cancellable(
@@ -872,6 +873,59 @@ pub(crate) async fn execute_tool_result_cancellable(
     }
 }
 
+// Read the already-open descriptor. No second path lookup by a document parser.
+#[cfg(target_os = "linux")]
+fn isolated_read_text(root: &Path, requested: &Path) -> Result<String, String> {
+    use rustix::fs::{open, openat2, Mode, OFlags, ResolveFlags};
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    let relative = if requested.is_absolute() {
+        requested.strip_prefix(root).map_err(|_| "File outside workspace")?
+    } else { requested };
+    if relative.as_os_str().is_empty() || relative.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_))) {
+        return Err("Invalid isolated file path".into());
+    }
+    let flags = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
+    let system_root = open("/", OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())
+        .map_err(|e| e.to_string())?;
+    let root_relative = root.strip_prefix("/").map_err(|_| "Expected absolute workspace")?;
+    let directory = openat2(&system_root, root_relative,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty(), flags)
+        .map_err(|e| format!("Cannot securely open workspace: {e}"))?;
+    let fd = openat2(&directory, relative,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
+        Mode::empty(), flags | ResolveFlags::NO_XDEV)
+        .map_err(|e| format!("Cannot securely open workspace file: {e}"))?;
+    let file = fs::File::from(fd);
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > docs::MAX_FILE_SIZE {
+        return Err("Isolated reads require a regular, singly linked file of at most 2 MiB".into());
+    }
+    let mut text = String::new();
+    file.take(docs::MAX_FILE_SIZE + 1).read_to_string(&mut text).map_err(|e| e.to_string())?;
+    if text.len() as u64 > docs::MAX_FILE_SIZE { return Err("File exceeds read limit".into()); }
+    Ok(text)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn isolated_read_rejects_symlinks_hardlinks_and_parent_paths() {
+    use std::os::unix::fs::symlink;
+    let project = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    fs::write(root.join("safe.txt"), "safe").unwrap();
+    fs::write(other.path().join("secret.txt"), "secret").unwrap();
+    symlink(other.path(), root.join("escape")).unwrap();
+    symlink(root.join("safe.txt"), root.join("internal")).unwrap();
+    assert_eq!(isolated_read_text(&root, Path::new("safe.txt")).unwrap(), "safe");
+    assert!(isolated_read_text(&root, Path::new("escape/secret.txt")).is_err());
+    assert!(isolated_read_text(&root, Path::new("internal")).is_err());
+    assert!(isolated_read_text(&root, Path::new("../secret.txt")).is_err());
+    fs::hard_link(root.join("safe.txt"), root.join("alias")).unwrap();
+    assert!(isolated_read_text(&root, Path::new("alias")).is_err());
+}
+
 async fn read_file_result(workspace: &str, args: &Value) -> Result<String, String> {
     let rel = args.get("path").and_then(Value::as_str)
         .ok_or("Falta el parámetro obligatorio 'path'.")?;
@@ -881,6 +935,12 @@ async fn read_file_result(workspace: &str, args: &Value) -> Result<String, Strin
         .map(|line| line as usize);
     let candidate = Path::new(rel);
     let root = workspace_root(workspace)?.canonicalize().map_err(|e| e.to_string())?;
+    let content = if commands::isolated_tools_required() {
+        #[cfg(target_os = "linux")]
+        { isolated_read_text(&root, candidate)? }
+        #[cfg(not(target_os = "linux"))]
+        { return Err("Secure direct file reads are unavailable on this platform; use an isolated shell".into()); }
+    } else {
     let path = if candidate.is_absolute() {
         candidate.canonicalize().map_err(|e| e.to_string())?
     } else {
@@ -889,8 +949,10 @@ async fn read_file_result(workspace: &str, args: &Value) -> Result<String, Strin
     if !path.starts_with(&root) || !path.is_file() {
         return Err("Ruta rechazada: read_file requires a regular file inside the workspace.".into());
     }
-    let content = docs::read_document_or_text(&path).await
-        .map_err(|error| format!("Error leyendo '{rel}': {error}"))?;
+    docs::read_document_or_text(&path).await
+        .map_err(|error| format!("Error leyendo '{rel}': {error}"))?
+
+    };
     let lines: Vec<_> = content.lines().collect();
     let total = lines.len();
     let start = start.unwrap_or(1).saturating_sub(1).min(total);
