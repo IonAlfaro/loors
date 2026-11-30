@@ -1417,6 +1417,10 @@ mod broker_workspace {
     pub(crate) struct RecoveryInventory {
         pub(crate) valid: usize,
         pub(crate) unreadable: usize,
+        pub(crate) unbound: usize,
+        pub(crate) creation_without_identity: usize,
+        pub(crate) stored_bytes: u64,
+        pub(crate) capacity_reached: bool,
         pub(crate) incomplete: bool,
     }
 
@@ -1427,6 +1431,9 @@ mod broker_workspace {
         id: String,
         relative: Option<String>,
         status: &'static str,
+        operation: Option<&'static str>,
+        identity_bound: bool,
+        has_original: bool,
     }
 
     #[derive(Debug, Default, serde::Serialize)]
@@ -1446,12 +1453,15 @@ mod broker_workspace {
         use std::ptr::{null, null_mut};
 
         pub(super) const MAX_JOURNAL_BYTES: usize = 8 * 1024 * 1024;
-        const MAX_RETAINED_RECORDS: usize = 128;
-        const MAX_RETAINED_BYTES: u64 = 30 * 1024 * 1024;
+        pub(super) const MAX_RETAINED_RECORDS: usize = 128;
+        pub(super) const MAX_RETAINED_BYTES: u64 = 30 * 1024 * 1024;
+        // Creation records contain no original bytes. Reserve a bounded
+        // allowance for the final identity, path and directory chain.
+        const CREATION_COMPLETION_BUDGET: u64 = 1024 * 1024;
 
         // A persistent lock file serializes cooperating Loors processes.
         // Never truncate it or follow a reparse point.
-        fn reserve(directory: &Path, additional: u64) -> io::Result<std::fs::File> {
+        pub(super) fn lock(directory: &Path) -> io::Result<std::fs::File> {
             use std::os::windows::fs::OpenOptionsExt;
             use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
             let root = directory.canonicalize()?;
@@ -1460,7 +1470,13 @@ mod broker_workspace {
                 .create(true).truncate(false).share_mode(0)
                 .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&lock_path)?;
             super::source::verify_handle(&lock, &lock_path, false)?;
-            let mut count = 0usize;
+            Ok(lock)
+        }
+
+        fn reserve(directory: &Path, additional: u64, slots: usize) -> io::Result<std::fs::File> {
+            let root = directory.canonicalize()?;
+            let lock = lock(&root)?;
+            let mut count = slots;
             let mut total = additional;
             for (index, entry) in std::fs::read_dir(&root)?.enumerate() {
                 if index >= 255 { return Err(io::Error::other("Recovery storage scan limit reached")); }
@@ -1471,11 +1487,11 @@ mod broker_workspace {
                 // Corrupt or inaccessible records still consume the quota.
                 let metadata = std::fs::symlink_metadata(entry.path())?;
                 total = total.checked_add(metadata.len()).ok_or_else(invalid)?;
-                if count >= MAX_RETAINED_RECORDS || total > MAX_RETAINED_BYTES {
+                if count > MAX_RETAINED_RECORDS || total > MAX_RETAINED_BYTES {
                     return Err(io::Error::other("Recovery storage full; review records before writing"));
                 }
             }
-            if total > MAX_RETAINED_BYTES { return Err(invalid()); }
+            if count > MAX_RETAINED_RECORDS || total > MAX_RETAINED_BYTES { return Err(invalid()); }
             Ok(lock)
         }
 
@@ -1513,19 +1529,54 @@ mod broker_workspace {
             Ok(result)
         }
 
-        pub(super) fn persist(directory: &Path, record: &RecoveryRecord) -> io::Result<PathBuf> {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        fn encode(record: &RecoveryRecord) -> io::Result<Vec<u8>> {
             record.original_state()?;
             let payload = serde_json::to_vec(record).map_err(|_| invalid())?;
-            let encrypted = transform(&payload, true)?;
-            let _reservation = reserve(directory, encrypted.len() as u64)?;
+            transform(&payload, true)
+        }
+
+        pub(super) fn persist(directory: &Path, record: &RecoveryRecord) -> io::Result<PathBuf> {
+            let encrypted = encode(record)?;
+            let _reservation = reserve(directory, encrypted.len() as u64, 1)?;
+            persist_reserved(directory, &encrypted)
+        }
+
+        pub(super) struct CreationReservation {
+            _lock: std::fs::File,
+            pub(super) pending: PathBuf,
+            directory: PathBuf,
+        }
+
+        impl CreationReservation {
+            pub(super) fn begin(directory: &Path, record: &RecoveryRecord) -> io::Result<Self> {
+                if record.version != 2 || !record.original_absent { return Err(invalid()); }
+                let directory = directory.canonicalize()?;
+                let encrypted = encode(record)?;
+                let budget = (encrypted.len() as u64).checked_add(CREATION_COMPLETION_BUDGET).ok_or_else(invalid)?;
+                let lock = reserve(&directory, budget, 2)?;
+                let pending = persist_reserved(&directory, &encrypted)?;
+                Ok(Self { _lock: lock, pending, directory })
+            }
+
+            // Consume the reservation so it cannot publish twice. Keep
+            // the lock through durable publication of the final record.
+            pub(super) fn complete(self, record: &RecoveryRecord) -> io::Result<PathBuf> {
+                if record.version != 8 { return Err(invalid()); }
+                let encrypted = encode(record)?;
+                if encrypted.len() as u64 > CREATION_COMPLETION_BUDGET { return Err(invalid()); }
+                persist_reserved(&self.directory, &encrypted)
+            }
+        }
+
+        fn persist_reserved(directory: &Path, encrypted: &[u8]) -> io::Result<PathBuf> {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
             let mut nonce = [0u8; 16];
             getrandom::fill(&mut nonce).map_err(|_| io::Error::other("Cannot generate recovery journal name"))?;
             let path = directory.join(format!("loors-recovery-{}.bin", hex::encode(nonce)));
             let mut file = std::fs::OpenOptions::new().write(true).create_new(true)
                 .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path)?;
-            file.write_all(&encrypted)?;
+            file.write_all(encrypted)?;
             file.sync_all()?;
             // Keep records until an authorized recovery/cleanup operation.
             // A crash before sync cannot cause a subsequent project write.
@@ -2027,7 +2078,8 @@ mod broker_workspace {
                     // Journal before creating the final name. If another
                     // process wins CREATE_NEW, leave its file untouched.
                     let record = RecoveryRecord::new_lifecycle(&root, relative, None, Some(bytes))?;
-                    let pending_path = journal::persist(&recovery, &record)?;
+                    let reservation = journal::CreationReservation::begin(&recovery, &record)?;
+                    let pending_path = reservation.pending.clone();
                     let mut file = if let Some(dacl) = protected_dacl {
                         create_with_protected_dacl(&path, dacl)?
                     } else {
@@ -2056,7 +2108,7 @@ mod broker_workspace {
                         // still open exclusively, only after successful write.
                         let completed = RecoveryRecord::new_verified_creation(&root, relative, bytes,
                             recovery_file_identity(&file)?, directories.clone())?;
-                        journal::persist(&recovery, &completed)
+                        reservation.complete(&completed)
                     })();
                     let journal_path = match result {
                         Ok(path) => path,
@@ -2170,7 +2222,11 @@ mod broker_workspace {
                 let name = entry.file_name();
                 let Some(name) = name.to_str() else { continue; };
                 if !recovery_filename(name) { continue; }
-                let result = (|| -> io::Result<String> {
+                match std::fs::symlink_metadata(entry.path()) {
+                    Ok(metadata) => inventory.stored_bytes = inventory.stored_bytes.saturating_add(metadata.len()),
+                    Err(_) => inventory.incomplete = true,
+                }
+                let result = (|| -> io::Result<RecoveryRecord> {
                     // Reparse points, hard links and conflicting opens are
                     // rejected by the same handle checks as project files.
                     let file = open_checked(&root.join(name), false)?;
@@ -2187,20 +2243,28 @@ mod broker_workspace {
                     let mut encrypted = Vec::new();
                     file.take(length + 1).read_to_end(&mut encrypted)?;
                     if encrypted.len() as u64 != length { return Err(invalid()); }
-                    let record = journal::decode(&encrypted)?;
-                    Ok(record.relative)
+                    journal::decode(&encrypted)
                 })();
                 match result {
-                    Ok(relative) => {
+                    Ok(record) => {
                         inventory.valid += 1;
+                        let identity_bound = record.replacement_directories.is_some();
+                        if !identity_bound { inventory.unbound += 1; }
+                        if record.original_absent && record.created_identity.is_none() {
+                            inventory.creation_without_identity += 1;
+                        }
+                        let operation = if record.original_absent { "create" }
+                            else if record.replacement_absent { "delete" } else { "replace" };
                         entries.push(RecoveryEntry {
-                            id: name.to_owned(), relative: Some(relative), status: "unverified",
+                            id: name.to_owned(), relative: Some(record.relative), status: "unverified",
+                            operation: Some(operation), identity_bound, has_original: !record.original_absent,
                         });
                     }
                     Err(_) => {
                         inventory.unreadable += 1;
                         entries.push(RecoveryEntry {
                             id: name.to_owned(), relative: None, status: "unreadable",
+                            operation: None, identity_bound: false, has_original: false,
                         });
                     }
                 }
@@ -2209,6 +2273,8 @@ mod broker_workspace {
                     break;
                 }
             }
+            inventory.capacity_reached = entries.len() >= journal::MAX_RETAINED_RECORDS
+                || inventory.stored_bytes >= journal::MAX_RETAINED_BYTES;
             entries.sort_by(|a, b| a.id.cmp(&b.id));
             Ok(RecoveryListing { inventory, entries })
         }
@@ -2414,14 +2480,32 @@ mod broker_workspace {
             };
             if !selected_project.is_absolute() { return Err(invalid()); }
             let (recovery, _directory, journal_file, record) = open_recovery_record(directory, id, true)?;
-            // Legacy lifecycle records have no verified directory chain.
-            // Pending creations are handled by a separate internal cleanup.
-            if !matches!(record.version, 1 | 7 | 8 | 9) { return Ok("unavailable"); }
+            // A legacy or pending creation contains no original bytes and
+            // cannot authorize mutation. It can be explicitly discarded.
+            let unbound_creation = record.original_absent && record.replacement_directories.is_none();
+            if !unbound_creation && !matches!(record.version, 1 | 7 | 8 | 9) {
+                return Ok("unavailable");
+            }
             let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
             super::super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
             if root.as_os_str() != std::ffi::OsStr::new(&record.project) { return Ok("project_mismatch"); }
             if root.starts_with(&recovery) || recovery.starts_with(&root) { return Err(invalid()); }
             let _root = open_checked(&root, true)?;
+            if unbound_creation {
+                // Refuse to discard while a cooperating creation holds
+                // the reservation. No project file is opened or changed.
+                let _lock = journal::lock(&recovery)?;
+                if !confirm(&root.join(&record.relative)) { return Ok("cancelled"); }
+                verify_handle(&journal_file, &recovery.join(id), false)?;
+                let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 as _ };
+                if unsafe { SetFileInformationByHandle(journal_file.as_raw_handle(), FileDispositionInfo,
+                    (&mut disposition as *mut FILE_DISPOSITION_INFO).cast(),
+                    std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                drop(journal_file);
+                return Ok("discarded");
+            }
             let mut path = root.clone();
             let mut parents = Vec::new();
             let mut parts = record.relative.split('/').peekable();
@@ -3668,6 +3752,63 @@ mod broker_workspace {
 
         #[cfg(windows)]
         #[test]
+        fn creation_quota_reserves_both_records_before_mutation() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            for index in 0..127 {
+                std::fs::write(recovery.join(format!("loors-recovery-{index:032x}.bin")), b"x").unwrap();
+            }
+            let snapshot = read_lifecycle_root(&root, &["a.txt"], true).unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let change = LifecycleChange::Create { relative: "a.txt".into(), bytes: b"new".to_vec() };
+            assert!(apply_lifecycle(&root, &pinned, &recovery, &snapshot, &change).is_err());
+            assert!(!root.join("a.txt").exists());
+            assert_eq!(scan_recovery(&recovery).unreadable, 127);
+            std::fs::remove_file(recovery.join(format!("loors-recovery-{:032x}.bin", 0))).unwrap();
+            let completed = apply_lifecycle(&root, &pinned, &recovery, &snapshot, &change).unwrap();
+            assert!(completed.exists());
+            let inventory = scan_recovery(&recovery);
+            assert_eq!(inventory.valid, 1);
+            assert_eq!(inventory.creation_without_identity, 0);
+            assert_eq!(inventory.unreadable, 126);
+            assert!(inventory.stored_bytes > 126);
+            assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"new");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn unbound_creation_cleanup_requires_confirmation_and_preserves_live_files() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let record = RecoveryRecord::new_lifecycle(&root, "a.txt", None, Some(b"new")).unwrap();
+            let reservation = journal::CreationReservation::begin(&recovery, &record).unwrap();
+            let pending = reservation.pending.clone();
+            let id = pending.file_name().unwrap().to_str().unwrap();
+            std::fs::write(root.join("a.txt"), b"user").unwrap();
+            assert!(discard(&recovery, id, &root, |_| panic!("active reservation")).is_err());
+            drop(reservation);
+            let listing = list_recovery(&recovery);
+            assert_eq!(listing.inventory.creation_without_identity, 1);
+            assert_eq!(listing.inventory.unbound, 1);
+            assert_eq!(listing.entries[0].operation, Some("create"));
+            assert!(!listing.entries[0].has_original);
+            assert_eq!(discard(&recovery, id, &root, |_| false).unwrap(), "cancelled");
+            assert!(pending.exists());
+            assert_eq!(discard(&recovery, id, &root, |_| true).unwrap(), "discarded");
+            assert!(!pending.exists());
+            assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"user");
+        }
+
+        #[cfg(windows)]
+        #[test]
         fn recovery_quota_never_evicts_existing_records() {
             let recovery = tempfile::tempdir().unwrap();
             for index in 0..128 {
@@ -3965,11 +4106,11 @@ pub(crate) fn appcontainer_recovery_inventory() -> impl serde::Serialize {
 #[cfg(windows)]
 pub(crate) fn appcontainer_recovery_listing() -> impl serde::Serialize {
     let Some(directory) = dirs::data_local_dir() else {
-        return serde_json::json!({"inventory":{"valid":0,"unreadable":0,"incomplete":true},"entries":[]});
+        return serde_json::json!({"inventory":{"valid":0,"unreadable":0,"unbound":0,"creation_without_identity":0,"stored_bytes":0,"capacity_reached":false,"incomplete":true},"entries":[]});
     };
     serde_json::to_value(broker_workspace::list_recovery(
         &directory.join("loors").join("appcontainer-recovery")
-    )).unwrap_or_else(|_| serde_json::json!({"inventory":{"valid":0,"unreadable":0,"incomplete":true},"entries":[]}))
+    )).unwrap_or_else(|_| serde_json::json!({"inventory":{"valid":0,"unreadable":0,"unbound":0,"creation_without_identity":0,"stored_bytes":0,"capacity_reached":false,"incomplete":true},"entries":[]}))
 }
 
 #[cfg(windows)]
