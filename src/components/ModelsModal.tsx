@@ -388,8 +388,8 @@ export function ModelsModal({
     }
   }, [open, hubTab, repos.length, searching, query, runSearch]);
 
-  const budgetGb = useMemo(() => {
-    if (!hardware) return 0;
+  const memoryBudget = useMemo(() => {
+    if (!hardware) return { host: 0, gpu: 0 };
     const gpuVram = Math.max(0, ...hardware.gpus.map((g) =>
       Number.isFinite(g.vram_mb) ? Math.max(0, g.vram_mb ?? 0) : 0));
     const ramGb = Number.isFinite(hardware.total_ram_mb)
@@ -397,7 +397,7 @@ export function ModelsModal({
     // CPU/hybrid capacity is not a guarantee of full GPU offload.
     // Never add RAM and VRAM: integrated GPUs may share the same physical memory.
     const hostBudget = Math.max(0, ramGb - Math.max(4, ramGb * 0.28));
-    return Math.max(gpuVram / 1024, hostBudget);
+    return { host: hostBudget, gpu: gpuVram / 1024 };
   }, [hardware]);
 
   const localFamilies = useMemo(() => {
@@ -1116,7 +1116,7 @@ export function ModelsModal({
                         {group.items.map(({ file, meta }, index) => {
                           const active = effectiveActivePath === file.path;
                           const sizeGb = file.size_mb / 1024;
-                          const fit = getHardwareFit(sizeGb, budgetGb, locale);
+                          const fit = getHardwareFit(sizeGb, Math.max(memoryBudget.host, memoryBudget.gpu), locale);
                           return (
                             <div key={file.path} className="local-model-row" data-active={active}>
                               {index === 0
@@ -1127,7 +1127,7 @@ export function ModelsModal({
                                 <div className="local-model-row-meta">
                                   <code>{meta.quant}</code>
                                   <span className="tabular-nums">{sizeGb >= 1 ? `${sizeGb.toFixed(2)} GB` : `${file.size_mb} MB`}</span>
-                                  {!meta.isMmproj && <span className={`local-model-fit ${fit.cls}`} title={locale === "es" ? "Estimación por tamaño de pesos; no incluye contexto ni memoria de ejecución" : "Weight-size estimate; excludes context and runtime memory"}>{fit.label}</span>}
+                                  {!meta.isMmproj && <span className={`local-model-fit ${fit.cls}`} title={locale === "es" ? `Presupuesto RAM: ${memoryBudget.host.toFixed(1)} GiB; VRAM detectada: ${memoryBudget.gpu.toFixed(1)} GiB. No se suman. No incluye contexto ni garantiza ejecución en GPU.` : `Host budget: ${memoryBudget.host.toFixed(1)} GiB; detected VRAM: ${memoryBudget.gpu.toFixed(1)} GiB. Not additive. Excludes context and does not guarantee GPU offload.`}>{fit.label}</span>}
                                 </div>
                               </div>
                               <div className="local-model-row-actions">
@@ -1327,7 +1327,7 @@ export function ModelsModal({
                     ) : (
                       [...hfFileGroups.variants, ...hfFileGroups.projectors].map((f, index) => {
                         const meta = parseGgufMetadata(f.filename, f.size_bytes);
-                        const fit = getHardwareFit(meta.sizeGb, budgetGb, locale);
+                        const fit = getHardwareFit(meta.sizeGb, Math.max(memoryBudget.host, memoryBudget.gpu), locale);
                         const localMatch = findLocalMatch(selectedRepo, f);
                         const dlKey = `${selectedRepo}::${f.filename}`;
                         const dlItem = activeDownloads[dlKey];
