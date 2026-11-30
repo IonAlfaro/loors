@@ -732,6 +732,7 @@ mod windows_appcontainer {
     pub(super) struct Profile {
         name: Vec<u16>,
         sid: PSID,
+        cleanup_safe: bool,
     }
 
     fn read_native_wide(ptr: *const u16) -> io::Result<std::ffi::OsString> {
@@ -763,7 +764,7 @@ mod windows_appcontainer {
                 unsafe { DeleteAppContainerProfile(name.as_ptr()); }
                 return Err(io::Error::other("AppContainer profile returned no SID"));
             }
-            Ok(Self { name, sid })
+            Ok(Self { name, sid, cleanup_safe: true })
         }
 
         // Use the OS-provisioned AppContainer data directory and inherited
@@ -811,7 +812,9 @@ mod windows_appcontainer {
             // processes before dropping the profile.
             unsafe {
                 FreeSid(self.sid);
-                if DeleteAppContainerProfile(self.name.as_ptr()) < 0 {
+                if !self.cleanup_safe {
+                    eprintln!("Loors: AppContainer profile retained because process termination was not verified");
+                } else if DeleteAppContainerProfile(self.name.as_ptr()) < 0 {
                     eprintln!("Loors: AppContainer profile cleanup failed");
                 }
             }
@@ -925,7 +928,7 @@ mod windows_appcontainer {
             self.workspace.as_deref()
         }
 
-        fn launch_with_profile(profile: Profile, executable: &std::path::Path, command_line: &str,
+        fn launch_with_profile(mut profile: Profile, executable: &std::path::Path, command_line: &str,
             directory: &std::path::Path, workspace: Option<std::path::PathBuf>) -> io::Result<Self> {
             use std::os::windows::ffi::OsStrExt;
             use windows_sys::Win32::System::Threading::{
@@ -962,20 +965,23 @@ mod windows_appcontainer {
             if ok == 0 { return Err(io::Error::last_os_error()); }
             let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
             let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
+            drop(attrs);
             let prepared = verify_appcontainer_token(&process, &profile).and_then(|_| {
                 if unsafe { AssignProcessToJobObject(job.0.as_raw_handle(), process.as_raw_handle()) } == 0 {
                     Err(io::Error::last_os_error())
                 } else { Ok(()) }
             });
             if let Err(error) = prepared {
+                // The process may not have been assigned to the job yet.
                 unsafe { TerminateProcess(process.as_raw_handle(), 1); }
+                profile.cleanup_safe = process_has_exited(&process, 5000);
                 return Err(error);
             }
             if unsafe { ResumeThread(thread.as_raw_handle()) } != 1 {
-                unsafe { TerminateProcess(process.as_raw_handle(), 1); }
+                // A failed resume can leave the entire job in an uncertain state.
+                profile.cleanup_safe = terminate_and_drain_job(&job);
                 return Err(io::Error::other("Unexpected AppContainer thread suspension state"));
             }
-            drop(attrs);
             Ok(Self { job: Some(job), process, _profile: profile, workspace })
         }
 
@@ -995,11 +1001,46 @@ mod windows_appcontainer {
         }
     }
 
+    fn process_has_exited(process: &OwnedHandle, timeout_ms: u32) -> bool {
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        (unsafe { WaitForSingleObject(process.as_raw_handle(), timeout_ms) }) == WAIT_OBJECT_0
+    }
+
+    // Waiting for the primary process alone is insufficient: descendants
+    // can still hold profile resources after their parent has exited.
+    fn terminate_and_drain_job(job: &super::WindowsJob) -> bool {
+        use std::time::{Duration, Instant};
+        use windows_sys::Win32::System::JobObjects::{
+            JobObjectBasicAccountingInformation, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+            QueryInformationJobObject, TerminateJobObject,
+        };
+        let handle = job.0.as_raw_handle();
+        // Even if termination reports an error, an already empty job is safe.
+        unsafe { TerminateJobObject(handle, 1); }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+            let ok = unsafe {
+                QueryInformationJobObject(handle, JobObjectBasicAccountingInformation,
+                    (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                    std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32, null_mut())
+            };
+            if ok == 0 { return false; }
+            if info.ActiveProcesses == 0 { return true; }
+            if Instant::now() >= deadline { return false; }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
     impl Drop for ContainedProcess {
         fn drop(&mut self) {
-            // Close the kill-on-close job before removing the profile.
-            drop(self.job.take());
-            let _ = self.wait(5000);
+            // Confirm every assigned process has exited before deleting its
+            // profile. Kill-on-close remains a fallback if querying fails.
+            if let Some(job) = self.job.take() {
+                self._profile.cleanup_safe = terminate_and_drain_job(&job);
+                drop(job);
+            }
         }
     }
 
@@ -1030,6 +1071,16 @@ mod windows_appcontainer {
             let result = child.workspace().unwrap().join("result.txt");
             assert_eq!(std::fs::read_to_string(result).unwrap().trim(), "isolated");
             assert_eq!(std::fs::read_to_string(original).unwrap(), "original");
+        }
+
+        #[test]
+        #[ignore = "requires a Windows user profile with AppContainer support"]
+        fn job_is_empty_after_termination() {
+            let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot")).join("System32");
+            let cmd = system.join("cmd.exe");
+            let child = ContainedProcess::launch(&cmd, "cmd.exe /d /c exit 0", &system).expect("launch AppContainer");
+            assert_eq!(child.wait(15000).unwrap(), Some(0));
+            assert!(terminate_and_drain_job(child.job.as_ref().unwrap()));
         }
 
         #[test]
