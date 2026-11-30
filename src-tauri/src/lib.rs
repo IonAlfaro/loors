@@ -937,23 +937,14 @@ pub(crate) fn local_model_delete_targets(path: &str) -> Result<Vec<PathBuf>, Str
 
 #[tauri::command]
 async fn delete_local_model(
-    app: AppHandle,
-    engine: State<'_, EngineManager>,
     path: String,
 ) -> Result<(), String> {
     let _operation = MODEL_FILE_OPERATIONS.try_write()
         .map_err(|_| "No se puede eliminar un modelo mientras hay descargas u otras eliminaciones activas.".to_string())?;
     let _filesystem_operations = models::lock_model_operations(true)?;
     let targets = local_model_delete_targets(&path)?;
-    engine.llama.shutdown().await;
-    let _ = app.emit(
-        "loors://engine-event",
-        engine::types::EngineEvent::ModelState {
-            loaded: false,
-            model_name: None,
-            context_size: None,
-        },
-    );
+    let _model_use = models::lock_model_use(
+        targets.first().ok_or("No GGUF files to delete")?, true)?;
     for shard in targets {
         fs::remove_file(&shard)
             .map_err(|e| format!("No se pudo eliminar {}: {e}", shard.display()))?;

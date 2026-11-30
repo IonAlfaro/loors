@@ -467,15 +467,8 @@ pub async fn dispatch_rpc(
                 .map_err(|_| "Cannot delete a model while downloads or deletions are in progress".to_string())?;
             let _filesystem_operations = crate::models::lock_model_operations(true)?;
             let targets = crate::local_model_delete_targets(&model_path)?;
-            state.engine.llama.shutdown().await;
-            state.emit_event(
-                "loors://engine-event",
-                EngineEvent::ModelState {
-                    loaded: false,
-                    model_name: None,
-                    context_size: None,
-                },
-            );
+            let _model_use = crate::models::lock_model_use(
+                targets.first().ok_or("No GGUF files to delete")?, true)?;
             for target in targets {
                 fs::remove_file(&target)
                     .map_err(|e| format!("Failed to delete {}: {e}", target.display()))?;

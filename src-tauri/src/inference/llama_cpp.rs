@@ -101,6 +101,8 @@ struct ActiveRuntime {
     shared_context: Option<Arc<Semaphore>>,
     port: u16,
     child: Child,
+    // Keep shared file locks for the lifetime of the child runtime.
+    _model_file_locks: Vec<std::fs::File>,
 }
 
 pub struct RuntimeLease<'a> {
@@ -228,6 +230,12 @@ impl LlamaCppManager {
         slots: Option<u32>,
         cancel: Option<&Arc<AtomicBool>>,
     ) -> Result<u16, String> {
+        // Acquire shared file locks before checking paths and keep them while
+        // llama.cpp has the model mapped. Deletion/replacement uses exclusive locks.
+        let mut model_file_locks = vec![crate::models::lock_model_use(Path::new(&config.model_path), false)?];
+        if let Some(projector) = config.mmproj_path.as_deref() {
+            model_file_locks.push(crate::models::lock_model_use(Path::new(projector), false)?);
+        }
         // Validate before stopping a currently working model.
         let model_file = validate_model_files(&config.model_path, config.mmproj_path.as_deref())?;
         // Reserve a candidate port before disrupting the current runtime.
@@ -501,6 +509,7 @@ impl LlamaCppManager {
             slots,
             port,
             child,
+            _model_file_locks: model_file_locks,
         });
         Ok(port)
     }
@@ -950,6 +959,7 @@ mod tests {
             shared_context: None,
             port: 12345,
             child,
+            _model_file_locks: Vec::new(),
         });
 
         let cancel = Arc::new(AtomicBool::new(false));

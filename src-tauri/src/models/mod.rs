@@ -268,6 +268,35 @@ pub(crate) fn lock_model_operations(exclusive: bool) -> Result<fs::File, String>
     open_model_lock(&root.join(".gguf-operations.lock"), exclusive)
 }
 
+// A logical model and every one of its shards share the same lock identity.
+// Use the canonical parent so relative paths and directory aliases agree.
+fn model_use_key(path: &std::path::Path) -> Result<String, String> {
+    let name = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid GGUF filename")?;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let parent = fs::canonicalize(parent).map_err(|e| format!("Cannot resolve GGUF directory: {e}"))?;
+    let name = match split_gguf_name(name) {
+        Some((prefix, _, count)) => {
+            let ext = path.extension().and_then(|e| e.to_str()).ok_or("Invalid GGUF extension")?;
+            format!("{prefix}-00001-of-{count:05}.{ext}")
+        }
+        None => name.to_owned(),
+    };
+    let full = parent.join(name);
+    let key = full.to_str().ok_or("Invalid GGUF path encoding")?;
+    #[cfg(windows)]
+    let key = key.to_lowercase();
+    Ok(format!("{:x}", Sha256::digest(key.as_bytes())))
+}
+
+pub(crate) fn lock_model_use(path: &std::path::Path, exclusive: bool) -> Result<fs::File, String> {
+    let key = model_use_key(path)?;
+    let root = models_dir();
+    fs::create_dir_all(&root).map_err(|e| format!("Cannot create model lock directory: {e}"))?;
+    open_model_lock(&root.join(format!(".gguf-use-{key}.lock")), exclusive)
+        .map_err(|e| format!("Model is busy or cannot be locked: {}: {e}", path.display()))
+}
+
 fn lock_model_transfer(repo_id: &str, filename: &str) -> Result<fs::File, String> {
     let key = ModelDownloadManager::key(repo_id, filename);
     let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
@@ -1026,6 +1055,9 @@ where
         }
     }
 
+    // Verified cache hits above are read-only. Any replacement must exclude
+    // active inference, even when another process is using a sibling shard.
+    let _model_use = lock_model_use(&final_path, true)?;
     let identity = expected_size.zip(expected_hash)
         .filter(|(size, hash)| *size > 0 && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
     let mut staging = GgufStaging::open(&final_path, identity)?;
@@ -1393,6 +1425,20 @@ where
 #[cfg(test)]
 mod split_gguf_tests {
     use super::*;
+
+    #[test]
+    fn model_use_identity_groups_shards_but_not_other_revisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("revision-a");
+        let b = dir.path().join("revision-b");
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let first = a.join("model-00001-of-00002.gguf");
+        let second = a.join("model-00002-of-00002.gguf");
+        assert_eq!(model_use_key(&first).unwrap(), model_use_key(&second).unwrap());
+        assert_ne!(model_use_key(&first).unwrap(), model_use_key(&b.join(first.file_name().unwrap())).unwrap());
+        assert_ne!(model_use_key(&first).unwrap(), model_use_key(&a.join("mmproj.gguf")).unwrap());
+    }
 
     #[test]
     fn invalid_numeric_shards_and_mixed_extensions_are_not_models() {
