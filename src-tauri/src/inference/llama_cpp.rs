@@ -2026,6 +2026,26 @@ fn parse_runtime_capabilities(help: &str) -> RuntimeCapabilities {
 // Automatic GPU mode may recover from a failed default-sized compute
 // buffer allocation. Never change context, quantization, GPU layers, or a
 // non-default batch setting; never persist the reduced microbatch.
+// Conservative storage-pressure signal, not a resident-memory estimate.
+fn initial_storage_pressure(model_bytes: u64, available_mb: u64) -> Option<bool> {
+    if model_bytes == 0 || available_mb == 0 { return None; }
+    let available = available_mb.checked_mul(1024 * 1024)?;
+    // Reserve at least 1 GiB and 15% for runtime allocations.
+    let reserve = (available / 100 * 15).max(1024 * 1024 * 1024);
+    Some(model_bytes > available.saturating_sub(reserve))
+}
+
+#[cfg(test)]
+#[test]
+fn initial_storage_pressure_reserves_runtime_headroom() {
+    let gib = 1024u64 * 1024 * 1024;
+    assert_eq!(initial_storage_pressure(6 * gib, 8192), Some(false));
+    assert_eq!(initial_storage_pressure(7 * gib, 8192), Some(true));
+    assert_eq!(initial_storage_pressure(gib, 0), None);
+    assert_eq!(initial_storage_pressure(0, 8192), None);
+    assert_eq!(initial_storage_pressure(gib, u64::MAX), None);
+}
+
 fn memory_retry_config(config: &ModelLoadConfig, explicit_gpu_oom: bool) -> Option<ModelLoadConfig> {
     if !explicit_gpu_oom || config.gpu_layers != super::GPU_LAYERS_AUTO
         || config.batch_size != 2048 || config.ubatch_size != 512 {
