@@ -1164,6 +1164,22 @@ where
         }
     }
     let _guard = TurnGuard(state, session.id.clone());
+    // Reject stale or unreadable history before any turn writes to disk.
+    // Timestamp comparison is a preliminary guard, not a revision lock.
+    let history_dir = sessions_dir();
+    #[cfg(test)]
+    let history_dir = state.benchmark.as_ref().map_or(history_dir, |config| config.sessions.clone());
+    let history_path = session_file_path(&history_dir, &session.id)?;
+    match fs::symlink_metadata(&history_path) {
+        Ok(_) => {
+            let saved = read_session_file(&history_path)?;
+            if saved.updated_at > session.updated_at || saved.messages.len() > session.messages.len() {
+                return Err("Conversation history changed. Reload the session before continuing.".into());
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+        Err(_) => return Err("Cannot inspect conversation history.".into()),
+    }
     let cancel = turn.cancel.clone();
     let is_cloud = crate::inference::cloud::is_cloud_model(&session.model_path);
     let local_api = crate::inference::cloud::is_local_api_model(&session.model_path);
