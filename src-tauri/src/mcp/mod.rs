@@ -51,6 +51,9 @@ pub struct McpSession {
 
 impl McpSession {
     pub async fn connect(config: &McpServerConfig, workspace: &str) -> Result<Self, String> {
+        if crate::tools::commands::isolated_tools_required() {
+            return Err("MCP server launch disabled by isolated tools policy".into());
+        }
         if config.command.trim().is_empty() {
             return Err(format!("MCP '{}' sin comando configurado.", config.name));
         }
