@@ -4972,6 +4972,254 @@ impl PendingAppContainerChanges {
     }
 }
 
+// Session-owned, bounded in-memory review registry. Identifiers are opaque,
+// never paths. The caller must derive the session from trusted application
+// state; knowing an ID is not a substitute for authorization.
+#[cfg(windows)]
+#[allow(dead_code)]
+pub(crate) mod pending_review {
+    use super::PendingAppContainerChanges;
+    use std::{collections::HashMap, io, path::Path, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
+        time::{Duration, Instant}};
+
+    const MAX_BATCHES: usize = 4;
+    const TTL: Duration = Duration::from_secs(600);
+    const MAX_TEXT_BYTES: usize = 65536;
+
+    #[derive(serde::Serialize)]
+    pub(crate) struct ReviewItem {
+        pub(crate) id: String,
+        pub(crate) relative: String,
+    }
+
+    #[derive(serde::Serialize)]
+    pub(crate) struct ReviewContent {
+        pub(crate) relative: String,
+        pub(crate) before: Option<String>,
+        pub(crate) after: Option<String>,
+        pub(crate) before_bytes: usize,
+        pub(crate) after_bytes: usize,
+        pub(crate) before_sha256: String,
+        pub(crate) after_sha256: String,
+        pub(crate) reviewable: bool,
+    }
+
+    struct Batch {
+        pending: PendingAppContainerChanges,
+        tickets: HashMap<String, String>,
+    }
+
+    struct Entry {
+        expires: Instant,
+        cancelled: AtomicBool,
+        batch: Mutex<Batch>,
+    }
+
+    #[derive(Default)]
+    pub(crate) struct Registry {
+        sessions: Mutex<HashMap<String, Arc<Entry>>>,
+    }
+
+    fn unavailable() -> io::Error {
+        io::Error::new(io::ErrorKind::NotFound, "Pending review unavailable")
+    }
+
+    fn busy() -> io::Error {
+        io::Error::other("Pending review is busy")
+    }
+
+    fn valid_session(session: &str) -> bool {
+        !session.is_empty() && session.len() <= 128 &&
+            session.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    }
+
+    fn valid_ticket(id: &str) -> bool {
+        id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+
+    fn ticket() -> io::Result<String> {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).map_err(|_| io::Error::other("Review identity unavailable"))?;
+        Ok(hex::encode(bytes))
+    }
+
+    fn safe_text(bytes: &[u8]) -> Option<String> {
+        if bytes.len() > MAX_TEXT_BYTES { return None; }
+        let text = std::str::from_utf8(bytes).ok()?;
+        // Never render terminal escapes, bidi controls or invisible format
+        // controls as ordinary text in a security confirmation.
+        if text.chars().any(|c| (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+            || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{feff}')) { return None; }
+        Some(text.to_owned())
+    }
+
+    fn review_content(relative: &str, before: &[u8], after: &[u8]) -> ReviewContent {
+        use sha2::{Digest, Sha256};
+        let before_text = safe_text(before);
+        let after_text = safe_text(after);
+        let reviewable = before_text.is_some() && after_text.is_some();
+        ReviewContent {
+            relative: relative.to_owned(), before: before_text, after: after_text,
+            before_bytes: before.len(), after_bytes: after.len(),
+            before_sha256: hex::encode(Sha256::digest(before)),
+            after_sha256: hex::encode(Sha256::digest(after)),
+            reviewable,
+        }
+    }
+
+    impl Registry {
+        fn prune(sessions: &mut HashMap<String, Arc<Entry>>) {
+            sessions.retain(|_, entry| {
+                if Instant::now() >= entry.expires {
+                    entry.cancelled.store(true, Ordering::Release);
+                    return false;
+                }
+                if entry.cancelled.load(Ordering::Acquire) { return false; }
+                !entry.batch.try_lock().is_ok_and(|batch| batch.tickets.is_empty())
+            });
+        }
+
+        pub(crate) fn register(&self, session: &str, pending: PendingAppContainerChanges)
+            -> io::Result<Vec<ReviewItem>> {
+            if !valid_session(session) { return Err(unavailable()); }
+            let mut sessions = self.sessions.lock().map_err(|_| busy())?;
+            Self::prune(&mut sessions);
+            if sessions.contains_key(session) || sessions.len() >= MAX_BATCHES {
+                return Err(io::Error::other("Pending review capacity reached"));
+            }
+            let mut items = Vec::new();
+            let mut tickets = HashMap::new();
+            for relative in pending.changed_paths() {
+                let id = ticket()?;
+                if tickets.insert(id.clone(), relative.to_owned()).is_some() {
+                    return Err(io::Error::other("Review identity collision"));
+                }
+                items.push(ReviewItem { id, relative: relative.to_owned() });
+            }
+            if !items.is_empty() {
+                sessions.insert(session.to_owned(), Arc::new(Entry {
+                    expires: Instant::now() + TTL,
+                    cancelled: AtomicBool::new(false),
+                    batch: Mutex::new(Batch { pending, tickets }),
+                }));
+            }
+            Ok(items)
+        }
+
+        fn entry(&self, session: &str) -> io::Result<Arc<Entry>> {
+            if !valid_session(session) { return Err(unavailable()); }
+            let mut sessions = self.sessions.lock().map_err(|_| busy())?;
+            Self::prune(&mut sessions);
+            sessions.get(session).cloned().ok_or_else(unavailable)
+        }
+
+        pub(crate) fn list(&self, session: &str) -> io::Result<Vec<ReviewItem>> {
+            let entry = self.entry(session)?;
+            let batch = entry.batch.try_lock().map_err(|_| busy())?;
+            Self::ensure_live(&entry)?;
+            let mut items: Vec<_> = batch.tickets.iter().map(|(id, relative)|
+                ReviewItem { id: id.clone(), relative: relative.clone() }).collect();
+            items.sort_by(|a,b| a.relative.cmp(&b.relative));
+            Ok(items)
+        }
+
+        fn ensure_live(entry: &Entry) -> io::Result<()> {
+            if entry.cancelled.load(Ordering::Acquire) || Instant::now() >= entry.expires {
+                return Err(unavailable());
+            }
+            Ok(())
+        }
+
+        pub(crate) fn review(&self, session: &str, id: &str) -> io::Result<ReviewContent> {
+            if !valid_ticket(id) { return Err(unavailable()); }
+            let entry = self.entry(session)?;
+            let batch = entry.batch.try_lock().map_err(|_| busy())?;
+            Self::ensure_live(&entry)?;
+            let relative = batch.tickets.get(id).ok_or_else(unavailable)?;
+            let (before, after) = batch.pending.review(relative).ok_or_else(unavailable)?;
+            Ok(review_content(relative, before, after))
+        }
+
+        pub(crate) fn reject(&self, session: &str, id: &str) -> io::Result<()> {
+            if !valid_ticket(id) { return Err(unavailable()); }
+            let entry = self.entry(session)?;
+            let mut batch = entry.batch.try_lock().map_err(|_| busy())?;
+            Self::ensure_live(&entry)?;
+            let relative = batch.tickets.remove(id).ok_or_else(unavailable)?;
+            batch.pending.proposals.retain(|p| p.relative != relative);
+            drop(batch);
+            self.prune_empty();
+            Ok(())
+        }
+
+        pub(crate) fn apply(&self, session: &str, id: &str,
+            approve: impl FnOnce(&Path, &[u8], &[u8]) -> bool) -> io::Result<()> {
+            if !valid_ticket(id) { return Err(unavailable()); }
+            let entry = self.entry(session)?;
+            // No global registry lock is held during the confirmation or
+            // write. Other requests for this same batch fail as busy.
+            let mut batch = entry.batch.try_lock().map_err(|_| busy())?;
+            Self::ensure_live(&entry)?;
+            let relative = batch.tickets.get(id).ok_or_else(unavailable)?.clone();
+            let (before, after) = batch.pending.review(&relative).ok_or_else(unavailable)?;
+            if safe_text(before).is_none() || safe_text(after).is_none() {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Full text review unavailable"));
+            }
+            // Consume the ticket even when confirmation is denied or a
+            // conflict is discovered. A retry requires a fresh proposal.
+            batch.tickets.remove(id);
+            let result = batch.pending.apply_one(&relative, &entry.cancelled, |path, before, after| {
+                Self::ensure_live(&entry).is_ok() && approve(path, before, after)
+                    && Self::ensure_live(&entry).is_ok()
+            });
+            batch.pending.proposals.retain(|p| p.relative != relative);
+            drop(batch);
+            self.prune_empty();
+            result.map(|_| ())
+        }
+
+        fn prune_empty(&self) {
+            if let Ok(mut sessions) = self.sessions.lock() { Self::prune(&mut sessions); }
+        }
+
+        pub(crate) fn clear_session(&self, session: &str) {
+            if let Ok(mut sessions) = self.sessions.lock() {
+                if let Some(entry) = sessions.remove(session) {
+                    entry.cancelled.store(true, Ordering::Release);
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn review_text_rejects_binary_and_invisible_control_sequences() {
+            assert_eq!(safe_text(b"hello\r\nworld\t").as_deref(), Some("hello\r\nworld\t"));
+            for bytes in [b"\xff".as_slice(), b"\x1b[31m".as_slice(), b"a\0b".as_slice(),
+                "a\u{202e}b".as_bytes(), "a\u{200b}b".as_bytes()] {
+                assert!(safe_text(bytes).is_none());
+            }
+            assert!(safe_text(&vec![b'a'; MAX_TEXT_BYTES + 1]).is_none());
+            assert!(!review_content("a.bin", b"\xff", b"new").reviewable);
+            assert!(review_content("a.txt", b"old", b"new").reviewable);
+        }
+
+        #[test]
+        fn opaque_ticket_and_session_validation() {
+            let id = ticket().unwrap();
+            assert!(valid_ticket(&id));
+            assert!(!valid_ticket("../a.txt"));
+            assert!(valid_session("session-123"));
+            assert!(!valid_session("../session"));
+            assert!(Registry::default().review("session-123", &id).is_err());
+        }
+    }
+}
+
 // This is an internal backend operation, not a frontend IPC command.
 // Successful execution only prepares changes for subsequent review.
 #[cfg(windows)]
