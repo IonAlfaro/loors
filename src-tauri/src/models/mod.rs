@@ -242,8 +242,9 @@ async fn list_hf_raw_gguf_files(repo_id: &str) -> Result<Vec<HfGgufFile>, String
 }
 
 // llama.cpp split GGUF names use five-digit, one-based shard indices.
-fn split_gguf_name(name: &str) -> Option<(&str, u32, u32)> {
-    let stem = name.strip_suffix(".gguf")?;
+pub(crate) fn split_gguf_name(name: &str) -> Option<(&str, u32, u32)> {
+    let (stem, ext) = name.rsplit_once('.')?;
+    if !ext.eq_ignore_ascii_case("gguf") { return None; }
     let (left, count) = stem.rsplit_once("-of-")?;
     let (prefix, index) = left.rsplit_once('-')?;
     if index.len() != 5 || count.len() != 5
@@ -326,7 +327,7 @@ where
             if cancel.load(Ordering::SeqCst) {
                 return Err("Descarga cancelada por el usuario.".into());
             }
-            let path = download_single_gguf(repo_id, &part.filename, cancel.clone(), |mut ev| {
+            let path = download_single_gguf(repo_id, &part.filename, Some(part.size_bytes), cancel.clone(), |mut ev| {
                 ev.filename = filename.to_owned();
                 ev.downloaded_bytes = completed.saturating_add(ev.downloaded_bytes.min(part.size_bytes));
                 ev.total_bytes = Some(total);
@@ -353,12 +354,13 @@ where
         });
         return Ok(path);
     }
-    download_single_gguf(repo_id, filename, cancel, on_progress).await
+    download_single_gguf(repo_id, filename, None, cancel, on_progress).await
 }
 
 async fn download_single_gguf<F>(
     repo_id: &str,
     filename: &str,
+    expected_size: Option<u64>,
     cancel: Arc<AtomicBool>,
     on_progress: F,
 ) -> Result<String, String>
@@ -442,7 +444,10 @@ where
         }
     };
 
-    let total = resp.content_length();
+    let total = expected_size.or(resp.content_length());
+    if let (Some(expected), Some(actual)) = (expected_size, resp.content_length()) {
+        if expected != actual { return Err("GGUF response length differs from repository metadata".into()); }
+    }
     let mut file = File::create(&part_path)
         .map_err(|e| format!("No se pudo crear archivo temporal: {e}"))?;
     let mut stream = resp.bytes_stream();
@@ -546,6 +551,19 @@ where
     }
 
     drop(file);
+    if cancel.load(Ordering::SeqCst) || downloaded == 0 || total.is_some_and(|size| size != downloaded) {
+        let _ = fs::remove_file(&part_path);
+        let cancelled = cancel.load(Ordering::SeqCst);
+        let message = if cancelled { "Descarga cancelada por el usuario." } else { "Incomplete GGUF download" };
+        on_progress(ModelDownloadEvent {
+            repo_id: repo_id.to_owned(), filename: filename.to_owned(),
+            downloaded_bytes: downloaded, total_bytes: total, percent: None,
+            speed_bps: None, saved_path: None,
+            stage: if cancelled { "cancelled" } else { "error" }.into(),
+            message: message.into(),
+        });
+        return Err(message.into());
+    }
     fs::rename(&part_path, &final_path)
         .map_err(|e| format!("Error finalizando archivo GGUF: {e}"))?;
 
