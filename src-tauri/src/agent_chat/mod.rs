@@ -1926,12 +1926,35 @@ where
     #[cfg(test)]
     let use_mcp = use_mcp && benchmark.is_none();
     if use_mcp {
-        let servers = tokio::task::spawn_blocking(load_saved_mcp_servers).await.unwrap_or_default();
+        let wait_cancel = || async {
+            while !cancel.load(Ordering::Acquire) {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        };
+        let servers = tokio::select! {
+            biased;
+            _ = wait_cancel() => Vec::new(),
+            result = tokio::task::spawn_blocking(load_saved_mcp_servers) => result.unwrap_or_default(),
+        };
         for srv in servers.into_iter().filter(|s| s.enabled) {
             if cancel.load(Ordering::Acquire) { break; }
             let cfg = srv.to_config();
-            if let Ok(mut mcp_sess) = McpSession::connect(&cfg, &session.workspace).await {
-                if let Ok(tools) = mcp_sess.list_tools(&cfg.allowed_tools).await {
+            let connection = tokio::select! {
+                biased;
+                _ = wait_cancel() => break,
+                result = McpSession::connect(&cfg, &session.workspace) => result,
+            };
+            if let Ok(mut mcp_sess) = connection {
+                let discovery = tokio::select! {
+                    biased;
+                    _ = wait_cancel() => None,
+                    result = mcp_sess.list_tools(&cfg.allowed_tools) => Some(result),
+                };
+                let Some(discovery) = discovery else {
+                    mcp_sess.abort();
+                    break;
+                };
+                if let Ok(tools) = discovery {
                     let idx = mcp_sessions.len();
                     for t in tools {
                         let prefixed = mcp_prefixed_tool_name(&cfg.name, &t.name);
