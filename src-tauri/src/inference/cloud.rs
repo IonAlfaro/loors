@@ -176,7 +176,149 @@ fn providers_config_path() -> PathBuf {
 }
 
 pub fn load_cloud_providers() -> Vec<CloudProviderConfig> {
-    load_cloud_providers_from(&providers_config_path())
+    let path = providers_config_path();
+    #[cfg(windows)]
+    {
+        // Retry on subsequent loads if the file is busy or DPAPI is unavailable.
+        // Never remove legacy credentials until the encrypted replacement is durable.
+        let _ = migrate_windows_credentials(&path);
+    }
+    load_cloud_providers_from(&path)
+}
+
+const DPAPI_PREFIX: &str = "loors-dpapi-v1:";
+
+#[cfg(windows)]
+mod windows_credentials {
+    use std::ffi::c_void;
+    use base64::Engine as _;
+
+    #[repr(C)]
+    struct DataBlob {
+        len: u32,
+        data: *mut u8,
+    }
+
+    #[link(name = "crypt32")]
+    extern "system" {
+        fn CryptProtectData(input: *const DataBlob, description: *const u16,
+            entropy: *const DataBlob, reserved: *mut c_void, prompt: *mut c_void,
+            flags: u32, output: *mut DataBlob) -> i32;
+        fn CryptUnprotectData(input: *const DataBlob, description: *mut *mut u16,
+            entropy: *const DataBlob, reserved: *mut c_void, prompt: *mut c_void,
+            flags: u32, output: *mut DataBlob) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LocalFree(memory: *mut c_void) -> *mut c_void;
+    }
+
+    fn transform(bytes: &[u8], entropy: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
+        let input = DataBlob { len: u32::try_from(bytes.len()).map_err(|_| "Credential too large")?, data: bytes.as_ptr() as *mut u8 };
+        let entropy = DataBlob { len: u32::try_from(entropy.len()).map_err(|_| "Credential context too large")?, data: entropy.as_ptr() as *mut u8 };
+        let mut output = DataBlob { len: 0, data: std::ptr::null_mut() };
+        // CRYPTPROTECT_UI_FORBIDDEN; no LOCAL_MACHINE flag, so the key is
+        // protected for the current Windows user rather than the whole machine.
+        let success = unsafe {
+            if encrypt {
+                CryptProtectData(&input, std::ptr::null(), &entropy, std::ptr::null_mut(),
+                    std::ptr::null_mut(), 1, &mut output)
+            } else {
+                CryptUnprotectData(&input, std::ptr::null_mut(), &entropy, std::ptr::null_mut(),
+                    std::ptr::null_mut(), 1, &mut output)
+            }
+        };
+        if success == 0 || output.data.is_null() {
+            if !output.data.is_null() { unsafe { LocalFree(output.data.cast()); } }
+            return Err(format!("Windows credential protection failed: {}", std::io::Error::last_os_error()));
+        }
+        let result = unsafe {
+            let data = std::slice::from_raw_parts(output.data, output.len as usize).to_vec();
+            if !encrypt { std::ptr::write_bytes(output.data, 0, output.len as usize); }
+            LocalFree(output.data.cast());
+            data
+        };
+        Ok(result)
+    }
+
+    pub(super) fn protect(raw: &str, entropy: &[u8]) -> Result<String, String> {
+        transform(raw.as_bytes(), entropy, true).map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
+    }
+
+    pub(super) fn unprotect(raw: &str, entropy: &[u8]) -> Result<String, String> {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(raw)
+            .map_err(|_| "Invalid encrypted Windows credential")?;
+        String::from_utf8(transform(&bytes, entropy, false)?)
+            .map_err(|_| "Invalid decrypted Windows credential".into())
+    }
+}
+
+#[cfg(windows)]
+fn credential_entropy(provider: &CloudProviderConfig) -> Result<Vec<u8>, String> {
+    let url = validate_provider_url(&provider.base_url)?;
+    serde_json::to_vec(&("loors-provider-v1", &provider.id, &provider.kind, url.as_str()))
+        .map_err(|_| "Invalid credential context".into())
+}
+
+fn provider_api_key(provider: &CloudProviderConfig) -> Result<String, String> {
+    if let Some(ciphertext) = provider.api_key.strip_prefix(DPAPI_PREFIX) {
+        #[cfg(windows)]
+        {
+            return windows_credentials::unprotect(ciphertext, &credential_entropy(provider)?);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = ciphertext;
+            return Err("This credential was encrypted for a Windows account; enter the API key again".into());
+        }
+    }
+    Ok(expand_env_key(&provider.api_key))
+}
+
+#[cfg(windows)]
+fn protect_windows_credentials(providers: &mut [CloudProviderConfig]) -> Result<bool, String> {
+    let mut changed = false;
+    for provider in providers {
+        let raw = provider.api_key.trim();
+        if raw.is_empty() || raw.starts_with(DPAPI_PREFIX) || raw == STORED_API_KEY
+            || (raw.starts_with("${") && raw.ends_with('}')) {
+            continue;
+        }
+        let encrypted = windows_credentials::protect(raw, &credential_entropy(provider)?)?;
+        provider.api_key = format!("{DPAPI_PREFIX}{encrypted}");
+        changed = true;
+    }
+    Ok(changed)
+}
+
+#[cfg(windows)]
+fn migrate_windows_credentials(path: &Path) -> Result<(), String> {
+    if !path.exists() { return Ok(()); }
+    let _guard = lock_provider_config(path)?;
+    let raw = read_provider_config(path).map_err(|e| e.to_string())?;
+    let mut providers: Vec<CloudProviderConfig> = serde_json::from_str(&raw).map_err(|_| "Invalid provider configuration")?;
+    if protect_windows_credentials(&mut providers)? {
+        save_cloud_providers_to(path, &providers)?;
+    }
+    Ok(())
+}
+
+fn lock_provider_config(path: &Path) -> Result<fs::File, String> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".lock");
+    let lock = PathBuf::from(name);
+    if let Ok(metadata) = fs::symlink_metadata(&lock) {
+        if !metadata.is_file() { return Err("Invalid provider lock file".into()); }
+    }
+    let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(&lock).map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("Invalid provider lock handle".into());
+    }
+    file.try_lock().map_err(|_| "Provider configuration is busy; retry".to_owned())?;
+    Ok(file)
 }
 
 // Existing installations may have created this file with broader permissions.
@@ -276,6 +418,7 @@ fn resolve_stored_credential(
 
 pub fn save_cloud_providers(providers: &[CloudProviderConfig]) -> Result<(), String> {
     let path = providers_config_path();
+    let _guard = lock_provider_config(&path)?;
     let stored = if providers.iter().any(|p| p.api_key == STORED_API_KEY) {
         let raw = read_provider_config(&path).map_err(|e| format!("Cannot read stored provider credentials: {e}"))?;
         serde_json::from_str::<Vec<CloudProviderConfig>>(&raw)
@@ -287,6 +430,8 @@ pub fn save_cloud_providers(providers: &[CloudProviderConfig]) -> Result<(), Str
         if !ids.insert(provider.id.as_str()) { return Err("Duplicate provider ID".into()); }
         resolved.push(resolve_stored_credential(provider, &stored)?);
     }
+    #[cfg(windows)]
+    protect_windows_credentials(&mut resolved)?;
     save_cloud_providers_to(&path, &resolved)
 }
 
@@ -423,7 +568,7 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
     }
 
     let parsed_base = validate_provider_url(&base_url)?;
-    let api_key = expand_env_key(&provider.api_key);
+    let api_key = provider_api_key(&provider)?;
     let is_local_url = is_loopback_provider(&parsed_base);
     if api_key.is_empty() && !is_local_url {
         return Err(format!(
@@ -564,7 +709,7 @@ where
     }
 
     let parsed_base = validate_provider_url(&base_url)?;
-    let api_key = expand_env_key(&provider.api_key);
+    let api_key = provider_api_key(&provider)?;
     let is_local_url = is_loopback_provider(&parsed_base);
     if api_key.is_empty() && !is_local_url {
         return Err(format!(
@@ -1194,14 +1339,14 @@ pub async fn generate_image_cloud(
             p.enabled
                 && !p.id.eq_ignore_ascii_case("anthropic")
                 && validate_provider_url(&p.base_url).is_ok_and(|url|
-                    !expand_env_key(&p.api_key).trim().is_empty() || is_loopback_provider(&url))
+                    !p.api_key.trim().is_empty() || is_loopback_provider(&url))
         })
         .ok_or_else(|| {
             "No enabled OpenAI-compatible image provider found. Configure OpenAI or a local image endpoint in Settings -> APIs / Cloud.".to_string()
         })?;
 
     let base = validate_provider_url(&provider.base_url)?;
-    let api_key = expand_env_key(&provider.api_key);
+    let api_key = provider_api_key(&provider)?;
     let url = format!("{}/images/generations", provider.base_url.trim().trim_end_matches('/'));
     let model = model_opt
         .map(|s| s.trim())
@@ -1350,6 +1495,20 @@ mod tests {
             Some(("ollama".to_string(), "qwen2.5-coder:14b".to_string()))
         );
         assert_eq!(parse_cloud_model("cloud::openai"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_dpapi_credentials_roundtrip_and_bind_to_endpoint() {
+        let mut providers = default_providers();
+        providers[0].api_key = "test-credential".into();
+        assert!(protect_windows_credentials(&mut providers).unwrap());
+        assert!(providers[0].api_key.starts_with(DPAPI_PREFIX));
+        assert!(!providers[0].api_key.contains("test-credential"));
+        assert_eq!(provider_api_key(&providers[0]).unwrap(), "test-credential");
+        assert!(!protect_windows_credentials(&mut providers).unwrap());
+        providers[0].base_url = "https://other.example/v1".into();
+        assert!(provider_api_key(&providers[0]).is_err());
     }
 
     #[test]
