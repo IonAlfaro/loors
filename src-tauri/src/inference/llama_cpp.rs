@@ -764,7 +764,8 @@ impl LlamaCppManager {
                     let metadata_path = std::path::PathBuf::from(&config.model_path);
                     let eligible = wait_or_cancel(async move {
                         tokio::task::spawn_blocking(move || {
-                            super::gguf_metadata::read_metadata(&metadata_path)
+                            super::gguf_metadata::expert_shard_paths(&metadata_path)
+                                .and_then(|paths| super::gguf_metadata::read_metadata(paths.first()?))
                                 .and_then(|m| m.expert_count.zip(m.expert_used_count))
                                 .is_some_and(|(total, used)| used > 0 && used <= total)
                         }).await.unwrap_or(false)
@@ -973,6 +974,7 @@ impl LlamaCppManager {
         // load may reduce the default microbatch; restoration keeps its settings.
         if allow_mtp && config.gpu_layers == super::GPU_LAYERS_AUTO && cpu_moe_retry == MoeOffload::None {
             let path = std::path::PathBuf::from(&model_file);
+            let projector = config.mmproj_path.clone();
             let context_tokens = u64::from(config.context_size);
             let sequences = slots.map(|n| if n == 0 && capabilities.unified_context { 2 } else { u64::from(n.max(1)) });
             let cache_k = config.cache_type_k.trim().to_owned();
@@ -981,7 +983,10 @@ impl LlamaCppManager {
                 && capabilities.n_cpu_moe && config.mmproj_path.is_none();
             let pressure = wait_or_cancel(async move {
                 tokio::task::spawn_blocking(move || {
-                    let bytes = super::gguf_metadata::model_file_storage_bytes(&path)?;
+                    let mut bytes = super::gguf_metadata::model_file_storage_bytes(&path)?;
+                    if let Some(projector) = projector.as_deref() {
+                        bytes = bytes.checked_add(crate::models::gguf_weight_bytes(Path::new(projector))?)?;
+                    }
                     let context = super::gguf_metadata::read_metadata(&path).and_then(|m| {
                         if cache_k.is_empty() || cache_v.is_empty() || context_tokens == 0 { return None; }
                         if let Some(n) = sequences {
@@ -2085,27 +2090,8 @@ impl MoeOffload {
 }
 
 // Host headroom is a safety gate, not an estimate of expert tensor size.
-fn moe_recovery_modes(shared: bool, available_ram_mb: Option<u64>) -> Vec<MoeOffload> {
-    match available_ram_mb {
-        Some(mb) if mb < 1024 => vec![],
-        None | Some(1024..=4095) => vec![MoeOffload::SmallPartial],
-        Some(_) if shared => vec![MoeOffload::SmallPartial, MoeOffload::Partial],
-        Some(_) => vec![MoeOffload::Partial, MoeOffload::Full],
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn moe_recovery_respects_host_headroom() {
-    assert!(moe_recovery_modes(false, Some(1023)).is_empty());
-    assert!(moe_recovery_modes(true, Some(1023)).is_empty());
-    assert!(moe_recovery_modes(false, None) == vec![MoeOffload::SmallPartial]);
-    assert!(moe_recovery_modes(false, Some(4095)) == vec![MoeOffload::SmallPartial]);
-    assert!(moe_recovery_modes(true, Some(4096)) == vec![MoeOffload::SmallPartial, MoeOffload::Partial]);
-    assert!(moe_recovery_modes(false, Some(4096)) == vec![MoeOffload::Partial, MoeOffload::Full]);
-}
-
-fn budgeted_moe_recovery_modes(shared: bool, available_ram: Option<u64>, budgeted: Option<u64>) -> Vec<MoeOffload> {
+fn budgeted_moe_recovery_modes(_shared: bool, available_ram: Option<u64>, budgeted: Option<u64>) -> Vec<MoeOffload> {
+    if available_ram.is_none_or(|mb| mb < 2048) { return vec![]; }
     match budgeted {
         Some(0) => vec![],
         Some(n @ 1..=4096) => {
@@ -2114,7 +2100,8 @@ fn budgeted_moe_recovery_modes(shared: bool, available_ram: Option<u64>, budgete
             else { vec![MoeOffload::Layers(small), MoeOffload::Layers(n)] }
         }
         Some(_) => vec![],
-        None => moe_recovery_modes(shared, available_ram),
+        // Unknown tensor sizes or host headroom cannot justify an automatic offload.
+        None => vec![],
     }
 }
 
@@ -2140,7 +2127,7 @@ fn preventive_expert_placement_only_on_legacy_runtime() {
 // Revalidate the cold-load candidate against fresh host headroom. Keep the
 // native fitting attempt first and at most two increasing recovery placements.
 fn prioritized_moe_recovery_modes(shared: bool, available_ram: Option<u64>, budgeted: Option<u64>, suggested: Option<u64>) -> Vec<MoeOffload> {
-    if !shared {
+    if !shared && available_ram.is_some_and(|mb| mb >= 2048) {
         if let (Some(n @ 1..=4096), Some(candidate)) = (budgeted, suggested) {
             if candidate > 0 && candidate <= n {
                 return if candidate == n { vec![MoeOffload::Layers(n)] }
@@ -2159,7 +2146,8 @@ fn prioritized_moe_recovery_requires_fresh_budget() {
     assert!(prioritized_moe_recovery_modes(false, Some(8192), Some(4), Some(6)) == vec![MoeOffload::Layers(2), MoeOffload::Layers(4)]);
     assert!(prioritized_moe_recovery_modes(false, Some(8192), Some(0), Some(6)).is_empty());
     assert!(prioritized_moe_recovery_modes(true, Some(8192), Some(8), Some(6)) == vec![MoeOffload::Layers(4), MoeOffload::Layers(8)]);
-    assert!(prioritized_moe_recovery_modes(false, Some(8192), None, Some(6)) == moe_recovery_modes(false, Some(8192)));
+    assert!(prioritized_moe_recovery_modes(false, Some(8192), None, Some(6)).is_empty());
+    assert!(prioritized_moe_recovery_modes(false, None, Some(8), Some(6)).is_empty());
 }
 
 #[cfg(test)]
@@ -2170,8 +2158,10 @@ fn budgeted_moe_recovery_is_bounded_and_preserves_fallback() {
     assert!(budgeted_moe_recovery_modes(true, Some(8192), Some(7)) == vec![MoeOffload::Layers(3), MoeOffload::Layers(7)]);
     assert!(budgeted_moe_recovery_modes(false, Some(8192), Some(4096)) == vec![MoeOffload::Layers(2048), MoeOffload::Layers(4096)]);
     assert!(budgeted_moe_recovery_modes(false, Some(8192), Some(4097)).is_empty());
-    assert!(budgeted_moe_recovery_modes(false, Some(8192), None) == moe_recovery_modes(false, Some(8192)));
-    assert!(budgeted_moe_recovery_modes(true, None, None) == moe_recovery_modes(true, None));
+    assert!(budgeted_moe_recovery_modes(false, Some(8192), None).is_empty());
+    assert!(budgeted_moe_recovery_modes(true, None, None).is_empty());
+    assert!(budgeted_moe_recovery_modes(true, None, Some(7)).is_empty());
+    assert!(budgeted_moe_recovery_modes(false, Some(1024), Some(7)).is_empty());
 }
 
 fn moe_offload_args(mode: MoeOffload, caps: &RuntimeCapabilities,
