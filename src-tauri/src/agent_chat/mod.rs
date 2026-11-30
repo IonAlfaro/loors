@@ -672,37 +672,86 @@ fn lock_session_storage(dir: &Path, id: &str) -> Result<fs::File, String> {
     Ok(file)
 }
 
-pub fn save_session_in(dir: &Path, session: &mut AgentSession) -> Result<(), String> {
+// One previous validated revision per session. The extension deliberately
+// differs from .json so backups never appear as independent conversations.
+fn session_backup_path(dir: &Path, id: &str) -> Result<PathBuf, String> {
+    Ok(session_file_path(dir, id)?.with_extension("backup"))
+}
+
+fn replace_session_storage_file(dir: &Path, path: &Path, json: &[u8]) -> Result<(), String> {
     use std::io::Write;
-    let p = session_file_path(dir, &session.id)?;
-    let _lock = lock_session_storage(dir, &session.id)?;
-    match fs::symlink_metadata(&p) {
-        Ok(meta) if !meta.is_file() => return Err("Invalid session destination".into()),
-        Ok(_) => {
-            if read_session_file(&p)?.revision != session.revision { return Err("Session changed; reload before saving.".into()); }
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && session.revision == 0 => {},
-        Err(_) => return Err("Cannot inspect session destination or session was deleted".into()),
-    }
-    let mut next = session.clone();
-    next.revision = session.revision.checked_add(1).ok_or("Session revision exhausted")?;
-    let json = serde_json::to_vec(&next).map_err(|_| "Session serialization failed")?;
     if json.len() > MAX_SESSION_BYTES { return Err("Session exceeds size limit".into()); }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => return Err("Invalid session storage destination".into()),
+        Ok(_) => {
+            let mut options = fs::OpenOptions::new();
+            options.read(true);
+            open_session_storage_file(path, options)?;
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+        Err(_) => return Err("Cannot inspect session storage destination".into()),
+    }
     let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| "Cannot create temporary session file")?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         tmp.as_file().set_permissions(fs::Permissions::from_mode(0o600)).map_err(|_| "Cannot protect session file")?;
     }
-    tmp.write_all(&json).and_then(|_| tmp.as_file().sync_all()).map_err(|_| "Session write failed")?;
-    tmp.persist(&p).map_err(|_| "Session replacement failed")?;
-    session.revision = next.revision;
-    // The file contents are synced above; on Unix also persist the directory
-    // entry created by the atomic rename.
+    tmp.write_all(json).and_then(|_| tmp.as_file().sync_all()).map_err(|_| "Session write failed")?;
+    tmp.persist(path).map_err(|_| "Session replacement failed")?;
+    Ok(())
+}
+
+fn sync_session_directory(dir: &Path) -> Result<(), String> {
     #[cfg(unix)]
     fs::File::open(dir).and_then(|directory| directory.sync_all())
-        .map_err(|_| "Session replaced, but directory durability could not be confirmed")?;
+        .map_err(|_| "Session directory durability could not be confirmed")?;
+    #[cfg(not(unix))]
+    let _ = dir;
     Ok(())
+}
+
+pub fn save_session_in(dir: &Path, session: &mut AgentSession) -> Result<(), String> {
+    let p = session_file_path(dir, &session.id)?;
+    let _lock = lock_session_storage(dir, &session.id)?;
+    let previous = match fs::symlink_metadata(&p) {
+        Ok(meta) if !meta.is_file() => return Err("Invalid session destination".into()),
+        Ok(_) => {
+            let previous = read_session_file(&p)?;
+            if previous.revision != session.revision { return Err("Session changed; reload before saving.".into()); }
+            Some(previous)
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && session.revision == 0 => None,
+        Err(_) => return Err("Cannot inspect session destination or session was deleted".into()),
+    };
+    let mut next = session.clone();
+    next.revision = session.revision.checked_add(1).ok_or("Session revision exhausted")?;
+    let json = serde_json::to_vec(&next).map_err(|_| "Session serialization failed")?;
+    if json.len() > MAX_SESSION_BYTES { return Err("Session exceeds size limit".into()); }
+    if let Some(previous) = previous {
+        let backup = session_backup_path(dir, &session.id)?;
+        let bytes = serde_json::to_vec(&previous).map_err(|_| "Session backup serialization failed")?;
+        replace_session_storage_file(dir, &backup, &bytes)?;
+        sync_session_directory(dir)?;
+    }
+    replace_session_storage_file(dir, &p, &json)?;
+    session.revision = next.revision;
+    sync_session_directory(dir)?;
+    Ok(())
+}
+
+fn remove_session_storage_file(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => {
+            let mut options = fs::OpenOptions::new();
+            options.read(true);
+            open_session_storage_file(path, options)?;
+            fs::remove_file(path).map_err(|_| "Session deletion failed".into())
+        },
+        Ok(_) => Err("Invalid session file".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("Cannot inspect session file".into()),
+    }
 }
 
 pub fn delete_session_in(dir: &Path, id: &str) -> Result<(), String> {
@@ -710,12 +759,10 @@ pub fn delete_session_in(dir: &Path, id: &str) -> Result<(), String> {
     let _lock = lock_session_storage(dir, id)?;
     crate::tools::cancel_session_bg_tasks(id)?;
     crate::tools::cancel_session_scheduled_tasks(id)?;
-    match fs::symlink_metadata(&p) {
-        Ok(meta) if meta.is_file() => fs::remove_file(&p).map_err(|_| "Session deletion failed".into()),
-        Ok(_) => Err("Invalid session file".into()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err("Cannot inspect session file".into()),
-    }
+    // Remove the backup first so a successful deletion cannot retain history.
+    remove_session_storage_file(&session_backup_path(dir, id)?)?;
+    remove_session_storage_file(&p)?;
+    sync_session_directory(dir)
 }
 
 #[cfg(test)]
@@ -727,6 +774,29 @@ mod session_storage_security_tests {
             assert!(session_file_path(Path::new("."), id).is_err());
         }
         assert!(session_file_path(Path::new("."), "session-123").is_ok());
+    }
+
+    #[test]
+    fn backup_retains_only_the_previous_revision() {
+        let root = tempfile::tempdir().unwrap();
+        let mut session: AgentSession = serde_json::from_value(serde_json::json!({
+            "id": "session-123", "title": "first", "workspace": ".", "modelPath": ""
+        })).unwrap();
+        save_session_in(root.path(), &mut session).unwrap();
+        let backup = session_backup_path(root.path(), &session.id).unwrap();
+        assert!(!backup.exists());
+        session.title = "second".into();
+        save_session_in(root.path(), &mut session).unwrap();
+        let previous: AgentSession = serde_json::from_slice(&fs::read(&backup).unwrap()).unwrap();
+        assert_eq!(previous.revision, 1);
+        assert_eq!(previous.title, "first");
+        session.title = "third".into();
+        save_session_in(root.path(), &mut session).unwrap();
+        let previous: AgentSession = serde_json::from_slice(&fs::read(&backup).unwrap()).unwrap();
+        assert_eq!(previous.revision, 2);
+        assert_eq!(previous.title, "second");
+        assert_eq!(list_sessions_in(root.path()).len(), 1);
+        assert_eq!(load_session_in(root.path(), &session.id).unwrap().revision, 3);
     }
 
     #[cfg(unix)]
