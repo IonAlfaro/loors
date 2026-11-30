@@ -14,6 +14,25 @@ mod tools;
 mod triggers;
 mod updater;
 
+// Native executable entry point only; deliberately not registered as a
+// Tauri IPC command. The diagnostic has no user-controlled inputs.
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn run_appcontainer_broker_diagnostic() -> i32 {
+    use std::io::Write;
+    let result = tools::commands::windows_appcontainer_self_test();
+    let (status, response) = match result {
+        Ok(()) => (0, "{\"version\":1,\"ok\":true}\n"),
+        Err(_) => (1, "{\"version\":1,\"ok\":false}\n"),
+    };
+    // Do not expose arbitrary OS error messages over the diagnostic channel.
+    let mut stdout = std::io::stdout().lock();
+    if stdout.write_all(response.as_bytes()).and_then(|_| stdout.flush()).is_err() {
+        return 1;
+    }
+    status
+}
+
 use agent_chat::{
     clear_workspace_memory_file as do_clear_workspace_memory_file, delete_session_in,
     list_sessions_in, load_session_in, read_workspace_memory_files as do_read_workspace_memory_files,
