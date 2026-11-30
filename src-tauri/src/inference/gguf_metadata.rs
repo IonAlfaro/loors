@@ -218,7 +218,7 @@ pub(super) fn aggregate_expert_storage(path: &Path) -> Option<HashMap<u64, u64>>
     let mut first: Option<GgufMetadata> = None;
     let mut combined = HashMap::<u64, (u8, u64)>::new();
     for (index, shard) in paths.iter().enumerate() {
-        let mut metadata = read_metadata_inner(shard, true)?;
+        let mut metadata = read_metadata_inner(shard, true, first.as_ref())?;
         let identity = (metadata.split_no, metadata.split_count);
         if identity != (Some(index as u64), Some(count))
             && !(count == 1 && identity == (None, None)) { return None; }
@@ -335,10 +335,10 @@ fn same_expert_layout(first: &GgufMetadata, metadata: &GgufMetadata) -> bool {
 }
 
 pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
-    read_metadata_inner(path, false)
+    read_metadata_inner(path, false, None)
 }
 
-fn read_metadata_inner(path: &Path, allow_partial: bool) -> Option<GgufMetadata> {
+fn read_metadata_inner(path: &Path, allow_partial: bool, base: Option<&GgufMetadata>) -> Option<GgufMetadata> {
     let file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     let mut header = Header { reader: BufReader::new(file), remaining: len.min(MAX_HEADER) };
@@ -408,7 +408,25 @@ fn read_metadata_inner(path: &Path, allow_partial: bool) -> Option<GgufMetadata>
             header.skip_value(ty)?;
         }
     }
-    let architecture = architecture?;
+    let architecture = architecture.or_else(|| base.map(|m| m.architecture.clone()))?;
+    if let Some(base) = base {
+        if architecture != base.architecture { return None; }
+        for (suffix, inherited) in [
+            ("block_count", base.block_count),
+            ("embedding_length", base.embedding_length),
+            ("expert_count", base.expert_count),
+            ("expert_used_count", base.expert_used_count),
+            ("expert_feed_forward_length", base.expert_feed_forward_length),
+            ("nextn_predict_layers", base.nextn_predict_layers),
+        ] {
+            let key = format!("{architecture}.{suffix}");
+            if !seen.contains(&key) {
+                if let Some(value) = inherited { values.insert(key, value); }
+            } else if values.get(&key).copied().filter(|v| *v > 0) != inherited {
+                return None;
+            } else if !values.contains_key(&key) { return None; }
+        }
+    }
     if architecture.is_empty() { return None; }
     let get = |suffix: &str| values.get(&format!("{architecture}.{suffix}")).copied().filter(|n| *n > 0);
     let hybrid_attention_layers = (|| {
