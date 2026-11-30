@@ -70,10 +70,14 @@ pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<
     #[cfg(unix)]
     cmd.process_group(0);
 
+    #[cfg(windows)]
+    let job = super::commands::WindowsJob::new().map_err(|e| format!("Failed to create Windows process job: {e}"))?;
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to start background task: {e}"))?;
 
+    #[cfg(windows)]
+    job.assign(&mut child).map_err(|e| format!("Failed to assign Windows process job: {e}"))?;
     let pid = child.id().unwrap_or(0);
     let task_id = format!("bg-{}", crate::headless::generate_random_token());
 
@@ -88,6 +92,8 @@ pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<
     let run_flag = running.clone();
     let code_slot = exit_code.clone();
     tokio::spawn(async move {
+        #[cfg(windows)]
+        let _job = job;
         tokio::select! {
             status = child.wait() => {
                 if let Ok(st) = status {
@@ -103,6 +109,8 @@ pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<
         if pid != 0 {
             let _ = tokio::process::Command::new("/bin/kill").args(["-KILL", "--", &format!("-{pid}")]).status().await;
         }
+        #[cfg(windows)]
+        drop(_job);
         let _ = child.kill().await;
         if let Some(task) = stdout_task { task.abort(); }
         if let Some(task) = stderr_task { task.abort(); }
