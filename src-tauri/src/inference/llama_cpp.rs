@@ -688,7 +688,24 @@ impl LlamaCppManager {
             // moving weights to CPU. Prefer a smaller placement change.
             let shared = hardware.as_ref().map_or(true, |h| h.shared_memory_likely || h.gpus.len() != 1);
             let available_ram = hardware.as_ref().and_then(|h| h.available_ram_mb);
-            let modes = moe_recovery_modes(shared, available_ram);
+            let path = std::path::PathBuf::from(&config.model_path);
+            let budgeted = if let Some(ram) = available_ram {
+                wait_or_cancel(async move {
+                    tokio::task::spawn_blocking(move || {
+                        let layers = super::gguf_metadata::aggregate_expert_storage(&path)?;
+                        super::gguf_metadata::routed_layers_within_host_budget(&layers, ram, shared)
+                    }).await.ok().flatten()
+                }, cancel).await?
+            } else { None };
+            let modes = match budgeted {
+                Some(0) => vec![],
+                Some(n) => {
+                    let small = (n / 2).max(1);
+                    if small == n { vec![MoeOffload::Layers(n)] }
+                    else { vec![MoeOffload::Layers(small), MoeOffload::Layers(n)] }
+                }
+                None => moe_recovery_modes(shared, available_ram),
+            };
             for mode in modes {
                 check_load_cancel(cancel)?;
                 let mut ignored_mtp = false;
@@ -1831,7 +1848,7 @@ struct RuntimeCapabilities {
 // Keep eligibility independent of process startup so incompatible combinations
 // can be tested without a llama-server executable.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum MoeOffload { None, SmallPartial, Partial, Full }
+enum MoeOffload { None, SmallPartial, Partial, Full, Layers(u64) }
 
 impl MoeOffload {
     fn label(self) -> &'static str {
@@ -1840,6 +1857,7 @@ impl MoeOffload {
             Self::SmallPartial => "small_partial",
             Self::Partial => "partial",
             Self::Full => "full",
+            Self::Layers(_) => "dynamic_partial",
         }
     }
 }
@@ -1875,6 +1893,9 @@ fn moe_offload_args(mode: MoeOffload, caps: &RuntimeCapabilities,
             if !(2..=4096).contains(&layers) { return None; }
             let divisor = if mode == MoeOffload::SmallPartial { 8 } else { 4 };
             Some(vec!["--n-cpu-moe".into(), (layers / divisor).max(1).to_string()])
+        }
+        MoeOffload::Layers(n) if caps.n_cpu_moe && n > 0 && metadata.block_count.is_some_and(|b| n <= b && b <= 4096) => {
+            Some(vec!["--n-cpu-moe".into(), n.to_string()])
         }
         MoeOffload::Full if caps.cpu_moe => Some(vec!["--cpu-moe".into()]),
         _ => None,
