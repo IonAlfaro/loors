@@ -1686,6 +1686,7 @@ mod broker_workspace {
             _lock: Option<std::fs::File>,
             pub(super) pending: PathBuf,
             directory: PathBuf,
+            completion_started: bool,
         }
 
         impl CreationReservation {
@@ -1704,13 +1705,13 @@ mod broker_workspace {
                     None
                 } else { Some(reserve(&directory, budget, 2)?) };
                 let pending = persist_reserved(&directory, &encrypted)?;
-                Ok(Self { _lock: lock, pending, directory })
+                Ok(Self { _lock: lock, pending, directory, completion_started: false })
             }
 
-            // Consume the reservation so it cannot publish twice. Keep
-            // the lock through durable publication of the final record.
-            pub(super) fn complete(self, record: &RecoveryRecord) -> io::Result<PathBuf> {
-                if record.version != 8 { return Err(invalid()); }
+            // Single-use publication; retain the lock through cleanup.
+            pub(super) fn complete(&mut self, record: &RecoveryRecord) -> io::Result<PathBuf> {
+                if self.completion_started || record.version != 8 { return Err(invalid()); }
+                self.completion_started = true;
                 let encrypted = encode(record)?;
                 if encrypted.len() as u64 > CREATION_COMPLETION_BUDGET { return Err(invalid()); }
                 persist_reserved(&self.directory, &encrypted)
@@ -1720,15 +1721,23 @@ mod broker_workspace {
         fn persist_reserved(directory: &Path, encrypted: &[u8]) -> io::Result<PathBuf> {
             use std::os::windows::fs::OpenOptionsExt;
             use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+            plain_directory(directory)?;
+            let directory = directory.canonicalize()?;
+            let _directory = super::source::open_checked(&directory, true)?;
             let mut nonce = [0u8; 16];
             getrandom::fill(&mut nonce).map_err(|_| io::Error::other("Cannot generate recovery journal name"))?;
             let path = directory.join(format!("loors-recovery-{}.bin", hex::encode(nonce)));
-            let mut file = std::fs::OpenOptions::new().write(true).create_new(true)
-                .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path)?;
-            file.write_all(encrypted)?;
-            file.sync_all()?;
-            // Keep records until an authorized recovery/cleanup operation.
-            // A crash before sync cannot cause a subsequent project write.
+            let mut file = std::fs::OpenOptions::new().write(true)
+                .access_mode(0x80000000 | 0x40000000 | 0x00010000)
+                .create_new(true).share_mode(0)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path)?;
+            if let Err(error) = super::source::write_verified(&mut file, &path, encrypted, MAX_JOURNAL_BYTES) {
+                // Publication failed before any project write was allowed.
+                if super::source::remove_new_file(&file, &path).is_err() {
+                    return Err(io::Error::other("Journal publication and cleanup failed; recovery review required"));
+                }
+                return Err(error);
+            }
             Ok(path)
         }
 
@@ -1792,6 +1801,48 @@ mod broker_workspace {
                 return Err(invalid());
             }
             Ok(())
+        }
+
+        // Use the same exclusive handle for writing, syncing and readback.
+        pub(super) fn write_verified(file: &mut File, path: &Path, bytes: &[u8], limit: usize) -> io::Result<()> {
+            if bytes.len() > limit { return Err(invalid()); }
+            verify_handle(file, path, false)?;
+            file.seek(SeekFrom::Start(0))?;
+            file.write_all(bytes)?;
+            file.set_len(bytes.len() as u64)?;
+            file.sync_all()?;
+            if file.metadata()?.len() != bytes.len() as u64 {
+                return Err(io::Error::other("Written file length did not match"));
+            }
+            file.seek(SeekFrom::Start(0))?;
+            let mut buffer = [0u8; 8192];
+            for chunk in bytes.chunks(8192) {
+                file.read_exact(&mut buffer[..chunk.len()])?;
+                if &buffer[..chunk.len()] != chunk {
+                    return Err(io::Error::other("Written file content did not match"));
+                }
+            }
+            if file.read(&mut buffer[..1])? != 0 { return Err(invalid()); }
+            verify_handle(file, path, false)?;
+            Ok(())
+        }
+
+        fn mark_deleted(file: &File) -> io::Result<()> {
+            use windows_sys::Win32::Storage::FileSystem::{
+                SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO,
+            };
+            let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 as _ };
+            if unsafe { SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfo,
+                (&mut disposition as *mut FILE_DISPOSITION_INFO).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
+        pub(super) fn remove_new_file(file: &File, path: &Path) -> io::Result<()> {
+            verify_handle(file, path, false)?;
+            mark_deleted(file)
         }
 
         // Internal primitive only. The caller must obtain explicit approval
@@ -1910,17 +1961,11 @@ mod broker_workspace {
             let journal_path = journal::persist_with_batch(&recovery, &record, batch)?;
             verify_handle(&file, &path, false)?;
 
-            fn write_bytes(file: &mut File, bytes: &[u8]) -> io::Result<()> {
-                file.seek(SeekFrom::Start(0))?;
-                file.write_all(bytes)?;
-                file.set_len(bytes.len() as u64)?;
-                file.sync_all()
-            }
-
-            if let Err(error) = write_bytes(&mut file, &proposal.replacement) {
-                if write_bytes(&mut file, &before).is_err() {
-                    return Err(io::Error::other("Project write and rollback failed; manual recovery required"));
+            if let Err(error) = write_verified(&mut file, &path, &proposal.replacement, MAX_FILE_BYTES) {
+                if write_verified(&mut file, &path, &before, MAX_FILE_BYTES).is_err() {
+                    return Err(io::Error::other("Project write and rollback could not be verified; manual recovery required"));
                 }
+                // Retain the journal even when the original bytes were restored.
                 return Err(error);
             }
             Ok(Some(journal_path))
@@ -2179,10 +2224,7 @@ mod broker_workspace {
             expected_directories: Option<&[RecoveryFileIdentity]>, group: Option<&RecoveryGroup>,
             batch: Option<&mut journal::BatchReservation>,
         ) -> io::Result<PathBuf> {
-            use windows_sys::Win32::Storage::FileSystem::{
-                SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO,
-                GetFileInformationByHandleEx, FileStreamInfo,
-            };
+            use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandleEx, FileStreamInfo};
             if let Some(times) = times {
                 times.validate()?;
                 if !matches!(change, LifecycleChange::Create { .. }) { return Err(invalid()); }
@@ -2256,16 +2298,6 @@ mod broker_workspace {
                 }
             }
 
-            fn mark_deleted(file: &File) -> io::Result<()> {
-                let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 as _ };
-                if unsafe { SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfo,
-                    (&mut disposition as *mut FILE_DISPOSITION_INFO).cast(),
-                    std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) } == 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            }
-
             match change {
                 LifecycleChange::Create { bytes, .. } => {
                     if before.is_some() || bytes.len() > MAX_FILE_BYTES { return Err(invalid()); }
@@ -2279,7 +2311,7 @@ mod broker_workspace {
                     let mut record = RecoveryRecord::new_lifecycle(&root, relative, None, Some(bytes))?;
                     record.group = group.cloned();
                     record.inverse_of = batch.as_ref().and_then(|b| b.source_id.clone());
-                    let reservation = journal::CreationReservation::begin_with_batch(&recovery, &record, batch)?;
+                    let mut reservation = journal::CreationReservation::begin_with_batch(&recovery, &record, batch)?;
                     let pending_path = reservation.pending.clone();
                     let mut file = if let Some(dacl) = protected_dacl {
                         create_with_protected_dacl(&path, dacl)?
@@ -2295,12 +2327,7 @@ mod broker_workspace {
                         // whose inherited access controls differ. The newly
                         // created empty object is removed by handle on error.
                         if let Some(expected) = security { verify_recovery_security(&file, expected)?; }
-                        file.write_all(bytes)?;
-                        file.sync_all()?;
-                        file.seek(SeekFrom::Start(0))?;
-                        let mut check = Vec::new();
-                        (&mut file).take((MAX_FILE_BYTES + 1) as u64).read_to_end(&mut check)?;
-                        if check != *bytes { return Err(invalid()); }
+                        write_verified(&mut file, &path, bytes, MAX_FILE_BYTES)?;
                         // Apply timestamps last, after all content verification reads.
                         if let Some(times) = times { restore_times(&file, times)?; }
                         if let Some(expected) = security { verify_recovery_security(&file, expected)?; }
@@ -2318,10 +2345,10 @@ mod broker_workspace {
                         Err(error) => {
                         // Only delete the newly created object, by handle.
                         // A failed cleanup leaves an encrypted journal.
-                        if mark_deleted(&file).is_err() {
+                        if remove_new_file(&file, &path).is_err() {
                             return Err(io::Error::other("Creation and cleanup failed; manual review required"));
                         }
-                            return Err(error);
+                        return Err(error);
                         }
                     };
                     // Retire only this verified, superseded pending record.
@@ -2336,6 +2363,8 @@ mod broker_workspace {
                             }
                         }
                     }
+                    drop(file);
+                    drop(reservation);
                     Ok(journal_path)
                 }
                 LifecycleChange::Delete { original_sha256, .. } => {
@@ -2981,9 +3010,6 @@ mod broker_workspace {
             directory: &Path, id: &str, selected_project: &Path,
             confirm: impl FnOnce(&Path) -> bool,
         ) -> io::Result<&'static str> {
-            use windows_sys::Win32::Storage::FileSystem::{
-                SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO,
-            };
             if !selected_project.is_absolute() { return Err(invalid()); }
             // All discard operations share the same nonblocking journal
             // lock as writers and batch execution. Acquire it before the
@@ -3009,12 +3035,7 @@ mod broker_workspace {
                 // file is opened or changed.
                 if !confirm(&root.join(&record.relative)) { return Ok("cancelled"); }
                 verify_handle(&journal_file, &recovery.join(id), false)?;
-                let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 as _ };
-                if unsafe { SetFileInformationByHandle(journal_file.as_raw_handle(), FileDispositionInfo,
-                    (&mut disposition as *mut FILE_DISPOSITION_INFO).cast(),
-                    std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) } == 0 {
-                    return Err(io::Error::last_os_error());
-                }
+                mark_deleted(&journal_file)?;
                 drop(journal_file);
                 return Ok("discarded");
             }
@@ -3091,12 +3112,7 @@ mod broker_workspace {
                 return Ok("needs_review");
             }
             verify_handle(&journal_file, &recovery.join(id), false)?;
-            let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 as _ };
-            if unsafe { SetFileInformationByHandle(journal_file.as_raw_handle(), FileDispositionInfo,
-                (&mut disposition as *mut FILE_DISPOSITION_INFO).cast(),
-                std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
+            mark_deleted(&journal_file)?;
             drop(journal_file);
             Ok("discarded")
         }
@@ -3108,9 +3124,6 @@ mod broker_workspace {
             directory: &Path, id: &str, selected_destination: &Path,
             confirm: impl FnOnce(&Path) -> bool,
         ) -> io::Result<&'static str> {
-            use windows_sys::Win32::Storage::FileSystem::{
-                SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO,
-            };
             if !selected_destination.is_absolute() { return Err(invalid()); }
             let (recovery, _directory, _journal, record) = open_recovery_record(directory, id, false)?;
             plain_directory(selected_destination)?;
@@ -3136,23 +3149,10 @@ mod broker_workspace {
                 .access_mode(0x80000000 | 0x40000000 | 0x00010000)
                 .share_mode(0).create_new(true)
                 .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&target)?;
-            let result = (|| -> io::Result<()> {
-                verify_handle(&file, &target, false)?;
-                file.write_all(&bytes)?;
-                file.sync_all()?;
-                file.seek(SeekFrom::Start(0))?;
-                let mut check = Vec::new();
-                (&mut file).take((MAX_FILE_BYTES + 1) as u64).read_to_end(&mut check)?;
-                if digest(&check) != record.original_sha256 { return Err(invalid()); }
-                Ok(())
-            })();
-            if let Err(error) = result {
-                // Best-effort cleanup of this newly created object only.
-                // Keep the journal regardless of export outcome.
-                let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 as _ };
-                unsafe { SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfo,
-                    (&mut disposition as *mut FILE_DISPOSITION_INFO).cast(),
-                    std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32); }
+            if let Err(error) = write_verified(&mut file, &target, &bytes, MAX_FILE_BYTES) {
+                if remove_new_file(&file, &target).is_err() {
+                    return Err(io::Error::other("Export and cleanup failed; inspect destination and retained journal"));
+                }
                 return Err(error);
             }
             Ok("exported")
@@ -3740,6 +3740,26 @@ mod broker_workspace {
             symlink_dir(&outside, root.join("linked")).unwrap();
             assert!(read_approved(&root, &["alias.txt"]).is_err());
             assert!(read_approved(&root, &["linked/input.txt"]).is_err());
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn verified_writer_truncates_and_refuses_wrong_path_or_oversized_input() {
+            use std::os::windows::fs::OpenOptionsExt;
+            let outer = tempfile::tempdir().unwrap();
+            let root = outer.path().canonicalize().unwrap();
+            let target = root.join("a.txt");
+            std::fs::write(&target, b"original-long").unwrap();
+            let mut file = std::fs::OpenOptions::new().read(true).write(true).share_mode(0)
+                .open(&target).unwrap();
+            assert!(source::write_verified(&mut file, &root.join("other.txt"), b"bad", 10).is_err());
+            assert!(source::write_verified(&mut file, &target, b"too long", 3).is_err());
+            assert_eq!(file.metadata().unwrap().len(), 13);
+            source::write_verified(&mut file, &target, b"new", 10).unwrap();
+            assert_eq!(file.metadata().unwrap().len(), 3);
+            source::write_verified(&mut file, &target, b"", 10).unwrap();
+            drop(file);
+            assert_eq!(std::fs::read(&target).unwrap(), b"");
         }
 
         #[cfg(windows)]
@@ -4605,6 +4625,28 @@ mod broker_workspace {
             drop(reservation);
             assert!(journal::lock(recovery.path()).is_ok());
             assert_eq!(scan_recovery(recovery.path()).unreadable, 127);
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn creation_completion_is_single_use_and_retains_reservation() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let pending = RecoveryRecord::new_lifecycle(&root, "a.txt", None, Some(b"new")).unwrap();
+            let mut reservation = journal::CreationReservation::begin(&recovery, &pending).unwrap();
+            let identity = RecoveryFileIdentity { volume: 1, file_id: [1; 16], created: 1 };
+            let completed = RecoveryRecord::new_verified_creation(&root, "a.txt", b"new", identity, vec![identity]).unwrap();
+            let path = reservation.complete(&completed).unwrap();
+            assert!(path.exists());
+            assert!(journal::lock(&recovery).is_err());
+            assert!(reservation.complete(&completed).is_err());
+            drop(reservation);
+            assert!(journal::lock(&recovery).is_ok());
+            assert_eq!(list_recovery(&recovery).entries.len(), 2);
         }
 
         #[cfg(windows)]
