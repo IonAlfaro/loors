@@ -978,7 +978,7 @@ impl LlamaCppManager {
 
     async fn load_runtime(
         &self,
-        mut config: ModelLoadConfig,
+        config: ModelLoadConfig,
         slots: Option<u32>,
         cancel: Option<&Arc<AtomicBool>>,
         gpu_oom: &mut bool,
@@ -1009,8 +1009,8 @@ impl LlamaCppManager {
         // Capability discovery is read-only and can be cancelled before the old
         // runtime is disturbed.
         let capabilities = wait_or_cancel(runtime_capabilities(&config.binary_path), cancel).await?;
-        // Native fitting remains responsible for placement. Only the initial cold
-        // load may reduce the default microbatch; restoration keeps its settings.
+        // Native fitting remains responsible for placement. Initial cold-load
+        // estimates may suggest expert placement but never change compute buffers.
         if allow_mtp && config.gpu_layers == super::GPU_LAYERS_AUTO && cpu_moe_retry == MoeOffload::None {
             let path = std::path::PathBuf::from(&model_file);
             let projector = config.mmproj_path.clone();
@@ -1040,12 +1040,10 @@ impl LlamaCppManager {
                         None => bytes,
                     };
                     let hardware = crate::hardware::detect_hardware_profile();
-                    let available = initial_available_memory_mb(
-                        hardware.shared_memory_likely, hardware.gpus.len(),
-                        hardware.available_ram_mb, hardware.largest_free_vram_mb)?;
+                    let (available, measured_dedicated) = initial_hardware_budget(&hardware)?;
                     let pressure = initial_storage_pressure(bytes, available)?;
                     let suggested = if pressure && can_suggest_experts
-                        && !hardware.shared_memory_likely && context.is_some() {
+                        && measured_dedicated && context.is_some() {
                         (|| {
                             let host = hardware.available_ram_mb?;
                             let shortfall = initial_storage_shortfall(bytes, available)?;
@@ -1071,13 +1069,9 @@ impl LlamaCppManager {
                         emit_load_progress("starting", &short_model_name(&config.model_path), Some(5),
                             "Native fitting unavailable. Applying budgeted CPU expert placement.");
                     }
-                    if let Some(reduced) = memory_retry_config(&config, true) {
-                        emit_load_progress("starting", &short_model_name(&config.model_path), Some(5),
-                            format!("Memory pressure detected. Starting with microbatch {} instead of {}.",
-                                reduced.ubatch_size, config.ubatch_size));
-                        config = reduced;
-                        *effective = config.clone();
-                    }
+                    // Model storage does not measure compute-buffer requirements.
+                    // Keep the requested microbatch until an actual GPU OOM.
+                    *effective = config.clone();
                 }
             }
         }
@@ -2351,6 +2345,28 @@ fn parse_runtime_capabilities(help: &str) -> RuntimeCapabilities {
 // buffer allocation. Never change context, quantization, GPU layers, or a
 // non-default batch setting; never persist the reduced microbatch.
 // Use a single memory pool; never sum host RAM and shared GPU memory.
+// DXGI is a per-process budget, not global free VRAM; use it for an
+// advisory signal only. Never drive explicit expert placement from DXGI.
+fn initial_hardware_budget(h: &crate::hardware::HardwareProfile) -> Option<(u64, bool)> {
+    if h.gpus.len() != 1 { return None; }
+    if h.shared_memory_likely {
+        let host = h.available_ram_mb?;
+        let budget = if h.os == "macos" {
+            h.metal_recommended_working_set_mb.map_or(host, |limit| host.min(limit))
+        } else { host };
+        return (budget > 0).then_some((budget, false));
+    }
+    if let Some(free) = initial_available_memory_mb(false, 1, h.available_ram_mb, h.largest_free_vram_mb) {
+        return Some((free, true));
+    }
+    if h.os == "windows" && h.dxgi_memory_budgets.len() == 1 {
+        let dxgi = &h.dxgi_memory_budgets[0];
+        let headroom = dxgi.local_budget_mb?.saturating_sub(dxgi.local_usage_mb?);
+        return (headroom > 0).then_some((headroom, false));
+    }
+    None
+}
+
 fn initial_available_memory_mb(shared: bool, gpu_count: usize, host_mb: Option<u64>, gpu_mb: Option<u64>) -> Option<u64> {
     if gpu_count != 1 { return None; }
     let available = if shared { host_mb } else { gpu_mb };
