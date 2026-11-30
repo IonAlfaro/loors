@@ -124,6 +124,7 @@ fn read_expert_descriptors(header: &mut Header, count: u64) -> Option<HashMap<u6
     if count == 0 || count > 262_144 { return None; }
     let mut layers = HashMap::<u64, u64>::new();
     let mut names = std::collections::HashSet::new();
+    let mut masks = HashMap::<u64, u8>::new();
     for _ in 0..count {
         let name = header.text()?;
         let n = header.u32()?;
@@ -134,13 +135,24 @@ fn read_expert_descriptors(header: &mut Header, count: u64) -> Option<HashMap<u6
         let _offset = header.u64()?;
         let Some(rest) = name.strip_prefix("blk.") else { continue; };
         let Some((layer, suffix)) = rest.split_once('.') else { continue; };
-        if !matches!(suffix, "ffn_gate_exps.weight" | "ffn_up_exps.weight" | "ffn_down_exps.weight" | "ffn_gate_up_exps.weight") { continue; }
+        let bit = match suffix {
+            "ffn_gate_exps.weight" => 1,
+            "ffn_up_exps.weight" => 2,
+            "ffn_down_exps.weight" => 4,
+            "ffn_gate_up_exps.weight" => 8,
+            _ => continue,
+        };
         let layer = layer.parse::<u64>().ok()?;
         if layer >= 4096 || !names.insert(name) { return None; }
+        let mask = masks.entry(layer).or_default();
+        if *mask & bit != 0 || n != 3 { return None; }
+        *mask |= bit;
         let bytes = tensor_storage_bytes(ty, &dims[..n as usize])?;
         let total = layers.entry(layer).or_default();
         *total = total.checked_add(bytes)?;
     }
+    // A layer must contain gate/up/down or fused gate-up plus down.
+    if masks.values().any(|mask| !matches!(*mask, 7 | 12)) { return None; }
     (!layers.is_empty()).then_some(layers)
 }
 
