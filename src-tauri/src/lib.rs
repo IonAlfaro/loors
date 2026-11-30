@@ -233,6 +233,9 @@ async fn list_hf_gguf_files(repo_id: String) -> Result<Vec<HfGgufFile>, String> 
     do_list_hf_gguf_files(&repo_id).await
 }
 
+// Downloads may run concurrently, but deletion requires exclusive access.
+static MODEL_FILE_OPERATIONS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
 #[tauri::command]
 async fn download_hf_model(
     app: AppHandle,
@@ -240,6 +243,8 @@ async fn download_hf_model(
     repo_id: String,
     filename: String,
 ) -> Result<String, String> {
+    let _operation = MODEL_FILE_OPERATIONS.try_read()
+        .map_err(|_| "No se puede descargar mientras se elimina un modelo.".to_string())?;
     let cancel = downloads.register(&repo_id, &filename)?;
     let app_for_cb = app.clone();
     let res = do_download_hf_model_cancellable(&repo_id, &filename, cancel, move |progress| {
@@ -895,6 +900,8 @@ async fn delete_local_model(
     engine: State<'_, EngineManager>,
     path: String,
 ) -> Result<(), String> {
+    let _operation = MODEL_FILE_OPERATIONS.try_write()
+        .map_err(|_| "No se puede eliminar un modelo mientras hay descargas u otras eliminaciones activas.".to_string())?;
     let target = Path::new(path.trim());
     let is_gguf = target
         .extension()
