@@ -182,6 +182,36 @@ fn complete_expert_groups(groups: &HashMap<u64, (u8, u64)>) -> Option<HashMap<u6
     Some(groups.iter().map(|(&layer, &(_, bytes))| (layer, bytes)).collect())
 }
 
+// Only accept full coverage for architectures with a known all-routed layout.
+ // Qwen2 MoE can interleave dense layers; leave that layout unestimated here.
+fn complete_routed_layer_coverage(metadata: &GgufMetadata, layers: &HashMap<u64, u64>) -> bool {
+    if !matches!(metadata.architecture.as_str(), "qwen3moe" | "qwen35moe") { return false; }
+    // Prediction layers may have a different expert layout.
+    if metadata.nextn_predict_layers.is_some() { return false; }
+    let Some(blocks) = metadata.block_count else { return false; };
+    blocks > 0 && blocks <= 4096 && layers.len() as u64 == blocks
+        && (0..blocks).all(|layer| layers.get(&layer).is_some_and(|bytes| *bytes > 0))
+}
+
+#[cfg(test)]
+#[test]
+fn routed_layer_coverage_rejects_gaps_and_unknown_layouts() {
+    let mut metadata = GgufMetadata { architecture: "qwen3moe".into(), block_count: Some(2), ..Default::default() };
+    let mut layers = HashMap::from([(0, 100), (1, 200)]);
+    assert!(complete_routed_layer_coverage(&metadata, &layers));
+    layers.remove(&1);
+    assert!(!complete_routed_layer_coverage(&metadata, &layers));
+    layers.insert(2, 200);
+    assert!(!complete_routed_layer_coverage(&metadata, &layers));
+    layers.remove(&2);
+    layers.insert(1, 200);
+    metadata.nextn_predict_layers = Some(1);
+    assert!(!complete_routed_layer_coverage(&metadata, &layers));
+    metadata.nextn_predict_layers = None;
+    metadata.architecture = "qwen2moe".into();
+    assert!(!complete_routed_layer_coverage(&metadata, &layers));
+}
+
 pub(super) fn aggregate_expert_storage(path: &Path) -> Option<HashMap<u64, u64>> {
     let paths = expert_shard_paths(path)?;
     let count = paths.len() as u64;
@@ -201,7 +231,10 @@ pub(super) fn aggregate_expert_storage(path: &Path) -> Option<HashMap<u64, u64>>
         }
         if first.is_none() { first = Some(metadata); }
     }
-    complete_expert_groups(&combined)
+    let base = first?;
+    let layers = complete_expert_groups(&combined)?;
+    if !complete_routed_layer_coverage(&base, &layers) { return None; }
+    Some(layers)
 }
 
 fn scalar_width(ty: u32) -> Option<u64> {
@@ -235,6 +268,7 @@ pub(super) fn expert_shard_paths(path: &Path) -> Option<Vec<std::path::PathBuf>>
 /// Validate shard identity and architecture dimensions before aggregating tensors.
 fn same_expert_layout(first: &GgufMetadata, metadata: &GgufMetadata) -> bool {
     metadata.architecture == first.architecture
+        && metadata.nextn_predict_layers == first.nextn_predict_layers
         && metadata.block_count == first.block_count
         && metadata.embedding_length == first.embedding_length
         && metadata.expert_count == first.expert_count
