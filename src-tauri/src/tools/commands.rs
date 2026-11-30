@@ -1130,6 +1130,21 @@ mod broker_workspace {
         // operating system. Never pass decoded journal bytes to native APIs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         original_security: Option<String>,
+        // Version 5 adds an OS-generated SDDL representation of a
+        // protected DACL. Decoded binary descriptors remain comparison-only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        original_protected_dacl: Option<String>,
+    }
+
+    fn validate_protected_dacl(sddl: &str) -> io::Result<()> {
+        // Only a protected discretionary ACL, never an owner, group, audit
+        // or unprotected ACL supplied by the recovery record.
+        if !sddl.starts_with("D:P") || sddl.len() > MAX_RECOVERY_SECURITY_BYTES
+            || sddl.contains('\0') || sddl.contains("O:") || sddl.contains("G:")
+            || sddl.contains("S:") || sddl.contains("NO_ACCESS_CONTROL") {
+            return Err(invalid());
+        }
+        Ok(())
     }
 
     const MAX_RECOVERY_SECURITY_BYTES: usize = 128 * 1024;
@@ -1197,6 +1212,7 @@ mod broker_workspace {
                 replacement_absent: false,
                 original_times: None,
                 original_security: None,
+                original_protected_dacl: None,
             })
         }
 
@@ -1219,6 +1235,7 @@ mod broker_workspace {
                 replacement_absent: after.is_none(),
                 original_times: None,
                 original_security: None,
+                original_protected_dacl: None,
             };
             record.original_state()?;
             Ok(record)
@@ -1246,12 +1263,25 @@ mod broker_workspace {
             Ok(record)
         }
 
+        #[cfg(windows)]
+        fn new_protected_deletion(project: &Path, relative: &str, before: &[u8],
+            times: RecoveryTimes, security: &[u8], dacl: Option<String>) -> io::Result<Self> {
+            let mut record = Self::new_secured_deletion(project, relative, before, times, security)?;
+            if let Some(dacl) = dacl {
+                record.version = 5;
+                record.original_protected_dacl = Some(dacl);
+                record.original_state()?;
+            }
+            Ok(record)
+        }
+
         fn original_state(&self) -> io::Result<Option<Vec<u8>>> {
             use base64::{engine::general_purpose::STANDARD, Engine};
             if !matches!((self.version, self.original_absent, self.replacement_absent),
-                (1, false, false) | (2, true, false) | (2, false, true) | (3, false, true) | (4, false, true))
+                (1, false, false) | (2, true, false) | (2, false, true) | (3, false, true) | (4, false, true) | (5, false, true))
                 || (self.version >= 3) != self.original_times.is_some()
-                || (self.version == 4) != self.original_security.is_some()
+                || (self.version >= 4) != self.original_security.is_some()
+                || (self.version == 5) != self.original_protected_dacl.is_some()
                 || (self.replacement_absent && self.replacement_sha256 != [0; 32])
                 || self.project.is_empty()
                 || self.project.len() > 131072
@@ -1259,7 +1289,16 @@ mod broker_workspace {
                 return Err(invalid());
             }
             if let Some(times) = self.original_times { times.validate()?; }
-            if let Some(security) = &self.original_security { decode_recovery_security(security)?; }
+            if let Some(security) = &self.original_security {
+                let bytes = decode_recovery_security(security)?;
+                if let Some(dacl) = &self.original_protected_dacl {
+                    validate_protected_dacl(dacl)?;
+                    if bytes[3] & 0x10 == 0 || bytes[2] & 0x04 == 0
+                        || bytes[16..20] == [0; 4] {
+                        return Err(invalid());
+                    }
+                }
+            }
             validate_path(&self.relative)?;
             if self.original_absent {
                 if !self.original_base64.is_empty() || self.original_sha256 != [0; 32] {
@@ -1630,6 +1669,11 @@ mod broker_workspace {
         // attributes and central access policy. Audit SACLs require a
         // separate privilege and are not backed up by this implementation.
         pub(super) fn recovery_security(file: &File) -> io::Result<Vec<u8>> {
+            recovery_security_with_dacl(file, false).map(|(bytes, _)| bytes)
+        }
+
+        fn recovery_security_with_dacl(file: &File, capture_dacl: bool)
+            -> io::Result<(Vec<u8>, Option<String>)> {
             use windows_sys::Win32::Security::GetKernelObjectSecurity;
             use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
             const QUERY: u32 = 0x01 | 0x02 | 0x04 | 0x10 | 0x20 | 0x40;
@@ -1650,7 +1694,69 @@ mod broker_workspace {
             if needed < 20 || needed > capacity { return Err(invalid()); }
             let bytes = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), needed as usize) }.to_vec();
             if bytes[0] != 1 || bytes[3] & 0x80 == 0 { return Err(invalid()); }
-            Ok(bytes)
+            let dacl = if capture_dacl && bytes[3] & 0x10 != 0 {
+                if bytes[2] & 0x04 == 0 || bytes[16..20] == [0; 4] {
+                    return Err(invalid());
+                }
+                // Convert only a live OS-generated descriptor in its
+                // aligned buffer; never invoke this API on journal bytes.
+                use windows_sys::Win32::Security::Authorization::ConvertSecurityDescriptorToStringSecurityDescriptorW;
+                use windows_sys::Win32::Foundation::LocalFree;
+                let mut raw = std::ptr::null_mut();
+                let mut len = 0u32;
+                if unsafe { ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    buffer.as_mut_ptr().cast(), 1, 0x04, &mut raw, &mut len) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let result = if raw.is_null() || len == 0 || len as usize > MAX_RECOVERY_SECURITY_BYTES {
+                    Err(invalid())
+                } else {
+                    let wide = unsafe { std::slice::from_raw_parts(raw, len as usize) };
+                    let wide = wide.strip_suffix(&[0]).unwrap_or(wide);
+                    String::from_utf16(wide).map_err(|_| invalid())
+                };
+                if !raw.is_null() { unsafe { LocalFree(raw.cast()); } }
+                let value = result?;
+                validate_protected_dacl(&value)?;
+                Some(value)
+            } else { None };
+            Ok((bytes, dacl))
+        }
+
+        // Supply the protected DACL at CREATE_NEW, rather than rewriting the
+        // access controls of an existing path. The native SDDL parser owns
+        // the descriptor allocation; no raw journal bytes reach native code.
+        pub(super) fn create_with_protected_dacl(path: &Path, sddl: &str) -> io::Result<File> {
+            use std::os::windows::ffi::OsStrExt;
+            use std::os::windows::io::FromRawHandle;
+            use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree};
+            use windows_sys::Win32::Security::{SECURITY_ATTRIBUTES, PSECURITY_DESCRIPTOR};
+            use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+            use windows_sys::Win32::Storage::FileSystem::{CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL};
+            validate_protected_dacl(sddl)?;
+            let wide: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
+            let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+            let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+            if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                wide.as_ptr(), 1, &mut descriptor, std::ptr::null_mut()) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if descriptor.is_null() { return Err(invalid()); }
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            };
+            let handle = unsafe { CreateFileW(name.as_ptr(), 0x80000000 | 0x40000000 | 0x00010000,
+                0, &attributes, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut()) };
+            let result = if handle == INVALID_HANDLE_VALUE {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(unsafe { File::from_raw_handle(handle) })
+            };
+            unsafe { LocalFree(descriptor.cast()); }
+            result
         }
 
         pub(super) fn verify_recovery_security(file: &File, expected: &[u8]) -> io::Result<()> {
@@ -1670,13 +1776,13 @@ mod broker_workspace {
             trusted_project: &Path, pinned_root: &File, recovery_directory: &Path,
             original: &LifecycleSnapshot, change: &LifecycleChange,
         ) -> io::Result<PathBuf> {
-            apply_lifecycle_with_metadata(trusted_project, pinned_root, recovery_directory, original, change, None, None)
+            apply_lifecycle_with_metadata(trusted_project, pinned_root, recovery_directory, original, change, None, None, None)
         }
 
         fn apply_lifecycle_with_metadata(
             trusted_project: &Path, pinned_root: &File, recovery_directory: &Path,
             original: &LifecycleSnapshot, change: &LifecycleChange, times: Option<RecoveryTimes>,
-            security: Option<&[u8]>,
+            security: Option<&[u8]>, protected_dacl: Option<&str>,
         ) -> io::Result<PathBuf> {
             use windows_sys::Win32::Storage::FileSystem::{
                 SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO,
@@ -1688,6 +1794,10 @@ mod broker_workspace {
             }
             if security.is_some() && (times.is_none() || !matches!(change, LifecycleChange::Create { .. })) {
                 return Err(invalid());
+            }
+            if let Some(dacl) = protected_dacl {
+                if security.is_none() { return Err(invalid()); }
+                validate_protected_dacl(dacl)?;
             }
             original.validate()?;
             let relative = match change {
@@ -1757,10 +1867,14 @@ mod broker_workspace {
                     // process wins CREATE_NEW, leave its file untouched.
                     let record = RecoveryRecord::new_lifecycle(&root, relative, None, Some(bytes))?;
                     let journal_path = journal::persist(&recovery, &record)?;
-                    let mut file = OpenOptions::new().write(true)
-                        .access_mode(0x80000000 | 0x40000000 | 0x00010000)
-                        .share_mode(0).create_new(true)
-                        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path)?;
+                    let mut file = if let Some(dacl) = protected_dacl {
+                        create_with_protected_dacl(&path, dacl)?
+                    } else {
+                        OpenOptions::new().write(true)
+                            .access_mode(0x80000000 | 0x40000000 | 0x00010000)
+                            .share_mode(0).create_new(true)
+                            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path)?
+                    };
                     let result = (|| -> io::Result<()> {
                         verify_handle(&file, &path, false)?;
                         // Never write recovered plaintext into an object
@@ -1822,9 +1936,9 @@ mod broker_workspace {
                     let mut current = Vec::new();
                     (&mut file).take((MAX_FILE_BYTES + 1) as u64).read_to_end(&mut current)?;
                     if current != before { return Err(io::Error::other("Original file changed since approval")); }
-                    let security = recovery_security(&file)?;
-                    let record = RecoveryRecord::new_secured_deletion(&root, relative, &current,
-                        recovery_times(&info)?, &security)?;
+                    let (security, protected_dacl) = recovery_security_with_dacl(&file, true)?;
+                    let record = RecoveryRecord::new_protected_deletion(&root, relative, &current,
+                        recovery_times(&info)?, &security, protected_dacl)?;
                     let journal_path = journal::persist(&recovery, &record)?;
                     verify_handle(&file, &path, false)?;
                     verify_recovery_security(&file, &security)?;
@@ -2030,7 +2144,7 @@ mod broker_workspace {
         ) -> io::Result<&'static str> {
             if !selected_project.is_absolute() { return Err(invalid()); }
             let (recovery, _directory, _journal, record) = open_recovery_record(directory, id, false)?;
-            if !matches!(record.version, 2 | 3 | 4) { return Ok("unavailable"); }
+            if !matches!(record.version, 2 | 3 | 4 | 5) { return Ok("unavailable"); }
             let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
             super::super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
             if root.as_os_str() != std::ffi::OsStr::new(&record.project) {
@@ -2084,7 +2198,7 @@ mod broker_workspace {
             // inverse journal before mutation. Keep the original journal too.
             let security = record.original_security.as_deref().map(decode_recovery_security).transpose()?;
             apply_lifecycle_with_metadata(&root, &pinned_root, &recovery, &snapshot, &change,
-                record.original_times, security.as_deref())?;
+                record.original_times, security.as_deref(), record.original_protected_dacl.as_deref())?;
             drop(parents);
             Ok("restored")
         }
@@ -2976,7 +3090,7 @@ mod broker_workspace {
             let journal_path = apply_lifecycle(&root, &pinned, &recovery, &original, &change).unwrap();
             let id = journal_path.file_name().unwrap().to_str().unwrap();
             let record = journal::decode(&std::fs::read(&journal_path).unwrap()).unwrap();
-            assert_eq!(record.version, 4);
+            assert!(matches!(record.version, 4 | 5));
             let saved_security = decode_recovery_security(record.original_security.as_deref().unwrap()).unwrap();
             let saved = record.original_times.unwrap();
             assert_eq!(saved.created, times.created);
@@ -2989,6 +3103,45 @@ mod broker_workspace {
             let restored = std::fs::File::open(&target).unwrap();
             assert_eq!(source::recovery_security(&restored).unwrap(), saved_security);
             assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        }
+
+        #[test]
+        fn protected_dacl_records_reject_unprotected_or_unrelated_security() {
+            assert!(validate_protected_dacl("D:P(A;;FA;;;OW)").is_ok());
+            for invalid in ["D:(A;;FA;;;OW)", "D:PNO_ACCESS_CONTROL", "O:SYD:P(A;;FA;;;OW)",
+                "D:P(A;;FA;;;OW)S:(AU;SA;FA;;;WD)", "D:P\0(A;;FA;;;OW)"] {
+                assert!(validate_protected_dacl(invalid).is_err());
+            }
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn lifecycle_recreates_protected_dacl_before_content() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let target = root.join("custom.txt");
+            let mut file = source::create_with_protected_dacl(&target, "D:P(A;;FA;;;OW)(A;;FA;;;SY)").unwrap();
+            use std::io::Write;
+            file.write_all(b"private").unwrap();
+            file.sync_all().unwrap();
+            let expected = source::recovery_security(&file).unwrap();
+            drop(file);
+            let original = read_lifecycle_root(&root, &["custom.txt"], true).unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let change = LifecycleChange::Delete { relative: "custom.txt".into(), original_sha256: digest(b"private") };
+            let journal_path = apply_lifecycle(&root, &pinned, &recovery, &original, &change).unwrap();
+            let record = journal::decode(&std::fs::read(&journal_path).unwrap()).unwrap();
+            assert_eq!(record.version, 5);
+            assert!(record.original_protected_dacl.as_deref().unwrap().starts_with("D:P"));
+            let id = journal_path.file_name().unwrap().to_str().unwrap();
+            assert_eq!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| true).unwrap(), "restored");
+            let restored = std::fs::File::open(&target).unwrap();
+            assert_eq!(source::recovery_security(&restored).unwrap(), expected);
+            assert_eq!(std::fs::read(&target).unwrap(), b"private");
         }
 
         #[cfg(windows)]
@@ -3174,6 +3327,7 @@ mod broker_workspace {
             assert!(json.get("replacement_absent").is_none());
             assert!(json.get("original_times").is_none());
             assert!(json.get("original_security").is_none());
+            assert!(json.get("original_protected_dacl").is_none());
             let decoded: RecoveryRecord = serde_json::from_value(json.clone()).unwrap();
             assert_eq!(decoded.original_bytes().unwrap(), b"old");
             assert_eq!(decoded.classify_state(None).unwrap(), RecoveryState::NeedsReview);
