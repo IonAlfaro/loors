@@ -665,6 +665,40 @@ impl LlamaCppManager {
             matches!(current.child.try_wait(), Ok(None))
                 .then(|| (current.config.clone(), current.slots, current.retry_original.clone(), current.moe_offload, current.mtp_enabled))
         });
+        let result = self.replace_runtime_inner(config, slots, cancel).await;
+        // A cancelled replacement must not leave the previous working model
+        // unloaded. Restore once with an independent cancellation scope.
+        if matches!(&result, Err(error) if error == "__CANCELLED__")
+            && self.active_model().await.is_none() {
+            if let Some((config, slots, original, moe, mtp)) = previous {
+                let name = short_model_name(&config.model_path);
+                emit_load_progress("starting", &name, Some(5), "Restoring previous model after cancellation");
+                let mut oom = false;
+                let mut attempted = false;
+                match self.load_runtime(config, slots, None, &mut oom, mtp, &mut attempted, moe, &mut false, None, None).await {
+                    Ok(_) => {
+                        if let Some(runtime) = self.active.lock().await.as_mut() {
+                            runtime.retry_original = original;
+                        }
+                    }
+                    Err(error) => emit_load_progress("error", &name, None, format!("Could not restore previous model after cancellation: {error}")),
+                }
+            }
+        }
+        result
+    }
+
+    async fn replace_runtime_inner(
+        &self,
+        config: ModelLoadConfig,
+        slots: Option<u32>,
+        cancel: Option<&Arc<AtomicBool>>,
+    ) -> Result<u16, String> {
+        check_load_cancel(cancel)?;
+        let previous = self.active.lock().await.as_mut().and_then(|current| {
+            matches!(current.child.try_wait(), Ok(None))
+                .then(|| (current.config.clone(), current.slots, current.retry_original.clone(), current.moe_offload, current.mtp_enabled))
+        });
         let mut gpu_oom = false;
         let mut mtp_attempted = false;
         let mut effective_config = config.clone();
@@ -1090,8 +1124,12 @@ impl LlamaCppManager {
                 Some(5),
                 format!("Unloading {prev_name} from VRAM…"),
             );
-            let _ = current.child.kill().await;
-            let _ = current.child.wait().await;
+            if let Err(error) = current.child.kill().await {
+                if !matches!(current.child.try_wait(), Ok(Some(_))) {
+                    return Err(format!("Could not stop previous model: {error}"));
+                }
+            }
+            current.child.wait().await.map_err(|e| format!("Could not reap previous model: {e}"))?;
             *guard = None;
         }
 
