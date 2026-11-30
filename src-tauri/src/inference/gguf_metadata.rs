@@ -237,6 +237,30 @@ pub(super) fn aggregate_expert_storage(path: &Path) -> Option<HashMap<u64, u64>>
     Some(layers)
 }
 
+/// Storage of routed expert weights in the first N layers, excluding runtime overhead.
+pub(super) fn routed_prefix_storage_bytes(layers: &HashMap<u64, u64>, count: u64) -> Option<u64> {
+    if count == 0 || count > 4096 || count > layers.len() as u64 { return None; }
+    (0..count).try_fold(0u64, |total, layer| {
+        let bytes = *layers.get(&layer)?;
+        if bytes == 0 { return None; }
+        total.checked_add(bytes)
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn routed_prefix_storage_checks_coverage_and_overflow() {
+    let layers = HashMap::from([(0, 100u64), (1, 200), (2, 400)]);
+    assert_eq!(routed_prefix_storage_bytes(&layers, 1), Some(100));
+    assert_eq!(routed_prefix_storage_bytes(&layers, 2), Some(300));
+    assert_eq!(routed_prefix_storage_bytes(&layers, 3), Some(700));
+    assert_eq!(routed_prefix_storage_bytes(&layers, 0), None);
+    assert_eq!(routed_prefix_storage_bytes(&layers, 4), None);
+    assert_eq!(routed_prefix_storage_bytes(&HashMap::from([(0, 100), (2, 200)]), 2), None);
+    assert_eq!(routed_prefix_storage_bytes(&HashMap::from([(0, u64::MAX), (1, 1)]), 2), None);
+    assert_eq!(routed_prefix_storage_bytes(&HashMap::from([(0, 0)]), 1), None);
+}
+
 fn scalar_width(ty: u32) -> Option<u64> {
     match ty {
         0 | 1 | 7 => Some(1),
