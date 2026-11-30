@@ -860,6 +860,8 @@ mod broker_workspace {
         pub(in super::super) fn read_approved(
             trusted_project: &Path, names: &[&str],
         ) -> io::Result<ApprovedSnapshot> {
+            // Bound allocations before constructing the manifest.
+            if names.len() > MAX_FILES { return Err(invalid()); }
             // Validate every name and collision before touching the filesystem.
             let manifest: Vec<_> = names.iter().map(|&relative| ApprovedFile {
                 relative, bytes: &[],
@@ -869,8 +871,8 @@ mod broker_workspace {
                 .map_err(|_| invalid())?;
             super::super::check_workspace_containment(&root, &root)
                 .map_err(|_| invalid())?;
-            // Only local drive paths; reject UNC, device and network-style
-            // paths. canonicalize on Windows yields a verbatim DOS path.
+            // Require a verbatim DOS drive path; reject UNC/device prefixes.
+            // A drive letter alone is not proof of a local physical volume.
             if !matches!(root.components().next(),
                 Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_))) {
                 return Err(invalid());
