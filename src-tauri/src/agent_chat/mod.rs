@@ -561,14 +561,17 @@ fn transform_session_dpapi(bytes: &[u8], protect: bool) -> Result<Vec<u8>, Strin
 }
 
 fn encode_session_storage(path: &Path, json: &[u8]) -> Result<Vec<u8>, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         let dir = path.parent().ok_or("Invalid session path")?;
         let binding = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid session filename")?;
+        #[cfg(target_os = "macos")]
         let key = storage_crypto::macos_key(dir, true)?;
+        #[cfg(target_os = "linux")]
+        let key = storage_crypto::linux_key(dir, true)?;
         return storage_crypto::seal(&key, binding, json);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let _ = path;
     #[cfg(windows)]
     {
@@ -580,19 +583,22 @@ fn encode_session_storage(path: &Path, json: &[u8]) -> Result<Vec<u8>, String> {
         }
         Ok(framed)
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     Ok(json.to_vec())
 }
 
 fn decode_session_storage(path: &Path, raw: Vec<u8>) -> Result<Vec<u8>, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if raw.starts_with(storage_crypto::MAGIC) {
         let dir = path.parent().ok_or("Invalid session path")?;
         let binding = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid session filename")?;
+        #[cfg(target_os = "macos")]
         let key = storage_crypto::macos_key(dir, false)?;
+        #[cfg(target_os = "linux")]
+        let key = storage_crypto::linux_key(dir, false)?;
         return storage_crypto::open(&key, binding, &raw);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let _ = path;
     if let Some(encrypted) = raw.strip_prefix(SESSION_DPAPI_MAGIC) {
         #[cfg(windows)]

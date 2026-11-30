@@ -102,3 +102,84 @@ pub(super) fn macos_key(dir: &std::path::Path, create: bool) -> Result<[u8; 32],
     }
     Ok(key)
 }
+
+#[cfg(target_os = "linux")]
+fn linux_secret_operation(account: &str, secret: Option<String>) -> Result<String, String> {
+    let binary = ["/usr/bin/secret-tool", "/bin/secret-tool", "/run/current-system/sw/bin/secret-tool"]
+        .into_iter().find(|p| std::path::Path::new(p).is_file())
+        .ok_or("Linux session encryption requires a running Secret Service and libsecret")?;
+    let account = account.to_owned();
+    std::thread::Builder::new().name("loors-session-key".into()).spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
+            .map_err(|_| "Cannot initialize session key worker")?;
+        runtime.block_on(async move {
+            let mut cmd = tokio::process::Command::new(binary);
+            cmd.env_clear();
+            for name in ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "HOME", "LANG", "DISPLAY", "WAYLAND_DISPLAY"] {
+                if let Some(value) = std::env::var_os(name) { cmd.env(name, value); }
+            }
+            if secret.is_some() { cmd.args(["store", "--label=Loors session encryption"]); }
+            else { cmd.arg("lookup"); }
+            cmd.args(["application", "loors", "purpose", "session-encryption-v1", "key-id", &account]);
+            let output = crate::tools::commands::bounded_output_with_input(&mut cmd, 10, secret.as_deref().map(str::as_bytes)).await
+                .map_err(|_| "Secret Service unavailable or timed out")?;
+            if !output.status.success() { return Err("Secret Service rejected session key operation"); }
+            if secret.is_some() { return Ok(String::new()); }
+            let value = String::from_utf8(output.stdout).map_err(|_| "Invalid session key encoding")?;
+            Ok(value.trim_end_matches(['\r', '\n']).to_owned())
+        }).map_err(str::to_owned)
+    }).map_err(|_| "Cannot start session key worker".to_string())?
+        .join().map_err(|_| "Session key worker failed".to_string())?
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn linux_key(dir: &std::path::Path, create: bool) -> Result<[u8; 32], String> {
+    use std::io::{Read, Write};
+    let _lock = super::lock_session_storage(dir, "_session_crypto_key")?;
+    let reference = dir.join("session-key.ref");
+    match std::fs::symlink_metadata(&reference) {
+        Ok(_) => {
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true);
+            let file = super::open_session_storage_file(&reference, options)?;
+            let mut account = String::new();
+            file.take(33).read_to_string(&mut account).map_err(|_| "Invalid session key reference")?;
+            if account.len() != 32 || !account.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("Invalid session key reference".into());
+            }
+            let value = linux_secret_operation(&account, None)?;
+            return hex::decode(value).map_err(|_| "Invalid session key encoding")?
+                .try_into().map_err(|_| "Invalid session key size".into());
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && create => {},
+        Err(_) => return Err("Session encryption key reference unavailable".into()),
+    }
+    // A missing reference must never silently replace an existing key.
+    for entry in std::fs::read_dir(dir).map_err(|_| "Cannot inspect session storage")? {
+        let path = entry.map_err(|_| "Cannot inspect session storage entry")?.path();
+        if !matches!(path.extension().and_then(|e| e.to_str()), Some("json" | "backup")) { continue; }
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        let file = super::open_session_storage_file(&path, options)?;
+        let mut prefix = Vec::new();
+        file.take(MAGIC.len() as u64).read_to_end(&mut prefix)
+            .map_err(|_| "Cannot inspect existing session encryption")?;
+        if prefix == MAGIC { return Err("Existing encrypted sessions require their original key reference".into()); }
+    }
+    let mut id = [0u8; 16];
+    let mut key = [0u8; 32];
+    getrandom::fill(&mut id).map_err(|_| "Cannot generate key identifier")?;
+    getrandom::fill(&mut key).map_err(|_| "Cannot generate session key")?;
+    let account = hex::encode(id);
+    let encoded = hex::encode(key);
+    linux_secret_operation(&account, Some(encoded.clone()))?;
+    if linux_secret_operation(&account, None)? != encoded {
+        return Err("Secret Service session key verification failed".into());
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| "Cannot create session key reference")?;
+    tmp.write_all(account.as_bytes()).and_then(|_| tmp.as_file().sync_all())
+        .map_err(|_| "Cannot persist session key reference")?;
+    tmp.persist_noclobber(&reference).map_err(|_| "Cannot install session key reference")?;
+    super::sync_session_directory(dir)?;
+    Ok(key)
+}
