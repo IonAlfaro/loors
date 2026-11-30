@@ -261,6 +261,40 @@ fn routed_prefix_storage_checks_coverage_and_overflow() {
     assert_eq!(routed_prefix_storage_bytes(&HashMap::from([(0, 0)]), 1), None);
 }
 
+/// Conservative host budget for additional routed weights, not a runtime allocation guarantee.
+pub(super) fn routed_layers_within_host_budget(
+    layers: &HashMap<u64, u64>, available_ram_mb: u64, shared_memory: bool,
+) -> Option<u64> {
+    let available = available_ram_mb.checked_mul(1024 * 1024)?;
+    let reserve = (available / 4).max(2 * 1024 * 1024 * 1024);
+    let remaining = available.saturating_sub(reserve);
+    // Shared memory cannot be treated as an independent GPU memory pool.
+    let budget = if shared_memory { remaining / 4 } else { remaining / 2 };
+    let count = u64::try_from(layers.len()).ok()?;
+    if count == 0 || count > 4096 { return None; }
+    let mut total = 0u64;
+    let mut fit = 0;
+    for layer in 0..count {
+        let bytes = *layers.get(&layer)?;
+        if bytes == 0 { return None; }
+        total = total.checked_add(bytes)?;
+        if total <= budget { fit = layer + 1; }
+    }
+    Some(fit)
+}
+
+#[cfg(test)]
+#[test]
+fn routed_host_budget_reserves_memory_and_checks_all_layers() {
+    let gib = 1024u64 * 1024 * 1024;
+    let layers = HashMap::from([(0, gib), (1, gib), (2, gib), (3, gib)]);
+    assert_eq!(routed_layers_within_host_budget(&layers, 8192, false), Some(3));
+    assert_eq!(routed_layers_within_host_budget(&layers, 8192, true), Some(1));
+    assert_eq!(routed_layers_within_host_budget(&layers, 2048, false), Some(0));
+    assert_eq!(routed_layers_within_host_budget(&layers, u64::MAX, false), None);
+    assert_eq!(routed_layers_within_host_budget(&HashMap::from([(0, gib), (2, gib)]), 8192, false), None);
+}
+
 fn scalar_width(ty: u32) -> Option<u64> {
     match ty {
         0 | 1 | 7 => Some(1),
