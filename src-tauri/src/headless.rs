@@ -43,6 +43,29 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 
+const AUTH_WINDOW: Duration = Duration::from_secs(60);
+const AUTH_FAILURE_LIMIT: u32 = 10;
+const AUTH_TRACKED_PEERS: usize = 4096;
+
+#[derive(Default)]
+struct AuthFailures {
+    peers: HashMap<std::net::IpAddr, (std::time::Instant, u32)>,
+}
+
+impl AuthFailures {
+    // Called only for invalid credentials, so legitimate clients are not locked out.
+    fn record(&mut self, peer: std::net::IpAddr, now: std::time::Instant) -> bool {
+        self.peers.retain(|_, (start, _)| now.saturating_duration_since(*start) < AUTH_WINDOW);
+        if !self.peers.contains_key(&peer) && self.peers.len() >= AUTH_TRACKED_PEERS {
+            return false;
+        }
+        let (_, count) = self.peers.entry(peer).or_insert((now, 0));
+        if *count >= AUTH_FAILURE_LIMIT { return false; }
+        *count += 1;
+        true
+    }
+}
+
 pub struct HeadlessState {
     pub engine: EngineManager,
     pub agent: AgentChatState,
@@ -50,6 +73,7 @@ pub struct HeadlessState {
     pub triggers: TriggerManager,
     pub events_tx: broadcast::Sender<(String, Value)>,
     event_connections: tokio::sync::Semaphore,
+    auth_failures: std::sync::Mutex<AuthFailures>,
     pub auth_token: Option<String>,
     pub dist_dir: Option<PathBuf>,
 }
@@ -69,6 +93,7 @@ impl HeadlessState {
             triggers: TriggerManager::default(),
             events_tx,
             event_connections: tokio::sync::Semaphore::new(8),
+            auth_failures: std::sync::Mutex::new(AuthFailures::default()),
             auth_token,
             dist_dir,
         });
@@ -1235,30 +1260,22 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
         .await;
     }
 
-    // Token verification endpoint for Web Login Gate
-    if req.method == "POST" && req.path == "/api/auth/verify" {
-        if is_authorized(&req, &state.auth_token) {
-            return write_json(&mut stream, 200, "OK", &json!({ "ok": true })).await;
-        }
-        return write_json(
-            &mut stream,
-            401,
-            "Unauthorized",
-            &json!({ "ok": false, "error": "Invalid authentication token" }),
-        )
-        .await;
-    }
-
-    // Protected API routes
+    // All protected endpoints share the same failed-authentication budget.
     if req.path.starts_with("/api/") {
         if !is_authorized(&req, &state.auth_token) {
-            return write_json(
-                &mut stream,
-                401,
-                "Unauthorized",
-                &json!({ "ok": false, "error": "Authentication required" }),
-            )
-            .await;
+            let peer = stream.peer_addr()?.ip();
+            let allowed = state.auth_failures.lock().map(|mut failures| failures.record(peer, std::time::Instant::now())).unwrap_or(false);
+            if !allowed {
+                let body = b"{\"ok\":false,\"error\":\"Too many authentication failures\"}";
+                let head = format!("HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: {}\r\nRetry-After: 60\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", body.len());
+                write_with_deadline(&mut stream, head.as_bytes()).await?;
+                return write_with_deadline(&mut stream, body).await;
+            }
+            return write_json(&mut stream, 401, "Unauthorized", &json!({"ok":false,"error":"Authentication required"})).await;
+        }
+
+        if req.method == "POST" && req.path == "/api/auth/verify" {
+            return write_json(&mut stream, 200, "OK", &json!({"ok":true})).await;
         }
 
         // Server-Sent Events stream
@@ -1390,6 +1407,18 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auth_failure_budget_is_bounded_and_expires() {
+        let mut failures = AuthFailures::default();
+        let now = std::time::Instant::now();
+        let peer = "127.0.0.1".parse().unwrap();
+        let other = "127.0.0.2".parse().unwrap();
+        for _ in 0..AUTH_FAILURE_LIMIT { assert!(failures.record(peer, now)); }
+        assert!(!failures.record(peer, now));
+        assert!(failures.record(other, now));
+        assert!(failures.record(peer, now + AUTH_WINDOW));
+    }
 
     #[test]
     fn rejects_rebinding_and_cross_origin_requests() {
