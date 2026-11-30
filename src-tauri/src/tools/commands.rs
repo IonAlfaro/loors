@@ -247,6 +247,42 @@ pub(crate) fn isolated_tools_required() -> bool {
     }
 }
 
+// Resolve both sides before checking containment; never trust a client-supplied root.
+pub(crate) fn authorize_workspace(root: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let root = root.canonicalize().map_err(|_| "Invalid workspace directory")?;
+    if !root.is_dir() { return Err("Workspace must be a directory".into()); }
+    if !isolated_tools_required() { return Ok(root); }
+    let configured = std::env::var_os("LOORS_ISOLATED_WORKSPACE")
+        .ok_or("LOORS_ISOLATED_WORKSPACE is required in isolated tools mode")?;
+    let configured = std::path::PathBuf::from(configured);
+    if !configured.is_absolute() { return Err("Authorized workspace must be absolute".into()); }
+    let allowed = configured.canonicalize().map_err(|_| "Invalid authorized workspace")?;
+    check_workspace_containment(&root, &allowed)?;
+    Ok(root)
+}
+
+fn check_workspace_containment(root: &std::path::Path, allowed: &std::path::Path) -> Result<(), String> {
+    if !allowed.is_dir() || allowed.parent().is_none()
+        || dirs::home_dir().and_then(|p| p.canonicalize().ok()).is_some_and(|home| home.starts_with(allowed)) {
+        return Err("Select a specific project directory as authorized workspace".into());
+    }
+    if !root.starts_with(allowed) { return Err("Workspace outside authorized project directory".into()); }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn workspace_policy_uses_component_containment() {
+    let parent = tempfile::tempdir().unwrap();
+    let allowed = parent.path().join("project");
+    let sibling = parent.path().join("project-other");
+    std::fs::create_dir_all(allowed.join("nested")).unwrap();
+    std::fs::create_dir(&sibling).unwrap();
+    let allowed = allowed.canonicalize().unwrap();
+    assert!(check_workspace_containment(&allowed.join("nested"), &allowed).is_ok());
+    assert!(check_workspace_containment(&sibling.canonicalize().unwrap(), &allowed).is_err());
+}
+
 fn shell_mode_allowed(mode: &str, required: bool) -> bool {
     !required || matches!(mode, "linux" | "linux-cgroup" | "macos")
 }
@@ -262,6 +298,8 @@ fn required_isolation_rejects_host_shell() {
 }
 
 pub(crate) fn shell_command(root: &std::path::Path, script: &str) -> Result<Command, String> {
+    let checked_root = authorize_workspace(root)?;
+    let root = checked_root.as_path();
     let mode = match std::env::var("LOORS_SHELL_ISOLATION") {
         Ok(mode) => mode,
         Err(std::env::VarError::NotPresent) => "host".into(),
