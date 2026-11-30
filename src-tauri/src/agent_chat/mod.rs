@@ -260,6 +260,8 @@ pub struct WorkspaceMemoryFileInfo {
 #[derive(Default)]
 pub struct AgentChatState {
     turns: Mutex<HashMap<String, Arc<AgentTurnState>>>,
+    #[cfg(windows)]
+    pub(crate) isolated_reviews: crate::tools::commands::pending_review::Registry,
     #[cfg(test)]
     benchmark: Option<local_model_benchmark::BenchmarkConfig>,
 }
@@ -274,6 +276,9 @@ impl AgentChatState {
         if turns.contains_key(id) {
             return Err("This conversation already has an active turn.".into());
         }
+        // A new turn must not inherit write proposals from an older turn.
+        #[cfg(windows)]
+        self.isolated_reviews.clear_session(id);
         let turn = Arc::new(AgentTurnState { budget, ..Default::default() });
         turns.insert(id.to_owned(), turn.clone());
         Ok(turn)
@@ -292,6 +297,11 @@ impl AgentChatState {
     }
 
     pub fn stop_turn(&self, id: Option<&str>) {
+        #[cfg(windows)]
+        match id {
+            Some(session) => self.isolated_reviews.clear_session(session),
+            None => self.isolated_reviews.clear_all(),
+        }
         if let Ok(turns) = self.turns.lock() {
             for (session_id, turn) in turns.iter() {
                 if id.is_none() || id == Some(session_id.as_str()) {
@@ -299,6 +309,15 @@ impl AgentChatState {
                 }
             }
         }
+    }
+
+    // Call while holding the idle-session gate when saved conversation
+    // state is replaced or deleted, so stale write reviews cannot survive.
+    pub(crate) fn invalidate_isolated_reviews(&self, id: &str) {
+        #[cfg(windows)]
+        self.isolated_reviews.clear_session(id);
+        #[cfg(not(windows))]
+        let _ = id;
     }
 
     fn get_turn(&self, id: Option<&str>) -> Result<Arc<AgentTurnState>, String> {
