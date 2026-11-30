@@ -1297,22 +1297,23 @@ mod broker_workspace {
 
         #[cfg(windows)]
         fn new_protected_deletion(project: &Path, relative: &str, before: &[u8],
-            times: RecoveryTimes, security: &[u8], dacl: Option<String>) -> io::Result<Self> {
+            times: RecoveryTimes, security: &[u8], dacl: Option<String>,
+            directories: Vec<RecoveryFileIdentity>) -> io::Result<Self> {
             let mut record = Self::new_secured_deletion(project, relative, before, times, security)?;
-            if let Some(dacl) = dacl {
-                record.version = 5;
-                record.original_protected_dacl = Some(dacl);
-                record.original_state()?;
-            }
+            record.version = 9;
+            record.original_protected_dacl = dacl;
+            record.replacement_directories = Some(directories);
+            record.original_state()?;
             Ok(record)
         }
 
         #[cfg(windows)]
         fn new_verified_creation(project: &Path, relative: &str, bytes: &[u8],
-            identity: RecoveryFileIdentity) -> io::Result<Self> {
+            identity: RecoveryFileIdentity, directories: Vec<RecoveryFileIdentity>) -> io::Result<Self> {
             let mut record = Self::new_lifecycle(project, relative, None, Some(bytes))?;
-            record.version = 6;
+            record.version = 8;
             record.created_identity = Some(identity);
+            record.replacement_directories = Some(directories);
             record.original_state()?;
             Ok(record)
         }
@@ -1331,13 +1332,14 @@ mod broker_workspace {
         fn original_state(&self) -> io::Result<Option<Vec<u8>>> {
             use base64::{engine::general_purpose::STANDARD, Engine};
             if !matches!((self.version, self.original_absent, self.replacement_absent),
-                (1, false, false) | (2, true, false) | (2, false, true) | (3, false, true) | (4, false, true) | (5, false, true) | (6, true, false) | (7, false, false))
-                || matches!(self.version, 3..=5) != self.original_times.is_some()
-                || matches!(self.version, 4 | 5) != self.original_security.is_some()
-                || (self.version == 5) != self.original_protected_dacl.is_some()
-                || (self.version == 6) != self.created_identity.is_some()
+                (1, false, false) | (2, true, false) | (2, false, true) | (3, false, true) | (4, false, true) | (5, false, true) | (6, true, false) | (7, false, false) | (8, true, false) | (9, false, true))
+                || matches!(self.version, 3..=5 | 9) != self.original_times.is_some()
+                || matches!(self.version, 4 | 5 | 9) != self.original_security.is_some()
+                || (self.version == 5 && self.original_protected_dacl.is_none())
+                || (!matches!(self.version, 5 | 9) && self.original_protected_dacl.is_some())
+                || matches!(self.version, 6 | 8) != self.created_identity.is_some()
                 || (self.version == 7) != self.replacement_identity.is_some()
-                || (self.version == 7) != self.replacement_directories.is_some()
+                || matches!(self.version, 7..=9) != self.replacement_directories.is_some()
                 || (self.replacement_absent && self.replacement_sha256 != [0; 32])
                 || self.project.is_empty()
                 || self.project.len() > 131072
@@ -1877,14 +1879,14 @@ mod broker_workspace {
             Ok(identity)
         }
 
-        fn directory_identities(root: &File, parents: &[File]) -> io::Result<Vec<RecoveryFileIdentity>> {
+        pub(super) fn directory_identities(root: &File, parents: &[File]) -> io::Result<Vec<RecoveryFileIdentity>> {
             if parents.len() >= 256 { return Err(invalid()); }
             std::iter::once(root).chain(parents.iter()).map(recovery_file_identity).collect()
         }
 
         // Pin every approved directory and compare the actual objects,
         // not just their path names. Keep the handles through confirmation.
-        fn pin_replacement_directories(root: &Path, record: &RecoveryRecord)
+        fn pin_recovery_directories(root: &Path, record: &RecoveryRecord)
             -> io::Result<(File, Vec<File>, PathBuf)> {
             let pinned = open_checked(root, true)?;
             let mut path = root.to_path_buf();
@@ -1922,7 +1924,7 @@ mod broker_workspace {
             trusted_project: &Path, pinned_root: &File, recovery_directory: &Path,
             original: &LifecycleSnapshot, change: &LifecycleChange,
         ) -> io::Result<PathBuf> {
-            apply_lifecycle_with_metadata(trusted_project, pinned_root, recovery_directory, original, change, None, None, None, None)
+            apply_lifecycle_with_metadata(trusted_project, pinned_root, recovery_directory, original, change, None, None, None, None, None)
         }
 
         fn apply_lifecycle_with_metadata(
@@ -1930,6 +1932,7 @@ mod broker_workspace {
             original: &LifecycleSnapshot, change: &LifecycleChange, times: Option<RecoveryTimes>,
             security: Option<&[u8]>, protected_dacl: Option<&str>,
             expected_identity: Option<RecoveryFileIdentity>,
+            expected_directories: Option<&[RecoveryFileIdentity]>,
         ) -> io::Result<PathBuf> {
             use windows_sys::Win32::Storage::FileSystem::{
                 SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO,
@@ -1996,6 +1999,13 @@ mod broker_workspace {
                 if parts.peek().is_some() { parents.push(open_checked(&path, true)?); }
             }
 
+            let directories = directory_identities(&_root, &parents)?;
+            if let Some(expected) = expected_directories {
+                if expected != directories.as_slice() {
+                    return Err(io::Error::other("Recovery directory identity changed"));
+                }
+            }
+
             fn mark_deleted(file: &File) -> io::Result<()> {
                 let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 as _ };
                 if unsafe { SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfo,
@@ -2045,7 +2055,7 @@ mod broker_workspace {
                         // the identity-bound record while the exact file is
                         // still open exclusively, only after successful write.
                         let completed = RecoveryRecord::new_verified_creation(&root, relative, bytes,
-                            recovery_file_identity(&file)?)?;
+                            recovery_file_identity(&file)?, directories.clone())?;
                         journal::persist(&recovery, &completed)
                     })();
                     let journal_path = match result {
@@ -2109,7 +2119,7 @@ mod broker_workspace {
                     if current != before { return Err(io::Error::other("Original file changed since approval")); }
                     let (security, protected_dacl) = recovery_security_with_dacl(&file, true)?;
                     let record = RecoveryRecord::new_protected_deletion(&root, relative, &current,
-                        recovery_times(&info)?, &security, protected_dacl)?;
+                        recovery_times(&info)?, &security, protected_dacl, directories)?;
                     let journal_path = journal::persist(&recovery, &record)?;
                     verify_handle(&file, &path, false)?;
                     verify_recovery_security(&file, &security)?;
@@ -2259,19 +2269,19 @@ mod broker_workspace {
                 Err(_) => return Ok("unavailable"),
             };
             let current = snapshot.entries.first().ok_or_else(invalid)?;
-            if record.version == 7 {
-                let (_pinned, _parents, path) = match pin_replacement_directories(&root, &record) {
+            if record.replacement_directories.is_some() {
+                let (_pinned, _parents, path) = match pin_recovery_directories(&root, &record) {
                     Ok(handles) => handles,
                     Err(_) => return Ok("needs_review"),
                 };
-                if open_checked(&path, false).and_then(|file| recovery_file_identity(&file)).ok()
-                    != record.replacement_identity {
+                if record.version == 7 && open_checked(&path, false)
+                    .and_then(|file| recovery_file_identity(&file)).ok() != record.replacement_identity {
                     return Ok("needs_review");
                 }
             }
             match record.classify_state(current.1.as_deref())? {
                 RecoveryState::OriginalIntact => Ok("original_intact"),
-                RecoveryState::ReplacementPresent if record.version == 1 => Ok("needs_review"),
+                RecoveryState::ReplacementPresent if record.replacement_directories.is_none() => Ok("needs_review"),
                 RecoveryState::ReplacementPresent if record.original_absent
                     && !creation_identity_matches(&root.join(&record.relative), &record) => Ok("needs_review"),
                 RecoveryState::ReplacementPresent => Ok("replacement_present"),
@@ -2295,7 +2305,7 @@ mod broker_workspace {
             if root.starts_with(&recovery) || recovery.starts_with(&root) { return Err(invalid()); }
             if record.version == 1 { return Ok("needs_review"); }
             if record.version != 7 { return Ok("unavailable"); }
-            let (pinned, _parents, path) = match pin_replacement_directories(&root, &record) {
+            let (pinned, _parents, path) = match pin_recovery_directories(&root, &record) {
                 Ok(handles) => handles,
                 Err(_) => return Ok("needs_review"),
             };
@@ -2335,28 +2345,20 @@ mod broker_workspace {
         ) -> io::Result<&'static str> {
             if !selected_project.is_absolute() { return Err(invalid()); }
             let (recovery, _directory, _journal, record) = open_recovery_record(directory, id, false)?;
-            if !matches!(record.version, 2 | 3 | 4 | 5 | 6) { return Ok("unavailable"); }
+            if !matches!(record.version, 2..=6 | 8 | 9) { return Ok("unavailable"); }
             let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
             super::super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
             if root.as_os_str() != std::ffi::OsStr::new(&record.project) {
                 return Ok("project_mismatch");
             }
             if root.starts_with(&recovery) || recovery.starts_with(&root) { return Err(invalid()); }
-            let pinned_root = open_checked(&root, true)?;
-            // Keep the approved parent chain pinned through confirmation and
-            // mutation. Missing parents and reparse points are not absence.
-            let mut path = root.clone();
-            let mut parents = Vec::new();
-            let mut parts = record.relative.split('/').peekable();
-            while let Some(part) = parts.next() {
-                path.push(part);
-                if parts.peek().is_some() {
-                    match open_checked(&path, true) {
-                        Ok(handle) => parents.push(handle),
-                        Err(_) => return Ok("unavailable"),
-                    }
-                }
-            }
+            // Legacy journals lack a verified directory chain. Keep them
+            // available for inspection/export, never automatic mutation.
+            if record.replacement_directories.is_none() { return Ok("needs_review"); }
+            let (pinned_root, parents, path) = match pin_recovery_directories(&root, &record) {
+                Ok(handles) => handles,
+                Err(_) => return Ok("needs_review"),
+            };
             let snapshot = match read_lifecycle_root(&root, &[record.relative.as_str()], true) {
                 Ok(snapshot) => snapshot,
                 Err(_) => return Ok("unavailable"),
@@ -2395,7 +2397,7 @@ mod broker_workspace {
             let security = record.original_security.as_deref().map(decode_recovery_security).transpose()?;
             apply_lifecycle_with_metadata(&root, &pinned_root, &recovery, &snapshot, &change,
                 record.original_times, security.as_deref(), record.original_protected_dacl.as_deref(),
-                record.created_identity)?;
+                record.created_identity, record.replacement_directories.as_deref())?;
             drop(parents);
             Ok("restored")
         }
@@ -3278,8 +3280,11 @@ mod broker_workspace {
             std::fs::create_dir(&recovery).unwrap();
             let root = project.canonicalize().unwrap();
             let target = root.join("a.txt");
-            let record = RecoveryRecord::new_lifecycle(&root, "a.txt", Some(b"old"), None).unwrap();
-            let journal_path = journal::persist(&recovery, &record).unwrap();
+            std::fs::write(&target, b"old").unwrap();
+            let original = read_lifecycle_root(&root, &["a.txt"], true).unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let change = LifecycleChange::Delete { relative: "a.txt".into(), original_sha256: digest(b"old") };
+            let journal_path = apply_lifecycle(&root, &pinned, &recovery, &original, &change).unwrap();
             let id = journal_path.file_name().unwrap().to_str().unwrap();
             assert_eq!(restore(&recovery, id, &root, |_| panic!("legacy restore")).unwrap(), "unavailable");
             assert_eq!(restore_lifecycle(&recovery, id, &root, |path, op, before, after| {
@@ -3302,6 +3307,41 @@ mod broker_workspace {
             assert!(journal_path.exists());
             assert_eq!(scan_recovery(&recovery).valid, 2);
             assert_eq!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| panic!("already restored")).unwrap(), "original_intact");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn lifecycle_recovery_rejects_recreated_parent_even_with_original_file() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let parent = root.join("src");
+            let moved = root.join("moved");
+            std::fs::create_dir(&parent).unwrap();
+            std::fs::write(parent.join("deleted.txt"), b"old").unwrap();
+            let snapshot = read_lifecycle_root(&root, &["src/deleted.txt", "src/created.txt"], true).unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let delete = LifecycleChange::Delete { relative: "src/deleted.txt".into(), original_sha256: digest(b"old") };
+            let create = LifecycleChange::Create { relative: "src/created.txt".into(), bytes: b"new".to_vec() };
+            let deletion = apply_lifecycle(&root, &pinned, &recovery, &snapshot, &delete).unwrap();
+            let creation = apply_lifecycle(&root, &pinned, &recovery, &snapshot, &create).unwrap();
+            drop(pinned);
+            let deletion_id = deletion.file_name().unwrap().to_str().unwrap();
+            let creation_id = creation.file_name().unwrap().to_str().unwrap();
+            assert_eq!(inspect(&recovery, deletion_id, &root).unwrap(), "replacement_present");
+            assert_eq!(inspect(&recovery, creation_id, &root).unwrap(), "replacement_present");
+            std::fs::rename(&parent, &moved).unwrap();
+            std::fs::create_dir(&parent).unwrap();
+            std::fs::rename(moved.join("created.txt"), parent.join("created.txt")).unwrap();
+            for id in [deletion_id, creation_id] {
+                assert_eq!(inspect(&recovery, id, &root).unwrap(), "needs_review");
+                assert_eq!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| panic!("wrong parent")).unwrap(), "needs_review");
+            }
+            assert!(!parent.join("deleted.txt").exists());
+            assert_eq!(std::fs::read(parent.join("created.txt")).unwrap(), b"new");
         }
 
         #[cfg(windows)]
@@ -3331,7 +3371,7 @@ mod broker_workspace {
             let journal_path = apply_lifecycle(&root, &pinned, &recovery, &original, &change).unwrap();
             let id = journal_path.file_name().unwrap().to_str().unwrap();
             let record = journal::decode(&std::fs::read(&journal_path).unwrap()).unwrap();
-            assert!(matches!(record.version, 4 | 5));
+            assert_eq!(record.version, 9);
             let saved_security = decode_recovery_security(record.original_security.as_deref().unwrap()).unwrap();
             let saved = record.original_times.unwrap();
             assert_eq!(saved.created, times.created);
@@ -3376,7 +3416,7 @@ mod broker_workspace {
             let change = LifecycleChange::Delete { relative: "custom.txt".into(), original_sha256: digest(b"private") };
             let journal_path = apply_lifecycle(&root, &pinned, &recovery, &original, &change).unwrap();
             let record = journal::decode(&std::fs::read(&journal_path).unwrap()).unwrap();
-            assert_eq!(record.version, 5);
+            assert_eq!(record.version, 9);
             assert!(record.original_protected_dacl.as_deref().unwrap().starts_with("D:P"));
             let id = journal_path.file_name().unwrap().to_str().unwrap();
             assert_eq!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| true).unwrap(), "restored");
@@ -3404,8 +3444,10 @@ mod broker_workspace {
             security[0] = 1;
             security[3] = 0x80;
             let mut record = RecoveryRecord::new_timed_deletion(&root, "a.txt", b"secret", times).unwrap();
-            record.version = 4;
+            record.version = 9;
             record.original_security = Some(STANDARD.encode(&security));
+            let pinned = open_native_directory(&root).unwrap();
+            record.replacement_directories = Some(source::directory_identities(&pinned, &[]).unwrap());
             let journal_path = journal::persist(&recovery, &record).unwrap();
             let id = journal_path.file_name().unwrap().to_str().unwrap();
             assert!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| true).is_err());
@@ -3430,7 +3472,7 @@ mod broker_workspace {
             let journal_path = apply_lifecycle(&root, &pinned, &recovery, &snapshot, &change).unwrap();
             let id = journal_path.file_name().unwrap().to_str().unwrap();
             let record = journal::decode(&std::fs::read(&journal_path).unwrap()).unwrap();
-            assert_eq!(record.version, 6);
+            assert_eq!(record.version, 8);
             assert!(record.created_identity.is_some());
             assert_eq!(restore_lifecycle(&recovery, id, &root, |path, op, before, after| {
                 assert_eq!(path, target.as_path());
@@ -3655,7 +3697,8 @@ mod broker_workspace {
             let decoded = journal::decode(&encrypted).unwrap();
             assert_eq!(decoded.original_bytes().unwrap(), b"original");
             let id = journal_path.file_name().unwrap().to_str().unwrap();
-            assert_eq!(inspect(&recovery, id, &project).unwrap(), "replacement_present");
+            assert_eq!(inspect(&recovery, id, &project).unwrap(), "needs_review");
+            assert_eq!(restore_lifecycle(&recovery, id, &project, |_, _, _, _| panic!("unbound legacy deletion")).unwrap(), "needs_review");
             assert_eq!(restore(&recovery, id, &project, |_| panic!("lifecycle restore not enabled")).unwrap(), "unavailable");
             std::fs::write(project.join("a.txt"), b"user edit").unwrap();
             assert_eq!(inspect(&recovery, id, &project).unwrap(), "needs_review");
