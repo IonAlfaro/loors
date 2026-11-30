@@ -3807,6 +3807,21 @@ async fn run_single_tool(
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        if success && record.status != "error" && name == "write_file"
+            && crate::tools::commands::isolated_tools_required() {
+            if let (Some(rel), Some(content)) = (record.file_path.as_deref(), parsed_args.get("content").and_then(Value::as_str)) {
+                if out == format!("Archivo '{rel}' creado ({} bytes).", content.len()) {
+                    if let Ok(root) = crate::tools::workspace_root(workspace) {
+                        if crate::tools::isolated_read_text_with_limit(&root, Path::new(rel), 2 * 1024 * 1024).is_ok_and(|current| current == content) {
+                            record.undo_expected_state = Some(crate::tools::file_state_fingerprint(Some(content)));
+                            record.file_existed = false;
+                            record.previous_content = None;
+                        }
+                    }
+                }
+            }
+        }
         if record.undo_expected_state.is_none() {
             record.previous_content = None;
             record.file_existed = false;
@@ -3834,9 +3849,7 @@ pub fn undo_tool_call_in_dir(
     message_id: &str,
     call_id: &str,
 ) -> Result<AgentSession, String> {
-    if crate::tools::commands::isolated_tools_required() {
-        return Err("Undo disabled by isolated tools policy pending safe snapshot validation".into());
-    }
+    let isolated = crate::tools::commands::isolated_tools_required();
     let mut session = load_session_in(dir, session_id)?;
     let ws = session.workspace.clone();
     let msg = session
@@ -3865,7 +3878,19 @@ pub fn undo_tool_call_in_dir(
     let previous = if call.file_existed {
         Some(call.previous_content.as_deref().ok_or("Missing original snapshot")?)
     } else { None };
-    crate::tools::restore_file_state(&ws, rel, expected, previous)?;
+    if isolated {
+        // Never reuse pre-isolation edit or deletion snapshots in a sandbox.
+        if call.name != "write_file" || previous.is_some()
+            || call.file_existed || !call.output_preview.starts_with(&format!("Archivo '{rel}' creado (")) {
+            return Err("Only verified isolated file creations can currently be undone".into());
+        }
+        #[cfg(target_os = "linux")]
+        crate::tools::undo_isolated_creation(&ws, rel, expected)?;
+        #[cfg(not(target_os = "linux"))]
+        return Err("Isolated undo is not supported on this platform".into());
+    } else {
+        crate::tools::restore_file_state(&ws, rel, expected, previous)?;
+    }
 
     call.undone = true;
     session.updated_at = now_epoch_secs();
