@@ -897,9 +897,26 @@ impl LlamaCppManager {
         // Skip recovery attempts and explicit GPU configurations.
         if allow_mtp && config.gpu_layers == super::GPU_LAYERS_AUTO && cpu_moe_retry == MoeOffload::None {
             let path = std::path::PathBuf::from(&model_file);
+            let context_tokens = u64::from(config.context_size);
+            let sequences = slots.map(|n| if n == 0 && capabilities.unified_context { 2 } else { u64::from(n.max(1)) });
+            let cache_k = config.cache_type_k.trim().to_owned();
+            let cache_v = config.cache_type_v.trim().to_owned();
             let pressure = wait_or_cancel(async move {
                 tokio::task::spawn_blocking(move || {
                     let bytes = super::gguf_metadata::model_file_storage_bytes(&path)?;
+                    let context = super::gguf_metadata::read_metadata(&path).and_then(|m| {
+                        if cache_k.is_empty() || cache_v.is_empty() || context_tokens == 0 { return None; }
+                        if let Some(n) = sequences {
+                            m.context_storage_bytes(context_tokens, n, &cache_k, &cache_v)
+                        } else if m.nextn_predict_layers.is_none() {
+                            // Dense KV depends on total context, not on the unknown default slot count.
+                            m.kv_bytes_per_token(&cache_k, &cache_v)?.checked_mul(context_tokens)
+                        } else { None }
+                    });
+                    let bytes = match context {
+                        Some(context) => bytes.checked_add(context)?,
+                        None => bytes,
+                    };
                     let hardware = crate::hardware::detect_hardware_profile();
                     let available = initial_available_memory_mb(
                         hardware.shared_memory_likely, hardware.gpus.len(),
@@ -909,7 +926,7 @@ impl LlamaCppManager {
             }, cancel).await?;
             if pressure == Some(true) {
                 emit_load_progress("starting", &short_model_name(&config.model_path), Some(5),
-                    "Model storage approaches available memory. Automatic placement may be needed.");
+                    "Model and estimated context storage may approach available memory. Automatic placement may be needed.");
             }
         }
         let shared_context = slots == Some(0) && capabilities.unified_context;
