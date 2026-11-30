@@ -1749,6 +1749,35 @@ fn historical_user_text(text: String, evidence: &mut Vec<Value>) -> String {
     )
 }
 
+/// Bound a tool result for the model while keeping both ends: build, test
+/// and command failures usually appear at the end of the output.
+fn tool_result_for_model(output: &str, limit: usize) -> String {
+    let total = output.chars().count();
+    if total <= limit {
+        return output.to_string();
+    }
+    let tail = limit * 2 / 5;
+    let head = limit - tail;
+    let byte_at = |chars: usize| output.char_indices().nth(chars).map_or(output.len(), |(index, _)| index);
+    format!(
+        "{}
+[... {} characters omitted ...]
+{}",
+        &output[..byte_at(head)],
+        total - head - tail,
+        &output[byte_at(total - tail)..],
+    )
+}
+
+/// Per-result character budget, proportional to the context window
+/// (roughly 8% of it), so large-context models are not starved.
+fn tool_result_limit(context_tokens: u32) -> usize {
+    if context_tokens == 0 {
+        return 16_000;
+    }
+    (context_tokens as usize / 4).clamp(6_000, 32_000)
+}
+
 fn truncate_chars(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
@@ -4117,11 +4146,7 @@ where
                 call: record,
             });
 
-            let mut tool_message = if is_cloud {
-                truncate_chars(&tool_output, 8000)
-            } else {
-                local_tool_preview(&tool_output, 7680)
-            };
+            let mut tool_message = tool_result_for_model(&tool_output, tool_result_limit(context_size));
             if adaptive_tools && tool_message != tool_output && matches!(tc.function.name.as_str(), "read_file" | "list_files" | "grep_search") {
                 tool_message.push_str("\n[Output shortened. Use grep_search to find a symbol or phrase, then read only the matching line range. For directory listings, scope the path.]");
             }
@@ -5007,7 +5032,7 @@ async fn run_subagent_loop(
             let out = run_single_tool(workspace, &tc.function.name, &parsed, &mut dummy, rag_index, cancel).await;
             messages.push(ChatMessage {
                 role: "tool".to_string(),
-                content: Some(format!("[Tool status: {}]\n{}", if dummy.status == "running" { "success" } else { &dummy.status }, truncate_chars(&out, 4500))),
+                content: Some(format!("[Tool status: {}]\n{}", if dummy.status == "running" { "success" } else { &dummy.status }, tool_result_for_model(&out, 4500))),
                 tool_calls: None,
                 tool_call_id: Some(tc.id),
                 image_paths: Vec::new(),
@@ -6098,5 +6123,32 @@ mod explicit_approval_security_tests {
             assert!(requires_explicit_approval(name));
         }
         assert!(!requires_explicit_approval("read_file"));
+    }
+}
+
+#[cfg(test)]
+mod tool_result_bounds_tests {
+    use super::{tool_result_for_model, tool_result_limit};
+
+    #[test]
+    fn keeps_short_results_and_both_ends_of_long_ones() {
+        assert_eq!(tool_result_for_model("ok", 100), "ok");
+        let output = format!("HEAD{}FAIL parser test", "x".repeat(10_000));
+        let bounded = tool_result_for_model(&output, 1_000);
+        assert!(bounded.starts_with("HEAD"));
+        assert!(bounded.ends_with("FAIL parser test"), "test failures at the end must survive");
+        assert!(bounded.contains("characters omitted"));
+        assert!(bounded.chars().count() < 1_100);
+        // Multibyte text is cut on character boundaries.
+        let accented = "á".repeat(5_000);
+        assert!(tool_result_for_model(&accented, 100).starts_with('á'));
+    }
+
+    #[test]
+    fn limit_scales_with_context() {
+        assert_eq!(tool_result_limit(0), 16_000);
+        assert_eq!(tool_result_limit(8_192), 6_000);
+        assert_eq!(tool_result_limit(72_270), 18_067);
+        assert_eq!(tool_result_limit(128_000), 32_000);
     }
 }

@@ -4,6 +4,10 @@ use std::collections::HashSet;
 pub(super) const ENABLE_TOOL: &str = "enable_tools";
 pub(super) const INSTRUCTIONS: &str = "\nSome tools are loaded on demand. Use the tools already shown when they suffice. If the task needs another tool, call enable_tools with its name, then use the newly available tool on the next step. In large repositories, use grep_search to locate relevant code, then read a narrow line range around a match.";
 
+// Tools a coding agent needs on most turns stay visible from the first
+// request. Loading them on demand cost an extra inference per tool and, since
+// tool definitions sit at the start of the prompt, a full prompt-cache
+// re-prefill on local models. Rare and specialized tools remain deferred.
 const INITIAL_TOOLS: &[&str] = &[
     "list_files",
     "find_files",
@@ -11,6 +15,16 @@ const INITIAL_TOOLS: &[&str] = &[
     "grep_search",
     "edit_file",
     "write_file",
+    "run_cmd",
+    "git_diff",
+    "web_search",
+    "fetch_url",
+    "search_knowledge",
+    "knowledge_tree",
+    "set_execution_plan",
+    "update_todo_list",
+    "ask_question",
+    "spawn_subagent",
 ];
 
 fn name(definition: &Value) -> &str {
@@ -200,7 +214,7 @@ mod tests {
 
     fn catalog(adaptive: bool) -> ToolCatalog {
         ToolCatalog::new(
-            ["read_file", "edit_file", "run_cmd", "mcp__example"]
+            ["read_file", "edit_file", "browser_action", "mcp__example"]
                 .into_iter()
                 .map(|name| json!({"function": {"name": name}}))
                 .collect(),
@@ -218,15 +232,15 @@ mod tests {
             ["read_file", "edit_file", ENABLE_TOOL]
         );
         assert!(matches!(
-            catalog.route(&first, ENABLE_TOOL, &json!({"names": ["run_cmd"]})),
+            catalog.route(&first, ENABLE_TOOL, &json!({"names": ["browser_action"]})),
             Some(Ok(_))
         ));
         assert!(matches!(
-            catalog.route(&first, "run_cmd", &json!({})),
+            catalog.route(&first, "browser_action", &json!({})),
             Some(Err(_))
         ));
         let second = catalog.request_tools();
-        assert!(catalog.route(&second, "run_cmd", &json!({})).is_none());
+        assert!(catalog.route(&second, "browser_action", &json!({})).is_none());
         assert!(!second
             .iter()
             .any(|definition| name(definition) == "mcp__example"));
@@ -240,7 +254,7 @@ mod tests {
             catalog.route(
                 &first,
                 ENABLE_TOOL,
-                &json!({"names": ["run_cmd", "unknown"]})
+                &json!({"names": ["browser_action", "unknown"]})
             ),
             Some(Err(_))
         ));
@@ -274,22 +288,38 @@ mod tests {
     }
 
     #[test]
+    fn essential_tools_are_visible_without_loading() {
+        let catalog = ToolCatalog::new(
+            ["read_file", "run_cmd", "git_diff", "browser_action"]
+                .into_iter()
+                .map(|name| json!({"function": {"name": name}}))
+                .collect(),
+            true,
+            &[],
+        );
+        assert_eq!(
+            catalog.request_tools().iter().map(name).collect::<Vec<_>>(),
+            ["read_file", "run_cmd", "git_diff", ENABLE_TOOL]
+        );
+    }
+
+    #[test]
     fn full_catalog_keeps_its_original_tools() {
         let mut catalog = catalog(false);
         let tools = catalog.request_tools();
         assert_eq!(tools.len(), 4);
-        assert!(catalog.route(&tools, "run_cmd", &json!({})).is_none());
+        assert!(catalog.route(&tools, "browser_action", &json!({})).is_none());
         assert!(matches!(catalog.route(&tools, "unknown", &json!({})), Some(Err(_))));
-        assert!(matches!(catalog.route(&tools, "run_cmd", &Value::Null), Some(Err(_))));
-        assert!(matches!(catalog.route(&[], "run_cmd", &json!({})), Some(Err(_))));
+        assert!(matches!(catalog.route(&tools, "browser_action", &Value::Null), Some(Err(_))));
+        assert!(matches!(catalog.route(&[], "browser_action", &json!({})), Some(Err(_))));
     }
 
     #[test]
     fn requested_initial_tools_must_exist_in_the_filtered_catalog() {
         let definitions = catalog(false).request_tools();
         let tools =
-            ToolCatalog::new(definitions, true, &["run_cmd", "not_available"]).request_tools();
-        assert!(tools.iter().any(|definition| name(definition) == "run_cmd"));
+            ToolCatalog::new(definitions, true, &["browser_action", "not_available"]).request_tools();
+        assert!(tools.iter().any(|definition| name(definition) == "browser_action"));
         assert!(!tools
             .iter()
             .any(|definition| name(definition) == "not_available"));
