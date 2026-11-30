@@ -517,6 +517,55 @@ mod tests {
         assert!(metadata.routed_expert_elements_per_layer().is_none());
     }
 
+    fn expert_shard_fixture(index: u16, count: u16, suffixes: &[&str]) -> Vec<u8> {
+        let mut b = b"GGUF".to_vec();
+        b.extend(3u32.to_le_bytes());
+        b.extend((suffixes.len() as u64).to_le_bytes());
+        b.extend(8u64.to_le_bytes());
+        text(&mut b, "general.architecture");
+        b.extend(8u32.to_le_bytes());
+        text(&mut b, "qwen3moe");
+        for (key, value) in [("qwen3moe.block_count", 1u32),
+            ("qwen3moe.embedding_length", 32), ("qwen3moe.expert_feed_forward_length", 32),
+            ("qwen3moe.expert_count", 2), ("qwen3moe.expert_used_count", 1)] {
+            text(&mut b, key);
+            b.extend(4u32.to_le_bytes());
+            b.extend(value.to_le_bytes());
+        }
+        for (key, value) in [("split.no", index), ("split.count", count)] {
+            text(&mut b, key);
+            b.extend(2u32.to_le_bytes());
+            b.extend(value.to_le_bytes());
+        }
+        for (i, suffix) in suffixes.iter().enumerate() {
+            text(&mut b, &format!("blk.0.{suffix}.weight"));
+            b.extend(3u32.to_le_bytes());
+            for dim in [32u64, 32, 2] { b.extend(dim.to_le_bytes()); }
+            b.extend(1u32.to_le_bytes());
+            b.extend((i as u64 * 4096).to_le_bytes());
+        }
+        let aligned = (b.len() + 31) & !31;
+        b.resize(aligned + suffixes.len() * 4096, 0);
+        b
+    }
+
+    #[test]
+    fn aggregates_split_experts_and_rejects_duplicate_or_missing_shards() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("model-00001-of-00002.gguf");
+        let b = dir.path().join("model-00002-of-00002.gguf");
+        std::fs::write(&a, expert_shard_fixture(0, 2, &["ffn_gate_exps"])).unwrap();
+        std::fs::write(&b, expert_shard_fixture(1, 2, &["ffn_up_exps", "ffn_down_exps"])).unwrap();
+        assert_eq!(aggregate_expert_storage(&a), Some(HashMap::from([(0, 12288)])));
+        assert_eq!(aggregate_expert_storage(&b), aggregate_expert_storage(&a));
+        std::fs::write(&b, expert_shard_fixture(1, 2, &["ffn_gate_exps", "ffn_down_exps"])).unwrap();
+        assert!(aggregate_expert_storage(&a).is_none());
+        std::fs::write(&b, expert_shard_fixture(0, 2, &["ffn_up_exps", "ffn_down_exps"])).unwrap();
+        assert!(aggregate_expert_storage(&a).is_none());
+        std::fs::remove_file(&b).unwrap();
+        assert!(aggregate_expert_storage(&a).is_none());
+    }
+
     fn text(buf: &mut Vec<u8>, s: &str) {
         buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
         buf.extend_from_slice(s.as_bytes());
