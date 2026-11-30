@@ -14,6 +14,8 @@ pub(super) struct GgufMetadata {
     pub architecture: String,
     pub context_length: Option<u32>,
     pub block_count: Option<u64>,
+    // Positive architecture-scoped prediction layer count; not proof of runtime support.
+    pub nextn_predict_layers: Option<u64>,
     pub embedding_length: Option<u64>,
     pub head_count: Option<u64>,
     pub head_count_kv: Option<u64>,
@@ -189,6 +191,7 @@ pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
         recurrent_bytes_per_sequence,
         context_length: get("context_length").and_then(|v| u32::try_from(v).ok()),
         block_count: get("block_count"),
+        nextn_predict_layers: get("nextn_predict_layers"),
         embedding_length: get("embedding_length"),
         head_count: get("attention.head_count"),
         head_count_kv: get("attention.head_count_kv"),
@@ -370,7 +373,10 @@ mod tests {
         let meta = read(None, 0);
         assert_eq!(meta.hybrid_attention_layers, Some(2));
         assert_eq!(meta.recurrent_bytes_per_sequence, Some(13_172_736));
-        assert_eq!(read(None, 1).recurrent_bytes_per_sequence, None);
+        assert_eq!(meta.nextn_predict_layers, None);
+        let mtp = read(None, 1);
+        assert_eq!(mtp.nextn_predict_layers, Some(1));
+        assert_eq!(mtp.recurrent_bytes_per_sequence, None);
         assert_eq!(meta.hybrid_attention_kv_bytes_per_token("f16", "f16"), Some(8192));
         assert_eq!(meta.kv_bytes_per_token("f16", "f16"), None);
         assert_eq!(read(Some(&[0, 1, 0, 1, 0, 1, 1, 1]), 0).hybrid_attention_layers, Some(3));
