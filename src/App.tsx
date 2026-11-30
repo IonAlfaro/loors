@@ -1,5 +1,5 @@
 import { PanelResizer } from "./components/PanelResizer";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   MiniMap,
@@ -16,8 +16,11 @@ import "@xyflow/react/dist/style.css";
 import { checkHeadlessHealth, invoke, isTauriDesktop, listen } from "./lib/bridge";
 import { WebAuthGate } from "./components/WebAuthGate";
 import { useTheme } from "./lib/theme";
+import { getHarnessReadiness } from "./lib/harnessReadiness";
+import { NewHarnessLauncher } from "./components/NewHarnessLauncher";
 import {
   AlertTriangle,
+  CircleAlert,
   Boxes,
   Check,
   Crosshair,
@@ -606,10 +609,25 @@ function RecoveryNotice({ spanish }: { spanish: boolean }) {
 function LoorsStudioInner() {
   const { locale, t } = useI18n();
   const { resolved: resolvedTheme } = useTheme();
-  const { screenToFlowPosition, fitView, setViewport, zoomIn, zoomOut } = useReactFlow();
+  const { screenToFlowPosition, fitView, setViewport, zoomIn, zoomOut, getNodes, getNodesBounds } = useReactFlow();
   const nodesInitialized = useNodesInitialized();
   const canvasRef = useRef<HTMLElement>(null);
   const harnessViewports = useRef(new Map<string, Viewport>());
+  const fitReadable = useCallback((width: number, height: number) => {
+    const graphNodes = getNodes();
+    if (!graphNodes.length) return;
+    const bounds = getNodesBounds(graphNodes);
+    const pad = 56;
+    const fitZoom = Math.min((width - pad * 2) / bounds.width, (height - pad * 2) / bounds.height);
+    const zoom = Math.min(1, Math.max(0.85, fitZoom));
+    const x = bounds.width * zoom <= width - pad * 2
+      ? (width - bounds.width * zoom) / 2 - bounds.x * zoom
+      : pad - bounds.x * zoom;
+    const y = bounds.height * zoom <= height - pad * 2
+      ? (height - bounds.height * zoom) / 2 - bounds.y * zoom
+      : pad - bounds.y * zoom;
+    void setViewport({ x, y, zoom });
+  }, [getNodes, getNodesBounds, setViewport]);
   const appMode = useGraphStore((s) => s.appMode);
   const setAppMode = useGraphStore((s) => s.setAppMode);
   const rightPanelTab = useGraphStore((s) => s.rightPanelTab);
@@ -632,6 +650,9 @@ function LoorsStudioInner() {
   const harnessTabs = useGraphStore((s) => s.harnessTabs);
   const activeHarnessTabId = useGraphStore((s) => s.activeHarnessTabId);
   const createHarnessTab = useGraphStore((s) => s.createHarnessTab);
+  const loadTemplate = useGraphStore((s) => s.loadTemplate);
+  const setArchitectSeedPrompt = useGraphStore((s) => s.setArchitectSeedPrompt);
+  const [launcherOpen, setLauncherOpen] = useState(false);
   const switchHarnessTab = useGraphStore((s) => s.switchHarnessTab);
   const closeHarnessTab = useGraphStore((s) => s.closeHarnessTab);
   const savedLibraryName = useGraphStore((s) => s.savedLibraryName);
@@ -705,7 +726,20 @@ function LoorsStudioInner() {
     screenY: number;
     flowPos: { x: number; y: number };
     query: string;
+    /** When set, the picked node is added after this node and connected to it. */
+    fromNodeId?: string;
   } | null>(null);
+  const addNodeConnected = useGraphStore((s) => s.addNodeConnected);
+
+  // "+" button on a node: open the quick-add menu next to it.
+  useEffect(() => {
+    const onQuickAddAfter = (event: Event) => {
+      const { nodeId, x, y } = (event as CustomEvent<{ nodeId: string; x: number; y: number }>).detail;
+      setQuickAdd({ screenX: x, screenY: y, flowPos: screenToFlowPosition({ x, y }), query: "", fromNodeId: nodeId });
+    };
+    window.addEventListener("loors:quick-add-after", onQuickAddAfter);
+    return () => window.removeEventListener("loors:quick-add-after", onQuickAddAfter);
+  }, [screenToFlowPosition]);
 
   useEffect(() => {
     invoke<RuntimeStatusSnapshot>("get_runtime_status")
@@ -942,11 +976,52 @@ function LoorsStudioInner() {
       observer.disconnect();
       const savedViewport = harnessViewports.current.get(activeHarnessTabId);
       if (savedViewport) void setViewport(savedViewport);
-      else void fitView({ padding: 0.18 });
+      else fitReadable(entry.contentRect.width, entry.contentRect.height);
     });
     observer.observe(canvas);
     return () => observer.disconnect();
-  }, [appMode, activeHarnessTabId, nodesInitialized, fitView, setViewport]);
+  }, [appMode, activeHarnessTabId, nodesInitialized, fitReadable, setViewport]);
+
+  const readiness = useMemo(() => getHarnessReadiness(nodes, edges), [nodes, edges]);
+
+  const openSetupChecklist = () => {
+    setRightPanelOpen(true);
+    setRightPanelTab("inspector");
+    setSelectedNodeId(null);
+  };
+
+  const harnessNameFrom = (text: string) =>
+    text
+      .normalize("NFD")
+      .replace(/\p{Diacritic}/gu, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim()
+      .split(" ")
+      .slice(0, 5)
+      .join("-") || (locale === "es" ? "nuevo-arnes" : "new-harness");
+
+  const launcherHandlers = {
+    onBasic: () => {
+      setLauncherOpen(false);
+      createHarnessTab();
+      openSetupChecklist();
+    },
+    onTemplate: (templateId: string, useDemo: boolean) => {
+      setLauncherOpen(false);
+      loadTemplate(templateId, useDemo);
+      openSetupChecklist();
+    },
+    onDescribe: (description: string) => {
+      setLauncherOpen(false);
+      createHarnessTab();
+      setWorkflowName(harnessNameFrom(description));
+      setSelectedNodeId(null);
+      setRightPanelOpen(true);
+      setRightPanelTab("architect");
+      setArchitectSeedPrompt(description, true);
+    },
+  };
 
   const handleRun = async (startNodeId?: string) => {
     setBanner(null);
@@ -1623,10 +1698,7 @@ function LoorsStudioInner() {
                 type="button"
                 className="harness-tab-add"
                 title={locale === "es" ? "Nueva pestaña de arnés" : "New harness tab"}
-                onClick={() => {
-                  createHarnessTab();
-                  setRightPanelTab("inspector");
-                }}
+                onClick={() => setLauncherOpen(true)}
               >
                 <Plus size={13} />
               </button>
@@ -1660,6 +1732,20 @@ function LoorsStudioInner() {
                 <button type="button" className="btn-danger" onClick={() => void handleStop()}>
                   <Square size={14} />
                   <span>{t("nav.stop")}</span>
+                </button>
+              ) : !readiness.ready ? (
+                <button
+                  type="button"
+                  className="btn-secondary run-needs-setup"
+                  title={locale === "es" ? "Completa la configuración para poder ejecutar" : "Finish setup to run"}
+                  onClick={openSetupChecklist}
+                >
+                  <CircleAlert size={15} />
+                  <span>
+                    {locale === "es"
+                      ? readiness.missing === 1 ? "Falta 1 paso" : `Faltan ${readiness.missing} pasos`
+                      : readiness.missing === 1 ? "1 step left" : `${readiness.missing} steps left`}
+                  </span>
                 </button>
               ) : (
                 <button type="button" className="btn-primary" onClick={() => handleRun()}>
@@ -1811,7 +1897,9 @@ function LoorsStudioInner() {
                 <input
                   type="text"
                   autoFocus
-                  placeholder="Añadir nodo aquí…"
+                  placeholder={quickAdd.fromNodeId
+                    ? (locale === "es" ? "Añadir el siguiente paso…" : "Add the next step…")
+                    : (locale === "es" ? "Añadir nodo aquí…" : "Add a node here…")}
                   value={quickAdd.query}
                   onChange={(e) =>
                     setQuickAdd({ ...quickAdd, query: e.target.value })
@@ -1841,7 +1929,9 @@ function LoorsStudioInner() {
                           type="button"
                           className="quick-add-item"
                           onClick={() => {
-                            addNode(k, quickAdd.flowPos);
+                            if (quickAdd.fromNodeId) addNodeConnected(k, quickAdd.fromNodeId);
+                            else addNode(k, quickAdd.flowPos);
+                            setRightPanelTab("inspector");
                             setQuickAdd(null);
                           }}
                         >
@@ -1921,11 +2011,7 @@ function LoorsStudioInner() {
             style={{ display: rightPanelTab === "inspector" ? "flex" : "none" }}
           >
             <Inspector key={activeHarnessTabId} onHighlightEdge={setInspectorEdgeId}
-              onShowConsole={() => setConsoleOpen(true)} onStartHarness={() => {
-              createHarnessTab();
-              const state = useGraphStore.getState();
-              state.setSelectedNodeId(state.nodes.find((node) => node.data.kind === "task_input")?.id ?? null);
-            }} />
+              onShowConsole={() => setConsoleOpen(true)} onStartHarness={() => setLauncherOpen(true)} />
           </div>
           <div
             className="right-panel-pane"
@@ -2009,6 +2095,7 @@ function LoorsStudioInner() {
           </div>
         </ModalBackdrop>
       )}
+      <NewHarnessLauncher open={launcherOpen} onClose={() => setLauncherOpen(false)} {...launcherHandlers} />
       <ModelTuningModal />
       <HumanGateModal />
       <DownloadsDock onNotice={(msg) => setBanner(msg)} />

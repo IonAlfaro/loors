@@ -68,7 +68,7 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
   const { locale, t } = useI18n();
   const nodes = useGraphStore((s) => s.nodes);
   const setRightPanelTab = useGraphStore((s) => s.setRightPanelTab);
-  const addNode = useGraphStore((s) => s.addNode);
+  const addNodeConnected = useGraphStore((s) => s.addNodeConnected);
   const customNodes = useGraphStore((s) => s.customNodes);
   const setCustomNodes = useGraphStore((s) => s.setCustomNodes);
   const addCustomNodeToCanvas = useGraphStore((s) => s.addCustomNodeToCanvas);
@@ -173,9 +173,9 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
                       }}
                       className="palette-tile"
                       style={{ "--tile-accent": bp.accent } as React.CSSProperties}
-                      title={`${getNodeDescription(kind, locale)}\n(${locale === "es" ? "Haz clic o arrastra al lienzo" : "Click or drag to canvas"})`}
+                      title={`${getNodeDescription(kind, locale)}\n(${locale === "es" ? "Clic: se añade tras el paso seleccionado · o arrástralo al lienzo" : "Click: added after the selected step · or drag it onto the canvas"})`}
                       onClick={() => {
-                        addNode(kind);
+                        addNodeConnected(kind);
                         setRightPanelTab("inspector");
                       }}
                     >

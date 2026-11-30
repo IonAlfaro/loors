@@ -16,6 +16,7 @@ import {
   LoaderCircle,
   Minimize2,
   PlayCircle,
+  Plus,
   PlugZap,
   Radio,
   Repeat,
@@ -127,6 +128,7 @@ export function LoorsNode({ id, data, selected }: NodeProps<LoorsFlowNode>) {
 
   const { inputs: visibleInputs, outputs: visibleOutputs } = getVisibleNodePorts(id, data, edges);
   const rows = Math.max(visibleInputs.length, visibleOutputs.length);
+  const canAddNext = !isResource && visibleOutputs.some((port) => !port.id.endsWith("_ref"));
   const typeLabel = getNodeLabel(data.kind, locale);
   const title = data.title === bp.label ? typeLabel : data.title;
 
@@ -237,6 +239,24 @@ export function LoorsNode({ id, data, selected }: NodeProps<LoorsFlowNode>) {
           );
         })}
       </div>
+
+      {canAddNext && (
+        <button
+          type="button"
+          className="loors-node-add nodrag nopan"
+          aria-label={locale === "es" ? "Añadir el siguiente paso" : "Add the next step"}
+          title={locale === "es" ? "Añadir el siguiente paso" : "Add the next step"}
+          onClick={(event) => {
+            event.stopPropagation();
+            const rect = event.currentTarget.getBoundingClientRect();
+            window.dispatchEvent(new CustomEvent("loors:quick-add-after", {
+              detail: { nodeId: id, x: rect.right + 10, y: rect.top },
+            }));
+          }}
+        >
+          <Plus size={13} strokeWidth={2.4} />
+        </button>
+      )}
     </div>
   );
 }

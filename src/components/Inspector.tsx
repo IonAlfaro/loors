@@ -7,7 +7,7 @@ import {
   ArrowUpRight,
   Check,
   ChevronRight,
-  Circle,
+  ShieldAlert,
   Copy,
   Database,
   GitBranch,
@@ -23,6 +23,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { invoke } from "../lib/bridge";
+import { getHarnessReadiness } from "../lib/harnessReadiness";
 import {
   isResourceKind,
   NODE_BLUEPRINTS,
@@ -481,6 +482,64 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
       { zoom: Math.max(0.7, getZoom()), duration: 180 }
     );
   };
+  // Model picker shared by the Model node editor and the setup checklist.
+  const renderModelSelect = (target: LoorsFlowNode, ariaLabel?: string) => {
+    const current = String(target.data.config.modelPath ?? "");
+    return (
+      <select
+        style={{ flex: 1, minWidth: 0 }}
+        aria-label={ariaLabel}
+        value={current === NODE_BLUEPRINTS.local_model.defaultConfig.modelPath ? "" : current}
+        onChange={(e) => {
+          const val = e.target.value;
+          if (val === "__open_hub__") {
+            window.dispatchEvent(new CustomEvent("loors:open-models-modal"));
+            return;
+          }
+          const shortTitle = val.startsWith("cloud::")
+            ? val.split("::").slice(1).join("/")
+            : val.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || "Local Model (GGUF)";
+          updateNodeTitle(target.id, shortTitle);
+          updateNodeConfig(target.id, { modelPath: val });
+          if (val) setActiveModelPath(val);
+        }}
+      >
+        <option value="">{L("Select local or API model...", "Seleccionar modelo local o API...")}</option>
+        {cloudProviders
+          .filter((p) => p.enabled && p.models.length > 0)
+          .map((p) => (
+            <optgroup key={p.id} label={`API · ${p.name}`}>
+              {p.models.map((mid) => {
+                const uri = `cloud::${p.id}::${mid}`;
+                return (
+                  <option key={uri} value={uri}>
+                    {mid} ({p.name.split(" ")[0]})
+                  </option>
+                );
+              })}
+            </optgroup>
+          ))}
+        {(scannedModels ?? []).map((m) => (
+          <option key={m.path} value={m.path}>
+            {m.name} ({(m.size_mb / 1024).toFixed(1)} GB)
+          </option>
+        ))}
+        {current.trim() &&
+          !(scannedModels ?? []).some((m) => m.path === current) &&
+          !cloudProviders.some((p) =>
+            p.enabled && p.models.some((mid) => `cloud::${p.id}::${mid}` === current)
+          ) && (
+            <option value={current}>
+              {current.startsWith("cloud::")
+                ? current.split("::").slice(1).join("/")
+                : current.split(/[\\/]/).pop()}
+            </option>
+          )}
+        <option value="__open_hub__">{L("Browse models or configure an API…", "Explorar modelos o configurar una API…")}</option>
+      </select>
+    );
+  };
+
   const followConnection = (target: LoorsFlowNode) => {
     if (!node || target.id === node.id) return;
     const previous = navigation?.current === node.id ? navigation.previous : [];
@@ -508,81 +567,117 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
       );
     }
 
-    const issues = validateGraphBeforeRun(nodes, edges);
-    const issue = issues[0];
+    const readiness = getHarnessReadiness(nodes, edges);
+    const { hasProject, hasTask, modelIssueNode, otherIssue } = readiness;
+    const otherIssueNode = nodes.find((item) => item.id === otherIssue?.nodeId);
     const project = String(taskNode?.data.config.workspace ?? "").trim();
-    const hasProject = Boolean(project && project !== ".");
-    const hasTask = Boolean(String(taskNode?.data.config.prompt ?? "").trim());
-    const incompleteTask = taskNode && (!hasProject || !hasTask) ? taskNode : undefined;
-    const firstIssueNode = nodes.find((item) => item.id === issue?.nodeId);
-    const modelIssueNode = nodes.find((item) => issues.some((problem) => problem.nodeId === item.id) &&
-      (item.data.kind === "local_model" || ((item.data.kind === "agent" || item.data.kind === "llm_judge")
-        && !edges.some((edge) => edge.target === item.id && edge.targetHandle === "model_ref"))));
-    const nextNode = incompleteTask ?? firstIssueNode;
-    const configuredModel = modelNode && String(modelNode.data.config.modelPath ?? "");
-    const taskDetail = !hasProject ? L("Choose a project folder", "Falta elegir la carpeta")
-      : !hasTask ? L("Write the task", "Falta escribir la tarea")
-      : project.split(/[\\/]/).filter(Boolean).pop() || project;
-    const modelDetail = modelIssueNode?.data.kind === "local_model" ? L("Choose a model", "Falta elegir un modelo")
-      : modelIssueNode ? L("Connect a model", "Falta conectar un modelo")
-      : configuredModel ? configuredModel.split(/[\\/]/).pop()?.split("::").pop()
-      : L("No model required", "No requiere modelo");
     const running = runStatus === "running";
     const hasRun = runStatus !== "idle";
-    const blocked = Boolean(incompleteTask || issue);
-    const actionLabel = running ? L("Open console", "Abrir consola")
-      : incompleteTask ? L("Set up task", "Configurar tarea")
-      : modelIssueNode === nextNode && modelIssueNode ? modelDetail
-      : nextNode ? L("Review the next issue", "Revisar qué falta")
-      : L("Create a starter harness", "Crear un arnés básico");
+    const steps = [
+      ...(taskNode ? [hasProject, hasTask] : []),
+      ...(modelNode || modelIssueNode ? [!modelIssueNode] : []),
+    ];
+    const doneCount = steps.filter(Boolean).length;
+    const stepMark = (done: boolean, index: number) => (
+      <span className={`setup-step-mark ${done ? "is-done" : ""}`} aria-hidden="true">
+        {done ? <Check size={12} strokeWidth={2.6} /> : index}
+      </span>
+    );
+    let stepIndex = 0;
 
     return (
       <div className="loors-inspector harness-overview">
         <div className="harness-overview-head">
           <div className="harness-overview-title">
             <h2 title={workflowName}>{workflowName}</h2>
-            <span className="harness-overview-status" data-state={running ? "running" : blocked ? "blocked" : "ready"}>
-              {running ? L("Running", "En ejecución") : blocked ? L("Setup needed", "Por configurar") : L("Ready to run", "Listo para ejecutar")}
+            <span className="harness-overview-status" data-state={running ? "running" : readiness.ready ? "ready" : "blocked"}>
+              {running ? L("Running", "En ejecución") : readiness.ready ? L("Ready to run", "Listo para ejecutar") : L("Setup needed", "Por configurar")}
             </span>
           </div>
+          {steps.length > 0 && (
+            <div className="setup-progress" aria-label={L(`${doneCount} of ${steps.length} steps done`, `${doneCount} de ${steps.length} pasos listos`)}>
+              <div className="setup-progress-track">
+                <span style={{ width: `${(doneCount / steps.length) * 100}%` }} />
+              </div>
+              <small>{L(`${doneCount} of ${steps.length} ready`, `${doneCount} de ${steps.length} listos`)}</small>
+            </div>
+          )}
         </div>
-        <div className="harness-overview-rows">
+
+        <ol className="setup-checklist">
           {taskNode && (
-            <button type="button" className="harness-overview-row" onClick={() => jumpToNode(taskNode)}>
-              <NodeIcon kind="task_input" />
-              <span><strong>{L("Task", "Tarea")}</strong><small title={taskDetail}>{taskDetail}</small></span>
-              {incompleteTask ? <Circle size={13} /> : <Check size={14} />}
-              <ChevronRight size={14} />
-            </button>
+            <li className={`setup-step ${hasProject ? "is-done" : ""}`}>
+              {stepMark(hasProject, ++stepIndex)}
+              <div className="setup-step-body">
+                <WorkspaceField
+                  label={L("Project folder", "Carpeta del proyecto")}
+                  value={project === "." ? "" : project}
+                  placeholder={L("Folder the agent works in", "Carpeta en la que trabaja el agente")}
+                  onChange={(val) => updateNodeConfig(taskNode.id, { workspace: val })}
+                />
+              </div>
+            </li>
+          )}
+          {taskNode && (
+            <li className={`setup-step ${hasTask ? "is-done" : ""}`}>
+              {stepMark(hasTask, ++stepIndex)}
+              <div className="setup-step-body">
+                <label className="field">
+                  <span>{L("What should the agent do?", "¿Qué debe hacer el agente?")}</span>
+                  <textarea
+                    rows={4}
+                    placeholder={L("Fix the failing tests and make sure the build passes", "Arregla los tests que fallan y comprueba que el build pasa")}
+                    value={String(taskNode.data.config.prompt ?? "")}
+                    onChange={(e) => updateNodeConfig(taskNode.id, { prompt: e.target.value })}
+                  />
+                </label>
+              </div>
+            </li>
           )}
           {(modelNode || modelIssueNode) && (
-            <button type="button" className="harness-overview-row" onClick={() => {
-              const target = modelIssueNode ?? modelNode;
-              if (target) jumpToNode(target);
-            }}>
-              <NodeIcon kind="local_model" />
-              <span><strong>{L("Model", "Modelo")}</strong><small title={modelDetail}>{modelDetail}</small></span>
-              {modelIssueNode ? <Circle size={13} /> : <Check size={14} />}
-              <ChevronRight size={14} />
-            </button>
+            <li className={`setup-step ${modelIssueNode ? "" : "is-done"}`}>
+              {stepMark(!modelIssueNode, ++stepIndex)}
+              <div className="setup-step-body">
+                <div className="field">
+                  <span>{L("Model", "Modelo")}</span>
+                  {modelIssueNode && modelIssueNode.data.kind !== "local_model" ? (
+                    <button type="button" className="btn-secondary" onClick={() => jumpToNode(modelIssueNode)}>
+                      {L(`Connect a model to “${modelIssueNode.data.title}”`, `Conecta un modelo a «${modelIssueNode.data.title}»`)}
+                      <ChevronRight size={14} />
+                    </button>
+                  ) : modelNode ? (
+                    <div style={{ display: "flex", gap: 6 }}>{renderModelSelect(modelNode, L("Model", "Modelo"))}</div>
+                  ) : null}
+                </div>
+              </div>
+            </li>
           )}
-        </div>
-        {issue && !nextNode && <p className="harness-overview-issue">{issue.message}</p>}
-        {(blocked || running) && <button type="button" className="btn-secondary harness-overview-action" onClick={() => {
-          if (running) onShowConsole();
-          else if (nextNode) jumpToNode(nextNode);
-          else if (issue) onStartHarness();
-        }}>
-          {blocked && !running ? <ChevronRight size={15} /> : <Play size={14} />}
-          {actionLabel}
-        </button>}
+        </ol>
+
+        {otherIssue && (
+          <div className="setup-issue" role="status">
+            <ShieldAlert size={15} aria-hidden="true" />
+            <span>{otherIssue.message}</span>
+            {otherIssueNode && (
+              <button type="button" className="harness-overview-link" onClick={() => jumpToNode(otherIssueNode)}>
+                {L("Review", "Revisar")} <ChevronRight size={13} />
+              </button>
+            )}
+          </div>
+        )}
+
+        {running && (
+          <button type="button" className="btn-secondary harness-overview-action" onClick={onShowConsole}>
+            <Play size={14} /> {L("Open console", "Abrir consola")}
+          </button>
+        )}
         {hasRun && !running && (
           <button type="button" className="harness-overview-link" onClick={onShowConsole}>
             {L("View last run", "Ver última ejecución")}
           </button>
         )}
         <button type="button" className="harness-overview-link" onClick={onStartHarness}>
-          <Plus size={13} /> {L("New starter harness", "Nuevo arnés básico")}
+          <Plus size={13} /> {L("New harness", "Nuevo arnés")}
         </button>
       </div>
     );
@@ -1074,56 +1169,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 <span className="runtime-mini-tag">{runtimeLabel}</span>
               </div>
               <div style={{ display: "flex", gap: 6 }}>
-                <select
-                  style={{ flex: 1, minWidth: 0 }}
-                  value={cfg.modelPath === NODE_BLUEPRINTS.local_model.defaultConfig.modelPath ? "" : String(cfg.modelPath ?? "")}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val === "__open_hub__") {
-                      window.dispatchEvent(new CustomEvent("loors:open-models-modal"));
-                      return;
-                    }
-                    const shortTitle = val.startsWith("cloud::")
-                      ? val.split("::").slice(1).join("/")
-                      : val.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || "Local Model (GGUF)";
-                    updateNodeTitle(node.id, shortTitle);
-                    updateNodeConfig(node.id, { modelPath: val });
-                    if (val) setActiveModelPath(val);
-                  }}
-                >
-                  <option value="">{L("Select local or API model...", "Seleccionar modelo local o API...")}</option>
-                  {cloudProviders
-                    .filter((p) => p.enabled && p.models.length > 0)
-                    .map((p) => (
-                      <optgroup key={p.id} label={`API · ${p.name}`}>
-                        {p.models.map((mid) => {
-                          const uri = `cloud::${p.id}::${mid}`;
-                          return (
-                            <option key={uri} value={uri}>
-                              {mid} ({p.name.split(" ")[0]})
-                            </option>
-                          );
-                        })}
-                      </optgroup>
-                    ))}
-                  {(scannedModels ?? []).map((m) => (
-                    <option key={m.path} value={m.path}>
-                      {m.name} ({(m.size_mb / 1024).toFixed(1)} GB)
-                    </option>
-                  ))}
-                  {String(cfg.modelPath ?? "").trim() &&
-                    !(scannedModels ?? []).some((m) => m.path === String(cfg.modelPath ?? "")) &&
-                    !cloudProviders.some((p) =>
-                      p.enabled && p.models.some((mid) => `cloud::${p.id}::${mid}` === String(cfg.modelPath ?? ""))
-                    ) && (
-                      <option value={String(cfg.modelPath ?? "")}>
-                        {String(cfg.modelPath ?? "").startsWith("cloud::")
-                          ? String(cfg.modelPath ?? "").split("::").slice(1).join("/")
-                          : String(cfg.modelPath ?? "").split(/[\\/]/).pop()}
-                      </option>
-                    )}
-                  <option value="__open_hub__">{L("Browse models or configure an API…", "Explorar modelos o configurar una API…")}</option>
-                </select>
+                {renderModelSelect(node)}
                 <button
                   type="button"
                   className="btn-secondary"
