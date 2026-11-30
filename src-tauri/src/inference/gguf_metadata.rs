@@ -20,6 +20,7 @@ pub(super) struct GgufMetadata {
     pub expert_used_count: Option<u64>,
     pub expert_feed_forward_length: Option<u64>,
     pub routed_expert_storage_by_layer: Option<HashMap<u64, u64>>,
+    expert_groups: Option<HashMap<u64, (u8, u64)>>,
     pub split_no: Option<u64>,
     pub split_count: Option<u64>,
     pub embedding_length: Option<u64>,
@@ -122,7 +123,7 @@ fn tensor_storage_checks_quantization_and_dimensions() {
 
 // Optional descriptor scan. Unknown expert formats invalidate the estimate,
  // but do not prevent ordinary metadata discovery.
-fn read_expert_descriptors(header: &mut Header, count: u64, experts: u64, embedding: u64, hidden: u64, blocks: u64, alignment: u64, file_len: u64) -> Option<HashMap<u64, u64>> {
+fn read_expert_descriptors(header: &mut Header, count: u64, experts: u64, embedding: u64, hidden: u64, blocks: u64, alignment: u64, file_len: u64) -> Option<HashMap<u64, (u8, u64)>> {
     if count == 0 || count > 262_144 { return None; }
     let mut layers = HashMap::<u64, u64>::new();
     let mut names = std::collections::HashSet::new();
@@ -173,8 +174,27 @@ fn read_expert_descriptors(header: &mut Header, count: u64, experts: u64, embedd
         previous_end = end;
     }
     // A layer must contain gate/up/down or fused gate-up plus down.
-    if masks.values().any(|mask| !matches!(*mask, 7 | 12)) { return None; }
-    (!layers.is_empty()).then_some(layers)
+    Some(layers.into_iter().map(|(layer, bytes)| (layer, (masks[&layer], bytes))).collect())
+}
+
+fn complete_expert_groups(groups: &HashMap<u64, (u8, u64)>) -> Option<HashMap<u64, u64>> {
+    if groups.is_empty() || groups.values().any(|(mask, _)| !matches!(*mask, 7 | 12)) { return None; }
+    Some(groups.iter().map(|(&layer, &(_, bytes))| (layer, bytes)).collect())
+}
+
+pub(super) fn aggregate_expert_storage(path: &Path) -> Option<HashMap<u64, u64>> {
+    let paths = validated_expert_shards(path)?;
+    let mut combined = HashMap::<u64, (u8, u64)>::new();
+    for shard in paths {
+        let metadata = read_metadata_inner(&shard, true)?;
+        for (layer, (mask, bytes)) in metadata.expert_groups? {
+            let entry = combined.entry(layer).or_default();
+            if entry.0 & mask != 0 { return None; }
+            entry.0 |= mask;
+            entry.1 = entry.1.checked_add(bytes)?;
+        }
+    }
+    complete_expert_groups(&combined)
 }
 
 fn scalar_width(ty: u32) -> Option<u64> {
@@ -232,6 +252,10 @@ pub(super) fn validated_expert_shards(path: &Path) -> Option<Vec<std::path::Path
 }
 
 pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
+    read_metadata_inner(path, false)
+}
+
+fn read_metadata_inner(path: &Path, allow_partial: bool) -> Option<GgufMetadata> {
     let file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     let mut header = Header { reader: BufReader::new(file), remaining: len.min(MAX_HEADER) };
@@ -330,16 +354,18 @@ pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
     })();
     let split_no = values.get("split.no").copied();
     let split_count = values.get("split.count").copied();
-    let routed_expert_storage_by_layer = (|| {
+    let expert_groups = (|| {
         // Do not mistake a single shard for a complete model.
-        if seen.contains("split.no") || seen.contains("split.count") {
+        if !allow_partial && (seen.contains("split.no") || seen.contains("split.count")) {
             if split_no != Some(0) || split_count != Some(1) { return None; }
         }
         if !matches!(architecture.as_str(), "qwen2moe" | "qwen3moe" | "qwen35moe") { return None; }
         read_expert_descriptors(&mut header, tensor_count, get("expert_count")?,
             get("embedding_length")?, get("expert_feed_forward_length")?, get("block_count")?, alignment?, len)
     })();
+    let routed_expert_storage_by_layer = expert_groups.as_ref().and_then(complete_expert_groups);
     Some(GgufMetadata {
+        expert_groups,
         routed_expert_storage_by_layer,
         split_no,
         split_count,
