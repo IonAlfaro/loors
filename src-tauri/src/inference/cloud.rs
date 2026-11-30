@@ -311,6 +311,11 @@ fn macos_keychain(reference: &str, secret: Option<&str>) -> Result<String, Strin
 
 #[cfg(target_os = "linux")]
 fn linux_secret_service(reference: &str, secret: Option<&str>) -> Result<String, String> {
+    linux_secret_service_operation(reference, secret, false)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_secret_service_operation(reference: &str, secret: Option<&str>, remove: bool) -> Result<String, String> {
     let (binding, nonce) = keyring_reference_parts(reference).ok_or("Invalid native credential reference")?;
     let binary = ["/usr/bin/secret-tool", "/bin/secret-tool"].into_iter()
         .find(|p| Path::new(p).is_file()).ok_or("Native credentials require libsecret secret-tool and a running Secret Service")?;
@@ -326,14 +331,15 @@ fn linux_secret_service(reference: &str, secret: Option<&str>) -> Result<String,
             for name in ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "HOME", "LANG", "DISPLAY", "WAYLAND_DISPLAY"] {
                 if let Some(value) = std::env::var_os(name) { cmd.env(name, value); }
             }
-            if secret.is_some() {
+            if remove { cmd.arg("clear"); }
+            else if secret.is_some() {
                 cmd.args(["store", "--label=Loors cloud provider"]);
             } else { cmd.arg("lookup"); }
             cmd.args(["application", "loors", "provider-binding", &binding, "credential-id", &nonce]);
             let output = crate::tools::commands::bounded_output_with_input(&mut cmd, 10, secret.as_deref().map(str::as_bytes)).await
                 .map_err(|_| "Secret Service unavailable or timed out")?;
             if !output.status.success() { return Err("Secret Service rejected credential operation"); }
-            if secret.is_some() { return Ok(String::new()); }
+            if remove || secret.is_some() { return Ok(String::new()); }
             let text = String::from_utf8(output.stdout).map_err(|_| "Invalid native credential encoding")?;
             let text = text.trim_end_matches(['\r', '\n']);
             if !valid_native_secret(text) { return Err("Invalid native credential"); }
@@ -395,6 +401,68 @@ fn windows_credential_manager(reference: &str, secret: Option<&str>) -> Result<S
 fn valid_native_secret(secret: &str) -> bool {
     !secret.is_empty() && secret.len() <= 4096
         && secret.bytes().all(|b| (0x21..=0x7e).contains(&b))
+}
+
+fn remove_native_credential(reference: &str) -> Result<(), String> {
+    let (_binding, _nonce) = keyring_reference_parts(reference).ok_or("Invalid native credential reference")?;
+    #[cfg(target_os = "linux")]
+    { linux_secret_service_operation(reference, None, true).map(|_| ()) }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
+        use windows_sys::Win32::Foundation::{GetLastError, ERROR_NOT_FOUND};
+        let target: Vec<u16> = format!("Loors/cloud/v1/{_binding}/{_nonce}").encode_utf16().chain(Some(0)).collect();
+        if unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) } != 0
+            || unsafe { GetLastError() } == ERROR_NOT_FOUND {
+            Ok(())
+        } else { Err("Windows credential removal failed".into()) }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use security_framework::passwords::delete_generic_password;
+        let account = format!("{_binding}/{_nonce}");
+        match delete_generic_password("dev.loors.studio.cloud.v1", &account) {
+            Ok(()) => Ok(()),
+            Err(e) if e.code() == -25300 => Ok(()), // errSecItemNotFound
+            Err(_) => Err("macOS credential removal failed".into()),
+        }
+    }
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+    { Err("Native credential removal unsupported".into()) }
+}
+
+fn native_references(providers: &[CloudProviderConfig]) -> std::collections::HashSet<String> {
+    providers.iter().filter_map(|p| {
+        let reference = &p.api_key_store;
+        let (binding, _) = keyring_reference_parts(reference)?;
+        (binding == provider_credential_binding(p)).then(|| reference.clone())
+    }).collect()
+}
+
+// Newly allocated credentials are discarded on ordinary save failures. Never
+// remove old entries until the replacement config is successfully published.
+#[derive(Default)]
+struct NativeCredentialTransaction {
+    created: Vec<String>,
+    committed: bool,
+}
+impl NativeCredentialTransaction {
+    fn store(&mut self, provider: &CloudProviderConfig, secret: &str) -> Result<String, String> {
+        let reference = store_native_credential(provider, secret)?;
+        self.created.push(reference.clone());
+        Ok(reference)
+    }
+}
+impl Drop for NativeCredentialTransaction {
+    fn drop(&mut self) {
+        if !self.committed {
+            for reference in &self.created {
+                if remove_native_credential(reference).is_err() {
+                    eprintln!("Loors: unable to clean up a newly allocated credential");
+                }
+            }
+        }
+    }
 }
 
 fn store_native_credential(provider: &CloudProviderConfig, secret: &str) -> Result<String, String> {
@@ -467,6 +535,10 @@ fn save_cloud_providers_unlocked(path: &Path, providers: &[CloudProviderConfig])
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
         Err(e) => return Err(e.to_string()),
     }
+    let old_references = read_provider_config(path).ok()
+        .and_then(|raw| serde_json::from_str::<Vec<CloudProviderConfig>>(&raw).ok())
+        .map(|old| native_references(&old)).unwrap_or_default();
+    let mut transaction = NativeCredentialTransaction::default();
     // Never persist a literal secret alongside an explicit secure reference.
     let mut sanitized = providers.to_vec();
     for provider in &mut sanitized {
@@ -481,14 +553,14 @@ fn save_cloud_providers_unlocked(path: &Path, providers: &[CloudProviderConfig])
             }
             // New literal key gets a new identifier; the old configuration
             // remains usable if writing the replacement JSON fails.
-            provider.api_key_store = store_native_credential(provider, &provider.api_key)?;
+            provider.api_key_store = transaction.store(provider, &provider.api_key)?;
             provider.api_key_is_ref = true;
             provider.api_key.clear();
             continue;
         }
         if !provider.api_key.is_empty()
             && !provider.api_key_is_ref && !is_secure_ref(&provider.api_key, true) {
-            provider.api_key_store = store_native_credential(provider, &provider.api_key)?;
+            provider.api_key_store = transaction.store(provider, &provider.api_key)?;
             provider.api_key_is_ref = true;
             provider.api_key.clear();
             continue;
@@ -524,6 +596,18 @@ fn save_cloud_providers_unlocked(path: &Path, providers: &[CloudProviderConfig])
     temp.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
     temp.as_file().sync_all().map_err(|e| e.to_string())?;
     temp.persist(path).map_err(|e| e.to_string())?;
+    transaction.committed = true;
+    // Configuration is committed. Cleanup failure must not report the save
+    // itself as failed, or the UI may retry with now-invalid retained markers.
+    let active = native_references(&sanitized);
+    // Keep this cleanup confined to the actual application configuration.
+    if path == providers_config_path() {
+        for obsolete in old_references.difference(&active) {
+            if remove_native_credential(obsolete).is_err() {
+                eprintln!("Loors: obsolete credential could not be removed from the system store");
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1499,6 +1583,20 @@ mod credential_persistence_tests {
         restore_public_provider(&mut edited, &[old]).unwrap();
         assert!(edited.api_key_store.is_empty());
         assert!(!edited.api_key_is_ref);
+    }
+
+    #[test]
+    fn native_reference_cleanup_only_considers_matching_provider_bindings() {
+        let mut provider = default_providers().remove(0);
+        let reference = format!("keyring:loors-v1:{}:{}", provider_credential_binding(&provider), "a".repeat(32));
+        provider.api_key_store = reference.clone();
+        let old = native_references(&[provider.clone()]);
+        assert!(old.contains(&reference));
+        let current = native_references(&[provider.clone(), provider.clone()]);
+        assert_eq!(old.difference(&current).count(), 0);
+        provider.base_url = "https://different.example/v1".into();
+        assert!(native_references(&[provider]).is_empty());
+        assert_eq!(old.difference(&native_references(&[])).count(), 1);
     }
 
     #[test]
