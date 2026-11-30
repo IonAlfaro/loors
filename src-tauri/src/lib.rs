@@ -362,10 +362,13 @@ fn collect_gguf(
         return;
     };
     for entry in entries.flatten() {
+        if out.len() >= 100 { break; }
+        let Ok(kind) = entry.file_type() else { continue; };
+        if kind.is_symlink() { continue; }
         let path = entry.path();
-        if path.is_dir() {
+        if kind.is_dir() {
             collect_gguf(&path, out, seen_files, depth + 1);
-        } else if path
+        } else if kind.is_file() && path
             .extension()
             .and_then(|e| e.to_str())
             .map(|e| e.eq_ignore_ascii_case("gguf"))
@@ -384,9 +387,12 @@ fn collect_gguf(
                 let mut complete = true;
                 for shard in 1..=count {
                     let sibling = dir.join(format!("{prefix}-{shard:05}-of-{count:05}.{extension}"));
-                    match fs::metadata(sibling) {
+                    match fs::symlink_metadata(sibling) {
                         Ok(meta) if meta.is_file() && meta.len() > 0 => {
-                            total = total.saturating_add(meta.len());
+                            match total.checked_add(meta.len()) {
+                                Some(value) => total = value,
+                                None => { complete = false; break; }
+                            }
                         }
                         _ => { complete = false; break; }
                     }
@@ -395,7 +401,7 @@ fn collect_gguf(
                 total
             } else {
                 match entry.metadata() {
-                    Ok(meta) if meta.len() > 0 => meta.len(),
+                    Ok(meta) if meta.is_file() && meta.len() > 0 => meta.len(),
                     _ => continue,
                 }
             };
