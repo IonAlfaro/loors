@@ -1051,9 +1051,9 @@ async fn run_single_swarm_agent_turn(
                 }
                 _ => {
                     emit_status("working", &format!("Paso {step}: {tool_name}"));
-                    let mut res = tools::execute_tool_cancellable(
+                    let mut res = tools::execute_tool_result_cancellable(
                         workspace, tool_name, &args, Some(cancel),
-                    ).await;
+                    ).await.into_model_message();
                     if res.len() > 8000 {
                         let end = res.floor_char_boundary(8000);
                         res = format!("{}\n... [truncado]", &res[..end]);

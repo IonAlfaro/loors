@@ -8993,16 +8993,21 @@ mod windows_job_tests {
 
 /// Execute a host command with bounded output and time. This is not a sandbox.
 pub async fn execute_command(workspace: &str, args: &Value) -> String {
+    execute_command_result(workspace, args).await.into_message()
+}
+
+pub(super) async fn execute_command_result(workspace: &str, args: &Value) -> super::ToolResult {
+    use super::ToolResult;
     let Some(cmd_str) = args.get("command").and_then(|v| v.as_str()) else {
-        return "Error: missing command".to_string();
+        return ToolResult::failed("Error: missing command");
     };
     let workspace_dir = match workspace_root(workspace).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {
         Ok(p) if p.is_dir() => p,
-        _ => return "Error: invalid workspace directory".to_string(),
+        _ => return ToolResult::failed("Error: invalid workspace directory"),
     };
     let cmd = match shell_command(&workspace_dir, cmd_str) {
         Ok(cmd) => cmd,
-        Err(e) => return format!("Error: {e}"),
+        Err(e) => return ToolResult::failed(format!("Error: {e}")),
     };
     #[cfg(target_os = "linux")]
     let _scope = LinuxScopeGuard::for_command(&cmd);
@@ -9011,10 +9016,10 @@ pub async fn execute_command(workspace: &str, args: &Value) -> String {
     #[cfg(windows)]
     {
         return match windows_appcontainer::host_shell_output(&cmd, timeout, limit).await {
-            Ok(out) => format!("exit_code: {}\nstdout:\n{}\nstderr:\n{}", out.status.code().unwrap_or(-1),
-                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
-            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => "Error: timeout executing command".into(),
-            Err(error) => format!("Error executing command: {error}"),
+            Ok(out) => ToolResult::command(out.status.code(), format!("exit_code: {}\nstdout:\n{}\nstderr:\n{}", out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))),
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => ToolResult::timeout("Error: timeout executing command"),
+            Err(error) => ToolResult::failed(format!("Error executing command: {error}")),
         };
     }
     #[cfg(not(windows))]
@@ -9029,7 +9034,7 @@ pub async fn execute_command(workspace: &str, args: &Value) -> String {
     let spawned = cmd.spawn();
     let mut child = match spawned {
         Ok(child) => child,
-        Err(e) => return format!("Error executing command: {e}"),
+        Err(e) => return ToolResult::failed(format!("Error executing command: {e}")),
     };
     #[cfg(unix)]
     let mut group = ProcessGroupGuard(child.id());
@@ -9042,15 +9047,15 @@ pub async fn execute_command(workspace: &str, args: &Value) -> String {
         Ok(Ok((status, stdout, stderr))) => {
             #[cfg(unix)]
             { group.0 = None; }
-            format!("exit_code: {}\nstdout:\n{stdout}\nstderr:\n{stderr}", status.code().unwrap_or(-1))
+            ToolResult::command(status.code(), format!("exit_code: {}\nstdout:\n{stdout}\nstderr:\n{stderr}", status.code().unwrap_or(-1)))
         },
         Ok(Err(e)) => {
             let _ = child.kill().await;
-            format!("Error executing command: {e}")
+            ToolResult::failed(format!("Error executing command: {e}"))
         }
         Err(_) => {
             let _ = child.kill().await;
-            "Error: timeout executing command".to_string()
+            ToolResult::timeout("Error: timeout executing command")
         }
     }
     }

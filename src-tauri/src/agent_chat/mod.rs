@@ -3537,9 +3537,10 @@ where
                                 preview,
                             });
 
+                            let mut permission_timed_out = false;
                             let response = tokio::select! {
                                 res = rx => res.ok(),
-                                _ = tokio::time::sleep(Duration::from_secs(300)) => None,
+                                _ = tokio::time::sleep(Duration::from_secs(300)) => { permission_timed_out = true; None },
                                 _ = async {
                                     while !cancel.load(Ordering::SeqCst) {
                                         tokio::time::sleep(Duration::from_millis(90)).await;
@@ -3562,8 +3563,11 @@ where
 
                             if !decision.approved || cancel.load(Ordering::SeqCst) {
                                 denied = true;
-                                record.status = "denied".to_string();
-                                tool_output = if cancel.load(Ordering::SeqCst) {
+                                record.status = if cancel.load(Ordering::SeqCst) { "cancelled" }
+                                    else if permission_timed_out { "timeout" } else { "denied" }.into();
+                                tool_output = if permission_timed_out && record.status == "timeout" {
+                                    "Permission request timed out; tool was not executed.".into()
+                                } else if cancel.load(Ordering::SeqCst) {
                                     "Cancelado por el usuario mientras esperaba aprobaciÃ³n.".to_string()
                                 } else {
                                     format!(
@@ -3676,6 +3680,7 @@ where
                 record.task_id.hash(&mut hash);
                 record.name.hash(&mut hash);
                 record.args_json.hash(&mut hash);
+                record.status.hash(&mut hash);
                 tool_output.hash(&mut hash);
                 let count = observed_results.entry(hash.finish()).or_default();
                 *count += 1;
@@ -3718,6 +3723,7 @@ where
             session.updated_at = now_epoch_secs();
             save_session_in(&dir, &mut session)?;
 
+            let model_tool_status = record.status.clone();
             emit(AgentChatEvent::ToolFinished {
                 session_id: session.id.clone(),
                 message_id: assistant_msg_id.clone(),
@@ -3734,7 +3740,7 @@ where
             }
             llm_messages.push(ChatMessage {
                 role: "tool".to_string(),
-                content: Some(tool_message),
+                content: Some(format!("[Tool status: {model_tool_status}]\n{tool_message}")),
                 tool_calls: None,
                 tool_call_id: Some(call_id),
                 image_paths: Vec::new(),
@@ -3950,9 +3956,11 @@ where
         };
 
         if cancel.load(Ordering::SeqCst) {
+            record.status = "cancelled".into();
             return "User cancelled while answering question.".to_string();
         }
         if decision.answers.is_empty() {
+            record.status = "cancelled".into();
             return format!("User dismissed question: '{question}'.");
         }
         return format!("User answered '{}': {}", question, decision.answers.join(", "));
@@ -4600,7 +4608,7 @@ async fn run_subagent_loop(
             let out = run_single_tool(workspace, &tc.function.name, &parsed, &mut dummy, rag_index, cancel).await;
             messages.push(ChatMessage {
                 role: "tool".to_string(),
-                content: Some(truncate_chars(&out, 4500)),
+                content: Some(format!("[Tool status: {}]\n{}", if dummy.status == "running" { "success" } else { &dummy.status }, truncate_chars(&out, 4500))),
                 tool_calls: None,
                 tool_call_id: Some(tc.id),
                 image_paths: Vec::new(),
@@ -4989,7 +4997,7 @@ async fn run_single_tool(
             ("edit", old, new)
         } else { ("delete", "", "") };
         if cancel.load(Ordering::SeqCst) {
-            record.status = "error".into();
+            record.status = "cancelled".into();
             return "Error: mutation cancelled before execution".into();
         }
         record.file_path = Some(rel.to_owned());
@@ -5031,20 +5039,10 @@ async fn run_single_tool(
         }
     }
 
-    let out = match execute_tool_result_cancellable(workspace, name, parsed_args, Some(cancel)).await {
-        Ok(output) => output,
-        Err(message) => {
-            record.status = "error".into();
-            message
-        }
-    };
-
-    // The command runner returns a trusted exit-code header before stdout/stderr.
-    // Missing headers (spawn errors, cancellation) are not successful checks.
-    if name == "run_cmd" && command_exit_code(&out) != Some(0) {
-        record.status = "error".into();
-    }
-    if matches!(name, "create_excel" | "create_csv" | "create_word" | "create_pdf") {
+    let result = execute_tool_result_cancellable(workspace, name, parsed_args, Some(cancel)).await;
+    record.status = result.status.record_status().into();
+    let out = result.into_message();
+    if record.status == "success" && matches!(name, "create_excel" | "create_csv" | "create_word" | "create_pdf") {
         match serde_json::from_str::<Value>(&out).ok()
             .and_then(|result| result.get("path").and_then(Value::as_str).map(str::to_owned))
         {
@@ -5065,8 +5063,8 @@ async fn run_single_tool(
             "delete_file" => out == format!("Archivo '{rel}' eliminado."),
             _ => false,
         });
-        if !success { record.status = "error".into(); }
-        if success && record.status != "error" {
+        if !success && record.status == "success" { record.status = "error".into(); }
+        if success && record.status == "success" {
             if let (Some(abs), Some(rel)) = (captured_abs, record.file_path.as_deref()) {
                 // Compute the expected result from the requested change, not from
                 // whatever a concurrent writer happens to leave on disk.
@@ -5093,7 +5091,7 @@ async fn run_single_tool(
             }
         }
         #[cfg(target_os = "linux")]
-        if success && record.status != "error" && name == "write_file"
+        if success && record.status == "success" && name == "write_file"
             && crate::tools::commands::isolated_tools_required() {
             if let (Some(rel), Some(content)) = (record.file_path.as_deref(), parsed_args.get("content").and_then(Value::as_str)) {
                 if out == format!("Archivo '{rel}' creado ({} bytes).", content.len()) {
@@ -5113,7 +5111,7 @@ async fn run_single_tool(
         }
     }
 
-    if name == "browser_action" {
+    if name == "browser_action" && record.status == "success" {
         if let Ok(val) = serde_json::from_str::<Value>(&out) {
             if let Some(shot) = val.get("screenshot").and_then(|v| v.as_str()) {
                 record.screenshot_path = Some(shot.to_string());

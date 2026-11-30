@@ -47,96 +47,55 @@ pub struct ToolResult {
     pub duration_ms: u64,
 }
 
+impl ToolStatus {
+    pub fn record_status(&self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Failed => "error",
+            Self::Denied => "denied",
+            Self::Cancelled => "cancelled",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
 impl ToolResult {
-    /// Crea un resultado de éxito con la salida especificada.
     pub fn success(output: impl Into<String>) -> Self {
-        Self {
-            status: ToolStatus::Success,
-            output: output.into(),
-            error: None,
-            exit_code: Some(0),
-            duration_ms: 0,
-        }
+        Self { status: ToolStatus::Success, output: output.into(), error: None, exit_code: None, duration_ms: 0 }
     }
 
-    /// Crea un resultado de fallo con el mensaje de error.
-    pub fn failed(error: impl Into<String>) -> Self {
-        Self {
-            status: ToolStatus::Failed,
-            output: String::new(),
-            error: Some(error.into()),
-            exit_code: Some(1),
-            duration_ms: 0,
-        }
+    fn failure(status: ToolStatus, message: impl Into<String>) -> Self {
+        Self { status, output: String::new(), error: Some(message.into()), exit_code: None, duration_ms: 0 }
     }
 
-    /// Crea un resultado denegado por políticas de permisos.
-    pub fn denied(reason: impl Into<String>) -> Self {
-        Self {
-            status: ToolStatus::Denied,
-            output: String::new(),
-            error: Some(reason.into()),
-            exit_code: Some(126),
-            duration_ms: 0,
+    pub fn failed(error: impl Into<String>) -> Self { Self::failure(ToolStatus::Failed, error) }
+    pub fn denied(reason: impl Into<String>) -> Self { Self::failure(ToolStatus::Denied, reason) }
+    pub fn cancelled(reason: impl Into<String>) -> Self { Self::failure(ToolStatus::Cancelled, reason) }
+    pub fn timeout(reason: impl Into<String>) -> Self { Self::failure(ToolStatus::Timeout, reason) }
+
+    pub fn command(exit_code: Option<i32>, output: String) -> Self {
+        let mut result = Self::success(output);
+        result.exit_code = exit_code;
+        if exit_code != Some(0) {
+            result.status = ToolStatus::Failed;
+            result.error = Some("Command did not exit successfully".into());
         }
+        result
     }
 
-    /// Crea un resultado cancelado.
-    pub fn cancelled() -> Self {
-        Self {
-            status: ToolStatus::Cancelled,
-            output: String::new(),
-            error: Some("Operación cancelada".to_string()),
-            exit_code: Some(128),
-            duration_ms: 0,
-        }
+    pub fn elapsed(mut self, start: Instant) -> Self {
+        self.duration_ms = start.elapsed().as_millis() as u64;
+        self
     }
 
-    /// Crea un resultado con timeout excedido.
-    pub fn timeout() -> Self {
-        Self {
-            status: ToolStatus::Timeout,
-            output: String::new(),
-            error: Some("Tiempo de espera excedido".to_string()),
-            exit_code: Some(-1),
-            duration_ms: 0,
-        }
+    pub fn into_message(self) -> String {
+        if self.output.is_empty() { self.error.unwrap_or_default() } else { self.output }
     }
 
-    /// Convierte el resultado a una cadena JSON estructurada.
-    pub fn to_json(&self) -> Value {
-        json!({
-            "status": match self.status {
-                ToolStatus::Success => "success",
-                ToolStatus::Failed => "failed",
-                ToolStatus::Denied => "denied",
-                ToolStatus::Cancelled => "cancelled",
-                ToolStatus::Timeout => "timeout",
-            },
-            "output": self.output,
-            "error": self.error,
-            "exit_code": self.exit_code,
-            "duration_ms": self.duration_ms,
-        })
-    }
-
-    /// Convierte el resultado a una cadena legible por el agente.
-    pub fn to_string(&self) -> String {
-        let status_str = match self.status {
-            ToolStatus::Success => "OK",
-            ToolStatus::Failed => "ERROR",
-            ToolStatus::Denied => "DENIED",
-            ToolStatus::Cancelled => "CANCELLED",
-            ToolStatus::Timeout => "TIMEOUT",
-        };
-        
-        if let Some(ref err) = self.error {
-            format!("[{status_str}] {err}")
-        } else if self.output.is_empty() {
-            format!("[{status_str}] (sin salida)")
-        } else {
-            format!("[{status_str}]\n{}", self.output)
-        }
+    pub fn into_model_message(self) -> String {
+        let status = self.status.record_status();
+        let body = self.into_message();
+        format!("[Tool status: {status}]\n{body}")
     }
 }
 
@@ -871,8 +830,7 @@ pub async fn execute_tool_cancellable(
     args: &Value,
     cancel: Option<&Arc<AtomicBool>>,
 ) -> String {
-    execute_tool_result_cancellable(workspace, name, args, cancel).await
-        .unwrap_or_else(|message| message)
+    execute_tool_result_cancellable(workspace, name, args, cancel).await.into_message()
 }
 
 fn validate_tool_input(name: &str, args: &Value) -> Result<(), String> {
@@ -940,30 +898,64 @@ pub(crate) async fn execute_tool_result_cancellable(
     name: &str,
     args: &Value,
     cancel: Option<&Arc<AtomicBool>>,
-) -> Result<String, String> {
-    enforce_isolated_dispatch(name)?;
-    if commands::isolated_tools_required() { workspace_root(workspace)?; }
-    validate_tool_input(name, args)?;
-    let execute = async {
-        if name == "read_file" {
-            read_file_result(workspace, args).await
-        } else {
-            Ok(execute_tool(workspace, name, args).await)
-        }
-    };
-    let Some(flag) = cancel else {
-        return execute.await;
-    };
-    if flag.load(Ordering::SeqCst) {
-        return Err(format!("Herramienta '{name}' cancelada por el usuario."));
+) -> ToolResult {
+    let start = Instant::now();
+    if let Err(error) = enforce_isolated_dispatch(name) {
+        return ToolResult::denied(format!("Error: {error}")).elapsed(start);
     }
-    tokio::select! {
-        res = execute => res,
-        _ = async {
-            while !flag.load(Ordering::SeqCst) {
-                tokio::time::sleep(std::time::Duration::from_millis(90)).await;
-            }
-        } => Err(format!("Herramienta '{name}' cancelada por el usuario."))
+    if commands::isolated_tools_required() {
+        if let Err(error) = workspace_root(workspace) {
+            return ToolResult::denied(format!("Error: {error}")).elapsed(start);
+        }
+    }
+    if let Err(error) = validate_tool_input(name, args) {
+        return ToolResult::failed(format!("Error: {error}")).elapsed(start);
+    }
+    let execute = execute_tool_typed(workspace, name, args);
+    let result = if let Some(flag) = cancel {
+        if flag.load(Ordering::SeqCst) {
+            return ToolResult::cancelled(format!("Herramienta '{name}' cancelada por el usuario.")).elapsed(start);
+        }
+        tokio::select! {
+            biased;
+            res = execute => res,
+            _ = async {
+                while !flag.load(Ordering::SeqCst) {
+                    tokio::time::sleep(std::time::Duration::from_millis(90)).await;
+                }
+            } => ToolResult::cancelled(format!("Herramienta '{name}' cancelada; comprueba el estado antes de reintentar.")),
+        }
+    } else { execute.await };
+    result.elapsed(start)
+}
+
+fn typed_read(result: Result<String, String>) -> ToolResult {
+    match result {
+        Ok(output) => ToolResult::success(output),
+        Err(error) if error.starts_with("Ruta rechazada:") => ToolResult::denied(error),
+        Err(error) => ToolResult::failed(error),
+    }
+}
+
+fn typed_json_result(output: String, success_key: &str) -> ToolResult {
+    let success = serde_json::from_str::<Value>(&output).ok().is_some_and(|value| {
+        if success_key == "ok" { value.get("ok").and_then(Value::as_bool) == Some(true) }
+        else { value.get(success_key).and_then(Value::as_str).is_some_and(|path| !path.is_empty()) }
+    });
+    if success { ToolResult::success(output) }
+    else { ToolResult::failed(output) }
+}
+
+async fn execute_tool_typed(workspace: &str, name: &str, args: &Value) -> ToolResult {
+    match name {
+        "read_file" => typed_read(read_file_result(workspace, args).await),
+        "run_cmd" => commands::execute_command_result(workspace, args).await,
+        "create_excel" | "create_csv" | "create_word" | "create_pdf" =>
+            typed_json_result(execute_tool(workspace, name, args).await, "path"),
+        "browser_action" => typed_json_result(execute_tool(workspace, name, args).await, "ok"),
+        // Remaining legacy implementations are migrated individually. Their
+        // text results cannot establish verified success for arbitrary payloads.
+        _ => string_to_tool_result(execute_tool(workspace, name, args).await, Instant::now()),
     }
 }
 
@@ -2922,13 +2914,12 @@ mod tests {
         let workspace = root.path().to_str().unwrap();
         fs::write(root.path().join("empty.txt"), "").unwrap();
         let missing = json!({"path": "missing.txt"});
-        let error = execute_tool_result_cancellable(workspace, "read_file", &missing, None)
-            .await.unwrap_err();
-        assert_eq!(execute_tool(workspace, "read_file", &missing).await, error);
-        assert_eq!(
-            execute_tool_result_cancellable(workspace, "read_file", &json!({"path": "empty.txt"}), None).await,
-            Ok(String::new())
-        );
+        let error = execute_tool_result_cancellable(workspace, "read_file", &missing, None).await;
+        assert_eq!(error.status, ToolStatus::Failed);
+        assert_eq!(execute_tool(workspace, "read_file", &missing).await, error.into_message());
+        let empty = execute_tool_result_cancellable(workspace, "read_file", &json!({"path": "empty.txt"}), None).await;
+        assert_eq!(empty.status, ToolStatus::Success);
+        assert!(empty.output.is_empty());
     }
 
     #[tokio::test]
