@@ -258,6 +258,55 @@ fn linux_secret_service(reference: &str, secret: Option<&str>) -> Result<String,
         .join().map_err(|_| "Credential worker failed".to_string())?
 }
 
+#[cfg(windows)]
+fn windows_credential_manager(reference: &str, secret: Option<&str>) -> Result<String, String> {
+    use windows_sys::Win32::Security::Credentials::{
+        CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_TYPE_GENERIC,
+        CRED_PERSIST_LOCAL_MACHINE, CRED_MAX_CREDENTIAL_BLOB_SIZE,
+    };
+    let (binding, nonce) = keyring_reference_parts(reference).ok_or("Invalid native credential reference")?;
+    let mut target: Vec<u16> = format!("Loors/cloud/v1/{binding}/{nonce}").encode_utf16().chain(Some(0)).collect();
+    if let Some(secret) = secret {
+        if !valid_native_secret(secret) || secret.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
+            return Err("API key exceeds Windows Credential Manager limits".into());
+        }
+        let mut username: Vec<u16> = "Loors".encode_utf16().chain(Some(0)).collect();
+        let mut blob = secret.as_bytes().to_vec();
+        let mut credential: CREDENTIALW = unsafe { std::mem::zeroed() };
+        credential.Type = CRED_TYPE_GENERIC;
+        credential.TargetName = target.as_mut_ptr();
+        credential.UserName = username.as_mut_ptr();
+        credential.CredentialBlobSize = blob.len() as u32;
+        credential.CredentialBlob = blob.as_mut_ptr();
+        credential.Persist = CRED_PERSIST_LOCAL_MACHINE;
+        // All pointers refer to buffers alive until CredWriteW returns.
+        let ok = unsafe { CredWriteW(&credential, 0) };
+        for byte in &mut blob { unsafe { std::ptr::write_volatile(byte, 0) }; }
+        if ok == 0 { return Err("Windows Credential Manager rejected credential storage".into()); }
+        return Ok(String::new());
+    }
+    let mut raw: *mut CREDENTIALW = std::ptr::null_mut();
+    if unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut raw) } == 0 || raw.is_null() {
+        return Err("Windows Credential Manager credential unavailable".into());
+    }
+    struct CredentialGuard(*mut CREDENTIALW);
+    impl Drop for CredentialGuard {
+        fn drop(&mut self) { unsafe { CredFree(self.0.cast()) }; }
+    }
+    let guard = CredentialGuard(raw);
+    // The OS owns the returned allocation; keep it alive until the bytes are copied.
+    let credential = unsafe { &*guard.0 };
+    let len = credential.CredentialBlobSize as usize;
+    if credential.Type != CRED_TYPE_GENERIC || len == 0
+        || len > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize || credential.CredentialBlob.is_null() {
+        return Err("Invalid native credential blob".into());
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(credential.CredentialBlob, len) };
+    let text = std::str::from_utf8(bytes).map_err(|_| "Invalid native credential encoding")?;
+    if !valid_native_secret(text) { return Err("Invalid native credential".into()); }
+    Ok(text.to_owned())
+}
+
 fn valid_native_secret(secret: &str) -> bool {
     !secret.is_empty() && secret.len() <= 4096
         && secret.bytes().all(|b| (0x21..=0x7e).contains(&b))
@@ -277,7 +326,15 @@ fn store_native_credential(provider: &CloudProviderConfig, secret: &str) -> Resu
         }
         Ok(reference)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        windows_credential_manager(&reference, Some(secret))?;
+        if windows_credential_manager(&reference, None)? != secret {
+            return Err("Native credential verification failed".into());
+        }
+        Ok(reference)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     { let _ = reference; Err("Native credential storage is not yet supported on this platform".into()) }
 }
 
@@ -288,7 +345,9 @@ fn resolve_provider_api_key(provider: &CloudProviderConfig) -> String {
         if binding != provider_credential_binding(provider) { return String::new(); }
         #[cfg(target_os = "linux")]
         { return linux_secret_service(reference, None).unwrap_or_default(); }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        { return windows_credential_manager(reference, None).unwrap_or_default(); }
+        #[cfg(not(any(target_os = "linux", windows)))]
         { return String::new(); }
     }
     resolve_api_key(&provider.api_key, provider.api_key_is_ref, &provider.api_key_store)
@@ -1311,6 +1370,15 @@ mod credential_redaction_tests {
 #[cfg(test)]
 mod credential_persistence_tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn windows_credential_manager_rejects_invalid_references_and_oversized_blobs() {
+        let provider = default_providers().remove(0);
+        let reference = format!("keyring:loors-v1:{}:{}", provider_credential_binding(&provider), "a".repeat(32));
+        assert!(windows_credential_manager("keyring:invalid", None).is_err());
+        assert!(windows_credential_manager(&reference, Some(&"x".repeat(4096))).is_err());
+    }
+
     #[test]
     fn native_reference_is_bound_to_provider_endpoint() {
         let mut provider = default_providers().remove(0);
