@@ -706,39 +706,43 @@ impl LlamaCppManager {
                         // moving weights to CPU. Prefer a smaller placement change.
                         let shared = hardware.as_ref().map_or(true, |h| h.shared_memory_likely || h.gpus.len() != 1);
                         let available_ram = hardware.as_ref().and_then(|h| h.available_ram_mb);
-                    let path = std::path::PathBuf::from(&config.model_path);
-                    let expert_storage = wait_or_cancel(async move {
-                        tokio::task::spawn_blocking(move || {
-                            super::gguf_metadata::aggregate_expert_storage(&path)
-                        }).await.ok().flatten()
-                    }, cancel).await?;
-                    let budgeted = available_ram.and_then(|ram| {
-                        super::gguf_metadata::routed_layers_within_host_budget(expert_storage.as_ref()?, ram, shared)
-                    });
-                    let modes = budgeted_moe_recovery_modes(shared, available_ram, budgeted);
-                    for mode in modes {
-                        check_load_cancel(cancel)?;
-                        let mut ignored_mtp = false;
-                        let mut retry_oom = false;
-                        let mut unsupported = false;
-                        match self.load_runtime(moe_retry_config.clone(), slots, cancel, &mut retry_oom, false, &mut ignored_mtp, mode, &mut unsupported, Some(&expert_storage)).await {
-                            Ok(port) => {
-                                if let Some(runtime) = self.active.lock().await.as_mut() {
-                                    runtime.retry_original = Some(config.clone());
+                        let path = std::path::PathBuf::from(&config.model_path);
+                        let expert_storage = wait_or_cancel(async move {
+                            tokio::task::spawn_blocking(move || {
+                                super::gguf_metadata::aggregate_expert_storage(&path)
+                            }).await.ok().flatten()
+                        }, cancel).await?;
+                        let budgeted = available_ram.and_then(|ram| {
+                            super::gguf_metadata::routed_layers_within_host_budget(expert_storage.as_ref()?, ram, shared)
+                        });
+                        let modes = budgeted_moe_recovery_modes(shared, available_ram, budgeted);
+                        if !modes.is_empty() {
+                            emit_load_progress("starting", &short_model_name(&config.model_path), Some(10),
+                                "GPU memory exhausted. Retrying with CPU expert offload.");
+                        }
+                        for mode in modes {
+                            check_load_cancel(cancel)?;
+                            let mut ignored_mtp = false;
+                            let mut retry_oom = false;
+                            let mut unsupported = false;
+                            match self.load_runtime(moe_retry_config.clone(), slots, cancel, &mut retry_oom, false, &mut ignored_mtp, mode, &mut unsupported, Some(&expert_storage)).await {
+                                Ok(port) => {
+                                    if let Some(runtime) = self.active.lock().await.as_mut() {
+                                        runtime.retry_original = Some(config.clone());
+                                    }
+                                    return Ok(port);
+                                },
+                                Err(retry_error) => {
+                                    if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
+                                        return Err("__CANCELLED__".into());
+                                    }
+                                    error = format!("{error}\nCPU expert offload retry: {retry_error}");
+                                    // Only escalate placement after another GPU OOM, or when
+                                    // the current mode is unsupported (full-only runtimes).
+                                    if !retry_oom && !unsupported { break; }
                                 }
-                                return Ok(port);
-                            },
-                            Err(retry_error) => {
-                                if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
-                                    return Err("__CANCELLED__".into());
-                                }
-                                error = format!("{error}\nCPU expert offload retry: {retry_error}");
-                                // Only escalate placement after another GPU OOM, or when
-                                // the current mode is unsupported (full-only runtimes).
-                                if !retry_oom && !unsupported { break; }
                             }
                         }
-                    }
                     }
                 }
                 Err(lock_error) => {
