@@ -269,8 +269,7 @@ fn list_active_model_downloads(
     downloads.list_active()
 }
 
-#[tauri::command]
-fn scan_local_models() -> Vec<LocalModelFile> {
+fn local_model_roots() -> Vec<PathBuf> {
     let mut candidate_roots: Vec<PathBuf> = Vec::new();
     if let Some(home) = dirs::home_dir() {
         candidate_roots.push(home.join(".lmstudio").join("models"));
@@ -280,6 +279,13 @@ fn scan_local_models() -> Vec<LocalModelFile> {
         candidate_roots.push(local.join("loors").join("models"));
     }
     candidate_roots.push(PathBuf::from("models"));
+
+    candidate_roots
+}
+
+#[tauri::command]
+fn scan_local_models() -> Vec<LocalModelFile> {
+    let candidate_roots = local_model_roots();
 
     let mut seen_roots = std::collections::HashSet::<String>::new();
     let mut seen_files = std::collections::HashSet::<String>::new();
@@ -901,6 +907,17 @@ async fn delete_local_model(
     if !target.exists() {
         return Err("El archivo del modelo no existe en disco.".to_string());
     }
+    if !fs::symlink_metadata(target).map_err(|e| e.to_string())?.is_file() {
+        return Err("Refusing to delete non-regular GGUF file".into());
+    }
+    let canonical_target = fs::canonicalize(target).map_err(|e| e.to_string())?;
+    let authorized = local_model_roots().iter()
+        .filter_map(|root| fs::canonicalize(root).ok())
+        .any(|root| canonical_target.starts_with(&root));
+    if !authorized {
+        return Err("GGUF file is outside authorized model directories".into());
+    }
+    let target = canonical_target.as_path();
     let filename = target.file_name().and_then(|n| n.to_str())
         .ok_or("Invalid GGUF filename")?;
     let mut targets = vec![target.to_path_buf()];
