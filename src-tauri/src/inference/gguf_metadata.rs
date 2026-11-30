@@ -205,6 +205,32 @@ pub(super) fn expert_shard_paths(path: &Path) -> Option<Vec<std::path::PathBuf>>
     Some(paths)
 }
 
+/// Validate shard identity and architecture dimensions before aggregating tensors.
+pub(super) fn validated_expert_shards(path: &Path) -> Option<Vec<std::path::PathBuf>> {
+    let paths = expert_shard_paths(path)?;
+    let first = read_metadata(paths.first()?)?;
+    let count = paths.len() as u64;
+    if count == 1 {
+        return match (first.split_no, first.split_count) {
+            (None, None) | (Some(0), Some(1)) => Some(paths),
+            _ => None,
+        };
+    }
+    for (index, shard) in paths.iter().enumerate() {
+        let metadata = read_metadata(shard)?;
+        if metadata.split_no != Some(index as u64) || metadata.split_count != Some(count)
+            || metadata.architecture != first.architecture
+            || metadata.block_count != first.block_count
+            || metadata.embedding_length != first.embedding_length
+            || metadata.expert_count != first.expert_count
+            || metadata.expert_used_count != first.expert_used_count
+            || metadata.expert_feed_forward_length != first.expert_feed_forward_length {
+            return None;
+        }
+    }
+    Some(paths)
+}
+
 pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
     let file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
