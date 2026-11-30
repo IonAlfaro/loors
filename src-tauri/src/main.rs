@@ -4,7 +4,13 @@ fn main() {
     #[cfg(windows)]
     {
         let mut args = std::env::args_os().skip(1);
-        if args.next().as_deref() == Some(std::ffi::OsStr::new("--appcontainer-self-test")) {
+        let mode = args.next();
+        if mode.as_deref() == Some(std::ffi::OsStr::new("--appcontainer-broker")) {
+            let request = args.next();
+            let request = if args.next().is_some() { None } else { request.as_deref() };
+            std::process::exit(loors_lib::run_appcontainer_broker_request(request));
+        }
+        if mode.as_deref() == Some(std::ffi::OsStr::new("--appcontainer-self-test")) {
             // No additional arguments are accepted. Do not initialize the
             // GUI, WebView, agent runtime or any concurrent launch path.
             if args.next().is_some() {
