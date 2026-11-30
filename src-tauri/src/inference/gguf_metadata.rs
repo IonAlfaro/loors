@@ -598,6 +598,18 @@ impl GgufMetadata {
         self.attention_cache_bytes(self.hybrid_attention_layers?, cache_k, cache_v)
     }
 
+    /// Logical context storage, including known recurrent state for hybrid models.
+    /// Unknown layouts (including unverified MTP) remain unknown.
+    pub(super) fn context_storage_bytes(&self, tokens: u64, sequences: u64, cache_k: &str, cache_v: &str) -> Option<u64> {
+        if tokens == 0 || sequences == 0 || self.nextn_predict_layers.is_some() { return None; }
+        if let Some(per_token) = self.kv_bytes_per_token(cache_k, cache_v) {
+            return per_token.checked_mul(tokens);
+        }
+        let attention = self.hybrid_attention_kv_bytes_per_token(cache_k, cache_v)?.checked_mul(tokens)?;
+        let recurrent = self.recurrent_bytes_per_sequence?.checked_mul(sequences)?;
+        attention.checked_add(recurrent)
+    }
+
     fn attention_cache_bytes(&self, layers: u64, cache_k: &str, cache_v: &str) -> Option<u64> {
         let heads = self.head_count?;
         let kv_heads = self.head_count_kv?;
@@ -778,6 +790,21 @@ mod tests {
         assert_eq!(metadata.head_count_kv, Some(8));
         file.as_file().set_len((bytes.len() - 1) as u64).unwrap();
         assert!(read_metadata(file.path()).is_none());
+    }
+
+    #[test]
+    fn context_storage_checks_tokens_sequences_and_mtp() {
+        let mut meta = GgufMetadata {
+            architecture: "llama".into(), block_count: Some(32),
+            embedding_length: Some(4096), head_count: Some(32),
+            head_count_kv: Some(8), uniform_attention: true,
+            ..Default::default()
+        };
+        assert_eq!(meta.context_storage_bytes(4096, 1, "f16", "f16"), Some(536870912));
+        assert_eq!(meta.context_storage_bytes(u64::MAX, 1, "f16", "f16"), None);
+        assert_eq!(meta.context_storage_bytes(4096, 0, "f16", "f16"), None);
+        meta.nextn_predict_layers = Some(1);
+        assert_eq!(meta.context_storage_bytes(4096, 1, "f16", "f16"), None);
     }
 
     #[test]
