@@ -7,11 +7,22 @@ use tokio::process::Command;
 
 use super::{resolve_safe_path, workspace_root};
 
+// Host shell commands should not inherit provider tokens or application secrets.
+// This reduces accidental disclosure; it is not filesystem or network isolation.
+fn restrict_shell_environment(cmd: &mut Command) {
+    cmd.env_clear();
+    for key in ["PATH", "HOME", "USERPROFILE", "SystemRoot", "WINDIR",
+        "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "PATHEXT", "COMSPEC",
+        "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"] {
+        if let Some(value) = std::env::var_os(key) { cmd.env(key, value); }
+    }
+}
+
 /// Ejecuta un comando de depuración con detección de crashes.
 pub async fn run_debug_crash(workspace: &str, cmd_str: &str, timeout_sec: u64) -> String {
     let mut cmd = if cfg!(target_os = "windows") {
         let mut c = Command::new("powershell");
-        c.args(["-NoProfile", "-Command", cmd_str]);
+        c.args(["-NoProfile", "-NonInteractive", "-Command", cmd_str]);
         c
     } else {
         let mut c = Command::new("sh");
@@ -19,9 +30,12 @@ pub async fn run_debug_crash(workspace: &str, cmd_str: &str, timeout_sec: u64) -
         c
     };
 
-    if !workspace.trim().is_empty() && workspace != "." {
-        cmd.current_dir(workspace);
-    }
+    let root = match workspace_root(workspace).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {
+        Ok(p) if p.is_dir() => p,
+        _ => return "Error: invalid workspace".into(),
+    };
+    restrict_shell_environment(&mut cmd);
+    cmd.current_dir(root);
 
     cmd.env(
         "ASAN_OPTIONS",
@@ -65,16 +79,19 @@ pub async fn run_differential_test(workspace: &str, cmd_a: &str, cmd_b: &str) ->
         async move {
             let mut cmd = if cfg!(target_os = "windows") {
                 let mut c = Command::new("powershell");
-                c.args(["-NoProfile", "-Command", &cs]);
+                c.args(["-NoProfile", "-NonInteractive", "-Command", &cs]);
                 c
             } else {
                 let mut c = Command::new("sh");
                 c.args(["-c", &cs]);
                 c
             };
-            if !ws.trim().is_empty() && ws != "." {
-                cmd.current_dir(&ws);
-            }
+            let root = match workspace_root(&ws).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {
+                Ok(p) if p.is_dir() => p,
+                _ => return (-1, String::new(), "Invalid workspace".to_string()),
+            };
+            restrict_shell_environment(&mut cmd);
+            cmd.current_dir(root);
             cmd.kill_on_drop(true);
             match tokio::time::timeout(std::time::Duration::from_secs(30), bounded_output(&mut cmd, 60)).await {
                 Ok(Ok(out)) => (
@@ -239,6 +256,7 @@ pub async fn execute_command(workspace: &str, args: &Value) -> String {
     };
     let limit = args.get("max_output").and_then(Value::as_u64).unwrap_or(1_048_576).clamp(1, 1_048_576) as usize;
     let timeout = args.get("timeout").and_then(Value::as_u64).unwrap_or(300).clamp(1, 900);
+    restrict_shell_environment(&mut cmd);
     cmd.current_dir(workspace_dir)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
