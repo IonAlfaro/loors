@@ -225,14 +225,34 @@ pub async fn search_hf_models(query: &str, sort: Option<&str>) -> Result<Vec<HfM
         .collect())
 }
 
-async fn list_hf_raw_gguf_files(repo_id: &str) -> Result<Vec<HfGgufFile>, String> {
+#[derive(Deserialize)]
+struct HfRevision {
+    sha: String,
+}
+
+async fn resolve_hf_revision(repo_id: &str) -> Result<String, String> {
+    hf_destination(repo_id, "validation.gguf")?;
+    let info: HfRevision = reqwest::Client::builder()
+        .user_agent("loors-studio/0.1")
+        .build().map_err(|e| e.to_string())?
+        .get(format!("https://huggingface.co/api/models/{repo_id}/revision/main"))
+        .send().await.map_err(|e| e.to_string())?
+        .error_for_status().map_err(|e| e.to_string())?
+        .json().await.map_err(|e| e.to_string())?;
+    if info.sha.len() != 40 || !info.sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid Hugging Face commit SHA".into());
+    }
+    Ok(info.sha)
+}
+
+async fn list_hf_raw_gguf_files(repo_id: &str, revision: &str) -> Result<Vec<HfGgufFile>, String> {
     let client = reqwest::Client::builder()
         .user_agent("loors-studio/0.1")
         .build()
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
 
     hf_destination(repo_id, "validation.gguf")?;
-    let mut url = reqwest::Url::parse(&format!("https://huggingface.co/api/models/{repo_id}/tree/main"))
+    let mut url = reqwest::Url::parse(&format!("https://huggingface.co/api/models/{repo_id}/tree/{revision}"))
         .map_err(|e| format!("Invalid Hugging Face repository URL: {e}"))?;
     url.query_pairs_mut().append_pair("recursive", "true");
     let expected_path = url.path().to_owned();
@@ -278,7 +298,7 @@ async fn list_hf_raw_gguf_files(repo_id: &str) -> Result<Vec<HfGgufFile>, String
         .map(|e| {
             let size_bytes = e.lfs.map(|l| l.size).unwrap_or(e.size);
             let download_url = format!(
-                "https://huggingface.co/{repo_id}/resolve/main/{}",
+                "https://huggingface.co/{repo_id}/resolve/{revision}/{}",
                 e.path
             );
             HfGgufFile {
@@ -330,7 +350,8 @@ fn complete_gguf_groups(files: Vec<HfGgufFile>) -> Vec<Vec<HfGgufFile>> {
 }
 
 pub async fn list_hf_gguf_files(repo_id: &str) -> Result<Vec<HfGgufFile>, String> {
-    let mut files: Vec<_> = complete_gguf_groups(list_hf_raw_gguf_files(repo_id).await?)
+    let revision = resolve_hf_revision(repo_id).await?;
+    let mut files: Vec<_> = complete_gguf_groups(list_hf_raw_gguf_files(repo_id, &revision).await?)
         .into_iter().map(|group| {
             let mut first = group[0].clone();
             first.size_bytes = group.iter().map(|f| f.size_bytes).sum();
@@ -367,8 +388,10 @@ where
     F: Fn(ModelDownloadEvent) + Send + Sync,
 {
     hf_destination(repo_id, filename)?;
+    let revision = resolve_hf_revision(repo_id).await?;
+    let files = list_hf_raw_gguf_files(repo_id, &revision).await?;
     if let Some((prefix, _, count)) = split_gguf_name(filename) {
-        let group = complete_gguf_groups(list_hf_raw_gguf_files(repo_id).await?)
+        let group = complete_gguf_groups(files)
             .into_iter().find(|g| split_gguf_name(&g[0].filename)
                 .map(|(p, _, c)| p == prefix && c == count).unwrap_or(false))
             .ok_or_else(|| "Incomplete split GGUF model on Hugging Face".to_string())?;
@@ -380,7 +403,7 @@ where
             if cancel.load(Ordering::SeqCst) {
                 return Err("Descarga cancelada por el usuario.".into());
             }
-            let path = download_single_gguf(repo_id, &part.filename, Some(part.size_bytes), cancel.clone(), |mut ev| {
+            let path = download_single_gguf(repo_id, &revision, &part.filename, Some(part.size_bytes), cancel.clone(), |mut ev| {
                 ev.filename = filename.to_owned();
                 ev.downloaded_bytes = completed.saturating_add(ev.downloaded_bytes.min(part.size_bytes));
                 ev.total_bytes = Some(total);
@@ -407,11 +430,14 @@ where
         });
         return Ok(path);
     }
-    download_single_gguf(repo_id, filename, None, cancel, on_progress).await
+    let file = files.iter().find(|f| f.filename == filename)
+        .ok_or_else(|| "GGUF file not found in pinned revision".to_string())?;
+    download_single_gguf(repo_id, &revision, filename, Some(file.size_bytes), cancel, on_progress).await
 }
 
 async fn download_single_gguf<F>(
     repo_id: &str,
+    revision: &str,
     filename: &str,
     expected_size: Option<u64>,
     cancel: Arc<AtomicBool>,
@@ -428,7 +454,7 @@ where
     part_name.push(".part");
     let part_path = PathBuf::from(part_name);
 
-    let url = format!("https://huggingface.co/{repo_id}/resolve/main/{filename}");
+    let url = format!("https://huggingface.co/{repo_id}/resolve/{revision}/{filename}");
     on_progress(ModelDownloadEvent {
         repo_id: repo_id.to_string(),
         filename: filename.to_string(),
