@@ -932,6 +932,21 @@ mod broker_workspace {
         }
     }
 
+    fn recovery_filename(name: &str) -> bool {
+        name.strip_prefix("loors-recovery-").and_then(|n| n.strip_suffix(".bin"))
+            .is_some_and(|nonce| nonce.len() == 32
+                && nonce.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    }
+
+    // Startup exposes counts only, never decrypted bytes or project paths.
+    // Incomplete inventory is explicit; it is not evidence of no records.
+    #[derive(Debug, Default, serde::Serialize)]
+    pub(crate) struct RecoveryInventory {
+        pub(crate) valid: usize,
+        pub(crate) unreadable: usize,
+        pub(crate) incomplete: bool,
+    }
+
     #[cfg(windows)]
     mod journal {
         use super::*;
@@ -942,7 +957,7 @@ mod broker_workspace {
         };
         use std::ptr::{null, null_mut};
 
-        const MAX_JOURNAL_BYTES: usize = 8 * 1024 * 1024;
+        pub(super) const MAX_JOURNAL_BYTES: usize = 8 * 1024 * 1024;
 
         fn transform(bytes: &[u8], protect: bool) -> io::Result<Vec<u8>> {
             if bytes.is_empty() || bytes.len() > MAX_JOURNAL_BYTES { return Err(invalid()); }
@@ -1139,6 +1154,76 @@ mod broker_workspace {
             Ok(Some(journal_path))
         }
 
+        pub(in super::super) fn recovery_inventory(directory: &Path) -> io::Result<RecoveryInventory> {
+            const MAX_ENTRIES: usize = 256;
+            const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
+            let root = match directory.canonicalize() {
+                Ok(root) => root,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    // A dangling junction is not the same as a missing folder.
+                    return match std::fs::symlink_metadata(directory) {
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(RecoveryInventory::default()),
+                        _ => Err(invalid()),
+                    };
+                }
+                Err(error) => return Err(error),
+            };
+            plain_directory(directory)?;
+            if !matches!(root.components().next(),
+                Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_))) {
+                return Err(invalid());
+            }
+            let _root = open_checked(&root, true)?;
+            let mut inventory = RecoveryInventory::default();
+            let mut remaining = MAX_SCAN_BYTES;
+            for (index, entry) in std::fs::read_dir(&root)?.enumerate() {
+                if index >= MAX_ENTRIES {
+                    inventory.incomplete = true;
+                    break;
+                }
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(_) => {
+                        inventory.incomplete = true;
+                        continue;
+                    }
+                };
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else { continue; };
+                if !recovery_filename(name) { continue; }
+                let result = (|| -> io::Result<()> {
+                    // Reparse points, hard links and conflicting opens are
+                    // rejected by the same handle checks as project files.
+                    let file = open_checked(&root.join(name), false)?;
+                    let length = file.metadata()?.len();
+                    if length == 0 || length > journal::MAX_JOURNAL_BYTES as u64 {
+                        return Err(invalid());
+                    }
+                    if length > remaining {
+                        inventory.incomplete = true;
+                        return Err(invalid());
+                    }
+                    // Charge the budget before reading or decrypting.
+                    remaining -= length;
+                    let mut encrypted = Vec::new();
+                    file.take(length + 1).read_to_end(&mut encrypted)?;
+                    if encrypted.len() as u64 != length { return Err(invalid()); }
+                    journal::decode(&encrypted)?;
+                    Ok(())
+                })();
+                if result.is_ok() {
+                    inventory.valid += 1;
+                } else {
+                    inventory.unreadable += 1;
+                }
+                if remaining == 0 {
+                    inventory.incomplete = true;
+                    break;
+                }
+            }
+            Ok(inventory)
+        }
+
         pub(in super::super) fn read_approved(
             trusted_project: &Path, names: &[&str],
         ) -> io::Result<ApprovedSnapshot> {
@@ -1204,6 +1289,13 @@ mod broker_workspace {
 
     #[cfg(windows)]
     pub(super) use source::{apply_approved_replacement, read_approved, read_verified_root};
+
+    #[cfg(windows)]
+    pub(crate) fn scan_recovery(directory: &Path) -> RecoveryInventory {
+        source::recovery_inventory(directory).unwrap_or_else(|_| RecoveryInventory {
+            incomplete: true, ..RecoveryInventory::default()
+        })
+    }
 
     // The root must be a fresh, private, OS-provisioned directory owned by
     // this launch, before any sandbox child starts. Do not use this routine
@@ -1358,6 +1450,54 @@ mod broker_workspace {
         }
 
         #[test]
+        fn recovery_names_are_exact_and_cannot_escape_directory() {
+            assert!(recovery_filename("loors-recovery-0123456789abcdef0123456789abcdef.bin"));
+            for name in ["loors-recovery-abc.bin", "../loors-recovery-0123456789abcdef0123456789abcdef.bin",
+                "loors-recovery-0123456789abcdef0123456789abcdef.bin:stream",
+                "loors-recovery-0123456789abcdef0123456789abcdeF.bin",
+                "loors-recovery-0123456789abcdef0123456789abcdef.bin.bak"] {
+                assert!(!recovery_filename(name), "{name}");
+            }
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn inventory_is_read_only_and_distinguishes_invalid_records() {
+            let outer = tempfile::tempdir().unwrap();
+            let recovery = outer.path().join("recovery");
+            assert!(!scan_recovery(&recovery).incomplete);
+            assert!(!recovery.exists());
+            std::fs::create_dir(&recovery).unwrap();
+            let proposal = ProposedReplacement {
+                relative: "a.txt".into(), original_sha256: digest(b"old"),
+                replacement: b"new".to_vec(),
+            };
+            // Project need not exist: startup never opens it.
+            let record = RecoveryRecord::new(&outer.path().join("missing-project"), &proposal, b"old").unwrap();
+            let valid = journal::persist(&recovery, &record).unwrap();
+            let invalid = recovery.join("loors-recovery-00000000000000000000000000000000.bin");
+            std::fs::write(&invalid, b"not encrypted").unwrap();
+            std::fs::write(recovery.join("other.txt"), b"ignored").unwrap();
+            let result = scan_recovery(&recovery);
+            assert_eq!(result.valid, 1);
+            assert_eq!(result.unreadable, 1);
+            assert!(!result.incomplete);
+            assert!(valid.exists() && invalid.exists());
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn inventory_bounds_directory_enumeration() {
+            let recovery = tempfile::tempdir().unwrap();
+            for index in 0..257 {
+                std::fs::write(recovery.path().join(format!("unrelated-{index}")), b"x").unwrap();
+            }
+            let result = scan_recovery(recovery.path());
+            assert!(result.incomplete);
+            assert_eq!(result.valid, 0);
+        }
+
+        #[test]
         fn recovery_does_not_confuse_later_edits_with_completed_writes() {
             let proposal = ProposedReplacement {
                 relative: "a.txt".into(),
@@ -1434,6 +1574,17 @@ mod broker_workspace {
             assert!(stage(dir.path(), &files).is_err());
         }
     }
+}
+
+// Fixed location shared by startup and the eventual authorized writer.
+#[cfg(windows)]
+pub(crate) fn appcontainer_recovery_inventory() -> impl serde::Serialize {
+    let Some(directory) = dirs::data_local_dir() else {
+        return broker_workspace::RecoveryInventory {
+            incomplete: true, ..Default::default()
+        };
+    };
+    broker_workspace::scan_recovery(&directory.join("loors").join("appcontainer-recovery"))
 }
 
 // Native AppContainer building blocks. Do not select this backend until
