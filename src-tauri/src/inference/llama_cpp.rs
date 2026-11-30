@@ -274,6 +274,7 @@ pub struct RuntimeMemorySample {
     pub memory_retry_used: bool,
     pub mtp_enabled: bool,
     pub moe_offload_mode: &'static str,
+    pub last_speculative: Option<SpeculativeSample>,
     pub peaks: RuntimeMemoryPeaks,
 }
 
@@ -322,8 +323,22 @@ impl RuntimeMemoryPeaks {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeculativeSample {
+    pub drafted: u64,
+    pub accepted: u64,
+}
+
+fn speculative_sample(t: &Value) -> Option<SpeculativeSample> {
+    let drafted = t.get("draft_n")?.as_u64()?;
+    let accepted = t.get("draft_n_accepted")?.as_u64()?;
+    (accepted <= drafted).then_some(SpeculativeSample { drafted, accepted })
+}
+
 #[derive(Default)]
 struct RuntimeMemoryHistory {
+    last_speculative: Option<SpeculativeSample>,
     peaks: RuntimeMemoryPeaks,
     latest: Option<(tokio::time::Instant, RuntimeMemorySample)>,
 }
@@ -1125,6 +1140,7 @@ impl LlamaCppManager {
                             memory_retry_used: runtime.retry_original.is_some() || runtime.moe_offload != MoeOffload::None,
                             mtp_enabled: runtime.mtp_enabled,
                             moe_offload_mode: runtime.moe_offload.label(),
+                            last_speculative: runtime.memory_history.last_speculative.clone(),
                             peaks: runtime.memory_history.peaks.clone(),
                         }));
                     } else {
@@ -1299,6 +1315,9 @@ impl LlamaCppManager {
     where
         F: FnMut(bool, &str),
     {
+        let runtime_identity = self.active.lock().await.as_ref()
+            .filter(|runtime| runtime.port == port).map(|runtime| runtime.identity.clone());
+        let mut last_speculative = None;
         let serialized_messages: Vec<Value> = request
             .messages
             .iter()
@@ -1436,6 +1455,7 @@ impl LlamaCppManager {
                     return Err("llama-server reported an error during generation".into());
                 }
                 if let Some(t) = parsed.get("timings") {
+                    last_speculative = speculative_sample(t).or(last_speculative);
                     tokens_per_second = valid_timing(t.get("predicted_per_second")).or(tokens_per_second);
                     prefill_ms = valid_timing(t.get("prompt_ms")).or(prefill_ms);
                     generation_ms = valid_timing(t.get("predicted_ms")).or(generation_ms);
@@ -1534,6 +1554,12 @@ impl LlamaCppManager {
         let tool_calls = finalize_tool_calls(tool_acc, finish_reason.as_deref(), body.get("tools"))?;
         super::validate_response_tools(&tool_calls, body.get("tools").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]))?;
 
+        if let Some(identity) = runtime_identity {
+            if let Some(runtime) = self.active.lock().await.as_mut()
+                .filter(|runtime| Arc::ptr_eq(&runtime.identity, &identity)) {
+                runtime.memory_history.last_speculative = last_speculative;
+            }
+        }
         Ok(ChatResponse {
             tokens_per_second, prefill_ms, generation_ms, prompt_tokens,
             content: full_content,
@@ -1546,6 +1572,16 @@ impl LlamaCppManager {
 // Ignore invalid runtime measurements instead of replacing a valid sample.
 fn valid_timing(value: Option<&Value>) -> Option<f64> {
     value.and_then(Value::as_f64).filter(|n| n.is_finite() && *n >= 0.0)
+}
+
+#[cfg(test)]
+#[test]
+fn speculative_sample_requires_consistent_explicit_counts() {
+    assert!(speculative_sample(&json!({"draft_n": 8, "draft_n_accepted": 9})).is_none());
+    assert!(speculative_sample(&json!({"draft_n": 8})).is_none());
+    assert!(speculative_sample(&json!({"draft_n": -1, "draft_n_accepted": 0})).is_none());
+    let sample = speculative_sample(&json!({"draft_n": 8, "draft_n_accepted": 0})).unwrap();
+    assert_eq!((sample.drafted, sample.accepted), (8, 0));
 }
 
 #[cfg(test)]
