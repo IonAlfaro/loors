@@ -525,9 +525,11 @@ pub async fn dispatch_rpc(
                 args.get("profile").cloned().unwrap_or(Value::Null),
             )
             .map_err(|e| format!("Invalid profile: {e}"))?;
-            inference::save_model_profile(&model_path, &profile)?;
             let rt = crate::runtime::find_installed_binary(backend)
                 .ok_or_else(|| "No llama.cpp runtime installed.".to_string())?;
+            inference::llama_cpp::validate_model_files(&model_path,
+                Some(profile.mmproj_path.as_str()).filter(|p| !p.trim().is_empty()))?;
+            inference::save_model_profile(&model_path, &profile)?;
             let (cfg, _) = inference::resolve_load_config_with_profile(
                 rt.binary_path,
                 &model_path,
@@ -535,8 +537,7 @@ pub async fn dispatch_rpc(
                 None,
             );
             let ctx = cfg.context_size;
-            state.engine.llama.shutdown().await;
-            state.engine.llama.ensure_loaded(cfg).await?;
+            state.engine.llama.reload(cfg).await?;
             let short = Path::new(&model_path)
                 .file_name()
                 .and_then(|n| n.to_str())

@@ -850,9 +850,11 @@ async fn reload_model_with_profile(
     if model_path.trim().is_empty() || !Path::new(&model_path).exists() {
         return Err("Selecciona un archivo GGUF válido en disco.".to_string());
     }
-    inference::save_model_profile(&model_path, &profile)?;
     let rt = runtime::find_installed_binary(backend.unwrap_or(RuntimeBackendKind::Auto))
         .ok_or_else(|| "No hay runtime llama.cpp instalado.".to_string())?;
+    inference::llama_cpp::validate_model_files(&model_path,
+        Some(profile.mmproj_path.as_str()).filter(|p| !p.trim().is_empty()))?;
+    inference::save_model_profile(&model_path, &profile)?;
     let (load_cfg, _saved) =
         inference::resolve_load_config_with_profile(rt.binary_path, &model_path, None, None);
     let effective_ctx = load_cfg.context_size;
@@ -861,8 +863,7 @@ async fn reload_model_with_profile(
         .and_then(|n| n.to_str())
         .unwrap_or(&model_path)
         .to_string();
-    engine.llama.shutdown().await;
-    engine.llama.ensure_loaded(load_cfg).await?;
+    engine.llama.reload(load_cfg).await?;
     let _ = app.emit(
         "loors://engine-event",
         engine::types::EngineEvent::ModelState {

@@ -48,7 +48,7 @@ fn emit_load_progress(stage: &str, model_name: &str, percent: Option<u8>, messag
     }
 }
 
-fn validate_model_files(model_path: &str, projector: Option<&str>) -> Result<String, String> {
+pub(crate) fn validate_model_files(model_path: &str, projector: Option<&str>) -> Result<String, String> {
     let path = Path::new(model_path);
     let name = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid model filename")?;
     if !name.to_ascii_lowercase().ends_with(".gguf") {
@@ -119,6 +119,14 @@ pub struct LlamaCppManager {
 impl LlamaCppManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Force a fresh runtime under the same admission and lease locks as
+    /// normal loading; preflight happens before the old runtime is stopped.
+    pub async fn reload(&self, config: ModelLoadConfig) -> Result<u16, String> {
+        let _admission = self.admission.lock().await;
+        let _exclusive = self.leases.write().await;
+        self.load_runtime(config, None, None).await
     }
 
     pub async fn ensure_loaded(&self, config: ModelLoadConfig) -> Result<u16, String> {
@@ -193,6 +201,8 @@ impl LlamaCppManager {
     ) -> Result<u16, String> {
         // Validate before stopping a currently working model.
         let model_file = validate_model_files(&config.model_path, config.mmproj_path.as_deref())?;
+        // Reserve a candidate port before disrupting the current runtime.
+        let port = pick_free_port()?;
 
         let mut guard = self.active.lock().await;
         let target_name = short_model_name(&config.model_path);
@@ -217,7 +227,6 @@ impl LlamaCppManager {
             format!("Starting llama-server for {target_name}…"),
         );
 
-        let port = pick_free_port()?;
         let mut cmd = Command::new(&config.binary_path);
         #[cfg(target_os = "windows")]
         cmd.creation_flags(0x0800_0000);
@@ -388,7 +397,8 @@ impl LlamaCppManager {
         let mut ready = false;
         // Allow up to 180 seconds for large GGUF models and first-time Vulkan/CUDA shader compilation,
         // polling every 100ms so user cancellation stops loading immediately.
-        for _ in 0..1800 {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
+        while tokio::time::Instant::now() < deadline {
             if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
@@ -419,13 +429,16 @@ impl LlamaCppManager {
                     status.code()
                 ));
             }
-            if let Ok(resp) = self.client.get(&health_url).send().await {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() { break; }
+            if let Ok(resp) = self.client.get(&health_url)
+                .timeout(remaining.min(Duration::from_secs(2))).send().await {
                 if resp.status().is_success() {
                     ready = true;
                     break;
                 }
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep_until((tokio::time::Instant::now() + Duration::from_millis(100)).min(deadline)).await;
         }
 
         if !ready {
