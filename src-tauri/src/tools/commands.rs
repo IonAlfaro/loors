@@ -5004,9 +5004,31 @@ pub(crate) mod pending_review {
         pub(crate) reviewable: bool,
     }
 
+    #[derive(Debug, serde::Serialize)]
+    pub(crate) struct ReviewDecision {
+        relative: String,
+        status: &'static str,
+    }
+
+    pub(crate) struct ReviewReceipt {
+        pub(crate) project: std::path::PathBuf,
+        pub(crate) decisions: Vec<ReviewDecision>,
+    }
+
     struct Batch {
-        pending: PendingAppContainerChanges,
+        pending: Option<PendingAppContainerChanges>,
+        project: std::path::PathBuf,
         tickets: HashMap<String, String>,
+        decisions: Vec<ReviewDecision>,
+    }
+
+    impl Batch {
+        fn finish(&mut self, relative: String, status: &'static str) {
+            self.decisions.push(ReviewDecision { relative, status });
+            // Completed reviews retain only a small receipt, never file
+            // contents or handles that would keep the project locked.
+            if self.tickets.is_empty() { self.pending.take(); }
+        }
     }
 
     struct Entry {
@@ -5078,7 +5100,8 @@ pub(crate) mod pending_review {
                 // occupies capacity until its worker releases the batch.
                 // Otherwise repeated expiry could bypass the memory bound.
                 match entry.batch.try_lock() {
-                    Ok(batch) => !entry.cancelled.load(Ordering::Acquire) && !batch.tickets.is_empty(),
+                    Ok(batch) => !entry.cancelled.load(Ordering::Acquire)
+                        && (!batch.tickets.is_empty() || !batch.decisions.is_empty()),
                     Err(std::sync::TryLockError::WouldBlock) => true,
                     Err(std::sync::TryLockError::Poisoned(_)) => false,
                 }
@@ -5106,7 +5129,10 @@ pub(crate) mod pending_review {
                 sessions.insert(session.to_owned(), Arc::new(Entry {
                     expires: Instant::now() + TTL,
                     cancelled: AtomicBool::new(false),
-                    batch: Mutex::new(Batch { pending, tickets }),
+                    batch: Mutex::new(Batch {
+                        project: pending.project.clone(), pending: Some(pending),
+                        tickets, decisions: Vec::new(),
+                    }),
                 }));
             }
             Ok(items)
@@ -5142,7 +5168,8 @@ pub(crate) mod pending_review {
             let batch = entry.batch.try_lock().map_err(|_| busy())?;
             Self::ensure_live(&entry)?;
             let relative = batch.tickets.get(id).ok_or_else(unavailable)?;
-            let (before, after) = batch.pending.review(relative).ok_or_else(unavailable)?;
+            let (before, after) = batch.pending.as_ref().and_then(|pending| pending.review(relative))
+                .ok_or_else(unavailable)?;
             Ok(review_content(relative, before, after))
         }
 
@@ -5152,7 +5179,10 @@ pub(crate) mod pending_review {
             let mut batch = entry.batch.try_lock().map_err(|_| busy())?;
             Self::ensure_live(&entry)?;
             let relative = batch.tickets.remove(id).ok_or_else(unavailable)?;
-            batch.pending.proposals.retain(|p| p.relative != relative);
+            if let Some(pending) = batch.pending.as_mut() {
+                pending.proposals.retain(|p| p.relative != relative);
+            }
+            batch.finish(relative, "rejected");
             drop(batch);
             self.prune_empty();
             Ok(())
@@ -5167,21 +5197,51 @@ pub(crate) mod pending_review {
             let mut batch = entry.batch.try_lock().map_err(|_| busy())?;
             Self::ensure_live(&entry)?;
             let relative = batch.tickets.get(id).ok_or_else(unavailable)?.clone();
-            let (before, after) = batch.pending.review(&relative).ok_or_else(unavailable)?;
+            let (before, after) = batch.pending.as_ref().and_then(|pending| pending.review(&relative))
+                .ok_or_else(unavailable)?;
             if safe_text(before).is_none() || safe_text(after).is_none() {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Full text review unavailable"));
             }
             // Consume the ticket even when confirmation is denied or a
             // conflict is discovered. A retry requires a fresh proposal.
             batch.tickets.remove(id);
-            let result = batch.pending.apply_one(&relative, &entry.cancelled, |path, before, after| {
+            let pending = batch.pending.as_mut().ok_or_else(unavailable)?;
+            let result = pending.apply_one(&relative, &entry.cancelled, |path, before, after| {
                 Self::ensure_live(&entry).is_ok() && approve(path, before, after)
                     && Self::ensure_live(&entry).is_ok()
             });
-            batch.pending.proposals.retain(|p| p.relative != relative);
+            pending.proposals.retain(|p| p.relative != relative);
+            let status = match &result {
+                Ok(_) => "applied",
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => "not_approved",
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => "cancelled",
+                Err(_) => "unverified_failure",
+            };
+            batch.finish(relative, status);
             drop(batch);
             self.prune_empty();
             result.map(|_| ())
+        }
+
+        // Consume a completed receipt once, at the beginning of a new
+        // turn. Pending tickets or an in-flight write block continuation.
+        pub(crate) fn take_receipt(&self, session: &str) -> io::Result<Option<ReviewReceipt>> {
+            if !valid_session(session) { return Err(unavailable()); }
+            let mut sessions = self.sessions.lock().map_err(|_| busy())?;
+            Self::prune(&mut sessions);
+            let Some(entry) = sessions.get(session).cloned() else { return Ok(None); };
+            let mut batch = entry.batch.try_lock().map_err(|_| busy())?;
+            Self::ensure_live(&entry)?;
+            if !batch.tickets.is_empty() {
+                return Err(io::Error::other("Pending isolated changes require review"));
+            }
+            let receipt = ReviewReceipt {
+                project: batch.project.clone(),
+                decisions: std::mem::take(&mut batch.decisions),
+            };
+            drop(batch);
+            sessions.remove(session);
+            Ok(Some(receipt))
         }
 
         fn prune_empty(&self) {
@@ -5267,6 +5327,27 @@ pub(crate) mod pending_review {
             registry.clear_session("session-a");
             assert!(registry.review("session-a", &items[1].id).is_err());
             assert_eq!(std::fs::read(root.path().join("b.txt")).unwrap(), b"other");
+        }
+
+        #[test]
+        fn completed_receipt_is_single_use_and_releases_project_snapshot() {
+            let root = tempfile::tempdir().unwrap();
+            let registry = Registry::default();
+            let items = registry.register("session-a", pending(root.path())).unwrap();
+            assert!(registry.take_receipt("session-a").is_err());
+            assert!(registry.take_receipt("session-b").unwrap().is_none());
+            for item in &items { registry.reject("session-a", &item.id).unwrap(); }
+            assert!(registry.list("session-a").unwrap().is_empty());
+            {
+                let entry = registry.entry("session-a").unwrap();
+                assert!(entry.batch.lock().unwrap().pending.is_none());
+            }
+            let receipt = registry.take_receipt("session-a").unwrap().unwrap();
+            assert_eq!(receipt.project, root.path().canonicalize().unwrap());
+            assert_eq!(receipt.decisions.len(), 2);
+            assert!(receipt.decisions.iter().all(|d| d.status == "rejected"));
+            assert!(registry.take_receipt("session-a").unwrap().is_none());
+            assert_eq!(std::fs::read(root.path().join("a.txt")).unwrap(), b"before");
         }
 
         #[test]
