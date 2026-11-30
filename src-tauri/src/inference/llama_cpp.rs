@@ -566,7 +566,7 @@ impl LlamaCppManager {
         });
         let mut gpu_oom = false;
         let mut mtp_attempted = false;
-        let mut error = match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom, true, &mut mtp_attempted, false).await {
+        let mut error = match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom, true, &mut mtp_attempted, MoeOffload::None).await {
             Ok(port) => return Ok(port),
             Err(error) => error,
         };
@@ -583,7 +583,7 @@ impl LlamaCppManager {
             emit_load_progress("starting", &short_model_name(&config.model_path), Some(10),
                 "MTP startup failed. Retrying without speculative decoding.");
             let mut ignored_mtp = false;
-            match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom, false, &mut ignored_mtp, false).await {
+            match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom, false, &mut ignored_mtp, MoeOffload::None).await {
                 Ok(port) => return Ok(port),
                 Err(retry_error) => {
                     if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
@@ -599,7 +599,7 @@ impl LlamaCppManager {
                 format!("GPU memory exhausted. Retrying once with microbatch {} instead of {}.",
                     retry.ubatch_size, config.ubatch_size));
             let mut ignored_mtp = false;
-            match self.load_runtime(retry, slots, cancel, &mut gpu_oom, false, &mut ignored_mtp, false).await {
+            match self.load_runtime(retry, slots, cancel, &mut gpu_oom, false, &mut ignored_mtp, MoeOffload::None).await {
                 Ok(port) => {
                     if let Some(runtime) = self.active.lock().await.as_mut() {
                         runtime.retry_original = Some(config);
@@ -614,19 +614,20 @@ impl LlamaCppManager {
                 }
             }
         }
-        // Only automatic GPU placement may change expert placement after a
-        // confirmed GPU allocation failure. Explicit layer settings are respected.
+        // Bound recovery to one partial and one full expert offload attempt.
         if gpu_oom && config.gpu_layers == super::GPU_LAYERS_AUTO {
-            check_load_cancel(cancel)?;
-            let mut ignored_mtp = false;
-            let mut ignored_oom = false;
-            match self.load_runtime(config.clone(), slots, cancel, &mut ignored_oom, false, &mut ignored_mtp, true).await {
-                Ok(port) => return Ok(port),
-                Err(retry_error) => {
-                    if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
-                        return Err("__CANCELLED__".into());
+            for mode in [MoeOffload::Partial, MoeOffload::Full] {
+                check_load_cancel(cancel)?;
+                let mut ignored_mtp = false;
+                let mut retry_oom = false;
+                match self.load_runtime(config.clone(), slots, cancel, &mut retry_oom, false, &mut ignored_mtp, mode).await {
+                    Ok(port) => return Ok(port),
+                    Err(retry_error) => {
+                        if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
+                            return Err("__CANCELLED__".into());
+                        }
+                        error = format!("{error}\nCPU expert offload retry: {retry_error}");
                     }
-                    error = format!("{error}\nCPU expert offload retry: {retry_error}");
                 }
             }
         }
@@ -637,7 +638,7 @@ impl LlamaCppManager {
         // Attempt recovery once only; don't recurse into replace_runtime.
         let mut ignored = false;
         let mut ignored_mtp = false;
-        match self.load_runtime(previous_config, previous_slots, cancel, &mut ignored, false, &mut ignored_mtp, false).await {
+        match self.load_runtime(previous_config, previous_slots, cancel, &mut ignored, false, &mut ignored_mtp, MoeOffload::None).await {
             Ok(_) => {
                 if let Some(runtime) = self.active.lock().await.as_mut() {
                     runtime.retry_original = previous_original;
@@ -742,7 +743,7 @@ impl LlamaCppManager {
         gpu_oom: &mut bool,
         allow_mtp: bool,
         mtp_attempted: &mut bool,
-        cpu_moe_retry: bool,
+        cpu_moe_retry: MoeOffload,
     ) -> Result<u16, String> {
         *gpu_oom = false;
         *mtp_attempted = false;
@@ -765,10 +766,14 @@ impl LlamaCppManager {
         let capabilities = wait_or_cancel(runtime_capabilities(&config.binary_path), cancel).await?;
         let shared_context = slots == Some(0) && capabilities.unified_context;
         let gpu_args = gpu_layer_args(config.gpu_layers, &capabilities)?;
-        if cpu_moe_retry && (!capabilities.cpu_moe || !super::gguf_metadata::read_metadata(Path::new(&model_file))
-            .is_some_and(|m| m.expert_count.zip(m.expert_used_count).is_some_and(|(total, used)| used > 0 && used <= total))) {
-            return Err("CPU expert offload unavailable for this model or runtime".into());
-        }
+        let moe_args = if cpu_moe_retry == MoeOffload::None {
+            Vec::new()
+        } else {
+            let metadata = super::gguf_metadata::read_metadata(Path::new(&model_file))
+                .ok_or("MoE metadata unavailable")?;
+            moe_offload_args(cpu_moe_retry, &capabilities, &metadata)
+                .ok_or("Requested CPU expert offload unavailable for this model or runtime")?
+        };
         let mut guard = self.active.lock().await;
         check_load_cancel(cancel)?;
         let target_name = short_model_name(&config.model_path);
@@ -812,8 +817,8 @@ impl LlamaCppManager {
             "--jinja",
         ]);
         cmd.args(gpu_args);
-        if cpu_moe_retry {
-            cmd.arg("--cpu-moe");
+        if !moe_args.is_empty() {
+            cmd.args(&moe_args);
             emit_load_progress("starting", &target_name, Some(10), "Retrying with MoE expert weights in CPU memory");
         }
         if allow_mtp && capabilities.mtp && config.mmproj_path.is_none()
@@ -1650,6 +1655,24 @@ struct RuntimeCapabilities {
 
 // Keep eligibility independent of process startup so incompatible combinations
 // can be tested without a llama-server executable.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MoeOffload { None, Partial, Full }
+
+fn moe_offload_args(mode: MoeOffload, caps: &RuntimeCapabilities,
+    metadata: &super::gguf_metadata::GgufMetadata) -> Option<Vec<String>> {
+    let (total, used) = metadata.expert_count.zip(metadata.expert_used_count)?;
+    if used == 0 || used > total { return None; }
+    match mode {
+        MoeOffload::Partial if caps.n_cpu_moe => {
+            let layers = metadata.block_count?;
+            if !(2..=4096).contains(&layers) { return None; }
+            Some(vec!["--n-cpu-moe".into(), (layers / 4).max(1).to_string()])
+        }
+        MoeOffload::Full if caps.cpu_moe => Some(vec!["--cpu-moe".into()]),
+        _ => None,
+    }
+}
+
 fn mtp_eligible(caps: &RuntimeCapabilities, metadata: &super::gguf_metadata::GgufMetadata,
     slots: Option<u32>, multimodal: bool) -> bool {
     caps.mtp && !multimodal && slots.map_or(true, |n| n == 1)
