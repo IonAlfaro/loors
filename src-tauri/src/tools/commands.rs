@@ -1134,6 +1134,26 @@ mod broker_workspace {
         // protected DACL. Decoded binary descriptors remain comparison-only.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         original_protected_dacl: Option<String>,
+        // Version 6 identifies a successfully created native file object.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        created_identity: Option<RecoveryFileIdentity>,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct RecoveryFileIdentity {
+        volume: u64,
+        file_id: [u8; 16],
+        created: u64,
+    }
+
+    impl RecoveryFileIdentity {
+        fn validate(&self) -> io::Result<()> {
+            if self.file_id == [0; 16] || self.created == 0 || self.created > i64::MAX as u64 {
+                return Err(invalid());
+            }
+            Ok(())
+        }
     }
 
     fn validate_protected_dacl(sddl: &str) -> io::Result<()> {
@@ -1213,6 +1233,7 @@ mod broker_workspace {
                 original_times: None,
                 original_security: None,
                 original_protected_dacl: None,
+                created_identity: None,
             })
         }
 
@@ -1236,6 +1257,7 @@ mod broker_workspace {
                 original_times: None,
                 original_security: None,
                 original_protected_dacl: None,
+                created_identity: None,
             };
             record.original_state()?;
             Ok(record)
@@ -1275,19 +1297,31 @@ mod broker_workspace {
             Ok(record)
         }
 
+        #[cfg(windows)]
+        fn new_verified_creation(project: &Path, relative: &str, bytes: &[u8],
+            identity: RecoveryFileIdentity) -> io::Result<Self> {
+            let mut record = Self::new_lifecycle(project, relative, None, Some(bytes))?;
+            record.version = 6;
+            record.created_identity = Some(identity);
+            record.original_state()?;
+            Ok(record)
+        }
+
         fn original_state(&self) -> io::Result<Option<Vec<u8>>> {
             use base64::{engine::general_purpose::STANDARD, Engine};
             if !matches!((self.version, self.original_absent, self.replacement_absent),
-                (1, false, false) | (2, true, false) | (2, false, true) | (3, false, true) | (4, false, true) | (5, false, true))
-                || (self.version >= 3) != self.original_times.is_some()
-                || (self.version >= 4) != self.original_security.is_some()
+                (1, false, false) | (2, true, false) | (2, false, true) | (3, false, true) | (4, false, true) | (5, false, true) | (6, true, false))
+                || matches!(self.version, 3..=5) != self.original_times.is_some()
+                || matches!(self.version, 4 | 5) != self.original_security.is_some()
                 || (self.version == 5) != self.original_protected_dacl.is_some()
+                || (self.version == 6) != self.created_identity.is_some()
                 || (self.replacement_absent && self.replacement_sha256 != [0; 32])
                 || self.project.is_empty()
                 || self.project.len() > 131072
                 || self.original_base64.len() > MAX_FILE_BYTES.div_ceil(3) * 4 {
                 return Err(invalid());
             }
+            if let Some(identity) = self.created_identity { identity.validate()?; }
             if let Some(times) = self.original_times { times.validate()?; }
             if let Some(security) = &self.original_security {
                 let bytes = decode_recovery_security(security)?;
@@ -1769,6 +1803,44 @@ mod broker_workspace {
             Ok(())
         }
 
+        fn recovery_file_identity(file: &File) -> io::Result<RecoveryFileIdentity> {
+            use windows_sys::Win32::Storage::FileSystem::{
+                GetFileInformationByHandleEx, FileIdInfo, FILE_ID_INFO,
+            };
+            let mut identity: FILE_ID_INFO = unsafe { std::mem::zeroed() };
+            if unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileIdInfo,
+                (&mut identity as *mut FILE_ID_INFO).cast(), std::mem::size_of::<FILE_ID_INFO>() as u32) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+            if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let identity = RecoveryFileIdentity {
+                volume: identity.VolumeSerialNumber,
+                file_id: identity.FileId.Identifier,
+                created: ((info.ftCreationTime.dwHighDateTime as u64) << 32)
+                    | info.ftCreationTime.dwLowDateTime as u64,
+            };
+            identity.validate()?;
+            Ok(identity)
+        }
+
+        fn verify_creation_identity(file: &File, expected: RecoveryFileIdentity) -> io::Result<()> {
+            if recovery_file_identity(file)? != expected {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied,
+                    "File identity changed; refusing to undo creation"));
+            }
+            Ok(())
+        }
+
+        fn creation_identity_matches(path: &Path, record: &RecoveryRecord) -> bool {
+            record.created_identity.is_some_and(|identity| {
+                open_checked(path, false)
+                    .and_then(|file| verify_creation_identity(&file, identity)).is_ok()
+            })
+        }
+
         // Internal lifecycle writer. Never expose a filesystem path or
         // a caller-provided approval flag over IPC. The caller must present
         // the operation and full original/replacement content for approval.
@@ -1776,13 +1848,14 @@ mod broker_workspace {
             trusted_project: &Path, pinned_root: &File, recovery_directory: &Path,
             original: &LifecycleSnapshot, change: &LifecycleChange,
         ) -> io::Result<PathBuf> {
-            apply_lifecycle_with_metadata(trusted_project, pinned_root, recovery_directory, original, change, None, None, None)
+            apply_lifecycle_with_metadata(trusted_project, pinned_root, recovery_directory, original, change, None, None, None, None)
         }
 
         fn apply_lifecycle_with_metadata(
             trusted_project: &Path, pinned_root: &File, recovery_directory: &Path,
             original: &LifecycleSnapshot, change: &LifecycleChange, times: Option<RecoveryTimes>,
             security: Option<&[u8]>, protected_dacl: Option<&str>,
+            expected_identity: Option<RecoveryFileIdentity>,
         ) -> io::Result<PathBuf> {
             use windows_sys::Win32::Storage::FileSystem::{
                 SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO,
@@ -1798,6 +1871,10 @@ mod broker_workspace {
             if let Some(dacl) = protected_dacl {
                 if security.is_none() { return Err(invalid()); }
                 validate_protected_dacl(dacl)?;
+            }
+            if let Some(identity) = expected_identity {
+                identity.validate()?;
+                if !matches!(change, LifecycleChange::Delete { .. }) { return Err(invalid()); }
             }
             original.validate()?;
             let relative = match change {
@@ -1866,7 +1943,7 @@ mod broker_workspace {
                     // Journal before creating the final name. If another
                     // process wins CREATE_NEW, leave its file untouched.
                     let record = RecoveryRecord::new_lifecycle(&root, relative, None, Some(bytes))?;
-                    let journal_path = journal::persist(&recovery, &record)?;
+                    let pending_path = journal::persist(&recovery, &record)?;
                     let mut file = if let Some(dacl) = protected_dacl {
                         create_with_protected_dacl(&path, dacl)?
                     } else {
@@ -1875,7 +1952,7 @@ mod broker_workspace {
                             .share_mode(0).create_new(true)
                             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path)?
                     };
-                    let result = (|| -> io::Result<()> {
+                    let result = (|| -> io::Result<PathBuf> {
                         verify_handle(&file, &path, false)?;
                         // Never write recovered plaintext into an object
                         // whose inherited access controls differ. The newly
@@ -1890,15 +1967,34 @@ mod broker_workspace {
                         // Apply timestamps last, after all content verification reads.
                         if let Some(times) = times { restore_times(&file, times)?; }
                         if let Some(expected) = security { verify_recovery_security(&file, expected)?; }
-                        Ok(())
+                        // A pending record cannot authorize deletion. Publish
+                        // the identity-bound record while the exact file is
+                        // still open exclusively, only after successful write.
+                        let completed = RecoveryRecord::new_verified_creation(&root, relative, bytes,
+                            recovery_file_identity(&file)?)?;
+                        journal::persist(&recovery, &completed)
                     })();
-                    if let Err(error) = result {
+                    let journal_path = match result {
+                        Ok(path) => path,
+                        Err(error) => {
                         // Only delete the newly created object, by handle.
                         // A failed cleanup leaves an encrypted journal.
                         if mark_deleted(&file).is_err() {
                             return Err(io::Error::other("Creation and cleanup failed; manual review required"));
                         }
-                        return Err(error);
+                            return Err(error);
+                        }
+                    };
+                    // Retire only this verified, superseded pending record.
+                    // A cleanup failure is harmless: it remains non-actionable.
+                    if let Some(id) = pending_path.file_name().and_then(|name| name.to_str()) {
+                        if let Ok((_, _directory, pending, stored)) = open_recovery_record(&recovery, id, true) {
+                            if stored.version == 2 && stored.original_absent
+                                && stored.project == record.project && stored.relative == record.relative
+                                && stored.replacement_sha256 == record.replacement_sha256 {
+                                let _ = mark_deleted(&pending);
+                            }
+                        }
                     }
                     Ok(journal_path)
                 }
@@ -1908,6 +2004,7 @@ mod broker_workspace {
                     let mut file = OpenOptions::new().access_mode(0x80000000 | 0x00010000)
                         .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path)?;
                     verify_handle(&file, &path, false)?;
+                    if let Some(identity) = expected_identity { verify_creation_identity(&file, identity)?; }
                     // Content-only recovery cannot restore alternate data
                     // streams or special file attributes. Reject these
                     // instead of silently deleting unbacked-up data.
@@ -1942,6 +2039,7 @@ mod broker_workspace {
                     let journal_path = journal::persist(&recovery, &record)?;
                     verify_handle(&file, &path, false)?;
                     verify_recovery_security(&file, &security)?;
+                    if let Some(identity) = expected_identity { verify_creation_identity(&file, identity)?; }
                     mark_deleted(&file)?;
                     drop(file);
                     Ok(journal_path)
@@ -2089,6 +2187,8 @@ mod broker_workspace {
             let current = snapshot.entries.first().ok_or_else(invalid)?;
             match record.classify_state(current.1.as_deref())? {
                 RecoveryState::OriginalIntact => Ok("original_intact"),
+                RecoveryState::ReplacementPresent if record.original_absent
+                    && !creation_identity_matches(&root.join(&record.relative), &record) => Ok("needs_review"),
                 RecoveryState::ReplacementPresent => Ok("replacement_present"),
                 RecoveryState::NeedsReview => Ok("needs_review"),
             }
@@ -2144,7 +2244,7 @@ mod broker_workspace {
         ) -> io::Result<&'static str> {
             if !selected_project.is_absolute() { return Err(invalid()); }
             let (recovery, _directory, _journal, record) = open_recovery_record(directory, id, false)?;
-            if !matches!(record.version, 2 | 3 | 4 | 5) { return Ok("unavailable"); }
+            if !matches!(record.version, 2 | 3 | 4 | 5 | 6) { return Ok("unavailable"); }
             let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
             super::super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
             if root.as_os_str() != std::ffi::OsStr::new(&record.project) {
@@ -2176,6 +2276,11 @@ mod broker_workspace {
                 RecoveryState::NeedsReview => return Ok("needs_review"),
                 RecoveryState::ReplacementPresent => (),
             }
+            // Legacy or interrupted creation records lack proof of object
+            // identity. Never authorize a destructive inverse from them.
+            if record.original_absent && !creation_identity_matches(&path, &record) {
+                return Ok("needs_review");
+            }
             let original = record.original_state()?;
             let operation = if record.original_absent { "delete" } else { "create" };
             if !confirm(&path, operation, current, original.as_deref()) {
@@ -2198,7 +2303,8 @@ mod broker_workspace {
             // inverse journal before mutation. Keep the original journal too.
             let security = record.original_security.as_deref().map(decode_recovery_security).transpose()?;
             apply_lifecycle_with_metadata(&root, &pinned_root, &recovery, &snapshot, &change,
-                record.original_times, security.as_deref(), record.original_protected_dacl.as_deref())?;
+                record.original_times, security.as_deref(), record.original_protected_dacl.as_deref(),
+                record.created_identity)?;
             drop(parents);
             Ok("restored")
         }
@@ -3183,10 +3289,14 @@ mod broker_workspace {
             std::fs::create_dir(&recovery).unwrap();
             let root = project.canonicalize().unwrap();
             let target = root.join("empty.txt");
-            let record = RecoveryRecord::new_lifecycle(&root, "empty.txt", None, Some(b"")).unwrap();
-            let journal_path = journal::persist(&recovery, &record).unwrap();
+            let snapshot = read_lifecycle_root(&root, &["empty.txt"], true).unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let change = LifecycleChange::Create { relative: "empty.txt".into(), bytes: Vec::new() };
+            let journal_path = apply_lifecycle(&root, &pinned, &recovery, &snapshot, &change).unwrap();
             let id = journal_path.file_name().unwrap().to_str().unwrap();
-            std::fs::write(&target, b"").unwrap();
+            let record = journal::decode(&std::fs::read(&journal_path).unwrap()).unwrap();
+            assert_eq!(record.version, 6);
+            assert!(record.created_identity.is_some());
             assert_eq!(restore_lifecycle(&recovery, id, &root, |path, op, before, after| {
                 assert_eq!(path, target.as_path());
                 assert_eq!(op, "delete");
@@ -3207,6 +3317,40 @@ mod broker_workspace {
             assert_eq!(scan_recovery(&recovery).valid, 2);
             assert!(journal_path.exists());
             assert_eq!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| panic!("already restored")).unwrap(), "original_intact");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn lifecycle_undo_rejects_identical_content_from_a_different_file() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            let target = root.join("a.txt");
+            let moved = root.join("moved.txt");
+            let snapshot = read_lifecycle_root(&root, &["a.txt"], true).unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let change = LifecycleChange::Create { relative: "a.txt".into(), bytes: b"same".to_vec() };
+            let journal_path = apply_lifecycle(&root, &pinned, &recovery, &snapshot, &change).unwrap();
+            let id = journal_path.file_name().unwrap().to_str().unwrap();
+            assert_eq!(inspect(&recovery, id, &root).unwrap(), "replacement_present");
+            // Keep the original file alive so the filesystem cannot reuse its ID.
+            assert!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| {
+                std::fs::rename(&target, &moved).unwrap();
+                std::fs::write(&target, b"same").unwrap();
+                true
+            }).is_err());
+            assert_eq!(std::fs::read(&target).unwrap(), b"same");
+            assert_eq!(inspect(&recovery, id, &root).unwrap(), "needs_review");
+            assert_eq!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| panic!("wrong object")).unwrap(), "needs_review");
+            assert_eq!(std::fs::read(&moved).unwrap(), b"same");
+            let pending = RecoveryRecord::new_lifecycle(&root, "a.txt", None, Some(b"same")).unwrap();
+            let pending_path = journal::persist(&recovery, &pending).unwrap();
+            let pending_id = pending_path.file_name().unwrap().to_str().unwrap();
+            assert_eq!(restore_lifecycle(&recovery, pending_id, &root, |_, _, _, _| panic!("unverified creation")).unwrap(), "needs_review");
+            assert_eq!(std::fs::read(&target).unwrap(), b"same");
         }
 
         #[cfg(windows)]
@@ -3328,6 +3472,7 @@ mod broker_workspace {
             assert!(json.get("original_times").is_none());
             assert!(json.get("original_security").is_none());
             assert!(json.get("original_protected_dacl").is_none());
+            assert!(json.get("created_identity").is_none());
             let decoded: RecoveryRecord = serde_json::from_value(json.clone()).unwrap();
             assert_eq!(decoded.original_bytes().unwrap(), b"old");
             assert_eq!(decoded.classify_state(None).unwrap(), RecoveryState::NeedsReview);
