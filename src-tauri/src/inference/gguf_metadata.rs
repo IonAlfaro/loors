@@ -120,7 +120,7 @@ fn tensor_storage_checks_quantization_and_dimensions() {
 
 // Optional descriptor scan. Unknown expert formats invalidate the estimate,
  // but do not prevent ordinary metadata discovery.
-fn read_expert_descriptors(header: &mut Header, count: u64) -> Option<HashMap<u64, u64>> {
+fn read_expert_descriptors(header: &mut Header, count: u64, experts: u64, embedding: u64, hidden: u64, blocks: u64) -> Option<HashMap<u64, u64>> {
     if count == 0 || count > 262_144 { return None; }
     let mut layers = HashMap::<u64, u64>::new();
     let mut names = std::collections::HashSet::new();
@@ -143,9 +143,16 @@ fn read_expert_descriptors(header: &mut Header, count: u64) -> Option<HashMap<u6
             _ => continue,
         };
         let layer = layer.parse::<u64>().ok()?;
-        if layer >= 4096 || !names.insert(name) { return None; }
+        if layer >= blocks || layer >= 4096 || !names.insert(name) { return None; }
         let mask = masks.entry(layer).or_default();
         if *mask & bit != 0 || n != 3 { return None; }
+        let expected = match bit {
+            1 | 2 => [embedding, hidden, experts],
+            4 => [hidden, embedding, experts],
+            8 => [embedding, hidden.checked_mul(2)?, experts],
+            _ => return None,
+        };
+        if dims[..3] != expected { return None; }
         *mask |= bit;
         let bytes = tensor_storage_bytes(ty, &dims[..n as usize])?;
         let total = layers.entry(layer).or_default();
@@ -254,7 +261,11 @@ pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
         qwen_recurrent_bytes(layers, get("ssm.conv_kernel")?, get("ssm.inner_size")?,
             get("ssm.state_size")?, get("ssm.group_count")?)
     })();
-    let routed_expert_storage_by_layer = read_expert_descriptors(&mut header, tensor_count);
+    let routed_expert_storage_by_layer = (|| {
+        if !matches!(architecture.as_str(), "qwen2moe" | "qwen3moe" | "qwen35moe") { return None; }
+        read_expert_descriptors(&mut header, tensor_count, get("expert_count")?,
+            get("embedding_length")?, get("expert_feed_forward_length")?, get("block_count")?)
+    })();
     Some(GgufMetadata {
         routed_expert_storage_by_layer,
         architecture: architecture.clone(),
