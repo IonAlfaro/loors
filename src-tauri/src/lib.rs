@@ -185,6 +185,7 @@ pub struct LocalModelFile {
     pub path: String,
     pub size_mb: u64,
     pub architecture: Option<String>,
+    pub is_projector: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -499,11 +500,14 @@ fn collect_gguf(
                 .and_then(|n| n.to_str())
                 .unwrap_or("model.gguf")
                 .to_string();
+            let architecture = inference::gguf_architecture(&path);
+            let is_projector = models::is_local_gguf_projector(filename, architecture.as_deref());
             out.push(LocalModelFile {
                 name,
                 path: strip_windows_verbatim_prefix(&canon),
                 size_mb,
-                architecture: inference::gguf_architecture(&path),
+                architecture,
+                is_projector,
             });
         }
     }

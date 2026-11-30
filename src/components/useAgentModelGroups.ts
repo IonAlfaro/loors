@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { parseGgufMetadata, type LocalModelFile } from "../types/graph";
+import { isLocalProjector, parseGgufMetadata, type LocalModelFile } from "../types/graph";
 
 export function useAgentModelGroups(localModels: LocalModelFile[], modelPickerQuery: string) {
   return useMemo(() => {
@@ -14,7 +14,8 @@ export function useAgentModelGroups(localModels: LocalModelFile[], modelPickerQu
       }
     >();
     for (const file of localModels) {
-      const meta = parseGgufMetadata(file.path, file.size_mb * 1024 * 1024);
+      if (isLocalProjector(file)) continue;
+      const meta = parseGgufMetadata(file.path, file.size_mb * 1024 * 1024, file.architecture, file.is_projector);
       if (
         q &&
         !file.name.toLowerCase().includes(q) &&

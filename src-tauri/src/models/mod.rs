@@ -526,6 +526,11 @@ pub(crate) fn is_gguf_projector(filename: &str) -> bool {
         || name.ends_with("-mmproj.gguf") || name.ends_with("_mmproj.gguf")
 }
 
+// Prefer actual GGUF metadata; filename heuristics are only a fallback.
+pub(crate) fn is_local_gguf_projector(filename: &str, architecture: Option<&str>) -> bool {
+    architecture.map_or_else(|| is_gguf_projector(filename), |arch| arch.eq_ignore_ascii_case("clip"))
+}
+
 fn complete_gguf_groups(files: Vec<HfGgufFile>) -> Vec<Vec<HfGgufFile>> {
     let mut groups = HashMap::<(String, u32, String), Vec<HfGgufFile>>::new();
     let mut result = Vec::new();
@@ -1590,6 +1595,10 @@ mod split_gguf_tests {
         assert!(is_gguf_projector("vision/mmproj-F16.gguf"));
         assert!(is_gguf_projector("model-mmproj.gguf"));
         assert!(!is_gguf_projector("model-Q4_K_M.gguf"));
+        assert!(is_local_gguf_projector("renamed.gguf", Some("clip")));
+        assert!(is_local_gguf_projector("mmproj-F16.gguf", None));
+        assert!(!is_local_gguf_projector("mmproj-F16.gguf", Some("llama")));
+        assert!(!is_local_gguf_projector("model-Q4_K_M.gguf", None));
         let groups = complete_gguf_groups(vec![file("mmproj-F16.gguf", 10), file("model.gguf", 20)]);
         assert_eq!(groups.len(), 2);
         assert!(groups.iter().any(|g| is_gguf_projector(&g[0].filename)));
