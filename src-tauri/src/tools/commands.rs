@@ -3087,6 +3087,53 @@ mod windows_appcontainer {
         result
     }
 
+    // Streaming shell uses the same atomic creation path as bounded
+    // commands. The job handle is owned by this object until cancellation.
+    pub(crate) struct NativeBackgroundShell {
+        _job: super::WindowsJob,
+        process: OwnedHandle,
+        capture: CapturedStdio,
+    }
+
+    impl NativeBackgroundShell {
+        pub(crate) fn start(command: &tokio::process::Command) -> io::Result<Self> {
+            let (directory, line, environment) = shell_launch_spec(command)?;
+            let (job, process, capture) = launch_job_process(&native_powershell()?, &directory,
+                line, environment, super::WindowsJob::new()?)?;
+            Ok(Self { _job: job, process, capture })
+        }
+
+        pub(crate) fn id(&self) -> u32 {
+            unsafe { windows_sys::Win32::System::Threading::GetProcessId(self.process.as_raw_handle()) }
+        }
+
+        pub(crate) fn poll(&mut self) -> io::Result<(Vec<u8>, Vec<u8>, Option<i32>)> {
+            use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+            use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+            // Each poll consumes at most one chunk from each stream. The
+            // caller owns the bounded line ring, not an accumulating buffer.
+            self.capture.stdout.drain_chunk()?;
+            self.capture.stderr.drain_chunk()?;
+            let stdout = std::mem::take(&mut self.capture.stdout.bytes);
+            let stderr = std::mem::take(&mut self.capture.stderr.bytes);
+            let status = match unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) } {
+                WAIT_TIMEOUT => None,
+                WAIT_OBJECT_0 => {
+                    let mut code = 0u32;
+                    if unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &mut code) } == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Some(code as i32)
+                }
+                _ => return Err(io::Error::last_os_error()),
+            };
+            // Keep draining buffered data after primary exit, but do not
+            // wait for descendants to close inherited output pipes.
+            let status = if stdout.is_empty() && stderr.is_empty() { status } else { None };
+            Ok((stdout, stderr, status))
+        }
+    }
+
     // No inherited environment or project access. This backend remains
     // deliberately disconnected from agent commands. Other concurrent
     // launch paths must not inherit these temporary child pipe ends.
@@ -3808,6 +3855,9 @@ mod broker_supervisor_tests {
         assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
     }
 }
+
+#[cfg(windows)]
+pub(crate) use windows_appcontainer::NativeBackgroundShell;
 
 // The owned, non-inheritable handle terminates the assigned process tree on drop.
 #[cfg(windows)]
