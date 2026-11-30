@@ -275,6 +275,7 @@ pub struct RuntimeMemorySample {
     pub mtp_enabled: bool,
     pub moe_offload_mode: &'static str,
     pub last_speculative: Option<SpeculativeSample>,
+    pub speculative_totals: SpeculativeTotals,
     pub peaks: RuntimeMemoryPeaks,
 }
 
@@ -336,8 +337,28 @@ fn speculative_sample(t: &Value) -> Option<SpeculativeSample> {
     (accepted <= drafted).then_some(SpeculativeSample { drafted, accepted })
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeculativeTotals {
+    pub measured_generations: u64,
+    pub drafted: u64,
+    pub accepted: u64,
+}
+
+impl SpeculativeTotals {
+    fn observe(&mut self, sample: &SpeculativeSample) {
+        let Some(drafted) = self.drafted.checked_add(sample.drafted) else { return; };
+        let Some(accepted) = self.accepted.checked_add(sample.accepted) else { return; };
+        let Some(measured_generations) = self.measured_generations.checked_add(1) else { return; };
+        self.drafted = drafted;
+        self.accepted = accepted;
+        self.measured_generations = measured_generations;
+    }
+}
+
 #[derive(Default)]
 struct RuntimeMemoryHistory {
+    speculative_totals: SpeculativeTotals,
     last_speculative: Option<SpeculativeSample>,
     peaks: RuntimeMemoryPeaks,
     latest: Option<(tokio::time::Instant, RuntimeMemorySample)>,
@@ -1141,6 +1162,7 @@ impl LlamaCppManager {
                             mtp_enabled: runtime.mtp_enabled,
                             moe_offload_mode: runtime.moe_offload.label(),
                             last_speculative: runtime.memory_history.last_speculative.clone(),
+                            speculative_totals: runtime.memory_history.speculative_totals.clone(),
                             peaks: runtime.memory_history.peaks.clone(),
                         }));
                     } else {
@@ -1557,6 +1579,9 @@ impl LlamaCppManager {
         if let Some(identity) = runtime_identity {
             if let Some(runtime) = self.active.lock().await.as_mut()
                 .filter(|runtime| Arc::ptr_eq(&runtime.identity, &identity)) {
+                if let Some(sample) = last_speculative.as_ref() {
+                    runtime.memory_history.speculative_totals.observe(sample);
+                }
                 runtime.memory_history.last_speculative = last_speculative;
             }
         }
@@ -1572,6 +1597,17 @@ impl LlamaCppManager {
 // Ignore invalid runtime measurements instead of replacing a valid sample.
 fn valid_timing(value: Option<&Value>) -> Option<f64> {
     value.and_then(Value::as_f64).filter(|n| n.is_finite() && *n >= 0.0)
+}
+
+#[cfg(test)]
+#[test]
+fn speculative_totals_accumulate_counts_without_partial_overflow() {
+    let mut totals = SpeculativeTotals::default();
+    totals.observe(&SpeculativeSample { drafted: 10, accepted: 9 });
+    totals.observe(&SpeculativeSample { drafted: 90, accepted: 45 });
+    assert_eq!((totals.measured_generations, totals.drafted, totals.accepted), (2, 100, 54));
+    totals.observe(&SpeculativeSample { drafted: u64::MAX, accepted: 0 });
+    assert_eq!((totals.measured_generations, totals.drafted, totals.accepted), (2, 100, 54));
 }
 
 #[cfg(test)]
