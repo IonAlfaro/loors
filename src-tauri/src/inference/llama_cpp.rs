@@ -636,7 +636,8 @@ impl LlamaCppManager {
         let mut gpu_oom = false;
         let mut mtp_attempted = false;
         let mut effective_config = config.clone();
-        let preventive = if previous.is_none() { Some(&mut effective_config) } else { None };
+        let mut suggested_experts = None;
+        let preventive = if previous.is_none() { Some((&mut effective_config, &mut suggested_experts)) } else { None };
         let mut error = match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom, true, &mut mtp_attempted, MoeOffload::None, &mut false, None, preventive).await {
             Ok(port) => {
                 if effective_config != config {
@@ -731,7 +732,7 @@ impl LlamaCppManager {
                         let budgeted = available_ram.and_then(|ram| {
                             super::gguf_metadata::routed_layers_within_host_budget(expert_storage.as_ref()?, ram, shared)
                         });
-                        let modes = budgeted_moe_recovery_modes(shared, available_ram, budgeted);
+                        let modes = prioritized_moe_recovery_modes(shared, available_ram, budgeted, suggested_experts);
                         if !modes.is_empty() {
                             emit_load_progress("starting", &short_model_name(&config.model_path), Some(10),
                                 "GPU memory exhausted. Retrying with CPU expert offload.");
@@ -888,7 +889,7 @@ impl LlamaCppManager {
         cpu_moe_retry: MoeOffload,
         moe_unsupported: &mut bool,
         recovery_storage: Option<&Option<std::collections::HashMap<u64, u64>>>,
-        preventive_config: Option<&mut ModelLoadConfig>,
+        preventive_config: Option<(&mut ModelLoadConfig, &mut Option<u64>)>,
     ) -> Result<u16, String> {
         *gpu_oom = false;
         *mtp_attempted = false;
@@ -960,7 +961,8 @@ impl LlamaCppManager {
                     emit_load_progress("starting", &short_model_name(&config.model_path), Some(5),
                         format!("Estimated CPU expert placement candidate: {layers} initial layers. Native automatic fitting remains enabled."));
                 }
-                if let Some(effective) = preventive_config {
+                if let Some((effective, expert_candidate)) = preventive_config {
+                    *expert_candidate = suggested;
                     if let Some(reduced) = memory_retry_config(&config, true) {
                         emit_load_progress("starting", &short_model_name(&config.model_path), Some(5),
                             format!("Memory pressure detected. Starting with microbatch {} instead of {}.",
@@ -2025,6 +2027,31 @@ fn budgeted_moe_recovery_modes(shared: bool, available_ram: Option<u64>, budgete
         Some(_) => vec![],
         None => moe_recovery_modes(shared, available_ram),
     }
+}
+
+// Revalidate the cold-load candidate against fresh host headroom. Keep the
+// native fitting attempt first and at most two increasing recovery placements.
+fn prioritized_moe_recovery_modes(shared: bool, available_ram: Option<u64>, budgeted: Option<u64>, suggested: Option<u64>) -> Vec<MoeOffload> {
+    if !shared {
+        if let (Some(n @ 1..=4096), Some(candidate)) = (budgeted, suggested) {
+            if candidate > 0 && candidate <= n {
+                return if candidate == n { vec![MoeOffload::Layers(n)] }
+                    else { vec![MoeOffload::Layers(candidate), MoeOffload::Layers(n)] };
+            }
+        }
+    }
+    budgeted_moe_recovery_modes(shared, available_ram, budgeted)
+}
+
+#[cfg(test)]
+#[test]
+fn prioritized_moe_recovery_requires_fresh_budget() {
+    assert!(prioritized_moe_recovery_modes(false, Some(8192), Some(8), Some(6)) == vec![MoeOffload::Layers(6), MoeOffload::Layers(8)]);
+    assert!(prioritized_moe_recovery_modes(false, Some(8192), Some(8), Some(8)) == vec![MoeOffload::Layers(8)]);
+    assert!(prioritized_moe_recovery_modes(false, Some(8192), Some(4), Some(6)) == vec![MoeOffload::Layers(2), MoeOffload::Layers(4)]);
+    assert!(prioritized_moe_recovery_modes(false, Some(8192), Some(0), Some(6)).is_empty());
+    assert!(prioritized_moe_recovery_modes(true, Some(8192), Some(8), Some(6)) == vec![MoeOffload::Layers(4), MoeOffload::Layers(8)]);
+    assert!(prioritized_moe_recovery_modes(false, Some(8192), None, Some(6)) == moe_recovery_modes(false, Some(8192)));
 }
 
 #[cfg(test)]
