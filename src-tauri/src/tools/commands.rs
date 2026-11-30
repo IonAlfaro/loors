@@ -238,12 +238,38 @@ mod macos_isolation_tests {
     }
 }
 
+// Operator policy; unknown nonempty settings fail closed.
+pub(crate) fn isolated_tools_required() -> bool {
+    match std::env::var("LOORS_REQUIRE_ISOLATED_TOOLS") {
+        Err(std::env::VarError::NotPresent) => false,
+        Ok(value) => !matches!(value.as_str(), "0" | "false"),
+        Err(_) => true,
+    }
+}
+
+fn shell_mode_allowed(mode: &str, required: bool) -> bool {
+    !required || matches!(mode, "linux" | "linux-cgroup" | "macos")
+}
+
+#[cfg(test)]
+#[test]
+fn required_isolation_rejects_host_shell() {
+    assert!(!shell_mode_allowed("host", true));
+    assert!(!shell_mode_allowed("windows", true));
+    assert!(shell_mode_allowed("linux-cgroup", true));
+    assert!(shell_mode_allowed("macos", true));
+    assert!(shell_mode_allowed("host", false));
+}
+
 pub(super) fn shell_command(root: &std::path::Path, script: &str) -> Result<Command, String> {
     let mode = match std::env::var("LOORS_SHELL_ISOLATION") {
         Ok(mode) => mode,
         Err(std::env::VarError::NotPresent) => "host".into(),
         Err(_) => return Err("Invalid shell isolation setting".into()),
     };
+    if !shell_mode_allowed(&mode, isolated_tools_required()) {
+        return Err("Isolated tools policy requires a supported shell sandbox".into());
+    }
     if matches!(mode.as_str(), "linux" | "linux-cgroup") {
         #[cfg(target_os = "linux")]
         {
