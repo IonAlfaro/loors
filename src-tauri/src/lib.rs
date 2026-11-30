@@ -1613,6 +1613,17 @@ pub fn run() {
         .setup(|app| {
             #[cfg(windows)]
             {
+                // Retry only owned, demonstrably idle profiles. No registry
+                // enumeration or deletion of profiles in uncertain states.
+                tauri::async_runtime::spawn(async {
+                    match tauri::async_runtime::spawn_blocking(
+                        tools::commands::cleanup_abandoned_appcontainer_profiles
+                    ).await {
+                        Ok(Ok(count)) if count > 0 => eprintln!("Loors: cleaned {count} idle AppContainer profile records"),
+                        Ok(Ok(_)) => (),
+                        _ => eprintln!("Loors: AppContainer profile cleanup could not be completed"),
+                    }
+                });
                 let recovery_handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     let summary = get_appcontainer_recovery_inventory().await.unwrap_or_else(|_| {
