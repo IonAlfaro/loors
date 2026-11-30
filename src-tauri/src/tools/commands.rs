@@ -1250,30 +1250,37 @@ mod broker_workspace {
             Ok(RecoveryListing { inventory, entries })
         }
 
-        // Inspect only a single journal and only the explicitly selected
-        // project. Never resolve a project path supplied by a journal.
-        pub(in super::super) fn inspect_recovery(
-            directory: &Path, id: &str, selected_project: &Path,
-        ) -> io::Result<&'static str> {
-            if !recovery_filename(id) || !selected_project.is_absolute() {
-                return Err(invalid());
-            }
+        // Open a bounded journal by validated ID and keep its handle alive
+        // throughout the operation. Do not follow paths from its payload.
+        fn open_recovery_record(directory: &Path, id: &str)
+            -> io::Result<(PathBuf, File, File, RecoveryRecord)> {
+            if !recovery_filename(id) { return Err(invalid()); }
             plain_directory(directory)?;
             let recovery = directory.canonicalize()?;
             if !matches!(recovery.components().next(),
                 Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_))) {
                 return Err(invalid());
             }
-            let _recovery = open_checked(&recovery, true)?;
-            let file = open_checked(&recovery.join(id), false)?;
+            let directory_handle = open_checked(&recovery, true)?;
+            let mut file = open_checked(&recovery.join(id), false)?;
             let length = file.metadata()?.len();
             if length == 0 || length > journal::MAX_JOURNAL_BYTES as u64 {
                 return Err(invalid());
             }
             let mut encrypted = Vec::new();
-            file.take(length + 1).read_to_end(&mut encrypted)?;
+            (&mut file).take(length + 1).read_to_end(&mut encrypted)?;
             if encrypted.len() as u64 != length { return Err(invalid()); }
             let record = journal::decode(&encrypted)?;
+            Ok((recovery, directory_handle, file, record))
+        }
+
+        // Inspect only a single journal and only the explicitly selected
+        // project. Never resolve a project path supplied by a journal.
+        pub(in super::super) fn inspect_recovery(
+            directory: &Path, id: &str, selected_project: &Path,
+        ) -> io::Result<&'static str> {
+            if !selected_project.is_absolute() { return Err(invalid()); }
+            let (recovery, _directory, _journal, record) = open_recovery_record(directory, id)?;
             let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
             super::super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
             // Exact matching is conservative; a moved project or different
@@ -1294,6 +1301,44 @@ mod broker_workspace {
                 RecoveryState::ReplacementPresent => Ok("replacement_present"),
                 RecoveryState::NeedsReview => Ok("needs_review"),
             }
+        }
+
+        // Only undo a known completed replacement. Unknown current content
+        // might be a later user edit; never overwrite it via this operation.
+        pub(in super::super) fn restore_recovery(
+            directory: &Path, id: &str, selected_project: &Path,
+            confirm: impl FnOnce(&Path) -> bool,
+        ) -> io::Result<&'static str> {
+            if !selected_project.is_absolute() { return Err(invalid()); }
+            let (recovery, _directory, _journal, record) = open_recovery_record(directory, id)?;
+            let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
+            super::super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
+            if root.as_os_str() != std::ffi::OsStr::new(&record.project) {
+                return Ok("project_mismatch");
+            }
+            if root.starts_with(&recovery) || recovery.starts_with(&root) { return Err(invalid()); }
+            let _root = open_checked(&root, true)?;
+            let snapshot = match read_verified_root(&root, &[record.relative.as_str()]) {
+                Ok(snapshot) => snapshot,
+                Err(_) => return Ok("unavailable"),
+            };
+            let current = &snapshot.files.first().ok_or_else(invalid)?.1;
+            match record.classify(current)? {
+                RecoveryState::OriginalIntact => return Ok("original_intact"),
+                RecoveryState::NeedsReview => return Ok("needs_review"),
+                RecoveryState::ReplacementPresent => (),
+            }
+            let proposal = ProposedReplacement {
+                relative: record.relative.clone(),
+                original_sha256: record.replacement_sha256,
+                replacement: record.original_bytes()?,
+            };
+            if !confirm(&root.join(&record.relative)) { return Ok("cancelled"); }
+            // Reuse the exclusive-handle writer. It rechecks the exact
+            // pre-confirmation hash and persists a new encrypted undo record
+            // before mutation, including for interrupted recovery writes.
+            apply_approved_replacement(&root, &recovery, &snapshot, &proposal)?;
+            Ok("restored")
         }
 
         pub(in super::super) fn read_approved(
@@ -1383,6 +1428,12 @@ mod broker_workspace {
     #[cfg(windows)]
     pub(crate) fn valid_id(id: &str) -> bool {
         recovery_filename(id)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn restore(directory: &Path, id: &str, project: &Path,
+        confirm: impl FnOnce(&Path) -> bool) -> io::Result<&'static str> {
+        source::restore_recovery(directory, id, project, confirm)
     }
 
     // The root must be a fresh, private, OS-provisioned directory owned by
@@ -1615,6 +1666,40 @@ mod broker_workspace {
 
         #[cfg(windows)]
         #[test]
+        fn restore_requires_confirmation_and_preserves_later_edits() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let target = project.join("a.txt");
+            std::fs::write(&target, b"new").unwrap();
+            let proposal = ProposedReplacement {
+                relative: "a.txt".into(), original_sha256: digest(b"old"),
+                replacement: b"new".to_vec(),
+            };
+            let record = RecoveryRecord::new(&project.canonicalize().unwrap(), &proposal, b"old").unwrap();
+            let path = journal::persist(&recovery, &record).unwrap();
+            let id = path.file_name().unwrap().to_str().unwrap();
+            assert_eq!(restore(&recovery, id, &project, |_| false).unwrap(), "cancelled");
+            assert_eq!(std::fs::read(&target).unwrap(), b"new");
+            // Simulate an edit during the confirmation dialog.
+            assert!(restore(&recovery, id, &project, |_| {
+                std::fs::write(&target, b"user edit").unwrap();
+                true
+            }).is_err());
+            assert_eq!(std::fs::read(&target).unwrap(), b"user edit");
+            assert_eq!(restore(&recovery, id, &project, |_| panic!("must not confirm conflict")).unwrap(), "needs_review");
+            std::fs::write(&target, b"new").unwrap();
+            assert_eq!(restore(&recovery, id, &project, |_| true).unwrap(), "restored");
+            assert_eq!(std::fs::read(&target).unwrap(), b"old");
+            assert!(path.exists());
+            assert_eq!(scan_recovery(&recovery).valid, 2);
+            assert_eq!(restore(&recovery, id, &project, |_| panic!("already restored")).unwrap(), "original_intact");
+        }
+
+        #[cfg(windows)]
+        #[test]
         fn inventory_bounds_directory_enumeration() {
             let recovery = tempfile::tempdir().unwrap();
             for index in 0..257 {
@@ -1737,6 +1822,15 @@ pub(crate) fn inspect_appcontainer_recovery(id: &str, selected_project: &std::pa
         .join("loors").join("appcontainer-recovery");
     broker_workspace::inspect(&directory, id, selected_project)
         .map_err(|_| "Recovery record could not be verified".to_owned())
+}
+
+#[cfg(windows)]
+pub(crate) fn restore_appcontainer_recovery(id: &str, selected_project: &std::path::Path,
+    confirm: impl FnOnce(&std::path::Path) -> bool) -> Result<&'static str, String> {
+    let directory = dirs::data_local_dir().ok_or("Recovery directory unavailable")?
+        .join("loors").join("appcontainer-recovery");
+    broker_workspace::restore(&directory, id, selected_project, confirm)
+        .map_err(|_| "Recovery refused or failed; recovery records retained".to_owned())
 }
 
 // Native AppContainer building blocks. Do not select this backend until
