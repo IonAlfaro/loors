@@ -459,6 +459,17 @@ fn windows_job_memory_limit(value: Option<&str>) -> std::io::Result<usize> {
 }
 
 #[cfg(windows)]
+fn windows_job_cpu_rate(value: Option<&str>) -> std::io::Result<u32> {
+    let percent = match value {
+        None => 50,
+        Some(value) => value.parse::<u32>().ok().filter(|n| (1..=100).contains(n))
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput,
+                "LOORS_WINDOWS_JOB_CPU_PERCENT must be between 1 and 100"))?,
+    };
+    Ok(percent * 100)
+}
+
+#[cfg(windows)]
 impl WindowsJob {
     pub(super) fn new() -> std::io::Result<Self> {
         use std::os::windows::io::{AsRawHandle, FromRawHandle};
@@ -488,6 +499,26 @@ impl WindowsJob {
             SetInformationJobObject(job.0.as_raw_handle(), JobObjectExtendedLimitInformation,
                 (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32)
+        };
+        if ok == 0 { return Err(std::io::Error::last_os_error()); }
+        use windows_sys::Win32::System::JobObjects::{
+            JobObjectCpuRateControlInformation, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION,
+            JOB_OBJECT_CPU_RATE_CONTROL_ENABLE, JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+        };
+        let cpu_setting = match std::env::var("LOORS_WINDOWS_JOB_CPU_PERCENT") {
+            Ok(value) => Some(value),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(_) => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,
+                "Invalid Windows job CPU configuration")),
+        };
+        let mut cpu = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION::default();
+        cpu.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
+        cpu.Anonymous.CpuRate = windows_job_cpu_rate(cpu_setting.as_deref())?;
+        // SAFETY: cpu contains the rate-control structure for this information class.
+        let ok = unsafe {
+            SetInformationJobObject(job.0.as_raw_handle(), JobObjectCpuRateControlInformation,
+                (&cpu as *const JOBOBJECT_CPU_RATE_CONTROL_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_CPU_RATE_CONTROL_INFORMATION>() as u32)
         };
         if ok == 0 { return Err(std::io::Error::last_os_error()); }
         Ok(job)
@@ -572,6 +603,37 @@ mod windows_job_tests {
     use std::time::Duration;
     use windows_sys::Win32::System::JobObjects::IsProcessInJob;
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+
+    #[test]
+    fn job_cpu_configuration_rejects_invalid_values() {
+        assert_eq!(windows_job_cpu_rate(None).unwrap(), 5000);
+        assert_eq!(windows_job_cpu_rate(Some("1")).unwrap(), 100);
+        assert_eq!(windows_job_cpu_rate(Some("100")).unwrap(), 10000);
+        for value in ["0", "101", "-1", "unlimited", ""] {
+            assert!(windows_job_cpu_rate(Some(value)).is_err());
+        }
+    }
+
+    #[test]
+    fn job_cpu_hard_cap_is_applied() {
+        use windows_sys::Win32::System::JobObjects::{
+            QueryInformationJobObject, JobObjectCpuRateControlInformation,
+            JOBOBJECT_CPU_RATE_CONTROL_INFORMATION, JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
+            JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+        };
+        let job = WindowsJob::new().expect("create job");
+        let mut info = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION::default();
+        let ok = unsafe {
+            QueryInformationJobObject(job.0.as_raw_handle(), JobObjectCpuRateControlInformation,
+                (&mut info as *mut JOBOBJECT_CPU_RATE_CONTROL_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_CPU_RATE_CONTROL_INFORMATION>() as u32, std::ptr::null_mut())
+        };
+        assert_ne!(ok, 0);
+        let flags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
+        assert_eq!(info.ControlFlags & flags, flags);
+        let rate = unsafe { info.Anonymous.CpuRate };
+        assert!((100..=10000).contains(&rate));
+    }
 
     #[test]
     fn job_memory_configuration_rejects_invalid_values() {
