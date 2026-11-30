@@ -680,6 +680,7 @@ export function ModelTuningModal() {
                   value={profile.extraArgs}
                   onChange={(e) => patch({ extraArgs: e.target.value })}
                 />
+                <small>{L("Only RoPE and YaRN tuning flags are accepted here. Use the dedicated controls for runtime options.", "Aquí solo se admiten ajustes RoPE y YaRN. Usa los controles específicos para las opciones del runtime.")}</small>
               </label>
               <label className="check-inline">
                 <input

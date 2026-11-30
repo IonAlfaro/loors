@@ -48,6 +48,43 @@ fn emit_load_progress(stage: &str, model_name: &str, percent: Option<u8>, messag
     }
 }
 
+/// Extra arguments are tuning-only. Never permit overriding the model path,
+/// networking, file access, context budget, parallelism or managed runtime flags.
+pub(crate) fn validated_extra_args(raw: &str) -> Result<Vec<String>, String> {
+    if raw.len() > 4096 {
+        return Err("Additional llama.cpp flags exceed 4096 bytes".into());
+    }
+    let mut tokens = raw.split_whitespace();
+    let mut args = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(token) = tokens.next() {
+        let (flag, inline_value) = match token.split_once('=') {
+            Some((flag, value)) => (flag, Some(value)),
+            None => (token, None),
+        };
+        if !matches!(flag, "--rope-scaling" | "--rope-scale" | "--rope-freq-base" |
+            "--rope-freq-scale" | "--yarn-orig-ctx" | "--yarn-ext-factor" |
+            "--yarn-attn-factor" | "--yarn-beta-fast" | "--yarn-beta-slow") {
+            return Err(format!("Unsupported additional llama.cpp flag: {flag}. Use the managed settings for model, context and runtime options."));
+        }
+        if !seen.insert(flag) {
+            return Err(format!("Duplicate additional llama.cpp flag: {flag}"));
+        }
+        let value = inline_value.or_else(|| tokens.next())
+            .ok_or_else(|| format!("Missing value for {flag}"))?;
+        let valid = match flag {
+            "--rope-scaling" => matches!(value, "none" | "linear" | "yarn"),
+            "--yarn-orig-ctx" => value.parse::<u32>().is_ok_and(|v| v > 0),
+            "--yarn-ext-factor" => value.parse::<f64>().is_ok_and(|v| v.is_finite() && v >= -1.0),
+            _ => value.parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.0),
+        };
+        if !valid { return Err(format!("Invalid value for {flag}")); }
+        args.push(flag.to_owned());
+        args.push(value.to_owned());
+    }
+    Ok(args)
+}
+
 pub(crate) fn validate_model_files(model_path: &str, projector: Option<&str>) -> Result<String, String> {
     let path = Path::new(model_path);
     let name = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid model filename")?;
@@ -230,6 +267,7 @@ impl LlamaCppManager {
         slots: Option<u32>,
         cancel: Option<&Arc<AtomicBool>>,
     ) -> Result<u16, String> {
+        let extra_args = validated_extra_args(&config.extra_args)?;
         // Acquire shared file locks before checking paths and keep them while
         // llama.cpp has the model mapped. Deletion/replacement uses exclusive locks.
         let mut model_file_locks = vec![crate::models::lock_model_use(Path::new(&config.model_path), false)?];
@@ -306,11 +344,7 @@ impl LlamaCppManager {
         if config.no_mmap {
             cmd.arg("--no-mmap");
         }
-        for flag in config.extra_args.split_whitespace() {
-            if !flag.is_empty() {
-                cmd.arg(flag);
-            }
-        }
+        cmd.args(extra_args);
         let shared_context = slots == Some(0) && supports_unified_context(&config.binary_path).await;
         if slots == Some(0) {
             let message = if shared_context {
@@ -853,6 +887,21 @@ fn pick_free_port() -> Result<u16, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extra_args_allow_only_validated_rope_and_yarn_tuning() {
+        assert_eq!(validated_extra_args("--rope-scaling=linear --rope-scale 2").unwrap(),
+            vec!["--rope-scaling", "linear", "--rope-scale", "2"]);
+        assert!(validated_extra_args("--yarn-ext-factor -1").is_ok());
+        for raw in ["--host 0.0.0.0", "--port=8888", "-m other.gguf",
+            "--model other.gguf", "--mmproj=other.gguf", "--ctx-size 99999",
+            "--parallel 4", "--api-key secret", "--jinja", "--model-url https://example.com",
+            "--rope-scale NaN", "--rope-scale inf", "--rope-scale --host",
+            "--rope-scaling invalid", "--rope-scale", "--rope-scale 2 --rope-scale=3",
+            "--rope-scaling=linear --host=0.0.0.0"] {
+            assert!(validated_extra_args(raw).is_err(), "unexpectedly accepted {raw}");
+        }
+    }
 
     fn gguf_architecture_header(architecture: &str) -> Vec<u8> {
         let mut bytes = b"GGUF".to_vec();

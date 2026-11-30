@@ -392,6 +392,9 @@ pub fn save_model_profile_to(
     if key.is_empty() {
         return Err("Ruta de modelo vacía al guardar perfil.".to_string());
     }
+    if !cloud::is_cloud_model(model_path) {
+        llama_cpp::validated_extra_args(&profile.extra_args)?;
+    }
     let _lock = lock_model_profiles(path)?;
     let mut map: HashMap<String, ModelTuningProfile> = match fs::read_to_string(path) {
         Ok(raw) => serde_json::from_str(&raw).map_err(|e| format!("Invalid model profiles JSON: {e}"))?,
