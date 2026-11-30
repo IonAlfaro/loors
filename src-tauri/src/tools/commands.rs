@@ -2916,6 +2916,10 @@ mod windows_appcontainer {
             Some("psql") => "psql.exe",
             Some("python") => "python.exe",
             Some("docker") => "docker.exe",
+            Some("git") => "git.exe",
+            Some("llvm-objdump") => "llvm-objdump.exe",
+            Some("objdump") => "objdump.exe",
+            Some("dumpbin") => "dumpbin.exe",
             _ => return Err(io::Error::other("Unsupported native tool")),
         };
         // Search only explicit absolute PATH entries; never the current
@@ -3038,8 +3042,14 @@ mod windows_appcontainer {
 
     pub(super) async fn host_shell_output(command: &tokio::process::Command, seconds: u64, limit: usize)
         -> io::Result<std::process::Output> {
+        host_shell_output_with_input(command, seconds, limit, None).await
+    }
+
+    pub(super) async fn host_shell_output_with_input(command: &tokio::process::Command,
+        seconds: u64, limit: usize, input: Option<&[u8]>)
+        -> io::Result<std::process::Output> {
         let (directory, line, environment) = shell_launch_spec(command)?;
-        native_input_output(&native_powershell()?, &directory, line, environment, seconds, limit, None).await
+        native_input_output(&native_powershell()?, &directory, line, environment, seconds, limit, input).await
     }
 
     async fn collect_job_output(process: OwnedHandle, mut capture: CapturedStdio, seconds: u64, limit: usize)
@@ -3468,6 +3478,13 @@ mod windows_appcontainer {
             assert_eq!(output.exit_code, 0);
             assert_eq!(output.stdout.len(), CAPTURE_LIMIT);
             assert!(output.stdout_truncated);
+        }
+
+        #[tokio::test]
+        async fn generic_windows_launcher_refuses_unmigrated_programs() {
+            let mut command = tokio::process::Command::new("not-a-supported-loors-tool");
+            let error = super::super::bounded_output(&mut command, 1).await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
         }
 
         #[test]
@@ -4158,21 +4175,51 @@ pub(crate) async fn bounded_output(cmd: &mut Command, seconds: u64) -> std::io::
 }
 
 pub(crate) async fn bounded_output_with_input(cmd: &mut Command, seconds: u64, input: Option<&[u8]>) -> std::io::Result<std::process::Output> {
-    use tokio::io::AsyncWriteExt;
     if input.is_some_and(|bytes| bytes.len() > 4 * 1024 * 1024) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Command input exceeds 4 MiB"));
     }
+    #[cfg(windows)]
+    {
+        let program = cmd.as_std().get_program().to_str().unwrap_or("").to_owned();
+        if program == "powershell" {
+            // Callers of shell_command already authorize the workspace and
+            // build an explicitly cleared environment.
+            return windows_appcontainer::host_shell_output_with_input(cmd, seconds, 1_048_576, input).await;
+        }
+        if !matches!(program.as_str(), "git" | "llvm-objdump" | "objdump" | "dumpbin" | "psql" | "python" | "docker") {
+            return Err(std::io::Error::new(std::io::ErrorKind::Unsupported,
+                "No atomic Windows launcher for this executable"));
+        }
+        // Keep only explicit caller overrides plus the shell allowlist.
+        // Capture removals as well so intentional exclusions survive reset.
+        let overrides: Vec<_> = cmd.as_std().get_envs()
+            .map(|(key, value)| (key.to_os_string(), value.map(|value| value.to_os_string())))
+            .collect();
+        restrict_shell_environment(cmd);
+        if program == "git" {
+            // Never inherit Git environment-based config injection.
+            cmd.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0");
+        }
+        if program == "docker" {
+            for key in ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_API_VERSION"] {
+                if let Some(value) = std::env::var_os(key) { cmd.env(key, value); }
+            }
+        }
+        for (key, value) in overrides {
+            if let Some(value) = value { cmd.env(key, value); }
+            else { cmd.env_remove(key); }
+        }
+        return windows_appcontainer::known_tool_output(cmd, seconds, input).await;
+    }
+    #[cfg(not(windows))]
+    {
+    use tokio::io::AsyncWriteExt;
     #[cfg(target_os = "linux")]
     let _scope = LinuxScopeGuard::for_command(cmd);
     cmd.stdin(if input.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() }).stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
     cmd.process_group(0);
-    #[cfg(windows)]
-    let job = WindowsJob::new()?;
-    #[cfg(windows)]
-    let mut child = job.spawn(cmd)?;
-    #[cfg(not(windows))]
     let mut child = cmd.spawn()?;
     #[cfg(unix)]
     let mut group = ProcessGroupGuard(child.id());
@@ -4193,4 +4240,5 @@ pub(crate) async fn bounded_output_with_input(cmd: &mut Command, seconds: u64, i
     #[cfg(unix)]
     { group.0 = None; }
     Ok(std::process::Output { status, stdout: stdout.into_bytes(), stderr: stderr.into_bytes() })
+    }
 }
