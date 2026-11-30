@@ -935,9 +935,12 @@ where
         session.workspace = root.to_str().ok_or("Authorized workspace is not valid UTF-8")?.to_owned();
         // These features use separate file discovery or attachment readers.
         // Until audited, reject them rather than reading outside the project.
-        if session.use_rag || !session.enabled_skills.is_empty() || !session.pinned_files.is_empty()
+        if session.use_rag && !cfg!(target_os = "linux") {
+            return Err("Isolated RAG is currently available only on Linux".into());
+        }
+        if !session.enabled_skills.is_empty() || !session.pinned_files.is_empty()
             || !attachments.is_empty() || session.messages.iter().any(|m| !m.attachments.is_empty()) {
-            return Err("RAG, skills, pinned files and attachments are disabled in isolated tools mode".into());
+            return Err("Skills, pinned files and attachments are disabled in isolated tools mode".into());
         }
     }
     let budget = HarnessBudget::resolve(session.agent_limits.unwrap_or_default());
@@ -1192,7 +1195,12 @@ where
     }
 
     if has_workspace && session.use_rag {
-        if let Ok((idx, stats)) = build_or_update_index(&session.workspace, "") {
+        let index_workspace = session.workspace.clone();
+        let index_result = tokio::task::spawn_blocking(move || build_or_update_index(&index_workspace, "")).await;
+        if let Ok(Ok((idx, stats))) = index_result {
+            if crate::tools::commands::isolated_tools_required() {
+                system_prompt.push_str("\n\nThe isolated RAG index is a bounded, potentially incomplete snapshot; never treat missing results as proof that a file or symbol does not exist.");
+            }
             let tree = build_knowledge_tree(&idx, None, 2800);
             system_prompt.push_str(&format!(
                 "\n\n## MAPA DEL REPOSITORIO ({} archivos indexados Â· herramientas `search_knowledge` y `knowledge_tree` activas)\n{}",
