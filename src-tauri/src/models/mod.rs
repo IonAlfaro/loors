@@ -685,7 +685,6 @@ where
     }
     let mut file = tempfile::Builder::new().prefix(".gguf-").suffix(".part").tempfile_in(dest_dir)
         .map_err(|e| format!("No se pudo crear archivo temporal: {e}"))?;
-    let part_path = file.path().to_path_buf();
     let mut stream = resp.bytes_stream();
     let mut hasher = Sha256::new();
     let mut downloaded: u64 = 0;
@@ -707,8 +706,6 @@ where
             }
         };
         if cancel.load(Ordering::SeqCst) {
-            drop(file);
-            let _ = fs::remove_file(&part_path);
             on_progress(ModelDownloadEvent {
                 repo_id: repo_id.to_string(),
                 filename: filename.to_string(),
@@ -726,8 +723,6 @@ where
         let bytes = match chunk {
             Ok(b) => b,
             Err(e) => {
-                drop(file);
-                let _ = fs::remove_file(&part_path);
                 let msg = format!("Error leyendo descarga del modelo: {e}");
                 on_progress(ModelDownloadEvent {
                     repo_id: repo_id.to_string(),
@@ -744,9 +739,18 @@ where
             }
         };
 
+        // Reject oversized responses before writing them to disk.
+        if total.is_some_and(|limit| downloaded.saturating_add(bytes.len() as u64) > limit) {
+            let message = format!("GGUF response exceeds expected size for {filename}");
+            on_progress(ModelDownloadEvent {
+                repo_id: repo_id.to_owned(), filename: filename.to_owned(),
+                downloaded_bytes: downloaded, total_bytes: total, percent: None,
+                speed_bps: None, saved_path: None, stage: "error".into(),
+                message: message.clone(),
+            });
+            return Err(message);
+        }
         if let Err(e) = file.write_all(&bytes) {
-            drop(file);
-            let _ = fs::remove_file(&part_path);
             let msg = format!("Error escribiendo modelo en disco: {e}");
             on_progress(ModelDownloadEvent {
                 repo_id: repo_id.to_string(),
@@ -801,7 +805,6 @@ where
     }
 
     if cancel.load(Ordering::SeqCst) || downloaded == 0 || total.is_some_and(|size| size != downloaded) {
-        let _ = fs::remove_file(&part_path);
         let cancelled = cancel.load(Ordering::SeqCst);
         let message = if cancelled { "Descarga cancelada por el usuario." } else { "Incomplete GGUF download" };
         on_progress(ModelDownloadEvent {
@@ -827,6 +830,9 @@ where
         }
     }
     file.as_file().sync_all().map_err(|e| format!("Error syncing GGUF: {e}"))?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err("Descarga cancelada por el usuario.".into());
+    }
     file.persist(&final_path)
         .map_err(|e| format!("Error finalizando archivo GGUF: {e}"))?;
 
