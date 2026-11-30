@@ -739,7 +739,14 @@ impl LlamaCppManager {
         let runtime = active.as_mut()?;
         if !matches!(runtime.child.try_wait(), Ok(None)) { return None; }
         let (measured_at, sample) = runtime.memory_history.latest.as_ref()?;
-        (measured_at.elapsed() <= MEMORY_SAMPLE_MAX_AGE).then(|| sample.clone())
+        if measured_at.elapsed() > MEMORY_SAMPLE_MAX_AGE { return None; }
+        // Inference counters are updated on completion, independently of OS probes.
+        let mut sample = sample.clone();
+        sample.last_speculative = runtime.memory_history.last_speculative.clone();
+        sample.speculative_totals = runtime.memory_history.speculative_totals.clone();
+        sample.generation_totals = runtime.memory_history.generation_totals.clone();
+        sample.prefill_totals = runtime.memory_history.prefill_totals.clone();
+        Some(sample)
     }
 
     pub(crate) async fn active_model(&self) -> Option<(String, u32)> {
