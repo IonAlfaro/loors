@@ -1305,6 +1305,11 @@ export function AgentWorkspaceView() {
       });
       discardBufferedTokens.current(id);
       completedTurns.current.set(id, updated);
+      // A paused isolated turn requires explicit user continuation. Never
+      // dequeue a message before the backend has accepted the next turn.
+      if (updated.messages.at(-1)?.toolCalls?.some(call => call.status === "pending_review")) {
+        pausedQueues.current.add(id);
+      }
       setSessions((prev) => [summarizeSession(updated), ...prev.filter((summary) => summary.id !== id)]);
       if (activeSessionIdRef.current === id) showSession(updated);
     } catch (err) {
@@ -2103,8 +2108,16 @@ export function AgentWorkspaceView() {
               <AgentHistory key={session.id} sessionId={session.id} messages={session.messages} running={isCurrentRunning} locale={locale} modelPath={session.modelPath} expandedThinking={expandedThinking} copiedId={copiedId} modelLoadProgress={modelLoadProgress} expandedTools={expandedTools} savedShots={savedShots} onRetry={retryUserMessage} onCopy={assistantCopy} onToggleThinking={assistantToggleThinking} onToggleTool={assistantToggleTool} onUndo={assistantUndo} />
 
               <IsolatedChangeReview key={session.id} sessionId={session.id} running={isCurrentRunning}
+                awaitingReview={Boolean(session.messages.at(-1)?.toolCalls?.some(call => call.status === "pending_review"))}
                 spanish={locale === "es"} onApplied={() => {
                   void refreshWorkspaceDiff(session.id, session.workspace);
+                }} onContinue={() => {
+                  if (activeSessionIdRef.current !== session.id || runningTurns.current.has(session.id)) return;
+                  // Preserve queued messages; continuation is a separate
+                  // explicit instruction. The backend supplies the receipt.
+                  void sendTurn(session.executionCheckpoint ? "/resume" : (locale === "es"
+                    ? "Continúa tras revisar las propuestas aisladas. Comprueba el estado actual de los archivos."
+                    : "Continue after isolated review. Verify the current state of the files."), false, []);
                 }} />
 
               {/* Interactive Permission Approval Card */}
