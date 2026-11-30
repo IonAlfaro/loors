@@ -903,10 +903,11 @@ fn validate_tool_input(name: &str, args: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn isolated_dispatch_allowed(name: &str) -> bool {
-    // These operations use the workspace file APIs or the central shell launcher.
-    // Other tools may start host executables, contact services or run outside the sandbox.
-    matches!(name, "run_cmd" | "debug_crash" | "differential_test")
+pub(crate) fn isolated_dispatch_allowed(name: &str) -> bool {
+    // Windows host Job Objects are not a filesystem sandbox. Its broker is
+    // exposed separately by the desktop agent and never by generic dispatch.
+    (cfg!(any(target_os = "linux", target_os = "macos"))
+        && matches!(name, "run_cmd" | "debug_crash" | "differential_test"))
         || (cfg!(target_os = "linux") && matches!(name, "read_file" | "write_file" | "list_files" | "find_files" | "grep_search" | "edit_file" | "delete_file"))
 }
 
@@ -924,7 +925,10 @@ fn isolated_dispatch_rejects_alternative_host_tools() {
         "git_diff", "git_log", "fetch_url", "web_search", "unknown"] {
         assert!(!isolated_dispatch_allowed(name));
     }
-    assert!(isolated_dispatch_allowed("run_cmd"));
+    assert_eq!(isolated_dispatch_allowed("run_cmd"), cfg!(any(target_os = "linux", target_os = "macos")));
+    assert!(!isolated_dispatch_allowed("run_isolated_cmd"));
+    assert_eq!(isolated_dispatch_allowed("debug_crash"), cfg!(any(target_os = "linux", target_os = "macos")));
+    assert_eq!(isolated_dispatch_allowed("differential_test"), cfg!(any(target_os = "linux", target_os = "macos")));
     assert_eq!(isolated_dispatch_allowed("read_file"), cfg!(target_os = "linux"));
     assert_eq!(isolated_dispatch_allowed("write_file"), cfg!(target_os = "linux"));
     assert_eq!(isolated_dispatch_allowed("edit_file"), cfg!(target_os = "linux"));
