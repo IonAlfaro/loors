@@ -433,9 +433,11 @@ impl LlamaCppManager {
 
         // Capability discovery is read-only and can be cancelled before the old
         // runtime is disturbed.
-        let shared_context = if slots == Some(0) {
-            wait_or_cancel(supports_unified_context(&config.binary_path), cancel).await?
-        } else { false };
+        let capabilities = if slots == Some(0) || config.gpu_layers < 0 {
+            wait_or_cancel(runtime_capabilities(&config.binary_path), cancel).await?
+        } else { RuntimeCapabilities::default() };
+        let shared_context = slots == Some(0) && capabilities.unified_context;
+        let gpu_args = gpu_layer_args(config.gpu_layers, &capabilities)?;
         let mut guard = self.active.lock().await;
         check_load_cancel(cancel)?;
         let target_name = short_model_name(&config.model_path);
@@ -476,10 +478,17 @@ impl LlamaCppManager {
             &port.to_string(),
             "--ctx-size",
             &config.context_size.to_string(),
-            "--n-gpu-layers",
-            &config.gpu_layers.to_string(),
             "--jinja",
         ]);
+        cmd.args(gpu_args);
+        if config.gpu_layers == super::GPU_LAYERS_AUTO {
+            let message = if capabilities.auto_gpu_layers && capabilities.fit {
+                "Automatically fitting GPU layers using llama.cpp"
+            } else {
+                "Native GPU fitting unavailable; using legacy GPU layer setting"
+            };
+            emit_load_progress("starting", &target_name, Some(10), message);
+        }
         if config.flash_attn {
             cmd.args(["--flash-attn", "on"]);
         } else {
@@ -1057,20 +1066,54 @@ async fn reserve_shared_context(
     budget.acquire_many_owned(required).await.map_err(|err| err.to_string())
 }
 
-async fn supports_unified_context(binary: &str) -> bool {
+#[derive(Default)]
+struct RuntimeCapabilities {
+    unified_context: bool,
+    auto_gpu_layers: bool,
+    fit: bool,
+}
+
+fn parse_runtime_capabilities(help: &str) -> RuntimeCapabilities {
+    let has_flag = |flag: &str| help.split_whitespace()
+        .any(|word| word.trim_end_matches(',') == flag);
+    RuntimeCapabilities {
+        unified_context: has_flag("--kv-unified"),
+        auto_gpu_layers: help.lines().any(|line| {
+            line.split_whitespace().any(|word| word.trim_end_matches(',') == "--n-gpu-layers")
+                && line.contains("auto") && line.contains("all")
+        }),
+        fit: has_flag("--fit"),
+    }
+}
+
+fn gpu_layer_args(layers: i32, caps: &RuntimeCapabilities) -> Result<Vec<String>, String> {
+    let value = match layers {
+        super::GPU_LAYERS_AUTO if caps.auto_gpu_layers && caps.fit => "auto".to_owned(),
+        super::GPU_LAYERS_AUTO => "-1".to_owned(),
+        -1 if caps.auto_gpu_layers => "all".to_owned(),
+        -1 => "-1".to_owned(),
+        n if n >= 0 => n.to_string(),
+        _ => return Err("Invalid GPU layer setting".into()),
+    };
+    let mut args = vec!["--n-gpu-layers".to_owned(), value];
+    if layers == super::GPU_LAYERS_AUTO && caps.auto_gpu_layers && caps.fit {
+        args.extend(["--fit".to_owned(), "on".to_owned()]);
+    }
+    Ok(args)
+}
+
+async fn runtime_capabilities(binary: &str) -> RuntimeCapabilities {
     let mut command = Command::new(binary);
     #[cfg(target_os = "windows")]
     command.creation_flags(0x0800_0000);
     command.arg("--help").kill_on_drop(true);
     let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(5), command.output()).await else {
-        return false;
+        return RuntimeCapabilities::default();
     };
-    output.status.success()
-        && [&output.stdout, &output.stderr].iter().any(|bytes| {
-            String::from_utf8_lossy(bytes)
-                .split_whitespace()
-                .any(|word| word.trim_end_matches(',') == "--kv-unified")
-        })
+    if !output.status.success() { return RuntimeCapabilities::default(); }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    parse_runtime_capabilities(&format!("{stdout}\n{stderr}"))
 }
 
 fn check_load_cancel(cancel: Option<&Arc<AtomicBool>>) -> Result<(), String> {
@@ -1117,6 +1160,19 @@ fn pick_free_port() -> Result<u16, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gpu_layer_modes_preserve_explicit_settings_and_legacy_compatibility() {
+        let caps = parse_runtime_capabilities("-ngl, --n-gpu-layers N  exact number, 'auto', or 'all'\n-fit, --fit [on|off]\n--kv-unified");
+        assert!(caps.unified_context);
+        assert_eq!(gpu_layer_args(-2, &caps).unwrap(), vec!["--n-gpu-layers", "auto", "--fit", "on"]);
+        assert_eq!(gpu_layer_args(-1, &caps).unwrap(), vec!["--n-gpu-layers", "all"]);
+        assert_eq!(gpu_layer_args(0, &caps).unwrap(), vec!["--n-gpu-layers", "0"]);
+        assert_eq!(gpu_layer_args(24, &caps).unwrap(), vec!["--n-gpu-layers", "24"]);
+        let legacy = parse_runtime_capabilities("--n-gpu-layers N\n--fit-ctx N");
+        assert_eq!(gpu_layer_args(-2, &legacy).unwrap(), vec!["--n-gpu-layers", "-1"]);
+        assert!(gpu_layer_args(-3, &caps).is_err());
+    }
 
     #[test]
     fn tool_calls_require_offered_functions_complete_json_and_unique_ids() {

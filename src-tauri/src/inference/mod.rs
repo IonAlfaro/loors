@@ -332,8 +332,9 @@ fn default_cache_type() -> String {
 fn default_true() -> bool {
     true
 }
+pub(crate) const GPU_LAYERS_AUTO: i32 = -2;
 fn default_gpu_layers() -> i32 {
-    -1
+    GPU_LAYERS_AUTO
 }
 fn default_batch_size() -> u32 {
     2048
@@ -422,7 +423,7 @@ impl Default for ModelTuningProfile {
             cache_type_k: default_cache_type(),
             cache_type_v: default_cache_type(),
             flash_attn: true,
-            gpu_layers: -1,
+            gpu_layers: default_gpu_layers(),
             batch_size: 2048,
             ubatch_size: 512,
             threads: 0,

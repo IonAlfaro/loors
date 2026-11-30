@@ -19,7 +19,7 @@ const DEFAULT_PROFILE: ModelTuningProfile = {
   cacheTypeK: "f16",
   cacheTypeV: "f16",
   flashAttn: true,
-  gpuLayers: -1,
+  gpuLayers: -2,
   batchSize: 2048,
   ubatchSize: 512,
   threads: 0,
@@ -527,15 +527,18 @@ export function ModelTuningModal() {
             <div className="sheet-row-top">
               <label className="sheet-label" htmlFor="model-gpu-layers">{L("GPU layers (-ngl)", "Capas en GPU (-ngl)")}</label>
               <div className="sheet-inline-val">
-                <button
-                  type="button"
-                  className={`sheet-pill-toggle ${profile.gpuLayers < 0 ? "active" : ""}`}
-                  onClick={() => patch({ gpuLayers: profile.gpuLayers < 0 ? 64 : -1 })}
-                >
+                <button type="button"
+                  className={`sheet-pill-toggle ${profile.gpuLayers === -2 ? "active" : ""}`}
+                  onClick={() => patch({ gpuLayers: -2 })}>
+                  {L("Auto", "Auto")}
+                </button>
+                <button type="button"
+                  className={`sheet-pill-toggle ${profile.gpuLayers === -1 ? "active" : ""}`}
+                  onClick={() => patch({ gpuLayers: -1 })}>
                   {L("All", "Todas")}
                 </button>
                 <span className="sheet-readout tabular-nums">
-                  {profile.gpuLayers < 0 ? L("All (-1)", "Todas (-1)") : profile.gpuLayers}
+                  {profile.gpuLayers === -2 ? "Auto" : profile.gpuLayers === -1 ? L("All", "Todas") : profile.gpuLayers}
                 </span>
               </div>
             </div>
@@ -549,6 +552,7 @@ export function ModelTuningModal() {
               value={profile.gpuLayers < 0 ? 128 : profile.gpuLayers}
               onChange={(e) => patch({ gpuLayers: Number(e.target.value) })}
             />
+            <p className="context-hint">{L("Auto uses llama.cpp memory fitting when supported. Older runtimes use the legacy GPU setting. Manual layer counts and explicit context are preserved.", "Auto utiliza el ajuste de memoria de llama.cpp cuando está disponible. Los runtimes antiguos usan el ajuste anterior. Se conservan las capas manuales y el contexto explícito.")}</p>
           </div>
 
           {/* Temperature */}
