@@ -894,7 +894,7 @@ impl LlamaCppManager {
         // runtime is disturbed.
         let capabilities = wait_or_cancel(runtime_capabilities(&config.binary_path), cancel).await?;
         let shared_context = slots == Some(0) && capabilities.unified_context;
-        let gpu_args = gpu_layer_args(config.gpu_layers, &capabilities)?;
+        let gpu_args = gpu_args_for_placement(config.gpu_layers, &capabilities, cpu_moe_retry)?;
         let moe_args = if cpu_moe_retry == MoeOffload::None {
             Vec::new()
         } else {
@@ -2036,6 +2036,14 @@ fn memory_retry_config(config: &ModelLoadConfig, explicit_gpu_oom: bool) -> Opti
     Some(retry)
 }
 
+// Explicit expert placement must not be silently changed by automatic fitting.
+fn gpu_args_for_placement(layers: i32, caps: &RuntimeCapabilities, mode: MoeOffload) -> Result<Vec<String>, String> {
+    if layers == super::GPU_LAYERS_AUTO && mode != MoeOffload::None {
+        return gpu_layer_args(-1, caps);
+    }
+    gpu_layer_args(layers, caps)
+}
+
 fn gpu_layer_args(layers: i32, caps: &RuntimeCapabilities) -> Result<Vec<String>, String> {
     let value = match layers {
         super::GPU_LAYERS_AUTO if caps.auto_gpu_layers && caps.fit => "auto".to_owned(),
@@ -2151,6 +2159,8 @@ mod tests {
     #[test]
     fn gpu_layer_modes_preserve_explicit_settings_and_legacy_compatibility() {
         let caps = parse_runtime_capabilities("-ngl, --n-gpu-layers N  exact number, 'auto', or 'all'\n-fit, --fit [on|off]\n--kv-unified");
+        assert_eq!(gpu_args_for_placement(-2, &caps, MoeOffload::None).unwrap(), vec!["--n-gpu-layers", "auto", "--fit", "on"]);
+        assert_eq!(gpu_args_for_placement(-2, &caps, MoeOffload::Layers(4)).unwrap(), vec!["--n-gpu-layers", "all", "--fit", "off"]);
         assert!(caps.unified_context);
         assert_eq!(gpu_layer_args(-2, &caps).unwrap(), vec!["--n-gpu-layers", "auto", "--fit", "on"]);
         assert_eq!(gpu_layer_args(-1, &caps).unwrap(), vec!["--n-gpu-layers", "all", "--fit", "off"]);
