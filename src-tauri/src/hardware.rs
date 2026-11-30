@@ -42,6 +42,10 @@ pub struct HardwareProfile {
     /// None means the driver did not expose usable counters.
     #[serde(default)]
     pub largest_free_vram_mb: Option<u64>,
+    /// Largest free AMD GTT region, reported separately from VRAM and RAM.
+    /// This is a driver counter, not an allocation guarantee.
+    #[serde(default)]
+    pub largest_free_gtt_mb: Option<u64>,
     #[serde(default)]
     pub shared_memory_likely: bool,
     pub gpus: Vec<GpuInfo>,
@@ -56,7 +60,11 @@ pub fn detect_hardware_profile() -> HardwareProfile {
     sys.refresh_memory();
     profile.available_ram_mb = Some(sys.available_memory() / (1024 * 1024));
     #[cfg(target_os = "linux")]
-    { profile.largest_free_vram_mb = largest_linux_free_vram(std::path::Path::new("/sys/class/drm")); }
+    {
+        let root = std::path::Path::new("/sys/class/drm");
+        profile.largest_free_vram_mb = largest_linux_free_vram(root);
+        profile.largest_free_gtt_mb = largest_linux_free_gtt(root);
+    }
     if profile.gpus.iter().any(|gpu| gpu.vendor.eq_ignore_ascii_case("nvidia")) {
         profile.largest_free_vram_mb = profile.largest_free_vram_mb.max(largest_nvidia_free_vram());
     }
@@ -115,6 +123,7 @@ fn detect_hardware_profile_uncached() -> HardwareProfile {
         total_ram_mb,
         available_ram_mb: Some(sys.available_memory() / (1024 * 1024)),
         largest_free_vram_mb: None,
+        largest_free_gtt_mb: None,
         shared_memory_likely,
         gpus,
         recommended_backend,
@@ -135,6 +144,16 @@ fn likely_shared_memory(cpu: &str, gpus: &[GpuInfo], os: &str, arch: &str) -> bo
 
 #[cfg(any(target_os = "linux", test))]
 fn largest_linux_free_vram(root: &std::path::Path) -> Option<u64> {
+    largest_linux_free_region(root, "mem_info_vram_total", "mem_info_vram_used", false)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn largest_linux_free_gtt(root: &std::path::Path) -> Option<u64> {
+    largest_linux_free_region(root, "mem_info_gtt_total", "mem_info_gtt_used", true)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn largest_linux_free_region(root: &std::path::Path, total_file: &str, used_file: &str, amd_only: bool) -> Option<u64> {
     use std::fs;
     let mut seen = std::collections::HashSet::new();
     let mut largest = None;
@@ -148,7 +167,10 @@ fn largest_linux_free_vram(root: &std::path::Path) -> Option<u64> {
         let read = |name: &str| -> Option<u64> {
             fs::read_to_string(device.join(name)).ok()?.trim().parse().ok()
         };
-        let (Some(total), Some(used)) = (read("mem_info_vram_total"), read("mem_info_vram_used")) else { continue; };
+        if amd_only && fs::read_to_string(device.join("vendor")).ok().as_deref().map(str::trim) != Some("0x1002") {
+            continue;
+        }
+        let (Some(total), Some(used)) = (read(total_file), read(used_file)) else { continue; };
         if total == 0 { continue; }
         // Usage can temporarily exceed total, so clamp rather than underflow.
         let free = total.saturating_sub(used) / (1024 * 1024);
@@ -360,6 +382,27 @@ mod memory_tests {
         std::fs::remove_dir_all(root.join("card0")).unwrap();
         std::fs::remove_dir_all(root.join("card1")).unwrap();
         assert_eq!(largest_linux_free_vram(root), Some(0));
+    }
+
+    #[test]
+    fn amd_gtt_is_reported_separately_and_not_summed_across_adapters() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(largest_linux_free_gtt(root), None);
+        let mib = 1024 * 1024u64;
+        for (name, vendor, total, used) in [
+            ("card0", "0x1002", 32, 12),
+            ("card1", "0x1002", 24, 8),
+            ("card2", "0x8086", 64, 1),
+        ] {
+            let device = root.join(name).join("device");
+            std::fs::create_dir_all(&device).unwrap();
+            std::fs::write(device.join("vendor"), vendor).unwrap();
+            std::fs::write(device.join("mem_info_gtt_total"), (total * mib).to_string()).unwrap();
+            std::fs::write(device.join("mem_info_gtt_used"), (used * mib).to_string()).unwrap();
+        }
+        assert_eq!(largest_linux_free_gtt(root), Some(20));
+        assert_eq!(largest_linux_free_vram(root), None);
     }
 
     #[test]

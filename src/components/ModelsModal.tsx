@@ -49,6 +49,7 @@ interface HardwareSnapshot {
   total_ram_mb: number;
   available_ram_mb?: number | null;
   largest_free_vram_mb?: number | null;
+  largest_free_gtt_mb?: number | null;
   shared_memory_likely?: boolean;
   gpus: { name: string; vendor: string; vram_mb: number | null }[];
 }
@@ -251,14 +252,14 @@ function getHardwareFit(
 
 function getExecutionFit(sizeGb: number, budget: { host: number; gpu: number; gpuMeasured: boolean; sharedLikely: boolean }, locale: "en" | "es") {
   const gpu = getHardwareFit(sizeGb, budget.gpu, locale);
-  if (budget.sharedLikely && getHardwareFit(sizeGb, budget.host, locale).cls === "fit-good") {
-    return { cls: "fit-good" as const, label: locale === "es" ? "Pesos en memoria compartida" : "Weights fit shared memory" };
-  }
   const host = getHardwareFit(sizeGb, budget.host, locale);
   if (gpu.cls === "fit-good" && budget.gpuMeasured) {
     return { ...gpu, label: locale === "es" ? "Pesos en VRAM libre" : "Weights fit free VRAM" };
   }
   if (host.cls === "fit-good") {
+    if (budget.sharedLikely) {
+      return { ...host, label: locale === "es" ? "Pesos en RAM (GPU por verificar)" : "Weights fit RAM (GPU unverified)" };
+    }
     return { ...host, label: locale === "es" ? "Pesos en RAM" : "Weights fit RAM" };
   }
   if (!budget.gpuMeasured && gpu.cls === "fit-good") {
@@ -717,6 +718,10 @@ export function ModelsModal({
       }`
     : null;
 
+  const gtt = hardware?.largest_free_gtt_mb;
+  const gttLabel = typeof gtt === "number" && Number.isFinite(gtt) && gtt >= 0
+    ? `${(gtt / 1024).toFixed(1)} GiB GTT ${locale === "es" ? "libre" : "free"}` : null;
+
   const content = (
     <>
       {!embedded ? (
@@ -727,9 +732,9 @@ export function ModelsModal({
               <span>{t("models.title")}</span>
             </div>
             {(gpuLabel || ramLabel) && (
-              <div className="hub-hw-pill" title="Hardware">
+              <div className="hub-hw-pill" title={locale === "es" ? "GTT es memoria de sistema accesible por GPU; no se suma a RAM o VRAM ni garantiza asignación." : "GTT is GPU-accessible system memory; not additive with RAM or VRAM and not an allocation guarantee."}>
                 <Cpu size={12} />
-                <span>{[gpuLabel, ramLabel].filter(Boolean).join(" · ")}</span>
+                <span>{[gpuLabel, ramLabel, gttLabel].filter(Boolean).join(" · ")}</span>
               </div>
             )}
           </div>
