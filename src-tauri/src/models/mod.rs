@@ -446,13 +446,16 @@ async fn download_single_gguf<F>(
 where
     F: Fn(ModelDownloadEvent) + Send + Sync,
 {
-    let final_path = hf_destination(repo_id, filename)?;
+    // Keep immutable revisions separate even when filenames and sizes match.
+    if revision.len() != 40 || !revision.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid Hugging Face revision".into());
+    }
+    hf_destination(repo_id, filename)?;
+    let final_path = models_dir().join(repo_id).join(revision).join(filename);
     let dest_dir = final_path.parent().ok_or("Invalid GGUF destination")?;
     fs::create_dir_all(dest_dir)
         .map_err(|e| format!("No se pudo crear carpeta de modelos: {e}"))?;
-    let mut part_name = final_path.as_os_str().to_os_string();
-    part_name.push(".part");
-    let part_path = PathBuf::from(part_name);
+
 
     let url = format!("https://huggingface.co/{repo_id}/resolve/{revision}/{filename}");
     on_progress(ModelDownloadEvent {
@@ -527,8 +530,9 @@ where
     if let (Some(expected), Some(actual)) = (expected_size, resp.content_length()) {
         if expected != actual { return Err("GGUF response length differs from repository metadata".into()); }
     }
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&part_path)
+    let mut file = tempfile::Builder::new().prefix(".gguf-").suffix(".part").tempfile_in(dest_dir)
         .map_err(|e| format!("No se pudo crear archivo temporal: {e}"))?;
+    let part_path = file.path().to_path_buf();
     let mut stream = resp.bytes_stream();
     let mut downloaded: u64 = 0;
     let mut last_reported_bytes: u64 = 0;
@@ -629,7 +633,6 @@ where
         }
     }
 
-    drop(file);
     if cancel.load(Ordering::SeqCst) || downloaded == 0 || total.is_some_and(|size| size != downloaded) {
         let _ = fs::remove_file(&part_path);
         let cancelled = cancel.load(Ordering::SeqCst);
@@ -643,7 +646,8 @@ where
         });
         return Err(message.into());
     }
-    fs::rename(&part_path, &final_path)
+    file.as_file().sync_all().map_err(|e| format!("Error syncing GGUF: {e}"))?;
+    file.persist(&final_path)
         .map_err(|e| format!("Error finalizando archivo GGUF: {e}"))?;
 
     let final_str = final_path.to_string_lossy().to_string();
