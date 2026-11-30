@@ -852,7 +852,7 @@ fn isolated_dispatch_allowed(name: &str) -> bool {
     // These operations use the workspace file APIs or the central shell launcher.
     // Other tools may start host executables, contact services or run outside the sandbox.
     matches!(name, "run_cmd" | "debug_crash" | "differential_test")
-        || (cfg!(target_os = "linux") && matches!(name, "read_file" | "write_file" | "list_files" | "find_files" | "grep_search"))
+        || (cfg!(target_os = "linux") && matches!(name, "read_file" | "write_file" | "list_files" | "find_files" | "grep_search" | "edit_file" | "delete_file"))
 }
 
 fn enforce_isolated_dispatch(name: &str) -> Result<(), String> {
@@ -872,8 +872,8 @@ fn isolated_dispatch_rejects_alternative_host_tools() {
     assert!(isolated_dispatch_allowed("run_cmd"));
     assert_eq!(isolated_dispatch_allowed("read_file"), cfg!(target_os = "linux"));
     assert_eq!(isolated_dispatch_allowed("write_file"), cfg!(target_os = "linux"));
-    assert!(!isolated_dispatch_allowed("edit_file"));
-    assert!(!isolated_dispatch_allowed("delete_file"));
+    assert_eq!(isolated_dispatch_allowed("edit_file"), cfg!(target_os = "linux"));
+    assert_eq!(isolated_dispatch_allowed("delete_file"), cfg!(target_os = "linux"));
 }
 
 pub(crate) async fn execute_tool_result_cancellable(
@@ -1124,9 +1124,105 @@ fn isolated_grep_matches_nested_text_but_not_linked_external_content() {
     assert!(isolated_grep(&root, Path::new("."), "[").is_err());
 }
 
+// Mutations of existing files run inside the Linux sandbox, not the host.
+// Fixed code receives untrusted data over bounded stdin, never shell interpolation.
+#[cfg(target_os = "linux")]
+async fn isolated_mutate_text(workspace: &str, rel: &str, operation: &str, old: &str, new: &str) -> Result<(), String> {
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let root = workspace_root(workspace)?;
+    let path = Path::new(rel);
+    if path.is_absolute() || path.file_name().is_none()
+        || path.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+        || rel.chars().any(char::is_control) {
+        return Err("Invalid isolated mutation path".into());
+    }
+    if operation == "edit" && old.is_empty() { return Err("old_text must not be empty".into()); }
+    let payload = serde_json::to_vec(&json!({"path": rel, "operation": operation, "old": old, "new": new}))
+        .map_err(|e| e.to_string())?;
+    const HELPER: &str = r#"
+import json, os, stat, sys, secrets
+MAX = 2 * 1024 * 1024
+data = json.loads(sys.stdin.buffer.read(4 * 1024 * 1024 + 1))
+parts = data["path"].split("/")
+if not parts or any(p in ("", ".", "..") for p in parts):
+    raise ValueError("invalid path")
+flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+parent = os.open("/workspace", flags)
+device = os.fstat(parent).st_dev
+temp = None
+try:
+    for part in parts[:-1]:
+        child = os.open(part, flags, dir_fd=parent)
+        os.close(parent)
+        parent = child
+        if os.fstat(parent).st_dev != device:
+            raise ValueError("mount crossing")
+    name = parts[-1]
+    def snapshot():
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
+        with os.fdopen(fd, "rb") as f:
+            before = os.fstat(f.fileno())
+            if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_dev != device or before.st_size > MAX:
+                raise ValueError("unsupported file")
+            content = f.read(MAX + 1)
+            after = os.fstat(f.fileno())
+            if len(content) > MAX or identity(before) != identity(after):
+                raise ValueError("file changed while reading")
+        return after, content
+    def identity(s):
+        return (s.st_dev, s.st_ino, s.st_mode, s.st_nlink, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+    original, content = snapshot()
+    if data["operation"] == "edit":
+        text = content.decode("utf-8")
+        old, new = data["old"], data["new"]
+        if not old or text.count(old) != 1:
+            raise ValueError("old_text must match exactly once")
+        updated = text.replace(old, new, 1).encode("utf-8")
+        if len(updated) > MAX:
+            raise ValueError("replacement exceeds limit")
+        temp = ".loors-edit-" + secrets.token_hex(16)
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
+        with os.fdopen(fd, "wb") as f:
+            f.write(updated)
+            f.flush()
+            os.fchmod(f.fileno(), stat.S_IMODE(original.st_mode) & 0o777)
+            os.fsync(f.fileno())
+            staged = os.fstat(f.fileno())
+        current, current_bytes = snapshot()
+        if identity(original) != identity(current) or content != current_bytes:
+            raise ValueError("file changed before replacement")
+        if identity(staged) != identity(os.stat(temp, dir_fd=parent, follow_symlinks=False)):
+            raise ValueError("temporary file changed")
+        os.replace(temp, name, src_dir_fd=parent, dst_dir_fd=parent)
+        temp = None
+    elif data["operation"] == "delete":
+        current, current_bytes = snapshot()
+        if identity(original) != identity(current) or content != current_bytes:
+            raise ValueError("file changed before removal")
+        os.unlink(name, dir_fd=parent)
+    else:
+        raise ValueError("unsupported operation")
+finally:
+    if temp is not None:
+        try:
+            os.unlink(temp, dir_fd=parent)
+        except FileNotFoundError:
+            pass
+    os.close(parent)
+"#;
+    let _guard = LOCK.lock().await;
+    // Only a fixed trusted script is quoted into the shell invocation.
+    let script = format!("exec /usr/bin/python3 -I -S -c '{}'", HELPER.replace('\'', "'\\''"));
+    let mut cmd = commands::shell_command(&root, &script)?;
+    let output = commands::bounded_output_with_input(&mut cmd, 20, Some(&payload)).await.map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err("Isolated mutation failed: file unavailable, changed, ambiguous, or sandbox dependency missing".into());
+    }
+    Ok(())
+}
+
 // Publish a new file atomically without following an existing destination.
-// Replacement/deletion need stronger guarantees about concurrent directory
-// changes and remain unavailable in isolated mode.
+// Existing-file mutations use the sandboxed helper above.
 #[cfg(target_os = "linux")]
 fn isolated_create_text(root: &Path, requested: &Path, content: &str) -> Result<(), String> {
     use rustix::fs::{linkat, open, openat, openat2, AtFlags, Mode, OFlags, ResolveFlags, CWD};
@@ -1453,6 +1549,13 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
                 return "Falta el parámetro obligatorio 'new_text'.".to_string();
             };
 
+            #[cfg(target_os = "linux")]
+            if commands::isolated_tools_required() {
+                return match isolated_mutate_text(workspace, rel, "edit", old_text, new_text).await {
+                    Ok(()) => format!("Archivo '{rel}' editado correctamente."),
+                    Err(e) => format!("Error: {e}"),
+                };
+            }
             let _mutation = match WORKSPACE_MUTATIONS.lock() {
                 Ok(guard) => guard,
                 Err(_) => return "Error: file mutation lock poisoned".into(),
@@ -1528,6 +1631,13 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
             let Some(rel) = args.get("path").and_then(|v| v.as_str()) else {
                 return "Falta el parámetro obligatorio 'path'.".to_string();
             };
+            #[cfg(target_os = "linux")]
+            if commands::isolated_tools_required() {
+                return match isolated_mutate_text(workspace, rel, "delete", "", "").await {
+                    Ok(()) => format!("Archivo '{rel}' eliminado."),
+                    Err(e) => format!("Error: {e}"),
+                };
+            }
             let _mutation = match WORKSPACE_MUTATIONS.lock() {
                 Ok(guard) => guard,
                 Err(_) => return "Error: file mutation lock poisoned".into(),
