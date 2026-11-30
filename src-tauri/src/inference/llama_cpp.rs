@@ -697,15 +697,7 @@ impl LlamaCppManager {
                     }).await.ok().flatten()
                 }, cancel).await?
             } else { None };
-            let modes = match budgeted {
-                Some(0) => vec![],
-                Some(n) => {
-                    let small = (n / 2).max(1);
-                    if small == n { vec![MoeOffload::Layers(n)] }
-                    else { vec![MoeOffload::Layers(small), MoeOffload::Layers(n)] }
-                }
-                None => moe_recovery_modes(shared, available_ram),
-            };
+            let modes = budgeted_moe_recovery_modes(shared, available_ram, budgeted);
             for mode in modes {
                 check_load_cancel(cancel)?;
                 let mut ignored_mtp = false;
@@ -1881,6 +1873,31 @@ fn moe_recovery_respects_host_headroom() {
     assert!(moe_recovery_modes(false, Some(4095)) == vec![MoeOffload::SmallPartial]);
     assert!(moe_recovery_modes(true, Some(4096)) == vec![MoeOffload::SmallPartial, MoeOffload::Partial]);
     assert!(moe_recovery_modes(false, Some(4096)) == vec![MoeOffload::Partial, MoeOffload::Full]);
+}
+
+fn budgeted_moe_recovery_modes(shared: bool, available_ram: Option<u64>, budgeted: Option<u64>) -> Vec<MoeOffload> {
+    match budgeted {
+        Some(0) => vec![],
+        Some(n @ 1..=4096) => {
+            let small = (n / 2).max(1);
+            if small == n { vec![MoeOffload::Layers(n)] }
+            else { vec![MoeOffload::Layers(small), MoeOffload::Layers(n)] }
+        }
+        Some(_) => vec![],
+        None => moe_recovery_modes(shared, available_ram),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn budgeted_moe_recovery_is_bounded_and_preserves_fallback() {
+    assert!(budgeted_moe_recovery_modes(false, Some(8192), Some(0)).is_empty());
+    assert!(budgeted_moe_recovery_modes(false, Some(8192), Some(1)) == vec![MoeOffload::Layers(1)]);
+    assert!(budgeted_moe_recovery_modes(true, Some(8192), Some(7)) == vec![MoeOffload::Layers(3), MoeOffload::Layers(7)]);
+    assert!(budgeted_moe_recovery_modes(false, Some(8192), Some(4096)) == vec![MoeOffload::Layers(2048), MoeOffload::Layers(4096)]);
+    assert!(budgeted_moe_recovery_modes(false, Some(8192), Some(4097)).is_empty());
+    assert!(budgeted_moe_recovery_modes(false, Some(8192), None) == moe_recovery_modes(false, Some(8192)));
+    assert!(budgeted_moe_recovery_modes(true, None, None) == moe_recovery_modes(true, None));
 }
 
 fn moe_offload_args(mode: MoeOffload, caps: &RuntimeCapabilities,
