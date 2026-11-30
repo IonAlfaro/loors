@@ -264,11 +264,34 @@ pub struct AgentChatState {
     pub(crate) isolated_reviews: crate::tools::commands::pending_review::Registry,
     #[cfg(windows)]
     reviewing_sessions: Mutex<HashSet<String>>,
+    #[cfg(windows)]
+    desktop_isolated_enabled: bool,
     #[cfg(test)]
     benchmark: Option<local_model_benchmark::BenchmarkConfig>,
 }
 
 impl AgentChatState {
+    // The headless server uses Default and must not open native dialogs
+    // or advertise the desktop-only isolated review tool.
+    pub(crate) fn desktop() -> Self {
+        let mut state = Self::default();
+        #[cfg(windows)]
+        { state.desktop_isolated_enabled = true; }
+        state
+    }
+
+    #[cfg(windows)]
+    fn register_isolated_changes(&self, session: &str, turn: &AgentTurnState,
+        pending: crate::tools::commands::PendingAppContainerChanges) -> Result<usize, String> {
+        let turns = self.turns.lock().map_err(|_| "Agent lock poisoned")?;
+        if !self.desktop_isolated_enabled || turn.cancel.load(Ordering::Acquire)
+            || !turns.get(session).is_some_and(|active| std::ptr::eq(active.as_ref(), turn)) {
+            return Err("Isolated execution cancelled or expired".into());
+        }
+        self.isolated_reviews.register(session, pending).map(|items| items.len())
+            .map_err(|_| "Unable to register isolated changes".into())
+    }
+
     pub fn is_running(&self) -> bool {
         self.turns.lock().map_or(true, |turns| !turns.is_empty())
     }
@@ -284,6 +307,12 @@ impl AgentChatState {
         {
             if self.reviewing_sessions.lock().map_err(|_| "Review lock poisoned")?.contains(id) {
                 return Err("Finish reviewing isolated changes before starting another turn.".into());
+            }
+            match self.isolated_reviews.list(id) {
+                Ok(items) if !items.is_empty() => return Err("Apply or reject the pending isolated changes before starting another turn.".into()),
+                Ok(_) => (),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(_) => return Err("Isolated review unavailable or busy.".into()),
             }
             self.isolated_reviews.clear_session(id);
         }
@@ -664,6 +693,7 @@ pub fn tool_requires_permission(name: &str) -> bool {
             | "create_pdf"
             | "delete_file"
             | "run_cmd"
+            | "run_isolated_cmd"
             | "run_bg_cmd"
             | "kill_bg_task"
             | "schedule_task"
@@ -680,7 +710,7 @@ pub fn tool_requires_permission(name: &str) -> bool {
 // Automatic review is not an authorization boundary for arbitrary execution.
 fn requires_explicit_approval(name: &str) -> bool {
     name.starts_with("mcp__") || matches!(name,
-        "run_cmd" | "run_bg_cmd" | "docker_exec" | "sql_query" |
+        "run_cmd" | "run_isolated_cmd" | "run_bg_cmd" | "docker_exec" | "sql_query" |
         "debug_crash" | "differential_test" | "schedule_task" |
         "cancel_scheduled_task" | "kill_bg_task" | "delete_file" | "browser_action")
 }
@@ -1174,6 +1204,8 @@ where
     session.updated_at = now_epoch_secs();
     save_session_in(&dir, &session)?;
 
+    #[cfg(windows)]
+    let owner_state = state;
     let state = turn.as_ref();
     let (context_size, has_mmproj, profile, runtime) = if local_api {
         let profile = crate::inference::load_model_profile(&session.model_path);
@@ -1528,6 +1560,26 @@ where
     // Build tool definitions strictly honoring ReadOnly vs Ask/FullAuto
     let allowed_names = enabled_tools_for_mode(&session.permission_mode);
     let mut tool_defs = tool_definitions(&allowed_names);
+    #[cfg(windows)]
+    if owner_state.desktop_isolated_enabled && session.permission_mode != PermissionMode::ReadOnly
+        && work_mode == AgentWorkMode::Agent {
+        tool_defs.push(json!({
+            "type": "function",
+            "function": {
+                "name": "run_isolated_cmd",
+                "description": "Windows desktop only. Run a PowerShell command in a private AppContainer using copies of explicitly selected existing project files. Requires native user approval every time. Successful replacements become pending review; they are NOT applied. No project file creation/deletion is exported. Do not retry a denied command or use another tool to bypass review.",
+                "parameters": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "command": {"type":"string","maxLength":4096,"description":"Exact PowerShell script"},
+                        "files": {"type":"array","minItems":1,"maxItems":16,"items":{"type":"string"},"description":"Explicit project-relative file paths"}
+                    },
+                    "required":["command","files"]
+                }
+            }
+        }));
+    }
     if rag_index.is_some() {
         tool_defs.push(json!({
             "type": "function",
@@ -1896,6 +1948,7 @@ where
     let mut rejected_commands = RejectedCommands::default();
     let mut final_summary = format!("Iteration budget exhausted ({max_steps}); work may be incomplete.");
     let mut used_chars = 0;
+    let mut isolated_review_pending = false;
 
     for _step in 1..=max_steps {
         if cancel.load(Ordering::SeqCst) {
@@ -2404,6 +2457,35 @@ where
                             "Permiso denegado: la sesiÃ³n estÃ¡ en modo Solo Lectura; '{}' no estÃ¡ permitida.",
                             tc.function.name
                         );
+                    } else if tool_name == "run_isolated_cmd" {
+                        // This operation is never dispatched through the
+                        // generic tool runner or automatic safety review.
+                        #[cfg(windows)]
+                        {
+                            if !owner_state.desktop_isolated_enabled {
+                                record.status = "denied".into();
+                                tool_output = "Isolated execution requires the Windows desktop.".into();
+                            } else {
+                                match run_isolated_agent_command(owner_state, state, &session.id,
+                                    &session.workspace, &parsed_args, &cancel).await {
+                                    Ok((output, pending)) => {
+                                        isolated_review_pending = pending;
+                                        record.status = if pending { "pending_review".into() } else { "success".into() };
+                                        tool_output = output;
+                                    }
+                                    Err(error) => {
+                                        record.status = "denied".into();
+                                        rejected_commands.record_denial(tool_name, commands, &command_verification);
+                                        tool_output = error;
+                                    }
+                                }
+                            }
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            record.status = "denied".into();
+                            tool_output = "Isolated execution is unavailable on this platform.".into();
+                        }
                     } else if reapproval || ((session.permission_mode == PermissionMode::Ask
                         || session.permission_mode == PermissionMode::AutoReview)
                         && tool_requires_permission(&tc.function.name)
@@ -2689,9 +2771,15 @@ where
                 image_paths: Vec::new(),
             });
 
-            if cancel.load(Ordering::SeqCst) {
+            if cancel.load(Ordering::SeqCst) || isolated_review_pending {
                 break;
             }
+        }
+
+        if isolated_review_pending {
+            execution.finish(TurnOutcome::Incomplete);
+            final_summary = "Isolated changes are waiting for user review. No proposed changes have been applied. Apply or reject them in the review panel before continuing.".into();
+            break;
         }
 
         if !attach_shots.is_empty() {
@@ -2758,6 +2846,66 @@ where
     });
 
     Ok(session)
+}
+
+#[cfg(windows)]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IsolatedAgentRequest {
+    command: String,
+    files: Vec<String>,
+}
+
+#[cfg(windows)]
+fn confirm_isolated_agent_execution(root: &Path, files: &[String], script: &str) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    // Serialize all text with visible escape sequences, including Unicode
+    // controls. Reject an oversized dialog instead of truncating approval.
+    fn escaped(value: &str) -> String { value.chars().flat_map(char::escape_default).collect() }
+    let Some(root) = root.to_str() else { return false; };
+    let message = format!(
+        "Run this exact PowerShell script on copies of the listed files?\n¿Ejecutar este script sobre copias de los archivos indicados?\n\nProject / Proyecto: {}\n\nFiles / Archivos:\n{}\n\nScript (escaped):\n{}\n\nOutput may be returned to the configured model. Changes require separate approval.\nLa salida puede enviarse al modelo configurado. Los cambios requieren otra aprobación.",
+        escaped(root), files.iter().map(|name| escaped(name)).collect::<Vec<_>>().join("\n"), escaped(script));
+    if message.encode_utf16().count() > 6000 { return false; }
+    static ACTIVE: AtomicBool = AtomicBool::new(false);
+    if ACTIVE.swap(true, Ordering::AcqRel) { return false; }
+    struct Gate;
+    impl Drop for Gate { fn drop(&mut self) { ACTIVE.store(false, Ordering::Release); } }
+    let _gate = Gate;
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16,
+            caption: *const u16, flags: u32) -> i32;
+    }
+    let text: Vec<u16> = std::ffi::OsStr::new(&message).encode_wide().chain(Some(0)).collect();
+    let caption: Vec<u16> = "Loors — Isolated execution".encode_utf16().chain(Some(0)).collect();
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), 0x0004 | 0x0030 | 0x0100 | 0x40000) == 6 }
+}
+
+#[cfg(windows)]
+async fn run_isolated_agent_command(owner: &AgentChatState, turn: &AgentTurnState,
+    session: &str, workspace: &str, args: &Value, cancel: &Arc<AtomicBool>) -> Result<(String, bool), String> {
+    let request: IsolatedAgentRequest = serde_json::from_value(args.clone())
+        .map_err(|_| "Invalid isolated command request")?;
+    if request.command.is_empty() || request.command.len() > 4096 || request.files.is_empty() || request.files.len() > 16 {
+        return Err("Isolated command or file count exceeds review limits.".into());
+    }
+    let pending = crate::tools::commands::propose_appcontainer_project_changes(
+        PathBuf::from(workspace), request.files, request.command, cancel.clone(),
+        confirm_isolated_agent_execution,
+    ).await.map_err(|_| "Isolated execution was denied, failed or cancelled. No proposals were applied.".to_owned())?;
+    let paths = pending.changed_paths().into_iter().map(str::to_owned).collect::<Vec<_>>();
+    let output = format!("AppContainer exit code: {}\nstdout{}:\n{}\nstderr{}:\n{}",
+        pending.output.exit_code, if pending.output.stdout_truncated { " (truncated)" } else { "" },
+        truncate_chars(&String::from_utf8_lossy(&pending.output.stdout), 2000),
+        if pending.output.stderr_truncated { " (truncated)" } else { "" },
+        truncate_chars(&String::from_utf8_lossy(&pending.output.stderr), 2000));
+    if paths.is_empty() {
+        return Ok((format!("{output}\nNo existing-file replacements proposed. Project unchanged."), false));
+    }
+    let count = owner.register_isolated_changes(session, turn, pending)?;
+    Ok((format!("{} existing-file replacements pending review:\n{}\nNo changes applied. Stop and wait for the user.",
+        count, paths.join("\n")), true))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3430,7 +3578,7 @@ async fn run_subagent_loop(
 
 fn permission_commands<'a>(tool: &str, args: &'a Value) -> impl Iterator<Item = &'a str> + Clone {
     let keys: &[&str] = match tool {
-        "run_cmd" | "run_bg_cmd" | "schedule_task" | "docker_exec" | "debug_crash" => &["command"],
+        "run_cmd" | "run_isolated_cmd" | "run_bg_cmd" | "schedule_task" | "docker_exec" | "debug_crash" => &["command"],
         "differential_test" => &["cmd_a", "cmd_b"],
         _ => &[],
     };
