@@ -197,6 +197,103 @@ pub fn save_cloud_providers(providers: &[CloudProviderConfig]) -> Result<(), Str
     save_cloud_providers_to(&providers_config_path(), providers)
 }
 
+// Bind credentials to a specific provider and endpoint. Reusing a keyring
+// reference after a URL change must never send the stored key to the new host.
+fn provider_credential_binding(provider: &CloudProviderConfig) -> String {
+    use sha2::{Digest, Sha256};
+    let identity = serde_json::to_vec(&(&provider.id, &provider.kind, &provider.base_url))
+        .expect("serializing string tuple");
+    hex::encode(Sha256::digest(identity))
+}
+
+fn keyring_reference_parts(reference: &str) -> Option<(&str, &str)> {
+    let rest = reference.strip_prefix("keyring:loors-v1:")?;
+    let (binding, nonce) = rest.split_once(':')?;
+    if binding.len() == 64 && nonce.len() == 32
+        && binding.bytes().chain(nonce.bytes()).all(|b| b.is_ascii_hexdigit()) {
+        Some((binding, nonce))
+    } else { None }
+}
+
+fn native_storage_required() -> Result<bool, String> {
+    match std::env::var("LOORS_CREDENTIAL_STORAGE") {
+        Err(std::env::VarError::NotPresent) => Ok(false),
+        Ok(value) if value == "legacy" => Ok(false),
+        Ok(value) if value == "native" => Ok(true),
+        _ => Err("LOORS_CREDENTIAL_STORAGE must be native or legacy".into()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_secret_service(reference: &str, secret: Option<&str>) -> Result<String, String> {
+    let (binding, nonce) = keyring_reference_parts(reference).ok_or("Invalid native credential reference")?;
+    let binary = ["/usr/bin/secret-tool", "/bin/secret-tool"].into_iter()
+        .find(|p| Path::new(p).is_file()).ok_or("Native credentials require libsecret secret-tool and a running Secret Service")?;
+    let binding = binding.to_owned();
+    let nonce = nonce.to_owned();
+    let secret = secret.map(str::to_owned);
+    std::thread::Builder::new().name("loors-secret-service".into()).spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
+            .map_err(|_| "Cannot initialize credential worker")?;
+        runtime.block_on(async move {
+            let mut cmd = tokio::process::Command::new(binary);
+            cmd.env_clear();
+            for name in ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "HOME", "LANG", "DISPLAY", "WAYLAND_DISPLAY"] {
+                if let Some(value) = std::env::var_os(name) { cmd.env(name, value); }
+            }
+            if secret.is_some() {
+                cmd.args(["store", "--label=Loors cloud provider"]);
+            } else { cmd.arg("lookup"); }
+            cmd.args(["application", "loors", "provider-binding", &binding, "credential-id", &nonce]);
+            let output = crate::tools::commands::bounded_output_with_input(&mut cmd, 10, secret.as_deref().map(str::as_bytes)).await
+                .map_err(|_| "Secret Service unavailable or timed out")?;
+            if !output.status.success() { return Err("Secret Service rejected credential operation"); }
+            if secret.is_some() { return Ok(String::new()); }
+            let text = String::from_utf8(output.stdout).map_err(|_| "Invalid native credential encoding")?;
+            let text = text.trim_end_matches(['\r', '\n']);
+            if !valid_native_secret(text) { return Err("Invalid native credential"); }
+            Ok(text.to_owned())
+        }).map_err(str::to_owned)
+    }).map_err(|_| "Cannot start credential worker".to_string())?
+        .join().map_err(|_| "Credential worker failed".to_string())?
+}
+
+fn valid_native_secret(secret: &str) -> bool {
+    !secret.is_empty() && secret.len() <= 4096
+        && secret.bytes().all(|b| (0x21..=0x7e).contains(&b))
+}
+
+fn store_native_credential(provider: &CloudProviderConfig, secret: &str) -> Result<String, String> {
+    if !valid_native_secret(secret) { return Err("Native API keys must be printable ASCII, 1 to 4096 bytes".into()); }
+    validate_provider_url(&provider.base_url)?;
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(|_| "Cannot generate credential identifier")?;
+    let reference = format!("keyring:loors-v1:{}:{}", provider_credential_binding(provider), hex::encode(nonce));
+    #[cfg(target_os = "linux")]
+    {
+        linux_secret_service(&reference, Some(secret))?;
+        if linux_secret_service(&reference, None)? != secret {
+            return Err("Native credential verification failed".into());
+        }
+        Ok(reference)
+    }
+    #[cfg(not(target_os = "linux"))]
+    { let _ = reference; Err("Native credential storage is not yet supported on this platform".into()) }
+}
+
+fn resolve_provider_api_key(provider: &CloudProviderConfig) -> String {
+    let reference = if provider.api_key_is_ref { &provider.api_key_store } else { &provider.api_key };
+    if reference.starts_with("keyring:") {
+        let Some((binding, _)) = keyring_reference_parts(reference) else { return String::new(); };
+        if binding != provider_credential_binding(provider) { return String::new(); }
+        #[cfg(target_os = "linux")]
+        { return linux_secret_service(reference, None).unwrap_or_default(); }
+        #[cfg(not(target_os = "linux"))]
+        { return String::new(); }
+    }
+    resolve_api_key(&provider.api_key, provider.api_key_is_ref, &provider.api_key_store)
+}
+
 pub fn save_cloud_providers_to(
     path: &Path,
     providers: &[CloudProviderConfig],
@@ -212,8 +309,36 @@ pub fn save_cloud_providers_to(
         Err(e) => return Err(e.to_string()),
     }
     // Never persist a literal secret alongside an explicit secure reference.
+    let native_required = native_storage_required()?;
     let mut sanitized = providers.to_vec();
     for provider in &mut sanitized {
+        if provider.api_key_store.starts_with("keyring:") {
+            let (binding, _) = keyring_reference_parts(&provider.api_key_store).ok_or("Invalid native credential reference")?;
+            if binding != provider_credential_binding(provider) {
+                return Err("Provider endpoint changed; re-enter the API key".into());
+            }
+            if provider.api_key.is_empty() {
+                provider.api_key_is_ref = true;
+                continue;
+            }
+            // New literal key gets a new identifier; the old configuration
+            // remains usable if writing the replacement JSON fails.
+            provider.api_key_store = store_native_credential(provider, &provider.api_key)?;
+            provider.api_key_is_ref = true;
+            provider.api_key.clear();
+            continue;
+        }
+        if native_required && !provider.api_key.is_empty()
+            && !provider.api_key_is_ref && !is_secure_ref(&provider.api_key, true) {
+            provider.api_key_store = store_native_credential(provider, &provider.api_key)?;
+            provider.api_key_is_ref = true;
+            provider.api_key.clear();
+            continue;
+        }
+        if native_required && !provider.api_key.is_empty() && provider.api_key_is_ref
+            && !is_secure_ref(&provider.api_key_store, true) {
+            return Err("Invalid credential reference; refusing plaintext persistence".into());
+        }
         if provider.api_key_is_ref && is_secure_ref(&provider.api_key_store, true) {
             if expand_env_key(&provider.api_key_store).is_empty() && !provider.api_key.is_empty() && !is_secure_ref(&provider.api_key, true) {
                 return Err("Secure credential reference is unavailable; refusing to discard existing key".into());
@@ -342,7 +467,7 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
         ));
     }
 
-    let api_key = resolve_api_key(&provider.api_key, provider.api_key_is_ref, &provider.api_key_store);
+    let api_key = resolve_provider_api_key(&provider);
     let is_local_url = validate_provider_url(base_url.as_ref())?;
     if api_key.is_empty() && !is_local_url {
         return Err(format!(
@@ -478,7 +603,7 @@ where
         ));
     }
 
-    let api_key = resolve_api_key(&provider.api_key, provider.api_key_is_ref, &provider.api_key_store);
+    let api_key = resolve_provider_api_key(&provider);
     let is_local_url = validate_provider_url(base_url.as_ref())?;
     if api_key.is_empty() && !is_local_url {
         return Err(format!(
@@ -1050,7 +1175,7 @@ pub async fn generate_image_cloud(
             "No enabled OpenAI-compatible image provider found. Configure OpenAI or a local image endpoint in Settings -> APIs / Cloud.".to_string()
         })?;
 
-    let api_key = resolve_api_key(&provider.api_key, provider.api_key_is_ref, &provider.api_key_store);
+    let api_key = resolve_provider_api_key(&provider);
     let url = format!("{}/images/generations", provider.base_url.trim_end_matches('/'));
     let model = model_opt
         .map(|s| s.trim())
@@ -1186,6 +1311,19 @@ mod credential_redaction_tests {
 #[cfg(test)]
 mod credential_persistence_tests {
     use super::*;
+    #[test]
+    fn native_reference_is_bound_to_provider_endpoint() {
+        let mut provider = default_providers().remove(0);
+        let reference = format!("keyring:loors-v1:{}:{}", provider_credential_binding(&provider), "a".repeat(32));
+        assert!(keyring_reference_parts(&reference).is_some());
+        provider.api_key_is_ref = true;
+        provider.api_key_store = reference;
+        provider.base_url = "https://different.example/v1".into();
+        assert!(resolve_provider_api_key(&provider).is_empty());
+        assert!(keyring_reference_parts("keyring:openai").is_none());
+        assert!(!valid_native_secret("key\nother"));
+    }
+
     #[test]
     fn unavailable_reference_does_not_overwrite_existing_config() {
         let dir = tempfile::tempdir().unwrap();
