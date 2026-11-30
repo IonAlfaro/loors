@@ -126,7 +126,7 @@ function parseRecoveryListing(value: unknown): { inventory: RecoveryInventory; e
   return { inventory, entries };
 }
 
-type RecoveryFileState = "original_intact" | "replacement_present" | "needs_review" | "project_mismatch" | "unavailable";
+type RecoveryFileState = "original_intact" | "replacement_present" | "needs_review" | "project_mismatch" | "unavailable" | "restored" | "cancelled";
 
 function recoveryFileMessage(state: RecoveryFileState, spanish: boolean): string {
   switch (state) {
@@ -135,6 +135,8 @@ function recoveryFileMessage(state: RecoveryFileState, spanish: boolean): string
     case "needs_review": return spanish ? "El contenido no coincide con ninguna versión. Puede ser una escritura parcial o una edición posterior." : "Contents match neither version. This may be a partial write or a later edit.";
     case "project_mismatch": return spanish ? "La carpeta seleccionada no corresponde al proyecto del registro." : "The selected folder does not match the recorded project.";
     case "unavailable": return spanish ? "No se puede leer o verificar el archivo actual." : "The current file cannot be read or verified.";
+    case "restored": return spanish ? "Contenido original restaurado. Se conserva una nueva copia cifrada." : "Original contents restored. A new encrypted undo record is retained.";
+    case "cancelled": return spanish ? "Restauración cancelada." : "Restoration cancelled.";
   }
 }
 
@@ -144,23 +146,26 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
   const [loading, setLoading] = useState(true);
   const [refresh, setRefresh] = useState(0);
   const [checking, setChecking] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState(false);
   const [results, setResults] = useState<Record<string, RecoveryFileState | "error">>({});
   const checkingRef = useRef(false);
 
-  const inspectRecord = async (id: string) => {
+  const inspectRecord = async (id: string, restore = false) => {
     if (checkingRef.current) return;
     checkingRef.current = true;
     setChecking(id);
+    setRestoring(restore);
     setResults((old) => {
       const next = { ...old };
       delete next[id];
       return next;
     });
     try {
-      const result = await invoke<unknown>("inspect_appcontainer_recovery", { id });
+      const result = await invoke<unknown>(restore ? "restore_appcontainer_recovery" : "inspect_appcontainer_recovery", { id });
       if (result === null) return;
       if (result !== "original_intact" && result !== "replacement_present" &&
-          result !== "needs_review" && result !== "project_mismatch" && result !== "unavailable") {
+          result !== "needs_review" && result !== "project_mismatch" && result !== "unavailable" &&
+          !(restore && (result === "restored" || result === "cancelled"))) {
         throw new Error("Invalid recovery state");
       }
       setResults((old) => ({ ...old, [id]: result }));
@@ -169,6 +174,7 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
     } finally {
       checkingRef.current = false;
       setChecking(null);
+      setRestoring(false);
     }
   };
 
@@ -194,8 +200,8 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
         </div>
         <div className="modal-body" style={{ maxHeight: "60vh", overflowY: "auto" }}>
           <p>{spanish
-            ? "Los registros válidos contienen una copia cifrada. Selecciona la carpeta original para comparar el contenido actual. No se modificará ningún archivo."
-            : "Valid records contain an encrypted backup. Select the original project folder to compare current contents. No files will be modified."}</p>
+            ? "Selecciona la carpeta original para comprobar el archivo. Solo se puede restaurar una modificación verificada, con confirmación nativa adicional. Los conflictos no se sobrescriben."
+            : "Select the original project folder to check the file. Only a verified replacement can be restored, with additional native confirmation. Conflicting edits are not overwritten."}</p>
           {loading && <p role="status">{spanish ? "Comprobando registros…" : "Checking records…"}</p>}
           {failed && <p role="alert">{spanish ? "No se pudieron leer los registros." : "Could not read recovery records."}</p>}
           {listing?.inventory.incomplete && <p role="alert">{spanish ? "Listado incompleto. Pueden existir más registros." : "Incomplete listing. More records may exist."}</p>}
@@ -214,14 +220,22 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
                   {entry.status === "unverified" && (
                     <button type="button" className="btn-secondary" style={{ marginTop: 8 }} disabled={checking !== null || loading}
                       onClick={() => void inspectRecord(entry.id)}>
-                      {checking === entry.id
+                      {checking === entry.id && !restoring
                         ? (spanish ? "Comprobando…" : "Checking…")
                         : (spanish ? "Comprobar archivo" : "Check file")}
                     </button>
                   )}
+                  {(results[entry.id] === "replacement_present" || (checking === entry.id && restoring)) && (
+                    <button type="button" className="btn-secondary" style={{ marginTop: 8, marginInlineStart: 8 }}
+                      disabled={checking !== null || loading} onClick={() => void inspectRecord(entry.id, true)}>
+                      {checking === entry.id && restoring
+                        ? (spanish ? "Restaurando…" : "Restoring…")
+                        : (spanish ? "Restaurar original" : "Restore original")}
+                    </button>
+                  )}
                   {results[entry.id] && (
                     <p role="status">{results[entry.id] === "error"
-                      ? (spanish ? "No se pudo completar la comprobación." : "The check could not be completed.")
+                      ? (spanish ? "No se pudo completar la operación. Los registros se conservan." : "The operation could not be completed. Records are retained.")
                       : recoveryFileMessage(results[entry.id] as RecoveryFileState, spanish)}</p>
                   )}
                 </li>
@@ -289,8 +303,8 @@ function RecoveryNotice({ spanish }: { spanish: boolean }) {
         )}
         <span>
           {spanish
-            ? "Los registros se conservan. No se ha restaurado ni eliminado ningún archivo."
-            : "Records are retained. No files have been restored or deleted."}
+            ? "Los registros se conservan hasta que puedan revisarse."
+            : "Records are retained until they can be reviewed."}
         </span>
       </div>
       <button type="button" className="btn-secondary" disabled={loading} onClick={() => setRefresh((n) => n + 1)}>
@@ -300,7 +314,10 @@ function RecoveryNotice({ spanish }: { spanish: boolean }) {
       <button type="button" className="btn-secondary" onClick={() => setReviewOpen(true)}>
         {spanish ? "Revisar registros" : "Review records"}
       </button>
-      {reviewOpen && <RecoveryReview spanish={spanish} onClose={() => setReviewOpen(false)} />}
+      {reviewOpen && <RecoveryReview spanish={spanish} onClose={() => {
+        setReviewOpen(false);
+        setRefresh((n) => n + 1);
+      }} />}
     </section>
   );
 }
