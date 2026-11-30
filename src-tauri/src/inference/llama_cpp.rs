@@ -942,22 +942,22 @@ impl LlamaCppManager {
         }
         let base = format!("http://127.0.0.1:{port}");
         let client = local_client().ok()?;
-        let formatted: Value = client
+        let formatted = bounded_tokenizer_json(client
             .post(format!("{base}/apply-template"))
             .timeout(Duration::from_secs(5))
             .json(body)
-            .send().await.ok()?
-            .error_for_status().ok()?
-            .json().await.ok()?;
+            .send().await.ok()?).await?;
         let prompt = formatted["prompt"].as_str()?;
-        let tokenized: Value = client
+        let tokenized = bounded_tokenizer_json(client
             .post(format!("{base}/tokenize"))
             .timeout(Duration::from_secs(5))
             .json(&json!({ "content": prompt, "add_special": true }))
-            .send().await.ok()?
-            .error_for_status().ok()?
-            .json().await.ok()?;
-        u32::try_from(tokenized["tokens"].as_array()?.len()).ok()
+            .send().await.ok()?).await?;
+        let tokens = tokenized["tokens"].as_array()?;
+        if !tokens.iter().all(|token| token.as_u64().is_some_and(|n| n <= u32::MAX as u64)) {
+            return None;
+        }
+        u32::try_from(tokens.len()).ok()
     }
 
     pub async fn chat_stream<F>(
@@ -1238,17 +1238,52 @@ impl LlamaCppManager {
     }
 }
 
+// Tokenizer endpoints are auxiliary, not a reason to accept unbounded
+// response bodies. An unavailable estimate falls back to an exclusive lease.
+const MAX_TOKENIZER_JSON_BYTES: usize = 8 * 1024 * 1024;
+
+async fn bounded_tokenizer_json(response: reqwest::Response) -> Option<Value> {
+    let response = response.error_for_status().ok()?;
+    if response.content_length().is_some_and(|length| length > MAX_TOKENIZER_JSON_BYTES as u64) {
+        return None;
+    }
+    let mut stream = response.bytes_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.ok()?;
+        if chunk.len() > MAX_TOKENIZER_JSON_BYTES.saturating_sub(bytes.len()) {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn required_context_permits(capacity: u32, prompt: Option<u32>, output: Option<u32>) -> Result<u32, String> {
+    if capacity == 0 {
+        return Err("The shared context has no capacity".into());
+    }
+    if let Some(prompt) = prompt {
+        if prompt >= capacity {
+            return Err(format!("The prompt requires {prompt} tokens, leaving no generation space in the {capacity}-token shared context. Shorten or compact the prompt, or increase the model context."));
+        }
+    }
+    // max_tokens is an upper bound, not a promise that generation will reach
+    // that length. Reserve the entire window for requests that may fill it,
+    // preserving existing output settings rather than silently rewriting them.
+    Ok(match (prompt, output) {
+        (Some(prompt), Some(output)) => prompt.saturating_add(output).min(capacity).max(1),
+        _ => capacity,
+    })
+}
+
 async fn reserve_shared_context(
     budget: Arc<Semaphore>,
     capacity: u32,
     prompt_tokens: Option<u32>,
     output_tokens: Option<u32>,
 ) -> Result<OwnedSemaphorePermit, String> {
-    // Unknown prompt size and unbounded generation need exclusive use of the pool.
-    let required = match (prompt_tokens, output_tokens) {
-        (Some(prompt), Some(output)) => prompt.saturating_add(output).min(capacity),
-        _ => capacity,
-    };
+    let required = required_context_permits(capacity, prompt_tokens, output_tokens)?;
     budget.acquire_many_owned(required).await.map_err(|err| err.to_string())
 }
 
@@ -1561,6 +1596,17 @@ mod tests {
         std::fs::rename(&projector, &renamed).unwrap();
         assert!(validate_model_files(first.to_str().unwrap(), renamed.to_str()).is_ok());
         assert!(validate_model_files(renamed.to_str().unwrap(), None).is_err());
+    }
+
+    #[test]
+    fn shared_context_rejects_prompts_without_generation_space() {
+        assert!(required_context_permits(32, Some(32), Some(1)).is_err());
+        assert!(required_context_permits(32, Some(33), None).is_err());
+        assert!(required_context_permits(0, None, None).is_err());
+        assert_eq!(required_context_permits(32, Some(31), Some(u32::MAX)), Ok(32));
+        assert_eq!(required_context_permits(32, Some(5), Some(3)), Ok(8));
+        assert_eq!(required_context_permits(32, None, Some(1)), Ok(32));
+        assert_eq!(required_context_permits(32, Some(0), Some(0)), Ok(1));
     }
 
     #[tokio::test]
