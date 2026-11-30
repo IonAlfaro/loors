@@ -7063,7 +7063,7 @@ impl PendingAppContainerChanges {
 #[cfg(windows)]
 #[allow(dead_code)]
 pub(crate) mod pending_review {
-    use super::PendingAppContainerChanges;
+    use super::{PendingAppContainerChanges, PendingAppContainerLifecycle, broker_workspace::LifecycleChange};
     use std::{collections::HashMap, io, path::Path, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
         time::{Duration, Instant}};
 
@@ -7086,6 +7086,9 @@ pub(crate) mod pending_review {
         pub(crate) after_bytes: usize,
         pub(crate) before_sha256: String,
         pub(crate) after_sha256: String,
+        pub(crate) operation: &'static str,
+        pub(crate) before_absent: bool,
+        pub(crate) after_absent: bool,
         pub(crate) reviewable: bool,
     }
 
@@ -7100,8 +7103,51 @@ pub(crate) mod pending_review {
         pub(crate) decisions: Vec<ReviewDecision>,
     }
 
+    enum Pending {
+        Replacement(PendingAppContainerChanges),
+        Lifecycle(PendingAppContainerLifecycle),
+    }
+
+    impl Pending {
+        fn project(&self) -> &Path {
+            match self { Self::Replacement(p) => &p.project, Self::Lifecycle(p) => &p.project }
+        }
+
+        fn changed_paths(&self) -> Vec<&str> {
+            match self { Self::Replacement(p) => p.changed_paths(), Self::Lifecycle(p) => p.changed_paths() }
+        }
+
+        fn review(&self, relative: &str) -> Option<(&'static str, Option<&[u8]>, Option<&[u8]>)> {
+            match self {
+                Self::Replacement(p) => p.review(relative).map(|(before, after)| ("replace", Some(before), Some(after))),
+                Self::Lifecycle(p) => p.review(relative),
+            }
+        }
+
+        fn remove(&mut self, relative: &str) {
+            match self {
+                Self::Replacement(p) => p.proposals.retain(|p| p.relative != relative),
+                Self::Lifecycle(p) => p.changes.retain(|change| match change {
+                    LifecycleChange::Create { relative: name, .. } |
+                    LifecycleChange::Replace { relative: name, .. } |
+                    LifecycleChange::Delete { relative: name, .. } => name != relative,
+                }),
+            }
+        }
+
+        fn apply(&mut self, relative: &str, cancelled: &AtomicBool,
+            approve: impl FnOnce(&Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+        ) -> io::Result<std::path::PathBuf> {
+            match self {
+                Self::Replacement(p) => p.apply_one(relative, cancelled,
+                    |path, before, after| approve(path, "replace", Some(before), Some(after))),
+                Self::Lifecycle(p) => p.apply_one(relative, cancelled, approve),
+            }
+        }
+    }
+
     struct Batch {
-        pending: Option<PendingAppContainerChanges>,
+        pending: Option<Pending>,
         project: std::path::PathBuf,
         tickets: HashMap<String, String>,
         decisions: Vec<ReviewDecision>,
@@ -7161,17 +7207,20 @@ pub(crate) mod pending_review {
         Some(text.to_owned())
     }
 
-    fn review_content(relative: &str, before: &[u8], after: &[u8]) -> ReviewContent {
+    fn review_content(relative: &str, operation: &'static str, before: Option<&[u8]>, after: Option<&[u8]>) -> ReviewContent {
         use sha2::{Digest, Sha256};
-        let before_text = safe_text(before);
-        let after_text = safe_text(after);
-        let reviewable = before_text.is_some() && after_text.is_some();
+        let before_text = before.and_then(safe_text);
+        let after_text = after.and_then(safe_text);
+        let shape = matches!((operation, before.is_some(), after.is_some()),
+            ("create", false, true) | ("delete", true, false) | ("replace", true, true));
+        let reviewable = shape && (before.is_none() || before_text.is_some())
+            && (after.is_none() || after_text.is_some());
         ReviewContent {
             relative: relative.to_owned(), before: before_text, after: after_text,
-            before_bytes: before.len(), after_bytes: after.len(),
-            before_sha256: hex::encode(Sha256::digest(before)),
-            after_sha256: hex::encode(Sha256::digest(after)),
-            reviewable,
+            before_bytes: before.map_or(0, |bytes| bytes.len()), after_bytes: after.map_or(0, |bytes| bytes.len()),
+            before_sha256: before.map(|bytes| hex::encode(Sha256::digest(bytes))).unwrap_or_default(),
+            after_sha256: after.map(|bytes| hex::encode(Sha256::digest(bytes))).unwrap_or_default(),
+            operation, before_absent: before.is_none(), after_absent: after.is_none(), reviewable,
         }
     }
 
@@ -7195,6 +7244,15 @@ pub(crate) mod pending_review {
 
         pub(crate) fn register(&self, session: &str, pending: PendingAppContainerChanges)
             -> io::Result<Vec<ReviewItem>> {
+            self.register_pending(session, Pending::Replacement(pending))
+        }
+
+        pub(crate) fn register_lifecycle(&self, session: &str, pending: PendingAppContainerLifecycle)
+            -> io::Result<Vec<ReviewItem>> {
+            self.register_pending(session, Pending::Lifecycle(pending))
+        }
+
+        fn register_pending(&self, session: &str, pending: Pending) -> io::Result<Vec<ReviewItem>> {
             if !valid_session(session) { return Err(unavailable()); }
             let mut sessions = self.sessions.lock().map_err(|_| busy())?;
             Self::prune(&mut sessions);
@@ -7215,7 +7273,7 @@ pub(crate) mod pending_review {
                     expires: Instant::now() + TTL,
                     cancelled: AtomicBool::new(false),
                     batch: Mutex::new(Batch {
-                        project: pending.project.clone(), pending: Some(pending),
+                        project: pending.project().to_path_buf(), pending: Some(pending),
                         tickets, decisions: Vec::new(),
                     }),
                 }));
@@ -7253,9 +7311,9 @@ pub(crate) mod pending_review {
             let batch = entry.batch.try_lock().map_err(|_| busy())?;
             Self::ensure_live(&entry)?;
             let relative = batch.tickets.get(id).ok_or_else(unavailable)?;
-            let (before, after) = batch.pending.as_ref().and_then(|pending| pending.review(relative))
+            let (operation, before, after) = batch.pending.as_ref().and_then(|pending| pending.review(relative))
                 .ok_or_else(unavailable)?;
-            Ok(review_content(relative, before, after))
+            Ok(review_content(relative, operation, before, after))
         }
 
         pub(crate) fn reject(&self, session: &str, id: &str) -> io::Result<()> {
@@ -7265,7 +7323,7 @@ pub(crate) mod pending_review {
             Self::ensure_live(&entry)?;
             let relative = batch.tickets.remove(id).ok_or_else(unavailable)?;
             if let Some(pending) = batch.pending.as_mut() {
-                pending.proposals.retain(|p| p.relative != relative);
+                pending.remove(&relative);
             }
             batch.finish(relative, "rejected");
             drop(batch);
@@ -7275,6 +7333,16 @@ pub(crate) mod pending_review {
 
         pub(crate) fn apply(&self, session: &str, id: &str,
             approve: impl FnOnce(&Path, &[u8], &[u8]) -> bool) -> io::Result<()> {
+            self.apply_lifecycle(session, id, |path, operation, before, after| {
+                match (operation, before, after) {
+                    ("replace", Some(before), Some(after)) => approve(path, before, after),
+                    _ => false,
+                }
+            })
+        }
+
+        pub(crate) fn apply_lifecycle(&self, session: &str, id: &str,
+            approve: impl FnOnce(&Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool) -> io::Result<()> {
             if !valid_ticket(id) { return Err(unavailable()); }
             let entry = self.entry(session)?;
             // No global registry lock is held during the confirmation or
@@ -7282,20 +7350,20 @@ pub(crate) mod pending_review {
             let mut batch = entry.batch.try_lock().map_err(|_| busy())?;
             Self::ensure_live(&entry)?;
             let relative = batch.tickets.get(id).ok_or_else(unavailable)?.clone();
-            let (before, after) = batch.pending.as_ref().and_then(|pending| pending.review(&relative))
+            let (operation, before, after) = batch.pending.as_ref().and_then(|pending| pending.review(&relative))
                 .ok_or_else(unavailable)?;
-            if safe_text(before).is_none() || safe_text(after).is_none() {
+            if !review_content(&relative, operation, before, after).reviewable {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Full text review unavailable"));
             }
             // Consume the ticket even when confirmation is denied or a
             // conflict is discovered. A retry requires a fresh proposal.
             batch.tickets.remove(id);
             let pending = batch.pending.as_mut().ok_or_else(unavailable)?;
-            let result = pending.apply_one(&relative, &entry.cancelled, |path, before, after| {
-                Self::ensure_live(&entry).is_ok() && approve(path, before, after)
+            let result = pending.apply(&relative, &entry.cancelled, |path, operation, before, after| {
+                Self::ensure_live(&entry).is_ok() && approve(path, operation, before, after)
                     && Self::ensure_live(&entry).is_ok()
             });
-            pending.proposals.retain(|p| p.relative != relative);
+            pending.remove(&relative);
             let status = match &result {
                 Ok(_) => "applied",
                 Err(error) if error.kind() == io::ErrorKind::PermissionDenied => "not_approved",
@@ -7364,8 +7432,22 @@ pub(crate) mod pending_review {
                 assert!(safe_text(bytes).is_none());
             }
             assert!(safe_text(&vec![b'a'; MAX_TEXT_BYTES + 1]).is_none());
-            assert!(!review_content("a.bin", b"\xff", b"new").reviewable);
-            assert!(review_content("a.txt", b"old", b"new").reviewable);
+            assert!(!review_content("a.bin", "replace", Some(b"\xff"), Some(b"new")).reviewable);
+            assert!(review_content("a.txt", "replace", Some(b"old"), Some(b"new")).reviewable);
+        }
+
+        #[test]
+        fn lifecycle_review_distinguishes_empty_and_absent() {
+            let creation = review_content("a.txt", "create", None, Some(b""));
+            assert!(creation.reviewable && creation.before_absent && !creation.after_absent);
+            assert_eq!(creation.before, None);
+            assert_eq!(creation.after.as_deref(), Some(""));
+            assert!(creation.before_sha256.is_empty());
+            assert_eq!(creation.after_sha256.len(), 64);
+            let deletion = review_content("a.txt", "delete", Some(b""), None);
+            assert!(deletion.reviewable && deletion.after_absent && !deletion.before_absent);
+            assert!(!review_content("a.txt", "replace", None, Some(b"")).reviewable);
+            assert!(!review_content("a.txt", "create", None, Some(b"\xff")).reviewable);
         }
 
         fn pending(project: &Path) -> PendingAppContainerChanges {
@@ -7387,6 +7469,49 @@ pub(crate) mod pending_review {
                 },
                 project, pinned_root, original, proposals,
             }
+        }
+
+        #[test]
+        fn lifecycle_registry_uses_one_session_gate_for_all_operations() {
+            use super::super::{broker_workspace, AppContainerCommandResult};
+            let root = tempfile::tempdir().unwrap();
+            let project = root.path().canonicalize().unwrap();
+            std::fs::write(project.join("delete.txt"), b"old").unwrap();
+            let original = broker_workspace::read_lifecycle_root(&project, &["create.txt", "delete.txt"], true).unwrap();
+            let pinned_root = broker_workspace::open_native_directory(&project).unwrap();
+            let changes = vec![
+                LifecycleChange::Create { relative: "create.txt".into(), bytes: Vec::new() },
+                LifecycleChange::Delete { relative: "delete.txt".into(), original_sha256: {
+                    use sha2::{Digest, Sha256};
+                    Sha256::digest(b"old").into()
+                }},
+            ];
+            let pending = PendingAppContainerLifecycle {
+                output: AppContainerCommandResult {
+                    exit_code: 0, stdout: Vec::new(), stderr: Vec::new(),
+                    stdout_truncated: false, stderr_truncated: false,
+                },
+                project: project.clone(), pinned_root, original, changes,
+            };
+            let registry = Registry::default();
+            let items = registry.register_lifecycle("session-a", pending).unwrap();
+            let create = items.iter().find(|i| i.relative == "create.txt").unwrap();
+            let delete = items.iter().find(|i| i.relative == "delete.txt").unwrap();
+            assert!(registry.review("session-b", &create.id).is_err());
+            assert!(registry.take_receipt("session-a").is_err());
+            let review = registry.review("session-a", &create.id).unwrap();
+            assert!(review.reviewable && review.before_absent && !review.after_absent);
+            assert!(registry.apply_lifecycle("session-a", &create.id, |_, op, before, after| {
+                assert_eq!(op, "create");
+                assert_eq!(before, None);
+                assert_eq!(after, Some(&b""[..]));
+                false
+            }).is_err());
+            assert!(registry.review("session-a", &create.id).is_err());
+            registry.reject("session-a", &delete.id).unwrap();
+            assert_eq!(registry.take_receipt("session-a").unwrap().unwrap().decisions.len(), 2);
+            assert!(!project.join("create.txt").exists());
+            assert_eq!(std::fs::read(project.join("delete.txt")).unwrap(), b"old");
         }
 
         #[test]
@@ -7526,6 +7651,15 @@ pub(crate) struct PendingAppContainerLifecycle {
 #[cfg(windows)]
 #[allow(dead_code)]
 impl PendingAppContainerLifecycle {
+    pub(crate) fn changed_paths(&self) -> Vec<&str> {
+        use broker_workspace::LifecycleChange;
+        self.changes.iter().map(|change| match change {
+            LifecycleChange::Create { relative, .. } |
+            LifecycleChange::Replace { relative, .. } |
+            LifecycleChange::Delete { relative, .. } => relative.as_str(),
+        }).collect()
+    }
+
     // The operation is explicit even when the file contains zero bytes.
     // Return complete bytes to a trusted reviewer; absence is None.
     pub(crate) fn review(&self, relative: &str) -> Option<(&'static str, Option<&[u8]>, Option<&[u8]>)> {
