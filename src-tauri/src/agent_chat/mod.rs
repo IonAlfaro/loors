@@ -827,7 +827,7 @@ fn read_session_storage(path: &Path, backup: bool) -> Result<AgentSession, Strin
 fn read_session_storage_with_key(path: &Path, backup: bool, cache: &mut SessionReadKey) -> Result<AgentSession, String> {
     use std::io::Read;
     validate_session_directory(path.parent().ok_or("Invalid session path")?)?;
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     let native_anchor = if backup { None } else { storage_crypto::read_anchor(path)? };
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -839,13 +839,13 @@ fn read_session_storage_with_key(path: &Path, backup: bool, cache: &mut SessionR
     let mut raw = Vec::new();
     file.take(MAX_SESSION_STORAGE_BYTES as u64 + 1).read_to_end(&mut raw).map_err(|_| "Session read failed")?;
     if raw.len() > MAX_SESSION_STORAGE_BYTES { return Err("Session exceeds size limit".into()); }
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     let anchor_input = if !backup {
         use sha2::{Digest, Sha256};
         // Read the anchor before opening the primary (see below).
         #[cfg(windows)]
         let authenticated = raw.starts_with(SESSION_DPAPI_BOUND_MAGIC);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let authenticated = raw.starts_with(storage_crypto::MAGIC);
         Some((<[u8; 32]>::from(Sha256::digest(&raw)), authenticated))
     } else { None };
@@ -856,7 +856,7 @@ fn read_session_storage_with_key(path: &Path, backup: bool, cache: &mut SessionR
     let expected = if backup { session_backup_path(dir, &session.id)? }
         else { session_file_path(dir, &session.id)? };
     if expected != path { return Err("Session identifier mismatch".into()); }
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     if let (Some(anchor), Some((digest, authenticated))) = (native_anchor, anchor_input) {
         anchor.validate(session.revision, &digest, authenticated)?;
     }
@@ -890,7 +890,7 @@ fn migrate_legacy_session_file(dir: &Path, path: &Path, backup: bool) -> Result<
     let remaining = MAX_SESSION_BYTES.saturating_sub(raw.len()) + 1;
     file.take(remaining as u64).read_to_end(&mut raw).map_err(|_| "Cannot read legacy session")?;
     if raw.len() > MAX_SESSION_BYTES { return Err("Legacy session exceeds size limit".into()); }
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     if !backup && storage_crypto::read_anchor(path)?.is_some() {
         return Err("Cannot migrate plaintext replacement of an anchored session".into());
     }
@@ -1047,7 +1047,7 @@ pub fn save_session_in(dir: &Path, session: &mut AgentSession) -> Result<(), Str
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && session.revision == 0 => {
             observe_session_revision(&p, 0)?;
-            #[cfg(any(windows, target_os = "macos"))]
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             if storage_crypto::read_anchor(&p)?.is_some() {
                 return Err("Native revision anchor exists; cannot reuse session identifier".into());
             }
@@ -1072,7 +1072,7 @@ pub fn save_session_in(dir: &Path, session: &mut AgentSession) -> Result<(), Str
     session.revision = next.revision;
     observe_session_revision(&p, session.revision)?;
     sync_session_directory(dir)?;
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     storage_crypto::write_anchor(&p, &storage_crypto::RevisionAnchor {
         revision: session.revision, digest: _digest,
     }).map_err(|error| format!("Session saved, but native revision anchor update failed; reload before retrying: {error}"))?;

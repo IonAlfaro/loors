@@ -105,6 +105,11 @@ pub(super) fn macos_key(dir: &std::path::Path, create: bool) -> Result<[u8; 32],
 
 #[cfg(target_os = "linux")]
 fn linux_secret_operation(account: &str, secret: Option<String>, remove: bool) -> Result<String, String> {
+    linux_secret_operation_for("session-encryption-v1", account, secret, remove)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_secret_operation_for(purpose: &'static str, account: &str, secret: Option<String>, remove: bool) -> Result<String, String> {
     let binary = ["/usr/bin/secret-tool", "/bin/secret-tool", "/run/current-system/sw/bin/secret-tool"]
         .into_iter().find(|p| std::path::Path::new(p).is_file())
         .ok_or("Linux session encryption requires a running Secret Service and libsecret")?;
@@ -121,7 +126,7 @@ fn linux_secret_operation(account: &str, secret: Option<String>, remove: bool) -
             if remove { cmd.arg("clear"); }
             else if secret.is_some() { cmd.args(["store", "--label=Loors session encryption"]); }
             else { cmd.arg("lookup"); }
-            cmd.args(["application", "loors", "purpose", "session-encryption-v1", "key-id", &account]);
+            cmd.args(["application", "loors", "purpose", purpose, "key-id", &account]);
             let output = crate::tools::commands::bounded_output_with_input(&mut cmd, 10, secret.as_deref().map(str::as_bytes)).await
                 .map_err(|_| "Secret Service unavailable or timed out")?;
             if !output.status.success() { return Err("Secret Service rejected session key operation"); }
@@ -202,14 +207,14 @@ pub(super) fn linux_key(dir: &std::path::Path, create: bool) -> Result<[u8; 32],
     Ok(key)
 }
 
-#[cfg(any(test, windows, target_os = "macos"))]
+#[cfg(any(test, windows, target_os = "macos", target_os = "linux"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RevisionAnchor {
     pub revision: u64,
     pub digest: [u8; 32],
 }
 
-#[cfg(any(test, windows, target_os = "macos"))]
+#[cfg(any(test, windows, target_os = "macos", target_os = "linux"))]
 impl RevisionAnchor {
     pub fn encode(&self) -> [u8; 40] {
         let mut bytes = [0; 40];
@@ -241,7 +246,7 @@ impl RevisionAnchor {
 #[cfg(target_os = "macos")]
 const ANCHOR_SERVICE: &str = "dev.loors.studio.session-revisions.v1";
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn anchor_account(path: &std::path::Path) -> String {
     use sha2::{Digest, Sha256};
     hex::encode(Sha256::digest(path.as_os_str().as_encoded_bytes()))
@@ -338,6 +343,56 @@ pub(super) fn write_anchor(path: &std::path::Path, anchor: &RevisionAnchor) -> R
     if unsafe { CredWriteW(&credential, 0) } == 0 {
         return Err("Cannot persist native session revision anchor".into());
     }
+    if read_anchor(path)?.as_ref() != Some(anchor) {
+        return Err("Cannot verify native session revision anchor".into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+const LINUX_ANCHOR_PURPOSE: &str = "session-revisions-v1";
+
+// secret-tool alone does not distinguish an absent item from every failure.
+// SearchItems returns both locked and unlocked matches; only an explicit
+// successful empty result authorizes treating an anchor as absent.
+#[cfg(target_os = "linux")]
+fn linux_anchor_exists(account: &str) -> Result<bool, String> {
+    use std::{collections::HashMap, time::Duration};
+    let connection = dbus::blocking::Connection::new_session()
+        .map_err(|_| "Cannot connect to session Secret Service")?;
+    let proxy = connection.with_proxy("org.freedesktop.secrets", "/org/freedesktop/secrets", Duration::from_secs(5));
+    let attributes = HashMap::from([
+        ("application", "loors"),
+        ("purpose", LINUX_ANCHOR_PURPOSE),
+        ("key-id", account),
+    ]);
+    let (unlocked, locked): (Vec<dbus::Path<'static>>, Vec<dbus::Path<'static>>) =
+        proxy.method_call("org.freedesktop.Secret.Service", "SearchItems", (attributes,))
+            .map_err(|_| "Cannot determine whether a native revision anchor exists")?;
+    match unlocked.len().saturating_add(locked.len()) {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err("Ambiguous native session revision anchors".into()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn read_anchor(path: &std::path::Path) -> Result<Option<RevisionAnchor>, String> {
+    let account = anchor_account(path);
+    if !linux_anchor_exists(&account)? { return Ok(None); }
+    let encoded = linux_secret_operation_for(LINUX_ANCHOR_PURPOSE, &account, None, false)?;
+    if encoded.len() != 80 { return Err("Invalid native revision anchor encoding".into()); }
+    let bytes = hex::decode(encoded).map_err(|_| "Invalid native revision anchor encoding")?;
+    RevisionAnchor::decode(&bytes).map(Some)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn write_anchor(path: &std::path::Path, anchor: &RevisionAnchor) -> Result<(), String> {
+    if let Some(previous) = read_anchor(path)? {
+        previous.validate(anchor.revision, &anchor.digest, true)?;
+    }
+    let account = anchor_account(path);
+    linux_secret_operation_for(LINUX_ANCHOR_PURPOSE, &account, Some(hex::encode(anchor.encode())), false)?;
     if read_anchor(path)?.as_ref() != Some(anchor) {
         return Err("Cannot verify native session revision anchor".into());
     }
