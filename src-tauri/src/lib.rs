@@ -1687,6 +1687,90 @@ fn confirm_recovery_action(path: &std::path::Path, action: &str) -> bool {
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), 0x0004 | 0x0030 | 0x0100 | 0x40000) == 6 }
 }
 
+// All native confirmation pages must be accepted before the first write.
+#[cfg(windows)]
+fn confirm_recovery_batch(project: &std::path::Path, plan: &tools::commands::RecoveryBatchPlan) -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16,
+            caption: *const u16, flags: u32) -> i32;
+    }
+    let Some(project) = project.to_str() else { return false; };
+    let escaped = |s: &str| s.chars().flat_map(char::escape_default).collect::<String>();
+    let pending: Vec<_> = plan.steps.iter().filter(|step| step.status == "replacement_present").collect();
+    if plan.status != "ready_for_recheck" || pending.is_empty() || pending.len() > 256 {
+        return false;
+    }
+    let skipped = plan.steps.len() - pending.len();
+    let caption: Vec<u16> = "Loors — Batch recovery".encode_utf16().chain(Some(0)).collect();
+    // Bound each page rather than truncating paths or hashes. No is default.
+    for (index, step) in pending.iter().enumerate() {
+        let operation = match step.inverse {
+            "create" => "Recreate deleted file / Recuperar archivo eliminado",
+            "delete" => "Undo creation by deleting file / Deshacer creación eliminando archivo",
+            "replace" => "Restore original contents / Restaurar contenido original",
+            _ => return false,
+        };
+        let message = format!(
+            "Approve batch recovery step {}/{}? / ¿Autorizar paso {}/{}?\n\nProject / Proyecto: {}\nBatch / Lote: {}\nFile / Archivo: {}\n{}\n\nCurrent SHA-256: {}\nResult SHA-256: {}\n\nPreviously restored / Ya restaurados: {}\n\nNo file changes until all confirmations are accepted. A failure may leave a partial recovery; all original records are retained.\nNo se modificará ningún archivo hasta aceptar todas las confirmaciones. Un fallo puede dejar una restauración parcial; se conservan los registros originales.",
+            index + 1, pending.len(), index + 1, pending.len(), escaped(project), plan.group_id,
+            escaped(&step.relative), operation,
+            step.current_sha256.as_deref().unwrap_or("Absent / Ausente"),
+            step.restored_sha256.as_deref().unwrap_or("Absent / Ausente"), skipped);
+        if message.encode_utf16().count() > 6000 { return false; }
+        let text: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
+        if unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(),
+            0x0004 | 0x0030 | 0x0100 | 0x40000) } != 6 { return false; }
+    }
+    true
+}
+
+#[cfg(windows)]
+fn valid_recovery_batch_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[tauri::command]
+async fn inspect_appcontainer_recovery_batch(window: tauri::WebviewWindow, group_id: String)
+    -> Result<Option<serde_json::Value>, String> {
+    if window.label() != "main" { return Err("Recovery unavailable".into()); }
+    #[cfg(windows)]
+    {
+        if !valid_recovery_batch_id(&group_id) { return Err("Invalid recovery batch ID".into()); }
+        let interaction = RecoveryInteraction::acquire()?;
+        let Some(project) = pick_recovery_project().await? else { return Ok(None); };
+        tauri::async_runtime::spawn_blocking(move || {
+            let _interaction = interaction;
+            tools::commands::preflight_appcontainer_recovery_batch(&group_id, &project).map(Some)
+        }).await.map_err(|_| "Recovery batch review unavailable".to_owned())?
+    }
+    #[cfg(not(windows))]
+    { let _ = group_id; Ok(None) }
+}
+
+#[tauri::command]
+async fn restore_appcontainer_recovery_batch(window: tauri::WebviewWindow, group_id: String, fingerprint: String)
+    -> Result<Option<serde_json::Value>, String> {
+    if window.label() != "main" { return Err("Recovery unavailable".into()); }
+    #[cfg(windows)]
+    {
+        if !valid_recovery_batch_id(&group_id) || fingerprint.len() != 64
+            || !fingerprint.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            return Err("Invalid recovery batch review".into());
+        }
+        let interaction = RecoveryInteraction::acquire()?;
+        let Some(project) = pick_recovery_project().await? else { return Ok(None); };
+        tauri::async_runtime::spawn_blocking(move || {
+            let _interaction = interaction;
+            let root = tools::commands::authorize_workspace(&project)?;
+            tools::commands::execute_appcontainer_recovery_batch(&group_id, &root, &fingerprint,
+                |plan| confirm_recovery_batch(&root, plan)).map(Some)
+        }).await.map_err(|_| "Recovery batch restore unavailable".to_owned())?
+    }
+    #[cfg(not(windows))]
+    { let _ = (group_id, fingerprint); Ok(None) }
+}
+
 #[tauri::command]
 async fn restore_appcontainer_recovery(window: tauri::WebviewWindow, id: String) -> Result<Option<&'static str>, String> {
     if window.label() != "main" { return Err("Recovery unavailable".into()); }
@@ -1804,6 +1888,8 @@ pub fn run() {
             get_appcontainer_recovery_inventory,
             list_appcontainer_recovery_records,
             inspect_appcontainer_recovery,
+            inspect_appcontainer_recovery_batch,
+            restore_appcontainer_recovery_batch,
             restore_appcontainer_recovery,
             discard_appcontainer_recovery,
             export_appcontainer_recovery,
