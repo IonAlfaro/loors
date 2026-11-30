@@ -57,6 +57,7 @@ interface RuntimeMemorySample {
   memoryRetryUsed?: boolean;
   mtpEnabled?: boolean;
   moeOffloadMode?: string;
+  lastSpeculative?: { drafted: number; accepted: number } | null;
   peaks?: {
     sampleCount: number;
     residentBytes: number;
@@ -439,6 +440,16 @@ export function ModelTuningModal() {
                 <strong>MTP:</strong>{" "}
                 {runtimeMemory.mtpEnabled ? L("Enabled at startup", "Habilitado al arrancar") : L("Not enabled", "No habilitado")}.
                 {" "}{L("Startup configuration, not measured speculative acceptance.", "Configuración de arranque, no una medición de aceptación especulativa.")}
+              </p>
+            )}
+            {runtimeMemory?.modelPath === activePath && runtimeMemory.mtpEnabled === true && (
+              <p className="context-hint">
+                <strong>{L("Last completed generation — speculative acceptance", "Última generación completada — aceptación especulativa")}:</strong>{" "}
+                {runtimeMemory.lastSpeculative == null
+                  ? L("Not reported", "Sin datos comunicados")
+                  : runtimeMemory.lastSpeculative.drafted === 0
+                    ? L("No draft tokens proposed", "Sin tokens especulativos propuestos")
+                    : `${(100 * runtimeMemory.lastSpeculative.accepted / runtimeMemory.lastSpeculative.drafted).toFixed(1)}% (${runtimeMemory.lastSpeculative.accepted.toLocaleString()} / ${runtimeMemory.lastSpeculative.drafted.toLocaleString()})`}.
               </p>
             )}
             {runtimeMemory?.modelPath === activePath && runtimeMemory.moeOffloadMode != null && runtimeMemory.moeOffloadMode !== "none" && (
