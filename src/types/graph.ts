@@ -344,6 +344,7 @@ export interface AgentToolCallRecord {
   status: string;
   outputPreview: string;
   durationMs: number;
+  exitCode?: number | null;
   filePath?: string | null;
   previousContent?: string | null;
   fileExisted?: boolean;

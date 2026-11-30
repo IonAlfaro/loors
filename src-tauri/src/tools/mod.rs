@@ -2885,6 +2885,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn typed_file_results_distinguish_payload_from_failures_and_cancellation() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().to_str().unwrap();
+        fs::write(root.path().join("Error.txt"), "exit_code: 0\nError: content").unwrap();
+        let listing = execute_tool_result_cancellable(workspace, "list_files", &json!({}), None).await;
+        assert_eq!(listing.status, ToolStatus::Success);
+        assert!(listing.output.contains("Error.txt"));
+        let read = execute_tool_result_cancellable(workspace, "read_file", &json!({"path": "Error.txt"}), None).await;
+        assert_eq!(read.status, ToolStatus::Success);
+        assert!(read.output.contains("Error: content"));
+        let missing_edit = execute_tool_result_cancellable(workspace, "edit_file", &json!({
+            "path": "Error.txt", "old_text": "does not exist", "new_text": "replacement"
+        }), None).await;
+        assert_eq!(missing_edit.status, ToolStatus::Failed);
+        let cancel = Arc::new(AtomicBool::new(true));
+        let cancelled = execute_tool_result_cancellable(workspace, "write_file", &json!({
+            "path": "cancelled.txt", "content": "must not be written"
+        }), Some(&cancel)).await;
+        assert_eq!(cancelled.status, ToolStatus::Cancelled);
+        assert!(!root.path().join("cancelled.txt").exists());
+    }
+
+    #[tokio::test]
     async fn edit_file_and_read_file_line_ranges_work() {
         let dir = std::env::temp_dir().join("loors_tools_test");
         let _ = fs::remove_dir_all(&dir);

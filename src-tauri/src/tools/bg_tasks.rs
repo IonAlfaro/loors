@@ -197,15 +197,15 @@ pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<
     ))
 }
 
-pub fn get_bg_task_status(owner: &str, task_id: Option<&str>, tail_lines: usize) -> String {
+pub fn get_bg_task_status(owner: &str, task_id: Option<&str>, tail_lines: usize) -> super::ToolResult {
     let tail = tail_lines.clamp(5, MAX_LOG_LINES);
     let Ok(map) = registry().lock() else {
-        return "Background task registry unavailable.".to_string();
+        return super::ToolResult::failed("Background task registry unavailable.");
     };
 
     if let Some(id) = task_id.map(|s| s.trim()).filter(|s| !s.is_empty()) {
         let Some(rec) = map.get(id).filter(|rec| rec.owner == owner) else {
-            return format!("Background task '{id}' not found.");
+            return super::ToolResult::failed(format!("Background task '{id}' not found."));
         };
         let is_running = rec.running.load(Ordering::SeqCst);
         let code = rec.exit_code.lock().ok().and_then(|g| *g);
@@ -228,14 +228,14 @@ pub fn get_bg_task_status(owner: &str, task_id: Option<&str>, tail_lines: usize)
         } else {
             lines.join("\n")
         };
-        return format!(
+        return super::ToolResult::success(format!(
             "Task: {}\nWorkspace: {}\nState: {}\n--- Last {} lines ---\n{}",
             rec.id, rec.workspace, state, lines.len(), output
-        );
+        ));
     }
 
     if map.is_empty() {
-        return "No background tasks have been started.".to_string();
+        return super::ToolResult::success("No background tasks have been started.");
     }
 
     let mut rows = Vec::new();
@@ -251,22 +251,22 @@ pub fn get_bg_task_status(owner: &str, task_id: Option<&str>, tail_lines: usize)
         rows.push(format!("- {} [{}]", rec.id, st));
     }
     rows.sort();
-    format!("Background tasks ({}):\n{}", rows.len(), rows.join("\n"))
+    super::ToolResult::success(format!("Background tasks ({}):\n{}", rows.len(), rows.join("\n")))
 }
 
-pub fn kill_bg_task(owner: &str, task_id: &str) -> String {
+pub fn kill_bg_task(owner: &str, task_id: &str) -> super::ToolResult {
     let id = task_id.trim();
     let Ok(mut map) = registry().lock() else {
-        return "Background task registry unavailable.".to_string();
+        return super::ToolResult::failed("Background task registry unavailable.");
     };
     let Some(rec) = map.get_mut(id).filter(|rec| rec.owner == owner) else {
-        return format!("Background task '{id}' not found.");
+        return super::ToolResult::failed(format!("Background task '{id}' not found."));
     };
     if let Some(tx) = rec.kill_tx.take() {
         let _ = tx.send(());
-        format!("Stopped background task '{id}'.")
+        super::ToolResult::success(format!("Stopped background task '{id}'.") )
     } else {
-        format!("Background task '{id}' was already stopped.")
+        super::ToolResult::success(format!("Background task '{id}' was already stopped.") )
     }
 }
 
@@ -301,16 +301,16 @@ mod tests {
             .to_string();
 
         tokio::time::sleep(Duration::from_millis(600)).await;
-        let status = get_bg_task_status("test-owner", Some(&id), 20);
+        let status = get_bg_task_status("test-owner", Some(&id), 20).into_message();
         assert!(status.contains("bg-hello"), "Expected bg-hello in:\n{status}");
         assert!(status.contains("running"), "Expected running state in:\n{status}");
 
-        assert!(get_bg_task_status("other-owner", Some(&id), 20).contains("not found"));
-        assert!(kill_bg_task("other-owner", &id).contains("not found"));
-        let killed = kill_bg_task("test-owner", &id);
+        assert!(get_bg_task_status("other-owner", Some(&id), 20).status == super::super::ToolStatus::Failed);
+        assert!(kill_bg_task("other-owner", &id).status == super::super::ToolStatus::Failed);
+        let killed = kill_bg_task("test-owner", &id).into_message();
         assert!(killed.contains("Stopped"));
         tokio::time::sleep(Duration::from_millis(150)).await;
-        let after = get_bg_task_status("test-owner", Some(&id), 20);
+        let after = get_bg_task_status("test-owner", Some(&id), 20).into_message();
         assert!(after.contains("exited"), "Expected exited after kill:\n{after}");
     }
 }

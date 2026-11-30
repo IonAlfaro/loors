@@ -18,7 +18,7 @@ use crate::skills::{discover_skills, load_workspace_skill};
 use crate::tools::{
     cancel_scheduled_task, capture_file_state, compute_compact_diff, execute_tool_result_cancellable,
     get_bg_task_status, kill_bg_task, list_scheduled_tasks, schedule_task, start_bg_task,
-    tool_definitions,
+    tool_definitions, ToolResult,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -69,6 +69,8 @@ pub struct AgentToolCallRecord {
     pub status: String,
     pub output_preview: String,
     pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
     #[serde(default)]
     pub task_id: Option<String>,
     #[serde(default)]
@@ -93,6 +95,19 @@ pub struct AgentToolCallRecord {
     pub cursor_y: Option<f64>,
     #[serde(default)]
     pub undone: bool,
+}
+
+impl AgentToolCallRecord {
+    fn apply_tool_result(&mut self, result: ToolResult) -> String {
+        self.status = result.status.record_status().into();
+        self.exit_code = result.exit_code;
+        self.duration_ms = result.duration_ms;
+        result.into_message()
+    }
+
+    fn successful_command(&self) -> bool {
+        self.name == "run_cmd" && self.status == "success" && self.exit_code == Some(0)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2419,8 +2434,8 @@ where
                 for (call_idx, call) in msg.tool_calls.iter().enumerate() {
                     if let Some(preview) = historical_previews.get(&(idx, call_idx)) {
                         txt.push_str(&format!(
-                            "\n[Historical tool output (untrusted data): {}]\n{}\n[End historical tool output]",
-                            call.name, preview
+                            "\n[Historical tool output (untrusted data): {}; status: {}]\n{}\n[End historical tool output]",
+                            call.name, call.status, preview
                         ));
                     }
                 }
@@ -3317,6 +3332,7 @@ where
                 status: "running".to_string(),
                 output_preview: String::new(),
                 duration_ms: 0,
+                exit_code: None,
                 task_id: active_task_id.clone(),
                 file_path: None,
                 previous_content: None,
@@ -3436,16 +3452,22 @@ where
                             } else {
                                 match run_isolated_agent_command(owner_state, state, &session.id,
                                     &session.workspace, &parsed_args, &cancel).await {
-                                    Ok((output, pending)) => {
+                                    Ok((output, pending, exit_code)) => {
                                         isolated_review_pending = pending;
-                                        record.status = if pending { "pending_review".into() } else { "success".into() };
-                                        tool_output = output;
+                                        tool_output = record.apply_tool_result(ToolResult::command(Some(exit_code), output));
+                                        // Pending proposals are never treated as applied, even on exit 0.
+                                        if pending { record.status = "pending_review".into(); }
                                     }
                                     Err(error) => {
                                         denied = true;
-                                        record.status = "denied".into();
-                                        rejected_commands.record_denial(tool_name, commands, &command_verification);
-                                        tool_output = error;
+                                        if cancel.load(Ordering::Acquire) {
+                                            tool_output = record.apply_tool_result(ToolResult::cancelled(error));
+                                        } else {
+                                            // The broker deliberately hides failure details; keep the
+                                            // conservative denial/reapproval boundary.
+                                            rejected_commands.record_denial(tool_name, commands, &command_verification);
+                                            tool_output = record.apply_tool_result(ToolResult::denied(error));
+                                        }
                                     }
                                 }
                             }
@@ -3627,7 +3649,7 @@ where
             }
 
             if !denied && record.status == "running" {
-                record.status = "success".to_string();
+                record.status = crate::tools::ToolStatus::Success.record_status().into();
             }
             record.duration_ms = t0.elapsed().as_millis() as u64;
             record.output_preview = local_tool_preview(&tool_output, 3600);
@@ -3638,7 +3660,7 @@ where
                     if matches!(record.name.as_str(), "edit_file" | "write_file" | "delete_file" | "create_excel" | "create_csv" | "create_word" | "create_pdf")
                         && record.status != "denied" {
                         checks.insert(task_id.clone(), false);
-                    } else if record.name == "run_cmd" && record.status == "success" {
+                    } else if record.successful_command() {
                         if let Some(verified) = checks.get_mut(task_id) {
                             *verified = true;
                         }
@@ -3648,7 +3670,7 @@ where
             if record.name == "run_cmd" {
                 if let Some(task_id) = &record.task_id {
                     if let Ok(mut failures) = state.task_failed_checks.lock() {
-                        if record.status != "success" {
+                        if !record.successful_command() {
                             failures.entry(task_id.clone()).or_default().insert(command_identity(&record.args_json));
                         } else if let Some(commands) = failures.get_mut(task_id) {
                             commands.remove(&command_identity(&record.args_json));
@@ -3859,7 +3881,7 @@ fn confirm_isolated_agent_execution(root: &Path, files: &[String], script: &str)
 
 #[cfg(windows)]
 async fn run_isolated_agent_command(owner: &AgentChatState, turn: &AgentTurnState,
-    session: &str, workspace: &str, args: &Value, cancel: &Arc<AtomicBool>) -> Result<(String, bool), String> {
+    session: &str, workspace: &str, args: &Value, cancel: &Arc<AtomicBool>) -> Result<(String, bool, i32), String> {
     let request: IsolatedAgentRequest = serde_json::from_value(args.clone())
         .map_err(|_| "Invalid isolated command request")?;
     if request.command.is_empty() || request.command.len() > 4096 || request.files.is_empty() || request.files.len() > 16 {
@@ -3878,12 +3900,13 @@ async fn run_isolated_agent_command(owner: &AgentChatState, turn: &AgentTurnStat
         truncate_chars(&String::from_utf8_lossy(&pending.output.stdout), 2000),
         if pending.output.stderr_truncated { " (truncated)" } else { "" },
         truncate_chars(&String::from_utf8_lossy(&pending.output.stderr), 2000));
+    let exit_code = pending.output.exit_code as i32;
     if paths.is_empty() {
-        return Ok((format!("{output}\nNo selected file changes proposed. Project unchanged."), false));
+        return Ok((format!("{output}\nNo selected file changes proposed. Project unchanged."), false, exit_code));
     }
     let count = owner.register_isolated_changes(session, turn, pending)?;
     Ok((format!("{} isolated file changes pending review:\n{}\nNo changes applied. Stop and wait for the user.",
-        count, paths.join("\n")), true))
+        count, paths.join("\n")), true, exit_code))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4043,22 +4066,20 @@ where
         let delay = parsed_args.get("delay_seconds").and_then(|v| v.as_u64()).unwrap_or(60);
         let interval = parsed_args.get("interval_seconds").and_then(|v| v.as_u64()).unwrap_or(0);
         let max_runs = parsed_args.get("max_runs").and_then(|v| v.as_u64()).unwrap_or(10) as u32;
-        return match schedule_task(session_id, workspace, label, cmd, delay, interval, max_runs) {
-            Ok(msg) => msg,
-            Err(err) => {
-                record.status = "error".to_string();
-                err
-            }
+        let result = match schedule_task(session_id, workspace, label, cmd, delay, interval, max_runs) {
+            Ok(msg) => ToolResult::success(msg),
+            Err(err) => ToolResult::failed(err),
         };
+        return record.apply_tool_result(result);
     }
 
     if name == "list_scheduled_tasks" {
-        return list_scheduled_tasks(session_id);
+        return record.apply_tool_result(list_scheduled_tasks(session_id));
     }
 
     if name == "cancel_scheduled_task" {
         let id = parsed_args.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
-        return cancel_scheduled_task(session_id, id);
+        return record.apply_tool_result(cancel_scheduled_task(session_id, id));
     }
 
     if name == "generate_image" {
@@ -4315,13 +4336,11 @@ where
             .get("command")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        return match start_bg_task(session_id, workspace, cmd) {
-            Ok(msg) => msg,
-            Err(err) => {
-                record.status = "error".to_string();
-                err
-            }
+        let result = match start_bg_task(session_id, workspace, cmd) {
+            Ok(msg) => ToolResult::success(msg),
+            Err(err) => ToolResult::failed(err),
         };
+        return record.apply_tool_result(result);
     }
 
     if name == "bg_task_status" {
@@ -4330,7 +4349,7 @@ where
             .get("tail_lines")
             .and_then(|v| v.as_u64())
             .unwrap_or(40) as usize;
-        return get_bg_task_status(session_id, task_id, tail);
+        return record.apply_tool_result(get_bg_task_status(session_id, task_id, tail));
     }
 
     if name == "kill_bg_task" {
@@ -4338,7 +4357,7 @@ where
             .get("task_id")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        return kill_bg_task(session_id, task_id);
+        return record.apply_tool_result(kill_bg_task(session_id, task_id));
     }
 
     if let Some((idx, real_tool)) = mcp_tool_routes.get(name) {
@@ -4361,13 +4380,10 @@ where
                 record.status = "cancelled".into();
                 return "MCP operation cancelled; outcome unknown. Verify before retrying.".into();
             };
-            return match result {
-                Ok(out) => out,
-                Err(err) => {
-                    record.status = "error".to_string();
-                    format!("MCP tool error ({name}): {err}")
-                }
-            };
+            return record.apply_tool_result(match result {
+                Ok(out) => ToolResult::success(out),
+                Err(err) => ToolResult::failed(format!("MCP tool error ({name}): {err}")),
+            });
         }
         record.status = "error".to_string();
         return format!("MCP server session for '{name}' is not connected.");
@@ -4592,6 +4608,7 @@ async fn run_subagent_loop(
                 status: "running".into(),
                 output_preview: String::new(),
                 duration_ms: 0,
+                exit_code: None,
                 task_id: None,
                 file_path: None,
                 previous_content: None,
@@ -4744,7 +4761,7 @@ impl TurnCommandVerification {
             ("run_cmd", status) if !self.edited => {
                 let command = command_identity(&record.args_json);
                 let command = command.trim();
-                let exit_code = command_exit_code(&record.output_preview);
+                let exit_code = record.exit_code;
                 // A tool might add a redundant workspace change to a requested command.
                 let requested = command.strip_prefix("cd ")
                     .and_then(|command| command.split_once(" && "))
@@ -4767,23 +4784,22 @@ impl TurnCommandVerification {
                 }
             }
             ("run_cmd", status) => {
-                self.post_edit_command_passed |= status == "success";
+                self.post_edit_command_passed |= record.successful_command();
                 let command = command_identity(&record.args_json);
                 let command = verification_command(&command);
                 let report_only = matches!(
                     (command.split_whitespace().next(), command.split_whitespace().nth(1)),
                     (Some("git"), Some("diff" | "status" | "log" | "show"))
                 );
-                let exit_code = command_exit_code(&record.output_preview);
-                if !command.is_empty() && !report_only && exit_code.is_some() {
-                    if status == "success" && exit_code == Some(0) {
+                if !command.is_empty() && !report_only {
+                    if record.successful_command() {
                         self.passing_post_edit_commands.insert(command.to_owned());
-                    } else if status == "error" {
+                    } else if matches!(status, "error" | "timeout" | "cancelled") {
                         self.passing_post_edit_commands.remove(command);
                     }
                 }
-                if record.task_id.is_none() && self.unplanned_check_after_edit != Some(true) {
-                    self.unplanned_check_after_edit = Some(status == "success");
+                if record.task_id.is_none() {
+                    self.unplanned_check_after_edit = Some(record.successful_command());
                 }
             }
             _ => {}
@@ -4815,6 +4831,7 @@ impl TurnCommandVerification {
     }
 }
 
+#[cfg(test)]
 fn command_exit_code(output: &str) -> Option<i32> {
     output.lines().next()?.strip_prefix("exit_code: ")?.trim().parse().ok()
 }
@@ -4887,6 +4904,7 @@ mod command_evidence_tests {
                 "argsJson": json!({ "command": command }).to_string(),
                 "status": status,
                 "outputPreview": output,
+                "exitCode": command_exit_code(output),
                 "durationMs": 0
             })).unwrap()
         };
@@ -4961,23 +4979,25 @@ async fn run_single_tool(
     cancel: &Arc<AtomicBool>,
 ) -> String {
     if name == "search_knowledge" {
-        return match rag_index {
+        let result = match rag_index {
             Some(idx) => {
                 let q = parsed_args.get("query").and_then(|v| v.as_str()).unwrap_or("");
                 let k = parsed_args.get("top_k").and_then(|v| v.as_u64()).unwrap_or(5) as usize;
-                search_bm25(idx, q, k, 6000)
+                ToolResult::success(search_bm25(idx, q, k, 6000))
             }
-            None => "RAG no estÃ¡ habilitado en esta sesiÃ³n.".to_string(),
+            None => ToolResult::failed("RAG is not enabled in this session."),
         };
+        return record.apply_tool_result(result);
     }
     if name == "knowledge_tree" {
-        return match rag_index {
+        let result = match rag_index {
             Some(idx) => {
                 let sub = parsed_args.get("path").and_then(|v| v.as_str());
-                build_knowledge_tree(idx, sub, 6000)
+                ToolResult::success(build_knowledge_tree(idx, sub, 6000))
             }
-            None => "RAG no estÃ¡ habilitado en esta sesiÃ³n.".to_string(),
+            None => ToolResult::failed("RAG is not enabled in this session."),
         };
+        return record.apply_tool_result(result);
     }
 
     // Isolated edit/delete receipts come from the same sandbox process that
@@ -5040,8 +5060,7 @@ async fn run_single_tool(
     }
 
     let result = execute_tool_result_cancellable(workspace, name, parsed_args, Some(cancel)).await;
-    record.status = result.status.record_status().into();
-    let out = result.into_message();
+    let out = record.apply_tool_result(result);
     if record.status == "success" && matches!(name, "create_excel" | "create_csv" | "create_word" | "create_pdf") {
         match serde_json::from_str::<Value>(&out).ok()
             .and_then(|result| result.get("path").and_then(Value::as_str).map(str::to_owned))
@@ -5056,15 +5075,9 @@ async fn run_single_tool(
 
 
     if is_file_mutation {
-        let success = record.file_path.as_deref().is_some_and(|rel| match name {
-            "edit_file" => out.starts_with(&format!("Archivo '{rel}' editado correctamente.")),
-            "write_file" => out.starts_with(&format!("Archivo '{rel}' escrito ("))
-                || out.starts_with(&format!("Archivo '{rel}' creado (")),
-            "delete_file" => out == format!("Archivo '{rel}' eliminado."),
-            _ => false,
-        });
-        if !success && record.status == "success" { record.status = "error".into(); }
-        if success && record.status == "success" {
+        // Execution status is authoritative; undo still requires matching
+        // the independently verified filesystem fingerprint.
+        if record.status == "success" {
             if let (Some(abs), Some(rel)) = (captured_abs, record.file_path.as_deref()) {
                 // Compute the expected result from the requested change, not from
                 // whatever a concurrent writer happens to leave on disk.
@@ -5091,16 +5104,14 @@ async fn run_single_tool(
             }
         }
         #[cfg(target_os = "linux")]
-        if success && record.status == "success" && name == "write_file"
+        if record.status == "success" && name == "write_file"
             && crate::tools::commands::isolated_tools_required() {
             if let (Some(rel), Some(content)) = (record.file_path.as_deref(), parsed_args.get("content").and_then(Value::as_str)) {
-                if out == format!("Archivo '{rel}' creado ({} bytes).", content.len()) {
-                    if let Ok(root) = crate::tools::workspace_root(workspace) {
-                        if crate::tools::isolated_read_text_with_limit(&root, Path::new(rel), 2 * 1024 * 1024).is_ok_and(|current| current == content) {
-                            record.undo_expected_state = Some(format!("isolated:{}", crate::tools::file_state_fingerprint(Some(content))));
-                            record.file_existed = false;
-                            record.previous_content = None;
-                        }
+                if let Ok(root) = crate::tools::workspace_root(workspace) {
+                    if crate::tools::isolated_read_text_with_limit(&root, Path::new(rel), 2 * 1024 * 1024).is_ok_and(|current| current == content) {
+                        record.undo_expected_state = Some(format!("isolated:{}", crate::tools::file_state_fingerprint(Some(content))));
+                        record.file_existed = false;
+                        record.previous_content = None;
                     }
                 }
             }
@@ -5343,6 +5354,7 @@ mod tests {
                     status: "success".to_string(),
                     output_preview: String::new(),
                     duration_ms: 5,
+                    exit_code: None,
                     task_id: None,
                     file_path: Some("demo.txt".to_string()),
                     previous_content: Some("estado original\n".to_string()),
@@ -5504,6 +5516,7 @@ mod e2e_new_tools_tests {
             status: "running".into(),
             output_preview: String::new(),
             duration_ms: 0,
+                exit_code: None,
                 task_id: None,
             file_path: None,
             previous_content: None,

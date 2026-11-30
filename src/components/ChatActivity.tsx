@@ -42,6 +42,7 @@ export interface ActivityToolItem {
   status: string;
   outputPreview?: string;
   durationMs?: number;
+  exitCode?: number | null;
   filePath?: string | null;
   diffPreview?: string | null;
   addedLines?: number;
@@ -280,7 +281,8 @@ export function ToolCallGroup({
   const isEs = locale === "es";
   const labels = isEs ? CATEGORY_LABELS_ES : CATEGORY_LABELS_EN;
   const running = calls.filter((c) => c.status === "running").length;
-  const failed = calls.filter((c) => c.status === "error" || c.status === "rejected" || c.status === "denied").length;
+  const failed = calls.filter((c) => ["error", "rejected", "denied", "cancelled", "timeout"].includes(c.status)).length;
+  const pending = calls.some((c) => c.status === "pending_review");
   const totalMs = calls.reduce((acc, c) => acc + (c.durationMs ?? 0), 0);
   const collapsedCalls = collapseSuccessful
     ? calls.filter((call) => call.status !== "success" || (isDocumentTool(call.name) && call.filePath && !call.undone))
@@ -332,6 +334,8 @@ export function ToolCallGroup({
           <RefreshCw size={11} className="spin" />
         ) : failed > 0 ? (
           <AlertCircle size={11} />
+        ) : pending ? (
+          <Clock size={11} />
         ) : (
           <Check size={11} />
         )}
@@ -500,7 +504,11 @@ export function ToolActivityRow({
     return () => clearTimeout(timer);
   }, [copyState]);
   const isRunning = call.status === "running";
-  const isError = call.status === "error" || call.status === "rejected";
+  const isError = ["error", "rejected", "denied", "cancelled", "timeout"].includes(call.status);
+  const isPending = call.status === "pending_review";
+  const statusLabel = locale === "es"
+    ? ({ success: "Correcto", error: "Error", rejected: "Rechazado", denied: "Permiso denegado", cancelled: "Cancelado", timeout: "Tiempo agotado", pending_review: "Pendiente de revisión", running: "En ejecución" } as Record<string, string>)[call.status] ?? call.status
+    : ({ success: "Succeeded", error: "Failed", rejected: "Rejected", denied: "Permission denied", cancelled: "Cancelled", timeout: "Timed out", pending_review: "Pending review", running: "Running" } as Record<string, string>)[call.status] ?? call.status;
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState("");
   const documentTool = isDocumentTool(call.name);
@@ -524,13 +532,17 @@ export function ToolActivityRow({
           }
         }}
       >
-        <span className="codex-tool-status">
+        <span className="codex-tool-status" title={call.exitCode == null ? statusLabel : `${statusLabel} · exit ${call.exitCode}`} aria-label={statusLabel}>
           {isRunning ? (
             <RefreshCw size={11} className="spin" />
+          ) : isPending || call.status === "timeout" ? (
+            <Clock size={12} />
           ) : isError ? (
             <AlertCircle size={12} />
-          ) : (
+          ) : call.status === "success" ? (
             <Check size={12} />
+          ) : (
+            <AlertCircle size={12} />
           )}
         </span>
         <span className="codex-tool-icon">{pres.icon}</span>

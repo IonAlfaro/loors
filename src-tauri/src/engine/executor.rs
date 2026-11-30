@@ -14,7 +14,7 @@ use crate::knowledge::{
 use crate::mcp::{mcp_prefixed_tool_name, McpServerConfig, McpSession};
 use crate::runtime::find_installed_binary;
 use crate::skills::{load_skill_file, LoadedSkill};
-use crate::tools::{execute_tool_cancellable, tool_definitions};
+use crate::tools::{execute_tool_result_cancellable, tool_definitions, ToolResult, ToolStatus};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -1435,12 +1435,12 @@ async fn run_node(
                             };
 
                             let result = match parsed_res {
-                                Err(parse_err) => format!(
+                                Err(parse_err) => ToolResult::failed(format!(
                                     "Error de sintaxis JSON en arguments para '{}': {parse_err}. Recibido: {}. Corrige el JSON y reintenta.",
                                     tc.function.name,
                                     truncate(&tc.function.arguments, 240)
-                                ),
-                                Ok(parsed_args) if !parsed_args.is_object() => "Tool arguments must be a JSON object".into(),
+                                )),
+                                Ok(parsed_args) if !parsed_args.is_object() => ToolResult::failed("Tool arguments must be a JSON object"),
                                 Ok(parsed_args) => {
                                     if tc.function.name == "load_skill" {
                                         let name = parsed_args
@@ -1449,8 +1449,8 @@ async fn run_node(
                                             .unwrap_or("");
                                         on_demand_skills
                                             .get(name)
-                                            .map(|s| format!("# Skill: {}\n{}", s.name, s.body))
-                                            .unwrap_or_else(|| format!("Skill '{name}' no encontrada."))
+                                            .map(|s| ToolResult::success(format!("# Skill: {}\n{}", s.name, s.body)))
+                                            .unwrap_or_else(|| ToolResult::failed(format!("Skill '{name}' no encontrada.")))
                                     } else if tc.function.name == "search_knowledge" {
                                         if let Some(idx) = &knowledge_index {
                                             let q = parsed_args
@@ -1462,27 +1462,27 @@ async fn run_node(
                                                 .and_then(|v| v.as_u64())
                                                 .map(|v| v as usize)
                                                 .unwrap_or(knowledge_top_k);
-                                            search_bm25(idx, q, k, knowledge_max_chars)
+                                            ToolResult::success(search_bm25(idx, q, k, knowledge_max_chars))
                                         } else {
-                                            "No hay índice Knowledge / RAG conectado.".to_string()
+                                            ToolResult::failed("No hay índice Knowledge / RAG conectado.")
                                         }
                                     } else if tc.function.name == "knowledge_tree" {
                                         if let Some(idx) = &knowledge_index {
                                             let sub = parsed_args.get("path").and_then(|v| v.as_str());
-                                            build_knowledge_tree(idx, sub, knowledge_max_chars)
+                                            ToolResult::success(build_knowledge_tree(idx, sub, knowledge_max_chars))
                                         } else {
-                                            "No hay índice Knowledge / RAG conectado.".to_string()
+                                            ToolResult::failed("No hay índice Knowledge / RAG conectado.")
                                         }
                                     } else if let Some((idx, orig_name)) = mcp_routes.get(&tc.function.name)
                                     {
                                         match mcp_sessions[*idx].call_tool(orig_name, parsed_args).await {
-                                            Ok(out) => out,
-                                            Err(err) => format!("Error MCP: {err}"),
+                                            Ok(out) => ToolResult::success(out),
+                                            Err(err) => ToolResult::failed(format!("Error MCP: {err}")),
                                         }
                                     } else {
-                                        let out = execute_tool_cancellable(&node_ws, &tc.function.name, &parsed_args, Some(cancel)).await;
-                                        if tc.function.name == "browser_action" && has_mmproj {
-                                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&out) {
+                                        let out = execute_tool_result_cancellable(&node_ws, &tc.function.name, &parsed_args, Some(cancel)).await;
+                                        if tc.function.name == "browser_action" && has_mmproj && out.status == ToolStatus::Success {
+                                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&out.output) {
                                                 if let Some(shot) = v.get("screenshot").and_then(|s| s.as_str()) {
                                                     if Path::new(shot).exists() {
                                                         screenshot_to_attach = Some(shot.to_string());
@@ -1497,8 +1497,9 @@ async fn run_node(
                             log(
                                 iter,
                                 LogStreamKind::Stdout,
-                                format!("Tool {} completed ({} bytes)", tc.function.name, result.len()),
+                                format!("Tool {}: {} ({} bytes)", tc.function.name, result.status.record_status(), result.output.len()),
                             );
+                            let result = result.into_model_message();
                             messages.push(ChatMessage {
                                 role: "tool".into(),
                                 content: Some(truncate(&result, 8000)),

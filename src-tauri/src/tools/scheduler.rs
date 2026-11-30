@@ -166,12 +166,12 @@ pub fn schedule_task(
     ))
 }
 
-pub fn list_scheduled_tasks(owner: &str) -> String {
+pub fn list_scheduled_tasks(owner: &str) -> super::ToolResult {
     let Ok(map) = registry().lock() else {
-        return "Scheduler registry unavailable.".to_string();
+        return super::ToolResult::failed("Scheduler registry unavailable.");
     };
     if map.is_empty() {
-        return "No scheduled tasks.".to_string();
+        return super::ToolResult::success("No scheduled tasks.");
     }
     let mut rows = Vec::new();
     for rec in map.values().filter(|rec| rec.owner == owner) {
@@ -204,23 +204,23 @@ pub fn list_scheduled_tasks(owner: &str) -> String {
         ));
     }
     rows.sort();
-    format!("Scheduled tasks ({}):\n{}", rows.len(), rows.join("\n"))
+    super::ToolResult::success(format!("Scheduled tasks ({}):\n{}", rows.len(), rows.join("\n")))
 }
 
-pub fn cancel_scheduled_task(owner: &str, task_id: &str) -> String {
+pub fn cancel_scheduled_task(owner: &str, task_id: &str) -> super::ToolResult {
     let id = task_id.trim();
     let Ok(mut map) = registry().lock() else {
-        return "Scheduler registry unavailable.".to_string();
+        return super::ToolResult::failed("Scheduler registry unavailable.");
     };
     let Some(rec) = map.get_mut(id).filter(|rec| rec.owner == owner) else {
-        return format!("Scheduled task '{id}' not found.");
+        return super::ToolResult::failed(format!("Scheduled task '{id}' not found."));
     };
     if let Some(tx) = rec.cancel_tx.take() {
         let _ = tx.send(());
         rec.active.store(false, Ordering::SeqCst);
-        format!("Cancelled scheduled task '{id}'.")
+        super::ToolResult::success(format!("Cancelled scheduled task '{id}'.") )
     } else {
-        format!("Scheduled task '{id}' was already cancelled or finished.")
+        super::ToolResult::success(format!("Scheduled task '{id}' was already cancelled or finished.") )
     }
 }
 
@@ -254,9 +254,9 @@ mod tests {
             .to_string();
 
         tokio::time::sleep(Duration::from_millis(1600)).await;
-        assert!(!list_scheduled_tasks("other-owner").contains(&id));
-        assert!(cancel_scheduled_task("other-owner", &id).contains("not found"));
-        let list = list_scheduled_tasks("test-owner");
+        assert!(!list_scheduled_tasks("other-owner").into_message().contains(&id));
+        assert!(cancel_scheduled_task("other-owner", &id).status == super::super::ToolStatus::Failed);
+        let list = list_scheduled_tasks("test-owner").into_message();
         assert!(list.contains(&id), "Expected {id} in:\n{list}");
         assert!(list.contains("tick-ok"), "Expected tick-ok in:\n{list}");
     }

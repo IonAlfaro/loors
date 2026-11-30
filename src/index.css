@@ -6987,7 +6987,10 @@ dialog.loors-dialog::backdrop {
 }
 
 .codex-tool-row.status-error,
-.codex-tool-row.status-rejected {
+.codex-tool-row.status-rejected,
+.codex-tool-row.status-denied,
+.codex-tool-row.status-cancelled,
+.codex-tool-row.status-timeout {
   border-color: rgba(239, 68, 68, 0.3);
 }
 
@@ -7023,8 +7026,15 @@ dialog.loors-dialog::backdrop {
 }
 
 .codex-tool-row.status-error .codex-tool-status,
-.codex-tool-row.status-rejected .codex-tool-status {
+.codex-tool-row.status-rejected .codex-tool-status,
+.codex-tool-row.status-denied .codex-tool-status,
+.codex-tool-row.status-cancelled .codex-tool-status,
+.codex-tool-row.status-timeout .codex-tool-status {
   color: #f87171;
+}
+
+.codex-tool-row.status-pending_review .codex-tool-status {
+  color: #fbbf24;
 }
 
 .codex-tool-icon {
