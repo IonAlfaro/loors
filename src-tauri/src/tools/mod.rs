@@ -1182,7 +1182,14 @@ fn isolated_grep_matches_nested_text_but_not_linked_external_content() {
 // Mutations of existing files run inside the Linux sandbox, not the host.
 // Fixed code receives untrusted data over bounded stdin, never shell interpolation.
 #[cfg(target_os = "linux")]
-async fn isolated_mutate_text(workspace: &str, rel: &str, operation: &str, old: &str, new: &str) -> Result<(), String> {
+#[derive(serde::Deserialize)]
+pub(crate) struct IsolatedMutationSnapshot {
+    pub previous: Option<String>,
+    pub expected: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn isolated_mutate_text(workspace: &str, rel: &str, operation: &str, old: &str, new: &str) -> Result<IsolatedMutationSnapshot, String> {
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let root = workspace_root(workspace)?;
     let path = Path::new(rel);
@@ -1226,13 +1233,50 @@ try:
         return after, content
     def identity(s):
         return (s.st_dev, s.st_ino, s.st_mode, s.st_nlink, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
-    original, content = snapshot()
-    if data["operation"] == "edit":
+    def digest(content):
+        return "sha256:" + hashlib.sha256(content).hexdigest()
+    def emit_snapshot(previous, expected):
+        # Bound JSON expansion below the runner's 1 MiB output cap.
+        if len(previous) > 128 * 1024:
+            print('{"previous":null,"expected":null}')
+            return
+        try:
+            record = json.dumps({"previous": previous.decode("utf-8"), "expected": expected}, ensure_ascii=False)
+        except UnicodeDecodeError:
+            print('{"previous":null,"expected":null}')
+            return
+        if len(record.encode("utf-8")) > 900000:
+            print('{"previous":null,"expected":null}')
+        else:
+            print(record)
+    if data["operation"] == "undo_delete":
+        updated = data["new"].encode("utf-8")
+        if len(updated) > MAX:
+            raise ValueError("restoration exceeds limit")
+        temp = ".loors-restore-" + secrets.token_hex(16)
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
+        with os.fdopen(fd, "wb") as f:
+            f.write(updated)
+            f.flush()
+            os.fsync(f.fileno())
+            # Publish the pinned inode only if the original filename is absent.
+            os.link("/proc/self/fd/" + str(f.fileno()), name, dst_dir_fd=parent, follow_symlinks=True)
+        os.unlink(temp, dir_fd=parent)
+        temp = None
+        print('{"previous":null,"expected":null}')
+    else:
+        original, content = snapshot()
+    if data["operation"] in ("edit", "undo_edit"):
         text = content.decode("utf-8")
         old, new = data["old"], data["new"]
-        if not old or text.count(old) != 1:
-            raise ValueError("old_text must match exactly once")
-        updated = text.replace(old, new, 1).encode("utf-8")
+        if data["operation"] == "undo_edit":
+            if not secrets.compare_digest(digest(content), old):
+                raise ValueError("file changed after editing")
+            updated = new.encode("utf-8")
+        else:
+            if not old or text.count(old) != 1:
+                raise ValueError("old_text must match exactly once")
+            updated = text.replace(old, new, 1).encode("utf-8")
         if len(updated) > MAX:
             raise ValueError("replacement exceeds limit")
         temp = ".loors-edit-" + secrets.token_hex(16)
@@ -1250,6 +1294,10 @@ try:
             raise ValueError("temporary file changed")
         os.replace(temp, name, src_dir_fd=parent, dst_dir_fd=parent)
         temp = None
+        if data["operation"] == "edit":
+            emit_snapshot(content, digest(updated))
+        else:
+            print('{"previous":null,"expected":null}')
     elif data["operation"] in ("delete", "undo_create"):
         if data["operation"] == "undo_create":
             expected = "sha256:" + hashlib.sha256(content).hexdigest()
@@ -1259,7 +1307,11 @@ try:
         if identity(original) != identity(current) or content != current_bytes:
             raise ValueError("file changed before removal")
         os.unlink(name, dir_fd=parent)
-    else:
+        if data["operation"] == "delete":
+            emit_snapshot(content, "missing")
+        else:
+            print('{"previous":null,"expected":null}')
+    elif data["operation"] != "undo_delete":
         raise ValueError("unsupported operation")
 finally:
     if temp is not None:
@@ -1277,27 +1329,33 @@ finally:
     if !output.status.success() {
         return Err("Isolated mutation failed: file unavailable, changed, ambiguous, or sandbox dependency missing".into());
     }
-    Ok(())
+    serde_json::from_slice(&output.stdout).map_err(|_| "Invalid isolated mutation receipt".into())
 }
 
 // The existing desktop/headless Undo APIs are synchronous. Run the bounded
 // asynchronous sandbox command on its own runtime, not on the caller runtime.
 #[cfg(target_os = "linux")]
-pub(crate) fn undo_isolated_creation(workspace: &str, rel: &str, expected: &str) -> Result<(), String> {
+pub(crate) fn undo_isolated_mutation(workspace: &str, rel: &str, expected: &str, previous: Option<&str>) -> Result<(), String> {
     if !commands::isolated_tools_required() {
         return Err("Isolated undo requires the restrictive policy".into());
     }
-    let digest = expected.strip_prefix("sha256:").ok_or("Invalid undo fingerprint")?;
-    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("Invalid undo fingerprint".into());
-    }
+    let operation = if expected == "missing" && previous.is_some() {
+        "undo_delete"
+    } else {
+        let digest = expected.strip_prefix("sha256:").ok_or("Invalid undo fingerprint")?;
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Invalid undo fingerprint".into());
+        }
+        if previous.is_some() { "undo_edit" } else { "undo_create" }
+    };
+    let previous = previous.unwrap_or("").to_owned();
     let workspace = workspace.to_owned();
     let rel = rel.to_owned();
     let expected = expected.to_owned();
     std::thread::Builder::new().name("loors-isolated-undo".into()).spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all()
             .build().map_err(|e| e.to_string())?;
-        runtime.block_on(isolated_mutate_text(&workspace, &rel, "undo_create", &expected, ""))
+        runtime.block_on(isolated_mutate_text(&workspace, &rel, operation, &expected, &previous)).map(|_| ())
     }).map_err(|e| e.to_string())?.join().map_err(|_| "Isolated undo worker failed".to_string())?
 }
 
@@ -1632,7 +1690,7 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
             #[cfg(target_os = "linux")]
             if commands::isolated_tools_required() {
                 return match isolated_mutate_text(workspace, rel, "edit", old_text, new_text).await {
-                    Ok(()) => format!("Archivo '{rel}' editado correctamente."),
+                    Ok(_) => format!("Archivo '{rel}' editado correctamente."),
                     Err(e) => format!("Error: {e}"),
                 };
             }
@@ -1714,7 +1772,7 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
             #[cfg(target_os = "linux")]
             if commands::isolated_tools_required() {
                 return match isolated_mutate_text(workspace, rel, "delete", "", "").await {
-                    Ok(()) => format!("Archivo '{rel}' eliminado."),
+                    Ok(_) => format!("Archivo '{rel}' eliminado."),
                     Err(e) => format!("Error: {e}"),
                 };
             }
