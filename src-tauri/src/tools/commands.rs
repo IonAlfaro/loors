@@ -1750,6 +1750,28 @@ mod broker_workspace {
         use super::*;
 
         #[test]
+        fn returned_proposals_are_bound_to_exact_original_names_and_bytes() {
+            let original = [
+                ApprovedFile { relative: "src/a.txt", bytes: b"original" },
+                ApprovedFile { relative: "src/b.bin", bytes: b"\0\xff" },
+            ];
+            let replacement = [ApprovedFile { relative: "src/a.txt", bytes: b"changed" }];
+            let proposals = proposals_from_wire(&original, &encode_wire(&replacement).unwrap()).unwrap();
+            assert_eq!(proposals.len(), 1);
+            assert_eq!(proposals[0].relative, "src/a.txt");
+            assert_eq!(proposals[0].original_sha256, digest(b"original"));
+            assert_eq!(proposals[0].replacement, b"changed");
+            assert!(proposals_from_wire(&original, &encode_wire(&[]).unwrap()).unwrap().is_empty());
+            for file in [
+                ApprovedFile { relative: "src/new.txt", bytes: b"new" },
+                ApprovedFile { relative: "src/A.txt", bytes: b"changed" },
+                ApprovedFile { relative: "src/a.txt", bytes: b"original" },
+            ] {
+                assert!(proposals_from_wire(&original, &encode_wire(&[file]).unwrap()).is_err());
+            }
+        }
+
+        #[test]
         fn wire_manifest_roundtrips_binary_and_empty_files() {
             let input = [
                 ApprovedFile { relative: "src/data.bin", bytes: b"\0\xff\r\n" },
@@ -4384,6 +4406,66 @@ mod windows_appcontainer {
         }
 
         #[test]
+        fn proposal_response_requires_success_and_rejects_unapproved_files() {
+            let original = [super::super::broker_workspace::ApprovedFile {
+                relative: "a.txt", bytes: b"before",
+            }];
+            let output = CapturedOutput {
+                exit_code: 0, stdout: b"done".to_vec(), stderr: Vec::new(),
+                stdout_truncated: false, stderr_truncated: false,
+            };
+            let make_reply = |path: &str| {
+                let wire = super::super::broker_workspace::encode_wire(
+                    &[super::super::broker_workspace::ApprovedFile { relative: path, bytes: b"after" }]).unwrap();
+                let mut reply = encode_execution_reply(&output).unwrap();
+                reply.extend_from_slice(&(wire.len() as u32).to_le_bytes());
+                reply.extend_from_slice(&wire);
+                reply
+            };
+            let valid = make_reply("a.txt");
+            match decode_supervised_reply(BrokerOperation::ExecuteAndPropose, &valid, Some(&original)).unwrap() {
+                BrokerReply::Proposals(result, proposals) => {
+                    assert_eq!(result.stdout, b"done");
+                    assert_eq!(proposals.len(), 1);
+                    assert_eq!(proposals[0].replacement, b"after");
+                }
+                _ => panic!("missing replacement proposals"),
+            }
+            assert!(decode_supervised_reply(BrokerOperation::ExecuteAndPropose, &valid, None).is_err());
+            assert!(decode_supervised_reply(BrokerOperation::ExecuteAndPropose, &make_reply("new.txt"), Some(&original)).is_err());
+            for len in 0..valid.len() {
+                assert!(decode_supervised_reply(BrokerOperation::ExecuteAndPropose, &valid[..len], Some(&original)).is_err());
+            }
+            let mut failed = valid.clone();
+            failed[8..12].copy_from_slice(&7u32.to_le_bytes());
+            assert!(decode_supervised_reply(BrokerOperation::ExecuteAndPropose, &failed, Some(&original)).is_err());
+            let mut trailing = valid;
+            trailing.push(0);
+            assert!(decode_supervised_reply(BrokerOperation::ExecuteAndPropose, &trailing, Some(&original)).is_err());
+        }
+
+        #[test]
+        #[ignore = "requires a Windows user profile with AppContainer and PowerShell support"]
+        fn isolated_proposal_execution_never_applies_changes_to_project() {
+            let root = tempfile::tempdir().unwrap();
+            let original_path = root.path().join("input.txt");
+            std::fs::write(&original_path, b"before").unwrap();
+            let snapshot = super::super::broker_workspace::read_approved(root.path(), &["input.txt"]).unwrap();
+            let reply = execute_and_propose(&snapshot,
+                "[IO.File]::WriteAllText('input.txt','after'); [IO.File]::WriteAllText('new.txt','new'); exit 0").unwrap();
+            match decode_supervised_reply(BrokerOperation::ExecuteAndPropose, &reply, Some(&snapshot.files())).unwrap() {
+                BrokerReply::Proposals(_, proposals) => {
+                    assert_eq!(proposals.len(), 1);
+                    assert_eq!(proposals[0].relative, "input.txt");
+                    assert_eq!(proposals[0].replacement, b"after");
+                }
+                _ => panic!("missing proposals"),
+            }
+            assert_eq!(std::fs::read(original_path).unwrap(), b"before");
+            assert!(!root.path().join("new.txt").exists());
+        }
+
+        #[test]
         fn execution_request_requires_script_and_manifest_and_preserves_exact_bytes() {
             let files = [super::super::broker_workspace::ApprovedFile {
                 relative: "src/a.txt", bytes: b"original",
@@ -4762,6 +4844,61 @@ pub(crate) async fn execute_appcontainer_project_files(
                 |root, files| approve(root, files, &approved_script))
         }).await.map_err(|_| std::io::Error::other("Snapshot preparation unavailable"))??;
         windows_appcontainer::supervise_snapshot_execution(&snapshot, &script, &cancelled).await
+    }.await;
+    guard.armed = false;
+    result
+}
+
+// Pending results remain in backend memory. The original snapshot is kept
+// for a future approval/apply step; no write authority is granted here.
+#[cfg(windows)]
+#[allow(dead_code)]
+pub(crate) struct PendingAppContainerChanges {
+    pub(crate) output: AppContainerCommandResult,
+    project: std::path::PathBuf,
+    original: broker_workspace::ApprovedSnapshot,
+    proposals: Vec<broker_workspace::ProposedReplacement>,
+}
+
+#[cfg(windows)]
+#[allow(dead_code)]
+impl PendingAppContainerChanges {
+    pub(crate) fn changed_paths(&self) -> Vec<&str> {
+        self.proposals.iter().map(|proposal| proposal.relative.as_str()).collect()
+    }
+}
+
+// This is an internal backend operation, not a frontend IPC command.
+// Successful execution only prepares changes for subsequent review.
+#[cfg(windows)]
+#[allow(dead_code)]
+pub(crate) async fn propose_appcontainer_project_changes(
+    project: std::path::PathBuf, names: Vec<String>, script: String,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    approve: impl FnOnce(&std::path::Path, &[String], &str) -> bool + Send + 'static,
+) -> std::io::Result<PendingAppContainerChanges> {
+    windows_appcontainer::isolated_script_line(&script)?;
+    let mut guard = BrokerCancelOnDrop { flag: cancelled.clone(), armed: true };
+    let worker_flag = cancelled.clone();
+    let approved_script = script.clone();
+    let result = async {
+        let (project, snapshot) = tokio::task::spawn_blocking(move || {
+            let mut approved_root = None;
+            let snapshot = broker_workspace::prepare_authorized_snapshot(&project, &names, &worker_flag,
+                |root, files| {
+                    if !approve(root, files, &approved_script) { return false; }
+                    approved_root = Some(root.to_path_buf());
+                    true
+                })?;
+            let root = approved_root.ok_or_else(|| std::io::Error::other("Missing approved project root"))?;
+            Ok::<_, std::io::Error>((root, snapshot))
+        }).await.map_err(|_| std::io::Error::other("Snapshot preparation unavailable"))??;
+        let (output, proposals) = windows_appcontainer::supervise_snapshot_proposals(
+            &snapshot, &script, &cancelled).await?;
+        if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "AppContainer proposals cancelled"));
+        }
+        Ok(PendingAppContainerChanges { output, project, original: snapshot, proposals })
     }.await;
     guard.armed = false;
     result
