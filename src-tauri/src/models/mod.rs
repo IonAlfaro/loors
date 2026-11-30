@@ -442,6 +442,38 @@ where
     download_single_gguf(repo_id, &revision, filename, Some(file.size_bytes), file.sha256.as_deref(), cancel, on_progress).await
 }
 
+// Reuse only files whose size and cryptographic digest match the pinned revision.
+async fn verify_cached_gguf(
+    path: &std::path::Path,
+    size: u64,
+    hash: &str,
+    cancel: &AtomicBool,
+) -> Result<bool, String> {
+    use tokio::io::AsyncReadExt;
+    let metadata = match tokio::fs::symlink_metadata(path).await {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("Error inspecting cached GGUF: {e}")),
+    };
+    if !metadata.is_file() || metadata.len() != size || size == 0 {
+        return Ok(false);
+    }
+    let mut file = tokio::fs::File::open(path).await.map_err(|e| e.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1024 * 1024];
+    let mut read = 0u64;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("Descarga cancelada por el usuario.".into());
+        }
+        let n = file.read(&mut buffer).await.map_err(|e| e.to_string())?;
+        if n == 0 { break; }
+        read += n as u64;
+        hasher.update(&buffer[..n]);
+    }
+    Ok(read == size && format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(hash))
+}
+
 async fn download_single_gguf<F>(
     repo_id: &str,
     revision: &str,
@@ -491,6 +523,19 @@ where
             message: format!("Descarga cancelada: {filename}"),
         });
         return Err("Descarga cancelada por el usuario.".to_string());
+    }
+
+    if let (Some(size), Some(hash)) = (expected_size, expected_hash) {
+        if verify_cached_gguf(&final_path, size, hash, &cancel).await? {
+            let path = final_path.to_string_lossy().to_string();
+            on_progress(ModelDownloadEvent {
+                repo_id: repo_id.to_owned(), filename: filename.to_owned(),
+                downloaded_bytes: size, total_bytes: Some(size), percent: Some(100.0),
+                speed_bps: None, saved_path: Some(path.clone()), stage: "done".into(),
+                message: format!("Reusing verified GGUF: {filename}"),
+            });
+            return Ok(path);
+        }
     }
 
     let client = reqwest::Client::builder()
@@ -695,6 +740,21 @@ mod split_gguf_tests {
 
     fn file(name: &str, size: u64) -> HfGgufFile {
         HfGgufFile { filename: name.into(), size_bytes: size, download_url: String::new(), sha256: None }
+    }
+
+    #[tokio::test]
+    async fn cached_gguf_requires_matching_size_and_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model.gguf");
+        fs::write(&path, b"abc").unwrap();
+        let hash = format!("{:x}", Sha256::digest(b"abc"));
+        let cancel = AtomicBool::new(false);
+        assert!(verify_cached_gguf(&path, 3, &hash, &cancel).await.unwrap());
+        assert!(!verify_cached_gguf(&path, 4, &hash, &cancel).await.unwrap());
+        fs::write(&path, b"abd").unwrap();
+        assert!(!verify_cached_gguf(&path, 3, &hash, &cancel).await.unwrap());
+        cancel.store(true, Ordering::SeqCst);
+        assert!(verify_cached_gguf(&path, 3, &hash, &cancel).await.is_err());
     }
 
     #[test]
