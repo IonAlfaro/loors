@@ -389,24 +389,50 @@ impl LlamaCppManager {
     pub async fn reload(&self, config: ModelLoadConfig) -> Result<u16, String> {
         let _admission = self.admission.lock().await;
         let _exclusive = self.leases.write().await;
+        self.replace_runtime(config, None, None).await
+    }
+
+    // The caller must hold admission and the exclusive lease. Both explicit
+    // reloads and agent-driven switches use this transaction. Never return the
+    // restored server as if it were the requested model.
+    async fn replace_runtime(
+        &self,
+        config: ModelLoadConfig,
+        slots: Option<u32>,
+        cancel: Option<&Arc<AtomicBool>>,
+    ) -> Result<u16, String> {
+        check_load_cancel(cancel)?;
         let previous = self.active.lock().await.as_mut().and_then(|current| {
             matches!(current.child.try_wait(), Ok(None))
                 .then(|| (current.config.clone(), current.slots))
         });
-        match self.load_runtime(config, None, None).await {
-            Ok(port) => Ok(port),
-            Err(error) => {
-                // A preflight failure leaves the old runtime untouched.
-                if self.active_model().await.is_some() {
-                    return Err(error);
-                }
-                if let Some((previous_config, previous_slots)) = previous {
-                    match self.load_runtime(previous_config, previous_slots, None).await {
-                        Ok(_) => Err(format!("{error}\nPrevious model restored.")),
-                        Err(restore_error) => Err(format!("{error}\nCould not restore previous model: {restore_error}")),
-                    }
+        let error = match self.load_runtime(config, slots, cancel).await {
+            Ok(port) => return Ok(port),
+            Err(error) => error,
+        };
+        // A cancellation should not trigger a potentially expensive recovery.
+        if error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
+            return Err("__CANCELLED__".into());
+        }
+        // A failed preflight may have left the original process running.
+        if self.active_model().await.is_some() {
+            return Err(error);
+        }
+        let Some((previous_config, previous_slots)) = previous else {
+            return Err(error);
+        };
+        check_load_cancel(cancel)?;
+        // Attempt recovery once only; don't recurse into replace_runtime.
+        match self.load_runtime(previous_config, previous_slots, cancel).await {
+            Ok(_) => {
+                check_load_cancel(cancel)?;
+                Err(format!("{error}\nPrevious model restored."))
+            }
+            Err(restore_error) => {
+                if restore_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
+                    Err("__CANCELLED__".into())
                 } else {
-                    Err(error)
+                    Err(format!("{error}\nCould not restore previous model: {restore_error}"))
                 }
             }
         }
@@ -464,7 +490,7 @@ impl LlamaCppManager {
         }
         drop(shared);
         let exclusive = wait_or_cancel(self.leases.write(), cancel).await?;
-        let port = self.load_runtime(config, slots, cancel).await?;
+        let port = self.replace_runtime(config, slots, cancel).await?;
         Ok(RuntimeLease {
             port,
             _guard: RwLockWriteGuard::downgrade(exclusive),
@@ -1474,6 +1500,46 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         }).await.expect("watcher must reap exited runtime");
+    }
+
+    #[tokio::test]
+    async fn failed_implicit_switch_reports_failed_rollback_without_serving_wrong_model() {
+        let manager = LlamaCppManager::new();
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("previous.gguf");
+        let candidate = dir.path().join("candidate.gguf");
+        std::fs::write(&candidate, b"nonempty test model").unwrap();
+        let missing_binary = dir.path().join("nonexistent-llama-server").to_string_lossy().into_owned();
+        let mut profile = crate::inference::ModelTuningProfile::default();
+        profile.gpu_layers = 0;
+        let (previous, _) = crate::inference::resolve_load_config_from_profile(
+            missing_binary.clone(), missing.to_str().unwrap(), profile.clone(), Some(8192), None,
+        );
+        let (next, _) = crate::inference::resolve_load_config_from_profile(
+            missing_binary, candidate.to_str().unwrap(), profile, Some(8192), None,
+        );
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = Command::new("cmd.exe");
+            command.args(["/d", "/c", "set", "/p", "input="]);
+            command
+        };
+        #[cfg(not(windows))]
+        let mut command = Command::new("cat");
+        let child = command.stdin(Stdio::piped()).stdout(Stdio::null())
+            .kill_on_drop(true).spawn().unwrap();
+        *manager.active.lock().await = Some(ActiveRuntime {
+            identity: Arc::new(()), config: previous, slots: Some(1), shared_context: None,
+            port: 12345, child, _model_file_locks: Vec::new(),
+        });
+        let cancel = Arc::new(AtomicBool::new(true));
+        assert!(matches!(manager.lease_for_agent(next.clone(), 1, &cancel).await,
+            Err(error) if error == "__CANCELLED__"));
+        assert!(manager.active.lock().await.is_some());
+        cancel.store(false, Ordering::SeqCst);
+        let result = manager.lease_for_agent(next, 1, &cancel).await;
+        assert!(matches!(result, Err(error) if error.contains("Could not restore previous model:")));
+        assert!(manager.active.lock().await.is_none());
     }
 
     #[tokio::test]
