@@ -65,7 +65,7 @@ async fn cloud_error_body(mut response: reqwest::Response) -> String {
     message
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudProviderConfig {
     pub id: String,
@@ -76,6 +76,19 @@ pub struct CloudProviderConfig {
     pub api_key: String,
     pub models: Vec<String>,
     pub enabled: bool,
+}
+
+impl std::fmt::Debug for CloudProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CloudProviderConfig")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .field("api_key", &"[REDACTED]")
+            .field("models", &self.models)
+            .field("enabled", &self.enabled)
+            .finish_non_exhaustive()
+    }
 }
 
 pub fn default_providers() -> Vec<CloudProviderConfig> {
@@ -166,8 +179,37 @@ pub fn load_cloud_providers() -> Vec<CloudProviderConfig> {
     load_cloud_providers_from(&providers_config_path())
 }
 
+// Existing installations may have created this file with broader permissions.
+// Restrict the opened file before loading credentials; do not follow a known
+// symbolic link or change the permissions of a hard-linked file.
+fn read_provider_config(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Non-regular provider configuration"));
+    }
+    let mut file = fs::File::open(path)?;
+    let opened = file.metadata()?;
+    if !opened.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Non-regular provider configuration handle"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if opened.nlink() != 1 || opened.dev() != metadata.dev() || opened.ino() != metadata.ino() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Linked or replaced provider configuration"));
+        }
+        if opened.permissions().mode() & 0o777 != 0o600 {
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    let mut raw = String::new();
+    file.read_to_string(&mut raw)?;
+    Ok(raw)
+}
+
 pub fn load_cloud_providers_from(path: &Path) -> Vec<CloudProviderConfig> {
-    if let Ok(raw) = fs::read_to_string(path) {
+    if let Ok(raw) = read_provider_config(path) {
         if let Ok(mut list) = serde_json::from_str::<Vec<CloudProviderConfig>>(&raw) {
             if !list.is_empty() {
                 for p in &mut list {
@@ -207,13 +249,40 @@ pub fn save_cloud_providers_to(
     path: &Path,
     providers: &[CloudProviderConfig],
 ) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("No se pudo crear carpeta de proveedores: {e}"))?;
+    use std::io::Write;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("No se pudo crear carpeta de proveedores: {e}"))?;
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => return Err("Refusing to replace non-regular provider configuration".into()),
+        Ok(meta) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if meta.nlink() != 1 {
+                    return Err("Refusing to replace hard-linked provider configuration".into());
+                }
+            }
+            #[cfg(not(unix))]
+            let _ = meta;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+        Err(e) => return Err(format!("Cannot inspect provider configuration: {e}")),
     }
-    let json = serde_json::to_string_pretty(providers)
+    let json = serde_json::to_vec_pretty(providers)
         .map_err(|e| format!("Error serializando proveedores: {e}"))?;
-    fs::write(path, json).map_err(|e| format!("No se pudo guardar providers.json: {e}"))
+    // Write a private file on the same filesystem and publish atomically.
+    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        temporary.as_file().set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("Cannot restrict provider configuration permissions: {e}"))?;
+    }
+    temporary.write_all(&json).map_err(|e| e.to_string())?;
+    temporary.as_file().sync_all().map_err(|e| e.to_string())?;
+    temporary.persist(path).map_err(|e| format!("No se pudo guardar providers.json: {e}"))?;
+    Ok(())
 }
 
 pub fn is_cloud_model(model_path: &str) -> bool {
@@ -1157,6 +1226,39 @@ mod tests {
             Some(("ollama".to_string(), "qwen2.5-coder:14b".to_string()))
         );
         assert_eq!(parse_cloud_model("cloud::openai"), None);
+    }
+
+    #[test]
+    fn provider_debug_does_not_expose_credentials() {
+        let mut provider = default_providers().remove(0);
+        provider.api_key = "test-private-key".into();
+        provider.base_url = "https://user:secret@example.com".into();
+        let output = format!("{provider:?}");
+        assert!(!output.contains("test-private-key"));
+        assert!(!output.contains("user:secret"));
+        assert!(output.contains("[REDACTED]"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn provider_credentials_are_private_and_linked_files_are_rejected() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("providers.json");
+        let providers = default_providers();
+        save_cloud_providers_to(&path, &providers).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(read_provider_config(&path).is_ok());
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        let alias = dir.path().join("alias.json");
+        symlink(&path, &alias).unwrap();
+        assert!(read_provider_config(&alias).is_err());
+        assert!(save_cloud_providers_to(&alias, &providers).is_err());
+        fs::remove_file(&alias).unwrap();
+        fs::hard_link(&path, &alias).unwrap();
+        assert!(read_provider_config(&path).is_err());
+        assert!(save_cloud_providers_to(&path, &providers).is_err());
     }
 
     #[test]
