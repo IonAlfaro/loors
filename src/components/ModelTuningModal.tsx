@@ -57,6 +57,7 @@ interface RuntimeMemorySample {
   memoryRetryUsed?: boolean;
   mtpEnabled?: boolean;
   moeOffloadMode?: string;
+  moeRequestedCpuLayers?: number | null;
   lastSpeculative?: { drafted: number; accepted: number } | null;
   speculativeTotals?: { measuredGenerations: number; drafted: number; accepted: number };
   generationTotals?: { measuredGenerations: number; tokens: number; milliseconds: number };
@@ -482,11 +483,15 @@ export function ModelTuningModal() {
             )}
             {runtimeMemory?.modelPath === activePath && runtimeMemory.moeOffloadMode != null && runtimeMemory.moeOffloadMode !== "none" && (
               <p className="context-hint">
-                <strong>{L("MoE expert CPU placement", "Distribución de expertos MoE en CPU")}:</strong>{" "}
+                <strong>{L("Requested MoE CPU placement", "Distribución MoE solicitada en CPU")}:</strong>{" "}
                 {runtimeMemory.moeOffloadMode === "small_partial" ? L("Small partial offload", "Traslado parcial reducido")
                   : runtimeMemory.moeOffloadMode === "partial" ? L("Partial offload", "Traslado parcial")
+                  : runtimeMemory.moeOffloadMode === "dynamic_partial" ? L("Dynamic partial offload", "Traslado parcial dinámico")
                   : runtimeMemory.moeOffloadMode === "full" ? L("Full expert offload", "Traslado completo de expertos")
                   : L("Unknown", "Desconocido")}.
+                {typeof runtimeMemory.moeRequestedCpuLayers === "number" && Number.isSafeInteger(runtimeMemory.moeRequestedCpuLayers) && runtimeMemory.moeRequestedCpuLayers > 0 && (
+                  <> {L("Requested CPU expert layers", "Capas de expertos solicitadas en CPU")}: {runtimeMemory.moeRequestedCpuLayers.toLocaleString()}.</>
+                )}
               </p>
             )}
             {runtimeMemory?.modelPath === activePath && runtimeMemory.memoryRetryUsed && (
