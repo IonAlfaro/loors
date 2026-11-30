@@ -930,6 +930,15 @@ mod broker_workspace {
     #[derive(Debug, PartialEq, Eq)]
     pub(super) struct LifecycleSnapshot {
         entries: Vec<(String, Option<Vec<u8>>)>,
+        // Native host-only metadata. It is never included in the broker
+        // wire format or accepted from a decoded sandbox reply.
+        bindings: HashMap<String, LifecycleBinding>,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct LifecycleBinding {
+        directories: Vec<RecoveryFileIdentity>,
+        identity: Option<RecoveryFileIdentity>,
     }
 
     #[derive(Debug, PartialEq, Eq)]
@@ -995,7 +1004,7 @@ mod broker_workspace {
             }
             let mut entries: Vec<_> = present.files.into_iter().map(|(name, bytes)| (name, Some(bytes))).collect();
             entries.extend(absent.files.into_iter().map(|(name, _)| (name, None)));
-            let snapshot = Self { entries };
+            let snapshot = Self { entries, bindings: HashMap::new() };
             snapshot.validate()?;
             Ok(snapshot)
         }
@@ -1802,14 +1811,14 @@ mod broker_workspace {
             original: &ApprovedSnapshot,
             proposal: &ProposedReplacement,
         ) -> io::Result<Option<PathBuf>> {
-            apply_bound_replacement(trusted_project, pinned_root, recovery_directory, original, proposal, None, None, None)
+            apply_bound_replacement(trusted_project, pinned_root, recovery_directory, original, proposal, None, None, None, None)
         }
 
         fn apply_bound_replacement(
             trusted_project: &Path, pinned_root: Option<&File>, recovery_directory: &Path,
             original: &ApprovedSnapshot, proposal: &ProposedReplacement,
             expected: Option<&RecoveryRecord>, group: Option<&RecoveryGroup>,
-            batch: Option<&mut journal::BatchReservation>,
+            batch: Option<&mut journal::BatchReservation>, approved: Option<&LifecycleBinding>,
         ) -> io::Result<Option<PathBuf>> {
             verify_originals(std::slice::from_ref(proposal), original)?;
             let root = super::super::authorize_workspace(trusted_project)
@@ -1852,6 +1861,9 @@ mod broker_workspace {
             }
 
             let directories = directory_identities(&_root, &parents)?;
+            if approved.is_some_and(|binding| binding.directories != directories) {
+                return Err(io::Error::other("Approved project directories changed"));
+            }
             if let Some(record) = expected {
                 if record.replacement_directories.as_deref() != Some(directories.as_slice()) {
                     return Err(io::Error::other("Recovery project directory identity changed"));
@@ -1865,6 +1877,9 @@ mod broker_workspace {
                 .open(&path)?;
             verify_handle(&file, &path, false)?;
             let identity = recovery_file_identity(&file)?;
+            if approved.is_some_and(|binding| binding.identity != Some(identity)) {
+                return Err(io::Error::other("Approved project file identity changed"));
+            }
             if let Some(record) = expected {
                 if record.replacement_identity != Some(identity) {
                     return Err(io::Error::other("Recovery file identity changed"));
@@ -2158,6 +2173,8 @@ mod broker_workspace {
             validate_path(relative)?;
             let before = original.entries.iter().find(|(name, _)| name == relative)
                 .ok_or_else(invalid)?.1.as_deref();
+            let binding = original.bindings.get(relative).ok_or_else(invalid)?;
+            if binding.identity.is_some() != before.is_some() { return Err(invalid()); }
             if let LifecycleChange::Replace { original_sha256, bytes, .. } = change {
                 let before = before.ok_or_else(invalid)?;
                 let snapshot = ApprovedSnapshot { files: vec![(relative.clone(), before.to_vec())] };
@@ -2165,7 +2182,7 @@ mod broker_workspace {
                     relative: relative.clone(), original_sha256: *original_sha256, replacement: bytes.clone(),
                 };
                 return apply_bound_replacement(trusted_project, Some(pinned_root),
-                    recovery_directory, &snapshot, &replacement, None, group, batch)?.ok_or_else(invalid);
+                    recovery_directory, &snapshot, &replacement, None, group, batch, Some(binding))?.ok_or_else(invalid);
             }
 
             let root = super::super::authorize_workspace(trusted_project).map_err(|_| invalid())?;
@@ -2196,6 +2213,9 @@ mod broker_workspace {
             }
 
             let directories = directory_identities(&_root, &parents)?;
+            if binding.directories != directories {
+                return Err(io::Error::other("Approved project directories changed"));
+            }
             if let Some(expected) = expected_directories {
                 if expected != directories.as_slice() {
                     return Err(io::Error::other("Recovery directory identity changed"));
@@ -2290,6 +2310,9 @@ mod broker_workspace {
                     let mut file = OpenOptions::new().access_mode(0x80000000 | 0x00010000)
                         .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path)?;
                     verify_handle(&file, &path, false)?;
+                    if recovery_file_identity(&file).ok() != binding.identity {
+                        return Err(io::Error::other("Approved project file identity changed"));
+                    }
                     if let Some(identity) = expected_identity { verify_creation_identity(&file, identity)?; }
                     // Content-only recovery cannot restore alternate data
                     // streams or special file attributes. Reject these
@@ -2748,13 +2771,10 @@ mod broker_workspace {
                 Err(_) => return Ok("unavailable"),
             };
             let current = snapshot.entries.first().ok_or_else(invalid)?;
-            if record.replacement_directories.is_some() {
-                let (_pinned, _parents, path) = match pin_recovery_directories(&root, &record) {
-                    Ok(handles) => handles,
-                    Err(_) => return Ok("needs_review"),
-                };
-                if record.version == 7 && open_checked(&path, false)
-                    .and_then(|file| recovery_file_identity(&file)).ok() != record.replacement_identity {
+            let binding = snapshot.bindings.get(&record.relative).ok_or_else(invalid)?;
+            if let Some(directories) = &record.replacement_directories {
+                if binding.directories != *directories { return Ok("needs_review"); }
+                if record.version == 7 && binding.identity != record.replacement_identity {
                     return Ok("needs_review");
                 }
             }
@@ -2762,7 +2782,7 @@ mod broker_workspace {
                 RecoveryState::OriginalIntact => Ok("original_intact"),
                 RecoveryState::ReplacementPresent if record.replacement_directories.is_none() => Ok("needs_review"),
                 RecoveryState::ReplacementPresent if record.original_absent
-                    && !creation_identity_matches(&root.join(&record.relative), &record) => Ok("needs_review"),
+                    && binding.identity != record.created_identity => Ok("needs_review"),
                 RecoveryState::ReplacementPresent => Ok("replacement_present"),
                 RecoveryState::NeedsReview => Ok("needs_review"),
             }
@@ -2842,7 +2862,7 @@ mod broker_workspace {
             // Reuse the exclusive-handle writer. It rechecks the exact
             // pre-confirmation hash and persists a new encrypted undo record
             // before mutation, including for interrupted recovery writes.
-            apply_bound_replacement(&root, Some(&pinned), &recovery, &snapshot, &proposal, Some(&record), None, batch)?;
+            apply_bound_replacement(&root, Some(&pinned), &recovery, &snapshot, &proposal, Some(&record), None, batch, None)?;
             Ok("restored")
         }
 
@@ -3148,6 +3168,7 @@ mod broker_workspace {
             // while reading. The trusted root must not be a mutable alias.
             let _root_handle = open_checked(root, true)?;
             let mut entries = Vec::with_capacity(names.len());
+            let mut bindings = HashMap::with_capacity(names.len());
             let mut remaining = MAX_TOTAL_BYTES;
             for &relative in names {
                 let mut path = root.to_path_buf();
@@ -3159,6 +3180,7 @@ mod broker_workspace {
                         parents.push(open_checked(&path, true)?);
                     }
                 }
+                let directories = directory_identities(&_root_handle, &parents)?;
                 let file = match open_checked(&path, false) {
                     Ok(file) => file,
                     Err(error) if allow_absent && error.raw_os_error() == Some(2) => {
@@ -3170,10 +3192,12 @@ mod broker_workspace {
                             Ok(_) => return Err(invalid()),
                         }
                         entries.push((relative.to_owned(), None));
+                        bindings.insert(relative.to_owned(), LifecycleBinding { directories, identity: None });
                         continue;
                     }
                     Err(error) => return Err(error),
                 };
+                let identity = recovery_file_identity(&file)?;
                 let cap = remaining.min(MAX_FILE_BYTES);
                 if file.metadata()?.len() > cap as u64 { return Err(invalid()); }
                 let mut bytes = Vec::new();
@@ -3181,10 +3205,11 @@ mod broker_workspace {
                 if bytes.len() > cap { return Err(invalid()); }
                 remaining -= bytes.len();
                 entries.push((relative.to_owned(), Some(bytes)));
+                bindings.insert(relative.to_owned(), LifecycleBinding { directories, identity: Some(identity) });
                 // Keep ancestor handles alive until the read is complete.
                 drop(parents);
             }
-            Ok(LifecycleSnapshot { entries })
+            Ok(LifecycleSnapshot { entries, bindings })
         }
     }
 
@@ -3378,11 +3403,11 @@ mod broker_workspace {
 
         #[test]
         fn lifecycle_distinguishes_empty_creation_deletion_and_replacement() {
-            let original = LifecycleSnapshot { entries: vec![
+            let original = LifecycleSnapshot { bindings: HashMap::new(), entries: vec![
                 ("a.txt".into(), None), ("b.txt".into(), Some(Vec::new())),
                 ("c.txt".into(), Some(b"old".to_vec())), ("d.txt".into(), None),
             ] };
-            let after = LifecycleSnapshot { entries: vec![
+            let after = LifecycleSnapshot { bindings: HashMap::new(), entries: vec![
                 ("a.txt".into(), Some(Vec::new())), ("b.txt".into(), None),
                 ("c.txt".into(), Some(b"new".to_vec())), ("d.txt".into(), None),
             ] };
@@ -3400,7 +3425,7 @@ mod broker_workspace {
 
         #[test]
         fn lifecycle_rejects_missing_unapproved_and_case_aliased_paths() {
-            let original = LifecycleSnapshot { entries: vec![
+            let original = LifecycleSnapshot { bindings: HashMap::new(), entries: vec![
                 ("src/a.txt".into(), Some(b"old".to_vec())),
                 ("src/b.txt".into(), None),
             ] };
@@ -3410,7 +3435,7 @@ mod broker_workspace {
                 vec![("src/A.txt".into(), None), ("src/b.txt".into(), None)],
                 vec![("src/a.txt".into(), None), ("src/A.txt".into(), Some(Vec::new()))],
             ] {
-                assert!(original.changes(LifecycleSnapshot { entries }).is_err());
+                assert!(original.changes(LifecycleSnapshot { entries, bindings: HashMap::new() }).is_err());
             }
             // Construct a wire reply with an absent entry carrying data.
             let present = encode_wire(&[]).unwrap();
@@ -3488,7 +3513,7 @@ mod broker_workspace {
         #[test]
         fn lifecycle_staging_preserves_absence_without_placeholder_files() {
             let root = tempfile::tempdir().unwrap();
-            let snapshot = LifecycleSnapshot { entries: vec![
+            let snapshot = LifecycleSnapshot { bindings: HashMap::new(), entries: vec![
                 ("src/empty.txt".into(), Some(Vec::new())),
                 ("new/future.txt".into(), None),
             ] };
@@ -3838,6 +3863,42 @@ mod broker_workspace {
             assert!(path.exists());
             assert_eq!(scan_recovery(&recovery).valid, 2);
             assert_eq!(restore(&recovery, id, &project, |_| panic!("already restored")).unwrap(), "original_intact");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn lifecycle_writer_rejects_same_content_file_substitution_and_parent_replacement() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            std::fs::create_dir(root.join("src")).unwrap();
+            std::fs::write(root.join("a.txt"), b"same").unwrap();
+            std::fs::write(root.join("b.txt"), b"same").unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let snapshot = read_lifecycle_root(&root, &["a.txt", "b.txt", "src/new.txt"], true).unwrap();
+            for name in ["a.txt", "b.txt"] {
+                std::fs::rename(root.join(name), root.join(format!("{name}.previous"))).unwrap();
+                std::fs::write(root.join(name), b"same").unwrap();
+            }
+            std::fs::rename(root.join("src"), root.join("src.previous")).unwrap();
+            std::fs::create_dir(root.join("src")).unwrap();
+            for change in [
+                LifecycleChange::Replace { relative: "a.txt".into(), original_sha256: digest(b"same"), bytes: b"new".to_vec() },
+                LifecycleChange::Delete { relative: "b.txt".into(), original_sha256: digest(b"same") },
+                LifecycleChange::Create { relative: "src/new.txt".into(), bytes: b"new".to_vec() },
+            ] {
+                assert!(apply_lifecycle(&root, &pinned, &recovery, &snapshot, &change).is_err());
+            }
+            assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"same");
+            assert_eq!(std::fs::read(root.join("b.txt")).unwrap(), b"same");
+            assert!(!root.join("src/new.txt").exists());
+            assert!(list_recovery(&recovery).entries.is_empty());
+            // The broker cannot transmit native host bindings.
+            let decoded = LifecycleSnapshot::decode(&snapshot.encode().unwrap()).unwrap();
+            assert!(decoded.bindings.is_empty());
         }
 
         #[cfg(windows)]
