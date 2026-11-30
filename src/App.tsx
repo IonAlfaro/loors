@@ -126,7 +126,7 @@ function parseRecoveryListing(value: unknown): { inventory: RecoveryInventory; e
   return { inventory, entries };
 }
 
-type RecoveryFileState = "original_intact" | "replacement_present" | "needs_review" | "project_mismatch" | "unavailable" | "restored" | "cancelled" | "discarded";
+type RecoveryFileState = "original_intact" | "replacement_present" | "needs_review" | "project_mismatch" | "unavailable" | "restored" | "cancelled" | "discarded" | "exported";
 
 function recoveryFileMessage(state: RecoveryFileState, spanish: boolean): string {
   switch (state) {
@@ -138,6 +138,7 @@ function recoveryFileMessage(state: RecoveryFileState, spanish: boolean): string
     case "restored": return spanish ? "Contenido original restaurado. Se conserva una nueva copia cifrada." : "Original contents restored. A new encrypted undo record is retained.";
     case "cancelled": return spanish ? "Operación cancelada." : "Operation cancelled.";
     case "discarded": return spanish ? "Copia de recuperación eliminada." : "Recovery backup deleted.";
+    case "exported": return spanish ? "Copia original exportada sin cifrar. El proyecto y el registro cifrado se conservan." : "Original copy exported unencrypted. Project and encrypted record retained.";
   }
 }
 
@@ -147,11 +148,11 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
   const [loading, setLoading] = useState(true);
   const [refresh, setRefresh] = useState(0);
   const [checking, setChecking] = useState<string | null>(null);
-  const [action, setAction] = useState<"inspect" | "restore" | "discard">("inspect");
+  const [action, setAction] = useState<"inspect" | "restore" | "discard" | "export">("inspect");
   const [results, setResults] = useState<Record<string, RecoveryFileState | "error">>({});
   const checkingRef = useRef(false);
 
-  const inspectRecord = async (id: string, operation: "inspect" | "restore" | "discard" = "inspect") => {
+  const inspectRecord = async (id: string, operation: "inspect" | "restore" | "discard" | "export" = "inspect") => {
     if (checkingRef.current) return;
     checkingRef.current = true;
     setChecking(id);
@@ -163,13 +164,15 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
     });
     try {
       const command = operation === "restore" ? "restore_appcontainer_recovery"
-        : operation === "discard" ? "discard_appcontainer_recovery" : "inspect_appcontainer_recovery";
+        : operation === "discard" ? "discard_appcontainer_recovery"
+        : operation === "export" ? "export_appcontainer_recovery" : "inspect_appcontainer_recovery";
       const result = await invoke<unknown>(command, { id });
       if (result === null) return;
       if (result !== "original_intact" && result !== "replacement_present" &&
           result !== "needs_review" && result !== "project_mismatch" && result !== "unavailable" &&
           !(operation === "restore" && result === "restored") &&
           !(operation === "discard" && result === "discarded") &&
+          !(operation === "export" && result === "exported") &&
           !(operation !== "inspect" && result === "cancelled")) {
         throw new Error("Invalid recovery state");
       }
@@ -211,8 +214,8 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
         </div>
         <div className="modal-body" style={{ maxHeight: "60vh", overflowY: "auto" }}>
           <p>{spanish
-            ? "Selecciona la carpeta original para comprobar el archivo. Solo se puede restaurar una modificación verificada, con confirmación nativa adicional. Los conflictos no se sobrescriben."
-            : "Select the original project folder to check the file. Only a verified replacement can be restored, with additional native confirmation. Conflicting edits are not overwritten."}</p>
+            ? "Selecciona la carpeta original para comprobar el archivo. Solo se puede restaurar una modificación verificada, con confirmación nativa adicional. Los conflictos no se sobrescriben: puedes exportar la copia original a otra carpeta."
+            : "Select the original project folder to check the file. Only a verified replacement can be restored, with additional native confirmation. Conflicting edits are not overwritten: you can export the original copy to another folder."}</p>
           {loading && <p role="status">{spanish ? "Comprobando registros…" : "Checking records…"}</p>}
           {failed && <p role="alert">{spanish ? "No se pudieron leer los registros." : "Could not read recovery records."}</p>}
           {Object.values(results).includes("discarded") && <p role="status">{spanish ? "Se ha eliminado la copia seleccionada, sin modificar el proyecto." : "The selected backup was deleted without modifying the project."}</p>}
@@ -252,6 +255,14 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
                       {checking === entry.id && action === "discard"
                         ? (spanish ? "Eliminando…" : "Deleting…")
                         : (spanish ? "Eliminar copia" : "Delete backup")}
+                    </button>
+                  )}
+                  {entry.status === "unverified" && (
+                    <button type="button" className="btn-secondary" style={{ marginTop: 8, marginInlineStart: 8 }}
+                      disabled={checking !== null || loading} onClick={() => void inspectRecord(entry.id, "export")}>
+                      {checking === entry.id && action === "export"
+                        ? (spanish ? "Exportando…" : "Exporting…")
+                        : (spanish ? "Exportar copia original" : "Export original copy")}
                     </button>
                   )}
                   {results[entry.id] && (
