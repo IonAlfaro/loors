@@ -3712,7 +3712,7 @@ async fn run_subagent_loop(
         }
         let resp = match res {
             Ok(r) => r,
-            Err(e) => return format!("[Subagent: {role}] Error: {e}"),
+            Err(e) => return SubagentReport { completed: false, text: format!("[Subagent: {role}] Error: {e}") },
         };
 
         let mut tcs = resp.tool_calls.clone();
