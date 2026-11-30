@@ -188,9 +188,15 @@ fn complete_expert_groups(groups: &HashMap<u64, (u8, u64)>) -> Option<HashMap<u6
  // Qwen2 MoE can interleave dense layers; leave that layout unestimated here.
 fn complete_routed_layer_coverage(metadata: &GgufMetadata, layers: &HashMap<u64, u64>) -> bool {
     if !matches!(metadata.architecture.as_str(), "qwen3moe" | "qwen35moe") { return false; }
-    // Prediction layers may have a different expert layout.
-    if metadata.nextn_predict_layers.is_some() { return false; }
     let Some(blocks) = metadata.block_count else { return false; };
+    // MTP is eligible only when every declared block (including prediction
+    // blocks) has a complete, shape-checked routed tensor group. Never infer
+    // storage for a missing prediction layer or an unknown layout.
+    if let Some(prediction) = metadata.nextn_predict_layers {
+        if metadata.architecture != "qwen35moe" || prediction == 0 || prediction >= blocks {
+            return false;
+        }
+    }
     blocks > 0 && blocks <= 4096 && layers.len() as u64 == blocks
         && (0..blocks).all(|layer| layers.get(&layer).is_some_and(|bytes| *bytes > 0))
 }
@@ -208,6 +214,13 @@ fn routed_layer_coverage_rejects_gaps_and_unknown_layouts() {
     layers.remove(&2);
     layers.insert(1, 200);
     metadata.nextn_predict_layers = Some(1);
+    assert!(!complete_routed_layer_coverage(&metadata, &layers));
+    metadata.architecture = "qwen35moe".into();
+    assert!(complete_routed_layer_coverage(&metadata, &layers));
+    layers.remove(&1);
+    assert!(!complete_routed_layer_coverage(&metadata, &layers));
+    layers.insert(1, 200);
+    metadata.nextn_predict_layers = Some(2);
     assert!(!complete_routed_layer_coverage(&metadata, &layers));
     metadata.nextn_predict_layers = None;
     metadata.architecture = "qwen2moe".into();
