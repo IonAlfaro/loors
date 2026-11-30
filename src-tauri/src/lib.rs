@@ -1385,6 +1385,11 @@ async fn list_appcontainer_recovery_records() -> Result<serde_json::Value, Strin
 // is compared only after the user has selected a project.
 #[cfg(windows)]
 async fn pick_recovery_project() -> Result<Option<std::path::PathBuf>, String> {
+    pick_recovery_directory(false).await
+}
+
+#[cfg(windows)]
+async fn pick_recovery_directory(export: bool) -> Result<Option<std::path::PathBuf>, String> {
     use std::os::windows::ffi::OsStringExt;
     #[link(name = "kernel32")]
     extern "system" {
@@ -1413,8 +1418,13 @@ try {
     }
 } finally { $d.Dispose(); $f.Dispose() }
 "#;
+    // Both descriptions are fixed strings, never caller-supplied script.
+    let script = if export {
+        script.replace("Select the original project for recovery review / Selecciona el proyecto original",
+            "Select a folder for the unencrypted recovery copy / Selecciona una carpeta para la copia sin cifrar")
+    } else { script.to_owned() };
     let mut cmd = tokio::process::Command::new(executable);
-    cmd.args(["-NoProfile", "-STA", "-Command", script])
+    cmd.args(["-NoProfile", "-STA", "-Command", &script])
         .current_dir(&system)
         .env_clear()
         .env("SystemRoot", windows)
@@ -1486,29 +1496,38 @@ async fn inspect_appcontainer_recovery(id: String) -> Result<Option<&'static str
 // The target shown here comes from the verified backend, not IPC input.
 #[cfg(windows)]
 fn confirm_recovery_restore(path: &std::path::Path) -> bool {
-    confirm_recovery_action(path, false)
+    confirm_recovery_action(path, "restore")
 }
 
 #[cfg(windows)]
 fn confirm_recovery_discard(path: &std::path::Path) -> bool {
-    confirm_recovery_action(path, true)
+    confirm_recovery_action(path, "discard")
 }
 
 #[cfg(windows)]
-fn confirm_recovery_action(path: &std::path::Path, discard: bool) -> bool {
+fn confirm_recovery_export(path: &std::path::Path) -> bool {
+    confirm_recovery_action(path, "export")
+}
+
+#[cfg(windows)]
+fn confirm_recovery_action(path: &std::path::Path, action: &str) -> bool {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "user32")]
     extern "system" {
         fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16,
             caption: *const u16, flags: u32) -> i32;
     }
-    let mut message = std::ffi::OsString::from(if discard {
+    let mut message = std::ffi::OsString::from(if action == "export" {
+        "Export an unencrypted copy of the original file to this location?\n¿Exportar una copia sin cifrar del archivo original a esta ubicación?\n\n"
+    } else if action == "discard" {
         "Permanently delete the selected recovery backup for this file?\n¿Eliminar definitivamente la copia de recuperación seleccionada de este archivo?\n\n"
     } else {
         "Restore the original contents of this file?\n¿Restaurar el contenido original de este archivo?\n\n"
     });
     message.push(path.as_os_str());
-    message.push(if discard {
+    message.push(if action == "export" {
+        "\n\nThe project and encrypted backup will be preserved. Protect the exported copy.\nSe conservarán el proyecto y la copia cifrada. Protege la copia exportada."
+    } else if action == "discard" {
         "\n\nThe project file will not be modified, but this backup cannot be restored.\nEl archivo del proyecto no se modificará, pero esta copia dejará de estar disponible."
     } else {
         "\n\nA new encrypted undo record will be saved.\nSe conservará una nueva copia cifrada para deshacer la restauración."
@@ -1562,6 +1581,27 @@ async fn discard_appcontainer_recovery(id: String) -> Result<Option<&'static str
     }
 }
 
+#[tauri::command]
+async fn export_appcontainer_recovery(id: String) -> Result<Option<&'static str>, String> {
+    #[cfg(windows)]
+    {
+        if !tools::commands::valid_appcontainer_recovery_id(&id) {
+            return Err("Invalid recovery record ID".into());
+        }
+        let interaction = RecoveryInteraction::acquire()?;
+        let Some(destination) = pick_recovery_directory(true).await? else { return Ok(None); };
+        tauri::async_runtime::spawn_blocking(move || {
+            let _interaction = interaction;
+            tools::commands::export_appcontainer_recovery(&id, &destination, confirm_recovery_export).map(Some)
+        }).await.map_err(|_| "Recovery export unavailable".to_owned())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = id;
+        Ok(None)
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -1604,6 +1644,7 @@ pub fn run() {
             inspect_appcontainer_recovery,
             restore_appcontainer_recovery,
             discard_appcontainer_recovery,
+            export_appcontainer_recovery,
             detect_hardware,
             get_runtime_status,
             check_runtime_updates,
