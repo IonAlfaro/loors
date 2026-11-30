@@ -666,27 +666,40 @@ impl LlamaCppManager {
             matches!(current.child.try_wait(), Ok(None))
                 .then(|| (current.config.clone(), current.slots, current.retry_original.clone(), current.moe_offload, current.mtp_enabled))
         });
-        let result = self.replace_runtime_inner(config, slots, cancel).await;
-        // A cancelled replacement must not leave the previous working model
-        // unloaded. Restore once with an independent cancellation scope.
-        if matches!(&result, Err(error) if error == "__CANCELLED__")
-            && self.active_model().await.is_none() {
-            if let Some((config, slots, original, moe, mtp)) = previous {
-                let name = short_model_name(&config.model_path);
-                emit_load_progress("starting", &name, Some(5), "Restoring previous model after cancellation");
-                let mut oom = false;
-                let mut attempted = false;
-                match self.load_runtime(config, slots, None, &mut oom, mtp, &mut attempted, moe, &mut false, None, None).await {
-                    Ok(_) => {
-                        if let Some(runtime) = self.active.lock().await.as_mut() {
-                            runtime.retry_original = original;
-                        }
-                    }
-                    Err(error) => emit_load_progress("error", &name, None, format!("Could not restore previous model after cancellation: {error}")),
+        let result = self.replace_runtime_inner(config, slots, cancel, previous.is_none()).await;
+        let Err(error) = result else { return result; };
+        if self.active_model().await.is_some() { return Err(error); }
+        let Some((config, slots, original, moe, mtp)) = previous else { return Err(error); };
+
+        // Restore only once. An independent, bounded cancellation flag keeps
+        // rollback from inheriting the cancelled replacement request.
+        let cancelled = error == "__CANCELLED__" || check_load_cancel(cancel).is_err();
+        let name = short_model_name(&config.model_path);
+        emit_load_progress("starting", &name, Some(5), "Restoring previous model");
+        let rollback_cancel = Arc::new(AtomicBool::new(false));
+        let flag = rollback_cancel.clone();
+        let timer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            flag.store(true, Ordering::SeqCst);
+        });
+        let mut oom = false;
+        let mut attempted = false;
+        let restored = self.load_runtime(config, slots, Some(&rollback_cancel), &mut oom, mtp, &mut attempted, moe, &mut false, None, None).await;
+        timer.abort();
+        match restored {
+            Ok(_) => {
+                if let Some(runtime) = self.active.lock().await.as_mut() {
+                    runtime.retry_original = original;
                 }
+                if cancelled || check_load_cancel(cancel).is_err() { Err("__CANCELLED__".into()) }
+                else { Err(format!("{error}\nPrevious model restored.")) }
+            }
+            Err(restore_error) => {
+                emit_load_progress("error", &name, None, format!("Could not restore previous model: {restore_error}"));
+                if cancelled || check_load_cancel(cancel).is_err() { Err("__CANCELLED__".into()) }
+                else { Err(format!("{error}\nCould not restore previous model: {restore_error}")) }
             }
         }
-        result
     }
 
     async fn replace_runtime_inner(
@@ -694,27 +707,16 @@ impl LlamaCppManager {
         config: ModelLoadConfig,
         slots: Option<u32>,
         cancel: Option<&Arc<AtomicBool>>,
+        cold_load: bool,
     ) -> Result<u16, String> {
         check_load_cancel(cancel)?;
-        let previous = self.active.lock().await.as_mut().and_then(|current| {
-            matches!(current.child.try_wait(), Ok(None))
-                .then(|| (current.config.clone(), current.slots, current.retry_original.clone(), current.moe_offload, current.mtp_enabled))
-        });
         let mut gpu_oom = false;
         let mut mtp_attempted = false;
-        let mut effective_config = config.clone();
         let mut suggested_experts = None;
         let mut preventive_moe = None;
-        let preventive = if previous.is_none() { Some((&mut effective_config, &mut suggested_experts, &mut preventive_moe)) } else { None };
+        let preventive = cold_load.then_some((&mut suggested_experts, &mut preventive_moe));
         let mut error = match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom, true, &mut mtp_attempted, MoeOffload::None, &mut false, None, preventive).await {
-            Ok(port) => {
-                if effective_config != config {
-                    if let Some(runtime) = self.active.lock().await.as_mut() {
-                        runtime.retry_original = Some(config.clone());
-                    }
-                }
-                return Ok(port);
-            },
+            Ok(port) => return Ok(port),
             Err(error) => error,
         };
         // A cancellation should not trigger a potentially expensive recovery.
@@ -729,15 +731,8 @@ impl LlamaCppManager {
             check_load_cancel(cancel)?;
             emit_load_progress("starting", &short_model_name(&config.model_path), Some(10),
                 "Preventive expert placement failed. Retrying with normal GPU placement.");
-            match self.load_runtime(effective_config.clone(), slots, cancel, &mut gpu_oom, true, &mut mtp_attempted, MoeOffload::None, &mut false, None, None).await {
-                Ok(port) => {
-                    if effective_config != config {
-                        if let Some(runtime) = self.active.lock().await.as_mut() {
-                            runtime.retry_original = Some(config.clone());
-                        }
-                    }
-                    return Ok(port);
-                }
+            match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom, true, &mut mtp_attempted, MoeOffload::None, &mut false, None, None).await {
+                Ok(port) => return Ok(port),
                 Err(retry_error) => {
                     if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
                         return Err("__CANCELLED__".into());
@@ -751,15 +746,8 @@ impl LlamaCppManager {
             emit_load_progress("starting", &short_model_name(&config.model_path), Some(10),
                 "MTP startup failed. Retrying without speculative decoding.");
             let mut ignored_mtp = false;
-            match self.load_runtime(effective_config.clone(), slots, cancel, &mut gpu_oom, false, &mut ignored_mtp, MoeOffload::None, &mut false, None, None).await {
-                Ok(port) => {
-                    if effective_config != config {
-                        if let Some(runtime) = self.active.lock().await.as_mut() {
-                            runtime.retry_original = Some(config.clone());
-                        }
-                    }
-                    return Ok(port);
-                },
+            match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom, false, &mut ignored_mtp, MoeOffload::None, &mut false, None, None).await {
+                Ok(port) => return Ok(port),
                 Err(retry_error) => {
                     if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
                         return Err("__CANCELLED__".into());
@@ -768,8 +756,8 @@ impl LlamaCppManager {
                 }
             }
         }
-        let mut moe_retry_config = effective_config.clone();
-        if let Some(retry) = memory_retry_config(&effective_config, gpu_oom) {
+        let mut moe_retry_config = config.clone();
+        if let Some(retry) = memory_retry_config(&config, gpu_oom) {
             moe_retry_config = retry.clone();
             check_load_cancel(cancel)?;
             emit_load_progress("starting", &short_model_name(&config.model_path), Some(10),
@@ -832,7 +820,7 @@ impl LlamaCppManager {
                                 "GPU memory exhausted. Retrying with CPU expert offload.");
                         }
                         for mode in modes {
-                            if effective_config == moe_retry_config && preventive_moe == Some(mode) {
+                            if config == moe_retry_config && preventive_moe == Some(mode) {
                                 continue;
                             }
                             check_load_cancel(cancel)?;
@@ -864,29 +852,7 @@ impl LlamaCppManager {
                 }
             }
         }
-        let Some((previous_config, previous_slots, previous_original, previous_moe, previous_mtp)) = previous else {
-            return Err(error);
-        };
-        check_load_cancel(cancel)?;
-        // Attempt recovery once only; don't recurse into replace_runtime.
-        let mut ignored = false;
-        let mut ignored_mtp = false;
-        match self.load_runtime(previous_config, previous_slots, cancel, &mut ignored, previous_mtp, &mut ignored_mtp, previous_moe, &mut false, None, None).await {
-            Ok(_) => {
-                if let Some(runtime) = self.active.lock().await.as_mut() {
-                    runtime.retry_original = previous_original;
-                }
-                check_load_cancel(cancel)?;
-                Err(format!("{error}\nPrevious model restored."))
-            }
-            Err(restore_error) => {
-                if restore_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
-                    Err("__CANCELLED__".into())
-                } else {
-                    Err(format!("{error}\nCould not restore previous model: {restore_error}"))
-                }
-            }
-        }
+        Err(error)
     }
 
     /// Return the most recent periodic measurement, without starting another
@@ -987,7 +953,7 @@ impl LlamaCppManager {
         mut cpu_moe_retry: MoeOffload,
         moe_unsupported: &mut bool,
         recovery_storage: Option<&Option<std::collections::HashMap<u64, u64>>>,
-        preventive_config: Option<(&mut ModelLoadConfig, &mut Option<u64>, &mut Option<MoeOffload>)>,
+        preventive_config: Option<(&mut Option<u64>, &mut Option<MoeOffload>)>,
     ) -> Result<u16, String> {
         *gpu_oom = false;
         *mtp_attempted = false;
@@ -1061,7 +1027,7 @@ impl LlamaCppManager {
                     emit_load_progress("starting", &short_model_name(&config.model_path), Some(5),
                         format!("Estimated CPU expert placement candidate: {layers} initial layers."));
                 }
-                if let Some((effective, expert_candidate, attempted_placement)) = preventive_config {
+                if let Some((expert_candidate, attempted_placement)) = preventive_config {
                     *expert_candidate = suggested;
                     if let Some(mode) = preventive_expert_mode(&capabilities, suggested) {
                         cpu_moe_retry = mode;
@@ -1069,9 +1035,6 @@ impl LlamaCppManager {
                         emit_load_progress("starting", &short_model_name(&config.model_path), Some(5),
                             "Native fitting unavailable. Applying budgeted CPU expert placement.");
                     }
-                    // Model storage does not measure compute-buffer requirements.
-                    // Keep the requested microbatch until an actual GPU OOM.
-                    *effective = config.clone();
                 }
             }
         }
@@ -1159,7 +1122,7 @@ impl LlamaCppManager {
         ]);
         // A per-start alias lets us distinguish our child from a different
         // HTTP listener that acquired the released ephemeral port.
-        let model_id = if capabilities.model_alias {
+        let mut model_id = if capabilities.model_alias {
             let alias = format!("loors-{}", crate::headless::generate_random_token());
             cmd.args(["--alias", alias.as_str()]);
             alias
@@ -1360,12 +1323,15 @@ impl LlamaCppManager {
                         let response = client.get(format!("http://127.0.0.1:{port}/v1/models"))
                             .timeout(remaining.min(Duration::from_secs(2))).send().await.ok()?;
                         let models = bounded_tokenizer_json(response).await?;
-                        Some(runtime_model_matches(&models, &model_id, capabilities.model_alias))
+                        runtime_reported_model_id(&models, &model_id, capabilities.model_alias).map(str::to_owned)
                     }, cancel).await;
                     if matched.is_err() { break; }
-                    if matches!(matched, Ok(Some(true))) && matches!(child.try_wait(), Ok(None)) {
-                        ready = true;
-                        break;
+                    if let Ok(Some(reported)) = matched {
+                        if matches!(child.try_wait(), Ok(None)) {
+                            model_id = reported;
+                            ready = true;
+                            break;
+                        }
                     }
                 }
                 _ => {}
@@ -2059,11 +2025,14 @@ impl PromptCountCache {
     }
 }
 
+fn runtime_reported_model_id<'a>(models: &'a Value, expected: &str, unique_alias: bool) -> Option<&'a str> {
+    models.get("data")?.as_array()?.iter().filter_map(|entry| entry.get("id")?.as_str())
+        .find(|id| *id == expected || (!unique_alias && Path::new(expected).file_name().and_then(|n| n.to_str()) == Some(*id)))
+}
+
+#[cfg(test)]
 fn runtime_model_matches(models: &Value, expected: &str, unique_alias: bool) -> bool {
-    models.get("data").and_then(Value::as_array).is_some_and(|entries| entries.iter().any(|entry| {
-        let Some(id) = entry.get("id").and_then(Value::as_str) else { return false; };
-        id == expected || (!unique_alias && Path::new(expected).file_name().and_then(|n| n.to_str()) == Some(id))
-    }))
+    runtime_reported_model_id(models, expected, unique_alias).is_some()
 }
 
 #[cfg(test)]
@@ -2074,6 +2043,7 @@ fn runtime_identity_requires_exact_alias_or_legacy_model_name() {
     assert!(!runtime_model_matches(&models, "loors-b", true));
     assert!(!runtime_model_matches(&models, "/models/loors-a", true));
     assert!(runtime_model_matches(&models, "/models/loors-a", false));
+    assert_eq!(runtime_reported_model_id(&models, "/models/loors-a", false), Some("loors-a"));
     assert!(!runtime_model_matches(&json!({"status":"ok"}), "loors-a", true));
 }
 
@@ -2354,7 +2324,7 @@ fn initial_hardware_budget(h: &crate::hardware::HardwareProfile) -> Option<(u64,
         let budget = if h.os == "macos" {
             h.metal_recommended_working_set_mb.map_or(host, |limit| host.min(limit))
         } else { host };
-        return (budget > 0).then_some((budget, false));
+        return Some((budget, false));
     }
     if let Some(free) = initial_available_memory_mb(false, 1, h.available_ram_mb, h.largest_free_vram_mb) {
         return Some((free, true));
@@ -2362,7 +2332,7 @@ fn initial_hardware_budget(h: &crate::hardware::HardwareProfile) -> Option<(u64,
     if h.os == "windows" && h.dxgi_memory_budgets.len() == 1 {
         let dxgi = &h.dxgi_memory_budgets[0];
         let headroom = dxgi.local_budget_mb?.saturating_sub(dxgi.local_usage_mb?);
-        return (headroom > 0).then_some((headroom, false));
+        return Some((headroom, false));
     }
     None
 }
@@ -2370,7 +2340,7 @@ fn initial_hardware_budget(h: &crate::hardware::HardwareProfile) -> Option<(u64,
 fn initial_available_memory_mb(shared: bool, gpu_count: usize, host_mb: Option<u64>, gpu_mb: Option<u64>) -> Option<u64> {
     if gpu_count != 1 { return None; }
     let available = if shared { host_mb } else { gpu_mb };
-    available.filter(|mb| *mb > 0)
+    available
 }
 
 #[cfg(test)]
@@ -2380,12 +2350,12 @@ fn initial_memory_pool_does_not_double_count_shared_memory() {
     assert_eq!(initial_available_memory_mb(false, 1, Some(32768), Some(8192)), Some(8192));
     assert_eq!(initial_available_memory_mb(false, 2, Some(32768), Some(8192)), None);
     assert_eq!(initial_available_memory_mb(true, 1, None, Some(8192)), None);
-    assert_eq!(initial_available_memory_mb(false, 1, Some(32768), Some(0)), None);
+    assert_eq!(initial_available_memory_mb(false, 1, Some(32768), Some(0)), Some(0));
 }
 
 // Conservative storage-pressure signal, not a resident-memory estimate.
 fn initial_storage_shortfall(model_bytes: u64, available_mb: u64) -> Option<u64> {
-    if model_bytes == 0 || available_mb == 0 { return None; }
+    if model_bytes == 0 { return None; }
     let available = available_mb.checked_mul(1024 * 1024)?;
     // Reserve at least 1 GiB and 15% for runtime allocations.
     let reserve = (available / 100 * 15).max(1024 * 1024 * 1024);
@@ -2430,7 +2400,7 @@ fn initial_storage_pressure_reserves_runtime_headroom() {
     let gib = 1024u64 * 1024 * 1024;
     assert_eq!(initial_storage_pressure(6 * gib, 8192), Some(false));
     assert_eq!(initial_storage_pressure(7 * gib, 8192), Some(true));
-    assert_eq!(initial_storage_pressure(gib, 0), None);
+    assert_eq!(initial_storage_pressure(gib, 0), Some(true));
     assert_eq!(initial_storage_pressure(0, 8192), None);
     assert_eq!(initial_storage_pressure(gib, u64::MAX), None);
 }
