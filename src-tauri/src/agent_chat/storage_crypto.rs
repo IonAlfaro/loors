@@ -1,7 +1,7 @@
 //! Authenticated session payload framing. Key custody is deliberately separate.
 use ring::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
 
-const MAGIC: &[u8] = b"LOORS-SESSION-AEAD-V1\0";
+pub(super) const MAGIC: &[u8] = b"LOORS-SESSION-AEAD-V1\0";
 const NONCE_BYTES: usize = 12;
 const MAX_PAYLOAD: usize = super::MAX_SESSION_BYTES;
 
@@ -60,4 +60,45 @@ mod tests {
         assert!(open(&key, "session-a", &damaged).is_err());
         assert!(open(&key, "session-a", &damaged[..MAGIC.len()]).is_err());
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn macos_key(dir: &std::path::Path, create: bool) -> Result<[u8; 32], String> {
+    use security_framework::passwords::{get_generic_password, set_generic_password};
+    use std::io::Read;
+    const SERVICE: &str = "dev.loors.studio.sessions.v1";
+    const ACCOUNT: &str = "aes-256-gcm";
+    // Serialize first-use key creation across cooperating processes.
+    let _lock = super::lock_session_storage(dir, "_session_crypto_key")?;
+    match get_generic_password(SERVICE, ACCOUNT) {
+        Ok(bytes) => return bytes.try_into().map_err(|_| "Invalid Keychain session key".into()),
+        Err(error) if error.code() == -25300 && create => {},
+        Err(_) => return Err("Session encryption key unavailable in macOS Keychain".into()),
+    }
+    // Never generate a replacement key while encrypted histories exist.
+    for entry in std::fs::read_dir(dir).map_err(|_| "Cannot inspect session storage")? {
+        let path = entry.map_err(|_| "Cannot inspect session storage entry")?.path();
+        if !matches!(path.extension().and_then(|e| e.to_str()), Some("json" | "backup")) {
+            continue;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        let mut file = super::open_session_storage_file(&path, options)?;
+        let mut prefix = Vec::new();
+        file.by_ref().take(MAGIC.len() as u64).read_to_end(&mut prefix)
+            .map_err(|_| "Cannot inspect existing session encryption")?;
+        if prefix == MAGIC {
+            return Err("Existing encrypted sessions require their original Keychain key".into());
+        }
+    }
+    let mut key = [0u8; 32];
+    getrandom::fill(&mut key).map_err(|_| "Cannot generate session encryption key")?;
+    set_generic_password(SERVICE, ACCOUNT, &key)
+        .map_err(|_| "Cannot store session encryption key in macOS Keychain")?;
+    let stored = get_generic_password(SERVICE, ACCOUNT)
+        .map_err(|_| "Cannot verify Keychain session key")?;
+    if stored.as_slice() != key.as_slice() {
+        return Err("Keychain session key verification failed".into());
+    }
+    Ok(key)
 }

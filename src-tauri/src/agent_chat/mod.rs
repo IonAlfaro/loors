@@ -560,7 +560,16 @@ fn transform_session_dpapi(bytes: &[u8], protect: bool) -> Result<Vec<u8>, Strin
     result
 }
 
-fn encode_session_storage(json: &[u8]) -> Result<Vec<u8>, String> {
+fn encode_session_storage(path: &Path, json: &[u8]) -> Result<Vec<u8>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let dir = path.parent().ok_or("Invalid session path")?;
+        let binding = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid session filename")?;
+        let key = storage_crypto::macos_key(dir, true)?;
+        return storage_crypto::seal(&key, binding, json);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = path;
     #[cfg(windows)]
     {
         let encrypted = transform_session_dpapi(json, true)?;
@@ -571,11 +580,20 @@ fn encode_session_storage(json: &[u8]) -> Result<Vec<u8>, String> {
         }
         Ok(framed)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     Ok(json.to_vec())
 }
 
-fn decode_session_storage(raw: Vec<u8>) -> Result<Vec<u8>, String> {
+fn decode_session_storage(path: &Path, raw: Vec<u8>) -> Result<Vec<u8>, String> {
+    #[cfg(target_os = "macos")]
+    if raw.starts_with(storage_crypto::MAGIC) {
+        let dir = path.parent().ok_or("Invalid session path")?;
+        let binding = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid session filename")?;
+        let key = storage_crypto::macos_key(dir, false)?;
+        return storage_crypto::open(&key, binding, &raw);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = path;
     if let Some(encrypted) = raw.strip_prefix(SESSION_DPAPI_MAGIC) {
         #[cfg(windows)]
         {
@@ -702,7 +720,7 @@ fn read_session_storage(path: &Path, backup: bool) -> Result<AgentSession, Strin
     let mut raw = Vec::new();
     file.take(MAX_SESSION_STORAGE_BYTES as u64 + 1).read_to_end(&mut raw).map_err(|_| "Session read failed")?;
     if raw.len() > MAX_SESSION_STORAGE_BYTES { return Err("Session exceeds size limit".into()); }
-    let raw = decode_session_storage(raw)?;
+    let raw = decode_session_storage(path, raw)?;
     if raw.len() > MAX_SESSION_BYTES { return Err("Session exceeds size limit".into()); }
     let session: AgentSession = serde_json::from_slice(&raw).map_err(|_| "Invalid session JSON")?;
     let dir = path.parent().ok_or("Invalid session path")?;
@@ -782,7 +800,7 @@ fn replace_session_storage_file(dir: &Path, path: &Path, json: &[u8]) -> Result<
         use std::os::unix::fs::PermissionsExt;
         tmp.as_file().set_permissions(fs::Permissions::from_mode(0o600)).map_err(|_| "Cannot protect session file")?;
     }
-    let encoded = encode_session_storage(json)?;
+    let encoded = encode_session_storage(path, json)?;
     tmp.write_all(&encoded).and_then(|_| tmp.as_file().sync_all()).map_err(|_| "Session write failed")?;
     tmp.persist(path).map_err(|_| "Session replacement failed")?;
     Ok(())
@@ -897,13 +915,13 @@ mod session_storage_security_tests {
     #[test]
     fn windows_session_storage_encrypts_and_authenticates_payload() {
         let plaintext = b"{\"private\":\"session content\"}";
-        let encoded = encode_session_storage(plaintext).unwrap();
+        let encoded = encode_session_storage(Path::new("test.json"), plaintext).unwrap();
         assert!(encoded.starts_with(SESSION_DPAPI_MAGIC));
-        assert_eq!(decode_session_storage(encoded.clone()).unwrap(), plaintext);
-        assert_eq!(decode_session_storage(plaintext.to_vec()).unwrap(), plaintext);
+        assert_eq!(decode_session_storage(Path::new("test.json"), encoded.clone()).unwrap(), plaintext);
+        assert_eq!(decode_session_storage(Path::new("test.json"), plaintext.to_vec()).unwrap(), plaintext);
         let mut damaged = encoded;
         damaged.truncate(SESSION_DPAPI_MAGIC.len() + 1);
-        assert!(decode_session_storage(damaged).is_err());
+        assert!(decode_session_storage(Path::new("test.json"), damaged).is_err());
     }
 
     #[test]
