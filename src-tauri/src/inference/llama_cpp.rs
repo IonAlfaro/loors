@@ -276,6 +276,7 @@ pub struct RuntimeMemorySample {
     pub moe_offload_mode: &'static str,
     pub last_speculative: Option<SpeculativeSample>,
     pub speculative_totals: SpeculativeTotals,
+    pub generation_totals: GenerationTotals,
     pub peaks: RuntimeMemoryPeaks,
 }
 
@@ -356,8 +357,30 @@ impl SpeculativeTotals {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerationTotals {
+    pub measured_generations: u64,
+    pub tokens: u64,
+    pub milliseconds: f64,
+}
+
+impl GenerationTotals {
+    fn observe(&mut self, tokens: u64, milliseconds: f64) {
+        if tokens == 0 || !milliseconds.is_finite() || milliseconds <= 0.0 { return; }
+        let Some(total_tokens) = self.tokens.checked_add(tokens) else { return; };
+        let Some(count) = self.measured_generations.checked_add(1) else { return; };
+        let total_ms = self.milliseconds + milliseconds;
+        if !total_ms.is_finite() { return; }
+        self.tokens = total_tokens;
+        self.milliseconds = total_ms;
+        self.measured_generations = count;
+    }
+}
+
 #[derive(Default)]
 struct RuntimeMemoryHistory {
+    generation_totals: GenerationTotals,
     speculative_totals: SpeculativeTotals,
     last_speculative: Option<SpeculativeSample>,
     peaks: RuntimeMemoryPeaks,
@@ -1163,6 +1186,7 @@ impl LlamaCppManager {
                             moe_offload_mode: runtime.moe_offload.label(),
                             last_speculative: runtime.memory_history.last_speculative.clone(),
                             speculative_totals: runtime.memory_history.speculative_totals.clone(),
+                            generation_totals: runtime.memory_history.generation_totals.clone(),
                             peaks: runtime.memory_history.peaks.clone(),
                         }));
                     } else {
@@ -1340,6 +1364,7 @@ impl LlamaCppManager {
         let runtime_identity = self.active.lock().await.as_ref()
             .filter(|runtime| runtime.port == port).map(|runtime| runtime.identity.clone());
         let mut last_speculative = None;
+        let mut generation_sample = None;
         let serialized_messages: Vec<Value> = request
             .messages
             .iter()
@@ -1478,6 +1503,10 @@ impl LlamaCppManager {
                 }
                 if let Some(t) = parsed.get("timings") {
                     last_speculative = speculative_sample(t).or(last_speculative);
+                    if let Some((tokens, ms)) = t.get("predicted_n").and_then(Value::as_u64)
+                        .zip(valid_timing(t.get("predicted_ms"))) {
+                        if tokens > 0 && ms > 0.0 { generation_sample = Some((tokens, ms)); }
+                    }
                     tokens_per_second = valid_timing(t.get("predicted_per_second")).or(tokens_per_second);
                     prefill_ms = valid_timing(t.get("prompt_ms")).or(prefill_ms);
                     generation_ms = valid_timing(t.get("predicted_ms")).or(generation_ms);
@@ -1582,6 +1611,9 @@ impl LlamaCppManager {
                 if let Some(sample) = last_speculative.as_ref() {
                     runtime.memory_history.speculative_totals.observe(sample);
                 }
+                if let Some((tokens, ms)) = generation_sample {
+                    runtime.memory_history.generation_totals.observe(tokens, ms);
+                }
                 runtime.memory_history.last_speculative = last_speculative;
             }
         }
@@ -1597,6 +1629,18 @@ impl LlamaCppManager {
 // Ignore invalid runtime measurements instead of replacing a valid sample.
 fn valid_timing(value: Option<&Value>) -> Option<f64> {
     value.and_then(Value::as_f64).filter(|n| n.is_finite() && *n >= 0.0)
+}
+
+#[cfg(test)]
+#[test]
+fn generation_totals_use_token_counts_and_elapsed_time() {
+    let mut totals = GenerationTotals::default();
+    totals.observe(10, 1000.0);
+    totals.observe(90, 3000.0);
+    totals.observe(20, 0.0);
+    totals.observe(20, f64::NAN);
+    totals.observe(u64::MAX, 1.0);
+    assert_eq!((totals.measured_generations, totals.tokens, totals.milliseconds), (2, 100, 4000.0));
 }
 
 #[cfg(test)]
