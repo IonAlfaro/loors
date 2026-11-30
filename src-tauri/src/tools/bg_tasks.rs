@@ -76,6 +76,7 @@ pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<
         c
     };
 
+    super::commands::restrict_shell_environment(&mut cmd);
     cmd.current_dir(&root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
     cmd.process_group(0);
