@@ -1583,7 +1583,8 @@ async fn apply_isolated_change_review(window: tauri::WebviewWindow,
 }
 
 #[tauri::command]
-async fn inspect_appcontainer_recovery(id: String) -> Result<Option<&'static str>, String> {
+async fn inspect_appcontainer_recovery(window: tauri::WebviewWindow, id: String) -> Result<Option<&'static str>, String> {
+    if window.label() != "main" { return Err("Recovery unavailable".into()); }
     #[cfg(windows)]
     {
         if !tools::commands::valid_appcontainer_recovery_id(&id) {
@@ -1606,8 +1607,33 @@ async fn inspect_appcontainer_recovery(id: String) -> Result<Option<&'static str
 // A native confirmation is mandatory. A frontend boolean is not approval.
 // The target shown here comes from the verified backend, not IPC input.
 #[cfg(windows)]
-fn confirm_recovery_restore(path: &std::path::Path) -> bool {
-    confirm_recovery_action(path, "restore")
+fn confirm_recovery_restore(path: &std::path::Path, operation: &str,
+    before: Option<&[u8]>, after: Option<&[u8]>) -> bool {
+    use sha2::{Digest, Sha256};
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16,
+            caption: *const u16, flags: u32) -> i32;
+    }
+    let prompt = match (operation, before.is_some(), after.is_some()) {
+        ("replace", true, true) => "Restore the original contents?\n¿Restaurar el contenido original?",
+        ("create", false, true) => "Recreate the deleted file?\n¿Recuperar el archivo eliminado?",
+        ("delete", true, false) => "Undo creation by deleting this file?\n¿Deshacer la creación eliminando este archivo?",
+        _ => return false,
+    };
+    let describe = |bytes: Option<&[u8]>| match bytes {
+        Some(bytes) => format!("{} bytes · SHA-256: {}", bytes.len(), hex::encode(Sha256::digest(bytes))),
+        None => "Absent / Ausente".to_owned(),
+    };
+    let mut message = std::ffi::OsString::from(prompt);
+    message.push("\n\n");
+    message.push(path.as_os_str());
+    message.push(format!("\n\nCurrent / Actual: {}\nAfter / Resultado: {}\n\nAn encrypted undo record will be saved.\nSe guardará un registro cifrado para deshacer la operación.",
+        describe(before), describe(after)));
+    let text: Vec<u16> = message.encode_wide().chain(Some(0)).collect();
+    let caption: Vec<u16> = "Loors — File recovery".encode_utf16().chain(Some(0)).collect();
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), 0x0004 | 0x0030 | 0x0100 | 0x40000) == 6 }
 }
 
 #[cfg(windows)]
@@ -1651,7 +1677,8 @@ fn confirm_recovery_action(path: &std::path::Path, action: &str) -> bool {
 }
 
 #[tauri::command]
-async fn restore_appcontainer_recovery(id: String) -> Result<Option<&'static str>, String> {
+async fn restore_appcontainer_recovery(window: tauri::WebviewWindow, id: String) -> Result<Option<&'static str>, String> {
+    if window.label() != "main" { return Err("Recovery unavailable".into()); }
     #[cfg(windows)]
     {
         if !tools::commands::valid_appcontainer_recovery_id(&id) {
@@ -1661,7 +1688,7 @@ async fn restore_appcontainer_recovery(id: String) -> Result<Option<&'static str
         let Some(project) = pick_recovery_project().await? else { return Ok(None); };
         tauri::async_runtime::spawn_blocking(move || {
             let _interaction = interaction;
-            tools::commands::restore_appcontainer_recovery(&id, &project, confirm_recovery_restore).map(Some)
+            tools::commands::restore_any_appcontainer_recovery(&id, &project, confirm_recovery_restore).map(Some)
         }).await.map_err(|_| "Recovery restore unavailable".to_owned())?
     }
     #[cfg(not(windows))]
@@ -1672,7 +1699,8 @@ async fn restore_appcontainer_recovery(id: String) -> Result<Option<&'static str
 }
 
 #[tauri::command]
-async fn discard_appcontainer_recovery(id: String) -> Result<Option<&'static str>, String> {
+async fn discard_appcontainer_recovery(window: tauri::WebviewWindow, id: String) -> Result<Option<&'static str>, String> {
+    if window.label() != "main" { return Err("Recovery unavailable".into()); }
     #[cfg(windows)]
     {
         if !tools::commands::valid_appcontainer_recovery_id(&id) {
@@ -1693,7 +1721,8 @@ async fn discard_appcontainer_recovery(id: String) -> Result<Option<&'static str
 }
 
 #[tauri::command]
-async fn export_appcontainer_recovery(id: String) -> Result<Option<&'static str>, String> {
+async fn export_appcontainer_recovery(window: tauri::WebviewWindow, id: String) -> Result<Option<&'static str>, String> {
+    if window.label() != "main" { return Err("Recovery unavailable".into()); }
     #[cfg(windows)]
     {
         if !tools::commands::valid_appcontainer_recovery_id(&id) {
@@ -1738,7 +1767,7 @@ pub fn run() {
                 let recovery_handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     let summary = get_appcontainer_recovery_inventory().await.unwrap_or_else(|_| {
-                        serde_json::json!({"valid":0,"unreadable":0,"incomplete":true})
+                        serde_json::json!({"valid":0,"unreadable":0,"unbound":0,"creation_without_identity":0,"stored_bytes":0,"capacity_reached":false,"incomplete":true})
                     });
                     let _ = recovery_handle.emit("loors://appcontainer-recovery-inventory", summary);
                 });
