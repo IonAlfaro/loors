@@ -152,8 +152,8 @@ export function McpSettingsPanel({ onNotice }: McpSettingsPanelProps) {
                 <span className="mcp-server-icon"><PlugZap size={16} /></span>
                 <div className="mcp-server-meta">
                   <strong className="truncate-text" title={server.name}>{server.name}</strong>
-                  <code className="truncate-text" title={[server.command, ...server.args].join(" ")}>
-                    {server.command} {server.args.join(" ")}
+                  <code className="truncate-text" title={server.command}>
+                    {server.command} {server.args.length > 0 ? L(`· ${server.args.length} protected arguments`, `· ${server.args.length} argumentos protegidos`) : ""}
                   </code>
                 </div>
                 <div className="mcp-server-actions">
@@ -212,6 +212,7 @@ export function McpSettingsPanel({ onNotice }: McpSettingsPanelProps) {
             <span>{L("Arguments", "Argumentos")}</span>
             <input type="text" value={argsText} onChange={(event) => setArgsText(event.target.value)}
               placeholder={L("Separate arguments with spaces", "Separa los argumentos con espacios")} />
+              <small>{L("Arguments are protected at rest, but may be visible to other processes while the server runs. Prefer environment variables for secrets when supported.", "Los argumentos se protegen al guardarlos, pero otros procesos podrían verlos durante la ejecución. Utiliza variables de entorno para los secretos cuando el servidor lo permita.")}</small>
           </label>
           <details className="mcp-form-advanced">
             <summary>{L("Environment variables", "Variables de entorno")}</summary>
