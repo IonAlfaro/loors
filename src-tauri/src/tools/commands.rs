@@ -3107,6 +3107,13 @@ mod windows_appcontainer {
             unsafe { windows_sys::Win32::System::Threading::GetProcessId(self.process.as_raw_handle()) }
         }
 
+        #[cfg(test)]
+        pub(crate) fn contains_process(&self, process: HANDLE) -> bool {
+            let mut member = 0;
+            (unsafe { windows_sys::Win32::System::JobObjects::IsProcessInJob(
+                process, self._job.0.as_raw_handle(), &mut member) }) != 0 && member != 0
+        }
+
         pub(crate) fn poll(&mut self) -> io::Result<(Vec<u8>, Vec<u8>, Option<i32>)> {
             use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
             use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
@@ -3964,84 +3971,14 @@ impl WindowsJob {
         Ok(job)
     }
 
-    // Tokio retains the process handle but not the primary thread handle.
-    // Start suspended, assign the process to the job, then resume its sole thread.
-    pub(super) fn spawn(&self, cmd: &mut Command) -> std::io::Result<tokio::process::Child> {
-        use windows_sys::Win32::System::Threading::{CREATE_SUSPENDED, CREATE_NO_WINDOW};
-        cmd.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW).kill_on_drop(true);
-        let mut child = cmd.spawn()?;
-        if let Err(error) = self.assign(&mut child).and_then(|_| Self::resume_initial_thread(&child)) {
-            let _ = child.start_kill();
-            return Err(error);
-        }
-        Ok(child)
-    }
 
-    fn resume_initial_thread(child: &tokio::process::Child) -> std::io::Result<()> {
-        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-        use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, ERROR_NO_MORE_FILES};
-        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-            CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
-        };
-        use windows_sys::Win32::System::Threading::{
-            OpenThread, GetProcessIdOfThread, ResumeThread, THREAD_SUSPEND_RESUME, THREAD_QUERY_LIMITED_INFORMATION,
-        };
-        let pid = child.id().ok_or_else(|| std::io::Error::other("Missing suspended process ID"))?;
-        // SAFETY: snapshot and thread handles are checked and transferred into OwnedHandle.
-        unsafe {
-            let raw = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-            if raw == INVALID_HANDLE_VALUE { return Err(std::io::Error::last_os_error()); }
-            let snapshot = OwnedHandle::from_raw_handle(raw);
-            let mut entry: THREADENTRY32 = std::mem::zeroed();
-            entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
-            let mut more = Thread32First(snapshot.as_raw_handle(), &mut entry);
-            let mut tid = None;
-            while more != 0 {
-                if entry.th32OwnerProcessID == pid {
-                    if tid.replace(entry.th32ThreadID).is_some() {
-                        return Err(std::io::Error::other("Unexpected multiple threads in suspended process"));
-                    }
-                }
-                entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
-                more = Thread32Next(snapshot.as_raw_handle(), &mut entry);
-            }
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) { return Err(error); }
-            let tid = tid.ok_or_else(|| std::io::Error::other("Suspended thread not found"))?;
-            let raw_thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_QUERY_LIMITED_INFORMATION, 0, tid);
-            if raw_thread.is_null() { return Err(std::io::Error::last_os_error()); }
-            let thread = OwnedHandle::from_raw_handle(raw_thread);
-            if GetProcessIdOfThread(thread.as_raw_handle()) != pid {
-                return Err(std::io::Error::other("Suspended thread owner changed"));
-            }
-            if ResumeThread(thread.as_raw_handle()) != 1 {
-                return Err(std::io::Error::other("Unexpected initial thread suspension count"));
-            }
-        }
-        Ok(())
-    }
-
-    fn assign(&self, child: &mut tokio::process::Child) -> std::io::Result<()> {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
-        let process = child.raw_handle().ok_or_else(|| std::io::Error::other("Child handle unavailable"))?;
-        // SAFETY: both handles remain live throughout this synchronous call.
-        if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), process) } == 0 {
-            let error = std::io::Error::last_os_error();
-            let _ = child.start_kill();
-            return Err(error);
-        }
-        Ok(())
-    }
 }
 
 #[cfg(all(test, windows))]
 mod windows_job_tests {
     use super::*;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use std::process::Stdio;
     use std::time::Duration;
-    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 
     #[test]
@@ -4085,46 +4022,54 @@ mod windows_job_tests {
     }
 
     #[tokio::test]
-    async fn suspended_child_can_run_after_assignment() {
-        let job = WindowsJob::new().expect("create job");
-        let mut cmd = Command::new("cmd.exe");
-        cmd.args(["/D", "/C", "echo loors-job-ok"]).stdout(Stdio::piped()).stderr(Stdio::null());
-        let child = job.spawn(&mut cmd).expect("spawn in job");
-        let output = tokio::time::timeout(Duration::from_secs(15), child.wait_with_output())
-            .await.expect("process resumed").expect("process output");
+    async fn atomic_job_child_can_run() {
+        let root = tempfile::tempdir().unwrap();
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", "[Console]::Write('loors-job-ok')"])
+            .current_dir(root.path());
+        restrict_shell_environment(&mut cmd);
+        let output = bounded_output(&mut cmd, 15).await.expect("atomic process output");
         assert!(output.status.success());
-        assert!(String::from_utf8_lossy(&output.stdout).contains("loors-job-ok"));
+        assert_eq!(output.stdout, b"loors-job-ok");
     }
 
     #[tokio::test]
     async fn closing_job_terminates_child_and_descendant() {
-        use tokio::io::{AsyncBufReadExt, BufReader};
-        let job = WindowsJob::new().expect("create job");
-        let mut cmd = Command::new("powershell.exe");
+        let root = tempfile::tempdir().unwrap();
+        let mut cmd = Command::new("powershell");
         cmd.args(["-NoProfile", "-NonInteractive", "-Command",
             "$p = Start-Process powershell.exe -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 120' -WindowStyle Hidden -PassThru; [Console]::WriteLine($p.Id); Start-Sleep -Seconds 120"])
-            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut child = job.spawn(&mut cmd).expect("spawn parent");
-        let mut reader = BufReader::new(child.stdout.take().expect("stdout"));
-        let mut line = String::new();
-        tokio::time::timeout(Duration::from_secs(30), reader.read_line(&mut line))
-            .await.expect("descendant PID timeout").expect("descendant PID");
-        let pid: u32 = line.trim().parse().expect("valid descendant PID");
-        // SAFETY: validate the returned handle before acquiring ownership.
-        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };
-        assert!(!raw.is_null(), "open descendant");
-        let descendant = unsafe { OwnedHandle::from_raw_handle(raw) };
-        let mut member = 0;
-        let ok = unsafe { IsProcessInJob(descendant.as_raw_handle(), job.0.as_raw_handle(), &mut member) };
-        assert_ne!(ok, 0, "query job membership");
-        assert_ne!(member, 0, "descendant must inherit job");
-        drop(job);
-        tokio::time::timeout(Duration::from_secs(15), child.wait())
-            .await.expect("parent termination timeout").expect("parent wait");
+            .current_dir(root.path());
+        restrict_shell_environment(&mut cmd);
+        let mut child = NativeBackgroundShell::start(&cmd).expect("spawn parent");
+        fn open(pid: u32) -> OwnedHandle {
+            let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };
+            assert!(!raw.is_null(), "open process");
+            unsafe { OwnedHandle::from_raw_handle(raw) }
+        }
+        let parent = open(child.id());
+        let pid: u32 = tokio::time::timeout(Duration::from_secs(30), async {
+            let mut bytes = Vec::new();
+            loop {
+                let (stdout, _, status) = child.poll().expect("poll parent");
+                bytes.extend(stdout);
+                assert!(bytes.len() <= 1024, "unexpected stdout");
+                if let Some(end) = bytes.iter().position(|&byte| byte == b'\n') {
+                    break String::from_utf8_lossy(&bytes[..end]).trim().parse().expect("descendant PID");
+                }
+                assert!(status.is_none(), "parent exited prematurely");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.expect("descendant PID timeout");
+        let descendant = open(pid);
+        assert!(child.contains_process(parent.as_raw_handle()));
+        assert!(child.contains_process(descendant.as_raw_handle()));
+        drop(child);
         let result = tokio::task::spawn_blocking(move || unsafe {
-            WaitForSingleObject(descendant.as_raw_handle(), 15_000)
-        }).await.expect("descendant wait task");
-        assert_eq!(result, 0, "descendant must terminate");
+            (WaitForSingleObject(parent.as_raw_handle(), 15_000),
+             WaitForSingleObject(descendant.as_raw_handle(), 15_000))
+        }).await.expect("process wait task");
+        assert_eq!(result, (0, 0), "parent and descendant must terminate");
     }
 }
 
