@@ -620,11 +620,16 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
     defs
 }
 
-fn workspace_root(workspace: &str) -> Result<PathBuf, String> {
-    if workspace.trim().is_empty() || workspace == "." {
-        std::env::current_dir().map_err(|e| format!("Error obteniendo directorio actual: {e}"))
+pub(crate) fn workspace_root(workspace: &str) -> Result<PathBuf, String> {
+    let root = if workspace.trim().is_empty() || workspace == "." {
+        std::env::current_dir().map_err(|e| format!("Error obteniendo directorio actual: {e}"))?
     } else {
-        Ok(PathBuf::from(workspace))
+        PathBuf::from(workspace)
+    };
+    if commands::isolated_tools_required() {
+        commands::authorize_workspace(&root)
+    } else {
+        Ok(root)
     }
 }
 
@@ -842,6 +847,7 @@ pub(crate) async fn execute_tool_result_cancellable(
     cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<String, String> {
     enforce_isolated_dispatch(name)?;
+    if commands::isolated_tools_required() { workspace_root(workspace)?; }
     validate_tool_input(name, args)?;
     let execute = async {
         if name == "read_file" {
@@ -907,6 +913,9 @@ async fn read_file_result(workspace: &str, args: &Value) -> Result<String, Strin
 
 pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
     if let Err(error) = enforce_isolated_dispatch(name) { return format!("Error: {error}"); }
+    if commands::isolated_tools_required() {
+        if let Err(error) = workspace_root(workspace) { return format!("Error: {error}"); }
+    }
     if let Err(error) = validate_tool_input(name, args) { return format!("Error: {error}"); }
     match name {
         "list_files" => {
