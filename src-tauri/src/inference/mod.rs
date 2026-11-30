@@ -188,44 +188,121 @@ pub(crate) fn validate_response_tools(calls: &[ToolCall], offered: &[Value]) -> 
         if call.function.name.is_empty() { return Err("Empty tool function name".into()); }
         let arguments: Value = serde_json::from_str(&call.function.arguments)
             .map_err(|_| "Invalid JSON in tool arguments")?;
-        let object = arguments.as_object().ok_or("Tool arguments must be a JSON object")?;
-        // Enforce basic top-level JSON Schema constraints. Full schema validation
-        // (references, combinators, nested constraints) remains the executor's concern.
+        if !arguments.is_object() {
+            return Err("Tool arguments must be a JSON object".into());
+        }
         if let Some(schema) = definition.pointer("/function/parameters") {
-            if let Some(required) = schema.get("required").and_then(Value::as_array) {
-                for name in required.iter().filter_map(Value::as_str) {
-                    if !object.contains_key(name) {
-                        return Err(format!("Missing required tool argument: {name}"));
-                    }
+            let mut budget = 100_000usize;
+            validate_tool_schema(schema, &arguments, 0, &mut budget)?;
+        }
+    }
+    Ok(())
+}
+
+// Bounded, offline JSON Schema subset. Unknown keywords (including $ref,
+// patternProperties and conditional schemas) are not evaluated here.
+fn validate_tool_schema(
+    schema: &Value, value: &Value, depth: usize, budget: &mut usize,
+) -> Result<(), String> {
+    if depth > 48 || *budget == 0 {
+        *budget = 0;
+        return Err("Tool schema validation complexity limit exceeded".into());
+    }
+    *budget -= 1;
+    if let Some(allowed) = schema.as_bool() {
+        return if allowed { Ok(()) } else { Err("Tool schema rejects this value".into()) };
+    }
+    if !schema.is_object() { return Err("Invalid tool schema".into()); }
+    let matches_type = |kind: &str| match kind {
+        "string" => value.is_string(), "boolean" => value.is_boolean(),
+        "object" => value.is_object(), "array" => value.is_array(),
+        "number" => value.is_number(),
+        "integer" => value.is_i64() || value.is_u64()
+            || value.as_f64().is_some_and(|number| number.fract() == 0.0),
+        "null" => value.is_null(), _ => false,
+    };
+    let valid_type = match schema.get("type") {
+        Some(Value::String(kind)) => matches_type(kind),
+        Some(Value::Array(kinds)) => kinds.iter().filter_map(Value::as_str).any(matches_type),
+        Some(_) => false, None => true,
+    };
+    if !valid_type { return Err("Invalid tool argument type".into()); }
+    if schema.get("const").is_some_and(|expected| expected != value)
+        || schema.get("enum").and_then(Value::as_array).is_some_and(|values| !values.contains(value)) {
+        return Err("Tool argument violates const or enum".into());
+    }
+    let check_count = |count: usize, minimum: &str, maximum: &str| -> Result<(), String> {
+        let count = count as u64;
+        if schema.get(minimum).and_then(Value::as_u64).is_some_and(|min| count < min)
+            || schema.get(maximum).and_then(Value::as_u64).is_some_and(|max| count > max) {
+            return Err("Tool argument violates size constraint".into());
+        }
+        Ok(())
+    };
+    if let Some(object) = value.as_object() {
+        check_count(object.len(), "minProperties", "maxProperties")?;
+        if let Some(required) = schema.get("required").and_then(Value::as_array) {
+            for name in required.iter().filter_map(Value::as_str) {
+                if !object.contains_key(name) {
+                    return Err(format!("Missing required tool argument: {name}"));
                 }
             }
-            if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
-                for (name, value) in object {
-                    if let Some(property) = properties.get(name) {
-                        let matches_type = |kind: &str| match kind {
-                            "string" => value.is_string(), "boolean" => value.is_boolean(),
-                            "object" => value.is_object(), "array" => value.is_array(),
-                            "number" => value.is_number(),
-                            "integer" => value.is_i64() || value.is_u64()
-                                || value.as_f64().is_some_and(|number| number.fract() == 0.0),
-                            "null" => value.is_null(), _ => true,
-                        };
-                        let valid = match property.get("type") {
-                            Some(Value::String(kind)) => matches_type(kind),
-                            Some(Value::Array(kinds)) => kinds.iter().filter_map(Value::as_str).any(matches_type),
-                            _ => true,
-                        };
-                        if !valid { return Err(format!("Invalid type for tool argument: {name}")); }
-                        if let Some(values) = property.get("enum").and_then(Value::as_array) {
-                            if !values.contains(value) {
-                                return Err(format!("Invalid enum value for tool argument: {name}"));
-                            }
-                        }
-                    } else if schema.get("additionalProperties") == Some(&Value::Bool(false)) {
-                        return Err(format!("Unexpected tool argument: {name}"));
-                    }
+        }
+        let properties = schema.get("properties").and_then(Value::as_object);
+        for (name, item) in object {
+            if let Some(property) = properties.and_then(|props| props.get(name)) {
+                validate_tool_schema(property, item, depth + 1, budget)?;
+            } else if schema.get("patternProperties").is_none() {
+                if let Some(additional) = schema.get("additionalProperties") {
+                    validate_tool_schema(additional, item, depth + 1, budget)?;
                 }
             }
+        }
+    }
+    if let Some(array) = value.as_array() {
+        check_count(array.len(), "minItems", "maxItems")?;
+        let prefix = schema.get("prefixItems").and_then(Value::as_array);
+        for (index, item) in array.iter().enumerate() {
+            if let Some(rule) = prefix.and_then(|rules| rules.get(index)) {
+                validate_tool_schema(rule, item, depth + 1, budget)?;
+            } else if let Some(items) = schema.get("items") {
+                if let Some(tuple) = items.as_array() {
+                    if let Some(rule) = tuple.get(index).or_else(|| schema.get("additionalItems")) {
+                        validate_tool_schema(rule, item, depth + 1, budget)?;
+                    }
+                } else {
+                    validate_tool_schema(items, item, depth + 1, budget)?;
+                }
+            }
+        }
+    }
+    if let Some(string) = value.as_str() {
+        check_count(string.chars().count(), "minLength", "maxLength")?;
+    }
+    if let Some(number) = value.as_f64() {
+        if schema.get("minimum").and_then(Value::as_f64).is_some_and(|min| number < min)
+            || schema.get("maximum").and_then(Value::as_f64).is_some_and(|max| number > max)
+            || schema.get("exclusiveMinimum").and_then(Value::as_f64).is_some_and(|min| number <= min)
+            || schema.get("exclusiveMaximum").and_then(Value::as_f64).is_some_and(|max| number >= max) {
+            return Err("Tool argument violates numeric bounds".into());
+        }
+    }
+    // Share the visit budget across every combinator branch. A failed branch
+    // must not hide budget exhaustion.
+    for keyword in ["allOf", "anyOf", "oneOf"] {
+        if let Some(rules) = schema.get(keyword).and_then(Value::as_array) {
+            let mut matches = 0usize;
+            for rule in rules {
+                if validate_tool_schema(rule, value, depth + 1, budget).is_ok() { matches += 1; }
+                if *budget == 0 || depth + 1 > 48 {
+                    return Err("Tool schema validation complexity limit exceeded".into());
+                }
+            }
+            let valid = match keyword {
+                "allOf" => matches == rules.len(), "anyOf" => matches > 0,
+                _ => matches == 1,
+            };
+            if !valid { return Err(format!("Tool argument violates {keyword}")); }
         }
     }
     Ok(())
@@ -663,6 +740,30 @@ fn take_sse_line(buffer: &mut Vec<u8>) -> Option<String> {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn recursive_tool_schema_validates_objects_arrays_and_combinators() {
+        let schema = json!({"type":"object","required":["entries"],"properties":{
+            "entries":{"type":"array","minItems":1,"maxItems":2,"items":{
+                "type":"object","required":["name","count"],"additionalProperties":false,
+                "properties":{"name":{"type":"string","minLength":1,"maxLength":4},
+                    "count":{"type":"integer","minimum":1,"maximum":10}}
+            }}
+        }});
+        let check = |value: Value| validate_tool_schema(&schema, &value, 0, &mut 100_000);
+        assert!(check(json!({"entries":[{"name":"abc","count":2}]})).is_ok());
+        for invalid in [
+            json!({"entries":[]}), json!({"entries":[{"name":"abc"}]}),
+            json!({"entries":[{"name":"abc","count":0}]}),
+            json!({"entries":[{"name":"abc","count":2,"extra":true}]}),
+            json!({"entries":[{"name":"abcdef","count":2}]}),
+        ] { assert!(check(invalid).is_err()); }
+        let alternatives = json!({"oneOf":[{"type":"integer"},{"type":"number"}]});
+        assert!(validate_tool_schema(&alternatives, &json!(1), 0, &mut 100).is_err());
+        assert!(validate_tool_schema(&alternatives, &json!(1.5), 0, &mut 100).is_ok());
+        assert!(validate_tool_schema(&schema, &json!({}), 0, &mut 0).is_err());
+        assert!(validate_tool_schema(&json!(true), &json!(null), 49, &mut 100).is_err());
+    }
 
     #[test]
     fn response_tools_validate_basic_schema_constraints() {
