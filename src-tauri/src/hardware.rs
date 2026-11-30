@@ -193,9 +193,11 @@ fn detect_gpus() -> Vec<GpuInfo> {
         gpus.push(GpuInfo { name: "Apple Silicon GPU".into(), vendor: "Apple".into(), vram_mb: None });
     }
 
-    // 2. On Windows, also inspect Win32_VideoController for AMD/Intel GPUs if none found yet
+    // NVIDIA's utility only reports NVIDIA adapters. Always enumerate Windows
+    // video controllers as well, including integrated GPUs on hybrid systems.
     #[cfg(target_os = "windows")]
-    if gpus.is_empty() {
+    {
+        let nvidia_detected = gpus.iter().any(|g| g.vendor.eq_ignore_ascii_case("nvidia"));
         let mut ps_cmd = Command::new("powershell");
         ps_cmd
             .args([
@@ -222,6 +224,9 @@ fn detect_gpus() -> Vec<GpuInfo> {
                     } else {
                         "Other"
                     };
+                    // Keep NVIDIA entries from nvidia-smi, which include VRAM,
+                    // rather than duplicate them with less informative WMI entries.
+                    if vendor == "NVIDIA" && nvidia_detected { continue; }
                     gpus.push(GpuInfo {
                         name: name.to_string(),
                         vendor: vendor.to_string(),
@@ -242,6 +247,9 @@ mod memory_tests {
     fn shared_memory_is_a_platform_hint_not_a_vram_limit() {
         let amd = GpuInfo { name: "AMD GPU".into(), vendor: "AMD".into(), vram_mb: None };
         assert!(likely_shared_memory("AMD Ryzen AI Max+ 392", &[amd.clone()], "linux", "x86_64"));
+        let nvidia = GpuInfo { name: "NVIDIA discrete GPU".into(), vendor: "NVIDIA".into(), vram_mb: Some(8192) };
+        assert!(likely_shared_memory("AMD Ryzen AI Max+ 392", &[nvidia.clone(), amd.clone()], "windows", "x86_64"));
+        assert!(!likely_shared_memory("AMD Ryzen AI Max+ 392", &[nvidia], "windows", "x86_64"));
         assert!(!likely_shared_memory("AMD Ryzen 5 2600", &[amd], "linux", "x86_64"));
         assert!(likely_shared_memory("Apple", &[], "macos", "aarch64"));
         assert!(!likely_shared_memory("Intel", &[], "macos", "x86_64"));
