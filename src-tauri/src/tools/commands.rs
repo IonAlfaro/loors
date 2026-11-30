@@ -2905,6 +2905,7 @@ mod windows_appcontainer {
         StagedReadTest,
         TransferReadTest,
         VerifySnapshot,
+        ExecuteSnapshot,
     }
 
     impl BrokerOperation {
@@ -2914,6 +2915,7 @@ mod windows_appcontainer {
                 Self::StagedReadTest => 2,
                 Self::TransferReadTest => 3,
                 Self::VerifySnapshot => 4,
+                Self::ExecuteSnapshot => 5,
             }, 0, 0]
         }
 
@@ -2923,19 +2925,20 @@ mod windows_appcontainer {
                 [b'L', b'O', b'O', b'R', 1, 2, 0, 0] => Ok(Self::StagedReadTest),
                 [b'L', b'O', b'O', b'R', 1, 3, 0, 0] => Ok(Self::TransferReadTest),
                 [b'L', b'O', b'O', b'R', 1, 4, 0, 0] => Ok(Self::VerifySnapshot),
+                [b'L', b'O', b'O', b'R', 1, 5, 0, 0] => Ok(Self::ExecuteSnapshot),
                 _ => Err(io::Error::new(io::ErrorKind::InvalidData, "Unknown broker request")),
             }
         }
 
         fn requires_manifest(self) -> bool {
-            matches!(self, Self::TransferReadTest | Self::VerifySnapshot)
+            matches!(self, Self::TransferReadTest | Self::VerifySnapshot | Self::ExecuteSnapshot)
         }
 
         fn run(self) -> io::Result<()> {
             match self {
                 Self::SelfTest => super::windows_appcontainer_self_test(),
                 Self::StagedReadTest => staged_read_test(),
-                Self::TransferReadTest | Self::VerifySnapshot => Err(io::Error::other("Missing transferred manifest")),
+                Self::TransferReadTest | Self::VerifySnapshot | Self::ExecuteSnapshot => Err(io::Error::other("Missing transferred manifest")),
             }
         }
     }
@@ -2980,6 +2983,74 @@ mod windows_appcontainer {
         Ok(())
     }
 
+    const MAX_SCRIPT_BYTES: usize = 8192;
+    const MAX_EXEC_REPLY: usize = 20 + 2 * CAPTURE_LIMIT;
+
+    fn isolated_script_line(script: &str) -> io::Result<String> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        if script.trim().is_empty() || script.len() > MAX_SCRIPT_BYTES || script.contains('\0') {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid isolated script"));
+        }
+        let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        Ok(format!("powershell.exe -NoProfile -NonInteractive -EncodedCommand {}", STANDARD.encode(bytes)))
+    }
+
+    fn execute_snapshot(snapshot: &super::broker_workspace::ApprovedSnapshot, script: &str) -> io::Result<CapturedOutput> {
+        let files = snapshot.files();
+        if files.is_empty() { return Err(io::Error::other("Empty execution snapshot")); }
+        let line = isolated_script_line(script)?;
+        // Never run the script in the trusted broker or a host shell.
+        // ContainedProcess verifies the AppContainer token and job membership
+        // before resuming the child and supplies an empty environment.
+        ContainedProcess::launch_with_staged_files(&native_powershell()?, &line, &files)?
+            .capture(std::time::Duration::from_secs(15))
+    }
+
+    fn encode_execution_reply(output: &CapturedOutput) -> io::Result<Vec<u8>> {
+        if output.stdout.len() > CAPTURE_LIMIT || output.stderr.len() > CAPTURE_LIMIT {
+            return Err(io::Error::other("Execution reply exceeds capture limit"));
+        }
+        let flags = u8::from(output.stdout_truncated) | (u8::from(output.stderr_truncated) << 1);
+        let mut reply = vec![b'L', b'O', b'R', b'X', 1, flags, 0, 0];
+        reply.extend_from_slice(&output.exit_code.to_le_bytes());
+        reply.extend_from_slice(&(output.stdout.len() as u32).to_le_bytes());
+        reply.extend_from_slice(&(output.stderr.len() as u32).to_le_bytes());
+        reply.extend_from_slice(&output.stdout);
+        reply.extend_from_slice(&output.stderr);
+        Ok(reply)
+    }
+
+    enum BrokerReply {
+        Diagnostic(bool),
+        Execution(super::AppContainerCommandResult),
+    }
+
+    fn decode_broker_reply(operation: BrokerOperation, reply: &[u8]) -> io::Result<BrokerReply> {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid broker response");
+        if reply == b"{\"version\":1,\"ok\":false}\n" { return Ok(BrokerReply::Diagnostic(false)); }
+        if operation != BrokerOperation::ExecuteSnapshot {
+            return if reply == b"{\"version\":1,\"ok\":true}\n" {
+                Ok(BrokerReply::Diagnostic(true))
+            } else { Err(invalid()) };
+        }
+        if reply.len() < 20 || reply.len() > MAX_EXEC_REPLY
+            || &reply[..5] != b"LORX\x01" || reply[5] & !3 != 0
+            || reply[6..8] != [0, 0] { return Err(invalid()); }
+        let code = u32::from_le_bytes(reply[8..12].try_into().map_err(|_| invalid())?);
+        let out = u32::from_le_bytes(reply[12..16].try_into().map_err(|_| invalid())?) as usize;
+        let err = u32::from_le_bytes(reply[16..20].try_into().map_err(|_| invalid())?) as usize;
+        if out > CAPTURE_LIMIT || err > CAPTURE_LIMIT || 20 + out + err != reply.len() {
+            return Err(invalid());
+        }
+        Ok(BrokerReply::Execution(super::AppContainerCommandResult {
+            exit_code: code,
+            stdout: reply[20..20+out].to_vec(),
+            stderr: reply[20+out..].to_vec(),
+            stdout_truncated: reply[5] & 1 != 0,
+            stderr_truncated: reply[5] & 2 != 0,
+        }))
+    }
+
     pub(super) fn run_pipe_diagnostic(nonce: &str, parent_pid: u32) -> i32 {
         use std::io::{Read, Write};
         use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
@@ -2999,7 +3070,7 @@ mod windows_appcontainer {
         let mut request = [0u8; REQUEST_BYTES];
         if pipe.read_exact(&mut request).is_err() { return 2; }
         let Ok(operation) = BrokerOperation::parse(request) else { return 2; };
-        let result = if operation.requires_manifest() {
+        let result: io::Result<Vec<u8>> = if operation.requires_manifest() {
             let mut length = [0u8; 4];
             if pipe.read_exact(&mut length).is_err() { return 2; }
             let length = u32::from_le_bytes(length) as usize;
@@ -3007,8 +3078,21 @@ mod windows_appcontainer {
             let mut manifest = vec![0u8; length];
             if pipe.read_exact(&mut manifest).is_err() { return 2; }
             super::broker_workspace::decode_wire(&manifest).and_then(|snapshot| {
+                if operation == BrokerOperation::ExecuteSnapshot {
+                    let mut size = [0u8; 4];
+                    pipe.read_exact(&mut size)?;
+                    let size = u32::from_le_bytes(size) as usize;
+                    if size == 0 || size > MAX_SCRIPT_BYTES {
+                        return Err(io::Error::other("Invalid execution script length"));
+                    }
+                    let mut script = vec![0u8; size];
+                    pipe.read_exact(&mut script)?;
+                    let script = std::str::from_utf8(&script)
+                        .map_err(|_| io::Error::other("Invalid execution script encoding"))?;
+                    return execute_snapshot(&snapshot, script).and_then(|output| encode_execution_reply(&output));
+                }
                 if operation == BrokerOperation::VerifySnapshot {
-                    return verify_staged_snapshot(&snapshot);
+                    return verify_staged_snapshot(&snapshot).map(|_| b"{\"version\":1,\"ok\":true}\n".to_vec());
                 }
                 // The original transport test remains fixture-only.
                 let files = snapshot.files();
@@ -3016,16 +3100,19 @@ mod windows_appcontainer {
                     || files[0].bytes != b"loors-staged-read-v1" {
                     return Err(io::Error::other("Unexpected transfer test fixture"));
                 }
-                staged_read_files(&files)
+                staged_read_files(&files).map(|_| b"{\"version\":1,\"ok\":true}\n".to_vec())
             })
         } else {
-            operation.run()
+            operation.run().map(|_| b"{\"version\":1,\"ok\":true}\n".to_vec())
         };
-        let (status, response): (i32, &[u8]) = match result {
-            Ok(()) => (0, b"{\"version\":1,\"ok\":true}\n"),
-            Err(_) => (1, b"{\"version\":1,\"ok\":false}\n"),
+        let (status, response) = match result {
+            Ok(response) => (0, response),
+            Err(_) => (1, b"{\"version\":1,\"ok\":false}\n".to_vec()),
         };
-        if pipe.write_all(response).is_err() { return 1; }
+        // Length-prefix all responses, including diagnostics; binary stdout
+        // and stderr may contain newlines, NULs or arbitrary byte values.
+        if pipe.write_all(&(response.len() as u32).to_le_bytes())
+            .and_then(|_| pipe.write_all(&response)).is_err() { return 1; }
         // Keep the connection alive until the supervisor has verified our PID
         // and consumed the frame. The supervisor's job enforces its deadline.
         let mut ack = [0u8; 1];
@@ -3168,12 +3255,12 @@ mod windows_appcontainer {
     }
 
     pub(super) async fn supervise_fixed_broker(cancelled: &std::sync::atomic::AtomicBool) -> io::Result<()> {
-        supervise_broker_operation(BrokerOperation::SelfTest, None, cancelled).await
+        supervise_broker_operation(BrokerOperation::SelfTest, None, None, cancelled).await.map(|_| ())
     }
 
     #[allow(dead_code)]
     pub(super) async fn supervise_staged_read(cancelled: &std::sync::atomic::AtomicBool) -> io::Result<()> {
-        supervise_broker_operation(BrokerOperation::StagedReadTest, None, cancelled).await
+        supervise_broker_operation(BrokerOperation::StagedReadTest, None, None, cancelled).await.map(|_| ())
     }
 
     #[allow(dead_code)]
@@ -3181,18 +3268,39 @@ mod windows_appcontainer {
         let files = [super::broker_workspace::ApprovedFile {
             relative: "fixture.txt", bytes: b"loors-staged-read-v1",
         }];
-        supervise_broker_operation(BrokerOperation::TransferReadTest, Some(&files), cancelled).await
+        supervise_broker_operation(BrokerOperation::TransferReadTest, Some(&files), None, cancelled).await.map(|_| ())
     }
 
     pub(super) async fn supervise_approved_snapshot(
         snapshot: &super::broker_workspace::ApprovedSnapshot,
         cancelled: &std::sync::atomic::AtomicBool) -> io::Result<()> {
         let files = snapshot.files();
-        supervise_broker_operation(BrokerOperation::VerifySnapshot, Some(&files), cancelled).await
+        supervise_broker_operation(BrokerOperation::VerifySnapshot, Some(&files), None, cancelled).await.map(|_| ())
+    }
+
+    pub(super) async fn supervise_snapshot_execution(
+        snapshot: &super::broker_workspace::ApprovedSnapshot, script: &str,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> io::Result<super::AppContainerCommandResult> {
+        let files = snapshot.files();
+        match supervise_broker_operation(BrokerOperation::ExecuteSnapshot, Some(&files), Some(script), cancelled).await? {
+            BrokerReply::Execution(output) => Ok(output),
+            _ => Err(io::Error::other("Missing isolated execution result")),
+        }
     }
 
     fn broker_request(operation: BrokerOperation, files: Option<&[super::broker_workspace::ApprovedFile<'_>]>)
         -> io::Result<Vec<u8>> {
+        broker_request_with_script(operation, files, None)
+    }
+
+    fn broker_request_with_script(operation: BrokerOperation,
+        files: Option<&[super::broker_workspace::ApprovedFile<'_>]>, script: Option<&str>)
+        -> io::Result<Vec<u8>> {
+        if (operation == BrokerOperation::ExecuteSnapshot) != script.is_some() {
+            return Err(io::Error::other("Script does not match broker operation"));
+        }
+        if let Some(script) = script { isolated_script_line(script)?; }
         if operation.requires_manifest() != files.is_some() {
             return Err(io::Error::other("Broker manifest does not match operation"));
         }
@@ -3203,25 +3311,29 @@ mod windows_appcontainer {
             request.extend_from_slice(&(manifest.len() as u32).to_le_bytes());
             request.extend_from_slice(&manifest);
         }
+        if let Some(script) = script {
+            request.extend_from_slice(&(script.len() as u32).to_le_bytes());
+            request.extend_from_slice(script.as_bytes());
+        }
         Ok(request)
     }
 
     async fn supervise_broker_operation(operation: BrokerOperation,
-        files: Option<&[super::broker_workspace::ApprovedFile<'_>]>,
-        cancelled: &std::sync::atomic::AtomicBool) -> io::Result<()> {
+        files: Option<&[super::broker_workspace::ApprovedFile<'_>]>, script: Option<&str>,
+        cancelled: &std::sync::atomic::AtomicBool) -> io::Result<BrokerReply> {
         use std::sync::atomic::Ordering;
         use std::time::{Duration, Instant};
         use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING};
         use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
         use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, PeekNamedPipe};
         use windows_sys::Win32::System::Threading::{GetExitCodeProcess, GetProcessId};
-        const MAX_RESPONSE: usize = 256;
+        let max_response = if operation == BrokerOperation::ExecuteSnapshot { MAX_EXEC_REPLY } else { 256 };
         let start = Instant::now();
         if cancelled.load(Ordering::Acquire) {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "AppContainer broker cancelled"));
         }
         // Validate and serialize before starting a broker process.
-        let request = broker_request(operation, files)?;
+        let request = broker_request_with_script(operation, files, script)?;
         let mut nonce = [0u8; 16];
         getrandom::fill(&mut nonce).map_err(|_| io::Error::other("Cannot generate diagnostic pipe identity"))?;
         let (job, process, pipe) = launch_pipe_broker(&hex::encode(nonce))?;
@@ -3231,6 +3343,7 @@ mod windows_appcontainer {
         let mut connected = false;
         let mut acknowledged = false;
         let mut response = Vec::new();
+        let mut decoded = None;
         // Both the pipe and job are non-inheritable. The broker owns its
         // independent client connection, not a handle inherited at launch.
         let result = loop {
@@ -3285,24 +3398,33 @@ mod windows_appcontainer {
                 if unsafe { PeekNamedPipe(pipe.as_raw_handle(), null_mut(), 0, null_mut(), &mut available, null_mut()) } == 0 {
                     break Err(io::Error::last_os_error());
                 }
-                if available as usize > MAX_RESPONSE.saturating_sub(response.len()) {
-                    break Err(io::Error::new(io::ErrorKind::InvalidData, "Oversized diagnostic frame"));
+                if available as usize > (max_response + 4).saturating_sub(response.len()) {
+                    break Err(io::Error::new(io::ErrorKind::InvalidData, "Oversized broker frame"));
                 }
                 if available != 0 {
-                    let mut buffer = [0u8; MAX_RESPONSE];
+                    let mut buffer = [0u8; 8192];
+                    let wanted = available.min(buffer.len() as u32);
                     let mut read = 0u32;
-                    if unsafe { ReadFile(pipe.as_raw_handle(), buffer.as_mut_ptr(), available, &mut read, null_mut()) } == 0 {
+                    if unsafe { ReadFile(pipe.as_raw_handle(), buffer.as_mut_ptr(), wanted, &mut read, null_mut()) } == 0 {
                         break Err(io::Error::last_os_error());
                     }
-                    if read == 0 || read > available {
-                        break Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid diagnostic pipe read"));
+                    if read == 0 || read > wanted {
+                        break Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid broker pipe read"));
                     }
                     response.extend_from_slice(&buffer[..read as usize]);
                 }
-                if response.contains(&b'\n') {
-                    if response != b"{\"version\":1,\"ok\":true}\n" && response != b"{\"version\":1,\"ok\":false}\n" {
-                        break Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid diagnostic frame"));
+                let complete = if response.len() >= 4 {
+                    let length = u32::from_le_bytes(response[..4].try_into().unwrap()) as usize;
+                    if length == 0 || length > max_response || response.len() > length + 4 {
+                        break Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid broker frame length"));
                     }
+                    response.len() == length + 4
+                } else { false };
+                if complete {
+                    decoded = match decode_broker_reply(operation, &response[4..]) {
+                        Ok(reply) => Some(reply),
+                        Err(error) => break Err(error),
+                    };
                     let mut written = 0u32;
                     if unsafe { WriteFile(pipe.as_raw_handle(), [0x06u8].as_ptr(), 1, &mut written, null_mut()) } == 0
                         || written != 1 {
@@ -3317,7 +3439,12 @@ mod windows_appcontainer {
                 if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } == 0 {
                     break Err(io::Error::last_os_error());
                 }
-                break super::validate_broker_diagnostic_response(i32::try_from(code).ok(), &response);
+                break match (code, decoded.take()) {
+                    (0, Some(reply @ BrokerReply::Diagnostic(true))) |
+                    (0, Some(reply @ BrokerReply::Execution(_))) => Ok(reply),
+                    (1, Some(BrokerReply::Diagnostic(false))) => Err(io::Error::other("AppContainer broker operation failed")),
+                    _ => Err(io::Error::new(io::ErrorKind::InvalidData, "Broker exit status does not match reply")),
+                };
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         };
@@ -4190,7 +4317,7 @@ mod windows_appcontainer {
 
         #[test]
         fn typed_broker_frames_reject_unknown_version_operation_and_flags() {
-            for op in [BrokerOperation::SelfTest, BrokerOperation::StagedReadTest, BrokerOperation::TransferReadTest, BrokerOperation::VerifySnapshot] {
+            for op in [BrokerOperation::SelfTest, BrokerOperation::StagedReadTest, BrokerOperation::TransferReadTest, BrokerOperation::VerifySnapshot, BrokerOperation::ExecuteSnapshot] {
                 assert_eq!(BrokerOperation::parse(op.frame()).unwrap(), op);
             }
             let valid = BrokerOperation::SelfTest.frame();
@@ -4405,6 +4532,16 @@ pub(crate) async fn supervise_appcontainer_diagnostic(
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> std::io::Result<()> {
     windows_appcontainer::supervise_fixed_broker(cancelled).await
+}
+
+#[cfg(windows)]
+#[derive(Debug)]
+pub(crate) struct AppContainerCommandResult {
+    pub(crate) exit_code: u32,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
+    pub(crate) stdout_truncated: bool,
+    pub(crate) stderr_truncated: bool,
 }
 
 // Trusted backend entry point only, deliberately not a Tauri command.
