@@ -274,6 +274,7 @@ pub struct RuntimeMemorySample {
     pub memory_retry_used: bool,
     pub mtp_enabled: bool,
     pub moe_offload_mode: &'static str,
+    pub moe_requested_cpu_layers: Option<u64>,
     pub last_speculative: Option<SpeculativeSample>,
     pub speculative_totals: SpeculativeTotals,
     pub generation_totals: GenerationTotals,
@@ -414,6 +415,7 @@ struct ActiveRuntime {
     // transient memory retry. The actual config is still used for rollback.
     retry_original: Option<ModelLoadConfig>,
     moe_offload: MoeOffload,
+    moe_requested_cpu_layers: Option<u64>,
     mtp_enabled: bool,
     slots: Option<u32>,
     shared_context: Option<Arc<Semaphore>>,
@@ -872,6 +874,10 @@ impl LlamaCppManager {
                     "Requested CPU expert offload unavailable for this model or runtime"
                 })?
         };
+        let moe_requested_cpu_layers = if cpu_moe_retry == MoeOffload::None { Some(0) } else {
+            moe_args.windows(2).find(|pair| pair[0] == "--n-cpu-moe")
+                .and_then(|pair| pair[1].parse::<u64>().ok())
+        };
         let mut guard = self.active.lock().await;
         check_load_cancel(cancel)?;
         let target_name = short_model_name(&config.model_path);
@@ -1160,6 +1166,7 @@ impl LlamaCppManager {
             prompt_counts: PromptCountCache::default(),
             retry_original: None,
             moe_offload: cpu_moe_retry,
+            moe_requested_cpu_layers,
             mtp_enabled: *mtp_attempted,
             memory_history: RuntimeMemoryHistory::default(),
         });
@@ -1208,6 +1215,7 @@ impl LlamaCppManager {
                             memory_retry_used: runtime.retry_original.is_some() || runtime.moe_offload != MoeOffload::None,
                             mtp_enabled: runtime.mtp_enabled,
                             moe_offload_mode: runtime.moe_offload.label(),
+                            moe_requested_cpu_layers: runtime.moe_requested_cpu_layers,
                             last_speculative: runtime.memory_history.last_speculative.clone(),
                             speculative_totals: runtime.memory_history.speculative_totals.clone(),
                             generation_totals: runtime.memory_history.generation_totals.clone(),
@@ -2547,6 +2555,7 @@ mod tests {
             prompt_counts: PromptCountCache::default(),
             retry_original: None,
             moe_offload: MoeOffload::None,
+            moe_requested_cpu_layers: Some(0),
             mtp_enabled: false,
             memory_history: RuntimeMemoryHistory::default(),
         });
@@ -2595,6 +2604,7 @@ mod tests {
             prompt_counts: PromptCountCache::default(),
             retry_original: None,
             moe_offload: MoeOffload::None,
+            moe_requested_cpu_layers: Some(0),
             mtp_enabled: false,
             memory_history: RuntimeMemoryHistory::default(),
         });
@@ -2644,6 +2654,7 @@ mod tests {
             prompt_counts: PromptCountCache::default(),
             retry_original: None,
             moe_offload: MoeOffload::None,
+            moe_requested_cpu_layers: Some(0),
             mtp_enabled: false,
             memory_history: RuntimeMemoryHistory::default(),
         });
