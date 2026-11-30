@@ -846,6 +846,7 @@ pub(crate) fn isolated_dispatch_allowed(name: &str) -> bool {
     (cfg!(any(target_os = "linux", target_os = "macos"))
         && matches!(name, "run_cmd" | "debug_crash" | "differential_test"))
         || (cfg!(target_os = "linux") && matches!(name, "read_file" | "write_file" | "list_files" | "find_files" | "grep_search" | "edit_file" | "delete_file"))
+        || (cfg!(windows) && matches!(name, "read_file" | "list_files" | "find_files" | "grep_search"))
 }
 
 fn enforce_isolated_dispatch(name: &str) -> Result<(), String> {
@@ -866,7 +867,10 @@ fn isolated_dispatch_rejects_alternative_host_tools() {
     assert!(!isolated_dispatch_allowed("run_isolated_cmd"));
     assert_eq!(isolated_dispatch_allowed("debug_crash"), cfg!(any(target_os = "linux", target_os = "macos")));
     assert_eq!(isolated_dispatch_allowed("differential_test"), cfg!(any(target_os = "linux", target_os = "macos")));
-    assert_eq!(isolated_dispatch_allowed("read_file"), cfg!(target_os = "linux"));
+    assert_eq!(isolated_dispatch_allowed("read_file"), cfg!(any(target_os = "linux", windows)));
+    for name in ["list_files", "find_files", "grep_search"] {
+        assert_eq!(isolated_dispatch_allowed(name), cfg!(any(target_os = "linux", windows)));
+    }
     assert_eq!(isolated_dispatch_allowed("write_file"), cfg!(target_os = "linux"));
     assert_eq!(isolated_dispatch_allowed("edit_file"), cfg!(target_os = "linux"));
     assert_eq!(isolated_dispatch_allowed("delete_file"), cfg!(target_os = "linux"));
@@ -933,7 +937,7 @@ async fn execute_file_tool(workspace: &str, name: &str, args: &Value) -> ToolRes
                 .get("recursive")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             if commands::isolated_tools_required() {
                 return match workspace_root(workspace).and_then(|root| isolated_list_paths(&root, Path::new(rel), recursive, if recursive { 250 } else { 200 })) {
                     Ok((names, partial)) => ToolResult::success(isolated_listing_output(names, partial)),
@@ -974,7 +978,7 @@ async fn execute_file_tool(workspace: &str, name: &str, args: &Value) -> ToolRes
                 return ToolResult::failed("Falta el parámetro obligatorio 'pattern'.");
             };
             let needle = pattern.to_lowercase();
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             if commands::isolated_tools_required() {
                 return match workspace_root(workspace).and_then(|root| isolated_list_paths(&root, Path::new("."), true, 1500)) {
                     Ok((names, partial)) => {
@@ -1010,7 +1014,7 @@ async fn execute_file_tool(workspace: &str, name: &str, args: &Value) -> ToolRes
                 return ToolResult::failed("Falta el parámetro obligatorio 'pattern'.");
             };
             let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             if commands::isolated_tools_required() {
                 let root = match workspace_root(workspace) {
                     Ok(root) => root,
@@ -1201,6 +1205,16 @@ async fn execute_file_tool(workspace: &str, name: &str, args: &Value) -> ToolRes
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn isolated_list_paths(root: &Path, requested: &Path, recursive: bool, limit: usize) -> Result<(Vec<String>, bool), String> {
+    commands::windows_readonly_list(root, requested, recursive, limit)
+}
+
+#[cfg(windows)]
+pub(crate) fn isolated_read_text_with_limit(root: &Path, requested: &Path, limit: u64) -> Result<String, String> {
+    commands::windows_readonly_text(root, requested, limit)
+}
+
 // All descendants are reopened relative to the workspace descriptor, never
 // relative to a process current directory or a previously listed absolute path.
 #[cfg(target_os = "linux")]
@@ -1268,7 +1282,7 @@ pub(crate) fn isolated_list_paths(root: &Path, requested: &Path, recursive: bool
     Ok((names, partial))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn isolated_listing_output(mut names: Vec<String>, partial: bool) -> String {
     if partial { names.push("[Partial listing: traversal limit or inaccessible entries]".into()); }
     names.join("\n")
@@ -1295,7 +1309,7 @@ fn isolated_listing_skips_symlinks_and_hardlinks() {
 }
 
 // Read the already-open descriptor. No second path lookup by a document parser.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn isolated_read_text(root: &Path, requested: &Path) -> Result<String, String> {
     isolated_read_text_with_limit(root, requested, docs::MAX_FILE_SIZE)
 }
@@ -1343,7 +1357,7 @@ pub(crate) fn isolated_read_text_with_limit(root: &Path, requested: &Path, limit
     Ok(text)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn isolated_grep(root: &Path, requested: &Path, pattern: &str) -> Result<String, String> {
     const MAX_FILES: usize = 256;
     const MAX_ATTEMPTED_BYTES: u64 = 32 * 1024 * 1024;
@@ -1689,9 +1703,9 @@ async fn read_file_result(workspace: &str, args: &Value) -> Result<String, Strin
     let candidate = Path::new(rel);
     let root = workspace_root(workspace)?.canonicalize().map_err(|e| e.to_string())?;
     let content = if commands::isolated_tools_required() {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         { isolated_read_text(&root, candidate)? }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         { return Err("Secure direct file reads are unavailable on this platform; use an isolated shell".into()); }
     } else {
     let path = if candidate.is_absolute() {

@@ -1248,6 +1248,7 @@ async fn run_agent_turn(
     attachments: Option<Vec<String>>,
     turn_id: Option<String>,
     retry_message_id: Option<String>,
+    locale: Option<String>,
 ) -> Result<AgentSession, String> {
     let is_cloud = inference::cloud::is_cloud_model(&session.model_path);
     if !is_cloud && engine.is_running() {
@@ -1313,6 +1314,7 @@ async fn run_agent_turn(
         override_ctx,
         attachments.unwrap_or_default(),
         retry_message_id,
+        locale.as_deref() == Some("es"),
         move |ev| {
             if let Ok(mut payload) = serde_json::to_value(ev) {
                 if let Some(object) = payload.as_object_mut() {

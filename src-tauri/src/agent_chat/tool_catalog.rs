@@ -6,6 +6,7 @@ pub(super) const INSTRUCTIONS: &str = "\nSome tools are loaded on demand. Use th
 
 const INITIAL_TOOLS: &[&str] = &[
     "list_files",
+    "find_files",
     "read_file",
     "grep_search",
     "edit_file",

@@ -1362,6 +1362,7 @@ export function AgentWorkspaceView() {
         attachments: attachmentsToSend,
         turnId,
         retryMessageId: retryMessage?.id ?? null,
+        locale,
       });
       discardBufferedTokens.current(id);
       completedTurns.current.set(id, updated);

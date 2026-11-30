@@ -3320,6 +3320,112 @@ mod broker_workspace {
         source::open_checked(path, true)
     }
 
+    // Native read-only operations use the same manifest and handle checks
+    // as the AppContainer broker. No script is interpreted or executed.
+    #[cfg(windows)]
+    fn readonly_root(project: &Path) -> io::Result<std::path::PathBuf> {
+        use std::path::{Component, Prefix};
+        let root = super::authorize_workspace(project).map_err(|_| invalid())?;
+        super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
+        if !matches!(root.components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_))) {
+            return Err(invalid());
+        }
+        Ok(root)
+    }
+
+    #[cfg(windows)]
+    fn readonly_relative(requested: &Path, allow_root: bool) -> io::Result<String> {
+        use std::path::Component;
+        let mut parts = Vec::new();
+        for part in requested.components() {
+            match part {
+                Component::CurDir => (),
+                Component::Normal(name) => parts.push(name.to_str().ok_or_else(invalid)?),
+                _ => return Err(invalid()),
+            }
+        }
+        let relative = parts.join("/");
+        if relative.is_empty() && allow_root { return Ok(relative); }
+        validate_path(&relative)?;
+        Ok(relative)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn readonly_text(project: &Path, requested: &Path, limit: u64) -> io::Result<String> {
+        use std::io::Read;
+        let root = readonly_root(project)?;
+        let relative = readonly_relative(requested, false)?;
+        let mut handles = vec![open_native_directory(&root)?];
+        let mut target = root.clone();
+        let mut parts = relative.split('/').peekable();
+        while let Some(part) = parts.next() {
+            target.push(part);
+            if parts.peek().is_some() { handles.push(source::open_checked(&target, true)?); }
+        }
+        let file = source::open_checked(&target, false)?;
+        let limit = limit.min(MAX_FILE_BYTES as u64);
+        if file.metadata()?.len() > limit { return Err(invalid()); }
+        let mut bytes = Vec::new();
+        file.take(limit + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limit || bytes.contains(&0) { return Err(invalid()); }
+        String::from_utf8(bytes).map_err(|_| invalid())
+    }
+
+    #[cfg(windows)]
+    pub(super) fn readonly_list(project: &Path, requested: &Path, recursive: bool, limit: usize)
+        -> io::Result<(Vec<String>, bool)> {
+        let root = readonly_root(project)?;
+        let relative = readonly_relative(requested, true)?;
+        let mut handles = vec![open_native_directory(&root)?];
+        let mut directory = root.clone();
+        if !relative.is_empty() {
+            for part in relative.split('/') {
+                directory.push(part);
+                handles.push(source::open_checked(&directory, true)?);
+            }
+        }
+        fn walk(directory: &Path, prefix: &str, relative: &str, recursive: bool, depth: usize,
+            limit: usize, scanned: &mut usize, names: &mut Vec<String>, partial: &mut bool) -> io::Result<()> {
+            let pinned = source::open_checked(directory, true)?;
+            for entry in std::fs::read_dir(directory)? {
+                if *scanned >= 8192 || names.len() >= limit { *partial = true; break; }
+                *scanned += 1;
+                let entry = match entry { Ok(entry) => entry, Err(_) => { *partial = true; continue; } };
+                let filename = entry.file_name();
+                let Some(name) = filename.to_str() else { *partial = true; continue; };
+                let full = if relative.is_empty() { name.to_owned() } else { format!("{relative}/{name}") };
+                if validate_path(&full).is_err() { continue; }
+                let display = if prefix.is_empty() { name.to_owned() } else { format!("{prefix}/{name}") };
+                let target = directory.join(name);
+                let kind = match entry.file_type() { Ok(kind) => kind, Err(_) => { *partial = true; continue; } };
+                if kind.is_symlink() { continue; }
+                if kind.is_dir() {
+                    let Ok(_child) = source::open_checked(&target, true) else { *partial = true; continue; };
+                    if recursive {
+                        if super::super::IGNORED_DIRS.iter().any(|ignored| name.eq_ignore_ascii_case(ignored)) { continue; }
+                        if depth >= 8 { *partial = true; continue; }
+                        if walk(&target, &display, &full, recursive, depth + 1, limit, scanned, names, partial).is_err() {
+                            *partial = true;
+                        }
+                    } else { names.push(format!("{display}/")); }
+                } else if kind.is_file() {
+                    // Verify the exact opened path and reject hard links.
+                    if source::open_checked(&target, false).is_ok() { names.push(display); }
+                    else { *partial = true; }
+                }
+            }
+            source::verify_handle(&pinned, directory, true)?;
+            Ok(())
+        }
+        let mut names = Vec::new();
+        let mut scanned = 0;
+        let mut partial = false;
+        walk(&directory, "", &relative, recursive, 0, limit.min(1500), &mut scanned, &mut names, &mut partial)?;
+        names.sort();
+        Ok((names, partial))
+    }
+
     // Only the fixed application recovery directory is created. Keep the
     // verified ancestors open until journaling and the file write finish.
     #[cfg(windows)]
@@ -3738,6 +3844,27 @@ mod broker_workspace {
             assert!(prepare_authorized_snapshot(root.path(), &names, &cancelled, |_, _| {
                 panic!("pre-cancelled operation must not request approval")
             }).is_err());
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn native_readonly_tools_never_follow_links_or_secret_paths() {
+            let outer = tempfile::tempdir().unwrap();
+            let root = outer.path().join("project");
+            std::fs::create_dir_all(root.join("output")).unwrap();
+            std::fs::write(root.join("output/published.log"), b"published").unwrap();
+            std::fs::write(root.join(".env"), b"secret").unwrap();
+            let outside = outer.path().join("external.txt");
+            std::fs::write(&outside, b"external").unwrap();
+            std::fs::hard_link(&outside, root.join("alias.txt")).unwrap();
+            assert_eq!(readonly_text(&root, Path::new("output/published.log"), 1024).unwrap(), "published");
+            assert!(readonly_text(&root, Path::new("output/published.log"), 2).is_err());
+            for path in [".env", "alias.txt", "../external.txt", "output/../.env"] {
+                assert!(readonly_text(&root, Path::new(path), 1024).is_err(), "{path}");
+            }
+            let (names, _) = readonly_list(&root, Path::new("."), true, 250).unwrap();
+            assert_eq!(names, vec!["output/published.log".to_owned()]);
+            assert!(readonly_list(&root, Path::new(".."), true, 250).is_err());
         }
 
         #[cfg(windows)]
@@ -8696,6 +8823,16 @@ impl PendingAppContainerLifecycle {
         let change = self.changes.remove(index);
         broker_workspace::apply_grouped_lifecycle(&self.project, &self.pinned_root, &recovery, &self.original, &change, group)
     }
+}
+
+#[cfg(windows)]
+pub(super) fn windows_readonly_text(root: &std::path::Path, path: &std::path::Path, limit: u64) -> Result<String, String> {
+    broker_workspace::readonly_text(root, path, limit).map_err(|_| "Cannot securely read the requested workspace file".into())
+}
+
+#[cfg(windows)]
+pub(super) fn windows_readonly_list(root: &std::path::Path, path: &std::path::Path, recursive: bool, limit: usize) -> Result<(Vec<String>, bool), String> {
+    broker_workspace::readonly_list(root, path, recursive, limit).map_err(|_| "Cannot securely list the requested workspace directory".into())
 }
 
 #[cfg(windows)]
