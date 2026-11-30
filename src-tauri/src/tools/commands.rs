@@ -1336,6 +1336,51 @@ mod windows_appcontainer {
     }
 }
 
+// Fixed, one-shot diagnostic for a future dedicated broker process.
+// No caller-controlled executable, command line, environment or workspace.
+// This is not a general command execution entry point.
+#[cfg(windows)]
+pub(crate) fn windows_appcontainer_self_test() -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStringExt;
+    use std::time::Duration;
+
+    // Resolve the native system directory without trusting PATH, COMSPEC or
+    // SystemRoot from the caller's environment.
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
+    }
+    let mut buffer = vec![0u16; 32768];
+    let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
+    if len == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if len as usize >= buffer.len() {
+        return Err(std::io::Error::other("Invalid Windows system directory"));
+    }
+    let system = std::path::PathBuf::from(std::ffi::OsString::from_wide(&buffer[..len as usize]));
+    let cmd = system.join("cmd.exe");
+    let child = windows_appcontainer::ContainedProcess::launch_in_private_workspace(
+        &cmd, r#"cmd.exe /d /c "echo loors-stdout&echo loors-stderr 1>&2&exit 37""#,
+    )?;
+    let output = child.capture(Duration::from_secs(15))?;
+    if output.exit_code != 37
+        || output.stdout_truncated || output.stderr_truncated
+        || String::from_utf8_lossy(&output.stdout).trim() != "loors-stdout"
+        || String::from_utf8_lossy(&output.stderr).trim() != "loors-stderr"
+    {
+        return Err(std::io::Error::other("AppContainer diagnostic output did not match"));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requires a Windows user profile with AppContainer support"]
+fn windows_broker_fixed_diagnostic_succeeds() {
+    windows_appcontainer_self_test().expect("AppContainer broker diagnostic");
+}
+
 // The owned, non-inheritable handle terminates the assigned process tree on drop.
 #[cfg(windows)]
 pub(super) struct WindowsJob(std::os::windows::io::OwnedHandle);
