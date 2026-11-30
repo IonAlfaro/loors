@@ -792,8 +792,8 @@ impl LlamaCppManager {
         cmd.args(gpu_args);
         if allow_mtp && capabilities.mtp && config.mmproj_path.is_none()
             && slots.map_or(true, |n| n == 1)
-            && super::gguf_metadata::read_metadata(Path::new(&model_file)).is_some_and(|m|
-                matches!(m.architecture.as_str(), "qwen35" | "qwen35moe") && m.nextn_predict_layers.is_some()) {
+            && super::gguf_metadata::read_metadata(Path::new(&model_file))
+                .is_some_and(|m| mtp_eligible(&capabilities, &m, slots, false)) {
             cmd.args(["--spec-type", "draft-mtp"]);
             *mtp_attempted = true;
             emit_load_progress("starting", &target_name, Some(10), "Enabling native MTP speculative decoding");
@@ -1615,6 +1615,15 @@ struct RuntimeCapabilities {
     mtp: bool,
 }
 
+// Keep eligibility independent of process startup so incompatible combinations
+// can be tested without a llama-server executable.
+fn mtp_eligible(caps: &RuntimeCapabilities, metadata: &super::gguf_metadata::GgufMetadata,
+    slots: Option<u32>, multimodal: bool) -> bool {
+    caps.mtp && !multimodal && slots.map_or(true, |n| n == 1)
+        && matches!(metadata.architecture.as_str(), "qwen35" | "qwen35moe")
+        && metadata.nextn_predict_layers.is_some_and(|n| n > 0)
+}
+
 fn parse_runtime_capabilities(help: &str) -> RuntimeCapabilities {
     let mut caps = RuntimeCapabilities::default();
     let mut gpu_option = false;
@@ -1798,6 +1807,31 @@ mod tests {
         let alias = parse_runtime_capabilities("--gpu-layers N  auto or all\n--fit [on|off]");
         assert!(alias.auto_gpu_layers && alias.fit);
         assert_eq!(gpu_layer_args(8, &unrelated).unwrap(), vec!["--n-gpu-layers", "8"]);
+    }
+
+    #[test]
+    fn mtp_eligibility_rejects_unsupported_model_and_parallel_modes() {
+        let caps = parse_runtime_capabilities("--spec-type TYPE [none,draft-mtp]");
+        let mut model = super::super::gguf_metadata::GgufMetadata {
+            architecture: "qwen35".into(),
+            nextn_predict_layers: Some(1),
+            ..Default::default()
+        };
+        assert!(mtp_eligible(&caps, &model, None, false));
+        assert!(mtp_eligible(&caps, &model, Some(1), false));
+        assert!(!mtp_eligible(&caps, &model, Some(0), false));
+        assert!(!mtp_eligible(&caps, &model, Some(2), false));
+        assert!(!mtp_eligible(&caps, &model, None, true));
+        assert!(!mtp_eligible(&RuntimeCapabilities::default(), &model, None, false));
+        model.architecture = "qwen35moe".into();
+        assert!(mtp_eligible(&caps, &model, None, false));
+        model.nextn_predict_layers = None;
+        assert!(!mtp_eligible(&caps, &model, None, false));
+        model.nextn_predict_layers = Some(0);
+        assert!(!mtp_eligible(&caps, &model, None, false));
+        model.nextn_predict_layers = Some(1);
+        model.architecture = "llama".into();
+        assert!(!mtp_eligible(&caps, &model, None, false));
     }
 
     #[test]
