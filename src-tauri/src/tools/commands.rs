@@ -956,9 +956,17 @@ pub async fn execute_command(workspace: &str, args: &Value) -> String {
 }
 
 pub(crate) async fn bounded_output(cmd: &mut Command, seconds: u64) -> std::io::Result<std::process::Output> {
+    bounded_output_with_input(cmd, seconds, None).await
+}
+
+pub(crate) async fn bounded_output_with_input(cmd: &mut Command, seconds: u64, input: Option<&[u8]>) -> std::io::Result<std::process::Output> {
+    use tokio::io::AsyncWriteExt;
+    if input.is_some_and(|bytes| bytes.len() > 4 * 1024 * 1024) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Command input exceeds 4 MiB"));
+    }
     #[cfg(target_os = "linux")]
     let _scope = LinuxScopeGuard::for_command(cmd);
-    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped())
+    cmd.stdin(if input.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() }).stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
     cmd.process_group(0);
@@ -972,9 +980,17 @@ pub(crate) async fn bounded_output(cmd: &mut Command, seconds: u64) -> std::io::
     let mut group = ProcessGroupGuard(child.id());
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
-    let (status, stdout, stderr) = tokio::time::timeout(
+    let stdin = child.stdin.take();
+    let send_input = async move {
+        if let (Some(mut stdin), Some(bytes)) = (stdin, input) {
+            stdin.write_all(bytes).await?;
+            stdin.shutdown().await?;
+        }
+        Ok::<(), std::io::Error>(())
+    };
+    let (status, stdout, stderr, ()) = tokio::time::timeout(
         std::time::Duration::from_secs(seconds),
-        async { tokio::try_join!(child.wait(), bounded_read(stdout, 1_048_576), bounded_read(stderr, 1_048_576)) }
+        async { tokio::try_join!(child.wait(), bounded_read(stdout, 1_048_576), bounded_read(stderr, 1_048_576), send_input) }
     ).await.map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "Command timed out"))??;
     #[cfg(unix)]
     { group.0 = None; }
