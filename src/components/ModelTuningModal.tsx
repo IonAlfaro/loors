@@ -48,6 +48,7 @@ interface RuntimeMemorySample {
   pid: number;
   residentBytes: number;
   virtualBytes: number;
+  macosPhysicalFootprintBytes?: number | null;
   amdGpuMemory?: { vramBytes: number | null; gttBytes: number | null } | null;
   nvidiaGpuMemory?: { gpuUuid: string; usedBytes: number | null }[];
   windowsGpuMemory?: WindowsGpuMemory[];
@@ -58,6 +59,7 @@ interface RuntimeMemorySample {
     sampleCount: number;
     residentBytes: number;
     virtualBytes: number;
+    macosPhysicalFootprintBytes?: number | null;
     amdVramBytes: number | null;
     amdGttBytes: number | null;
     nvidiaBytesByUuid: Record<string, number>;
@@ -424,6 +426,12 @@ export function ModelTuningModal() {
                 {" "}{L("Resident process memory, sampled periodically (5 seconds between probes); not dedicated GPU memory or total system usage.", "Memoria residente del proceso, medida periódicamente (5 segundos entre consultas); no equivale a VRAM dedicada ni al consumo total del sistema.")}
               </p>
             )}
+            {runtimeMemory?.modelPath === activePath && runtimeMemory.macosPhysicalFootprintBytes != null && (
+              <p className="context-hint">
+                <strong>{L("macOS physical footprint", "Huella física de macOS")}: {(runtimeMemory.macosPhysicalFootprintBytes / 1073741824).toFixed(2)} GiB.</strong>
+                {" "}{L("Memory charged to the runtime by macOS, not a separate Metal-only counter. Do not add to resident memory.", "Memoria atribuida al runtime por macOS, no un contador exclusivo de Metal. No se suma a la memoria residente.")}
+              </p>
+            )}
             {runtimeMemory?.modelPath === activePath && runtimeMemory.memoryRetryUsed && (
               <p className="context-hint">
                 {L("GPU memory recovery is active. Runtime microbatch: ", "Recuperación de memoria GPU activa. Microbatch del runtime: ")}
@@ -469,6 +477,7 @@ export function ModelTuningModal() {
                 <strong>{L("Observed peaks since runtime startup", "Picos observados desde el inicio del runtime")}</strong>
                 <div>{L("Resident memory", "Memoria residente")}: {(runtimeMemory.peaks.residentBytes / 1073741824).toFixed(2)} GiB
                   {" · "}{L("Virtual address space", "Espacio virtual")}: {(runtimeMemory.peaks.virtualBytes / 1073741824).toFixed(2)} GiB</div>
+                {runtimeMemory.peaks.macosPhysicalFootprintBytes != null && <div>{L("macOS physical footprint", "Huella física de macOS")}: {(runtimeMemory.peaks.macosPhysicalFootprintBytes / 1073741824).toFixed(2)} GiB</div>}
                 {runtimeMemory.peaks.amdVramBytes != null && <div>AMD VRAM: {(runtimeMemory.peaks.amdVramBytes / 1073741824).toFixed(2)} GiB</div>}
                 {runtimeMemory.peaks.amdGttBytes != null && <div>AMD GTT: {(runtimeMemory.peaks.amdGttBytes / 1073741824).toFixed(2)} GiB</div>}
                 {Object.entries(runtimeMemory.peaks.nvidiaBytesByUuid).map(([uuid, bytes]) => (

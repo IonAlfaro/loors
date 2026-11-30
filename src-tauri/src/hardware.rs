@@ -214,6 +214,27 @@ fn metal_recommended_working_set_mb() -> Option<u64> {
     })
 }
 
+/// Darwin's per-process physical footprint is a unified-memory accounting
+/// metric, not a Metal-only allocation counter. No task port or elevated
+/// privileges are requested; unavailable measurements stay unknown.
+pub(crate) fn macos_process_footprint(pid: u32) -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        let pid = i32::try_from(pid).ok().filter(|&pid| pid > 0)?;
+        let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v0>::zeroed();
+        // SAFETY: RUSAGE_INFO_V0 writes the matching rusage_info_v0 layout;
+        // the buffer is writable, aligned and initialized only on success.
+        let result = unsafe {
+            libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V0, usage.as_mut_ptr().cast())
+        };
+        if result != 0 { return None; }
+        let usage = unsafe { usage.assume_init() };
+        Some(usage.ri_phys_footprint)
+    }
+    #[cfg(not(target_os = "macos"))]
+    { let _ = pid; None }
+}
+
 fn likely_shared_memory(cpu: &str, gpus: &[GpuInfo], os: &str, arch: &str) -> bool {
     if os == "macos" && arch == "aarch64" { return true; }
     let cpu = cpu.to_ascii_lowercase();

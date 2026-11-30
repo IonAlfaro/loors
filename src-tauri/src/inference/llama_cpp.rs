@@ -265,6 +265,7 @@ pub struct RuntimeMemorySample {
     pub pid: u32,
     pub resident_bytes: u64,
     pub virtual_bytes: u64,
+    pub macos_physical_footprint_bytes: Option<u64>,
     pub amd_gpu_memory: Option<crate::hardware::AmdProcessMemory>,
     pub nvidia_gpu_memory: Vec<crate::hardware::NvidiaProcessMemory>,
     pub windows_gpu_memory: Vec<crate::hardware::WindowsGpuProcessMemory>,
@@ -280,6 +281,7 @@ pub struct RuntimeMemoryPeaks {
     pub sample_count: u64,
     pub resident_bytes: u64,
     pub virtual_bytes: u64,
+    pub macos_physical_footprint_bytes: Option<u64>,
     pub amd_vram_bytes: Option<u64>,
     pub amd_gtt_bytes: Option<u64>,
     pub nvidia_bytes_by_uuid: BTreeMap<String, u64>,
@@ -288,12 +290,13 @@ pub struct RuntimeMemoryPeaks {
 
 impl RuntimeMemoryPeaks {
     fn observe(&mut self, resident: u64, virtual_bytes: u64,
-        amd: Option<&crate::hardware::AmdProcessMemory>,
+        macos_footprint: Option<u64>, amd: Option<&crate::hardware::AmdProcessMemory>,
         nvidia: &[crate::hardware::NvidiaProcessMemory],
         windows: &[crate::hardware::WindowsGpuProcessMemory]) {
         self.sample_count = self.sample_count.saturating_add(1);
         self.resident_bytes = self.resident_bytes.max(resident);
         self.virtual_bytes = self.virtual_bytes.max(virtual_bytes);
+        self.macos_physical_footprint_bytes = self.macos_physical_footprint_bytes.max(macos_footprint);
         if let Some(amd) = amd {
             self.amd_vram_bytes = self.amd_vram_bytes.max(amd.vram_bytes);
             self.amd_gtt_bytes = self.amd_gtt_bytes.max(amd.gtt_bytes);
@@ -1020,7 +1023,8 @@ impl LlamaCppManager {
                 drop(active);
                 let measured = tokio::task::spawn_blocking(move || {
                     let memory = sample_process_memory(pid)?;
-                    Some((memory, crate::hardware::amd_process_memory(pid),
+                    Some((memory, crate::hardware::macos_process_footprint(pid),
+                        crate::hardware::amd_process_memory(pid),
                         crate::hardware::nvidia_process_memory(pid),
                         crate::hardware::windows_gpu_process_memory(pid)))
                 }).await.ok().flatten();
@@ -1030,12 +1034,12 @@ impl LlamaCppManager {
                     let Some(runtime) = guard.as_mut() else { break; };
                     if !Arc::ptr_eq(&runtime.identity, &identity) || runtime.child.id() != Some(pid)
                         || !matches!(runtime.child.try_wait(), Ok(None)) { break; }
-                    if let Some(((resident_bytes, virtual_bytes), amd_gpu_memory, nvidia_gpu_memory, windows_gpu_memory)) = measured {
+                    if let Some(((resident_bytes, virtual_bytes), macos_physical_footprint_bytes, amd_gpu_memory, nvidia_gpu_memory, windows_gpu_memory)) = measured {
                         runtime.memory_history.peaks.observe(resident_bytes, virtual_bytes,
-                            amd_gpu_memory.as_ref(), &nvidia_gpu_memory, &windows_gpu_memory);
+                            macos_physical_footprint_bytes, amd_gpu_memory.as_ref(), &nvidia_gpu_memory, &windows_gpu_memory);
                         runtime.memory_history.latest = Some((tokio::time::Instant::now(), RuntimeMemorySample {
                             model_path: runtime.config.model_path.clone(), pid, resident_bytes,
-                            virtual_bytes, amd_gpu_memory, nvidia_gpu_memory, windows_gpu_memory,
+                            virtual_bytes, macos_physical_footprint_bytes, amd_gpu_memory, nvidia_gpu_memory, windows_gpu_memory,
                             context_size: runtime.config.context_size,
                             effective_ubatch_size: runtime.config.ubatch_size,
                             memory_retry_used: runtime.retry_original.is_some(),
@@ -1976,14 +1980,15 @@ mod tests {
         let win = |dedicated, shared| crate::hardware::WindowsGpuProcessMemory {
             adapter_id: "luid_0x0_0x1_phys_0".into(), dedicated_bytes: dedicated, shared_bytes: shared,
         };
-        peaks.observe(100, 200, Some(&amd), &[gpu(Some(80))], &[win(Some(90), Some(5))]);
-        peaks.observe(90, 300, None, &[gpu(None)], &[win(None, Some(10))]);
-        peaks.observe(120, 250, Some(&crate::hardware::AmdProcessMemory {
+        peaks.observe(100, 200, Some(250), Some(&amd), &[gpu(Some(80))], &[win(Some(90), Some(5))]);
+        peaks.observe(90, 300, None, None, &[gpu(None)], &[win(None, Some(10))]);
+        peaks.observe(120, 250, Some(200), Some(&crate::hardware::AmdProcessMemory {
             vram_bytes: Some(10), gtt_bytes: Some(40),
         }), &[gpu(Some(60))], &[]);
         assert_eq!(peaks.sample_count, 3);
         assert_eq!(peaks.resident_bytes, 120);
         assert_eq!(peaks.virtual_bytes, 300);
+        assert_eq!(peaks.macos_physical_footprint_bytes, Some(250));
         assert_eq!(peaks.amd_vram_bytes, Some(20));
         assert_eq!(peaks.amd_gtt_bytes, Some(40));
         assert_eq!(peaks.nvidia_bytes_by_uuid.get("GPU-test"), Some(&80));
@@ -1991,6 +1996,14 @@ mod tests {
         assert_eq!(windows.dedicated_bytes, Some(90));
         assert_eq!(windows.shared_bytes, Some(10));
         assert_eq!(RuntimeMemoryHistory::default().peaks.sample_count, 0);
+    }
+
+    #[test]
+    fn macos_footprint_handles_invalid_pid() {
+        assert!(crate::hardware::macos_process_footprint(u32::MAX).is_none());
+        assert!(crate::hardware::macos_process_footprint(0).is_none());
+        #[cfg(target_os = "macos")]
+        assert!(crate::hardware::macos_process_footprint(std::process::id()).is_some_and(|bytes| bytes > 0));
     }
 
     #[test]
