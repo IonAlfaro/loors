@@ -42,6 +42,8 @@ interface ModelMemoryEstimate {
   kvBytesPerToken: number | null;
   hybridAttentionKvBytesPerToken?: number | null;
   recurrentBytesPerSequence?: number | null;
+  recurrentSequenceReserve?: number | null;
+  recurrentReservedBytes?: number | null;
   contextLimit: number | null;
   hostKvContextBudget?: number | null;
   autoContextSize: number;
@@ -180,8 +182,12 @@ export function ModelTuningModal() {
     ? memory.kvBytesPerToken * maxModelCtx / 1073741824 : null;
   const hybridAttentionKvGb = memory?.hybridAttentionKvBytesPerToken != null
     ? memory.hybridAttentionKvBytesPerToken * maxModelCtx / 1073741824 : null;
+  const recurrentReservedGb = memory?.recurrentReservedBytes != null
+    ? memory.recurrentReservedBytes / 1073741824 : null;
+  const estimatedCacheGb = estimatedKvGb ?? (hybridAttentionKvGb != null && recurrentReservedGb != null
+    ? hybridAttentionKvGb + recurrentReservedGb : null);
   const weightsPct = totalRamGb && weightsGb != null ? Math.min(100, weightsGb / totalRamGb * 100) : 0;
-  const kvPct = totalRamGb && estimatedKvGb != null ? Math.min(100 - weightsPct, estimatedKvGb / totalRamGb * 100) : 0;
+  const kvPct = totalRamGb && estimatedCacheGb != null ? Math.min(100 - weightsPct, estimatedCacheGb / totalRamGb * 100) : 0;
   const vForcedFa = profile.cacheTypeV !== "f16";
 
   const handleSave = async (reload: boolean) => {
@@ -359,13 +365,18 @@ export function ModelTuningModal() {
             </div>
             <p className="context-hint">{L("Estimated storage only, compared with total system RAM. Excludes runtime buffers and GPU allocation limits.", "Solo almacenamiento estimado, comparado con la RAM total. No incluye buffers de ejecución ni límites de asignación GPU.")}</p>
             {hybridAttentionKvGb != null && (
-              <p className="context-hint">{L("Hybrid model: only full-attention KV is estimated. Recurrent state is additional and excluded from the memory bar and automatic context budget.", "Modelo híbrido: solo se estima la KV de atención completa. El estado recurrente es adicional y se excluye de la barra y del presupuesto automático de contexto.")}</p>
+              <p className="context-hint">{recurrentReservedGb != null
+                ? L("Hybrid model: the memory bar and context estimate include attention KV and reserved base recurrent state.", "Modelo híbrido: la barra y la estimación de contexto incluyen KV de atención y la reserva del estado recurrente base.")
+                : L("Hybrid model: only full-attention KV is estimated. Recurrent state is unknown, so the combined cache estimate is unavailable.", "Modelo híbrido: solo se estima la KV de atención completa. Se desconoce el estado recurrente, por lo que no hay estimación conjunta de caché.")}</p>
             )}
             {memory?.recurrentBytesPerSequence != null && (
               <p className="context-hint">
                 {L("Base recurrent state (F32) per sequence: ", "Estado recurrente base (F32) por secuencia: ")}
                 {(memory.recurrentBytesPerSequence / 1048576).toFixed(1)} MiB.
-                {" "}{L("Additional sequences and rollback snapshots may increase consumption. Not included in automatic context sizing.", "Las secuencias adicionales y las copias para restauración pueden aumentar el consumo. No se incluye en el cálculo automático de contexto.")}
+                {memory.recurrentSequenceReserve != null && recurrentReservedGb != null && (
+                  <>{" "}{L("Reserved for", "Reserva para")} {memory.recurrentSequenceReserve} {L("sequences", "secuencias")}: {(recurrentReservedGb * 1024).toFixed(1)} MiB.</>
+                )}
+                {" "}{L("Actual runtime slots and rollback snapshots may increase consumption.", "Las secuencias reales del runtime y las copias para restauración pueden aumentar el consumo.")}
               </p>
             )}
             {hostContextEstimate != null && (

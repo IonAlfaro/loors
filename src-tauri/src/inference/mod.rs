@@ -668,6 +668,10 @@ pub struct ModelMemoryEstimate {
     pub kv_bytes_per_token: Option<u64>,
     pub hybrid_attention_kv_bytes_per_token: Option<u64>,
     pub recurrent_bytes_per_sequence: Option<u64>,
+    /// Reserve both supported agent slots, even for a single-sequence profile,
+    /// so the recommendation remains stable when switching execution modes.
+    pub recurrent_sequence_reserve: Option<u32>,
+    pub recurrent_reserved_bytes: Option<u64>,
     pub context_limit: Option<u32>,
     /// Conservative KV capacity based on total host RAM, not GPU allocation.
     /// Some(0) means even the minimum aligned context does not fit this budget.
@@ -685,6 +689,14 @@ fn host_kv_context_budget(total_ram: u64, weights: u64, per_token: u64) -> Optio
     Some(if aligned < 512 { 0 } else { aligned as u32 })
 }
 
+const HYBRID_SEQUENCE_RESERVE: u32 = 2;
+
+fn hybrid_host_kv_context_budget(
+    total_ram: u64, weights: u64, attention_per_token: u64, recurrent_reserved: u64,
+) -> Option<u32> {
+    host_kv_context_budget(total_ram, weights.checked_add(recurrent_reserved)?, attention_per_token)
+}
+
 pub fn estimate_model_memory(model_path: &str, cache_k: &str, cache_v: &str) -> ModelMemoryEstimate {
     let mut sys = sysinfo::System::new();
     sys.refresh_memory();
@@ -699,9 +711,18 @@ pub fn estimate_model_memory(model_path: &str, cache_k: &str, cache_v: &str) -> 
     let hybrid_attention_kv_bytes_per_token = metadata.as_ref()
         .and_then(|m| m.hybrid_attention_kv_bytes_per_token(cache_k, cache_v));
     let recurrent_bytes_per_sequence = metadata.as_ref().and_then(|m| m.recurrent_bytes_per_sequence);
+    let recurrent_reserved_bytes = recurrent_bytes_per_sequence
+        .and_then(|bytes| bytes.checked_mul(u64::from(HYBRID_SEQUENCE_RESERVE)));
+    let recurrent_sequence_reserve = recurrent_reserved_bytes.map(|_| HYBRID_SEQUENCE_RESERVE);
     let host_kv_context_budget = if total_ram_bytes == 0 { None } else {
         weight_bytes.zip(kv_bytes_per_token)
             .and_then(|(weights, per_token)| host_kv_context_budget(total_ram_bytes, weights, per_token))
+            .or_else(|| {
+                let weights = weight_bytes?;
+                let per_token = hybrid_attention_kv_bytes_per_token?;
+                let recurrent = recurrent_reserved_bytes?;
+                hybrid_host_kv_context_budget(total_ram_bytes, weights, per_token, recurrent)
+            })
     };
     let mut auto_context_size = 8192;
     if let Some(weights) = weight_bytes {
@@ -720,7 +741,7 @@ pub fn estimate_model_memory(model_path: &str, cache_k: &str, cache_v: &str) -> 
     if let Some(limit) = context_limit {
         auto_context_size = auto_context_size.min(limit);
     }
-    ModelMemoryEstimate { weight_bytes, kv_bytes_per_token, hybrid_attention_kv_bytes_per_token, recurrent_bytes_per_sequence, context_limit, host_kv_context_budget, auto_context_size }
+    ModelMemoryEstimate { weight_bytes, kv_bytes_per_token, hybrid_attention_kv_bytes_per_token, recurrent_bytes_per_sequence, recurrent_sequence_reserve, recurrent_reserved_bytes, context_limit, host_kv_context_budget, auto_context_size }
 }
 
 fn compute_auto_context_size_for_cache(model_path: &str, cache_k: &str, cache_v: &str) -> u32 {
@@ -763,6 +784,18 @@ fn take_sse_line(buffer: &mut Vec<u8>) -> Option<String> {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn hybrid_context_budget_accounts_for_fixed_recurrent_state() {
+        let gib = 1024 * 1024 * 1024u64;
+        let without = host_kv_context_budget(16 * gib, 8 * gib, 32768).unwrap();
+        let with = hybrid_host_kv_context_budget(16 * gib, 8 * gib, 32768, gib).unwrap();
+        assert!(with < without);
+        assert_eq!(with % 256, 0);
+        assert_eq!(hybrid_host_kv_context_budget(16 * gib, 8 * gib, 32768, 2 * gib), Some(0));
+        assert_eq!(hybrid_host_kv_context_budget(u64::MAX, u64::MAX, 32768, 1), None);
+        assert_eq!(HYBRID_SEQUENCE_RESERVE, 2);
+    }
 
     #[test]
     fn host_kv_budget_reports_insufficient_capacity_without_faking_a_minimum() {
