@@ -52,6 +52,8 @@ interface RuntimeMemorySample {
   nvidiaGpuMemory?: { gpuUuid: string; usedBytes: number | null }[];
   windowsGpuMemory?: WindowsGpuMemory[];
   contextSize: number;
+  effectiveUbatchSize?: number;
+  memoryRetryUsed?: boolean;
   peaks?: {
     sampleCount: number;
     residentBytes: number;
@@ -420,6 +422,13 @@ export function ModelTuningModal() {
                 {" · "}{L("Loaded context", "Contexto cargado")}: {runtimeMemory.contextSize.toLocaleString()}
                 {" · "}{L("Virtual address space", "Espacio virtual")}: {(runtimeMemory.virtualBytes / 1073741824).toFixed(2)} GiB.
                 {" "}{L("Resident process memory, sampled periodically (5 seconds between probes); not dedicated GPU memory or total system usage.", "Memoria residente del proceso, medida periódicamente (5 segundos entre consultas); no equivale a VRAM dedicada ni al consumo total del sistema.")}
+              </p>
+            )}
+            {runtimeMemory?.modelPath === activePath && runtimeMemory.memoryRetryUsed && (
+              <p className="context-hint">
+                {L("GPU memory recovery is active. Runtime microbatch: ", "Recuperación de memoria GPU activa. Microbatch del runtime: ")}
+                {runtimeMemory.effectiveUbatchSize?.toLocaleString()}.
+                {" "}{L("Your saved tuning profile is unchanged.", "Tu perfil de configuración guardado no se ha modificado.")}
               </p>
             )}
             {runtimeMemory?.modelPath === activePath && runtimeMemory.amdGpuMemory && (

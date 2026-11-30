@@ -105,6 +105,7 @@ impl BoundedStderrLine {
 struct StartupDiagnostics {
     tail: Vec<String>,
     gpu_memory_failure: bool,
+    explicit_gpu_oom: bool,
     host_memory_failure: bool,
     allocation_failure: bool,
 }
@@ -124,11 +125,16 @@ impl StartupDiagnostics {
             let explicit_gpu = !explicit_host && ["cuda", "vulkan", "metal", "hip", "rocm", "gpu", "device memory", "device_memory"]
                 .iter().any(|marker| lower.contains(marker));
             self.gpu_memory_failure |= explicit_gpu;
+            self.explicit_gpu_oom |= oom && explicit_gpu;
             self.host_memory_failure |= explicit_host;
             self.allocation_failure |= !explicit_gpu && !explicit_host;
         }
         if self.tail.len() >= MAX_STDERR_TAIL { self.tail.remove(0); }
         self.tail.push(line);
+    }
+
+    fn retryable_gpu_oom(&self) -> bool {
+        self.explicit_gpu_oom && !self.host_memory_failure
     }
 
     fn hint(&self) -> &'static str {
@@ -263,6 +269,8 @@ pub struct RuntimeMemorySample {
     pub nvidia_gpu_memory: Vec<crate::hardware::NvidiaProcessMemory>,
     pub windows_gpu_memory: Vec<crate::hardware::WindowsGpuProcessMemory>,
     pub context_size: u32,
+    pub effective_ubatch_size: u32,
+    pub memory_retry_used: bool,
     pub peaks: RuntimeMemoryPeaks,
 }
 
@@ -336,6 +344,9 @@ fn sample_process_memory(pid: u32) -> Option<(u64, u64)> {
 struct ActiveRuntime {
     identity: Arc<()>,
     config: ModelLoadConfig,
+    // Preserve the requested configuration for lease matching after a
+    // transient memory retry. The actual config is still used for rollback.
+    retry_original: Option<ModelLoadConfig>,
     slots: Option<u32>,
     shared_context: Option<Arc<Semaphore>>,
     port: u16,
@@ -548,9 +559,10 @@ impl LlamaCppManager {
         check_load_cancel(cancel)?;
         let previous = self.active.lock().await.as_mut().and_then(|current| {
             matches!(current.child.try_wait(), Ok(None))
-                .then(|| (current.config.clone(), current.slots))
+                .then(|| (current.config.clone(), current.slots, current.retry_original.clone()))
         });
-        let error = match self.load_runtime(config, slots, cancel).await {
+        let mut gpu_oom = false;
+        let mut error = match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom).await {
             Ok(port) => return Ok(port),
             Err(error) => error,
         };
@@ -562,13 +574,38 @@ impl LlamaCppManager {
         if self.active_model().await.is_some() {
             return Err(error);
         }
-        let Some((previous_config, previous_slots)) = previous else {
+        if let Some(retry) = memory_retry_config(&config, gpu_oom) {
+            check_load_cancel(cancel)?;
+            emit_load_progress("starting", &short_model_name(&config.model_path), Some(10),
+                format!("GPU memory exhausted. Retrying once with microbatch {} instead of {}.",
+                    retry.ubatch_size, config.ubatch_size));
+            let mut ignored = false;
+            match self.load_runtime(retry, slots, cancel, &mut ignored).await {
+                Ok(port) => {
+                    if let Some(runtime) = self.active.lock().await.as_mut() {
+                        runtime.retry_original = Some(config);
+                    }
+                    return Ok(port);
+                }
+                Err(retry_error) => {
+                    if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
+                        return Err("__CANCELLED__".into());
+                    }
+                    error = format!("{error}\nReduced-microbatch retry failed: {retry_error}");
+                }
+            }
+        }
+        let Some((previous_config, previous_slots, previous_original)) = previous else {
             return Err(error);
         };
         check_load_cancel(cancel)?;
         // Attempt recovery once only; don't recurse into replace_runtime.
-        match self.load_runtime(previous_config, previous_slots, cancel).await {
+        let mut ignored = false;
+        match self.load_runtime(previous_config, previous_slots, cancel, &mut ignored).await {
             Ok(_) => {
+                if let Some(runtime) = self.active.lock().await.as_mut() {
+                    runtime.retry_original = previous_original;
+                }
                 check_load_cancel(cancel)?;
                 Err(format!("{error}\nPrevious model restored."))
             }
@@ -643,7 +680,7 @@ impl LlamaCppManager {
         let _admission = wait_or_cancel(self.admission.lock(), cancel).await?;
         let shared = wait_or_cancel(self.leases.read(), cancel).await?;
         let compatible_port = self.active.lock().await.as_mut().and_then(|current| {
-            (current.config == config
+            ((current.config == config || current.retry_original.as_ref() == Some(&config))
                 && current.slots == slots
                 && matches!(current.child.try_wait(), Ok(None)))
             .then_some(current.port)
@@ -666,7 +703,9 @@ impl LlamaCppManager {
         config: ModelLoadConfig,
         slots: Option<u32>,
         cancel: Option<&Arc<AtomicBool>>,
+        gpu_oom: &mut bool,
     ) -> Result<u16, String> {
+        *gpu_oom = false;
         check_load_cancel(cancel)?;
         let client = local_client()?;
         let extra_args = validated_extra_args(&config.extra_args)?;
@@ -878,8 +917,11 @@ impl LlamaCppManager {
             if let Ok(Some(status)) = child.try_wait() {
                 progress_gate.close();
                 finish_startup_diagnostics(&mut stderr_reader).await;
-                let (clean_tail, hint) = stderr_tail.lock()
-                    .map(|b| (b.report(), b.hint())).unwrap_or_default();
+                let (clean_tail, hint, retryable) = stderr_tail.lock()
+                    .map(|b| (b.report(), b.hint(), b.retryable_gpu_oom())).unwrap_or_default();
+                // Only a terminated process with explicit GPU OOM evidence
+                // is eligible. A health timeout alone never triggers a retry.
+                *gpu_oom = retryable && !status.success();
                 emit_load_progress(
                     "error",
                     &target_name,
@@ -954,6 +996,7 @@ impl LlamaCppManager {
             child,
             _model_file_locks: model_file_locks,
             prompt_counts: PromptCountCache::default(),
+            retry_original: None,
             memory_history: RuntimeMemoryHistory::default(),
         });
         self.monitor_memory(identity.clone());
@@ -996,6 +1039,8 @@ impl LlamaCppManager {
                             model_path: runtime.config.model_path.clone(), pid, resident_bytes,
                             virtual_bytes, amd_gpu_memory, nvidia_gpu_memory, windows_gpu_memory,
                             context_size: runtime.config.context_size,
+                            effective_ubatch_size: runtime.config.ubatch_size,
+                            memory_retry_used: runtime.retry_original.is_some(),
                             peaks: runtime.memory_history.peaks.clone(),
                         }));
                     } else {
@@ -1553,6 +1598,19 @@ fn parse_runtime_capabilities(help: &str) -> RuntimeCapabilities {
     }
 }
 
+// Automatic GPU mode may recover from a failed default-sized compute
+// buffer allocation. Never change context, quantization, GPU layers, or a
+// non-default batch setting; never persist the reduced microbatch.
+fn memory_retry_config(config: &ModelLoadConfig, explicit_gpu_oom: bool) -> Option<ModelLoadConfig> {
+    if !explicit_gpu_oom || config.gpu_layers != super::GPU_LAYERS_AUTO
+        || config.batch_size != 2048 || config.ubatch_size != 512 {
+        return None;
+    }
+    let mut retry = config.clone();
+    retry.ubatch_size = 128;
+    Some(retry)
+}
+
 fn gpu_layer_args(layers: i32, caps: &RuntimeCapabilities) -> Result<Vec<String>, String> {
     let value = match layers {
         super::GPU_LAYERS_AUTO if caps.auto_gpu_layers && caps.fit => "auto".to_owned(),
@@ -1629,6 +1687,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn memory_retry_only_reduces_default_microbatch_in_auto_gpu_mode() {
+        let (config, _) = crate::inference::resolve_load_config_from_profile(
+            "unused".into(), "test.gguf",
+            crate::inference::ModelTuningProfile::default(), Some(8192), None,
+        );
+        assert!(memory_retry_config(&config, false).is_none());
+        let retry = memory_retry_config(&config, true).unwrap();
+        assert_eq!(retry.ubatch_size, 128);
+        let mut expected = config.clone();
+        expected.ubatch_size = 128;
+        assert!(retry == expected);
+        assert!(memory_retry_config(&retry, true).is_none());
+        let mut manual = config;
+        manual.gpu_layers = -1;
+        assert!(memory_retry_config(&manual, true).is_none());
+        manual.gpu_layers = super::super::GPU_LAYERS_AUTO;
+        manual.ubatch_size = 256;
+        assert!(memory_retry_config(&manual, true).is_none());
+    }
+
+    #[test]
     fn gpu_layer_modes_preserve_explicit_settings_and_legacy_compatibility() {
         let caps = parse_runtime_capabilities("-ngl, --n-gpu-layers N  exact number, 'auto', or 'all'\n-fit, --fit [on|off]\n--kv-unified");
         assert!(caps.unified_context);
@@ -1681,12 +1760,16 @@ mod tests {
         diagnostics.record("ggml_cuda: CUDA error: out of memory".into());
         for _ in 0..MAX_STDERR_TAIL + 2 { diagnostics.record("other log".into()); }
         assert!(diagnostics.gpu_memory_failure);
+        assert!(diagnostics.retryable_gpu_oom());
         assert!(diagnostics.hint().contains("GPU memory"));
         assert!(!diagnostics.report().contains("ggml_cuda"));
         let mut host = StartupDiagnostics::default();
         host.record("VK_ERROR_OUT_OF_HOST_MEMORY".into());
         assert!(host.host_memory_failure);
         assert!(!host.gpu_memory_failure);
+        assert!(!host.retryable_gpu_oom());
+        diagnostics.record("VK_ERROR_OUT_OF_HOST_MEMORY".into());
+        assert!(!diagnostics.retryable_gpu_oom());
         let mut unknown = StartupDiagnostics::default();
         unknown.record("failed to allocate buffer".into());
         assert!(unknown.allocation_failure);
@@ -1982,6 +2065,7 @@ mod tests {
             identity: identity.clone(), config, slots: None, shared_context: None,
             port: 12345, child, _model_file_locks: Vec::new(),
             prompt_counts: PromptCountCache::default(),
+            retry_original: None,
             memory_history: RuntimeMemoryHistory::default(),
         });
         manager.monitor_runtime(Arc::new(()));
@@ -2027,6 +2111,7 @@ mod tests {
             identity: Arc::new(()), config: previous, slots: Some(1), shared_context: None,
             port: 12345, child, _model_file_locks: Vec::new(),
             prompt_counts: PromptCountCache::default(),
+            retry_original: None,
             memory_history: RuntimeMemoryHistory::default(),
         });
         let cancel = Arc::new(AtomicBool::new(true));
@@ -2073,6 +2158,7 @@ mod tests {
             child,
             _model_file_locks: Vec::new(),
             prompt_counts: PromptCountCache::default(),
+            retry_original: None,
             memory_history: RuntimeMemoryHistory::default(),
         });
 
