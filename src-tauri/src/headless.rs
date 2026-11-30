@@ -452,6 +452,7 @@ pub async fn dispatch_rpc(
             let model_path = get_str(&args, &["path", "modelPath", "model_path"]);
             let _operation = crate::MODEL_FILE_OPERATIONS.try_write()
                 .map_err(|_| "Cannot delete a model while downloads or deletions are in progress".to_string())?;
+            let _filesystem_operations = crate::models::lock_model_operations(true)?;
             let targets = crate::local_model_delete_targets(&model_path)?;
             state.engine.llama.shutdown().await;
             state.emit_event(

@@ -943,6 +943,7 @@ async fn delete_local_model(
 ) -> Result<(), String> {
     let _operation = MODEL_FILE_OPERATIONS.try_write()
         .map_err(|_| "No se puede eliminar un modelo mientras hay descargas u otras eliminaciones activas.".to_string())?;
+    let _filesystem_operations = models::lock_model_operations(true)?;
     let targets = local_model_delete_targets(&path)?;
     engine.llama.shutdown().await;
     let _ = app.emit(

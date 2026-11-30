@@ -239,6 +239,41 @@ pub fn models_dir() -> PathBuf {
         .join("models")
 }
 
+// Keep lock files on disk: removing a locked inode would let a new process
+// create another file under the same name and bypass the lock.
+fn open_model_lock(path: &std::path::Path, exclusive: bool) -> Result<fs::File, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => return Err("Refusing non-regular model lock file".into()),
+        Ok(_) => {},
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+        Err(e) => return Err(format!("Cannot inspect model lock: {e}")),
+    }
+    let file = fs::OpenOptions::new()
+        .read(true).write(true).create(true).truncate(false)
+        .open(path).map_err(|e| format!("Cannot open model lock: {e}"))?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("Refusing non-regular model lock handle".into());
+    }
+    let result = if exclusive { file.try_lock() } else { file.try_lock_shared() };
+    match result {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => Err("Another Loors process is using this model lock".into()),
+        Err(fs::TryLockError::Error(e)) => Err(format!("Cannot lock model files: {e}")),
+    }
+}
+
+pub(crate) fn lock_model_operations(exclusive: bool) -> Result<fs::File, String> {
+    let root = models_dir();
+    fs::create_dir_all(&root).map_err(|e| format!("Cannot create model directory: {e}"))?;
+    open_model_lock(&root.join(".gguf-operations.lock"), exclusive)
+}
+
+fn lock_model_transfer(repo_id: &str, filename: &str) -> Result<fs::File, String> {
+    let key = ModelDownloadManager::key(repo_id, filename);
+    let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
+    open_model_lock(&models_dir().join(format!(".gguf-transfer-{digest}.lock")), true)
+}
+
 fn hf_destination(repo_id: &str, filename: &str) -> Result<PathBuf, String> {
     fn valid_component(s: &str) -> bool {
         !s.is_empty() && s != "." && s != ".."
@@ -504,6 +539,8 @@ where
         .map_err(|_| "Cannot download a model while deletion is in progress".to_string())?;
     hf_destination(repo_id, filename)?;
     let _reservation = TransferReservation::acquire(repo_id, filename)?;
+    let _filesystem_operations = lock_model_operations(false)?;
+    let _filesystem_transfer = lock_model_transfer(repo_id, filename)?;
     let metadata = tokio::select! {
         result = async {
             let revision = match requested_revision {
@@ -1071,6 +1108,22 @@ where
 #[cfg(test)]
 mod split_gguf_tests {
     use super::*;
+
+    #[test]
+    fn model_file_locks_exclude_writers_and_release_on_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model.lock");
+        let reader = open_model_lock(&path, false).unwrap();
+        let second_reader = open_model_lock(&path, false).unwrap();
+        assert!(open_model_lock(&path, true).is_err());
+        drop(reader);
+        drop(second_reader);
+        let writer = open_model_lock(&path, true).unwrap();
+        assert!(open_model_lock(&path, false).is_err());
+        assert!(open_model_lock(&path, true).is_err());
+        drop(writer);
+        assert!(open_model_lock(&path, true).is_ok());
+    }
 
     #[test]
     fn resume_requires_exact_remaining_range() {
