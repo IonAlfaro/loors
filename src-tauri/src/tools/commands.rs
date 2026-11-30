@@ -340,6 +340,49 @@ impl Drop for ProcessGroupGuard {
     }
 }
 
+// The owned, non-inheritable handle terminates the assigned process tree on drop.
+#[cfg(windows)]
+pub(super) struct WindowsJob(std::os::windows::io::OwnedHandle);
+
+#[cfg(windows)]
+impl WindowsJob {
+    pub(super) fn new() -> std::io::Result<Self> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        use windows_sys::Win32::System::JobObjects::{
+            CreateJobObjectW, SetInformationJobObject, JobObjectExtendedLimitInformation,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        // SAFETY: null security attributes and name create a private unnamed job.
+        let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if raw.is_null() { return Err(std::io::Error::last_os_error()); }
+        // SAFETY: the successful call returned a uniquely owned handle.
+        let job = Self(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) });
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: info points to a valid structure for this information class.
+        let ok = unsafe {
+            SetInformationJobObject(job.0.as_raw_handle(), JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32)
+        };
+        if ok == 0 { return Err(std::io::Error::last_os_error()); }
+        Ok(job)
+    }
+
+    pub(super) fn assign(&self, child: &mut tokio::process::Child) -> std::io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        let process = child.raw_handle().ok_or_else(|| std::io::Error::other("Child handle unavailable"))?;
+        // SAFETY: both handles remain live throughout this synchronous call.
+        if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), process) } == 0 {
+            let error = std::io::Error::last_os_error();
+            let _ = child.start_kill();
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
 /// Execute a host command with bounded output and time. This is not a sandbox.
 pub async fn execute_command(workspace: &str, args: &Value) -> String {
     let Some(cmd_str) = args.get("command").and_then(|v| v.as_str()) else {
@@ -361,10 +404,19 @@ pub async fn execute_command(workspace: &str, args: &Value) -> String {
         .kill_on_drop(true);
     #[cfg(unix)]
     cmd.process_group(0);
+    #[cfg(windows)]
+    let job = match WindowsJob::new() {
+        Ok(job) => job,
+        Err(e) => return format!("Error creating Windows process job: {e}"),
+    };
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => return format!("Error executing command: {e}"),
     };
+    #[cfg(windows)]
+    if let Err(e) = job.assign(&mut child) {
+        return format!("Error assigning Windows process job: {e}");
+    }
     #[cfg(unix)]
     let mut group = ProcessGroupGuard(child.id());
     let stdout = child.stdout.take().expect("piped stdout");
@@ -394,7 +446,11 @@ pub(crate) async fn bounded_output(cmd: &mut Command, seconds: u64) -> std::io::
         .stderr(std::process::Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
     cmd.process_group(0);
+    #[cfg(windows)]
+    let job = WindowsJob::new()?;
     let mut child = cmd.spawn()?;
+    #[cfg(windows)]
+    job.assign(&mut child)?;
     #[cfg(unix)]
     let mut group = ProcessGroupGuard(child.id());
     let stdout = child.stdout.take().expect("piped stdout");
