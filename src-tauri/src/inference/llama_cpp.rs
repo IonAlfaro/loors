@@ -621,7 +621,7 @@ impl LlamaCppManager {
             }, cancel).await?;
             // Shared-memory systems cannot gain physical capacity merely by
             // moving weights to CPU. Prefer a smaller placement change.
-            let shared = hardware.as_ref().is_some_and(|h| h.shared_memory_likely);
+            let shared = hardware.as_ref().map_or(true, |h| h.shared_memory_likely || h.gpus.len() != 1);
             let modes = if shared {
                 [MoeOffload::SmallPartial, MoeOffload::Partial]
             } else {
@@ -1902,6 +1902,35 @@ mod tests {
         model.nextn_predict_layers = Some(1);
         model.architecture = "llama".into();
         assert!(!mtp_eligible(&caps, &model, None, false));
+    }
+
+    #[test]
+    fn moe_offload_arguments_require_valid_metadata_and_runtime_support() {
+        let caps = parse_runtime_capabilities("--cpu-moe\n--n-cpu-moe N");
+        let mut model = super::super::gguf_metadata::GgufMetadata {
+            architecture: "qwen35moe".into(),
+            block_count: Some(48),
+            expert_count: Some(256),
+            expert_used_count: Some(8),
+            ..Default::default()
+        };
+        assert_eq!(moe_offload_args(MoeOffload::SmallPartial, &caps, &model),
+            Some(vec!["--n-cpu-moe".into(), "6".into()]));
+        assert_eq!(moe_offload_args(MoeOffload::Partial, &caps, &model),
+            Some(vec!["--n-cpu-moe".into(), "12".into()]));
+        assert_eq!(moe_offload_args(MoeOffload::Full, &caps, &model),
+            Some(vec!["--cpu-moe".into()]));
+        assert!(moe_offload_args(MoeOffload::Partial, &RuntimeCapabilities::default(), &model).is_none());
+        assert!(moe_offload_args(MoeOffload::None, &caps, &model).is_none());
+        model.block_count = Some(4097);
+        assert!(moe_offload_args(MoeOffload::Partial, &caps, &model).is_none());
+        model.block_count = Some(2);
+        assert_eq!(moe_offload_args(MoeOffload::SmallPartial, &caps, &model),
+            Some(vec!["--n-cpu-moe".into(), "1".into()]));
+        model.expert_used_count = Some(257);
+        assert!(moe_offload_args(MoeOffload::Full, &caps, &model).is_none());
+        model.expert_used_count = None;
+        assert!(moe_offload_args(MoeOffload::Partial, &caps, &model).is_none());
     }
 
     #[test]
