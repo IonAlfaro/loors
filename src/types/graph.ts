@@ -407,6 +407,7 @@ export interface AgentSessionSummary {
   workspace: string;
   updatedAt: number;
   messageCount: number;
+  recoveryAvailable?: boolean;
   permissionMode: PermissionMode;
   pinned?: boolean;
 }

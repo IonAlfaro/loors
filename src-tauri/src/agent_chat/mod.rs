@@ -169,6 +169,7 @@ pub struct AgentSessionSummary {
     pub workspace: String,
     pub updated_at: u64,
     pub message_count: usize,
+    pub recovery_available: bool,
     pub permission_mode: PermissionMode,
     #[serde(default)]
     pub pinned: bool,
@@ -614,6 +615,10 @@ fn open_session_storage_file(path: &Path, mut options: fs::OpenOptions) -> Resul
 }
 
 fn read_session_file(path: &Path) -> Result<AgentSession, String> {
+    read_session_storage(path, false)
+}
+
+fn read_session_storage(path: &Path, backup: bool) -> Result<AgentSession, String> {
     use std::io::Read;
     validate_session_directory(path.parent().ok_or("Invalid session path")?)?;
     let mut options = fs::OpenOptions::new();
@@ -627,7 +632,9 @@ fn read_session_file(path: &Path) -> Result<AgentSession, String> {
     file.take(MAX_SESSION_BYTES as u64 + 1).read_to_end(&mut raw).map_err(|_| "Session read failed")?;
     if raw.len() > MAX_SESSION_BYTES { return Err("Session exceeds size limit".into()); }
     let session: AgentSession = serde_json::from_slice(&raw).map_err(|_| "Invalid session JSON")?;
-    let expected = session_file_path(path.parent().ok_or("Invalid session path")?, &session.id)?;
+    let dir = path.parent().ok_or("Invalid session path")?;
+    let expected = if backup { session_backup_path(dir, &session.id)? }
+        else { session_file_path(dir, &session.id)? };
     if expected != path { return Err("Session identifier mismatch".into()); }
     Ok(session)
 }
@@ -639,10 +646,15 @@ pub fn list_sessions_in(dir: &Path) -> Vec<AgentSessionSummary> {
     for entry in entries.flatten().take(4096) {
         let p = entry.path();
         if p.extension().and_then(|e| e.to_str()) != Some("json") { continue; }
-        if let Ok(sess) = read_session_file(&p) {
+        let (session, recovery_available) = match read_session_file(&p) {
+            Ok(session) => (Ok(session), false),
+            Err(_) => (read_session_storage(&p.with_extension("backup"), true), true),
+        };
+        if let Ok(sess) = session {
             list.push(AgentSessionSummary {
                 id: sess.id, title: sess.title, workspace: sess.workspace,
                 updated_at: sess.updated_at, message_count: sess.messages.len(),
+                recovery_available,
                 permission_mode: sess.permission_mode, pinned: sess.pinned,
             });
         }
@@ -740,6 +752,37 @@ pub fn save_session_in(dir: &Path, session: &mut AgentSession) -> Result<(), Str
     Ok(())
 }
 
+// Restore as a new conversation: the damaged original and its backup are
+// preserved and stale clients cannot acquire the recovered session's identity.
+pub fn recover_session_in(dir: &Path, id: &str) -> Result<AgentSession, String> {
+    let source = session_file_path(dir, id)?;
+    let _lock = lock_session_storage(dir, id)?;
+    if read_session_file(&source).is_ok() {
+        return Err("The original session is readable; recovery is unnecessary.".into());
+    }
+    let mut recovered = read_session_storage(&session_backup_path(dir, id)?, true)?;
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(|_| "Cannot create recovery identifier")?;
+    recovered.id = format!("recovered-{}", hex::encode(nonce));
+    recovered.title = format!("{} (recovered)", recovered.title);
+    recovered.revision = 0;
+    recovered.updated_at = now_epoch_secs();
+    recovered.pinned = false;
+    recovered.permission_mode = PermissionMode::Ask;
+    recovered.allowed_session_tools.clear();
+    recovered.execution_checkpoint = None;
+    for message in &mut recovered.messages {
+        for call in &mut message.tool_calls {
+            // Previous undo receipts belong to the damaged conversation.
+            call.undo_expected_state = None;
+            call.previous_content = None;
+            call.file_path = None;
+        }
+    }
+    save_session_in(dir, &mut recovered)?;
+    Ok(recovered)
+}
+
 fn remove_session_storage_file(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() => {
@@ -797,6 +840,28 @@ mod session_storage_security_tests {
         assert_eq!(previous.title, "second");
         assert_eq!(list_sessions_in(root.path()).len(), 1);
         assert_eq!(load_session_in(root.path(), &session.id).unwrap().revision, 3);
+    }
+
+    #[test]
+    fn recovery_preserves_damaged_original_and_uses_new_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let mut session: AgentSession = serde_json::from_value(serde_json::json!({
+            "id": "session-123", "title": "first", "workspace": ".", "modelPath": ""
+        })).unwrap();
+        save_session_in(root.path(), &mut session).unwrap();
+        session.title = "second".into();
+        save_session_in(root.path(), &mut session).unwrap();
+        assert!(recover_session_in(root.path(), &session.id).is_err());
+        let source = session_file_path(root.path(), &session.id).unwrap();
+        fs::write(&source, b"damaged").unwrap();
+        assert!(list_sessions_in(root.path())[0].recovery_available);
+        let recovered = recover_session_in(root.path(), &session.id).unwrap();
+        assert_ne!(recovered.id, session.id);
+        assert_eq!(recovered.revision, 1);
+        assert_eq!(recovered.title, "first (recovered)");
+        assert_eq!(fs::read(&source).unwrap(), b"damaged");
+        assert!(session_backup_path(root.path(), &session.id).unwrap().exists());
+        assert_eq!(load_session_in(root.path(), &recovered.id).unwrap().id, recovered.id);
     }
 
     #[cfg(unix)]

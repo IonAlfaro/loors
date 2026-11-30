@@ -1022,6 +1022,26 @@ export function AgentWorkspaceView() {
       setCustomQuestionAnswer("");
       setLiveBrowserFrame(null);
     } catch (err) {
+      if (request === sessionSelection.current) {
+        const recoverable = sessions.some(s => s.id === id && s.recoveryAvailable);
+        setError(recoverable
+          ? (locale === "es" ? "Historial dañado. Abre el menú de la conversación para recuperar su copia." : "Damaged history. Open the conversation menu to recover its backup.")
+          : String(err));
+      }
+    }
+  };
+
+  const handleRecoverSession = async (id: string) => {
+    setChatMenuId(null);
+    const request = ++sessionSelection.current;
+    try {
+      const recovered = await invoke<AgentSession>("recover_agent_session", { id });
+      refreshSessions();
+      if (request === sessionSelection.current) {
+        showSession(recovered);
+        setError(null);
+      }
+    } catch (err) {
       if (request === sessionSelection.current) setError(String(err));
     }
   };
@@ -1683,6 +1703,12 @@ export function AgentWorkspaceView() {
                           className="chat-row-menu"
                           onClick={(e) => e.stopPropagation()}
                         >
+                          {s.recoveryAvailable && (
+                              <button type="button" className="chat-row-menu-item" onClick={() => void handleRecoverSession(s.id)}>
+                                <RefreshCw size={12} />
+                                <span>{locale === "es" ? "Recuperar copia como conversación nueva" : "Recover backup as new conversation"}</span>
+                              </button>
+                            )}
                           <button
                             type="button"
                             className="chat-row-menu-item"
@@ -1933,6 +1959,12 @@ export function AgentWorkspaceView() {
                                     className="chat-row-menu"
                                     onClick={(e) => e.stopPropagation()}
                                   >
+                                    {s.recoveryAvailable && (
+                                        <button type="button" className="chat-row-menu-item" onClick={() => void handleRecoverSession(s.id)}>
+                                          <RefreshCw size={12} />
+                                          <span>{locale === "es" ? "Recuperar copia como conversación nueva" : "Recover backup as new conversation"}</span>
+                                        </button>
+                                      )}
                                     <button
                                       type="button"
                                       className="chat-row-menu-item"

@@ -138,7 +138,7 @@ pub fn run_appcontainer_broker_request(argument: Option<&std::ffi::OsStr>) -> i3
 
 use agent_chat::{
     clear_workspace_memory_file as do_clear_workspace_memory_file, delete_session_in,
-    list_sessions_in, load_session_in, read_workspace_memory_files as do_read_workspace_memory_files,
+    list_sessions_in, load_session_in, recover_session_in, read_workspace_memory_files as do_read_workspace_memory_files,
     run_agent_turn as do_run_agent_turn, save_session_in, sessions_dir, undo_tool_call_in_dir,
     AgentChatState, AgentSession, AgentSessionSummary, PermissionDecision, QuestionDecision,
     WorkspaceMemoryFileInfo,
@@ -1214,6 +1214,11 @@ fn save_agent_session(mut session: AgentSession, agent_state: State<'_, AgentCha
 }
 
 #[tauri::command]
+fn recover_agent_session(id: String, agent_state: State<'_, AgentChatState>) -> Result<AgentSession, String> {
+    agent_state.with_idle_session(&id, || recover_session_in(&sessions_dir(), &id))
+}
+
+#[tauri::command]
 fn delete_agent_session(id: String, agent_state: State<'_, AgentChatState>) -> Result<(), String> {
     agent_state.with_idle_session(&id, || {
         agent_state.invalidate_isolated_reviews(&id);
@@ -2042,6 +2047,7 @@ pub fn run() {
             load_agent_session,
             save_agent_session,
             delete_agent_session,
+            recover_agent_session,
             run_agent_turn,
             stop_agent_turn,
             resolve_agent_permission,
