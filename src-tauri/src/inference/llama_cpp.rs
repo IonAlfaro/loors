@@ -444,6 +444,7 @@ fn sample_process_memory(pid: u32) -> Option<(u64, u64)> {
 struct ActiveRuntime {
     identity: Arc<()>,
     model_id: String,
+    api_key: Option<String>,
     config: ModelLoadConfig,
     // Preserve the requested configuration for lease matching after a
     // transient memory retry. The actual config is still used for rollback.
@@ -489,6 +490,29 @@ fn local_client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     CLIENT.get_or_init(|| build_local_client().map_err(|e| format!("Cannot initialize local HTTP client: {e}")))
         .as_ref().map_err(Clone::clone)
+}
+
+fn runtime_random_token() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|_| "Cannot obtain randomness for local runtime")?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect::<Vec<_>>().join(""))
+}
+
+fn authenticate_local(request: reqwest::RequestBuilder, key: Option<&str>) -> reqwest::RequestBuilder {
+    match key {
+        Some(key) => request.bearer_auth(key),
+        None => request,
+    }
+}
+
+fn local_api_key_file() -> Result<(String, tempfile::NamedTempFile), String> {
+    use std::io::Write;
+    let key = runtime_random_token()?;
+    let mut file = tempfile::NamedTempFile::new().map_err(|_| "Cannot create local runtime credential file")?;
+    file.write_all(key.as_bytes()).and_then(|_| file.write_all(b"\n"))
+        .and_then(|_| file.as_file().sync_all())
+        .map_err(|_| "Cannot initialize local runtime credential file")?;
+    Ok((key, file))
 }
 
 const MAX_SSE_LINE_BYTES: usize = 2 * 1024 * 1024;
@@ -975,6 +999,12 @@ impl LlamaCppManager {
         // Capability discovery is read-only and can be cancelled before the old
         // runtime is disturbed.
         let capabilities = wait_or_cancel(runtime_capabilities(&config.binary_path), cancel).await?;
+        // Never put secrets in command-line arguments. The private key file
+        // lives only through startup; llama-server reads its contents at launch.
+        let (api_key, api_key_file) = if capabilities.api_key_file {
+            let (key, file) = local_api_key_file()?;
+            (Some(key), Some(file))
+        } else { (None, None) };
         // Native fitting remains responsible for placement. Initial cold-load
         // estimates may suggest expert placement but never change compute buffers.
         if allow_mtp && config.gpu_layers == super::GPU_LAYERS_AUTO && cpu_moe_retry == MoeOffload::None {
@@ -1123,12 +1153,18 @@ impl LlamaCppManager {
         // A per-start alias lets us distinguish our child from a different
         // HTTP listener that acquired the released ephemeral port.
         let mut model_id = if capabilities.model_alias {
-            let alias = format!("loors-{}", crate::headless::generate_random_token());
+            let alias = format!("loors-{}", runtime_random_token()?);
             cmd.args(["--alias", alias.as_str()]);
             alias
         } else {
             model_file.clone()
         };
+        if let Some(file) = api_key_file.as_ref() {
+            cmd.arg("--api-key-file").arg(file.path());
+        } else {
+            emit_load_progress("starting", &target_name, Some(10),
+                "Legacy runtime does not support private API key files; local endpoint is not authenticated.");
+        }
         cmd.args(gpu_args);
         if !moe_args.is_empty() {
             cmd.args(&moe_args);
@@ -1312,7 +1348,7 @@ impl LlamaCppManager {
             }
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() { break; }
-            let response = wait_or_cancel(client.get(&health_url)
+            let response = wait_or_cancel(authenticate_local(client.get(&health_url), api_key.as_deref())
                 .timeout(remaining.min(Duration::from_secs(2))).send(), cancel).await;
             match response {
                 Err(_) => break,
@@ -1320,7 +1356,7 @@ impl LlamaCppManager {
                     let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                     if remaining.is_zero() { break; }
                     let matched = wait_or_cancel(async {
-                        let response = client.get(format!("http://127.0.0.1:{port}/v1/models"))
+                        let response = authenticate_local(client.get(format!("http://127.0.0.1:{port}/v1/models")), api_key.as_deref())
                             .timeout(remaining.min(Duration::from_secs(2))).send().await.ok()?;
                         let models = bounded_tokenizer_json(response).await?;
                         runtime_reported_model_id(&models, &model_id, capabilities.model_alias).map(str::to_owned)
@@ -1380,6 +1416,7 @@ impl LlamaCppManager {
         *guard = Some(ActiveRuntime {
             identity: identity.clone(),
             model_id,
+            api_key,
             shared_context: shared_context
                 .then(|| Arc::new(Semaphore::new(config.context_size as usize))),
             config,
@@ -1482,6 +1519,7 @@ impl LlamaCppManager {
                     break;
                 }
                 let port = runtime.port;
+                let api_key = runtime.api_key.clone();
                 drop(guard);
 
                 let Some(leases) = leases.upgrade() else { break; };
@@ -1500,7 +1538,7 @@ impl LlamaCppManager {
                 let Ok(client) = local_client() else { continue; };
                 // Any HTTP response proves the listener is responsive; a 503
                 // may indicate server work continuing after request cancellation.
-                let responsive = client.get(format!("http://127.0.0.1:{port}/health"))
+                let responsive = authenticate_local(client.get(format!("http://127.0.0.1:{port}/health")), api_key.as_deref())
                     .timeout(Duration::from_secs(2)).send().await.is_ok();
                 if !watchdog.record_probe(responsive) { continue; }
 
@@ -1548,23 +1586,23 @@ impl LlamaCppManager {
         }
         let inputs = prompt_template_inputs(body);
         let key = prompt_count_key(&inputs)?;
-        let identity = {
+        let (identity, api_key) = {
             let mut active = self.active.lock().await;
             let runtime = active.as_mut().filter(|runtime| runtime.port == port)?;
             if !matches!(runtime.child.try_wait(), Ok(None)) { return None; }
             if let Some(tokens) = runtime.prompt_counts.get(&key) { return Some(tokens); }
-            runtime.identity.clone()
+            (runtime.identity.clone(), runtime.api_key.clone())
         };
         let base = format!("http://127.0.0.1:{port}");
         let client = local_client().ok()?;
-        let formatted = bounded_tokenizer_json(client
-            .post(format!("{base}/apply-template"))
+        let formatted = bounded_tokenizer_json(authenticate_local(client
+            .post(format!("{base}/apply-template")), api_key.as_deref())
             .timeout(Duration::from_secs(5))
             .json(&inputs)
             .send().await.ok()?).await?;
         let prompt = formatted["prompt"].as_str()?;
-        let tokenized = bounded_tokenizer_json(client
-            .post(format!("{base}/tokenize"))
+        let tokenized = bounded_tokenizer_json(authenticate_local(client
+            .post(format!("{base}/tokenize")), api_key.as_deref())
             .timeout(Duration::from_secs(5))
             .json(&json!({ "content": prompt, "add_special": true }))
             .send().await.ok()?).await?;
@@ -1626,14 +1664,14 @@ impl LlamaCppManager {
     where
         F: FnMut(bool, &str),
     {
-        let (runtime_identity, model_id) = {
+        let (runtime_identity, model_id, api_key) = {
             let mut active = self.active.lock().await;
             let runtime = active.as_mut().filter(|runtime| runtime.port == port)
                 .ok_or("Local model is no longer active")?;
             if !matches!(runtime.child.try_wait(), Ok(None)) {
                 return Err("Local model process is no longer running".into());
             }
-            (Some(runtime.identity.clone()), runtime.model_id.clone())
+            (Some(runtime.identity.clone()), runtime.model_id.clone(), runtime.api_key.clone())
         };
         let mut last_speculative = None;
         let mut mtp_sample = None;
@@ -1704,7 +1742,7 @@ impl LlamaCppManager {
         };
 
         let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
-        let send_fut = local_client()?.post(&url).json(&body).send();
+        let send_fut = authenticate_local(local_client()?.post(&url), api_key.as_deref()).json(&body).send();
         let resp = if let Some(flag) = cancel {
             tokio::select! {
                 r = send_fut => r.map_err(|e| format!("Error conectando con llama-server embebido: {e}"))?,
@@ -2037,6 +2075,19 @@ fn runtime_model_matches(models: &Value, expected: &str, unique_alias: bool) -> 
 
 #[cfg(test)]
 #[test]
+fn local_authentication_is_per_runtime_and_not_in_url() {
+    let (a, file) = local_api_key_file().unwrap();
+    let b = runtime_random_token().unwrap();
+    assert_eq!(a.len(), 64);
+    assert_ne!(a, b);
+    assert_eq!(std::fs::read_to_string(file.path()).unwrap().trim(), a);
+    let req = authenticate_local(build_local_client().unwrap().get("http://127.0.0.1:12345/health"), Some(&a)).build().unwrap();
+    assert_eq!(req.headers().get(reqwest::header::AUTHORIZATION).unwrap().to_str().unwrap(), format!("Bearer {a}"));
+    assert!(!req.url().as_str().contains(&a));
+}
+
+#[cfg(test)]
+#[test]
 fn runtime_identity_requires_exact_alias_or_legacy_model_name() {
     let models = json!({"data":[{"id":"loors-a"}]});
     assert!(runtime_model_matches(&models, "loors-a", true));
@@ -2129,6 +2180,7 @@ struct RuntimeCapabilities {
     cpu_moe: bool,
     n_cpu_moe: bool,
     model_alias: bool,
+    api_key_file: bool,
 }
 
 // Keep eligibility independent of process startup so incompatible combinations
@@ -2290,6 +2342,7 @@ fn parse_runtime_capabilities(help: &str) -> RuntimeCapabilities {
             caps.cpu_moe |= has_flag("--cpu-moe");
             caps.n_cpu_moe |= has_flag("--n-cpu-moe");
             caps.model_alias |= has_flag("--alias");
+            caps.api_key_file |= has_flag("--api-key-file");
             spec_option = has_flag("--spec-type");
             gpu_option = has_flag("--n-gpu-layers") || has_flag("--gpu-layers") || has_flag("-ngl");
             mentions_auto = false;
@@ -2993,6 +3046,7 @@ mod tests {
         let identity = Arc::new(());
         *manager.active.lock().await = Some(ActiveRuntime {
             model_id: "local-gguf".into(),
+            api_key: None,
             identity: identity.clone(), config, slots: None, shared_context: None,
             port: 12345, child, _model_file_locks: Vec::new(),
             prompt_counts: PromptCountCache::default(),
@@ -3044,6 +3098,7 @@ mod tests {
             .kill_on_drop(true).spawn().unwrap();
         *manager.active.lock().await = Some(ActiveRuntime {
             model_id: "local-gguf".into(),
+            api_key: None,
             identity: Arc::new(()), config: previous, slots: Some(1), shared_context: None,
             port: 12345, child, _model_file_locks: Vec::new(),
             prompt_counts: PromptCountCache::default(),
@@ -3091,6 +3146,7 @@ mod tests {
             .unwrap();
         *manager.active.lock().await = Some(ActiveRuntime {
             model_id: "local-gguf".into(),
+            api_key: None,
             identity: Arc::new(()),
             config: config.clone(),
             slots: Some(2),
