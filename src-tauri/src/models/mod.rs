@@ -334,10 +334,18 @@ pub(crate) fn split_gguf_name(name: &str) -> Option<(&str, u32, u32)> {
     (count > 1 && index > 0 && index <= count).then_some((prefix, index, count))
 }
 
+// Multimodal projectors are companion weights, not standalone language models.
+pub(crate) fn is_gguf_projector(filename: &str) -> bool {
+    let name = filename.rsplit('/').next().unwrap_or(filename).to_ascii_lowercase();
+    name == "mmproj.gguf" || name.starts_with("mmproj-") || name.starts_with("mmproj_")
+        || name.ends_with("-mmproj.gguf") || name.ends_with("_mmproj.gguf")
+}
+
 fn complete_gguf_groups(files: Vec<HfGgufFile>) -> Vec<Vec<HfGgufFile>> {
     let mut groups = HashMap::<(String, u32), Vec<HfGgufFile>>::new();
     let mut result = Vec::new();
     for file in files {
+        if is_gguf_projector(&file.filename) { continue; }
         if let Some((prefix, _, count)) = split_gguf_name(&file.filename) {
             groups.entry((prefix.to_owned(), count)).or_default().push(file);
         } else {
@@ -781,6 +789,16 @@ mod split_gguf_tests {
         assert!(!verify_cached_gguf(&path, 3, &hash, &cancel).await.unwrap());
         cancel.store(true, Ordering::SeqCst);
         assert!(verify_cached_gguf(&path, 3, &hash, &cancel).await.is_err());
+    }
+
+    #[test]
+    fn projectors_are_not_standalone_models() {
+        assert!(is_gguf_projector("vision/mmproj-F16.gguf"));
+        assert!(is_gguf_projector("model-mmproj.gguf"));
+        assert!(!is_gguf_projector("model-Q4_K_M.gguf"));
+        let groups = complete_gguf_groups(vec![file("mmproj-F16.gguf", 10), file("model.gguf", 20)]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0][0].filename, "model.gguf");
     }
 
     #[test]
