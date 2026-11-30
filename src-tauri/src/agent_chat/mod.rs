@@ -461,6 +461,7 @@ impl HarnessBudget {
 struct AgentTurnState {
     budget: HarnessBudget,
     inference_count: std::sync::atomic::AtomicUsize,
+    subagent_parallelism: std::sync::atomic::AtomicUsize,
     execution_plan: Mutex<Option<ExecutionPlan>>,
     task_evidence: Mutex<HashMap<String, Vec<String>>>,
     task_failed_checks: Mutex<HashMap<String, std::collections::HashSet<String>>>,
@@ -1323,6 +1324,7 @@ where
             })?;
         (ctx, mm, profile, Some(runtime))
     };
+    state.subagent_parallelism.store(profile.agent_parallelism.clamp(1, 4) as usize, Ordering::Release);
     let port = runtime.as_ref().map(|lease| lease.port);
 
     let assistant_msg_id = format!(
@@ -3319,7 +3321,11 @@ where
                 .await
             });
         }
-        let reports = futures_util::future::join_all(futs).await;
+        let parallelism = state.subagent_parallelism.load(Ordering::Acquire).clamp(1, 4);
+        use futures_util::StreamExt;
+        let reports: Vec<String> = futures_util::stream::iter(futs)
+            .buffered(parallelism)
+            .collect().await;
         if cancel.load(Ordering::Acquire) { record.status = "cancelled".into(); }
         return reports.join("\n\n---\n\n");
     }
