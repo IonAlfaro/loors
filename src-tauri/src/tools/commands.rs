@@ -2361,6 +2361,28 @@ mod broker_workspace {
             directory: &Path, id: &str, selected_project: &Path,
             confirm: impl FnOnce(&Path) -> bool,
         ) -> io::Result<&'static str> {
+            restore_replacement_with_review(directory, id, selected_project,
+                |path, _, _, _| confirm(path))
+        }
+
+        // Dispatch from the authenticated record, never a renderer-supplied
+        // operation. Pin the journal throughout dispatch and confirmation.
+        pub(in super::super) fn restore_any_recovery(
+            directory: &Path, id: &str, selected_project: &Path,
+            confirm: impl FnOnce(&Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+        ) -> io::Result<&'static str> {
+            let (_directory_path, _directory, _journal, record) = open_recovery_record(directory, id, false)?;
+            if record.original_absent || record.replacement_absent {
+                restore_lifecycle_recovery(directory, id, selected_project, confirm)
+            } else {
+                restore_replacement_with_review(directory, id, selected_project, confirm)
+            }
+        }
+
+        fn restore_replacement_with_review(
+            directory: &Path, id: &str, selected_project: &Path,
+            confirm: impl FnOnce(&Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+        ) -> io::Result<&'static str> {
             if !selected_project.is_absolute() { return Err(invalid()); }
             let (recovery, _directory, _journal, record) = open_recovery_record(directory, id, false)?;
             let root = super::super::authorize_workspace(selected_project).map_err(|_| invalid())?;
@@ -2394,7 +2416,7 @@ mod broker_workspace {
                 original_sha256: record.replacement_sha256,
                 replacement: record.original_bytes()?,
             };
-            if !confirm(&root.join(&record.relative)) { return Ok("cancelled"); }
+            if !confirm(&path, "replace", Some(current), Some(&proposal.replacement)) { return Ok("cancelled"); }
             // Reuse the exclusive-handle writer. It rechecks the exact
             // pre-confirmation hash and persists a new encrypted undo record
             // before mutation, including for interrupted recovery writes.
@@ -2808,6 +2830,13 @@ mod broker_workspace {
     pub(crate) fn restore(directory: &Path, id: &str, project: &Path,
         confirm: impl FnOnce(&Path) -> bool) -> io::Result<&'static str> {
         source::restore_recovery(directory, id, project, confirm)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn restore_any(directory: &Path, id: &str, project: &Path,
+        confirm: impl FnOnce(&Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+    ) -> io::Result<&'static str> {
+        source::restore_any_recovery(directory, id, project, confirm)
     }
 
     #[cfg(windows)]
@@ -3359,6 +3388,43 @@ mod broker_workspace {
             assert!(path.exists());
             assert_eq!(scan_recovery(&recovery).valid, 2);
             assert_eq!(restore(&recovery, id, &project, |_| panic!("already restored")).unwrap(), "original_intact");
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn unified_recovery_dispatch_uses_authenticated_operation() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            std::fs::write(root.join("replace.txt"), b"old").unwrap();
+            std::fs::write(root.join("delete.txt"), b"removed").unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let snapshot = read_lifecycle_root(&root, &["replace.txt", "delete.txt", "create.txt"], true).unwrap();
+            let changes = [
+                (LifecycleChange::Replace { relative: "replace.txt".into(), original_sha256: digest(b"old"), bytes: b"new".to_vec() },
+                    "replace", Some(&b"new"[..]), Some(&b"old"[..])),
+                (LifecycleChange::Delete { relative: "delete.txt".into(), original_sha256: digest(b"removed") },
+                    "create", None, Some(&b"removed"[..])),
+                (LifecycleChange::Create { relative: "create.txt".into(), bytes: b"added".to_vec() },
+                    "delete", Some(&b"added"[..]), None),
+            ];
+            for (change, expected, before, after) in changes {
+                let journal = apply_lifecycle(&root, &pinned, &recovery, &snapshot, &change).unwrap();
+                let id = journal.file_name().unwrap().to_str().unwrap();
+                assert_eq!(restore_any(&recovery, id, &root, |_, operation, actual_before, actual_after| {
+                    assert_eq!(operation, expected);
+                    assert_eq!(actual_before, before);
+                    assert_eq!(actual_after, after);
+                    false
+                }).unwrap(), "cancelled");
+                assert_eq!(restore_any(&recovery, id, &root, |_, _, _, _| true).unwrap(), "restored");
+            }
+            assert_eq!(std::fs::read(root.join("replace.txt")).unwrap(), b"old");
+            assert_eq!(std::fs::read(root.join("delete.txt")).unwrap(), b"removed");
+            assert!(!root.join("create.txt").exists());
         }
 
         #[cfg(windows)]
@@ -4133,6 +4199,16 @@ pub(crate) fn restore_appcontainer_recovery(id: &str, selected_project: &std::pa
     let directory = dirs::data_local_dir().ok_or("Recovery directory unavailable")?
         .join("loors").join("appcontainer-recovery");
     broker_workspace::restore(&directory, id, selected_project, confirm)
+        .map_err(|_| "Recovery refused or failed; recovery records retained".to_owned())
+}
+
+#[cfg(windows)]
+pub(crate) fn restore_any_appcontainer_recovery(id: &str, selected_project: &std::path::Path,
+    confirm: impl FnOnce(&std::path::Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+) -> Result<&'static str, String> {
+    let directory = dirs::data_local_dir().ok_or("Recovery directory unavailable")?
+        .join("loors").join("appcontainer-recovery");
+    broker_workspace::restore_any(&directory, id, selected_project, confirm)
         .map_err(|_| "Recovery refused or failed; recovery records retained".to_owned())
 }
 
