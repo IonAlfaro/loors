@@ -741,6 +741,43 @@ fn open_session_storage_file(path: &Path, mut options: fs::OpenOptions) -> Resul
     Ok(file)
 }
 
+// In-process witness: protects previously observed revisions even if both
+// disk copies are replaced. This is intentionally not a durable trust anchor.
+const SESSION_WITNESS_LIMIT: usize = 16384;
+
+#[derive(Default)]
+struct SessionRevisionWitness {
+    revisions: HashMap<PathBuf, (u64, Instant)>,
+}
+
+impl SessionRevisionWitness {
+    fn observe(&mut self, path: &Path, revision: u64) -> Result<(), String> {
+        if let Some((highest, accessed)) = self.revisions.get_mut(path) {
+            if revision < *highest {
+                return Err("Session revision is older than a previously observed revision; explicit recovery required".into());
+            }
+            *highest = revision;
+            *accessed = Instant::now();
+            return Ok(());
+        }
+        if self.revisions.len() >= SESSION_WITNESS_LIMIT {
+            if let Some(oldest) = self.revisions.iter().min_by_key(|(_, (_, accessed))| *accessed)
+                .map(|(path, _)| path.clone()) {
+                self.revisions.remove(&oldest);
+            }
+        }
+        self.revisions.insert(path.to_path_buf(), (revision, Instant::now()));
+        Ok(())
+    }
+}
+
+fn observe_session_revision(path: &Path, revision: u64) -> Result<(), String> {
+    static WITNESS: std::sync::OnceLock<Mutex<SessionRevisionWitness>> = std::sync::OnceLock::new();
+    WITNESS.get_or_init(|| Mutex::new(SessionRevisionWitness::default()))
+        .lock().map_err(|_| "Session revision witness unavailable")?
+        .observe(path, revision)
+}
+
 fn validate_session_revision_pair(primary: u64, backup: u64) -> Result<(), String> {
     // Equal revisions are legitimate after an interrupted save: the backup
     // is published before its successor. A newer backup is never legitimate.
@@ -763,6 +800,7 @@ fn read_session_primary_checked(path: &Path, cache: &mut SessionReadKey) -> Resu
     if let Some(backup) = backup {
         validate_session_revision_pair(primary.revision, backup.revision)?;
     }
+    observe_session_revision(path, primary.revision)?;
     Ok(primary)
 }
 
@@ -971,6 +1009,7 @@ pub fn save_session_in(dir: &Path, session: &mut AgentSession) -> Result<(), Str
             Some(previous)
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && session.revision == 0 => {
+            observe_session_revision(&p, 0)?;
             match fs::symlink_metadata(session_backup_path(dir, &session.id)?) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                 _ => return Err("Existing session backup requires explicit recovery; cannot reuse identifier".into()),
@@ -990,6 +1029,7 @@ pub fn save_session_in(dir: &Path, session: &mut AgentSession) -> Result<(), Str
     }
     replace_session_storage_file(dir, &p, &json)?;
     session.revision = next.revision;
+    observe_session_revision(&p, session.revision)?;
     sync_session_directory(dir)?;
     Ok(())
 }
@@ -1053,6 +1093,19 @@ pub fn delete_session_in(dir: &Path, id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod session_storage_security_tests {
     use super::*;
+    #[test]
+    fn observed_revision_detects_rollback_of_both_disk_copies() {
+        let mut witness = SessionRevisionWitness::default();
+        let a = Path::new("a.json");
+        let b = Path::new("b.json");
+        assert!(witness.observe(a, 4).is_ok());
+        assert!(witness.observe(a, 4).is_ok());
+        assert!(witness.observe(a, 2).is_err());
+        assert!(witness.observe(b, 2).is_ok());
+        assert!(witness.observe(a, 5).is_ok());
+        assert!(witness.observe(a, 4).is_err());
+    }
+
     #[test]
     fn revision_pair_rejects_older_primary_but_allows_interrupted_save() {
         assert!(validate_session_revision_pair(3, 2).is_ok());
