@@ -20,7 +20,7 @@ use crate::inference;
 use crate::mcp::{
     load_saved_mcp_servers, probe_mcp_server, save_mcp_servers, McpServerConfig, SavedMcpServer,
 };
-use crate::models::{download_hf_model_at_revision, list_hf_gguf_files, search_hf_models};
+use crate::models::{run_managed_download, list_hf_gguf_files, search_hf_models, ModelDownloadManager};
 use crate::runtime::{
     check_runtime_updates, get_runtime_status, install_runtime, save_custom_runtime_path, uninstall_runtime,
 };
@@ -48,6 +48,7 @@ pub struct HeadlessState {
     pub agent: AgentChatState,
     pub architect: ArchitectState,
     pub triggers: TriggerManager,
+    pub downloads: ModelDownloadManager,
     pub events_tx: broadcast::Sender<(String, Value)>,
     pub auth_token: Option<String>,
     pub dist_dir: Option<PathBuf>,
@@ -66,6 +67,7 @@ impl HeadlessState {
             agent: AgentChatState::default(),
             architect: ArchitectState::default(),
             triggers: TriggerManager::default(),
+            downloads: ModelDownloadManager::default(),
             events_tx,
             auth_token,
             dist_dir,
@@ -434,12 +436,18 @@ pub async fn dispatch_rpc(
                 Some(Value::String(sha)) => Some(sha.as_str()),
                 Some(_) => return Err("Invalid Hugging Face revision".into()),
             };
-            let path = download_hf_model_at_revision(&repo_id, &filename, revision, Arc::new(AtomicBool::new(false)), move |p| {
+            let path = run_managed_download(&state.downloads, &repo_id, &filename, revision, move |p| {
                 st.emit_event("loors://model-download", p);
             })
             .await?;
             Ok(json!(path))
         }
+        "cancel_model_download" => {
+            let repo_id = get_str(&args, &["repoId", "repo_id"]);
+            let filename = get_str(&args, &["filename"]);
+            Ok(json!(state.downloads.cancel(&repo_id, &filename)))
+        }
+        "list_active_model_downloads" => Ok(json!(state.downloads.list_active())),
         "delete_local_model" => {
             let model_path = get_str(&args, &["path", "modelPath", "model_path"]);
             let _operation = crate::MODEL_FILE_OPERATIONS.try_write()

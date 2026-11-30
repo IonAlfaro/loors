@@ -37,7 +37,7 @@ use mcp::{
     McpServerConfig, McpToolInfo, SavedMcpServer,
 };
 use models::{
-    download_hf_model_at_revision as do_download_hf_model_cancellable,
+    run_managed_download as do_download_hf_model_cancellable,
     list_hf_gguf_files as do_list_hf_gguf_files, search_hf_models as do_search_hf_models,
     HfGgufFile, HfModelRepo, ModelDownloadEvent, ModelDownloadManager,
 };
@@ -244,37 +244,9 @@ async fn download_hf_model(
     filename: String,
     revision: Option<String>,
 ) -> Result<String, String> {
-    let cancel = downloads.register(&repo_id, &filename)?;
-    let app_for_cb = app.clone();
-    let cancel_for_result = cancel.clone();
-    let res = do_download_hf_model_cancellable(&repo_id, &filename, revision.as_deref(), cancel, move |progress| {
-        if let Some(mgr) = app_for_cb.try_state::<ModelDownloadManager>() {
-            mgr.update(&progress);
-        }
-        let _ = app_for_cb.emit("loors://model-download", progress);
-    })
-    .await;
-    if let Err(message) = &res {
-        if let Some(mut latest) = downloads.list_active().into_iter().find(|ev|
-            ModelDownloadManager::key(&ev.repo_id, &ev.filename) ==
-                ModelDownloadManager::key(&repo_id, &filename))
-        {
-            if latest.stage != "error" && latest.stage != "cancelled" {
-                latest.stage = if cancel_for_result.load(std::sync::atomic::Ordering::SeqCst) {
-                    "cancelled".into()
-                } else {
-                    "error".into()
-                };
-                latest.message = message.clone();
-                latest.speed_bps = None;
-                latest.saved_path = None;
-                downloads.update(&latest);
-                let _ = app.emit("loors://model-download", latest);
-            }
-        }
-    }
-    downloads.finish(&repo_id, &filename);
-    res
+    do_download_hf_model_cancellable(&downloads, &repo_id, &filename, revision.as_deref(), move |progress| {
+        let _ = app.emit("loors://model-download", progress);
+    }).await
 }
 
 #[tauri::command]

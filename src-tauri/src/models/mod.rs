@@ -127,6 +127,54 @@ impl ModelDownloadManager {
     }
 }
 
+// Release registration even when the caller drops the download future.
+struct DownloadRegistration<'a> {
+    manager: &'a ModelDownloadManager,
+    repo_id: &'a str,
+    filename: &'a str,
+}
+
+impl Drop for DownloadRegistration<'_> {
+    fn drop(&mut self) {
+        self.manager.finish(self.repo_id, self.filename);
+    }
+}
+
+pub async fn run_managed_download<F>(
+    manager: &ModelDownloadManager,
+    repo_id: &str,
+    filename: &str,
+    revision: Option<&str>,
+    on_progress: F,
+) -> Result<String, String>
+where
+    F: Fn(ModelDownloadEvent) + Send + Sync,
+{
+    let cancel = manager.register(repo_id, filename)?;
+    let _registration = DownloadRegistration { manager, repo_id, filename };
+    let result = download_hf_model_at_revision(repo_id, filename, revision, cancel.clone(), |event| {
+        manager.update(&event);
+        on_progress(event);
+    }).await;
+
+    if let Err(message) = &result {
+        if let Some(mut latest) = manager.list_active().into_iter().find(|event|
+            ModelDownloadManager::key(&event.repo_id, &event.filename) ==
+                ModelDownloadManager::key(repo_id, filename))
+        {
+            if latest.stage != "error" && latest.stage != "cancelled" {
+                latest.stage = if cancel.load(Ordering::SeqCst) { "cancelled" } else { "error" }.into();
+                latest.message = message.clone();
+                latest.speed_bps = None;
+                latest.saved_path = None;
+                manager.update(&latest);
+                on_progress(latest);
+            }
+        }
+    }
+    result
+}
+
 #[derive(Debug, Deserialize)]
 struct HfApiModel {
     id: String,
