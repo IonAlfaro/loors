@@ -601,6 +601,8 @@ fn encode_session_storage(path: &Path, json: &[u8]) -> Result<Vec<u8>, String> {
 #[derive(Default)]
 struct SessionReadKey {
     native_error: Option<String>,
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    pending_anchor: Option<storage_crypto::RevisionAnchor>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     value: Option<Result<[u8; 32], String>>,
 }
@@ -831,6 +833,7 @@ fn read_session_storage_with_key(path: &Path, backup: bool, cache: &mut SessionR
     validate_session_directory(path.parent().ok_or("Invalid session path")?)?;
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     let native_anchor = if backup { None } else {
+        cache.pending_anchor = None;
         match storage_crypto::read_anchor(path) {
             Ok(anchor) => anchor,
             Err(error) => {
@@ -867,8 +870,17 @@ fn read_session_storage_with_key(path: &Path, backup: bool, cache: &mut SessionR
         else { session_file_path(dir, &session.id)? };
     if expected != path { return Err("Session identifier mismatch".into()); }
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-    if let (Some(anchor), Some((digest, authenticated))) = (native_anchor, anchor_input) {
-        anchor.validate(session.revision, &digest, authenticated)?;
+    if let Some((digest, authenticated)) = anchor_input {
+        if let Some(anchor) = &native_anchor {
+            anchor.validate(session.revision, &digest, authenticated)?;
+        }
+        // Only a successfully decrypted, filename-bound primary may
+        // advance a missing or lagging anchor. Backup reads never do.
+        if authenticated && native_anchor.as_ref().map_or(true, |a| a.revision < session.revision) {
+            cache.pending_anchor = Some(storage_crypto::RevisionAnchor {
+                revision: session.revision, digest,
+            });
+        }
     }
     Ok(session)
 }
@@ -990,8 +1002,27 @@ pub fn list_sessions_checked(dir: &Path) -> Result<Vec<AgentSessionSummary>, Str
     Ok(list)
 }
 
+// Caller must hold the per-session storage lock. Use the digest of the
+// exact validated ciphertext, not reserialized JSON or a second disk read.
+fn read_and_reconcile_session_locked(dir: &Path, path: &Path) -> Result<AgentSession, String> {
+    let mut cache = SessionReadKey::default();
+    let session = read_session_primary_checked(path, &mut cache)?;
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    if let Some(anchor) = cache.pending_anchor.take() {
+        sync_session_directory(dir)?;
+        storage_crypto::write_anchor(path, &anchor)?;
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    let _ = dir;
+    Ok(session)
+}
+
 pub fn load_session_in(dir: &Path, id: &str) -> Result<AgentSession, String> {
-    read_session_file(&session_file_path(dir, id)?)
+    let path = session_file_path(dir, id)?;
+    // Avoid creating storage or lock files for a nonexistent session.
+    fs::symlink_metadata(&path).map_err(|_| "Session unavailable")?;
+    let _lock = lock_session_storage(dir, id)?;
+    read_and_reconcile_session_locked(dir, &path)
 }
 
 // Keep the lock file stable: deleting it would allow another process to
@@ -1058,7 +1089,7 @@ pub fn save_session_in(dir: &Path, session: &mut AgentSession) -> Result<(), Str
     let previous = match fs::symlink_metadata(&p) {
         Ok(meta) if !meta.is_file() => return Err("Invalid session destination".into()),
         Ok(_) => {
-            let previous = read_session_file(&p)?;
+            let previous = read_and_reconcile_session_locked(dir, &p)?;
             if previous.revision != session.revision { return Err("Session changed; reload before saving.".into()); }
             Some(previous)
         },
