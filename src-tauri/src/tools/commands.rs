@@ -345,6 +345,20 @@ impl Drop for ProcessGroupGuard {
 pub(super) struct WindowsJob(std::os::windows::io::OwnedHandle);
 
 #[cfg(windows)]
+fn windows_job_memory_limit(value: Option<&str>) -> std::io::Result<usize> {
+    // JobMemoryLimit is aggregate committed memory, not working-set size.
+    // Keep the default large enough for normal builds and allow operator tuning.
+    let mib = match value {
+        None => 4096usize,
+        Some(value) => value.parse::<usize>().ok().filter(|n| (256..=32768).contains(n))
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput,
+                "LOORS_WINDOWS_JOB_MEMORY_MIB must be between 256 and 32768"))?,
+    };
+    mib.checked_mul(1024 * 1024).ok_or_else(|| std::io::Error::new(
+        std::io::ErrorKind::InvalidInput, "Windows job memory limit overflows platform size"))
+}
+
+#[cfg(windows)]
 impl WindowsJob {
     pub(super) fn new() -> std::io::Result<Self> {
         use std::os::windows::io::{AsRawHandle, FromRawHandle};
@@ -358,9 +372,17 @@ impl WindowsJob {
         // SAFETY: the successful call returned a uniquely owned handle.
         let job = Self(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) });
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        use windows_sys::Win32::System::JobObjects::{JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_JOB_MEMORY};
+        let memory_setting = match std::env::var("LOORS_WINDOWS_JOB_MEMORY_MIB") {
+            Ok(value) => Some(value),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(_) => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,
+                "Invalid Windows job memory configuration")),
+        };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_JOB_MEMORY;
         info.BasicLimitInformation.ActiveProcessLimit = 128;
+        info.JobMemoryLimit = windows_job_memory_limit(memory_setting.as_deref())?;
         // SAFETY: info points to a valid structure for this information class.
         let ok = unsafe {
             SetInformationJobObject(job.0.as_raw_handle(), JobObjectExtendedLimitInformation,
@@ -450,6 +472,15 @@ mod windows_job_tests {
     use std::time::Duration;
     use windows_sys::Win32::System::JobObjects::IsProcessInJob;
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+
+    #[test]
+    fn job_memory_configuration_rejects_invalid_values() {
+        assert_eq!(windows_job_memory_limit(Some("512")).unwrap(), 512 * 1024 * 1024);
+        assert!(windows_job_memory_limit(Some("0")).is_err());
+        assert!(windows_job_memory_limit(Some("128")).is_err());
+        assert!(windows_job_memory_limit(Some("32769")).is_err());
+        assert!(windows_job_memory_limit(Some("unlimited")).is_err());
+    }
 
     #[tokio::test]
     async fn suspended_child_can_run_after_assignment() {
