@@ -11264,3 +11264,33 @@ button.log-node-link {
   .hf-file-row { grid-template-columns: minmax(0, 1fr) auto; }
   .hf-file-actions { grid-column: 1 / -1; }
 }
+
+/* Native Windows recovery status: visible in both agent and harness modes. */
+.appcontainer-recovery-notice {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 16px;
+  color: var(--text);
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--border-strong);
+  border-inline-start: 3px solid var(--warning, #f6b96d);
+}
+.appcontainer-recovery-notice > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--warning, #f6b96d);
+}
+.appcontainer-recovery-copy {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 240px;
+  min-width: 0;
+  gap: 3px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.appcontainer-recovery-copy > span { color: var(--muted); }
+.appcontainer-recovery-notice > button { flex-shrink: 0; align-self: center; }
