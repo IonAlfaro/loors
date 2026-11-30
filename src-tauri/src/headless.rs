@@ -491,6 +491,7 @@ pub async fn dispatch_rpc(
             );
             Ok(json!(null))
         }
+        "runtime_memory_sample" => Ok(json!(state.engine.llama.runtime_memory_sample().await)),
         "estimate_model_memory" => {
             let model_path = get_str(&args, &["modelPath", "model_path"]);
             let cache_k = get_str(&args, &["cacheTypeK", "cache_type_k"]);

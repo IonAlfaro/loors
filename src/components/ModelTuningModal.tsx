@@ -37,6 +37,14 @@ const DEFAULT_PROFILE: ModelTuningProfile = {
 
 const KV_TYPES = ["f16", "q8_0", "q5_0", "q4_0", "iq4_nl"];
 
+interface RuntimeMemorySample {
+  modelPath: string;
+  pid: number;
+  residentBytes: number;
+  virtualBytes: number;
+  contextSize: number;
+}
+
 interface ModelMemoryEstimate {
   weightBytes: number | null;
   kvBytesPerToken: number | null;
@@ -64,6 +72,7 @@ export function ModelTuningModal() {
   const [profile, setProfile] = useState<ModelTuningProfile>(DEFAULT_PROFILE);
   const [hw, setHw] = useState<HardwareProfile | null>(null);
   const [memoryResult, setMemoryResult] = useState<{ key: string; value: ModelMemoryEstimate } | null>(null);
+  const [runtimeMemory, setRuntimeMemory] = useState<RuntimeMemorySample | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [loadedProfilePath, setLoadedProfilePath] = useState("");
@@ -144,6 +153,28 @@ export function ModelTuningModal() {
     }, 150);
     return () => { current = false; window.clearTimeout(timer); };
   }, [modelPath, activePath, loadedProfilePath, profile.cacheTypeK, profile.cacheTypeV, estimateKey]);
+
+  useEffect(() => {
+    setRuntimeMemory(null);
+    if (!modelPath || !activePath || isLocalApiModelPath(activePath)) return;
+    let stopped = false;
+    let pending = false;
+    const refresh = async () => {
+      if (stopped || pending) return;
+      pending = true;
+      try {
+        const sample = await invoke<RuntimeMemorySample | null>("runtime_memory_sample");
+        if (!stopped) setRuntimeMemory(sample?.modelPath === activePath ? sample : null);
+      } catch {
+        if (!stopped) setRuntimeMemory(null);
+      } finally {
+        pending = false;
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(refresh, 5000);
+    return () => { stopped = true; window.clearInterval(timer); };
+  }, [modelPath, activePath]);
 
   const memory = memoryResult?.key === estimateKey ? memoryResult.value : null;
   if (!modelPath) return null;
@@ -364,6 +395,15 @@ export function ModelTuningModal() {
               <div className="vram-seg-kv" style={{ width: `${kvPct}%` }} />
             </div>
             <p className="context-hint">{L("Estimated storage only, compared with total system RAM. Excludes runtime buffers and GPU allocation limits.", "Solo almacenamiento estimado, comparado con la RAM total. No incluye buffers de ejecución ni límites de asignación GPU.")}</p>
+            {runtimeMemory?.modelPath === activePath && (
+              <p className="context-hint">
+                <strong>{L("Observed llama.cpp memory", "Memoria observada de llama.cpp")}: {(runtimeMemory.residentBytes / 1073741824).toFixed(2)} GiB</strong>
+                {" · "}{L("PID", "PID")} {runtimeMemory.pid}
+                {" · "}{L("Loaded context", "Contexto cargado")}: {runtimeMemory.contextSize.toLocaleString()}
+                {" · "}{L("Virtual address space", "Espacio virtual")}: {(runtimeMemory.virtualBytes / 1073741824).toFixed(2)} GiB.
+                {" "}{L("Resident process memory, sampled every 5 seconds; not dedicated GPU memory or total system usage.", "Memoria residente del proceso, medida cada 5 segundos; no equivale a VRAM dedicada ni al consumo total del sistema.")}
+              </p>
+            )}
             {hybridAttentionKvGb != null && (
               <p className="context-hint">{recurrentReservedGb != null
                 ? L("Hybrid model: the memory bar and context estimate include attention KV and reserved base recurrent state.", "Modelo híbrido: la barra y la estimación de contexto incluyen KV de atención y la reserva del estado recurrente base.")

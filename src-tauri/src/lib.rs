@@ -819,6 +819,13 @@ fn stop_architect_chat(architect_state: State<'_, ArchitectState>) -> Result<(),
 }
 
 #[tauri::command]
+async fn runtime_memory_sample(
+    engine: State<'_, EngineManager>,
+) -> Option<inference::llama_cpp::RuntimeMemorySample> {
+    engine.llama.runtime_memory_sample().await
+}
+
+#[tauri::command]
 async fn estimate_model_memory(
     model_path: String, cache_type_k: String, cache_type_v: String,
 ) -> Result<inference::ModelMemoryEstimate, String> {
@@ -1374,6 +1381,7 @@ pub fn run() {
             delete_local_model,
             get_model_profile,
             estimate_model_memory,
+            runtime_memory_sample,
             save_model_tuning_profile,
             reload_model_with_profile,
             resolve_human_gate,

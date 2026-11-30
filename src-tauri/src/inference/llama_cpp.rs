@@ -252,6 +252,31 @@ fn short_model_name(path: &str) -> String {
         .to_string()
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeMemorySample {
+    pub model_path: String,
+    pub pid: u32,
+    pub resident_bytes: u64,
+    pub virtual_bytes: u64,
+    pub context_size: u32,
+}
+
+fn sample_process_memory(pid: u32) -> Option<(u64, u64)> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    let pid = Pid::from_u32(pid);
+    let mut system = System::new();
+    if system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]), true,
+        ProcessRefreshKind::nothing().with_memory().without_tasks(),
+    ) == 0 { return None; }
+    let process = system.process(pid)?;
+    let resident = process.memory();
+    let virtual_bytes = process.virtual_memory();
+    if resident == 0 && virtual_bytes == 0 { return None; }
+    Some((resident, virtual_bytes))
+}
+
 struct ActiveRuntime {
     identity: Arc<()>,
     config: ModelLoadConfig,
@@ -498,6 +523,29 @@ impl LlamaCppManager {
                 }
             }
         }
+    }
+
+    /// Observe the managed child without blocking inference or holding the
+    /// active-runtime mutex across OS process enumeration.
+    pub(crate) async fn runtime_memory_sample(&self) -> Option<RuntimeMemorySample> {
+        let (identity, pid, model_path, context_size) = {
+            let mut active = self.active.try_lock().ok()?;
+            let runtime = active.as_mut()?;
+            if !matches!(runtime.child.try_wait(), Ok(None)) { return None; }
+            (runtime.identity.clone(), runtime.child.id()?,
+                runtime.config.model_path.clone(), runtime.config.context_size)
+        };
+        let (resident_bytes, virtual_bytes) = tokio::task::spawn_blocking(move ||
+            sample_process_memory(pid)).await.ok()??;
+        // A switch or exit during sampling invalidates the observation,
+        // including the case where the OS reuses a process identifier.
+        let mut active = self.active.try_lock().ok()?;
+        let runtime = active.as_mut()?;
+        if !Arc::ptr_eq(&runtime.identity, &identity) || runtime.child.id() != Some(pid)
+            || !matches!(runtime.child.try_wait(), Ok(None)) {
+            return None;
+        }
+        Some(RuntimeMemorySample { model_path, pid, resident_bytes, virtual_bytes, context_size })
     }
 
     pub(crate) async fn active_model(&self) -> Option<(String, u32)> {
@@ -1700,6 +1748,14 @@ mod tests {
         std::fs::rename(&projector, &renamed).unwrap();
         assert!(validate_model_files(first.to_str().unwrap(), renamed.to_str()).is_ok());
         assert!(validate_model_files(renamed.to_str().unwrap(), None).is_err());
+    }
+
+    #[test]
+    fn process_memory_sampling_handles_missing_pid() {
+        assert!(sample_process_memory(u32::MAX).is_none());
+        if let Some((resident, _)) = sample_process_memory(std::process::id()) {
+            assert!(resident > 0);
+        }
     }
 
     #[test]
