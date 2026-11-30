@@ -89,7 +89,9 @@ exec "$@"
     }
     cmd.args(["--user", "--scope", "--quiet", "--collect", "--no-ask-password",
         "--expand-environment=no", "--property=TasksMax=128",
-        "--property=CPUQuota=200%", "--property=MemorySwapMax=0"])
+        "--property=CPUQuota=200%", "--property=MemorySwapMax=0",
+        "--property=RuntimeMaxSec=3600", "--property=TimeoutStopSec=5s",
+        "--property=KillMode=control-group", "--property=OOMPolicy=kill"])
         .arg(format!("--unit={unit}"))
         .arg(format!("--property=MemoryMax={memory}"))
         .args(["--", "/bin/sh", "-c", guard, "loors-cgroup-guard", &unit])
@@ -99,6 +101,71 @@ exec "$@"
             "--setenv", "HOME", "/tmp", "--setenv", "TMPDIR", "/tmp", "--setenv", "LANG", "C"])
         .args(sandbox.as_std().get_args());
     Ok(cmd)
+}
+
+// Stop the transient scope, not merely the systemd-run client or its process group.
+#[cfg(target_os = "linux")]
+pub(super) struct LinuxScopeGuard(Option<String>);
+
+#[cfg(target_os = "linux")]
+impl LinuxScopeGuard {
+    pub(super) fn for_command(cmd: &Command) -> Self {
+        let command = cmd.as_std();
+        let program = command.get_program().to_str();
+        if !matches!(program, Some("/usr/bin/systemd-run" | "/bin/systemd-run")) {
+            return Self(None);
+        }
+        let unit = command.get_args()
+            .take_while(|arg| *arg != "--")
+            .filter_map(|arg| arg.to_str()?.strip_prefix("--unit="))
+            .find(|unit| valid_loors_scope(unit));
+        Self(unit.map(str::to_owned))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn valid_loors_scope(unit: &str) -> bool {
+    unit.strip_prefix("loors-").and_then(|s| s.strip_suffix(".scope"))
+        .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LinuxScopeGuard {
+    fn drop(&mut self) {
+        let Some(unit) = self.0.take() else { return; };
+        // Do not block the async executor during cancellation.
+        let _ = std::thread::Builder::new().name("loors-scope-cleanup".into()).spawn(move || {
+            let Some(binary) = ["/usr/bin/systemctl", "/bin/systemctl"].into_iter()
+                .find(|path| std::path::Path::new(path).is_file()) else { return; };
+            let mut cmd = std::process::Command::new(binary);
+            cmd.env_clear().env("PATH", "/usr/bin:/bin").env("LANG", "C");
+            for key in ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+                if let Some(value) = std::env::var_os(key) { cmd.env(key, value); }
+            }
+            let Ok(mut child) = cmd.args(["--user", "--no-ask-password", "--no-block", "stop", &unit])
+                .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()).spawn() else { return; };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                match child.try_wait() {
+                    Ok(Some(_)) => return,
+                    Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                    Err(_) => break,
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        });
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn scope_cleanup_accepts_only_generated_unit_names() {
+    assert!(valid_loors_scope("loors-0123456789abcdef0123456789abcdef.scope"));
+    assert!(!valid_loors_scope("user.slice"));
+    assert!(!valid_loors_scope("loors-*.scope"));
+    assert!(!valid_loors_scope("loors-0123456789abcdef0123456789abcdef.service"));
 }
 
 pub(super) fn shell_command(root: &std::path::Path, script: &str) -> Result<Command, String> {
@@ -701,6 +768,8 @@ pub async fn execute_command(workspace: &str, args: &Value) -> String {
         Ok(cmd) => cmd,
         Err(e) => return format!("Error: {e}"),
     };
+    #[cfg(target_os = "linux")]
+    let _scope = LinuxScopeGuard::for_command(&cmd);
     let limit = args.get("max_output").and_then(Value::as_u64).unwrap_or(1_048_576).clamp(1, 1_048_576) as usize;
     let timeout = args.get("timeout").and_then(Value::as_u64).unwrap_or(300).clamp(1, 900);
     cmd.stdin(std::process::Stdio::null())
@@ -747,6 +816,8 @@ pub async fn execute_command(workspace: &str, args: &Value) -> String {
 }
 
 pub(crate) async fn bounded_output(cmd: &mut Command, seconds: u64) -> std::io::Result<std::process::Output> {
+    #[cfg(target_os = "linux")]
+    let _scope = LinuxScopeGuard::for_command(cmd);
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
