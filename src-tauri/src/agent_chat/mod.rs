@@ -746,6 +746,22 @@ fn strict_agent_policy_rejects_host_and_unknown_tools_at_all_platforms() {
     assert!(!isolated_subagent_tool_allowed("run_cmd"));
 }
 
+#[cfg(test)]
+#[test]
+fn mcp_tools_require_explicit_permission_and_agent_mode() {
+    for name in ["mcp__filesystem__read", "mcp__database__query", "mcp__custom__execute"] {
+        assert!(tool_requires_permission(name));
+        assert!(requires_explicit_approval(name));
+        assert!(AgentWorkMode::Agent.allows_tool(name));
+        assert!(!AgentWorkMode::Chat.allows_tool(name));
+        assert!(!AgentWorkMode::Plan.allows_tool(name));
+        assert!(!enabled_tools_for_mode(&PermissionMode::ReadOnly).iter().any(|tool| tool == name));
+        assert!(!isolated_agent_tool_allowed(name, false));
+        assert!(!isolated_agent_tool_allowed(name, true));
+        assert!(!isolated_subagent_tool_allowed(name));
+    }
+}
+
 fn requires_explicit_approval(name: &str) -> bool {
     name.starts_with("mcp__") || matches!(name,
         "run_cmd" | "run_isolated_cmd" | "run_bg_cmd" | "docker_exec" | "sql_query" |
