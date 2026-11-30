@@ -612,12 +612,13 @@ export function ModelsModal({
     });
   };
 
-  const findLocalMatch = (filename: string): LocalModelFile | undefined => {
-    const bare = filename.split("/").pop()?.toLowerCase() ?? filename.toLowerCase();
-    const safeName = filename.replace(/\//g, "_").toLowerCase();
-    return localModels.find((m) => {
-      const n = m.name.toLowerCase();
-      return n === bare || n === safeName;
+  const findLocalMatch = (repoId: string, file: HfGgufFile): LocalModelFile | undefined => {
+    const suffix = `/${repoId}/${file.filename}`;
+    return localModels.find((model) => {
+      const normalized = model.path.replace(/\\/g, "/");
+      const matchesPath = normalized.endsWith(suffix);
+      // Local sizes are rounded down to MiB by the backend.
+      return matchesPath && model.size_mb === Math.floor(file.size_bytes / (1024 * 1024));
     });
   };
 
@@ -1320,7 +1321,7 @@ export function ModelsModal({
                       [...hfFileGroups.variants, ...hfFileGroups.projectors].map((f, index) => {
                         const meta = parseGgufMetadata(f.filename, f.size_bytes);
                         const fit = getHardwareFit(meta.sizeGb, budgetGb, locale);
-                        const localMatch = findLocalMatch(f.filename);
+                        const localMatch = findLocalMatch(selectedRepo, f);
                         const dlKey = `${selectedRepo}::${f.filename}`;
                         const dlItem = activeDownloads[dlKey];
                         const isThisDownloading =
