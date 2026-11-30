@@ -715,6 +715,93 @@ async fn resume_gguf_response(
     Ok(response)
 }
 
+// Only immutable objects with a known digest can be retained across sessions.
+fn persistent_partial_path(destination: &std::path::Path, hash: &str) -> PathBuf {
+    let identity = format!("{}:{}", destination.file_name().unwrap_or_default().to_string_lossy(), hash.to_ascii_lowercase());
+    let key = format!("{:x}", Sha256::digest(identity.as_bytes()));
+    destination.with_file_name(format!(".gguf-resume-{key}.part"))
+}
+
+struct GgufStaging {
+    file: fs::File,
+    path: PathBuf,
+    temporary: Option<tempfile::TempPath>,
+}
+
+impl GgufStaging {
+    fn open(destination: &std::path::Path, identity: Option<(u64, &str)>) -> Result<Self, String> {
+        let dir = destination.parent().ok_or("Invalid GGUF destination")?;
+        if let Some((size, hash)) = identity {
+            let path = persistent_partial_path(destination, hash);
+            match fs::symlink_metadata(&path) {
+                Ok(meta) => {
+                    if !meta.is_file() {
+                        return Err("Refusing non-regular GGUF partial file".into());
+                    }
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt;
+                        if meta.nlink() != 1 { return Err("Refusing hard-linked GGUF partial file".into()); }
+                    }
+                    // A completed but unpublished file is handled by the same digest check
+                    // below; an oversized file is never eligible for resumption.
+                    if meta.len() > size {
+                        fs::remove_file(&path).map_err(|e| e.to_string())?;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+                Err(e) => return Err(e.to_string()),
+            }
+            let file = match fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
+                Ok(file) => file,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists =>
+                    fs::OpenOptions::new().read(true).write(true).open(&path).map_err(|e| e.to_string())?,
+                Err(e) => return Err(e.to_string()),
+            };
+            if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+                return Err("Refusing non-regular GGUF partial handle".into());
+            }
+            return Ok(Self { file, path, temporary: None });
+        }
+        let temp = tempfile::Builder::new().prefix(".gguf-").suffix(".part").tempfile_in(dir)
+            .map_err(|e| e.to_string())?;
+        let (file, temporary) = temp.into_parts();
+        let path = temporary.to_path_buf();
+        Ok(Self { file, path, temporary: Some(temporary) })
+    }
+
+    fn publish(self, destination: &std::path::Path) -> Result<(), String> {
+        let Self { file, path, temporary } = self;
+        drop(file);
+        if let Some(temp) = temporary {
+            temp.persist(destination).map_err(|e| e.to_string())
+        } else {
+            fs::rename(path, destination).map_err(|e| e.to_string())
+        }
+    }
+}
+
+async fn hash_partial(file: &mut fs::File, cancel: &AtomicBool) -> Result<(Sha256, u64), String> {
+    use std::io::{Seek, SeekFrom};
+    use tokio::io::AsyncReadExt;
+    file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    let mut reader = tokio::fs::File::from_std(file.try_clone().map_err(|e| e.to_string())?);
+    let mut hasher = Sha256::new();
+    let mut count = 0u64;
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        if cancel.load(Ordering::SeqCst) { return Err("Descarga cancelada por el usuario.".into()); }
+        let len = reader.read(&mut buf).await.map_err(|e| e.to_string())?;
+        if len == 0 { break; }
+        count = count.checked_add(len as u64).ok_or("Invalid GGUF partial length")?;
+        hasher.update(&buf[..len]);
+    }
+    drop(reader);
+    let end = file.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
+    if end != count { return Err("GGUF partial changed while hashing".into()); }
+    Ok((hasher, count))
+}
+
 async fn download_single_gguf<F>(
     repo_id: &str,
     revision: &str,
@@ -803,8 +890,37 @@ where
         }
     }
 
-    // Check the filesystem containing the destination, not system-wide free space.
-    if let Some(required) = expected_size {
+    let identity = expected_size.zip(expected_hash)
+        .filter(|(size, hash)| *size > 0 && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+    let mut staging = GgufStaging::open(&final_path, identity)?;
+    let (mut hasher, mut downloaded) = hash_partial(&mut staging.file, &cancel).await?;
+    if let Some((size, hash)) = identity {
+        if downloaded >= size {
+            if downloaded == size && format!("{:x}", hasher.clone().finalize()).eq_ignore_ascii_case(hash) {
+                staging.file.sync_all().map_err(|e| e.to_string())?;
+                if cancel.load(Ordering::SeqCst) { return Err("Descarga cancelada por el usuario.".into()); }
+                staging.publish(&final_path)?;
+                let path = final_path.to_string_lossy().to_string();
+                on_progress(ModelDownloadEvent {
+                    repo_id: repo_id.to_owned(), filename: filename.to_owned(),
+                    downloaded_bytes: size, total_bytes: Some(size), percent: Some(100.0),
+                    speed_bps: None, saved_path: Some(path.clone()), stage: "done".into(),
+                    message: format!("Recovered complete GGUF: {filename}"),
+                });
+                return Ok(path);
+            }
+            let path = staging.path.clone();
+            drop(staging);
+            fs::remove_file(path).map_err(|e| e.to_string())?;
+            staging = GgufStaging::open(&final_path, identity)?;
+            hasher = Sha256::new();
+            downloaded = 0;
+        }
+    }
+    let initial_downloaded = downloaded;
+
+    // Check only the remaining bytes on the destination filesystem.
+    if let Some(required) = expected_size.map(|size| size.saturating_sub(downloaded)) {
         let target = fs::canonicalize(dest_dir)
             .map_err(|e| format!("Error resolving model directory: {e}"))?;
         let disks = sysinfo::Disks::new_with_refreshed_list();
@@ -839,6 +955,10 @@ where
     // Retry only transient failures before consuming the body. Never retry a partial
     // transfer here: that requires an explicit range/resume protocol.
     let mut attempt = 1u32;
+    let resp = if downloaded > 0 {
+        let size = expected_size.ok_or("Missing GGUF partial size")?;
+        resume_gguf_response(&client, &url, downloaded, size, &cancel).await?
+    } else {
     let response = loop {
         let response = tokio::select! {
             response = client.get(url.clone()).header(reqwest::header::ACCEPT_ENCODING, "identity").send() => response,
@@ -906,19 +1026,17 @@ where
         }
     };
 
-    if resp.status() != reqwest::StatusCode::OK || resp.headers().contains_key(reqwest::header::CONTENT_RANGE) {
+    if resp.status() != reqwest::StatusCode::OK || resp.headers().contains_key(reqwest::header::CONTENT_RANGE) || resp.headers().get(reqwest::header::CONTENT_ENCODING).is_some_and(|v| v.to_str().map_or(true, |s| !s.eq_ignore_ascii_case("identity"))) {
         return Err("Unexpected HTTP response for full GGUF download".into());
     }
-    let total = expected_size.or(resp.content_length());
     if let (Some(expected), Some(actual)) = (expected_size, resp.content_length()) {
         if expected != actual { return Err("GGUF response length differs from repository metadata".into()); }
     }
-    let mut file = tempfile::Builder::new().prefix(".gguf-").suffix(".part").tempfile_in(dest_dir)
-        .map_err(|e| format!("No se pudo crear archivo temporal: {e}"))?;
+    resp
+    };
+    let total = expected_size.or(resp.content_length());
     let mut stream = resp.bytes_stream();
-    let mut hasher = Sha256::new();
-    let mut downloaded: u64 = 0;
-    let mut last_reported_bytes: u64 = 0;
+    let mut last_reported_bytes = downloaded;
     let mut last_reported_at = Instant::now();
     let started_at = Instant::now();
     let mut resume_attempts = 0u32;
@@ -1003,7 +1121,7 @@ where
             });
             return Err(message);
         }
-        if let Err(e) = file.write_all(&bytes) {
+        if let Err(e) = staging.file.write_all(&bytes) {
             let msg = format!("Error escribiendo modelo en disco: {e}");
             on_progress(ModelDownloadEvent {
                 repo_id: repo_id.to_string(),
@@ -1036,7 +1154,7 @@ where
                 }
             });
             let total_secs = started_at.elapsed().as_secs_f64().max(0.05);
-            let speed_bps = Some((downloaded as f64 / total_secs) as u64);
+            let speed_bps = Some((downloaded.saturating_sub(initial_downloaded) as f64 / total_secs) as u64);
             on_progress(ModelDownloadEvent {
                 repo_id: repo_id.to_string(),
                 filename: filename.to_string(),
@@ -1072,6 +1190,10 @@ where
     if let Some(expected) = expected_hash {
         let actual = format!("{:x}", hasher.finalize());
         if !actual.eq_ignore_ascii_case(expected) {
+            let path = staging.path.clone();
+            let persistent = staging.temporary.is_none();
+            drop(staging);
+            if persistent { fs::remove_file(path).map_err(|e| format!("Cannot remove invalid GGUF partial: {e}"))?; }
             let message = format!("SHA-256 mismatch for {filename}");
             on_progress(ModelDownloadEvent {
                 repo_id: repo_id.to_owned(), filename: filename.to_owned(),
@@ -1082,11 +1204,11 @@ where
             return Err(message);
         }
     }
-    file.as_file().sync_all().map_err(|e| format!("Error syncing GGUF: {e}"))?;
+    staging.file.sync_all().map_err(|e| format!("Error syncing GGUF: {e}"))?;
     if cancel.load(Ordering::SeqCst) {
         return Err("Descarga cancelada por el usuario.".into());
     }
-    file.persist(&final_path)
+    staging.publish(&final_path)
         .map_err(|e| format!("Error finalizando archivo GGUF: {e}"))?;
 
     let final_str = final_path.to_string_lossy().to_string();
@@ -1108,6 +1230,24 @@ where
 #[cfg(test)]
 mod split_gguf_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn persistent_staging_reopens_and_hashes_saved_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("model.gguf");
+        let hash = format!("{:x}", Sha256::digest(b"abcdef"));
+        let mut staging = GgufStaging::open(&dest, Some((6, &hash))).unwrap();
+        staging.file.write_all(b"abc").unwrap();
+        drop(staging);
+        let mut staging = GgufStaging::open(&dest, Some((6, &hash))).unwrap();
+        let (mut hasher, count) = hash_partial(&mut staging.file, &AtomicBool::new(false)).await.unwrap();
+        assert_eq!(count, 3);
+        staging.file.write_all(b"def").unwrap();
+        hasher.update(b"def");
+        assert_eq!(format!("{:x}", hasher.finalize()), hash);
+        staging.publish(&dest).unwrap();
+        assert_eq!(fs::read(dest).unwrap(), b"abcdef");
+    }
 
     #[test]
     fn model_file_locks_exclude_writers_and_release_on_close() {
