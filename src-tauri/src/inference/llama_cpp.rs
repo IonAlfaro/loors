@@ -272,6 +272,8 @@ pub struct RuntimeMemorySample {
     pub context_size: u32,
     pub effective_ubatch_size: u32,
     pub memory_retry_used: bool,
+    pub mtp_enabled: bool,
+    pub moe_offload_mode: &'static str,
     pub peaks: RuntimeMemoryPeaks,
 }
 
@@ -1121,6 +1123,8 @@ impl LlamaCppManager {
                             context_size: runtime.config.context_size,
                             effective_ubatch_size: runtime.config.ubatch_size,
                             memory_retry_used: runtime.retry_original.is_some() || runtime.moe_offload != MoeOffload::None,
+                            mtp_enabled: runtime.mtp_enabled,
+                            moe_offload_mode: runtime.moe_offload.label(),
                             peaks: runtime.memory_history.peaks.clone(),
                         }));
                     } else {
@@ -1672,6 +1676,17 @@ struct RuntimeCapabilities {
 // can be tested without a llama-server executable.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MoeOffload { None, SmallPartial, Partial, Full }
+
+impl MoeOffload {
+    fn label(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::SmallPartial => "small_partial",
+            Self::Partial => "partial",
+            Self::Full => "full",
+        }
+    }
+}
 
 fn moe_offload_args(mode: MoeOffload, caps: &RuntimeCapabilities,
     metadata: &super::gguf_metadata::GgufMetadata) -> Option<Vec<String>> {
