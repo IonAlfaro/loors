@@ -467,10 +467,9 @@ impl RpcAccess {
             "get_runtime_status" | "scan_local_models" | "get_engine_busy_state" |
             "list_saved_workflows" | "list_agent_sessions" | "get_trigger_status" |
             "get_update_repo" | "list_custom_nodes") { return true; }
-        self == Self::Execute && matches!(cmd, "start_workflow" | "stop_workflow" |
-            "send_agent_instruction" | "resolve_human_gate" | "run_agent_turn" |
-            "stop_agent_turn" | "resolve_agent_permission" | "resolve_agent_question" |
-            "load_agent_session" | "save_agent_session" | "load_workflow_from_library")
+        // Until execution is sandboxed, arbitrary graphs and agent turns are
+        // equivalent to full access. Restricted clients may only stop work.
+        self == Self::Execute && matches!(cmd, "stop_workflow" | "stop_agent_turn")
     }
 }
 
@@ -479,6 +478,9 @@ pub async fn dispatch_rpc(
     cmd: &str,
     args: Value,
 ) -> Result<Value, String> {
+    if !state.rpc_access.allows(cmd) {
+        return Err("RPC method disabled by server policy".into());
+    }
     match cmd {
         "ping_engine" => Ok(json!("loors-core ready (headless)")),
         "get_app_version" => Ok(json!(env!("CARGO_PKG_VERSION"))),
@@ -1315,7 +1317,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
 
         // Server-Sent Events stream
         if req.method == "GET" && req.path == "/api/events" {
-            if state.rpc_access == RpcAccess::ReadOnly { return write_json(&mut stream, 403, "Forbidden", &json!({"ok":false,"error":"Event stream disabled by server policy"})).await; }
+            if state.rpc_access != RpcAccess::Full { return write_json(&mut stream, 403, "Forbidden", &json!({"ok":false,"error":"Event stream disabled by server policy"})).await; }
             let Ok(_event_permit) = state.event_connections.try_acquire() else {
                 return write_json(&mut stream, 503, "Service Unavailable", &json!({"ok":false,"error":"Event stream limit reached"})).await;
             };
@@ -1450,7 +1452,11 @@ mod tests {
     fn rpc_policy_rejects_unlisted_and_mutating_methods() {
         assert!(RpcAccess::ReadOnly.allows("ping_engine"));
         assert!(!RpcAccess::ReadOnly.allows("start_workflow"));
-        assert!(RpcAccess::Execute.allows("start_workflow"));
+        assert!(!RpcAccess::Execute.allows("start_workflow"));
+        assert!(!RpcAccess::Execute.allows("run_agent_turn"));
+        assert!(!RpcAccess::Execute.allows("send_agent_instruction"));
+        assert!(!RpcAccess::Execute.allows("resolve_agent_permission"));
+        assert!(RpcAccess::Execute.allows("stop_workflow"));
         for cmd in ["install_runtime", "delete_local_model", "save_mcp_servers", "unknown"] {
             assert!(!RpcAccess::Execute.allows(cmd));
             assert!(!RpcAccess::ReadOnly.allows(cmd));
