@@ -41,10 +41,20 @@
     ],
     "linux": {
       "deb": {
-        "depends": ["libsecret-tools"]
+        "depends": [
+          "libsecret-tools",
+          "bubblewrap",
+          "util-linux",
+          "python3"
+        ]
       },
       "rpm": {
-        "depends": ["libsecret"]
+        "depends": [
+          "libsecret",
+          "bubblewrap",
+          "util-linux",
+          "python3"
+        ]
       }
     },
     "windows": {
@@ -56,7 +66,10 @@
         "startMenuFolder": "Loors",
         "compression": "lzma",
         "displayLanguageSelector": false,
-        "languages": ["English", "Spanish"]
+        "languages": [
+          "English",
+          "Spanish"
+        ]
       }
     }
   }
