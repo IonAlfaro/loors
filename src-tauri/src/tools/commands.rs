@@ -1513,6 +1513,154 @@ mod broker_workspace {
             Ok(Some(journal_path))
         }
 
+        // Internal lifecycle writer. Never expose a filesystem path or
+        // a caller-provided approval flag over IPC. The caller must present
+        // the operation and full original/replacement content for approval.
+        pub(in super::super) fn apply_lifecycle(
+            trusted_project: &Path, pinned_root: &File, recovery_directory: &Path,
+            original: &LifecycleSnapshot, change: &LifecycleChange,
+        ) -> io::Result<PathBuf> {
+            use windows_sys::Win32::Storage::FileSystem::{
+                SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO,
+                GetFileInformationByHandleEx, FileStreamInfo,
+            };
+            original.validate()?;
+            let relative = match change {
+                LifecycleChange::Create { relative, .. } |
+                LifecycleChange::Replace { relative, .. } |
+                LifecycleChange::Delete { relative, .. } => relative,
+            };
+            validate_path(relative)?;
+            let before = original.entries.iter().find(|(name, _)| name == relative)
+                .ok_or_else(invalid)?.1.as_deref();
+            if let LifecycleChange::Replace { original_sha256, bytes, .. } = change {
+                let before = before.ok_or_else(invalid)?;
+                let snapshot = ApprovedSnapshot { files: vec![(relative.clone(), before.to_vec())] };
+                let replacement = ProposedReplacement {
+                    relative: relative.clone(), original_sha256: *original_sha256, replacement: bytes.clone(),
+                };
+                return apply_pinned_replacement(trusted_project, Some(pinned_root),
+                    recovery_directory, &snapshot, &replacement)?.ok_or_else(invalid);
+            }
+
+            let root = super::super::authorize_workspace(trusted_project).map_err(|_| invalid())?;
+            super::super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
+            let recovery = recovery_directory.canonicalize()?;
+            let local = |path: &Path| matches!(path.components().next(),
+                Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_)));
+            if !local(&root) || !local(&recovery) || root.starts_with(&recovery) || recovery.starts_with(&root) {
+                return Err(invalid());
+            }
+            let _recovery = open_checked(&recovery, true)?;
+            let _root = open_checked(&root, true)?;
+            verify_handle(pinned_root, &root, true)?;
+            let identity = |file: &File| -> io::Result<(u32,u32,u32)> {
+                let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+                if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
+            };
+            if identity(pinned_root)? != identity(&_root)? { return Err(invalid()); }
+            let mut path = root.clone();
+            let mut parents = Vec::new();
+            let mut parts = relative.split('/').peekable();
+            while let Some(part) = parts.next() {
+                path.push(part);
+                if parts.peek().is_some() { parents.push(open_checked(&path, true)?); }
+            }
+
+            fn mark_deleted(file: &File) -> io::Result<()> {
+                let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 as _ };
+                if unsafe { SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfo,
+                    (&mut disposition as *mut FILE_DISPOSITION_INFO).cast(),
+                    std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            }
+
+            match change {
+                LifecycleChange::Create { bytes, .. } => {
+                    if before.is_some() || bytes.len() > MAX_FILE_BYTES { return Err(invalid()); }
+                    match std::fs::symlink_metadata(&path) {
+                        Err(error) if error.raw_os_error() == Some(2) => (),
+                        Err(error) => return Err(error),
+                        Ok(_) => return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Creation destination already exists")),
+                    }
+                    // Journal before creating the final name. If another
+                    // process wins CREATE_NEW, leave its file untouched.
+                    let record = RecoveryRecord::new_lifecycle(&root, relative, None, Some(bytes))?;
+                    let journal_path = journal::persist(&recovery, &record)?;
+                    let mut file = OpenOptions::new().write(true)
+                        .access_mode(0x80000000 | 0x40000000 | 0x00010000)
+                        .share_mode(0).create_new(true)
+                        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path)?;
+                    let result = (|| -> io::Result<()> {
+                        verify_handle(&file, &path, false)?;
+                        file.write_all(bytes)?;
+                        file.sync_all()?;
+                        file.seek(SeekFrom::Start(0))?;
+                        let mut check = Vec::new();
+                        (&mut file).take((MAX_FILE_BYTES + 1) as u64).read_to_end(&mut check)?;
+                        if check != *bytes { return Err(invalid()); }
+                        Ok(())
+                    })();
+                    if let Err(error) = result {
+                        // Only delete the newly created object, by handle.
+                        // A failed cleanup leaves an encrypted journal.
+                        if mark_deleted(&file).is_err() {
+                            return Err(io::Error::other("Creation and cleanup failed; manual review required"));
+                        }
+                        return Err(error);
+                    }
+                    Ok(journal_path)
+                }
+                LifecycleChange::Delete { original_sha256, .. } => {
+                    let before = before.ok_or_else(invalid)?;
+                    if digest(before) != *original_sha256 { return Err(invalid()); }
+                    let mut file = OpenOptions::new().access_mode(0x80000000 | 0x00010000)
+                        .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path)?;
+                    verify_handle(&file, &path, false)?;
+                    // Content-only recovery cannot restore alternate data
+                    // streams or special file attributes. Reject these
+                    // instead of silently deleting unbacked-up data.
+                    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+                    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if info.dwFileAttributes & !(0x20 | 0x80) != 0 { return Err(invalid()); }
+                    // FILE_STREAM_INFO: NextEntryOffset, StreamNameLength,
+                    // two LARGE_INTEGERs, followed by a UTF-16 stream name.
+                    // Accept exactly the unnamed data stream. A failed
+                    // query, unsupported filesystem or larger list is denied.
+                    let mut streams = [0u64; 8192];
+                    if unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileStreamInfo,
+                        streams.as_mut_ptr().cast(), std::mem::size_of_val(&streams) as u32) } == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    let raw = unsafe { std::slice::from_raw_parts(streams.as_ptr().cast::<u8>(),
+                        std::mem::size_of_val(&streams)) };
+                    let next = u32::from_le_bytes(raw[..4].try_into().unwrap());
+                    let name_len = u32::from_le_bytes(raw[4..8].try_into().unwrap()) as usize;
+                    let default_name: Vec<u8> = "::$DATA".encode_utf16().flat_map(u16::to_le_bytes).collect();
+                    if next != 0 || name_len != default_name.len()
+                        || raw[24..24+default_name.len()] != default_name { return Err(invalid()); }
+                    if file.metadata()?.len() > MAX_FILE_BYTES as u64 { return Err(invalid()); }
+                    let mut current = Vec::new();
+                    (&mut file).take((MAX_FILE_BYTES + 1) as u64).read_to_end(&mut current)?;
+                    if current != before { return Err(io::Error::other("Original file changed since approval")); }
+                    let record = RecoveryRecord::new_lifecycle(&root, relative, Some(&current), None)?;
+                    let journal_path = journal::persist(&recovery, &record)?;
+                    verify_handle(&file, &path, false)?;
+                    mark_deleted(&file)?;
+                    drop(file);
+                    Ok(journal_path)
+                }
+                LifecycleChange::Replace { .. } => Err(invalid()),
+            }
+        }
+
         pub(in super::super) fn recovery_listing(directory: &Path) -> io::Result<RecoveryListing> {
             const MAX_ENTRIES: usize = 256;
             const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
@@ -1899,7 +2047,7 @@ mod broker_workspace {
     }
 
     #[cfg(windows)]
-    pub(super) use source::{apply_approved_replacement, apply_pinned_replacement, read_approved,
+    pub(super) use source::{apply_approved_replacement, apply_pinned_replacement, apply_lifecycle, read_approved,
         read_lifecycle_root, read_verified_root};
 
     #[cfg(windows)]
