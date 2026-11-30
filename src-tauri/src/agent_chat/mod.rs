@@ -527,15 +527,50 @@ fn session_file_path(dir: &Path, id: &str) -> Result<PathBuf, String> {
     Ok(dir.join(format!("{id}.json")))
 }
 
+fn open_session_storage_file(path: &Path, mut options: fs::OpenOptions) -> Result<fs::File, String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32 | rustix::fs::OFlags::NONBLOCK.bits() as i32);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path).map_err(|_| "Cannot open session storage file")?;
+    let metadata = file.metadata().map_err(|_| "Cannot inspect session storage file")?;
+    if !metadata.is_file() { return Err("Invalid session storage file file".into()); }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.nlink() != 1 { return Err("Invalid session storage file link count".into()); }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 { return Err("Session storage file is a reparse point".into()); }
+    }
+    Ok(file)
+}
+
 fn read_session_file(path: &Path) -> Result<AgentSession, String> {
     use std::io::Read;
-    let meta = fs::symlink_metadata(path).map_err(|_| "Session unavailable")?;
-    if !meta.is_file() || meta.len() > MAX_SESSION_BYTES as u64 {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    let file = open_session_storage_file(path, options)?;
+    let meta = file.metadata().map_err(|_| "Session unavailable")?;
+    if meta.len() > MAX_SESSION_BYTES as u64 {
         return Err("Invalid session file or size".into());
     }
     let mut raw = Vec::new();
-    fs::File::open(path).map_err(|_| "Session unavailable")?
-        .take(MAX_SESSION_BYTES as u64 + 1).read_to_end(&mut raw).map_err(|_| "Session read failed")?;
+    file.take(MAX_SESSION_BYTES as u64 + 1).read_to_end(&mut raw).map_err(|_| "Session read failed")?;
     if raw.len() > MAX_SESSION_BYTES { return Err("Session exceeds size limit".into()); }
     let session: AgentSession = serde_json::from_slice(&raw).map_err(|_| "Invalid session JSON")?;
     let expected = session_file_path(path.parent().ok_or("Invalid session path")?, &session.id)?;
@@ -577,35 +612,7 @@ fn lock_session_storage(dir: &Path, id: &str) -> Result<fs::File, String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32 | rustix::fs::OFlags::NONBLOCK.bits() as i32);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = options.open(path).map_err(|_| "Cannot open session lock")?;
-    let metadata = file.metadata().map_err(|_| "Cannot inspect session lock")?;
-    if !metadata.is_file() { return Err("Invalid session lock file".into()); }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if metadata.nlink() != 1 { return Err("Invalid session lock link count".into()); }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if metadata.file_attributes() & 0x400 != 0 { return Err("Session lock is a reparse point".into()); }
-    }
+    let file = open_session_storage_file(&path, options)?;
     file.try_lock().map_err(|_| "Session storage is busy or cannot be locked")?;
     Ok(file)
 }
