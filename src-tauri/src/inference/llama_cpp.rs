@@ -190,7 +190,7 @@ pub(crate) fn validated_extra_args(raw: &str) -> Result<Vec<String>, String> {
         };
         if !matches!(flag, "--rope-scaling" | "--rope-scale" | "--rope-freq-base" |
             "--rope-freq-scale" | "--yarn-orig-ctx" | "--yarn-ext-factor" |
-            "--yarn-attn-factor" | "--yarn-beta-fast" | "--yarn-beta-slow") {
+            "--yarn-attn-factor" | "--yarn-beta-fast" | "--yarn-beta-slow" | "--reasoning-budget") {
             return Err(format!("Unsupported additional llama.cpp flag: {flag}. Use the managed settings for model, context and runtime options."));
         }
         if !seen.insert(flag) {
@@ -201,6 +201,7 @@ pub(crate) fn validated_extra_args(raw: &str) -> Result<Vec<String>, String> {
         let valid = match flag {
             "--rope-scaling" => matches!(value, "none" | "linear" | "yarn"),
             "--yarn-orig-ctx" => value.parse::<u32>().is_ok_and(|v| v > 0),
+            "--reasoning-budget" => value.parse::<i32>().is_ok_and(|v| v >= -1),
             "--yarn-ext-factor" => value.parse::<f64>().is_ok_and(|v| v.is_finite() && v >= -1.0),
             _ => value.parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.0),
         };
@@ -2885,10 +2886,16 @@ mod tests {
     }
 
     #[test]
-    fn extra_args_allow_only_validated_rope_and_yarn_tuning() {
+    fn extra_args_allow_only_validated_tuning() {
         assert_eq!(validated_extra_args("--rope-scaling=linear --rope-scale 2").unwrap(),
             vec!["--rope-scaling", "linear", "--rope-scale", "2"]);
         assert!(validated_extra_args("--yarn-ext-factor -1").is_ok());
+        for value in ["-1", "0", "4096"] {
+            assert!(validated_extra_args(&format!("--reasoning-budget {value}")).is_ok());
+        }
+        for value in ["-2", "1.5", "2147483648", "--host"] {
+            assert!(validated_extra_args(&format!("--reasoning-budget {value}")).is_err());
+        }
         for raw in ["--host 0.0.0.0", "--port=8888", "-m other.gguf",
             "--model other.gguf", "--mmproj=other.gguf", "--ctx-size 99999",
             "--parallel 4", "--api-key secret", "--jinja", "--model-url https://example.com",
