@@ -739,12 +739,67 @@ pub fn capture_file_state(workspace: &str, rel_path: &str) -> Result<(PathBuf, O
     if commands::isolated_tools_required() { return Err("Direct snapshots disabled in isolated tools mode".into()); }
     let abs = resolve_safe_path(workspace, rel_path)?;
     let existing = match fs::metadata(&abs) {
-        Ok(m) if m.is_file() && m.len() <= 2 * 1024 * 1024 => Some(fs::read_to_string(&abs).map_err(|e| e.to_string())?),
+        Ok(m) if m.is_file() && m.len() <= 2 * 1024 * 1024 => Some(read_editable_file(&abs).map_err(|e| e.to_string())?),
         Ok(_) => return Err("Cannot snapshot non-regular or oversized file".into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.to_string()),
     };
     Ok((abs, existing))
+}
+
+// An absent file has a distinct fingerprint from an empty file.
+pub(crate) fn file_state_fingerprint(content: Option<&str>) -> String {
+    use sha2::{Digest, Sha256};
+    match content {
+        Some(text) => format!("sha256:{}", hex::encode(Sha256::digest(text.as_bytes()))),
+        None => "missing".into(),
+    }
+}
+
+pub(crate) fn restore_file_state(workspace: &str, rel: &str, expected: &str, previous: Option<&str>) -> Result<(), String> {
+    use std::io::Write;
+    if commands::isolated_tools_required() {
+        return Err("Direct restoration disabled in isolated mode".into());
+    }
+    let _guard = WORKSPACE_MUTATIONS.lock().map_err(|_| "File mutation lock poisoned")?;
+    let (path, current) = capture_file_state(workspace, rel)?;
+    if file_state_fingerprint(current.as_deref()) != expected {
+        return Err("Cannot undo: the file changed after this operation".into());
+    }
+    match (current.as_deref(), previous) {
+        (Some(current), Some(previous)) => atomic_write_workspace_file_checked(&path, previous, Some(current)).map_err(|e| e.to_string()),
+        (None, Some(previous)) => {
+            if previous.len() > MAX_EDIT_BYTES { return Err("Snapshot exceeds size limit".into()); }
+            let parent = path.parent().ok_or("Missing file parent")?;
+            // No parent creation and no overwriting a newly created file.
+            let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+            temp.write_all(previous.as_bytes()).map_err(|e| e.to_string())?;
+            temp.as_file().sync_all().map_err(|e| e.to_string())?;
+            temp.persist_noclobber(&path).map_err(|e| e.error.to_string())?;
+            Ok(())
+        }
+        (Some(current), None) => {
+            if read_editable_file(&path).map_err(|e| e.to_string())? != current {
+                return Err("Cannot undo: file changed during restoration".into());
+            }
+            fs::remove_file(&path).map_err(|e| e.to_string())
+        }
+        (None, None) => Err("No file change to undo".into()),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn restore_file_state_rejects_newer_content_and_recreated_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().to_str().unwrap();
+    let path = dir.path().join("file.txt");
+    fs::write(&path, "newer").unwrap();
+    assert!(restore_file_state(workspace, "file.txt", &file_state_fingerprint(Some("old edit")), Some("original")).is_err());
+    assert!(restore_file_state(workspace, "file.txt", "missing", Some("original")).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "newer");
+    restore_file_state(workspace, "file.txt", &file_state_fingerprint(Some("newer")), Some("original")).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "original");
 }
 
 pub fn compute_compact_diff(
@@ -1944,7 +1999,7 @@ fn walk_files(root: &Path, dir: &Path, out: &mut Vec<String>, depth: usize, limi
     }
 }
 
-fn apply_fuzzy_edit(content: &str, old_text: &str, new_text: &str) -> Option<(String, usize)> {
+pub(crate) fn apply_fuzzy_edit(content: &str, old_text: &str, new_text: &str) -> Option<(String, usize)> {
     if let Some(pos) = content.find(old_text) {
         let line_idx = content[..pos].matches('\n').count();
         return Some((content.replacen(old_text, new_text, 1), line_idx));
