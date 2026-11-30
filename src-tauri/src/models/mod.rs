@@ -301,19 +301,17 @@ async fn list_hf_raw_gguf_files(repo_id: &str, revision: &str) -> Result<Vec<HfG
         .filter(|e| {
             e.entry_type == "file" && e.path.to_lowercase().ends_with(".gguf")
         })
-        .map(|e| {
+        .filter_map(|e| {
+            hf_destination(repo_id, &e.path).ok()?;
             let size_bytes = e.lfs.as_ref().map(|l| l.size).unwrap_or(e.size);
             let sha256 = e.lfs.and_then(|l| l.oid);
-            let download_url = format!(
-                "https://huggingface.co/{repo_id}/resolve/{revision}/{}",
-                e.path
-            );
-            HfGgufFile {
+            let download_url = hf_download_url(repo_id, revision, &e.path).ok()?.to_string();
+            Some(HfGgufFile {
                 filename: e.path,
                 size_bytes,
                 download_url,
                 sha256,
-            }
+            })
         })
         .collect();
 
@@ -516,6 +514,19 @@ async fn wait_for_download_cancel(cancel: &AtomicBool) {
     }
 }
 
+fn hf_download_url(repo_id: &str, revision: &str, filename: &str) -> Result<reqwest::Url, String> {
+    let mut url = reqwest::Url::parse("https://huggingface.co/")
+        .map_err(|e| e.to_string())?;
+    {
+        let mut segments = url.path_segments_mut().map_err(|_| "Invalid Hugging Face URL")?;
+        segments.pop_if_empty();
+        segments.extend(repo_id.split('/'));
+        segments.push("resolve").push(revision);
+        segments.extend(filename.split('/'));
+    }
+    Ok(url)
+}
+
 async fn download_single_gguf<F>(
     repo_id: &str,
     revision: &str,
@@ -563,15 +574,7 @@ where
     }
 
 
-    let mut url = reqwest::Url::parse("https://huggingface.co/")
-        .map_err(|e| e.to_string())?;
-    {
-        let mut segments = url.path_segments_mut().map_err(|_| "Invalid Hugging Face URL")?;
-        segments.pop_if_empty();
-        segments.extend(repo_id.split('/'));
-        segments.push("resolve").push(revision);
-        segments.extend(filename.split('/'));
-    }
+    let url = hf_download_url(repo_id, revision, filename)?;
     on_progress(ModelDownloadEvent {
         repo_id: repo_id.to_string(),
         filename: filename.to_string(),
