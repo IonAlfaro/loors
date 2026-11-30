@@ -1143,6 +1143,28 @@ mod broker_workspace {
         replacement_identity: Option<RecoveryFileIdentity>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         replacement_directories: Option<Vec<RecoveryFileIdentity>>,
+        // Optional association with an agent review batch. This is metadata
+        // only, not authorization to apply or undo the entire batch.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<RecoveryGroup>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct RecoveryGroup {
+        pub(super) id: String,
+        pub(super) ordinal: usize,
+        pub(super) proposed: usize,
+    }
+
+    impl RecoveryGroup {
+        fn validate(&self) -> io::Result<()> {
+            if self.id.len() != 32 || !self.id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || self.ordinal == 0 || self.ordinal > self.proposed || self.proposed > MAX_FILES {
+                return Err(invalid());
+            }
+            Ok(())
+        }
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1242,6 +1264,7 @@ mod broker_workspace {
                 created_identity: None,
                 replacement_identity: None,
                 replacement_directories: None,
+                group: None,
             })
         }
 
@@ -1268,6 +1291,7 @@ mod broker_workspace {
                 created_identity: None,
                 replacement_identity: None,
                 replacement_directories: None,
+                group: None,
             };
             record.original_state()?;
             Ok(record)
@@ -1345,6 +1369,12 @@ mod broker_workspace {
                 || self.project.len() > 131072
                 || self.original_base64.len() > MAX_FILE_BYTES.div_ceil(3) * 4 {
                 return Err(invalid());
+            }
+            if let Some(group) = &self.group {
+                group.validate()?;
+                if !matches!(self.version, 7..=9) && !(self.version == 2 && self.original_absent) {
+                    return Err(invalid());
+                }
             }
             if let Some(identity) = self.created_identity { identity.validate()?; }
             if let Some(identity) = self.replacement_identity { identity.validate()?; }
@@ -1434,6 +1464,7 @@ mod broker_workspace {
         operation: Option<&'static str>,
         identity_bound: bool,
         has_original: bool,
+        group: Option<RecoveryGroup>,
     }
 
     #[derive(Debug, Default, serde::Serialize)]
@@ -1668,13 +1699,13 @@ mod broker_workspace {
             original: &ApprovedSnapshot,
             proposal: &ProposedReplacement,
         ) -> io::Result<Option<PathBuf>> {
-            apply_bound_replacement(trusted_project, pinned_root, recovery_directory, original, proposal, None)
+            apply_bound_replacement(trusted_project, pinned_root, recovery_directory, original, proposal, None, None)
         }
 
         fn apply_bound_replacement(
             trusted_project: &Path, pinned_root: Option<&File>, recovery_directory: &Path,
             original: &ApprovedSnapshot, proposal: &ProposedReplacement,
-            expected: Option<&RecoveryRecord>,
+            expected: Option<&RecoveryRecord>, group: Option<&RecoveryGroup>,
         ) -> io::Result<Option<PathBuf>> {
             verify_originals(std::slice::from_ref(proposal), original)?;
             let root = super::super::authorize_workspace(trusted_project)
@@ -1748,7 +1779,8 @@ mod broker_workspace {
 
             // A recovery record is mandatory and must reach sync_all
             // before the original file can be mutated.
-            let record = RecoveryRecord::new_verified_replacement(&root, proposal, &before, identity, directories)?;
+            let mut record = RecoveryRecord::new_verified_replacement(&root, proposal, &before, identity, directories)?;
+            record.group = group.cloned();
             let journal_path = journal::persist(&recovery, &record)?;
             verify_handle(&file, &path, false)?;
 
@@ -1975,7 +2007,14 @@ mod broker_workspace {
             trusted_project: &Path, pinned_root: &File, recovery_directory: &Path,
             original: &LifecycleSnapshot, change: &LifecycleChange,
         ) -> io::Result<PathBuf> {
-            apply_lifecycle_with_metadata(trusted_project, pinned_root, recovery_directory, original, change, None, None, None, None, None)
+            apply_grouped_lifecycle(trusted_project, pinned_root, recovery_directory, original, change, None)
+        }
+
+        pub(in super::super) fn apply_grouped_lifecycle(
+            trusted_project: &Path, pinned_root: &File, recovery_directory: &Path,
+            original: &LifecycleSnapshot, change: &LifecycleChange, group: Option<&RecoveryGroup>,
+        ) -> io::Result<PathBuf> {
+            apply_lifecycle_with_metadata(trusted_project, pinned_root, recovery_directory, original, change, None, None, None, None, None, group)
         }
 
         fn apply_lifecycle_with_metadata(
@@ -1983,7 +2022,7 @@ mod broker_workspace {
             original: &LifecycleSnapshot, change: &LifecycleChange, times: Option<RecoveryTimes>,
             security: Option<&[u8]>, protected_dacl: Option<&str>,
             expected_identity: Option<RecoveryFileIdentity>,
-            expected_directories: Option<&[RecoveryFileIdentity]>,
+            expected_directories: Option<&[RecoveryFileIdentity]>, group: Option<&RecoveryGroup>,
         ) -> io::Result<PathBuf> {
             use windows_sys::Win32::Storage::FileSystem::{
                 SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO,
@@ -2019,8 +2058,8 @@ mod broker_workspace {
                 let replacement = ProposedReplacement {
                     relative: relative.clone(), original_sha256: *original_sha256, replacement: bytes.clone(),
                 };
-                return apply_pinned_replacement(trusted_project, Some(pinned_root),
-                    recovery_directory, &snapshot, &replacement)?.ok_or_else(invalid);
+                return apply_bound_replacement(trusted_project, Some(pinned_root),
+                    recovery_directory, &snapshot, &replacement, None, group)?.ok_or_else(invalid);
             }
 
             let root = super::super::authorize_workspace(trusted_project).map_err(|_| invalid())?;
@@ -2077,7 +2116,8 @@ mod broker_workspace {
                     }
                     // Journal before creating the final name. If another
                     // process wins CREATE_NEW, leave its file untouched.
-                    let record = RecoveryRecord::new_lifecycle(&root, relative, None, Some(bytes))?;
+                    let mut record = RecoveryRecord::new_lifecycle(&root, relative, None, Some(bytes))?;
+                    record.group = group.cloned();
                     let reservation = journal::CreationReservation::begin(&recovery, &record)?;
                     let pending_path = reservation.pending.clone();
                     let mut file = if let Some(dacl) = protected_dacl {
@@ -2106,8 +2146,9 @@ mod broker_workspace {
                         // A pending record cannot authorize deletion. Publish
                         // the identity-bound record while the exact file is
                         // still open exclusively, only after successful write.
-                        let completed = RecoveryRecord::new_verified_creation(&root, relative, bytes,
+                        let mut completed = RecoveryRecord::new_verified_creation(&root, relative, bytes,
                             recovery_file_identity(&file)?, directories.clone())?;
+                        completed.group = group.cloned();
                         reservation.complete(&completed)
                     })();
                     let journal_path = match result {
@@ -2127,7 +2168,7 @@ mod broker_workspace {
                         if let Ok((_, _directory, pending, stored)) = open_recovery_record(&recovery, id, true) {
                             if stored.version == 2 && stored.original_absent
                                 && stored.project == record.project && stored.relative == record.relative
-                                && stored.replacement_sha256 == record.replacement_sha256 {
+                                && stored.replacement_sha256 == record.replacement_sha256 && stored.group == record.group {
                                 let _ = mark_deleted(&pending);
                             }
                         }
@@ -2170,8 +2211,9 @@ mod broker_workspace {
                     (&mut file).take((MAX_FILE_BYTES + 1) as u64).read_to_end(&mut current)?;
                     if current != before { return Err(io::Error::other("Original file changed since approval")); }
                     let (security, protected_dacl) = recovery_security_with_dacl(&file, true)?;
-                    let record = RecoveryRecord::new_protected_deletion(&root, relative, &current,
+                    let mut record = RecoveryRecord::new_protected_deletion(&root, relative, &current,
                         recovery_times(&info)?, &security, protected_dacl, directories)?;
+                    record.group = group.cloned();
                     let journal_path = journal::persist(&recovery, &record)?;
                     verify_handle(&file, &path, false)?;
                     verify_recovery_security(&file, &security)?;
@@ -2258,13 +2300,14 @@ mod broker_workspace {
                         entries.push(RecoveryEntry {
                             id: name.to_owned(), relative: Some(record.relative), status: "unverified",
                             operation: Some(operation), identity_bound, has_original: !record.original_absent,
+                            group: record.group,
                         });
                     }
                     Err(_) => {
                         inventory.unreadable += 1;
                         entries.push(RecoveryEntry {
                             id: name.to_owned(), relative: None, status: "unreadable",
-                            operation: None, identity_bound: false, has_original: false,
+                            operation: None, identity_bound: false, has_original: false, group: None,
                         });
                     }
                 }
@@ -2420,7 +2463,7 @@ mod broker_workspace {
             // Reuse the exclusive-handle writer. It rechecks the exact
             // pre-confirmation hash and persists a new encrypted undo record
             // before mutation, including for interrupted recovery writes.
-            apply_bound_replacement(&root, Some(&pinned), &recovery, &snapshot, &proposal, Some(&record))?;
+            apply_bound_replacement(&root, Some(&pinned), &recovery, &snapshot, &proposal, Some(&record), None)?;
             Ok("restored")
         }
 
@@ -2485,7 +2528,7 @@ mod broker_workspace {
             let security = record.original_security.as_deref().map(decode_recovery_security).transpose()?;
             apply_lifecycle_with_metadata(&root, &pinned_root, &recovery, &snapshot, &change,
                 record.original_times, security.as_deref(), record.original_protected_dacl.as_deref(),
-                record.created_identity, record.replacement_directories.as_deref())?;
+                record.created_identity, record.replacement_directories.as_deref(), None)?;
             drop(parents);
             Ok("restored")
         }
@@ -2759,7 +2802,7 @@ mod broker_workspace {
     }
 
     #[cfg(windows)]
-    pub(super) use source::{apply_approved_replacement, apply_pinned_replacement, apply_lifecycle, read_approved,
+    pub(super) use source::{apply_approved_replacement, apply_pinned_replacement, apply_lifecycle, apply_grouped_lifecycle, read_approved,
         read_lifecycle_root, read_verified_root};
 
     #[cfg(windows)]
@@ -3392,6 +3435,40 @@ mod broker_workspace {
 
         #[cfg(windows)]
         #[test]
+        fn lifecycle_group_is_persisted_before_each_mutation() {
+            let outer = tempfile::tempdir().unwrap();
+            let project = outer.path().join("project");
+            let recovery = outer.path().join("recovery");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::create_dir(&recovery).unwrap();
+            let root = project.canonicalize().unwrap();
+            std::fs::write(root.join("replace.txt"), b"old").unwrap();
+            std::fs::write(root.join("delete.txt"), b"old").unwrap();
+            let pinned = open_native_directory(&root).unwrap();
+            let snapshot = read_lifecycle_root(&root, &["replace.txt", "delete.txt", "create.txt"], true).unwrap();
+            let changes = [
+                LifecycleChange::Replace { relative: "replace.txt".into(), original_sha256: digest(b"old"), bytes: b"new".to_vec() },
+                LifecycleChange::Delete { relative: "delete.txt".into(), original_sha256: digest(b"old") },
+                LifecycleChange::Create { relative: "create.txt".into(), bytes: b"new".to_vec() },
+            ];
+            let mut group = RecoveryGroup { id: "0123456789abcdef0123456789abcdef".into(), ordinal: 1, proposed: 3 };
+            for (index, change) in changes.iter().enumerate() {
+                group.ordinal = index + 1;
+                let path = apply_grouped_lifecycle(&root, &pinned, &recovery, &snapshot, change, Some(&group)).unwrap();
+                let record = journal::decode(&std::fs::read(path).unwrap()).unwrap();
+                assert_eq!(record.group.as_ref(), Some(&group));
+            }
+            let listing = list_recovery(&recovery);
+            assert_eq!(listing.entries.len(), 3);
+            assert!(listing.entries.iter().all(|entry| entry.group.as_ref().is_some_and(|g| g.id == group.id)));
+            let mut record = RecoveryRecord::new_lifecycle(&root, "other.txt", None, Some(b"x")).unwrap();
+            group.ordinal = 4;
+            record.group = Some(group);
+            assert!(record.original_state().is_err());
+        }
+
+        #[cfg(windows)]
+        #[test]
         fn unified_recovery_dispatch_uses_authenticated_operation() {
             let outer = tempfile::tempdir().unwrap();
             let project = outer.path().join("project");
@@ -3966,6 +4043,7 @@ mod broker_workspace {
             assert!(json.get("created_identity").is_none());
             assert!(json.get("replacement_identity").is_none());
             assert!(json.get("replacement_directories").is_none());
+            assert!(json.get("group").is_none());
             let decoded: RecoveryRecord = serde_json::from_value(json.clone()).unwrap();
             assert_eq!(decoded.original_bytes().unwrap(), b"old");
             assert_eq!(decoded.classify_state(None).unwrap(), RecoveryState::NeedsReview);
@@ -7063,7 +7141,7 @@ impl PendingAppContainerChanges {
 #[cfg(windows)]
 #[allow(dead_code)]
 pub(crate) mod pending_review {
-    use super::{PendingAppContainerChanges, PendingAppContainerLifecycle, broker_workspace::LifecycleChange};
+    use super::{PendingAppContainerChanges, PendingAppContainerLifecycle, broker_workspace::{LifecycleChange, RecoveryGroup}};
     use std::{collections::HashMap, io, path::Path, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
         time::{Duration, Instant}};
 
@@ -7135,19 +7213,21 @@ pub(crate) mod pending_review {
             }
         }
 
-        fn apply(&mut self, relative: &str, cancelled: &AtomicBool,
+        fn apply(&mut self, relative: &str, cancelled: &AtomicBool, group: &RecoveryGroup,
             approve: impl FnOnce(&Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
         ) -> io::Result<std::path::PathBuf> {
             match self {
                 Self::Replacement(p) => p.apply_one(relative, cancelled,
                     |path, before, after| approve(path, "replace", Some(before), Some(after))),
-                Self::Lifecycle(p) => p.apply_one(relative, cancelled, approve),
+                Self::Lifecycle(p) => p.apply_one_grouped(relative, cancelled, Some(group), approve),
             }
         }
     }
 
     struct Batch {
         pending: Option<Pending>,
+        group_id: String,
+        proposed: usize,
         project: std::path::PathBuf,
         tickets: HashMap<String, String>,
         decisions: Vec<ReviewDecision>,
@@ -7273,6 +7353,7 @@ pub(crate) mod pending_review {
                     expires: Instant::now() + TTL,
                     cancelled: AtomicBool::new(false),
                     batch: Mutex::new(Batch {
+                        group_id: ticket()?, proposed: items.len(),
                         project: pending.project().to_path_buf(), pending: Some(pending),
                         tickets, decisions: Vec::new(),
                     }),
@@ -7358,8 +7439,11 @@ pub(crate) mod pending_review {
             // Consume the ticket even when confirmation is denied or a
             // conflict is discovered. A retry requires a fresh proposal.
             batch.tickets.remove(id);
+            let group = RecoveryGroup {
+                id: batch.group_id.clone(), ordinal: batch.decisions.len() + 1, proposed: batch.proposed,
+            };
             let pending = batch.pending.as_mut().ok_or_else(unavailable)?;
-            let result = pending.apply(&relative, &entry.cancelled, |path, operation, before, after| {
+            let result = pending.apply(&relative, &entry.cancelled, &group, |path, operation, before, after| {
                 Self::ensure_live(&entry).is_ok() && approve(path, operation, before, after)
                     && Self::ensure_live(&entry).is_ok()
             });
@@ -7685,12 +7769,26 @@ impl PendingAppContainerLifecycle {
         cancelled: &std::sync::atomic::AtomicBool,
         approve: impl FnOnce(&std::path::Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
     ) -> std::io::Result<std::path::PathBuf> {
+        self.apply_one_grouped(relative, cancelled, None, approve)
+    }
+
+    fn apply_one_grouped(&mut self, relative: &str,
+        cancelled: &std::sync::atomic::AtomicBool, group: Option<&broker_workspace::RecoveryGroup>,
+        approve: impl FnOnce(&std::path::Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+    ) -> std::io::Result<std::path::PathBuf> {
         let base = dirs::data_local_dir().ok_or_else(|| std::io::Error::other("Local application data unavailable"))?;
-        self.apply_one_in(&base, relative, cancelled, approve)
+        self.apply_one_grouped_in(&base, relative, cancelled, group, approve)
     }
 
     fn apply_one_in(&mut self, base: &std::path::Path, relative: &str,
         cancelled: &std::sync::atomic::AtomicBool,
+        approve: impl FnOnce(&std::path::Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
+    ) -> std::io::Result<std::path::PathBuf> {
+        self.apply_one_grouped_in(base, relative, cancelled, None, approve)
+    }
+
+    fn apply_one_grouped_in(&mut self, base: &std::path::Path, relative: &str,
+        cancelled: &std::sync::atomic::AtomicBool, group: Option<&broker_workspace::RecoveryGroup>,
         approve: impl FnOnce(&std::path::Path, &'static str, Option<&[u8]>, Option<&[u8]>) -> bool,
     ) -> std::io::Result<std::path::PathBuf> {
         use std::io::{Error, ErrorKind};
@@ -7714,7 +7812,7 @@ impl PendingAppContainerLifecycle {
         // Consume an attempted change even on error. Its journal may exist
         // and a partial write may require manual review; never replay it.
         let change = self.changes.remove(index);
-        broker_workspace::apply_lifecycle(&self.project, &self.pinned_root, &recovery, &self.original, &change)
+        broker_workspace::apply_grouped_lifecycle(&self.project, &self.pinned_root, &recovery, &self.original, &change, group)
     }
 }
 
