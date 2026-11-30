@@ -42,6 +42,7 @@ interface RuntimeMemorySample {
   pid: number;
   residentBytes: number;
   virtualBytes: number;
+  amdGpuMemory?: { vramBytes: number | null; gttBytes: number | null } | null;
   contextSize: number;
 }
 
@@ -402,6 +403,14 @@ export function ModelTuningModal() {
                 {" · "}{L("Loaded context", "Contexto cargado")}: {runtimeMemory.contextSize.toLocaleString()}
                 {" · "}{L("Virtual address space", "Espacio virtual")}: {(runtimeMemory.virtualBytes / 1073741824).toFixed(2)} GiB.
                 {" "}{L("Resident process memory, sampled every 5 seconds; not dedicated GPU memory or total system usage.", "Memoria residente del proceso, medida cada 5 segundos; no equivale a VRAM dedicada ni al consumo total del sistema.")}
+              </p>
+            )}
+            {runtimeMemory?.modelPath === activePath && runtimeMemory.amdGpuMemory && (
+              <p className="context-hint">
+                <strong>AMDGPU (DRM):</strong>
+                {" "}VRAM: {runtimeMemory.amdGpuMemory.vramBytes == null ? "—" : `${(runtimeMemory.amdGpuMemory.vramBytes / 1073741824).toFixed(2)} GiB`}
+                {" · "}GTT: {runtimeMemory.amdGpuMemory.gttBytes == null ? "—" : `${(runtimeMemory.amdGpuMemory.gttBytes / 1073741824).toFixed(2)} GiB`}.
+                {" "}{L("Observed resident memory attributed to DRM clients; shared buffers may overlap. Do not add to process RAM.", "Memoria residente observada por cliente DRM; los buffers compartidos pueden solaparse. No se suma a la RAM del proceso.")}
               </p>
             )}
             {hybridAttentionKvGb != null && (

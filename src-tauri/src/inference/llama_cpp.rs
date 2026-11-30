@@ -259,6 +259,7 @@ pub struct RuntimeMemorySample {
     pub pid: u32,
     pub resident_bytes: u64,
     pub virtual_bytes: u64,
+    pub amd_gpu_memory: Option<crate::hardware::AmdProcessMemory>,
     pub context_size: u32,
 }
 
@@ -535,8 +536,10 @@ impl LlamaCppManager {
             (runtime.identity.clone(), runtime.child.id()?,
                 runtime.config.model_path.clone(), runtime.config.context_size)
         };
-        let (resident_bytes, virtual_bytes) = tokio::task::spawn_blocking(move ||
-            sample_process_memory(pid)).await.ok()??;
+        let ((resident_bytes, virtual_bytes), amd_gpu_memory) = tokio::task::spawn_blocking(move || {
+            let memory = sample_process_memory(pid)?;
+            Some((memory, crate::hardware::amd_process_memory(pid)))
+        }).await.ok()??;
         // A switch or exit during sampling invalidates the observation,
         // including the case where the OS reuses a process identifier.
         let mut active = self.active.try_lock().ok()?;
@@ -545,7 +548,7 @@ impl LlamaCppManager {
             || !matches!(runtime.child.try_wait(), Ok(None)) {
             return None;
         }
-        Some(RuntimeMemorySample { model_path, pid, resident_bytes, virtual_bytes, context_size })
+        Some(RuntimeMemorySample { model_path, pid, resident_bytes, virtual_bytes, amd_gpu_memory, context_size })
     }
 
     pub(crate) async fn active_model(&self) -> Option<(String, u32)> {

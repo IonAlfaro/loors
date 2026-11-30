@@ -333,6 +333,78 @@ fn parse_nvidia_free_vram(stdout: &str) -> Option<u64> {
     }).max()
 }
 
+/// AMDGPU reports resident memory per DRM client. Different clients may
+/// share buffers, so these sums are observations, not unique physical usage.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AmdProcessMemory {
+    pub vram_bytes: Option<u64>,
+    pub gtt_bytes: Option<u64>,
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_amd_fdinfo(text: &str) -> Option<((String, u64), AmdProcessMemory)> {
+    let field = |key: &str| text.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        (name.trim() == key).then(|| value.trim())
+    });
+    if field("drm-driver")? != "amdgpu" { return None; }
+    let device = field("drm-pdev")?.to_owned();
+    if device.is_empty() { return None; }
+    let client = field("drm-client-id")?.parse::<u64>().ok()?;
+    let bytes = |key: &str| {
+        let mut words = field(key)?.split_whitespace();
+        let value = words.next()?.parse::<u64>().ok()?;
+        let scale = match words.next()? { "B" => 1, "KiB" => 1024, "MiB" => 1024 * 1024, _ => return None };
+        if words.next().is_some() { return None; }
+        value.checked_mul(scale)
+    };
+    // Prefer the modern resident counter. The legacy AMD memory key is
+    // an alias, not additional usage.
+    let region = |modern: &str, legacy: &str| {
+        if field(modern).is_some() { bytes(modern) } else { bytes(legacy) }
+    };
+    let memory = AmdProcessMemory {
+        vram_bytes: region("drm-resident-vram", "drm-memory-vram"),
+        gtt_bytes: region("drm-resident-gtt", "drm-memory-gtt"),
+    };
+    Some(((device, client), memory))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn read_amd_process_fdinfo(root: &std::path::Path) -> Option<AmdProcessMemory> {
+    use std::{collections::HashMap, fs, io::Read};
+    const MAX_FILES: usize = 1024;
+    const MAX_BYTES: u64 = 64 * 1024;
+    let mut clients: HashMap<(String, u64), AmdProcessMemory> = HashMap::new();
+    for (index, entry) in fs::read_dir(root).ok()?.enumerate() {
+        if index >= MAX_FILES { return None; }
+        let entry = entry.ok()?;
+        if !entry.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) { continue; }
+        let mut text = String::new();
+        // Descriptors may close while scanning; skip inaccessible entries.
+        let Ok(file) = fs::File::open(entry.path()) else { continue; };
+        if file.take(MAX_BYTES + 1).read_to_string(&mut text).is_err() || text.len() as u64 > MAX_BYTES { continue; }
+        let Some((id, memory)) = parse_amd_fdinfo(&text) else { continue; };
+        let saved = clients.entry(id).or_default();
+        saved.vram_bytes = saved.vram_bytes.max(memory.vram_bytes);
+        saved.gtt_bytes = saved.gtt_bytes.max(memory.gtt_bytes);
+    }
+    if clients.is_empty() { return None; }
+    // A region is unknown if any observed client lacks its counter.
+    let vram_bytes = clients.values().try_fold(0u64, |sum, m| sum.checked_add(m.vram_bytes?));
+    let gtt_bytes = clients.values().try_fold(0u64, |sum, m| sum.checked_add(m.gtt_bytes?));
+    if vram_bytes.is_none() && gtt_bytes.is_none() { return None; }
+    Some(AmdProcessMemory { vram_bytes, gtt_bytes })
+}
+
+pub(crate) fn amd_process_memory(pid: u32) -> Option<AmdProcessMemory> {
+    #[cfg(target_os = "linux")]
+    { read_amd_process_fdinfo(std::path::Path::new(&format!("/proc/{pid}/fdinfo"))) }
+    #[cfg(not(target_os = "linux"))]
+    { let _ = pid; None }
+}
+
 fn largest_nvidia_free_vram() -> Option<u64> {
     let mut command = Command::new("nvidia-smi");
     command.args(["--query-gpu=memory.total,memory.free", "--format=csv,noheader,nounits"]);
@@ -465,6 +537,24 @@ mod memory_tests {
         std::fs::remove_dir_all(root.join("card0")).unwrap();
         std::fs::remove_dir_all(root.join("card1")).unwrap();
         assert_eq!(largest_linux_free_vram(root), Some(0));
+    }
+
+    #[test]
+    fn amd_fdinfo_deduplicates_clients_and_prefers_resident_counters() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = "drm-driver: amdgpu\ndrm-pdev: 0000:01:00.0\ndrm-client-id: 7\n";
+        let info = format!("{base}drm-resident-vram: 8 KiB\ndrm-memory-vram: 999 KiB\ndrm-memory-gtt: 16 KiB\n");
+        std::fs::write(dir.path().join("3"), &info).unwrap();
+        std::fs::write(dir.path().join("4"), &info).unwrap();
+        std::fs::write(dir.path().join("5"), info.replace("client-id: 7", "client-id: 8")).unwrap();
+        std::fs::write(dir.path().join("6"), info.replace("amdgpu", "i915")).unwrap();
+        let memory = read_amd_process_fdinfo(dir.path()).unwrap();
+        assert_eq!(memory.vram_bytes, Some(16 * 1024));
+        assert_eq!(memory.gtt_bytes, Some(32 * 1024));
+        std::fs::write(dir.path().join("7"), format!("{base}drm-resident-vram: 4 KiB\n").replace("client-id: 7", "client-id: 9")).unwrap();
+        let memory = read_amd_process_fdinfo(dir.path()).unwrap();
+        assert_eq!(memory.vram_bytes, Some(20 * 1024));
+        assert_eq!(memory.gtt_bytes, None);
     }
 
     #[test]
