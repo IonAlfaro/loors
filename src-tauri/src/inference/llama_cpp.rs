@@ -100,10 +100,70 @@ impl BoundedStderrLine {
     }
 }
 
+#[derive(Default)]
+struct StartupDiagnostics {
+    tail: Vec<String>,
+    gpu_memory_failure: bool,
+    host_memory_failure: bool,
+    allocation_failure: bool,
+}
+
+impl StartupDiagnostics {
+    fn record(&mut self, line: String) {
+        let lower = line.to_ascii_lowercase();
+        let oom = ["out of memory", "out_of_memory", "outofmemory", "cuda_error_out_of_memory",
+            "hiperroroutofmemory", "vk_error_out_of_device_memory", "vk_error_out_of_host_memory",
+            "bad_alloc", "cannot allocate memory", "not enough memory"]
+            .iter().any(|marker| lower.contains(marker));
+        let failed_allocation = ["failed to allocate", "allocation failed", "failed to alloc"]
+            .iter().any(|marker| lower.contains(marker));
+        if oom || failed_allocation {
+            let explicit_host = lower.contains("out_of_host_memory") || lower.contains("bad_alloc")
+                || lower.contains("cpu buffer") || lower.contains("host buffer");
+            let explicit_gpu = !explicit_host && ["cuda", "vulkan", "metal", "hip", "rocm", "gpu", "device memory", "device_memory"]
+                .iter().any(|marker| lower.contains(marker));
+            self.gpu_memory_failure |= explicit_gpu;
+            self.host_memory_failure |= explicit_host;
+            self.allocation_failure |= !explicit_gpu && !explicit_host;
+        }
+        if self.tail.len() >= MAX_STDERR_TAIL { self.tail.remove(0); }
+        self.tail.push(line);
+    }
+
+    fn hint(&self) -> &'static str {
+        if self.gpu_memory_failure && self.host_memory_failure {
+            "Possible GPU and host memory exhaustion. Close memory-intensive applications, reduce context/batch size or select a smaller GGUF."
+        } else if self.gpu_memory_failure {
+            "Possible GPU memory exhaustion. Try fewer GPU layers, automatic GPU fitting, a smaller context or a more compact GGUF."
+        } else if self.host_memory_failure {
+            "Possible host RAM exhaustion. Close memory-intensive applications, reduce context/batch size or select a smaller GGUF. Moving more layers to CPU may worsen RAM pressure."
+        } else if self.allocation_failure {
+            "A memory allocation failed. Reduce context/batch size, check RAM and GPU memory, or select a smaller GGUF."
+        } else { "" }
+    }
+
+    fn report(&self) -> String {
+        let tail = self.tail.join("\n");
+        let tail = regex::Regex::new(r"\x1b\[[0-9;]*[a-zA-Z]")
+            .map(|re| re.replace_all(&tail, "").into_owned()).unwrap_or(tail);
+        if self.hint().is_empty() { tail } else { format!("{}\n{tail}", self.hint()) }
+    }
+}
+
 fn push_stderr_tail(tail: &std::sync::Mutex<Vec<String>>, line: String) {
     if let Ok(mut lines) = tail.lock() {
         if lines.len() >= MAX_STDERR_TAIL { lines.remove(0); }
         lines.push(line);
+    }
+}
+
+async fn finish_startup_diagnostics(reader: &mut Option<tokio::task::JoinHandle<()>>) {
+    if let Some(mut task) = reader.take() {
+        // After exit, wait briefly for the final stderr lines. A descendant
+        // holding the pipe open must not prevent error reporting indefinitely.
+        if tokio::time::timeout(Duration::from_millis(500), &mut task).await.is_err() {
+            task.abort();
+        }
     }
 }
 
@@ -547,12 +607,12 @@ impl LlamaCppManager {
         })?;
 
         let progress_gate = LoadProgressGate::new();
-        let stderr_tail = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-        if let Some(stderr) = child.stderr.take() {
+        let stderr_tail = Arc::new(std::sync::Mutex::new(StartupDiagnostics::default()));
+        let mut stderr_reader = if let Some(stderr) = child.stderr.take() {
             let gate = progress_gate.0.clone();
             let tail_clone = stderr_tail.clone();
             let model_for_log = target_name.clone();
-            tokio::spawn(async move {
+            Some(tokio::spawn(async move {
                 use tokio::io::AsyncReadExt;
                 let mut reader = stderr;
                 let mut buf = [0u8; 512];
@@ -609,14 +669,14 @@ impl LlamaCppManager {
                             );
                         }
 
-                        push_stderr_tail(&tail_clone, line);
+                        if let Ok(mut diagnostics) = tail_clone.lock() { diagnostics.record(line); }
                     }
                 }
                 if let Some(line) = pending_line.finish() {
-                    push_stderr_tail(&tail_clone, line);
+                    if let Ok(mut diagnostics) = tail_clone.lock() { diagnostics.record(line); }
                 }
-            });
-        }
+            }))
+        } else { None };
 
         let health_url = format!("http://127.0.0.1:{port}/health");
         let mut ready = false;
@@ -627,19 +687,15 @@ impl LlamaCppManager {
             if check_load_cancel(cancel).is_err() { break; }
             if let Ok(Some(status)) = child.try_wait() {
                 progress_gate.close();
-                let tail = stderr_tail
-                    .lock()
-                    .map(|b| b.join("\n"))
-                    .unwrap_or_default();
+                finish_startup_diagnostics(&mut stderr_reader).await;
+                let (clean_tail, hint) = stderr_tail.lock()
+                    .map(|b| (b.report(), b.hint())).unwrap_or_default();
                 emit_load_progress(
                     "error",
                     &target_name,
                     None,
-                    format!("Error loading {target_name}"),
+                    if hint.is_empty() { format!("Error loading {target_name}") } else { hint.to_owned() },
                 );
-                let clean_tail = regex::Regex::new(r"\x1b\[[0-9;]*[a-zA-Z]")
-                    .map(|re| re.replace_all(&tail, "").into_owned())
-                    .unwrap_or(tail);
                 return Err(format!(
                     "llama-server terminó inesperadamente al cargar el modelo (código {:?}).\n{clean_tail}",
                     status.code()
@@ -673,21 +729,23 @@ impl LlamaCppManager {
         if !ready {
             let _ = child.kill().await;
             let _ = child.wait().await;
-            let tail = stderr_tail
-                .lock()
-                .map(|b| b.join("\n"))
-                .unwrap_or_default();
+            finish_startup_diagnostics(&mut stderr_reader).await;
+            let (tail, hint) = stderr_tail.lock()
+                .map(|b| (b.report(), b.hint())).unwrap_or_default();
             emit_load_progress(
                 "error",
                 &target_name,
                 None,
-                format!("Timeout loading {target_name}"),
+                if hint.is_empty() { format!("Timeout loading {target_name}") } else { hint.to_owned() },
             );
             return Err(format!(
                 "Timeout (180s) waiting for llama-server to load the GGUF model.\n{tail}"
             ));
         }
 
+        // Dropping the join handle detaches the reader; stderr must continue
+        // draining for the entire lifetime of the running server.
+        drop(stderr_reader);
         emit_load_progress(
             "ready",
             &target_name,
@@ -1172,6 +1230,27 @@ mod tests {
         let legacy = parse_runtime_capabilities("--n-gpu-layers N\n--fit-ctx N");
         assert_eq!(gpu_layer_args(-2, &legacy).unwrap(), vec!["--n-gpu-layers", "-1"]);
         assert!(gpu_layer_args(-3, &caps).is_err());
+    }
+
+    #[test]
+    fn startup_memory_diagnostics_survive_tail_eviction() {
+        let mut diagnostics = StartupDiagnostics::default();
+        diagnostics.record("ggml_cuda: CUDA error: out of memory".into());
+        for _ in 0..MAX_STDERR_TAIL + 2 { diagnostics.record("other log".into()); }
+        assert!(diagnostics.gpu_memory_failure);
+        assert!(diagnostics.hint().contains("GPU memory"));
+        assert!(!diagnostics.report().contains("ggml_cuda"));
+        let mut host = StartupDiagnostics::default();
+        host.record("VK_ERROR_OUT_OF_HOST_MEMORY".into());
+        assert!(host.host_memory_failure);
+        assert!(!host.gpu_memory_failure);
+        let mut unknown = StartupDiagnostics::default();
+        unknown.record("failed to allocate buffer".into());
+        assert!(unknown.allocation_failure);
+        assert!(unknown.hint().contains("allocation failed"));
+        let mut normal = StartupDiagnostics::default();
+        normal.record("GPU buffer size = 100 MiB".into());
+        assert!(normal.hint().is_empty());
     }
 
     #[test]
