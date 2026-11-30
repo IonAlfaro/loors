@@ -12,7 +12,7 @@ import { AgentHistory } from "./AgentHistory";
 import { AgentDiff } from "./AgentDiff";
 import { IsolatedChangeReview } from "./IsolatedChangeReview";
 import { PanelResizer } from "./PanelResizer";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowDown,
   ArrowUpRight,
@@ -157,7 +157,7 @@ function saveStoredProjects(list: string[], storageKey = "loors_agent_projects")
 
 
 
-export function AgentWorkspaceView() {
+export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode } = {}) {
   const { locale, t } = useI18n();
   const nodes = useGraphStore((s) => s.nodes);
   const selectedBackend = useGraphStore((s) => s.selectedBackend);
@@ -1703,9 +1703,9 @@ export function AgentWorkspaceView() {
                       }}
                     >
                       {s.pinned ? (
-                        <Pin size={11} style={{ color: "#a78bfa", flexShrink: 0 }} />
+                        <Pin size={11} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
                       ) : (
-                        <MessageSquare size={12} style={{ color: "#64748b", flexShrink: 0 }} />
+                        <MessageSquare size={12} style={{ color: "var(--subtle)", flexShrink: 0 }} />
                       )}
                       {isRenaming ? (
                         <input
@@ -1890,7 +1890,7 @@ export function AgentWorkspaceView() {
                             <button
                               type="button"
                               className="icon-btn danger-hover"
-                              style={{ color: "#f87171" }}
+                              style={{ color: "var(--danger)" }}
                               title={
                                 locale === "es"
                                   ? "Confirmar: quitar proyecto de la lista (no borra archivos en disco)"
@@ -1962,7 +1962,7 @@ export function AgentWorkspaceView() {
                                 }}
                               >
                                 {s.pinned && (
-                                  <Pin size={10} style={{ color: "#a78bfa", flexShrink: 0 }} />
+                                  <Pin size={10} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
                                 )}
                                 {isRenaming ? (
                                   <input
@@ -2118,7 +2118,8 @@ export function AgentWorkspaceView() {
               onBlur={() => void persistSession(session)}
             />
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <div className="agent-session-actions">
+            {headerExtras}
             <div className="workbench-tab-group">
               <button
                 type="button"
@@ -2224,7 +2225,7 @@ export function AgentWorkspaceView() {
               {permissionReq && (
                 <div className="permission-card">
                   <div className="permission-head">
-                    <Shield size={16} style={{ color: "#f59e0b" }} />
+                    <Shield size={16} style={{ color: "var(--warning)" }} />
                     <span>
                       {locale === "es" ? "Permiso requerido:" : "Permission required:"} <strong>{permissionReq.toolName}</strong>
                     </span>
@@ -2257,9 +2258,9 @@ export function AgentWorkspaceView() {
               )}
 
               {gpuBusyPrompt && (
-                <div className="permission-card" style={{ borderColor: "rgba(99,102,241,0.5)" }}>
+                <div className="permission-card" style={{ borderColor: "color-mix(in srgb, var(--accent) 50%, transparent)" }}>
                   <div className="permission-head">
-                    <Zap size={15} style={{ color: "#818cf8" }} />
+                    <Zap size={15} style={{ color: "var(--accent-fg)" }} />
                     <span>El Arnés está usando llama-server (GPU) ahora mismo</span>
                   </div>
                   <div className="permission-actions">
@@ -2446,7 +2447,7 @@ export function AgentWorkspaceView() {
                     >
                       {copiedId === "artifact-copy" ? (
                         <>
-                          <Check size={12} style={{ color: "#34d399" }} />
+                          <Check size={12} style={{ color: "var(--success)" }} />
                           <span>{locale === "es" ? "Copiado" : "Copied"}</span>
                         </>
                       ) : (
@@ -2540,7 +2541,7 @@ export function AgentWorkspaceView() {
                             color: done
                               ? "var(--text-muted)"
                               : failed
-                                ? "#f87171"
+                                ? "var(--danger)"
                                 : active
                                   ? "var(--text-primary)"
                                   : "var(--text-secondary)",
@@ -2553,11 +2554,11 @@ export function AgentWorkspaceView() {
                               display: "inline-flex",
                               justifyContent: "center",
                               color: done
-                                ? "#4ade80"
+                                ? "var(--success)"
                                 : active
-                                  ? "#a78bfa"
+                                  ? "var(--accent-fg)"
                                   : failed
-                                    ? "#f87171"
+                                    ? "var(--danger)"
                                     : "var(--text-muted)",
                               fontWeight: 700,
                             }}
@@ -2769,16 +2770,7 @@ export function AgentWorkspaceView() {
                       void persistSession({ ...session, reasoningEffort: next })
                     }
                   />
-                </div>
-
-                <div className="composer-right">
-                  <AgentComposerActions running={isCurrentRunning} hasContent={Boolean(input.trim() || pendingAttachments.length)} hasModel={Boolean(session.modelPath)} locale={locale} onStop={() => void handleStop()} onSend={() => void sendTurn(composerPrompt())} />
-                </div>
-              </div>
-            </div>
-
-            <div className="composer-env-bar">
-              <div className="composer-env-left">
+                <span className="composer-divider" aria-hidden="true" />
                 <div className="effort-pop-wrap" ref={wsMenuRef}>
                   <button
                     type="button"
@@ -2818,7 +2810,7 @@ export function AgentWorkspaceView() {
                           </span>
                         </div>
                         {(!session.workspace || session.workspace === ".") && (
-                          <Check size={12} style={{ color: "#c084fc", flexShrink: 0 }} />
+                          <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
                         )}
                       </button>
                       {projects.map((p) => {
@@ -2840,7 +2832,7 @@ export function AgentWorkspaceView() {
                               <span className="effort-pop-item-label truncate-text">{name}</span>
                             </div>
                             {active && (
-                              <Check size={12} style={{ color: "#c084fc", flexShrink: 0 }} />
+                              <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
                             )}
                           </button>
                         );
@@ -2855,7 +2847,7 @@ export function AgentWorkspaceView() {
                         }}
                       >
                         <div className="effort-pop-item-text">
-                          <span className="effort-pop-item-label" style={{ color: "#a78bfa" }}>
+                          <span className="effort-pop-item-label" style={{ color: "var(--accent-fg)" }}>
                             {locale === "es"
                               ? "+ Elegir otra carpeta…"
                               : "+ Choose another folder…"}
@@ -2909,9 +2901,9 @@ export function AgentWorkspaceView() {
                 <div className="effort-pop-wrap" ref={permMenuRef}>
                   <AgentPermissionPicker mode={session.permissionMode} permMenuOpen={permMenuOpen} onToggle={() => { setWorkModeMenuOpen(false); setPermMenuOpen(v => !v); }} onSelect={mode => { setPermMenuOpen(false); void persistSession({ ...sessionRef.current, permissionMode: mode }); }} />
                 </div>
-              </div>
+                </div>
 
-              <div className="composer-env-right">
+                <div className="composer-right">
                 <div className="composer-model-wrap" ref={compactPopoverRef}>
                   <button
                     type="button"
@@ -3052,8 +3044,11 @@ export function AgentWorkspaceView() {
                     </div>
                   )}
                 </div>
+                  <AgentComposerActions running={isCurrentRunning} hasContent={Boolean(input.trim() || pendingAttachments.length)} hasModel={Boolean(session.modelPath)} locale={locale} onStop={() => void handleStop()} onSend={() => void sendTurn(composerPrompt())} />
+                </div>
               </div>
             </div>
+
           </div>
           </div>
 
@@ -3277,7 +3272,7 @@ export function AgentWorkspaceView() {
               </div>
 
               <div className="onboarding-card" style={{ border: "none", padding: 0, background: "transparent", width: "100%", maxWidth: "none", gap: 8 }}>
-                <div style={{ fontSize: 10.5, fontWeight: 600, color: "#71717a", textTransform: "uppercase", letterSpacing: "0.06em" }}>
+                <div style={{ fontSize: 10.5, fontWeight: 600, color: "var(--subtle)", textTransform: "uppercase", letterSpacing: "0.06em" }}>
                   {t("onboarding.optA")}
                 </div>
 
@@ -3347,7 +3342,7 @@ export function AgentWorkspaceView() {
                   </div>
                 </button>
 
-                <div style={{ fontSize: 10.5, fontWeight: 600, color: "#71717a", textTransform: "uppercase", letterSpacing: "0.06em", marginTop: 8 }}>
+                <div style={{ fontSize: 10.5, fontWeight: 600, color: "var(--subtle)", textTransform: "uppercase", letterSpacing: "0.06em", marginTop: 8 }}>
                   {t("onboarding.optB")}
                 </div>
 

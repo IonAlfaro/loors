@@ -24,7 +24,7 @@ export function AgentModelPickerTrigger({ modelPath, cloudProviders, activeModel
                           );
                           return (
                             <>
-                              <Cloud size={12} style={{ color: "#a78bfa", flexShrink: 0 }} />
+                              <Cloud size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
                               <span className="composer-model-title truncate-text">
                                 {parsed?.modelId ?? modelPath}
                               </span>

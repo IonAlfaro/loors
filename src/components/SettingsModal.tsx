@@ -6,12 +6,16 @@ import {
   Cloud,
   Cpu,
   Globe,
+  Monitor,
+  Moon,
   PlugZap,
   Settings,
+  Sun,
   X,
 } from "lucide-react";
 import { useI18n, type AppLocale } from "../i18n";
 import { useGraphStore } from "../store/useGraphStore";
+import { useTheme, type ThemePreference } from "../lib/theme";
 import { McpSettingsPanel } from "./McpSettingsPanel";
 import { ModelsModal } from "./ModelsModal";
 import { RuntimeModal } from "./RuntimeModal";
@@ -40,6 +44,7 @@ export function SettingsModal({
   const settingsLabel = locale === "es" ? "Configuración" : "Settings";
   const autoSaveHarnesses = useGraphStore((s) => s.autoSaveHarnesses);
   const setAutoSaveHarnesses = useGraphStore((s) => s.setAutoSaveHarnesses);
+  const { preference: themePreference, setPreference: setThemePreference } = useTheme();
   const [tab, setTab] = useState<SettingsTab>(initialTab);
 
   useEffect(() => {
@@ -89,6 +94,12 @@ export function SettingsModal({
       icon: <ArrowDownToLine size={15} />,
       badge: updateInfo?.updateAvailable ? `v${updateInfo.latestVersion}` : undefined,
     },
+  ];
+
+  const themes: { id: ThemePreference; label: string; icon: React.ReactNode }[] = [
+    { id: "dark", label: locale === "es" ? "Oscuro" : "Dark", icon: <Moon size={14} /> },
+    { id: "light", label: locale === "es" ? "Claro" : "Light", icon: <Sun size={14} /> },
+    { id: "system", label: locale === "es" ? "Sistema" : "System", icon: <Monitor size={14} /> },
   ];
 
   const languages: { code: AppLocale; label: string }[] = [
@@ -171,6 +182,29 @@ export function SettingsModal({
                           onClick={() => setLocale(lang.code)}
                         >
                           {lang.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="settings-group settings-preference-row">
+                  <div id="settings-theme-label" className="settings-group-title">
+                    {locale === "es" ? "Apariencia" : "Appearance"}
+                  </div>
+                  <div className="settings-lang-grid settings-theme-grid" role="group" aria-labelledby="settings-theme-label">
+                    {themes.map((theme) => {
+                      const active = themePreference === theme.id;
+                      return (
+                        <button
+                          key={theme.id}
+                          type="button"
+                          className={`settings-lang-card ${active ? "active" : ""}`}
+                          aria-pressed={active}
+                          onClick={() => setThemePreference(theme.id)}
+                        >
+                          {theme.icon}
+                          {theme.label}
                         </button>
                       );
                     })}

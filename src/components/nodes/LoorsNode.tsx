@@ -39,7 +39,7 @@ import { arePortsCompatible, getPortLabel, getVisibleNodePorts, PORT_COLORS } fr
 import { useGraphStore } from "../../store/useGraphStore";
 
 export function NodeIcon({ kind }: { kind: LoorsNodeKind }) {
-  const props = { size: 13, strokeWidth: 2.1 };
+  const props = { size: 14, strokeWidth: 1.9 };
   switch (kind) {
     case "task_input":
       return <PlayCircle {...props} />;

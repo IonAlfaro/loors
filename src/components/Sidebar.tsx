@@ -3,7 +3,6 @@ import {
   ChevronDown,
   ChevronRight,
   Pencil,
-  Plus,
   Search,
   Trash2,
   Wrench,
@@ -160,7 +159,7 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
               <span className="palette-count">{matched.length}</span>
             </button>
             {!isCollapsed && (
-              <div className="palette-list">
+              <div className="palette-grid">
                 {matched.map((kind) => {
                   const bp = NODE_BLUEPRINTS[kind];
                   return (
@@ -172,18 +171,18 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
                         e.dataTransfer.setData("application/loors-node-kind", kind);
                         e.dataTransfer.effectAllowed = "move";
                       }}
-                      className="palette-item compact-row"
+                      className="palette-tile"
+                      style={{ "--tile-accent": bp.accent } as React.CSSProperties}
                       title={`${getNodeDescription(kind, locale)}\n(${locale === "es" ? "Haz clic o arrastra al lienzo" : "Click or drag to canvas"})`}
                       onClick={() => {
                         addNode(kind);
                         setRightPanelTab("inspector");
                       }}
                     >
-                      <span className="palette-node-icon" style={{ color: bp.accent }}>
+                      <span className="palette-tile-icon" aria-hidden="true">
                         <NodeIcon kind={kind} />
                       </span>
-                      <span className="palette-name">{getNodeLabel(kind, locale)}</span>
-                      <Plus size={12} className="palette-plus" />
+                      <span className="palette-tile-name">{getNodeLabel(kind, locale)}</span>
                     </button>
                   );
                 })}

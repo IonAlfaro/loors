@@ -73,63 +73,63 @@ const PROVIDER_BRAND: Record<
 > = {
   openai: {
     badge: "OA",
-    color: "#34d399",
-    bg: "rgba(16, 185, 129, 0.14)",
+    color: "var(--success)",
+    bg: "color-mix(in srgb, var(--success) 14%, transparent)",
     descEn: "GPT-4o, o3, o4-mini & OpenAI API",
     descEs: "GPT-4o, o3, o4-mini y API de OpenAI",
     keyUrl: "https://platform.openai.com/api-keys",
   },
   anthropic: {
     badge: "AN",
-    color: "#fbbf24",
-    bg: "rgba(245, 158, 11, 0.14)",
+    color: "var(--warning)",
+    bg: "color-mix(in srgb, var(--warning) 14%, transparent)",
     descEn: "Claude Sonnet, Opus & Haiku",
     descEs: "Claude Sonnet, Opus y Haiku",
     keyUrl: "https://console.anthropic.com/settings/keys",
   },
   gemini: {
     badge: "GM",
-    color: "#60a5fa",
-    bg: "rgba(59, 130, 246, 0.14)",
+    color: "var(--info)",
+    bg: "color-mix(in srgb, var(--info) 14%, transparent)",
     descEn: "Gemini 2.5 Pro & Flash via Google AI",
     descEs: "Gemini 2.5 Pro y Flash vía Google AI",
     keyUrl: "https://aistudio.google.com/apikey",
   },
   github: {
     badge: "GH",
-    color: "#e4e4e7",
-    bg: "rgba(255, 255, 255, 0.09)",
+    color: "var(--text)",
+    bg: "color-mix(in srgb, var(--overlay) 9%, transparent)",
     descEn: "GitHub Models & Copilot PAT",
     descEs: "GitHub Models y Copilot PAT",
     keyUrl: "https://github.com/settings/tokens",
   },
   openrouter: {
     badge: "OR",
-    color: "#c4b5fd",
-    bg: "rgba(139, 92, 246, 0.16)",
+    color: "var(--accent-fg)",
+    bg: "color-mix(in srgb, var(--accent) 16%, transparent)",
     descEn: "Unified gateway for 200+ cloud models",
     descEs: "Pasarela unificada para +200 modelos cloud",
     keyUrl: "https://openrouter.ai/keys",
   },
   opencode: {
     badge: "OC",
-    color: "#38bdf8",
-    bg: "rgba(56, 189, 248, 0.16)",
+    color: "var(--info)",
+    bg: "color-mix(in srgb, var(--info) 16%, transparent)",
     descEn: "OpenCode Zen curated models API",
     descEs: "API de modelos curados OpenCode Zen",
     keyUrl: "https://opencode.ai/auth",
   },
   lmstudio: {
     badge: "LM",
-    color: "#a78bfa",
-    bg: "rgba(139, 92, 246, 0.14)",
+    color: "var(--accent-fg)",
+    bg: "color-mix(in srgb, var(--accent) 14%, transparent)",
     descEn: "Local server on port 1234 (OpenAI / Anthropic + optional secret)",
     descEs: "Servidor local en puerto 1234 (OpenAI / Anthropic + secret opcional)",
   },
   ollama: {
     badge: "OL",
-    color: "#38bdf8",
-    bg: "rgba(56, 189, 248, 0.14)",
+    color: "var(--info)",
+    bg: "color-mix(in srgb, var(--info) 14%, transparent)",
     descEn: "Local server on port 11434 (OpenAI / Anthropic + optional secret)",
     descEs: "Servidor local en puerto 11434 (OpenAI / Anthropic + secret opcional)",
   },
@@ -672,7 +672,7 @@ export function ModelsModal({
         <div className="modal-header hub-header">
           <div className="hub-title-wrap">
             <div className="modal-title">
-              <Boxes size={19} style={{ color: "#a855f7" }} />
+              <Boxes size={19} style={{ color: "var(--accent-fg)" }} />
               <span>{t("models.title")}</span>
             </div>
             {(gpuLabel || ramLabel) && (
@@ -818,8 +818,8 @@ export function ModelsModal({
                   const hasKey = prov.apiKey.trim().length > 0;
                   const brand = PROVIDER_BRAND[prov.id] ?? {
                     badge: "API",
-                    color: "#f472b6",
-                    bg: "rgba(244, 114, 182, 0.14)",
+                    color: "var(--pink)",
+                    bg: "color-mix(in srgb, var(--pink) 14%, transparent)",
                     descEn: prov.baseUrl || "Custom OpenAI-compatible or Anthropic API",
                     descEs: prov.baseUrl || "API personalizada compatible con OpenAI o Anthropic",
                   };
@@ -1024,7 +1024,7 @@ export function ModelsModal({
                                 <button
                                   type="button"
                                   className="btn-secondary"
-                                  style={{ color: "#f87171", padding: "5px 9px", fontSize: 12 }}
+                                  style={{ color: "var(--danger)", padding: "5px 9px", fontSize: 12 }}
                                   onClick={() => removeProvider(idx)}
                                 >
                                   <Trash2 size={12} />
@@ -1121,7 +1121,7 @@ export function ModelsModal({
 
               {groupedLocalModels.length === 0 ? (
                 <div className="hub-empty-box">
-                  <HardDrive size={28} style={{ color: "#64748b" }} />
+                  <HardDrive size={28} style={{ color: "var(--subtle)" }} />
                   <strong>
                     {localModels.length === 0
                       ? locale === "es"

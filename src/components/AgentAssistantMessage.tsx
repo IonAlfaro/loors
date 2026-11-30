@@ -39,7 +39,7 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, 
                   <div style={historyStyle} className={`agent-assistant-row${continuation ? " agent-assistant-continuation" : ""}`}>
                     <div className="agent-assistant-head">
                       <span className="agent-model-tag">
-                        {!continuation && <Bot size={13} style={{ color: "#a855f7" }} />}
+                        {!continuation && <Bot size={13} style={{ color: "var(--accent-fg)" }} />}
                         <span>
                           {continuation ? (locale === "es" ? "Continuación" : "Continuation") : (modelPath.split(/[\\/]/).pop() || "Agente Loors")}
                         </span>

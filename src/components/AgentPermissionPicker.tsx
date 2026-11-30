@@ -20,9 +20,9 @@ export function AgentPermissionPicker({ mode, permMenuOpen, onToggle, onSelect }
                     ) : mode === "ask" ? (
                       <Lock size={12} />
                     ) : mode === "auto_review" ? (
-                      <Shield size={12} style={{ color: "#a78bfa" }} />
+                      <Shield size={12} style={{ color: "var(--accent-fg)" }} />
                     ) : (
-                      <Zap size={12} style={{ color: "#f59e0b" }} />
+                      <Zap size={12} style={{ color: "var(--warning)" }} />
                     )}
                     <span>
                       {mode === "read_only"
@@ -61,13 +61,13 @@ export function AgentPermissionPicker({ mode, permMenuOpen, onToggle, onSelect }
                             id: "auto_review" as PermissionMode,
                             label: t("agent.permAuto"),
                             desc: t("agent.permAutoDesc"),
-                            icon: <Shield size={14} style={{ color: "#a78bfa" }} />,
+                            icon: <Shield size={14} style={{ color: "var(--accent-fg)" }} />,
                           },
                           {
                             id: "full_auto" as PermissionMode,
                             label: t("agent.permTurbo"),
                             desc: t("agent.permTurboDesc"),
-                            icon: <Zap size={14} style={{ color: "#f59e0b" }} />,
+                            icon: <Zap size={14} style={{ color: "var(--warning)" }} />,
                           },
                         ]
                       ).map((opt) => {
@@ -83,7 +83,7 @@ export function AgentPermissionPicker({ mode, permMenuOpen, onToggle, onSelect }
                             }}
                           >
                             <div style={{ display: "flex", alignItems: "flex-start", gap: 9 }}>
-                              <span style={{ color: "#94a3b8", marginTop: 2, flexShrink: 0 }}>
+                              <span style={{ color: "var(--muted)", marginTop: 2, flexShrink: 0 }}>
                                 {opt.icon}
                               </span>
                               <div className="effort-pop-item-text">
@@ -92,7 +92,7 @@ export function AgentPermissionPicker({ mode, permMenuOpen, onToggle, onSelect }
                               </div>
                             </div>
                             {active && (
-                              <Check size={12} style={{ color: "#c084fc", flexShrink: 0 }} />
+                              <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
                             )}
                           </button>
                         );

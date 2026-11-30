@@ -68,7 +68,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                               <div className="model-pop-group">
                                 <div className="model-pop-group-head">
                                   <span className="truncate-text" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                                    <Pin size={11} style={{ color: "#a78bfa" }} />
+                                    <Pin size={11} style={{ color: "var(--accent-fg)" }} />
                                     {locale === "es" ? "Fijados" : "Pinned"}
                                   </span>
                                   <span className="composer-model-quant">
@@ -86,8 +86,8 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                         onSelect(item.key);
                                       }}
                                     >
-                                      <Cloud size={11} style={{ color: "#a78bfa", flexShrink: 0 }} />
-                                      <span className="model-pop-quality truncate-text" style={{ flex: 1, color: "#e2e8f0" }}>
+                                      <Cloud size={11} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
+                                      <span className="model-pop-quality truncate-text" style={{ flex: 1, color: "var(--info-fg)" }}>
                                         {item.label}
                                       </span>
                                       <span className="composer-model-quant">{item.badge}</span>
@@ -140,7 +140,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                       }}
                                     >
                                       <span className="composer-model-quant">{meta.quant}</span>
-                                      <span className="model-pop-quality truncate-text" style={{ color: "#e2e8f0" }}>
+                                      <span className="model-pop-quality truncate-text" style={{ color: "var(--info-fg)" }}>
                                         {meta.baseName}
                                       </span>
                                       <span className="model-pop-size tabular-nums">
@@ -216,7 +216,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                       <ChevronDown size={12} style={{ color: "var(--muted)", flexShrink: 0 }} />
                                     )}
                                     <span className="truncate-text" style={{ display: "inline-flex", alignItems: "center", gap: 5, flex: 1 }}>
-                                      <Cloud size={11} style={{ color: "#a78bfa" }} />
+                                      <Cloud size={11} style={{ color: "var(--accent-fg)" }} />
                                       {prov.name}
                                     </span>
                                     <span className="composer-model-quant">{matchingModels.length}</span>
@@ -236,7 +236,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                             onSelect(uri);
                                           }}
                                         >
-                                          <span className="model-pop-quality truncate-text" style={{ flex: 1, color: "#e2e8f0" }}>
+                                          <span className="model-pop-quality truncate-text" style={{ flex: 1, color: "var(--info-fg)" }}>
                                             {mid}
                                           </span>
                                           <div className={`model-pop-row-actions ${isPinned ? "has-pinned" : ""}`}>

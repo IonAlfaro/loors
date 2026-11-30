@@ -2,7 +2,6 @@ import { PanelResizer } from "./components/PanelResizer";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
-  Controls,
   MiniMap,
   MarkerType,
   Panel,
@@ -16,16 +15,21 @@ import {
 import "@xyflow/react/dist/style.css";
 import { checkHeadlessHealth, invoke, isTauriDesktop, listen } from "./lib/bridge";
 import { WebAuthGate } from "./components/WebAuthGate";
+import { useTheme } from "./lib/theme";
 import {
   AlertTriangle,
+  Boxes,
   Check,
+  Crosshair,
   Eye,
   EyeOff,
   FolderOpen,
   LayoutGrid,
+  Maximize,
   Maximize2,
   Minimize2,
   MessageSquare,
+  Minus,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
@@ -601,7 +605,8 @@ function RecoveryNotice({ spanish }: { spanish: boolean }) {
 
 function LoorsStudioInner() {
   const { locale, t } = useI18n();
-  const { screenToFlowPosition, fitView, setViewport } = useReactFlow();
+  const { resolved: resolvedTheme } = useTheme();
+  const { screenToFlowPosition, fitView, setViewport, zoomIn, zoomOut } = useReactFlow();
   const nodesInitialized = useNodesInitialized();
   const canvasRef = useRef<HTMLElement>(null);
   const harnessViewports = useRef(new Map<string, Viewport>());
@@ -645,7 +650,6 @@ function LoorsStudioInner() {
   const upsertModelDownload = useGraphStore((s) => s.upsertModelDownload);
   const prepareRun = useGraphStore((s) => s.prepareRun);
   const applyEngineEvent = useGraphStore((s) => s.applyEngineEvent);
-  const newWorkflow = useGraphStore((s) => s.newWorkflow);
   const updateNodeConfig = useGraphStore((s) => s.updateNodeConfig);
   const consoleOpen = useGraphStore((s) => s.consoleOpen);
   const setConsoleOpen = useGraphStore((s) => s.setConsoleOpen);
@@ -685,6 +689,7 @@ function LoorsStudioInner() {
   });
 
   const [banner, setBanner] = useState<string | null>(null);
+  const [renamingHarness, setRenamingHarness] = useState(false);
   const [harnessNotice, setHarnessNotice] = useState<{ tabId: string; text: string } | null>(null);
   const [canvasZoom, setCanvasZoom] = useState(1);
   const [inspectorEdgeId, setInspectorEdgeId] = useState<string | null>(null);
@@ -907,7 +912,7 @@ function LoorsStudioInner() {
         || (sourceKind && isResourceKind(sourceKind) && edge.sourceHandle !== "exec"));
       const connected = edge.source === selectedNodeId || edge.target === selectedNodeId;
       const highlighted = connected && edge.id === inspectorEdgeId && rightPanelTab === "inspector" && !rightPanelCollapsed;
-      const stroke = highlighted ? "#a78bfa" : edge.style?.stroke ?? (resource ? "#84849a" : "#a1a1b5");
+      const stroke = highlighted ? "var(--accent-fg)" : edge.style?.stroke ?? (resource ? "var(--muted)" : "var(--text-2)");
       return {
         ...edge,
         markerEnd: edge.markerEnd ?? (resource ? undefined : {
@@ -1278,286 +1283,214 @@ function LoorsStudioInner() {
   ).length;
   const anyHarnessRunning = runningHarnessCount > 0;
 
-  return (
-    <div className="loors-shell">
-      <header className="loors-topbar">
-        <div className="topbar-left">
-          <div className="brand">
-            <RefreshCw
-              size={17}
-              className={`brand-icon ${anyHarnessRunning || agentRunning ? "spin" : ""}`}
-            />
-            <span>Loors</span>
-          </div>
-
-          <div className="mode-switcher" role="tablist" aria-label="Modo de trabajo">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={appMode === "agent"}
-              className={`mode-switch-btn ${appMode === "agent" ? "active" : ""}`}
-              title="Modo Agente autónomo (Ctrl+1)"
-              onClick={() => setAppMode("agent")}
-            >
-              <MessageSquare size={13} />
-              <span>{t("nav.agent")}</span>
-              {agentRunning && <span className="mode-live-dot" />}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={appMode === "harness"}
-              className={`mode-switch-btn ${appMode === "harness" ? "active" : ""}`}
-              title="Harnesses (Ctrl+2)"
-              onClick={() => setAppMode("harness")}
-            >
-              <Workflow size={13} />
-              <span>{t("nav.harnesses")}</span>
-              {anyHarnessRunning && <span className="mode-live-dot amber" />}
-            </button>
-          </div>
-
-          {appMode === "harness" && (
-            <>
-              <button
-                type="button"
-                className="icon-btn"
-                title={t("nav.new")}
-                aria-label={t("nav.new")}
-                onClick={() => {
-                  newWorkflow();
-                  setRightPanelTab("inspector");
-                }}
-              >
-                <Plus size={15} />
-              </button>
-              <button
-                type="button"
-                className="icon-btn"
-                title={t("nav.library")}
-                aria-label={t("nav.library")}
-                onClick={() => setIoOpen(true)}
-              >
-                <FolderOpen size={15} />
-              </button>
-              <button
-                type="button"
-                className="icon-btn"
-                style={{ position: "relative" }}
-                title={
-                  justSaved
-                    ? locale === "es"
-                      ? "¡Guardado!"
-                      : "Saved!"
-                    : locale === "es"
-                      ? "Guardar arnés (Ctrl+S)"
-                      : "Save harness (Ctrl+S)"
-                }
-                aria-label={locale === "es" ? "Guardar arnés" : "Save harness"}
-                onClick={() => void handleSaveWorkflow(false)}
-              >
-                {justSaved ? (
-                  <Check size={14} style={{ color: "#34d399" }} />
-                ) : (
-                  <Save size={14} />
-                )}
-                {dirty && !justSaved && (
-                  <span
-                    style={{
-                      position: "absolute",
-                      top: 3,
-                      right: 3,
-                      width: 6,
-                      height: 6,
-                      borderRadius: 999,
-                      background: "#a78bfa",
-                    }}
-                  />
-                )}
-              </button>
-              <input
-                className="workflow-name"
-                value={workflowName}
-                onChange={(e) => setWorkflowName(e.target.value)}
-                aria-label="Harness name"
-              />
-            </>
-          )}
-
-          {appMode === "agent" && anyHarnessRunning && (
-            <div className="bg-run-pill is-harness">
-              <span className="live-pulse" />
-              <span>
-                {locale === "es"
-                  ? runningHarnessCount > 1
-                    ? `${runningHarnessCount} arneses ejecutándose`
-                    : "Arnés ejecutándose"
-                  : runningHarnessCount > 1
-                    ? `${runningHarnessCount} harnesses running`
-                    : "Harness running"}
+  const statusCluster = (
+    <div className="header-status">
+            {appMode === "agent" && anyHarnessRunning && (
+              <div className="bg-run-pill is-harness">
+                <span className="live-pulse" />
+                <span>
+                  {locale === "es"
+                    ? runningHarnessCount > 1
+                      ? `${runningHarnessCount} arneses ejecutándose`
+                      : "Arnés ejecutándose"
+                    : runningHarnessCount > 1
+                      ? `${runningHarnessCount} harnesses running`
+                      : "Harness running"}
+                </span>
+                <button
+                  type="button"
+                  className="bg-pill-link"
+                  onClick={() => setAppMode("harness")}
+                >
+                  {locale === "es" ? "Ver" : "View"}
+                </button>
+                <button
+                  type="button"
+                  className="vram-unload"
+                  title={locale === "es" ? "Detener todos los arneses" : "Stop all harnesses"}
+                  onClick={() => void invoke("stop_workflow", { tabId: null }).catch(() => {})}
+                >
+                  <Square size={11} />
+                </button>
+              </div>
+            )}
+  
+            {appMode === "harness" && agentRunning && (
+              <div className="bg-run-pill is-agent">
+                <span className="live-pulse" />
+                <span className="truncate-text" style={{ maxWidth: 160 }}>
+                  Agente: {agentActiveTitle || "respondiendo"}
+                </span>
+                <button
+                  type="button"
+                  className="bg-pill-link"
+                  onClick={() => setAppMode("agent")}
+                >
+                  Ver
+                </button>
+                <button
+                  type="button"
+                  className="vram-unload"
+                  title="Detener agente"
+                  onClick={() => void handleStopAgentFromTopbar()}
+                >
+                  <Square size={11} />
+                </button>
+              </div>
+            )}
+            {banner && (
+              <span className="topbar-banner" role="status" title={banner}>
+                {banner}
               </span>
-              <button
-                type="button"
-                className="bg-pill-link"
-                onClick={() => setAppMode("harness")}
+            )}
+            {modelLoadProgress &&
+            (modelLoadProgress.stage === "unloading" ||
+              modelLoadProgress.stage === "starting" ||
+              modelLoadProgress.stage === "loading") ? (
+              <div
+                className="model-vram-pill is-loading-model"
+                title={modelLoadProgress.message}
               >
-                {locale === "es" ? "Ver" : "View"}
-              </button>
-              <button
-                type="button"
-                className="vram-unload"
-                title={locale === "es" ? "Detener todos los arneses" : "Stop all harnesses"}
-                onClick={() => void invoke("stop_workflow", { tabId: null }).catch(() => {})}
-              >
-                <Square size={11} />
-              </button>
-            </div>
-          )}
-
-          {appMode === "harness" && agentRunning && (
-            <div className="bg-run-pill is-agent">
-              <span className="live-pulse" />
-              <span className="truncate-text" style={{ maxWidth: 160 }}>
-                Agente: {agentActiveTitle || "respondiendo"}
-              </span>
-              <button
-                type="button"
-                className="bg-pill-link"
-                onClick={() => setAppMode("agent")}
-              >
-                Ver
-              </button>
-              <button
-                type="button"
-                className="vram-unload"
-                title="Detener agente"
-                onClick={() => void handleStopAgentFromTopbar()}
-              >
-                <Square size={11} />
-              </button>
-            </div>
-          )}
-        </div>
-
-        <div className="topbar-tools">
-          {banner && (
-            <span className="topbar-banner" role="status" title={banner}>
-              {banner}
-            </span>
-          )}
-          {modelLoadProgress &&
-          (modelLoadProgress.stage === "unloading" ||
-            modelLoadProgress.stage === "starting" ||
-            modelLoadProgress.stage === "loading") ? (
-            <div
-              className="model-vram-pill is-loading-model"
-              title={modelLoadProgress.message}
-            >
-              <RefreshCw size={12} className="spin" style={{ color: "#38bdf8", flexShrink: 0 }} />
-              <div className="topbar-load-col">
-                <div className="topbar-load-row">
-                  <span className="model-vram-name truncate-text" style={{ maxWidth: 160 }}>
-                    {modelLoadProgress.stage === "unloading"
-                      ? locale === "es"
-                        ? `Liberando ${parseGgufMetadata(modelLoadProgress.model_name).baseName}…`
-                        : `Unloading ${parseGgufMetadata(modelLoadProgress.model_name).baseName}…`
-                      : locale === "es"
-                        ? `Cargando ${parseGgufMetadata(modelLoadProgress.model_name).baseName}`
-                        : `Loading ${parseGgufMetadata(modelLoadProgress.model_name).baseName}`}
-                  </span>
-                  {modelLoadProgress.percent != null && (
-                    <span className="topbar-load-pct tabular-nums">
-                      {modelLoadProgress.percent}%
+                <RefreshCw size={12} className="spin" style={{ color: "var(--info)", flexShrink: 0 }} />
+                <div className="topbar-load-col">
+                  <div className="topbar-load-row">
+                    <span className="model-vram-name truncate-text" style={{ maxWidth: 160 }}>
+                      {modelLoadProgress.stage === "unloading"
+                        ? locale === "es"
+                          ? `Liberando ${parseGgufMetadata(modelLoadProgress.model_name).baseName}…`
+                          : `Unloading ${parseGgufMetadata(modelLoadProgress.model_name).baseName}…`
+                        : locale === "es"
+                          ? `Cargando ${parseGgufMetadata(modelLoadProgress.model_name).baseName}`
+                          : `Loading ${parseGgufMetadata(modelLoadProgress.model_name).baseName}`}
                     </span>
-                  )}
-                </div>
-                <div className="topbar-load-track">
-                  <div
-                    className="topbar-load-fill"
-                    style={{ width: `${Math.max(4, modelLoadProgress.percent ?? 10)}%` }}
-                  />
+                    {modelLoadProgress.percent != null && (
+                      <span className="topbar-load-pct tabular-nums">
+                        {modelLoadProgress.percent}%
+                      </span>
+                    )}
+                  </div>
+                  <div className="topbar-load-track">
+                    <div
+                      className="topbar-load-fill"
+                      style={{ width: `${Math.max(4, modelLoadProgress.percent ?? 10)}%` }}
+                    />
+                  </div>
                 </div>
               </div>
-            </div>
-          ) : loadedModelName ? (
-            (() => {
-              const meta = parseGgufMetadata(loadedModelName);
-              const loadedLabel = locale === "es" ? "Cargado" : "Loaded";
-              return (
-                <div
-                  className="model-vram-pill"
-                  title={`${loadedLabel}: ${loadedModelName} (${loadedContextSize ?? ""} ctx · ${activeRuntimeLabel})`}
-                >
-                  <span className="model-vram-indicator" aria-hidden="true" />
-                  <span className="model-vram-name">{loadedLabel}: {meta.baseName}</span>
-                  <span className="runtime-mini-tag">{activeRuntimeLabel}</span>
-                  <button
-                    type="button"
-                    className="vram-unload"
-                    title={locale === "es" ? "Liberar modelo de la VRAM" : "Unload model from VRAM"}
-                    onClick={handleUnloadModel}
+            ) : loadedModelName ? (
+              (() => {
+                const meta = parseGgufMetadata(loadedModelName);
+                const loadedLabel = locale === "es" ? "Cargado" : "Loaded";
+                return (
+                  <div
+                    className="model-vram-pill"
+                    title={`${loadedLabel}: ${loadedModelName} (${loadedContextSize ?? ""} ctx · ${activeRuntimeLabel})`}
                   >
-                    <X size={12} />
-                  </button>
-                </div>
-              );
-            })()
-          ) : null}
+                    <span className="model-vram-indicator" aria-hidden="true" />
+                    <span className="model-vram-name">{loadedLabel}: {meta.baseName}</span>
+                    <span className="runtime-mini-tag">{activeRuntimeLabel}</span>
+                    <button
+                      type="button"
+                      className="vram-unload"
+                      title={locale === "es" ? "Liberar modelo de la VRAM" : "Unload model from VRAM"}
+                      onClick={handleUnloadModel}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                );
+              })()
+            ) : null}
+    </div>
+  );
+
+  return (
+    <div className="loors-shell">
+      <nav className="app-rail" aria-label={locale === "es" ? "Navegación principal" : "Main navigation"}>
+        <div className="app-rail-brand" title="Loors">
+          <RefreshCw
+            size={18}
+            className={`brand-icon ${anyHarnessRunning || agentRunning ? "spin" : ""}`}
+          />
+        </div>
+        <div className="app-rail-group" role="tablist" aria-orientation="vertical" aria-label={locale === "es" ? "Modo de trabajo" : "Work mode"}>
           <button
             type="button"
-            className="topbar-icon-btn"
-            aria-label={leftPanelOpen ? "Hide left panel" : "Show left panel"}
-            title={leftPanelOpen ? "Hide left panel (Ctrl+B)" : "Show left panel (Ctrl+B)"}
-            onClick={() => setLeftPanelOpen(!leftPanelOpen)}
+            role="tab"
+            aria-selected={appMode === "agent"}
+            aria-label={t("nav.agent")}
+            className={`app-rail-btn ${appMode === "agent" ? "active" : ""}`}
+            title={`${t("nav.agent")} (Ctrl+1)`}
+            onClick={() => setAppMode("agent")}
           >
-            {leftPanelOpen ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />}
+            <MessageSquare size={18} />
+            {agentRunning && <span className="app-rail-dot" />}
           </button>
           <button
             type="button"
-            className="topbar-icon-btn"
-            aria-label={rightPanelOpen ? "Hide right panel" : "Show right panel"}
-            title={rightPanelOpen ? "Hide right panel (Ctrl+Shift+B)" : "Show right panel (Ctrl+Shift+B)"}
-            onClick={() => setRightPanelOpen(!rightPanelOpen)}
+            role="tab"
+            aria-selected={appMode === "harness"}
+            aria-label={t("nav.harnesses")}
+            className={`app-rail-btn ${appMode === "harness" ? "active" : ""}`}
+            title={`${t("nav.harnesses")} (Ctrl+2)`}
+            onClick={() => setAppMode("harness")}
           >
-            {rightPanelOpen ? <PanelRightClose size={15} /> : <PanelRightOpen size={15} />}
-          </button>
-          <button
-            type="button"
-            className="topbar-icon-btn settings-gear-btn"
-            aria-label={locale === "es" ? "Configuración" : "Settings"}
-            title={
-              updateInfo?.updateAvailable
-                ? `${locale === "es" ? "Configuración" : "Settings"} · v${updateInfo.latestVersion}`
-                : locale === "es"
-                  ? "Configuración (Idioma, Modelos, APIs, Runtime, Actualizaciones)"
-                  : "Settings (Language, Models, APIs, Runtime, Updates)"
-            }
-            onClick={() => {
-              setSettingsTab(updateInfo?.updateAvailable ? "updates" : "general");
-              setSettingsOpen(true);
-            }}
-          >
-            <Settings size={16} />
-            {updateInfo?.updateAvailable && <span className="settings-update-dot" />}
+            <Workflow size={18} />
+            {anyHarnessRunning && <span className="app-rail-dot amber" />}
           </button>
         </div>
+        <div className="app-rail-spacer" />
+        <button
+          type="button"
+          className="app-rail-btn"
+          aria-label={leftPanelOpen ? (locale === "es" ? "Ocultar panel izquierdo" : "Hide left panel") : (locale === "es" ? "Mostrar panel izquierdo" : "Show left panel")}
+          title={`${leftPanelOpen ? (locale === "es" ? "Ocultar panel izquierdo" : "Hide left panel") : (locale === "es" ? "Mostrar panel izquierdo" : "Show left panel")} (Ctrl+B)`}
+          onClick={() => setLeftPanelOpen(!leftPanelOpen)}
+        >
+          {leftPanelOpen ? <PanelLeftClose size={18} /> : <PanelLeftOpen size={18} />}
+        </button>
+        <button
+          type="button"
+          className="app-rail-btn"
+          aria-label={rightPanelOpen ? (locale === "es" ? "Ocultar panel derecho" : "Hide right panel") : (locale === "es" ? "Mostrar panel derecho" : "Show right panel")}
+          title={`${rightPanelOpen ? (locale === "es" ? "Ocultar panel derecho" : "Hide right panel") : (locale === "es" ? "Mostrar panel derecho" : "Show right panel")} (Ctrl+Shift+B)`}
+          onClick={() => setRightPanelOpen(!rightPanelOpen)}
+        >
+          {rightPanelOpen ? <PanelRightClose size={18} /> : <PanelRightOpen size={18} />}
+        </button>
+        <span className="app-rail-sep" aria-hidden="true" />
+        <button
+          type="button"
+          className="app-rail-btn"
+          aria-label={t("models.title")}
+          title={t("nav.modelsTooltip")}
+          onClick={() => {
+            setSettingsTab("models");
+            setSettingsOpen(true);
+          }}
+        >
+          <Boxes size={18} />
+        </button>
+        <button
+          type="button"
+          className="app-rail-btn"
+          aria-label={locale === "es" ? "Configuración" : "Settings"}
+          title={
+            updateInfo?.updateAvailable
+              ? `${locale === "es" ? "Configuración" : "Settings"} · v${updateInfo.latestVersion}`
+              : locale === "es" ? "Configuración" : "Settings"
+          }
+          onClick={() => {
+            setSettingsTab(updateInfo?.updateAvailable ? "updates" : "general");
+            setSettingsOpen(true);
+          }}
+        >
+          <Settings size={18} />
+          {updateInfo?.updateAvailable && <span className="app-rail-dot" />}
+        </button>
+      </nav>
 
-        {appMode === "harness" && (
-          <div className="topbar-run">
-            {isRunning || triggerArmed ? (
-              <button type="button" className="btn-danger" onClick={() => void handleStop()}>
-                <Square size={14} />
-                <span>{t("nav.stop")}</span>
-              </button>
-            ) : (
-              <button type="button" className="btn-primary" onClick={() => handleRun()}>
-                <Play size={14} />
-                <span>{t("nav.run")}</span>
-              </button>
-            )}
-          </div>
-        )}
-      </header>
+      <div className="loors-main">
 
       <RecoveryNotice spanish={locale === "es"} />
 
@@ -1565,7 +1498,7 @@ function LoorsStudioInner() {
         className="agent-mode-shell"
         style={{ display: appMode === "agent" ? "flex" : "none" }}
       >
-        <AgentWorkspaceView />
+        <AgentWorkspaceView headerExtras={statusCluster} />
       </div>
 
       <div
@@ -1598,7 +1531,7 @@ function LoorsStudioInner() {
         )}
 
         <div className="loors-center">
-          <div className="harness-tabbar" role="tablist" aria-label="Harness tabs">
+          <div className="harness-tabbar harness-header" role="tablist" aria-label="Harness tabs">
             <div className="harness-tabs-scroll">
               {harnessTabs.map((tab, tabIndex) => {
                 const isActive = tab.id === activeHarnessTabId;
@@ -1646,9 +1579,28 @@ function LoorsStudioInner() {
                                 : ""
                       }`}
                     />
-                    <span className="harness-tab-title truncate-text">
-                      {visibleTitle || (locale === "es" ? "Arnés" : "Harness")}
-                    </span>
+                    {isActive && renamingHarness ? (
+                      <input
+                        className="harness-tab-rename"
+                        autoFocus
+                        value={workflowName}
+                        aria-label={locale === "es" ? "Nombre del arnés" : "Harness name"}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => setWorkflowName(e.target.value)}
+                        onBlur={() => setRenamingHarness(false)}
+                        onKeyDown={(e) => {
+                          e.stopPropagation();
+                          if (e.key === "Enter" || e.key === "Escape") setRenamingHarness(false);
+                        }}
+                      />
+                    ) : (
+                      <span
+                        className="harness-tab-title truncate-text"
+                        onDoubleClick={() => { if (isActive) setRenamingHarness(true); }}
+                      >
+                        {visibleTitle || (locale === "es" ? "Arnés" : "Harness")}
+                      </span>
+                    )}
                     {tabDirty && <span className="harness-tab-unsaved" aria-label={documentStatus} />}
                     {harnessTabs.length > 1 && (
                       <button
@@ -1682,6 +1634,40 @@ function LoorsStudioInner() {
             {harnessNotice?.tabId === activeHarnessTabId && (
               <span className="harness-tab-notice" role="status" title={harnessNotice.text}>{harnessNotice.text}</span>
             )}
+            <div className="harness-header-actions">
+              {statusCluster}
+              <button
+                type="button"
+                className="icon-btn"
+                title={t("nav.library")}
+                aria-label={t("nav.library")}
+                onClick={() => setIoOpen(true)}
+              >
+                <FolderOpen size={16} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn harness-save-btn"
+                title={justSaved ? (locale === "es" ? "Guardado" : "Saved") : (locale === "es" ? "Guardar arnés (Ctrl+S)" : "Save harness (Ctrl+S)")}
+                aria-label={locale === "es" ? "Guardar arnés" : "Save harness"}
+                onClick={() => void handleSaveWorkflow(false)}
+              >
+                {justSaved ? <Check size={16} style={{ color: "var(--success)" }} /> : <Save size={16} />}
+                {dirty && !justSaved && <span className="harness-save-dot" />}
+              </button>
+              <span className="header-sep" aria-hidden="true" />
+              {isRunning || triggerArmed ? (
+                <button type="button" className="btn-danger" onClick={() => void handleStop()}>
+                  <Square size={14} />
+                  <span>{t("nav.stop")}</span>
+                </button>
+              ) : (
+                <button type="button" className="btn-primary" onClick={() => handleRun()}>
+                  <Play size={14} />
+                  <span>{t("nav.run")}</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <main
@@ -1748,46 +1734,66 @@ function LoorsStudioInner() {
                 }
               }}
               minZoom={0.2}
-              colorMode="dark"
+              colorMode={resolvedTheme}
             >
-              <Background gap={22} size={1} color="#222228" />
-              <Controls />
+              <Background gap={22} size={1} color="var(--line)" />
               {!consoleOpen && (
                 <MiniMap
-                  nodeColor="#7c3aed"
-                  maskColor="rgba(9, 9, 11, 0.8)"
+                  nodeColor="var(--subtle)"
+                  maskColor="color-mix(in srgb, var(--scrim) 80%, transparent)"
                 />
               )}
-              <Panel position="top-left" className="canvas-hud">
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => {
-                    autoLayout();
-                    setTimeout(() => fitView({ padding: 0.16, duration: 250 }), 30);
-                  }}
-                >
-                  <LayoutGrid size={13} />
-                  <span>{t("canvas.arrange")}</span>
-                </button>
-                <button
-                  type="button"
-                  className={`btn-secondary ${dimResourceEdges ? "btn-active" : ""}`}
-                  aria-pressed={dimResourceEdges}
-                  title={locale === "es" ? "Atenuar conexiones de recursos" : "Dim resource connections"}
-                  onClick={() => setDimResourceEdges(!dimResourceEdges)}
-                >
-                  {dimResourceEdges ? <EyeOff size={13} /> : <Eye size={13} />}
-                  <span>{locale === "es" ? "Recursos" : "Resources"}</span>
-                </button>
-                {selectedNodeId && (
-                  <button type="button" className="btn-secondary" onClick={() => focusHarnessNode(selectedNodeId)}>
-                    {locale === "es" ? "Centrar selección" : "Center selection"}
+              <Panel position="bottom-center" className="canvas-toolbar">
+                <div className="canvas-toolbar-group">
+                  <button type="button" className="canvas-tool-btn" title={locale === "es" ? "Alejar" : "Zoom out"} aria-label={locale === "es" ? "Alejar" : "Zoom out"} onClick={() => zoomOut({ duration: 160 })}>
+                    <Minus size={15} />
                   </button>
-                )}
-                <output className="canvas-zoom" aria-label={locale === "es" ? "Zoom del lienzo" : "Canvas zoom"}>
-                  {Math.round(canvasZoom * 100)}%
-                </output>
+                  <output className="canvas-zoom tabular-nums" aria-label={locale === "es" ? "Zoom del lienzo" : "Canvas zoom"}>
+                    {Math.round(canvasZoom * 100)}%
+                  </output>
+                  <button type="button" className="canvas-tool-btn" title={locale === "es" ? "Acercar" : "Zoom in"} aria-label={locale === "es" ? "Acercar" : "Zoom in"} onClick={() => zoomIn({ duration: 160 })}>
+                    <Plus size={15} />
+                  </button>
+                  <button type="button" className="canvas-tool-btn" title={locale === "es" ? "Ajustar a la vista" : "Fit to view"} aria-label={locale === "es" ? "Ajustar a la vista" : "Fit to view"} onClick={() => fitView({ padding: 0.16, duration: 250 })}>
+                    <Maximize size={15} />
+                  </button>
+                </div>
+                <span className="canvas-toolbar-sep" aria-hidden="true" />
+                <div className="canvas-toolbar-group">
+                  <button
+                    type="button"
+                    className="canvas-tool-btn has-label"
+                    title={t("canvas.arrange")}
+                    onClick={() => {
+                      autoLayout();
+                      setTimeout(() => fitView({ padding: 0.16, duration: 250 }), 30);
+                    }}
+                  >
+                    <LayoutGrid size={15} />
+                    <span>{t("canvas.arrange")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`canvas-tool-btn ${dimResourceEdges ? "active" : ""}`}
+                    aria-pressed={dimResourceEdges}
+                    aria-label={locale === "es" ? "Atenuar conexiones de recursos" : "Dim resource connections"}
+                    title={locale === "es" ? "Atenuar conexiones de recursos" : "Dim resource connections"}
+                    onClick={() => setDimResourceEdges(!dimResourceEdges)}
+                  >
+                    {dimResourceEdges ? <EyeOff size={15} /> : <Eye size={15} />}
+                  </button>
+                  {selectedNodeId && (
+                    <button
+                      type="button"
+                      className="canvas-tool-btn"
+                      title={locale === "es" ? "Centrar selección" : "Center selection"}
+                      aria-label={locale === "es" ? "Centrar selección" : "Center selection"}
+                      onClick={() => focusHarnessNode(selectedNodeId)}
+                    >
+                      <Crosshair size={15} />
+                    </button>
+                  )}
+                </div>
               </Panel>
             </ReactFlow>
 
@@ -1891,7 +1897,7 @@ function LoorsStudioInner() {
               className={`right-panel-tab ${rightPanelTab === "architect" ? "active" : ""}`}
               onClick={() => setRightPanelTab("architect")}
             >
-              <Sparkles size={13} style={{ color: "#a855f7" }} />
+              <Sparkles size={13} style={{ color: "var(--accent-fg)" }} />
               <span>{t("canvas.architect")}</span>
             </button>
           </div>
@@ -1956,6 +1962,8 @@ function LoorsStudioInner() {
             />
           </div>
         </aside>
+      </div>
+
       </div>
 
       <SettingsModal

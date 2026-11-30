@@ -995,7 +995,7 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
                 style={{ maxWidth: 175 }}
               >
                 {activeModelPath.startsWith("cloud::") && (
-                  <Cloud size={11} style={{ color: "#38bdf8", flexShrink: 0 }} />
+                  <Cloud size={11} style={{ color: "var(--info)", flexShrink: 0 }} />
                 )}
                 <span className="truncate-text">
                   {activeModelPath
@@ -1004,7 +1004,7 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
                       : (activeModelPath.split(/[\\/]/).pop() ?? activeModelPath).replace(/\.gguf$/i, "")
                     : t("agent.chooseModel")}
                 </span>
-                <ChevronUp size={11} style={{ color: "#64748b", flexShrink: 0 }} />
+                <ChevronUp size={11} style={{ color: "var(--subtle)", flexShrink: 0 }} />
               </button>
 
               {modelMenuOpen && (
@@ -1036,7 +1036,7 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
                               <div className="effort-pop-item-text">
                                 <span className="effort-pop-item-label truncate-text">{mid}</span>
                               </div>
-                              {active && <Check size={12} style={{ color: "#c084fc", flexShrink: 0 }} />}
+                              {active && <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />}
                             </button>
                           );
                         })}
@@ -1068,7 +1068,7 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
                                 {(m.size_mb / 1024).toFixed(1)} GB
                               </span>
                             </div>
-                            {active && <Check size={12} style={{ color: "#c084fc", flexShrink: 0 }} />}
+                            {active && <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />}
                           </button>
                         );
                       })}
@@ -1077,7 +1077,7 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
 
                   {localModels.length === 0 &&
                     !cloudProviders.some((p) => p.enabled && p.models.length > 0) && (
-                      <div style={{ padding: "8px 10px", fontSize: 11.5, color: "#94a3b8" }}>
+                      <div style={{ padding: "8px 10px", fontSize: 11.5, color: "var(--muted)" }}>
                         No hay modelos locales ni APIs conectadas.
                       </div>
                     )}
@@ -1096,7 +1096,7 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
                     }}
                   >
                     <div className="effort-pop-item-text">
-                      <span className="effort-pop-item-label" style={{ color: "#38bdf8" }}>
+                      <span className="effort-pop-item-label" style={{ color: "var(--info)" }}>
                         Configurar modelos o APIs…
                       </span>
                     </div>

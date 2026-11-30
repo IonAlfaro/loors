@@ -36,7 +36,7 @@ export function HumanGateModal() {
       <div className="modal-card modal-wide">
         <div className="modal-header">
           <div className="modal-title">
-            <ShieldAlert size={18} style={{ color: "#eab308" }} />
+            <ShieldAlert size={18} style={{ color: "var(--warning)" }} />
             <span>
               {pendingGate.nodeTitle} · Iteración #{pendingGate.iteration}
             </span>

@@ -675,7 +675,7 @@ export function ToolActivityRow({
                       color: "var(--text-secondary)",
                     }}
                   >
-                    {err && <div style={{ color: "#f87171" }}>{err}</div>}
+                    {err && <div style={{ color: "var(--danger)" }}>{err}</div>}
                     {url && (
                       <div className="truncate-text">
                         <strong style={{ color: "var(--text-primary)" }}>URL:</strong> {url}
@@ -1007,7 +1007,7 @@ export function ReasoningEffortSelect({
                   <span className="effort-pop-item-label">{opt.label}</span>
                   <span className="effort-pop-item-desc">{opt.desc}</span>
                 </div>
-                {active && <Check size={12} style={{ color: "#c084fc", flexShrink: 0 }} />}
+                {active && <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />}
               </button>
             );
           })}
