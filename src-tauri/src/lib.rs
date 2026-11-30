@@ -672,21 +672,21 @@ async fn install_app_update(
 
 #[tauri::command]
 fn get_cloud_providers() -> Vec<inference::cloud::CloudProviderConfig> {
-    inference::cloud::load_cloud_providers()
+    inference::cloud::public_cloud_providers()
 }
 
 #[tauri::command]
 fn save_cloud_providers(
     providers: Vec<inference::cloud::CloudProviderConfig>,
 ) -> Result<(), String> {
-    inference::cloud::save_cloud_providers(&providers)
+    inference::cloud::save_public_cloud_providers(&providers)
 }
 
 #[tauri::command]
 async fn fetch_cloud_provider_models(
     provider: inference::cloud::CloudProviderConfig,
 ) -> Result<Vec<String>, String> {
-    inference::cloud::fetch_provider_models(&provider).await
+    inference::cloud::fetch_public_provider_models(provider).await
 }
 
 #[tauri::command]
