@@ -229,10 +229,10 @@ function getHardwareFit(
   locale: "en" | "es"
 ): { label: string; cls: "fit-good" | "fit-warn" | "fit-heavy" } {
   if (budgetGb <= 0 || sizeGb <= 0) {
-    return { label: "GGUF", cls: "fit-good" };
+    return { label: locale === "es" ? "Sin estimación" : "Not estimated", cls: "fit-warn" };
   }
   if (sizeGb <= budgetGb * 0.68) {
-    return { label: locale === "es" ? "Óptimo" : "Optimal", cls: "fit-good" };
+    return { label: locale === "es" ? "Probable ajuste" : "Likely fit", cls: "fit-good" };
   }
   if (sizeGb <= budgetGb * 0.95) {
     return { label: locale === "es" ? "Ajustado" : "Tight", cls: "fit-warn" };
@@ -389,7 +389,7 @@ export function ModelsModal({
   }, [open, hubTab, repos.length, searching, query, runSearch]);
 
   const budgetGb = useMemo(() => {
-    if (!hardware) return 24;
+    if (!hardware) return 0;
     const gpuVram = Math.max(0, ...hardware.gpus.map((g) => g.vram_mb ?? 0));
     const ramGb = hardware.total_ram_mb / 1024;
     if (gpuVram >= 4096) {
@@ -1104,7 +1104,11 @@ export function ModelsModal({
                     const expanded = expandedLocalGroup === groupKey;
                     const detailsId = `downloaded-model-details-${groupIndex}`;
                     const caps = detectModelModalities(group.baseName, false);
-                    const hasLocalMmproj = localModels.some((model) => model.name.toLowerCase().includes("mmproj"));
+                    const hasLocalMmproj = group.items.some(({ file }) => {
+                      const parent = file.path.replace(/\\/g, "/").split("/").slice(0, -1).join("/");
+                      return localModels.some((model) => parseGgufMetadata(model.name, model.size_mb * 1024 * 1024).isMmproj &&
+                        model.path.replace(/\\/g, "/").split("/").slice(0, -1).join("/") === parent);
+                    });
                     return (
                       <li key={groupKey}>
                         {group.items.map(({ file, meta }, index) => {
@@ -1121,7 +1125,7 @@ export function ModelsModal({
                                 <div className="local-model-row-meta">
                                   <code>{meta.quant}</code>
                                   <span className="tabular-nums">{sizeGb >= 1 ? `${sizeGb.toFixed(2)} GB` : `${file.size_mb} MB`}</span>
-                                  <span className={`local-model-fit ${fit.cls}`}>{fit.label}</span>
+                                  {!meta.isMmproj && <span className={`local-model-fit ${fit.cls}`} title={locale === "es" ? "Estimación por tamaño de pesos; no incluye contexto ni memoria de ejecución" : "Weight-size estimate; excludes context and runtime memory"}>{fit.label}</span>}
                                 </div>
                               </div>
                               <div className="local-model-row-actions">
@@ -1156,7 +1160,7 @@ export function ModelsModal({
                               group.family, group.params, group.sourceLabel,
                               caps.text && (locale === "es" ? "Texto" : "Text"),
                               caps.vision && (hasLocalMmproj
-                                ? (locale === "es" ? "Imágenes" : "Images")
+                                ? (locale === "es" ? "Imágenes (proyector candidato)" : "Images (candidate projector)")
                                 : (locale === "es" ? "Imágenes (requiere mmproj)" : "Images (requires mmproj)")),
                               caps.thinking && (locale === "es" ? "Razonamiento" : "Reasoning"),
                               caps.tools && (locale === "es" ? "Herramientas" : "Tools"),
