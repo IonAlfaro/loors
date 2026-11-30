@@ -443,6 +443,7 @@ fn sample_process_memory(pid: u32) -> Option<(u64, u64)> {
 
 struct ActiveRuntime {
     identity: Arc<()>,
+    model_id: String,
     config: ModelLoadConfig,
     // Preserve the requested configuration for lease matching after a
     // transient memory retry. The actual config is still used for rollback.
@@ -1158,6 +1159,15 @@ impl LlamaCppManager {
             &config.context_size.to_string(),
             "--jinja",
         ]);
+        // A per-start alias lets us distinguish our child from a different
+        // HTTP listener that acquired the released ephemeral port.
+        let model_id = if capabilities.model_alias {
+            let alias = format!("loors-{}", crate::headless::generate_random_token());
+            cmd.args(["--alias", alias.as_str()]);
+            alias
+        } else {
+            model_file.clone()
+        };
         cmd.args(gpu_args);
         if !moe_args.is_empty() {
             cmd.args(&moe_args);
@@ -1346,8 +1356,18 @@ impl LlamaCppManager {
             match response {
                 Err(_) => break,
                 Ok(Ok(resp)) if resp.status().is_success() => {
-                    ready = true;
-                    break;
+                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if remaining.is_zero() { break; }
+                    let matched = wait_or_cancel(async {
+                        let response = client.get(format!("http://127.0.0.1:{port}/v1/models"))
+                            .timeout(remaining.min(Duration::from_secs(2))).send().await.ok()?;
+                        let models = bounded_tokenizer_json(response).await?;
+                        Some(runtime_model_matches(&models, &model_id, capabilities.model_alias))
+                    }, cancel).await?;
+                    if matched == Some(true) && matches!(child.try_wait(), Ok(None)) {
+                        ready = true;
+                        break;
+                    }
                 }
                 _ => {}
             }
@@ -1394,6 +1414,7 @@ impl LlamaCppManager {
         let identity = Arc::new(());
         *guard = Some(ActiveRuntime {
             identity: identity.clone(),
+            model_id,
             shared_context: shared_context
                 .then(|| Arc::new(Semaphore::new(config.context_size as usize))),
             config,
@@ -1613,8 +1634,13 @@ impl LlamaCppManager {
         if messages.iter().any(|message| !message.image_paths.is_empty()) {
             return Ok(None);
         }
+        let model_id = {
+            let active = self.active.lock().await;
+            active.as_ref().filter(|runtime| runtime.port == port).map(|runtime| runtime.model_id.clone())
+                .ok_or("Local model is no longer active")?
+        };
         let mut body = json!({
-            "model": "local-gguf",
+            "model": model_id,
             "messages": messages.iter().map(|message| message.to_openai_json()).collect::<Vec<_>>(),
         });
         if !tools.is_empty() {
@@ -1635,8 +1661,15 @@ impl LlamaCppManager {
     where
         F: FnMut(bool, &str),
     {
-        let runtime_identity = self.active.lock().await.as_ref()
-            .filter(|runtime| runtime.port == port).map(|runtime| runtime.identity.clone());
+        let (runtime_identity, model_id) = {
+            let mut active = self.active.lock().await;
+            let runtime = active.as_mut().filter(|runtime| runtime.port == port)
+                .ok_or("Local model is no longer active")?;
+            if !matches!(runtime.child.try_wait(), Ok(None)) {
+                return Err("Local model process is no longer running".into());
+            }
+            (Some(runtime.identity.clone()), runtime.model_id.clone())
+        };
         let mut last_speculative = None;
         let mut mtp_sample = None;
         let mut generation_sample = None;
@@ -1648,7 +1681,7 @@ impl LlamaCppManager {
             .collect();
 
         let mut body = json!({
-            "model": "local-gguf",
+            "model": model_id,
             "messages": serialized_messages,
             "temperature": request.temperature,
             "stream": true,
@@ -2027,6 +2060,24 @@ impl PromptCountCache {
     }
 }
 
+fn runtime_model_matches(models: &Value, expected: &str, unique_alias: bool) -> bool {
+    models.get("data").and_then(Value::as_array).is_some_and(|entries| entries.iter().any(|entry| {
+        let Some(id) = entry.get("id").and_then(Value::as_str) else { return false; };
+        id == expected || (!unique_alias && Path::new(expected).file_name().and_then(|n| n.to_str()) == Some(id))
+    }))
+}
+
+#[cfg(test)]
+#[test]
+fn runtime_identity_requires_exact_alias_or_legacy_model_name() {
+    let models = json!({"data":[{"id":"loors-a"}]});
+    assert!(runtime_model_matches(&models, "loors-a", true));
+    assert!(!runtime_model_matches(&models, "loors-b", true));
+    assert!(!runtime_model_matches(&models, "/models/loors-a", true));
+    assert!(runtime_model_matches(&models, "/models/loors-a", false));
+    assert!(!runtime_model_matches(&json!({"status":"ok"}), "loors-a", true));
+}
+
 async fn bounded_tokenizer_json(response: reqwest::Response) -> Option<Value> {
     let response = response.error_for_status().ok()?;
     if response.content_length().is_some_and(|length| length > MAX_TOKENIZER_JSON_BYTES as u64) {
@@ -2108,6 +2159,7 @@ struct RuntimeCapabilities {
     mtp: bool,
     cpu_moe: bool,
     n_cpu_moe: bool,
+    model_alias: bool,
 }
 
 // Keep eligibility independent of process startup so incompatible combinations
@@ -2243,6 +2295,7 @@ fn parse_runtime_capabilities(help: &str) -> RuntimeCapabilities {
             caps.fit |= has_flag("--fit");
             caps.cpu_moe |= has_flag("--cpu-moe");
             caps.n_cpu_moe |= has_flag("--n-cpu-moe");
+            caps.model_alias |= has_flag("--alias");
             spec_option = has_flag("--spec-type");
             gpu_option = has_flag("--n-gpu-layers") || has_flag("--gpu-layers") || has_flag("-ngl");
             mentions_auto = false;
@@ -2923,6 +2976,7 @@ mod tests {
         let child = command.kill_on_drop(true).spawn().unwrap();
         let identity = Arc::new(());
         *manager.active.lock().await = Some(ActiveRuntime {
+            model_id: "local-gguf".into(),
             identity: identity.clone(), config, slots: None, shared_context: None,
             port: 12345, child, _model_file_locks: Vec::new(),
             prompt_counts: PromptCountCache::default(),
@@ -2973,6 +3027,7 @@ mod tests {
         let child = command.stdin(Stdio::piped()).stdout(Stdio::null())
             .kill_on_drop(true).spawn().unwrap();
         *manager.active.lock().await = Some(ActiveRuntime {
+            model_id: "local-gguf".into(),
             identity: Arc::new(()), config: previous, slots: Some(1), shared_context: None,
             port: 12345, child, _model_file_locks: Vec::new(),
             prompt_counts: PromptCountCache::default(),
@@ -3019,6 +3074,7 @@ mod tests {
             .spawn()
             .unwrap();
         *manager.active.lock().await = Some(ActiveRuntime {
+            model_id: "local-gguf".into(),
             identity: Arc::new(()),
             config: config.clone(),
             slots: Some(2),
