@@ -58,8 +58,9 @@ function FileTextView({ value, label }: { value: string; label: string }) {
 
 // Mount with a session-specific key. Results from a prior conversation
 // must never populate the current conversation's review card.
-export function IsolatedChangeReview({ sessionId, running, spanish, onApplied }: {
-  sessionId: string; running: boolean; spanish: boolean; onApplied: () => void;
+export function IsolatedChangeReview({ sessionId, running, awaitingReview, spanish, onApplied, onContinue }: {
+  sessionId: string; running: boolean; awaitingReview: boolean; spanish: boolean;
+  onApplied: () => void; onContinue: () => void;
 }) {
   const [items, setItems] = useState<Item[]>([]);
   const [selected, setSelected] = useState<Item | null>(null);
@@ -67,6 +68,7 @@ export function IsolatedChangeReview({ sessionId, running, spanish, onApplied }:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
+  const [verifiedList, setVerifiedList] = useState(false);
   const mounted = useRef(false);
   const inFlight = useRef(false);
   useEffect(() => {
@@ -75,7 +77,7 @@ export function IsolatedChangeReview({ sessionId, running, spanish, onApplied }:
   }, []);
   useEffect(() => {
     if (!isTauriDesktop() || running) {
-      setItems([]); setSelected(null); setReview(null);
+      setItems([]); setSelected(null); setReview(null); setVerifiedList(false);
       return;
     }
     let live = true;
@@ -85,12 +87,13 @@ export function IsolatedChangeReview({ sessionId, running, spanish, onApplied }:
         const next = parseList(await invoke<unknown>("list_isolated_change_reviews", { sessionId }));
         if (live && !inFlight.current) {
           setItems(next);
+          setVerifiedList(true);
           if (selected && !next.some(item => item.id === selected.id)) {
             setSelected(null); setReview(null);
           }
         }
       } catch {
-        if (live) { setItems([]); setSelected(null); setReview(null); }
+        if (live) { setVerifiedList(false); setSelected(null); setReview(null); }
       }
     };
     void load();
@@ -110,7 +113,7 @@ export function IsolatedChangeReview({ sessionId, running, spanish, onApplied }:
   }
   async function decide(apply: boolean) {
     if (running || inFlight.current || !selected || (apply && !review?.reviewable)) return;
-    inFlight.current = true; setBusy(true); setError("");
+    inFlight.current = true; setBusy(true); setError(""); setVerifiedList(false);
     try {
       await invoke(apply ? "apply_isolated_change_review" : "reject_isolated_change_review", { sessionId, id: selected.id });
       if (mounted.current && apply) onApplied();
@@ -126,7 +129,7 @@ export function IsolatedChangeReview({ sessionId, running, spanish, onApplied }:
     }
   }
 
-  if (!isTauriDesktop() || running || (!items.length && !error)) return null;
+  if (!isTauriDesktop() || running || (!items.length && !error && !awaitingReview)) return null;
   return <div className="permission-card isolated-change-review">
     <div className="permission-head"><strong>{spanish ? "Cambios aislados pendientes" : "Pending isolated changes"}</strong></div>
     <p>{spanish ? "Revisa cada archivo. Las propuestas caducan y no se aplican automáticamente." : "Review each file. Proposals expire and are never applied automatically."}</p>
@@ -135,6 +138,13 @@ export function IsolatedChangeReview({ sessionId, running, spanish, onApplied }:
         disabled={busy} aria-pressed={selected?.id === item.id} onClick={() => void inspect(item)}>{item.relative}</button>)}
     </div>
     {error && <p role="alert">{error}</p>}
+    {awaitingReview && !items.length && verifiedList && !busy && <>
+      <p>{spanish
+        ? "No quedan propuestas pendientes. Algunas pueden haber caducado o no haberse aplicado. El agente debe comprobar los archivos antes de continuar."
+        : "No pending proposals remain. Some may have expired or failed to apply. The agent must verify the files before continuing."}</p>
+      <button type="button" className="btn-primary" onClick={onContinue}>{spanish ? "Continuar con el agente" : "Continue with agent"}</button>
+    </>}
+    {awaitingReview && !verifiedList && !busy && <p role="status">{spanish ? "Comprobando propuestas pendientes…" : "Checking pending proposals…"}</p>}
     {selected && <div>
       <strong>{selected.relative}</strong>
       {review && <>
