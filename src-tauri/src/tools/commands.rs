@@ -297,16 +297,68 @@ fn required_isolation_rejects_host_shell() {
     assert!(shell_mode_allowed("host", false));
 }
 
+// Automatically choose the supported platform's isolation mechanism.
+// Windows Job Objects provide resource/process containment, not filesystem or
+// network isolation; the restrictive policy must still reject that backend.
+fn automatic_shell_mode(platform: &str) -> &'static str {
+    match platform {
+        "linux" => "linux",
+        "macos" => "macos",
+        "windows" => "host",
+        _ => "unsupported",
+    }
+}
+
+fn validate_sandbox_project(root: &std::path::Path) -> Result<(), String> {
+    check_workspace_containment(root, root)?;
+    #[cfg(unix)]
+    {
+        use std::path::Path;
+        // Never expose OS trees, device files, runtime sockets, or the entire
+        // user-data directory as a writable project.
+        for protected in ["/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64",
+            "/dev", "/proc", "/sys", "/run", "/var/run", "/boot", "/root",
+            "/nix/store", "/System", "/Library", "/Applications"] {
+            if root.starts_with(Path::new(protected)) {
+                return Err("Select a project outside protected system directories".into());
+            }
+        }
+        if ["/home", "/Users", "/var", "/private", "/private/var", "/opt", "/mnt", "/media", "/Volumes"]
+            .iter().any(|path| root == Path::new(path)) {
+            return Err("Select a specific project directory, not a system or volume root".into());
+        }
+        if let Some(data) = dirs::data_local_dir().and_then(|p| p.canonicalize().ok()) {
+            if root.starts_with(&data) || data.starts_with(root) {
+                return Err("Application data directory cannot be an isolated project".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn automatic_shell_mode_selects_platform_backend_without_environment_settings() {
+    assert_eq!(automatic_shell_mode("linux"), "linux");
+    assert_eq!(automatic_shell_mode("macos"), "macos");
+    assert_eq!(automatic_shell_mode("windows"), "host");
+    assert_eq!(automatic_shell_mode("unknown"), "unsupported");
+    assert!(!shell_mode_allowed(automatic_shell_mode("windows"), true));
+}
+
 pub(crate) fn shell_command(root: &std::path::Path, script: &str) -> Result<Command, String> {
     let checked_root = authorize_workspace(root)?;
     let root = checked_root.as_path();
     let mode = match std::env::var("LOORS_SHELL_ISOLATION") {
         Ok(mode) => mode,
-        Err(std::env::VarError::NotPresent) => "host".into(),
+        Err(std::env::VarError::NotPresent) => automatic_shell_mode(std::env::consts::OS).into(),
         Err(_) => return Err("Invalid shell isolation setting".into()),
     };
     if !shell_mode_allowed(&mode, isolated_tools_required()) {
         return Err("Isolated tools policy requires a supported shell sandbox".into());
+    }
+    if matches!(mode.as_str(), "linux" | "linux-cgroup" | "macos") {
+        validate_sandbox_project(root)?;
     }
     if matches!(mode.as_str(), "linux" | "linux-cgroup") {
         #[cfg(target_os = "linux")]
@@ -361,7 +413,7 @@ pub(crate) fn shell_command(root: &std::path::Path, script: &str) -> Result<Comm
         #[cfg(not(target_os = "macos"))]
         return Err("macOS shell isolation is unavailable on this platform".into());
     }
-    if mode != "host" { return Err("Invalid LOORS_SHELL_ISOLATION (host, linux, linux-cgroup or macos)".into()); }
+    if mode != "host" { return Err("No supported shell isolation backend for this platform or configuration".into()); }
     let mut cmd = if cfg!(target_os = "windows") {
         let mut c = Command::new("powershell");
         c.args(["-NoProfile", "-NonInteractive", "-Command", script]);
