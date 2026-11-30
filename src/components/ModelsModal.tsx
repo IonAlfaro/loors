@@ -228,7 +228,7 @@ function getHardwareFit(
   budgetGb: number,
   locale: "en" | "es"
 ): { label: string; cls: "fit-good" | "fit-warn" | "fit-heavy" } {
-  if (budgetGb <= 0 || sizeGb <= 0) {
+  if (!Number.isFinite(budgetGb) || !Number.isFinite(sizeGb) || budgetGb <= 0 || sizeGb <= 0) {
     return { label: locale === "es" ? "Sin estimación" : "Not estimated", cls: "fit-warn" };
   }
   if (sizeGb <= budgetGb * 0.68) {
@@ -390,12 +390,14 @@ export function ModelsModal({
 
   const budgetGb = useMemo(() => {
     if (!hardware) return 0;
-    const gpuVram = Math.max(0, ...hardware.gpus.map((g) => g.vram_mb ?? 0));
-    const ramGb = hardware.total_ram_mb / 1024;
-    if (gpuVram >= 4096) {
-      return Math.max(gpuVram / 1024, ramGb * 0.72);
-    }
-    return ramGb * 0.72;
+    const gpuVram = Math.max(0, ...hardware.gpus.map((g) =>
+      Number.isFinite(g.vram_mb) ? Math.max(0, g.vram_mb ?? 0) : 0));
+    const ramGb = Number.isFinite(hardware.total_ram_mb)
+      ? Math.max(0, hardware.total_ram_mb / 1024) : 0;
+    // CPU/hybrid capacity is not a guarantee of full GPU offload.
+    // Never add RAM and VRAM: integrated GPUs may share the same physical memory.
+    const hostBudget = Math.max(0, ramGb - Math.max(4, ramGb * 0.28));
+    return Math.max(gpuVram / 1024, hostBudget);
   }, [hardware]);
 
   const localFamilies = useMemo(() => {
