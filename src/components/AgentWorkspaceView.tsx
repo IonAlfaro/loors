@@ -10,6 +10,7 @@ import { AgentComposerAttachments } from "./AgentComposerAttachments";
 import { AgentComposerInput } from "./AgentComposerInput";
 import { AgentHistory } from "./AgentHistory";
 import { AgentDiff } from "./AgentDiff";
+import { IsolatedChangeReview } from "./IsolatedChangeReview";
 import { PanelResizer } from "./PanelResizer";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -2100,6 +2101,11 @@ export function AgentWorkspaceView() {
               )}
 
               <AgentHistory key={session.id} sessionId={session.id} messages={session.messages} running={isCurrentRunning} locale={locale} modelPath={session.modelPath} expandedThinking={expandedThinking} copiedId={copiedId} modelLoadProgress={modelLoadProgress} expandedTools={expandedTools} savedShots={savedShots} onRetry={retryUserMessage} onCopy={assistantCopy} onToggleThinking={assistantToggleThinking} onToggleTool={assistantToggleTool} onUndo={assistantUndo} />
+
+              <IsolatedChangeReview key={session.id} sessionId={session.id} running={isCurrentRunning}
+                spanish={locale === "es"} onApplied={() => {
+                  void refreshWorkspaceDiff(session.id, session.workspace);
+                }} />
 
               {/* Interactive Permission Approval Card */}
               {permissionReq && (
