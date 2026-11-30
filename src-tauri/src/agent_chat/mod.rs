@@ -832,9 +832,11 @@ fn read_session_storage_with_key(path: &Path, backup: bool, cache: &mut SessionR
     use std::io::Read;
     validate_session_directory(path.parent().ok_or("Invalid session path")?)?;
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-    let native_anchor = if backup { None } else {
-        cache.pending_anchor = None;
-        match storage_crypto::read_anchor(path) {
+    let native_anchor = {
+        if !backup { cache.pending_anchor = None; }
+        let primary = if backup { path.with_extension("json") } else { path.to_path_buf() };
+        match storage_crypto::read_anchor(&primary) {
+            Ok(Some(anchor)) if anchor.is_deleted() => return Err("Session was permanently deleted".into()),
             Ok(anchor) => anchor,
             Err(error) => {
                 cache.native_error = Some(error.clone());
@@ -865,6 +867,7 @@ fn read_session_storage_with_key(path: &Path, backup: bool, cache: &mut SessionR
     let raw = decode_session_storage_with_key(path, raw, cache)?;
     if raw.len() > MAX_SESSION_BYTES { return Err("Session exceeds size limit".into()); }
     let session: AgentSession = serde_json::from_slice(&raw).map_err(|_| "Invalid session JSON")?;
+    if session.revision == u64::MAX { return Err("Reserved session revision".into()); }
     let dir = path.parent().ok_or("Invalid session path")?;
     let expected = if backup { session_backup_path(dir, &session.id)? }
         else { session_file_path(dir, &session.id)? };
@@ -913,8 +916,13 @@ fn migrate_legacy_session_file(dir: &Path, path: &Path, backup: bool) -> Result<
     file.take(remaining as u64).read_to_end(&mut raw).map_err(|_| "Cannot read legacy session")?;
     if raw.len() > MAX_SESSION_BYTES { return Err("Legacy session exceeds size limit".into()); }
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-    if !backup && storage_crypto::read_anchor(path)?.is_some() {
-        return Err("Cannot migrate plaintext replacement of an anchored session".into());
+    {
+        let primary = if backup { path.with_extension("json") } else { path.to_path_buf() };
+        if let Some(anchor) = storage_crypto::read_anchor(&primary)? {
+            if anchor.is_deleted() || !backup {
+                return Err("Cannot migrate plaintext replacement of a protected session".into());
+            }
+        }
     }
     let session: AgentSession = match serde_json::from_slice(&raw) {
         Ok(session) => session,
@@ -1107,7 +1115,7 @@ pub fn save_session_in(dir: &Path, session: &mut AgentSession) -> Result<(), Str
         Err(_) => return Err("Cannot inspect session destination or session was deleted".into()),
     };
     let mut next = session.clone();
-    next.revision = session.revision.checked_add(1).ok_or("Session revision exhausted")?;
+    next.revision = session.revision.checked_add(1).filter(|r| *r != u64::MAX).ok_or("Session revision exhausted")?;
     let json = serde_json::to_vec(&next).map_err(|_| "Session serialization failed")?;
     if json.len() > MAX_SESSION_BYTES { return Err("Session exceeds size limit".into()); }
     if let Some(previous) = previous {
@@ -1181,10 +1189,35 @@ pub fn delete_session_in(dir: &Path, id: &str) -> Result<(), String> {
     let _lock = lock_session_storage(dir, id)?;
     crate::tools::cancel_session_bg_tasks(id)?;
     crate::tools::cancel_session_scheduled_tasks(id)?;
-    // Remove the backup first so a successful deletion cannot retain history.
-    remove_session_storage_file(&session_backup_path(dir, id)?)?;
-    remove_session_storage_file(&p)?;
-    sync_session_directory(dir)
+    let backup = session_backup_path(dir, id)?;
+    // Publish the deletion intent first. If cleanup is interrupted, neither
+    // old ciphertext nor a remaining backup can revive this identity.
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    {
+        let mut exists = false;
+        for path in [&p, &backup] {
+            match fs::symlink_metadata(path) {
+                Ok(meta) if meta.is_file() => {
+                    let mut options = fs::OpenOptions::new();
+                    options.read(true);
+                    open_session_storage_file(path, options)?;
+                    exists = true;
+                },
+                Ok(_) => return Err("Invalid session deletion destination".into()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+                Err(_) => return Err("Cannot inspect session deletion destination".into()),
+            }
+        }
+        if exists || storage_crypto::read_anchor(&p)?.is_some() {
+            storage_crypto::write_anchor(&p, &storage_crypto::RevisionAnchor::deleted())?;
+        }
+    }
+    let cleanup = (|| -> Result<(), String> {
+        remove_session_storage_file(&backup)?;
+        remove_session_storage_file(&p)?;
+        sync_session_directory(dir)
+    })();
+    cleanup.map_err(|error| format!("Session deletion cleanup incomplete; retry deletion: {error}"))
 }
 
 #[cfg(test)]

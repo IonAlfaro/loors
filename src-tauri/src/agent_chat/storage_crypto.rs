@@ -216,6 +216,23 @@ pub(super) struct RevisionAnchor {
 
 #[cfg(any(test, windows, target_os = "macos", target_os = "linux"))]
 impl RevisionAnchor {
+    // Reserve the maximum revision for a permanent deletion marker.
+    pub fn deleted() -> Self {
+        Self { revision: u64::MAX, digest: [0; 32] }
+    }
+
+    pub fn is_deleted(&self) -> bool {
+        self.revision == u64::MAX
+    }
+
+    fn validate_successor(&self, next: &Self) -> Result<(), String> {
+        if next.is_deleted() {
+            if next != &Self::deleted() { return Err("Invalid deletion marker".into()); }
+            return Ok(());
+        }
+        self.validate(next.revision, &next.digest, true)
+    }
+
     pub fn encode(&self) -> [u8; 40] {
         let mut bytes = [0; 40];
         bytes[..8].copy_from_slice(&self.revision.to_be_bytes());
@@ -227,10 +244,18 @@ impl RevisionAnchor {
         if bytes.len() != 40 { return Err("Invalid native session revision anchor".into()); }
         let revision = u64::from_be_bytes(bytes[..8].try_into().map_err(|_| "Invalid revision")?);
         let digest = bytes[8..].try_into().map_err(|_| "Invalid session digest")?;
-        Ok(Self { revision, digest })
+        let anchor = Self { revision, digest };
+        if anchor.is_deleted() && anchor != Self::deleted() {
+            return Err("Invalid native session deletion marker".into());
+        }
+        Ok(anchor)
     }
 
     pub fn validate(&self, revision: u64, digest: &[u8; 32], authenticated: bool) -> Result<(), String> {
+        if self.is_deleted() {
+            return Err("Session was permanently deleted".into());
+        }
+        if revision == u64::MAX { return Err("Reserved session revision".into()); }
         if !authenticated {
             return Err("Unencrypted replacement of an anchored session rejected".into());
         }
@@ -266,7 +291,7 @@ pub(super) fn read_anchor(path: &std::path::Path) -> Result<Option<RevisionAncho
 pub(super) fn write_anchor(path: &std::path::Path, anchor: &RevisionAnchor) -> Result<(), String> {
     use security_framework::passwords::set_generic_password;
     if let Some(previous) = read_anchor(path)? {
-        previous.validate(anchor.revision, &anchor.digest, true)?;
+        previous.validate_successor(anchor)?;
     }
     set_generic_password(ANCHOR_SERVICE, &anchor_account(path), &anchor.encode())
         .map_err(|_| "Cannot persist native session revision anchor")?;
@@ -279,6 +304,18 @@ pub(super) fn write_anchor(path: &std::path::Path, anchor: &RevisionAnchor) -> R
 #[cfg(test)]
 mod anchor_tests {
     use super::*;
+    #[test]
+    fn deletion_marker_cannot_be_replaced_by_a_live_revision() {
+        let live = RevisionAnchor { revision: 5, digest: [9; 32] };
+        let deleted = RevisionAnchor::deleted();
+        assert_eq!(RevisionAnchor::decode(&deleted.encode()).unwrap(), deleted);
+        assert!(live.validate_successor(&deleted).is_ok());
+        assert!(deleted.validate_successor(&deleted).is_ok());
+        assert!(deleted.validate_successor(&live).is_err());
+        assert!(deleted.validate(6, &[8; 32], true).is_err());
+        assert!(RevisionAnchor::decode(&[255; 40]).is_err());
+    }
+
     #[test]
     fn native_anchor_detects_rollback_and_same_revision_replacement() {
         let anchor = RevisionAnchor { revision: 5, digest: [9; 32] };
@@ -328,7 +365,7 @@ pub(super) fn read_anchor(path: &std::path::Path) -> Result<Option<RevisionAncho
 pub(super) fn write_anchor(path: &std::path::Path, anchor: &RevisionAnchor) -> Result<(), String> {
     use windows_sys::Win32::Security::Credentials::{CredWriteW, CREDENTIALW, CRED_TYPE_GENERIC, CRED_PERSIST_LOCAL_MACHINE};
     if let Some(previous) = read_anchor(path)? {
-        previous.validate(anchor.revision, &anchor.digest, true)?;
+        previous.validate_successor(anchor)?;
     }
     let mut target = windows_anchor_target(path);
     let mut username: Vec<u16> = "Loors".encode_utf16().chain(Some(0)).collect();
@@ -389,7 +426,7 @@ pub(super) fn read_anchor(path: &std::path::Path) -> Result<Option<RevisionAncho
 #[cfg(target_os = "linux")]
 pub(super) fn write_anchor(path: &std::path::Path, anchor: &RevisionAnchor) -> Result<(), String> {
     if let Some(previous) = read_anchor(path)? {
-        previous.validate(anchor.revision, &anchor.digest, true)?;
+        previous.validate_successor(anchor)?;
     }
     let account = anchor_account(path);
     linux_secret_operation_for(LINUX_ANCHOR_PURPOSE, &account, Some(hex::encode(anchor.encode())), false)?;
