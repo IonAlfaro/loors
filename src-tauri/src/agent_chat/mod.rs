@@ -1926,7 +1926,9 @@ where
     #[cfg(test)]
     let use_mcp = use_mcp && benchmark.is_none();
     if use_mcp {
-        for srv in load_saved_mcp_servers().into_iter().filter(|s| s.enabled) {
+        let servers = tokio::task::spawn_blocking(load_saved_mcp_servers).await.unwrap_or_default();
+        for srv in servers.into_iter().filter(|s| s.enabled) {
+            if cancel.load(Ordering::Acquire) { break; }
             let cfg = srv.to_config();
             if let Ok(mut mcp_sess) = McpSession::connect(&cfg, &session.workspace).await {
                 if let Ok(tools) = mcp_sess.list_tools(&cfg.allowed_tools).await {
@@ -3453,7 +3455,25 @@ where
 
     if let Some((idx, real_tool)) = mcp_tool_routes.get(name) {
         if let Some(sess) = mcp_sessions.get_mut(*idx) {
-            return match sess.call_tool(real_tool, parsed_args.clone()).await {
+            if cancel.load(Ordering::Acquire) {
+                record.status = "cancelled".into();
+                return "MCP operation cancelled before dispatch.".into();
+            }
+            let result = tokio::select! {
+                biased;
+                _ = async {
+                    while !cancel.load(Ordering::Acquire) {
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                } => None,
+                result = sess.call_tool(real_tool, parsed_args.clone()) => Some(result),
+            };
+            let Some(result) = result else {
+                sess.abort();
+                record.status = "cancelled".into();
+                return "MCP operation cancelled; outcome unknown. Verify before retrying.".into();
+            };
+            return match result {
                 Ok(out) => out,
                 Err(err) => {
                     record.status = "error".to_string();

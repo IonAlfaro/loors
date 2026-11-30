@@ -284,6 +284,10 @@ impl McpSession {
         }
     }
 
+    pub(crate) fn abort(&mut self) {
+        self.terminate();
+    }
+
     fn terminate(&mut self) {
         if self.terminated { return; }
         self.terminated = true;
