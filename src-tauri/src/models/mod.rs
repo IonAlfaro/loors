@@ -454,6 +454,18 @@ pub(crate) fn split_gguf_name(name: &str) -> Option<(&str, u32, u32)> {
     (count > 1 && index > 0 && index <= count).then_some((prefix, index, count))
 }
 
+// Numeric split suffixes with invalid widths, indices or totals must not
+// silently become standalone models when the strict parser rejects them.
+fn has_numeric_shard_suffix(name: &str) -> bool {
+    let Some((stem, ext)) = name.rsplit_once('.') else { return false; };
+    if !ext.eq_ignore_ascii_case("gguf") { return false; }
+    let Some((left, count)) = stem.rsplit_once("-of-") else { return false; };
+    let Some((_, index)) = left.rsplit_once('-') else { return false; };
+    !index.is_empty() && !count.is_empty()
+        && index.bytes().all(|b| b.is_ascii_digit())
+        && count.bytes().all(|b| b.is_ascii_digit())
+}
+
 // Count all shards, not just the selected first file. Incomplete sets are unknown.
 pub(crate) fn gguf_weight_bytes(path: &std::path::Path) -> Option<u64> {
     let filename = path.file_name()?.to_str()?;
@@ -470,6 +482,8 @@ pub(crate) fn gguf_weight_bytes(path: &std::path::Path) -> Option<u64> {
             total = total.checked_add(regular_size(&shard)?)?;
         }
         Some(total)
+    } else if has_numeric_shard_suffix(filename) {
+        None
     } else {
         regular_size(path)
     }
@@ -484,17 +498,20 @@ pub(crate) fn is_gguf_projector(filename: &str) -> bool {
 }
 
 fn complete_gguf_groups(files: Vec<HfGgufFile>) -> Vec<Vec<HfGgufFile>> {
-    let mut groups = HashMap::<(String, u32), Vec<HfGgufFile>>::new();
+    let mut groups = HashMap::<(String, u32, String), Vec<HfGgufFile>>::new();
     let mut result = Vec::new();
     for file in files {
         if file.size_bytes == 0 { continue; }
         if let Some((prefix, _, count)) = split_gguf_name(&file.filename) {
-            groups.entry((prefix.to_owned(), count)).or_default().push(file);
-        } else {
+            // llama.cpp derives sibling filenames from the first shard, including
+            // the extension spelling. Do not merge incompatible case variants.
+            let ext = file.filename.rsplit_once('.').map(|(_, ext)| ext.to_owned()).unwrap_or_default();
+            groups.entry((prefix.to_owned(), count, ext)).or_default().push(file);
+        } else if !has_numeric_shard_suffix(&file.filename) {
             result.push(vec![file]);
         }
     }
-    for ((_, count), mut group) in groups {
+    for ((_, count, _), mut group) in groups {
         group.sort_by(|a, b| a.filename.cmp(&b.filename));
         if group.len() == count as usize && group.iter().try_fold(0u64, |sum, f| sum.checked_add(f.size_bytes)).is_some() && group.iter().enumerate().all(|(i, f)| {
             split_gguf_name(&f.filename).map(|(_, index, _)| index == i as u32 + 1).unwrap_or(false)
@@ -560,6 +577,9 @@ where
     let _operation = crate::MODEL_FILE_OPERATIONS.try_read()
         .map_err(|_| "Cannot download a model while deletion is in progress".to_string())?;
     hf_destination(repo_id, filename)?;
+    if has_numeric_shard_suffix(filename) && split_gguf_name(filename).is_none() {
+        return Err("Invalid numeric GGUF shard suffix".into());
+    }
     let _reservation = TransferReservation::acquire(repo_id, filename)?;
     let _filesystem_operations = lock_model_operations(false)?;
     let _filesystem_transfer = lock_model_transfer(repo_id, filename)?;
@@ -591,7 +611,8 @@ where
     if let Some((prefix, _, count)) = split_gguf_name(filename) {
         let group = complete_gguf_groups(files)
             .into_iter().find(|g| split_gguf_name(&g[0].filename)
-                .map(|(p, _, c)| p == prefix && c == count).unwrap_or(false))
+                .map(|(p, _, c)| p == prefix && c == count).unwrap_or(false)
+                && g.iter().any(|part| part.filename == filename))
             .ok_or_else(|| "Incomplete split GGUF model on Hugging Face".to_string())?;
         let total: u64 = group.iter().map(|f| f.size_bytes).sum();
         let mut completed = 0u64;
@@ -1372,6 +1393,28 @@ where
 #[cfg(test)]
 mod split_gguf_tests {
     use super::*;
+
+    #[test]
+    fn invalid_numeric_shards_and_mixed_extensions_are_not_models() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["model-00000-of-00002.gguf", "model-00003-of-00002.gguf",
+            "model-00001-of-00001.gguf", "model-1-of-2.gguf"] {
+            let path = dir.path().join(name);
+            fs::write(&path, b"a").unwrap();
+            assert_eq!(gguf_weight_bytes(&path), None);
+            assert!(complete_gguf_groups(vec![file(name, 1)]).is_empty());
+        }
+        let groups = complete_gguf_groups(vec![
+            file("model-00001-of-00002.gguf", 1),
+            file("model-00002-of-00002.GGUF", 1),
+            file("model-00001-of-00002.Gguf", 1),
+            file("model-00002-of-00002.Gguf", 1),
+            file("ordinary-model.gguf", 1),
+        ]);
+        assert_eq!(groups.len(), 2);
+        assert!(groups.iter().any(|group| group.len() == 2
+            && group.iter().all(|part| part.filename.ends_with(".Gguf"))));
+    }
 
     #[test]
     fn local_weight_size_counts_complete_sets_from_any_shard() {
