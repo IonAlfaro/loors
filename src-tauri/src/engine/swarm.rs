@@ -681,7 +681,7 @@ async fn run_single_swarm_agent_turn(
     ];
 
     let is_cloud = crate::inference::cloud::is_cloud_model(model_path);
-    let mut local_port: Option<u16> = None;
+    let mut local_config = None;
 
     if !is_cloud {
         let Some(rt) = find_installed_binary(backend.clone()) else {
@@ -698,12 +698,7 @@ async fn run_single_swarm_agent_turn(
             defaults.context_size,
             defaults.mmproj_path.clone(),
         );
-        let _permit = gpu_semaphore
-            .acquire()
-            .await
-            .map_err(|_| "Semaphore closed".to_string())?;
-        let port = llama.ensure_loaded_cancellable(cfg, Some(cancel)).await?;
-        local_port = Some(port);
+        local_config = Some(cfg);
     }
 
     let mut final_text = String::new();
@@ -738,12 +733,17 @@ async fn run_single_swarm_agent_turn(
             crate::inference::cloud::chat_stream_cloud(model_path, req, Some(cancel), |_, _| {})
                 .await
         } else {
-            let port = local_port.unwrap();
-            let _permit = gpu_semaphore
-                .acquire()
-                .await
-                .map_err(|_| "Semaphore closed".to_string())?;
-            llama.chat_stream(port, req, Some(cancel), |_, _| {}).await
+            let _permit = tokio::select! {
+                permit = gpu_semaphore.acquire() => permit.map_err(|_| "Semaphore closed".to_string())?,
+                _ = async {
+                    while !cancel.load(Ordering::SeqCst) {
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                } => return Err("__CANCELLED__".into()),
+            };
+            let cfg = local_config.as_ref().ok_or("Missing local model configuration")?;
+            let lease = llama.lease_for_request(cfg.clone(), Some(cancel)).await?;
+            llama.chat_stream(lease.port, req, Some(cancel), |_, _| {}).await
         };
 
         let resp = match resp {
