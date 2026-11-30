@@ -1032,6 +1032,7 @@ impl LlamaCppManager {
             return Err("llama-server stream ended before completion".into());
         }
         let tool_calls = finalize_tool_calls(tool_acc, finish_reason.as_deref(), body.get("tools"))?;
+        super::validate_response_tools(&tool_calls, body.get("tools").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]))?;
 
         Ok(ChatResponse {
             tokens_per_second, prefill_ms, generation_ms, prompt_tokens,

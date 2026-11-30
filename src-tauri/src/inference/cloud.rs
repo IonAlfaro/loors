@@ -362,11 +362,14 @@ where
         ));
     }
 
-    if provider.kind == "anthropic" {
-        stream_anthropic(&base_url, &api_key, &model_id, request, cancel, on_token).await
+    let offered = request.tools.clone();
+    let response = if provider.kind == "anthropic" {
+        stream_anthropic(&base_url, &api_key, &model_id, request, cancel, on_token).await?
     } else {
-        stream_openai_compat(&base_url, &api_key, &model_id, request, cancel, on_token).await
-    }
+        stream_openai_compat(&base_url, &api_key, &model_id, request, cancel, on_token).await?
+    };
+    super::validate_response_tools(&response.tool_calls, &offered)?;
+    Ok(response)
 }
 
 async fn stream_openai_compat<F>(
@@ -458,7 +461,8 @@ where
     let mut finish_reason: Option<String> = None;
     let mut tool_calls_map: BTreeMap<usize, ToolCall> = BTreeMap::new();
 
-    while let Some(chunk_res) = stream.next().await {
+    let mut received_done = false;
+    'stream: while let Some(chunk_res) = stream.next().await {
         if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
             return Err("__CANCELLED__".to_string());
         }
@@ -472,12 +476,12 @@ where
                 continue;
             }
             let data = line.trim_start_matches("data:").trim();
-            if data.is_empty() || data == "[DONE]" {
-                continue;
+            if data.is_empty() { continue; }
+            if data == "[DONE]" { received_done = true; break 'stream; }
+            let parsed = serde_json::from_str::<Value>(data).map_err(|_| "Invalid JSON in cloud SSE event")?;
+            if parsed.get("error").is_some_and(|e| !e.is_null()) {
+                return Err("Cloud provider returned a streaming error".into());
             }
-            let Ok(parsed) = serde_json::from_str::<Value>(data) else {
-                continue;
-            };
             let Some(choice) = parsed
                 .get("choices")
                 .and_then(|c| c.as_array())
@@ -540,6 +544,12 @@ where
         }
     }
 
+    if !received_done && (finish_reason.is_none() || !sse_buf.is_empty()) {
+        return Err("Cloud stream ended before completion".into());
+    }
+    if (finish_reason.as_deref() == Some("tool_calls")) != !tool_calls_map.is_empty() {
+        return Err("Cloud stream returned incomplete tool calls".into());
+    }
     Ok(ChatResponse {
         tokens_per_second: None, prefill_ms: None, generation_ms: None, prompt_tokens: None,
         content: full_content,
@@ -765,7 +775,9 @@ where
     let mut finish_reason: Option<String> = None;
     let mut tool_calls_map: BTreeMap<usize, ToolCall> = BTreeMap::new();
 
-    while let Some(chunk_res) = stream.next().await {
+    let mut received_stop = false;
+    let mut open_tool_blocks = std::collections::HashSet::new();
+    'stream: while let Some(chunk_res) = stream.next().await {
         if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
             return Err("__CANCELLED__".to_string());
         }
@@ -782,9 +794,7 @@ where
             if data.is_empty() {
                 continue;
             }
-            let Ok(parsed) = serde_json::from_str::<Value>(data) else {
-                continue;
-            };
+            let parsed = serde_json::from_str::<Value>(data).map_err(|_| "Invalid JSON in Anthropic SSE event")?;
             let ev_type = parsed.get("type").and_then(|t| t.as_str()).unwrap_or("");
             match ev_type {
                 "content_block_start" => {
@@ -801,6 +811,9 @@ where
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("")
                                 .to_string();
+                            if tool_calls_map.contains_key(&idx) || !open_tool_blocks.insert(idx) {
+                                return Err("Duplicate Anthropic tool block".into());
+                            }
                             tool_calls_map.insert(
                                 idx,
                                 ToolCall {
@@ -835,6 +848,9 @@ where
                                 if let Some(partial) =
                                     delta.get("partial_json").and_then(|v| v.as_str())
                                 {
+                                    if !open_tool_blocks.contains(&idx) {
+                                        return Err("Unexpected Anthropic tool input delta".into());
+                                    }
                                     if let Some(tc) = tool_calls_map.get_mut(&idx) {
                                         tc.function.arguments.push_str(partial);
                                     }
@@ -844,6 +860,12 @@ where
                         }
                     }
                 }
+                "content_block_stop" => {
+                    if let Some(index) = parsed.get("index").and_then(Value::as_u64) {
+                        open_tool_blocks.remove(&(index as usize));
+                    }
+                }
+                "message_stop" => { received_stop = true; break 'stream; }
                 "message_delta" => {
                     if let Some(sr) = parsed
                         .get("delta")
@@ -866,6 +888,10 @@ where
         }
     }
 
+    if !received_stop || finish_reason.is_none() || !open_tool_blocks.is_empty()
+        || ((finish_reason.as_deref() == Some("tool_use")) != !tool_calls_map.is_empty()) {
+        return Err("Anthropic stream ended before completion".into());
+    }
     for tc in tool_calls_map.values_mut() {
         if tc.function.arguments.trim().is_empty() {
             tc.function.arguments = "{}".to_string();

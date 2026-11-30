@@ -173,6 +173,64 @@ pub struct ToolCallFunction {
     pub arguments: String,
 }
 
+// Validate the complete batch before any tool call can reach an executor.
+pub(crate) fn validate_response_tools(calls: &[ToolCall], offered: &[Value]) -> Result<(), String> {
+    if calls.len() > 64 { return Err("Too many tool calls in one response".into()); }
+    let mut ids = std::collections::HashSet::new();
+    for call in calls {
+        if call.call_type != "function" || call.id.trim().is_empty() || !ids.insert(call.id.as_str()) {
+            return Err("Invalid or duplicate tool call identifier/type".into());
+        }
+        let definition = offered.iter().find(|tool| {
+            tool.get("type").and_then(Value::as_str) == Some("function")
+                && tool.pointer("/function/name").and_then(Value::as_str) == Some(call.function.name.as_str())
+        }).ok_or("Model requested a function not offered for this turn")?;
+        if call.function.name.is_empty() { return Err("Empty tool function name".into()); }
+        let arguments: Value = serde_json::from_str(&call.function.arguments)
+            .map_err(|_| "Invalid JSON in tool arguments")?;
+        let object = arguments.as_object().ok_or("Tool arguments must be a JSON object")?;
+        // Enforce basic top-level JSON Schema constraints. Full schema validation
+        // (references, combinators, nested constraints) remains the executor's concern.
+        if let Some(schema) = definition.pointer("/function/parameters") {
+            if let Some(required) = schema.get("required").and_then(Value::as_array) {
+                for name in required.iter().filter_map(Value::as_str) {
+                    if !object.contains_key(name) {
+                        return Err(format!("Missing required tool argument: {name}"));
+                    }
+                }
+            }
+            if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+                for (name, value) in object {
+                    if let Some(property) = properties.get(name) {
+                        let matches_type = |kind: &str| match kind {
+                            "string" => value.is_string(), "boolean" => value.is_boolean(),
+                            "object" => value.is_object(), "array" => value.is_array(),
+                            "number" => value.is_number(),
+                            "integer" => value.is_i64() || value.is_u64()
+                                || value.as_f64().is_some_and(|number| number.fract() == 0.0),
+                            "null" => value.is_null(), _ => true,
+                        };
+                        let valid = match property.get("type") {
+                            Some(Value::String(kind)) => matches_type(kind),
+                            Some(Value::Array(kinds)) => kinds.iter().filter_map(Value::as_str).any(matches_type),
+                            _ => true,
+                        };
+                        if !valid { return Err(format!("Invalid type for tool argument: {name}")); }
+                        if let Some(values) = property.get("enum").and_then(Value::as_array) {
+                            if !values.contains(value) {
+                                return Err(format!("Invalid enum value for tool argument: {name}"));
+                            }
+                        }
+                    } else if schema.get("additionalProperties") == Some(&Value::Bool(false)) {
+                        return Err(format!("Unexpected tool argument: {name}"));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelLoadConfig {
     pub binary_path: String,
@@ -605,6 +663,24 @@ fn take_sse_line(buffer: &mut Vec<u8>) -> Option<String> {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn response_tools_validate_basic_schema_constraints() {
+        let offered = vec![json!({"type":"function","function":{"name":"read_file","parameters":{
+            "type":"object","required":["path"],"additionalProperties":false,
+            "properties":{"path":{"type":"string"},"mode":{"enum":["text","binary"]}}
+        }}})];
+        let call = |arguments: &str| ToolCall {
+            id: "a".into(), call_type: "function".into(),
+            function: ToolCallFunction { name: "read_file".into(), arguments: arguments.into() },
+        };
+        assert!(validate_response_tools(&[call(r#"{"path":"a"}"#)], &offered).is_ok());
+        for args in ["{}", r#"{"path":1}"#, r#"{"path":"a","unknown":true}"#,
+            r#"{"path":"a","mode":"invalid"}"#, "[]", "{"] {
+            assert!(validate_response_tools(&[call(args)], &offered).is_err());
+        }
+        assert!(validate_response_tools(&[call(r#"{"path":"a"}"#), call(r#"{"path":"b"}"#)], &offered).is_err());
+    }
 
     #[test]
     fn discovery_architecture_cache_refreshes_after_file_replacement() {
