@@ -119,8 +119,15 @@ pub async fn run_differential_test(workspace: &str, cmd_a: &str, cmd_b: &str) ->
 
 /// Ejecuta una consulta SQL en el motor especificado.
 pub async fn run_sql_query(workspace: &str, engine: &str, target: &str, query: &str) -> String {
+    if query.trim().is_empty() || query.len() > 64 * 1024 || target.len() > 4096 {
+        return "Error: invalid SQL query or target size".into();
+    }
     let mut cmd = match engine {
         "postgres" => {
+            // psql -c also accepts backslash meta-commands, including shell execution.
+            if query.trim_start().starts_with('\\') {
+                return "Error: psql meta-commands are not permitted".into();
+            }
             let mut cmd = Command::new("psql");
             cmd.args(["-X", "-w", "-v", "ON_ERROR_STOP=1", "-d", target, "-c", query]);
             cmd
@@ -130,14 +137,34 @@ pub async fn run_sql_query(workspace: &str, engine: &str, target: &str, query: &
                 Ok(p) if p.is_file() => p,
                 _ => return "Error: SQLite database must be an existing workspace file".into(),
             };
-            // Python execute accepts SQL, not SQLite CLI dot commands.
-            let script = "import sqlite3,json,sys; c=sqlite3.connect(sys.argv[1]); cur=c.execute(sys.argv[2]); rows=cur.fetchmany(201); cols=[d[0] for d in cur.description] if cur.description else []; c.commit(); print(json.dumps({'columns':cols,'rows':rows[:200],'truncated':len(rows)>200},default=str))";
+            // Enforce policy at SQLite's authorizer, not by matching SQL text.
+            let script = r#"
+import sqlite3, json, sys
+from pathlib import Path
+c = sqlite3.connect(Path(sys.argv[1]).resolve().as_uri() + '?mode=rw', uri=True)
+c.enable_load_extension(False)
+c.execute('PRAGMA trusted_schema=OFF')
+denied = {sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH, sqlite3.SQLITE_PRAGMA}
+def authorize(action, arg1, arg2, database, source):
+    if action in denied:
+        return sqlite3.SQLITE_DENY
+    if action == sqlite3.SQLITE_FUNCTION and (arg2 or '').lower() in ('load_extension', 'readfile', 'writefile'):
+        return sqlite3.SQLITE_DENY
+    return sqlite3.SQLITE_OK
+c.set_authorizer(authorize)
+cur = c.execute(sys.argv[2])
+rows = cur.fetchmany(201)
+cols = [d[0] for d in cur.description] if cur.description else []
+c.commit()
+print(json.dumps({'columns':cols,'rows':rows[:200],'truncated':len(rows)>200},default=str))
+"#;
             let mut cmd = Command::new("python");
             cmd.arg("-I").arg("-c").arg(script).arg(db).arg(query);
             cmd
         }
         _ => return "Error: unsupported SQL engine".into(),
     };
+    restrict_shell_environment(&mut cmd);
     match bounded_output(&mut cmd, 60).await {
         Ok(out) => format!("exit_code: {:?}\nstdout:\n{}\nstderr:\n{}", out.status.code(), String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
         Err(e) => format!("Error executing SQL: {e}"),
