@@ -3730,6 +3730,49 @@ async fn run_single_tool(
         };
     }
 
+    // Isolated edit/delete receipts come from the same sandbox process that
+    // performed the mutation. Never send the original snapshot to the model.
+    #[cfg(target_os = "linux")]
+    if crate::tools::commands::isolated_tools_required() && matches!(name, "edit_file" | "delete_file") {
+        let Some(rel) = parsed_args.get("path").and_then(Value::as_str) else {
+            record.status = "error".into();
+            return "Error: missing file path".into();
+        };
+        let (operation, old, new) = if name == "edit_file" {
+            let (Some(old), Some(new)) = (parsed_args.get("old_text").and_then(Value::as_str),
+                parsed_args.get("new_text").and_then(Value::as_str)) else {
+                record.status = "error".into();
+                return "Error: missing edit arguments".into();
+            };
+            ("edit", old, new)
+        } else { ("delete", "", "") };
+        if cancel.load(Ordering::SeqCst) {
+            record.status = "error".into();
+            return "Error: mutation cancelled before execution".into();
+        }
+        record.file_path = Some(rel.to_owned());
+        return match crate::tools::isolated_mutate_text(workspace, rel, operation, old, new).await {
+            Ok(receipt) => {
+                if let (Some(previous), Some(expected)) = (receipt.previous, receipt.expected) {
+                    let valid = if operation == "delete" { expected == "missing" } else {
+                        expected.strip_prefix("sha256:").is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+                    };
+                    if valid {
+                        record.previous_content = Some(previous);
+                        record.file_existed = true;
+                        record.undo_expected_state = Some(format!("isolated:{expected}"));
+                    }
+                }
+                if operation == "edit" { format!("Archivo '{rel}' editado correctamente.") }
+                else { format!("Archivo '{rel}' eliminado.") }
+            }
+            Err(e) => {
+                record.status = "error".into();
+                format!("Error: {e}")
+            }
+        };
+    }
+
     // Capture pre-mutation snapshot for Undo support
     let is_file_mutation = matches!(name, "edit_file" | "write_file" | "delete_file");
     let mut captured_abs: Option<PathBuf> = None;
@@ -3814,7 +3857,7 @@ async fn run_single_tool(
                 if out == format!("Archivo '{rel}' creado ({} bytes).", content.len()) {
                     if let Ok(root) = crate::tools::workspace_root(workspace) {
                         if crate::tools::isolated_read_text_with_limit(&root, Path::new(rel), 2 * 1024 * 1024).is_ok_and(|current| current == content) {
-                            record.undo_expected_state = Some(crate::tools::file_state_fingerprint(Some(content)));
+                            record.undo_expected_state = Some(format!("isolated:{}", crate::tools::file_state_fingerprint(Some(content))));
                             record.file_existed = false;
                             record.previous_content = None;
                         }
@@ -3879,16 +3922,21 @@ pub fn undo_tool_call_in_dir(
         Some(call.previous_content.as_deref().ok_or("Missing original snapshot")?)
     } else { None };
     if isolated {
-        // Never reuse pre-isolation edit or deletion snapshots in a sandbox.
-        if call.name != "write_file" || previous.is_some()
-            || call.file_existed || !call.output_preview.starts_with(&format!("Archivo '{rel}' creado (")) {
-            return Err("Only verified isolated file creations can currently be undone".into());
+        let expected = expected.strip_prefix("isolated:").ok_or("No verified isolated mutation receipt")?;
+        match (call.name.as_str(), previous, expected) {
+            ("write_file", None, hash) if hash.starts_with("sha256:") => {}
+            ("edit_file", Some(_), hash) if hash.starts_with("sha256:") => {}
+            ("delete_file", Some(_), "missing") => {}
+            _ => return Err("Invalid isolated undo receipt".into()),
         }
         #[cfg(target_os = "linux")]
-        crate::tools::undo_isolated_creation(&ws, rel, expected)?;
+        crate::tools::undo_isolated_mutation(&ws, rel, expected, previous)?;
         #[cfg(not(target_os = "linux"))]
         return Err("Isolated undo is not supported on this platform".into());
     } else {
+        if expected.starts_with("isolated:") {
+            return Err("Enable the isolated tools policy to restore an isolated mutation".into());
+        }
         crate::tools::restore_file_state(&ws, rel, expected, previous)?;
     }
 
