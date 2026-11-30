@@ -402,8 +402,27 @@ where
     F: Fn(ModelDownloadEvent) + Send + Sync,
 {
     hf_destination(repo_id, filename)?;
-    let revision = resolve_hf_revision(repo_id).await?;
-    let files = list_hf_raw_gguf_files(repo_id, &revision).await?;
+    let metadata = tokio::select! {
+        result = async {
+            let revision = resolve_hf_revision(repo_id).await?;
+            let files = list_hf_raw_gguf_files(repo_id, &revision).await?;
+            Ok::<_, String>((revision, files))
+        } => result,
+        _ = wait_for_download_cancel(&cancel) => Err("Descarga cancelada por el usuario.".into()),
+    };
+    let (revision, files) = match metadata {
+        Ok(value) => value,
+        Err(message) => {
+            on_progress(ModelDownloadEvent {
+                repo_id: repo_id.to_owned(), filename: filename.to_owned(),
+                downloaded_bytes: 0, total_bytes: None, percent: None,
+                speed_bps: None, saved_path: None,
+                stage: if cancel.load(Ordering::SeqCst) { "cancelled" } else { "error" }.into(),
+                message: message.clone(),
+            });
+            return Err(message);
+        }
+    };
     if let Some((prefix, _, count)) = split_gguf_name(filename) {
         let group = complete_gguf_groups(files)
             .into_iter().find(|g| split_gguf_name(&g[0].filename)
@@ -415,6 +434,12 @@ where
         // Download the first shard last so local scanners cannot discover it prematurely.
         for part in group.iter().skip(1).chain(group.iter().take(1)) {
             if cancel.load(Ordering::SeqCst) {
+                on_progress(ModelDownloadEvent {
+                    repo_id: repo_id.to_owned(), filename: filename.to_owned(),
+                    downloaded_bytes: completed, total_bytes: Some(total), percent: None,
+                    speed_bps: None, saved_path: None, stage: "cancelled".into(),
+                    message: "Descarga cancelada por el usuario.".into(),
+                });
                 return Err("Descarga cancelada por el usuario.".into());
             }
             let path = download_single_gguf(repo_id, &revision, &part.filename, Some(part.size_bytes), part.sha256.as_deref(), cancel.clone(), |mut ev| {
