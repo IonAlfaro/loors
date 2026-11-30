@@ -14,9 +14,10 @@ import {
   type NodeTypes,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { checkHeadlessHealth, invoke, listen } from "./lib/bridge";
+import { checkHeadlessHealth, invoke, isTauriDesktop, listen } from "./lib/bridge";
 import { WebAuthGate } from "./components/WebAuthGate";
 import {
+  AlertTriangle,
   Check,
   Eye,
   EyeOff,
@@ -73,6 +74,84 @@ const nodeTypes: NodeTypes = {
   loorsNode: LoorsNode,
   loopyNode: LoorsNode,
 };
+
+type RecoveryInventory = {
+  valid: number;
+  unreadable: number;
+  incomplete: boolean;
+};
+
+function parseRecoveryInventory(value: unknown): RecoveryInventory | null {
+  if (value === null) return null;
+  if (typeof value !== "object" || value === null) throw new Error("Invalid recovery inventory");
+  const { valid, unreadable, incomplete } = value as Record<string, unknown>;
+  if (typeof valid !== "number" || !Number.isSafeInteger(valid) || valid < 0 ||
+      typeof unreadable !== "number" || !Number.isSafeInteger(unreadable) || unreadable < 0 ||
+      valid + unreadable > 256 || typeof incomplete !== "boolean") {
+    throw new Error("Invalid recovery inventory");
+  }
+  return { valid, unreadable, incomplete };
+}
+
+function RecoveryNotice({ spanish }: { spanish: boolean }) {
+  const [inventory, setInventory] = useState<RecoveryInventory | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+
+  useEffect(() => {
+    // The headless/web bridge must never invoke this desktop-only command.
+    if (!isTauriDesktop()) return;
+    let active = true;
+    setLoading(true);
+    void invoke<unknown>("get_appcontainer_recovery_inventory")
+      .then(parseRecoveryInventory)
+      .then((result) => {
+        if (!active) return;
+        setInventory(result);
+        setFailed(false);
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [refresh]);
+
+  if (!failed && (!inventory || (!inventory.valid && !inventory.unreadable && !inventory.incomplete))) {
+    return null;
+  }
+
+  return (
+    <section className="appcontainer-recovery-notice" aria-label={spanish ? "Recuperación de archivos" : "File recovery"}>
+      <AlertTriangle size={17} aria-hidden="true" />
+      <div className="appcontainer-recovery-copy" role="status" aria-live="polite">
+        <strong>{spanish ? "Registros de recuperación de archivos" : "File recovery records"}</strong>
+        {inventory && (
+          <span>
+            {spanish
+              ? `${inventory.valid} válidos · ${inventory.unreadable} ilegibles`
+              : `${inventory.valid} valid · ${inventory.unreadable} unreadable`}
+          </span>
+        )}
+        {(failed || inventory?.incomplete) && (
+          <span>{spanish ? "La comprobación no se ha completado." : "The scan could not be completed."}</span>
+        )}
+        <span>
+          {spanish
+            ? "Los registros se conservan. No se ha restaurado ni eliminado ningún archivo."
+            : "Records are retained. No files have been restored or deleted."}
+        </span>
+      </div>
+      <button type="button" className="btn-secondary" disabled={loading} onClick={() => setRefresh((n) => n + 1)}>
+        <RefreshCw size={13} aria-hidden="true" />
+        {loading ? (spanish ? "Comprobando…" : "Checking…") : (spanish ? "Volver a comprobar" : "Check again")}
+      </button>
+    </section>
+  );
+}
 
 function LoorsStudioInner() {
   const { locale, t } = useI18n();
@@ -1030,6 +1109,8 @@ function LoorsStudioInner() {
           </div>
         )}
       </header>
+
+      <RecoveryNotice spanish={locale === "es"} />
 
       <div
         className="agent-mode-shell"
