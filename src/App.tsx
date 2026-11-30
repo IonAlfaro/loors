@@ -111,7 +111,7 @@ function parseRecoveryGroup(value: unknown): RecoveryGroup | null {
   if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id) ||
       typeof ordinal !== "number" || !Number.isSafeInteger(ordinal) ||
       typeof proposed !== "number" || !Number.isSafeInteger(proposed) ||
-      ordinal < 1 || ordinal > proposed || proposed > 16) throw new Error("Invalid recovery group");
+      ordinal < 1 || ordinal > proposed || proposed > 256) throw new Error("Invalid recovery group");
   return { id, ordinal, proposed };
 }
 
