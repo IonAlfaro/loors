@@ -140,8 +140,24 @@ fn providers_config_path() -> PathBuf {
         .join("providers.json")
 }
 
+static PROVIDER_CONFIG_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn load_cloud_providers() -> Vec<CloudProviderConfig> {
-    load_cloud_providers_from(&providers_config_path())
+    let path = providers_config_path();
+    // Migrate once per process, under the same lock used for settings writes.
+    // Never replace the old file unless every credential has been stored and verified.
+    static MIGRATION: std::sync::Once = std::sync::Once::new();
+    MIGRATION.call_once(|| {
+        let Ok(_guard) = PROVIDER_CONFIG_WRITE_LOCK.lock() else { return; };
+        let Ok(raw) = read_provider_config(&path) else { return; };
+        let Ok(providers) = serde_json::from_str::<Vec<CloudProviderConfig>>(&raw) else { return; };
+        if providers.iter().any(|p| !p.api_key.is_empty()) {
+            if save_cloud_providers_unlocked(&path, &providers).is_err() {
+                eprintln!("Loors: credential migration could not complete; existing configuration preserved. Check the system credential store.");
+            }
+        }
+    });
+    load_cloud_providers_from(&path)
 }
 
 const MAX_PROVIDER_CONFIG_BYTES: usize = 1024 * 1024;
@@ -215,13 +231,25 @@ fn keyring_reference_parts(reference: &str) -> Option<(&str, &str)> {
     } else { None }
 }
 
-fn native_storage_required() -> Result<bool, String> {
-    match std::env::var("LOORS_CREDENTIAL_STORAGE") {
-        Err(std::env::VarError::NotPresent) => Ok(false),
-        Ok(value) if value == "legacy" => Ok(false),
-        Ok(value) if value == "native" => Ok(true),
-        _ => Err("LOORS_CREDENTIAL_STORAGE must be native or legacy".into()),
+// Credential storage is mandatory for literal keys on every desktop platform.
+// No environment variable can opt out of secure persistence.
+#[cfg(target_os = "macos")]
+fn macos_keychain(reference: &str, secret: Option<&str>) -> Result<String, String> {
+    use security_framework::passwords::{get_generic_password, set_generic_password};
+    let (binding, nonce) = keyring_reference_parts(reference).ok_or("Invalid native credential reference")?;
+    let account = format!("{binding}/{nonce}");
+    const SERVICE: &str = "dev.loors.studio.cloud.v1";
+    if let Some(secret) = secret {
+        if !valid_native_secret(secret) { return Err("Invalid native credential".into()); }
+        set_generic_password(SERVICE, &account, secret.as_bytes())
+            .map_err(|_| "macOS Keychain rejected credential storage")?;
+        return Ok(String::new());
     }
+    let bytes = get_generic_password(SERVICE, &account)
+        .map_err(|_| "macOS Keychain credential unavailable")?;
+    let text = String::from_utf8(bytes).map_err(|_| "Invalid native credential encoding")?;
+    if !valid_native_secret(&text) { return Err("Invalid native credential".into()); }
+    Ok(text)
 }
 
 #[cfg(target_os = "linux")]
@@ -334,8 +362,16 @@ fn store_native_credential(provider: &CloudProviderConfig, secret: &str) -> Resu
         }
         Ok(reference)
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
-    { let _ = reference; Err("Native credential storage is not yet supported on this platform".into()) }
+    #[cfg(target_os = "macos")]
+    {
+        macos_keychain(&reference, Some(secret))?;
+        if macos_keychain(&reference, None)? != secret {
+            return Err("Native credential verification failed".into());
+        }
+        Ok(reference)
+    }
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+    { let _ = reference; Err("Native credential storage is not supported on this platform".into()) }
 }
 
 fn resolve_provider_api_key(provider: &CloudProviderConfig) -> String {
@@ -347,7 +383,9 @@ fn resolve_provider_api_key(provider: &CloudProviderConfig) -> String {
         { return linux_secret_service(reference, None).unwrap_or_default(); }
         #[cfg(windows)]
         { return windows_credential_manager(reference, None).unwrap_or_default(); }
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(target_os = "macos")]
+        { return macos_keychain(reference, None).unwrap_or_default(); }
+        #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
         { return String::new(); }
     }
     resolve_api_key(&provider.api_key, provider.api_key_is_ref, &provider.api_key_store)
@@ -357,6 +395,11 @@ pub fn save_cloud_providers_to(
     path: &Path,
     providers: &[CloudProviderConfig],
 ) -> Result<(), String> {
+    let _guard = PROVIDER_CONFIG_WRITE_LOCK.lock().map_err(|_| "Provider configuration lock unavailable")?;
+    save_cloud_providers_unlocked(path, providers)
+}
+
+fn save_cloud_providers_unlocked(path: &Path, providers: &[CloudProviderConfig]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("No se pudo crear carpeta de proveedores: {e}"))?;
@@ -368,7 +411,6 @@ pub fn save_cloud_providers_to(
         Err(e) => return Err(e.to_string()),
     }
     // Never persist a literal secret alongside an explicit secure reference.
-    let native_required = native_storage_required()?;
     let mut sanitized = providers.to_vec();
     for provider in &mut sanitized {
         if provider.api_key_store.starts_with("keyring:") {
@@ -387,15 +429,14 @@ pub fn save_cloud_providers_to(
             provider.api_key.clear();
             continue;
         }
-        if native_required && !provider.api_key.is_empty()
+        if !provider.api_key.is_empty()
             && !provider.api_key_is_ref && !is_secure_ref(&provider.api_key, true) {
             provider.api_key_store = store_native_credential(provider, &provider.api_key)?;
             provider.api_key_is_ref = true;
             provider.api_key.clear();
             continue;
         }
-        if native_required && !provider.api_key.is_empty() && provider.api_key_is_ref
-            && !is_secure_ref(&provider.api_key_store, true) {
+        if provider.api_key_is_ref && !is_secure_ref(&provider.api_key_store, true) {
             return Err("Invalid credential reference; refusing plaintext persistence".into());
         }
         if provider.api_key_is_ref && is_secure_ref(&provider.api_key_store, true) {
@@ -403,6 +444,13 @@ pub fn save_cloud_providers_to(
                 return Err("Secure credential reference is unavailable; refusing to discard existing key".into());
             }
             provider.api_key.clear();
+        } else if is_secure_ref(&provider.api_key, true) {
+            provider.api_key_store = std::mem::take(&mut provider.api_key);
+            provider.api_key_is_ref = true;
+        }
+        // Invariant: the config contains references only, never literal keys.
+        if !provider.api_key.is_empty() {
+            return Err("Refusing to persist a plaintext API key".into());
         }
     }
     let json = serde_json::to_string_pretty(&sanitized)
@@ -1377,6 +1425,19 @@ mod credential_persistence_tests {
         let reference = format!("keyring:loors-v1:{}:{}", provider_credential_binding(&provider), "a".repeat(32));
         assert!(windows_credential_manager("keyring:invalid", None).is_err());
         assert!(windows_credential_manager(&reference, Some(&"x".repeat(4096))).is_err());
+    }
+
+    #[test]
+    fn invalid_reference_never_falls_back_to_plaintext() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("providers.json");
+        fs::write(&path, "original").unwrap();
+        let mut provider = default_providers().remove(0);
+        provider.api_key = "not-for-disk".into();
+        provider.api_key_is_ref = true;
+        provider.api_key_store = "invalid-store".into();
+        assert!(save_cloud_providers_to(&path, &[provider]).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "original");
     }
 
     #[test]
