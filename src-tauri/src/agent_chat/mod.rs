@@ -603,11 +603,30 @@ struct SessionReadKey {
     native_error: Option<String>,
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     pending_anchor: Option<storage_crypto::RevisionAnchor>,
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    anchor_snapshot: Option<(PathBuf, Option<storage_crypto::RevisionAnchor>)>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     value: Option<Result<[u8; 32], String>>,
 }
 
 impl SessionReadKey {
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    fn anchor_for(&mut self, primary: &Path) -> Result<Option<storage_crypto::RevisionAnchor>, String> {
+        if let Some((path, anchor)) = &self.anchor_snapshot {
+            if path == primary { return Ok(anchor.clone()); }
+        }
+        match storage_crypto::read_anchor(primary) {
+            Ok(anchor) => {
+                self.anchor_snapshot = Some((primary.to_path_buf(), anchor.clone()));
+                Ok(anchor)
+            },
+            Err(error) => {
+                self.native_error = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
     fn error(&self) -> Option<String> {
         if let Some(error) = &self.native_error { return Some(error.clone()); }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -812,6 +831,10 @@ fn read_session_file(path: &Path) -> Result<AgentSession, String> {
 }
 
 fn read_session_primary_checked(path: &Path, cache: &mut SessionReadKey) -> Result<AgentSession, String> {
+    // Each primary/backup pair gets one fresh native snapshot. Authoritative
+    // loads, saves and recoveries hold the per-session lock; listing is advisory.
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    { cache.anchor_snapshot = None; cache.pending_anchor = None; }
     // Read the backup first to avoid mistaking a concurrent successful save
     // for a rollback. A damaged backup does not invalidate a readable primary.
     let backup = read_session_storage_with_key(&path.with_extension("backup"), true, cache).ok();
@@ -835,14 +858,11 @@ fn read_session_storage_with_key(path: &Path, backup: bool, cache: &mut SessionR
     let native_anchor = {
         if !backup { cache.pending_anchor = None; }
         let primary = if backup { path.with_extension("json") } else { path.to_path_buf() };
-        match storage_crypto::read_anchor(&primary) {
-            Ok(Some(anchor)) if anchor.is_deleted() => return Err("Session was permanently deleted".into()),
-            Ok(anchor) => anchor,
-            Err(error) => {
-                cache.native_error = Some(error.clone());
-                return Err(error);
-            }
+        let anchor = cache.anchor_for(&primary)?;
+        if anchor.as_ref().is_some_and(|a| a.is_deleted()) {
+            return Err("Session was permanently deleted".into());
         }
+        anchor
     };
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -855,15 +875,21 @@ fn read_session_storage_with_key(path: &Path, backup: bool, cache: &mut SessionR
     file.take(MAX_SESSION_STORAGE_BYTES as u64 + 1).read_to_end(&mut raw).map_err(|_| "Session read failed")?;
     if raw.len() > MAX_SESSION_STORAGE_BYTES { return Err("Session exceeds size limit".into()); }
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-    let anchor_input = if !backup {
-        use sha2::{Digest, Sha256};
-        // Read the anchor before opening the primary (see below).
+    let anchor_input = {
         #[cfg(windows)]
         let authenticated = raw.starts_with(SESSION_DPAPI_BOUND_MAGIC);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let authenticated = raw.starts_with(storage_crypto::MAGIC);
-        Some((<[u8; 32]>::from(Sha256::digest(&raw)), authenticated))
-    } else { None };
+        if backup {
+            if native_anchor.is_some() && !authenticated {
+                return Err("Unauthenticated backup of a protected session rejected".into());
+            }
+            None
+        } else {
+            use sha2::{Digest, Sha256};
+            Some((<[u8; 32]>::from(Sha256::digest(&raw)), authenticated))
+        }
+    };
     let raw = decode_session_storage_with_key(path, raw, cache)?;
     if raw.len() > MAX_SESSION_BYTES { return Err("Session exceeds size limit".into()); }
     let session: AgentSession = serde_json::from_slice(&raw).map_err(|_| "Invalid session JSON")?;
@@ -919,9 +945,10 @@ fn migrate_legacy_session_file(dir: &Path, path: &Path, backup: bool) -> Result<
     {
         let primary = if backup { path.with_extension("json") } else { path.to_path_buf() };
         if let Some(anchor) = storage_crypto::read_anchor(&primary)? {
-            if anchor.is_deleted() || !backup {
-                return Err("Cannot migrate plaintext replacement of a protected session".into());
-            }
+            // A plaintext backup must not be re-encrypted and thereby
+            // promoted to a trusted recovery source for an anchored identity.
+            let _ = anchor;
+            return Err("Cannot migrate plaintext replacement of a protected session".into());
         }
     }
     let session: AgentSession = match serde_json::from_slice(&raw) {
