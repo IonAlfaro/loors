@@ -1696,6 +1696,64 @@ mod broker_workspace {
         use super::*;
 
         #[test]
+        fn wire_manifest_roundtrips_binary_and_empty_files() {
+            let input = [
+                ApprovedFile { relative: "src/data.bin", bytes: b"\0\xff\r\n" },
+                ApprovedFile { relative: "src/empty.txt", bytes: b"" },
+            ];
+            let wire = encode_wire(&input).unwrap();
+            let decoded = decode_wire(&wire).unwrap();
+            let files = decoded.files();
+            assert_eq!(files.len(), input.len());
+            for (actual, expected) in files.iter().zip(input.iter()) {
+                assert_eq!(actual.relative, expected.relative);
+                assert_eq!(actual.bytes, expected.bytes);
+            }
+            assert!(decode_wire(&encode_wire(&[]).unwrap()).unwrap().files().is_empty());
+        }
+
+        #[test]
+        fn wire_manifest_rejects_truncation_tampering_and_trailing_data() {
+            let valid = encode_wire(&[ApprovedFile { relative: "a.txt", bytes: b"original" }]).unwrap();
+            for len in 0..valid.len() {
+                assert!(decode_wire(&valid[..len]).is_err(), "accepted prefix {len}");
+            }
+            let mut corrupted = valid.clone();
+            *corrupted.last_mut().unwrap() ^= 1;
+            assert!(decode_wire(&corrupted).is_err());
+            let mut trailing = valid.clone();
+            trailing.push(0);
+            assert!(decode_wire(&trailing).is_err());
+            let mut oversized = valid.clone();
+            oversized[4..8].copy_from_slice(&((MAX_FILE_BYTES + 1) as u32).to_le_bytes());
+            assert!(decode_wire(&oversized).is_err());
+            let mut count = valid.clone();
+            count[..2].copy_from_slice(&((MAX_FILES + 1) as u16).to_le_bytes());
+            assert!(decode_wire(&count).is_err());
+        }
+
+        #[test]
+        fn wire_manifest_revalidates_paths_and_collisions_after_decoding() {
+            // Assemble malformed manifests independently of the encoder,
+            // which already rejects them.
+            fn unchecked(paths: &[&str]) -> Vec<u8> {
+                let mut wire = (paths.len() as u16).to_le_bytes().to_vec();
+                for path in paths {
+                    wire.extend_from_slice(&(path.len() as u16).to_le_bytes());
+                    wire.extend_from_slice(&1u32.to_le_bytes());
+                    wire.extend_from_slice(&digest(b"x"));
+                    wire.extend_from_slice(path.as_bytes());
+                    wire.push(b'x');
+                }
+                wire
+            }
+            for paths in [&["../x"][..], &["C:/x"][..], &[".env"][..],
+                &["src/A.rs", "SRC/a.rs"][..], &["src", "src/a.rs"][..]] {
+                assert!(decode_wire(&unchecked(paths)).is_err());
+            }
+        }
+
+        #[test]
         fn rejects_unsafe_or_ambiguous_windows_paths() {
             for path in ["", "/src/a", "../a", "src/../a", "C:/a", "a:b", "src\\a",
                 "src//a", "a.", "a ", "NUL.txt", "COM1.rs", "LPT9", ".git/config",
