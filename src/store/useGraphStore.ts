@@ -243,7 +243,7 @@ interface GraphStoreState {
   setModelLoadProgress: (ev: ModelLoadProgressEvent | null) => void;
   setDownloadsDockOpen: (open: boolean) => void;
   upsertModelDownload: (ev: ModelDownloadEvent) => void;
-  startModelDownload: (repoId: string, filename: string, totalBytesHint?: number | null) => Promise<string | null>;
+  startModelDownload: (repoId: string, filename: string, totalBytesHint?: number | null, revision?: string) => Promise<string | null>;
   cancelModelDownload: (repoId: string, filename: string) => Promise<void>;
   dismissModelDownload: (key: string) => void;
   clearFinishedDownloads: () => void;
@@ -852,7 +852,7 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
       };
     });
   },
-  startModelDownload: async (repoId, filename, totalBytesHint = null) => {
+  startModelDownload: async (repoId, filename, totalBytesHint = null, revision) => {
     const key = `${repoId}::${filename}`;
     const existing = get().modelDownloads[key];
     if (existing && (existing.stage === "starting" || existing.stage === "downloading")) {
@@ -884,6 +884,7 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
       const savedPath = await invoke<string>("download_hf_model", {
         repoId,
         filename,
+        revision: revision ?? null,
       });
       set((s) => {
         const cur = s.modelDownloads[key];

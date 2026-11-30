@@ -37,7 +37,7 @@ use mcp::{
     McpServerConfig, McpToolInfo, SavedMcpServer,
 };
 use models::{
-    download_hf_model_cancellable as do_download_hf_model_cancellable,
+    download_hf_model_at_revision as do_download_hf_model_cancellable,
     list_hf_gguf_files as do_list_hf_gguf_files, search_hf_models as do_search_hf_models,
     HfGgufFile, HfModelRepo, ModelDownloadEvent, ModelDownloadManager,
 };
@@ -242,13 +242,14 @@ async fn download_hf_model(
     downloads: State<'_, ModelDownloadManager>,
     repo_id: String,
     filename: String,
+    revision: Option<String>,
 ) -> Result<String, String> {
     let _operation = MODEL_FILE_OPERATIONS.try_read()
         .map_err(|_| "No se puede descargar mientras se elimina un modelo.".to_string())?;
     let cancel = downloads.register(&repo_id, &filename)?;
     let app_for_cb = app.clone();
     let cancel_for_result = cancel.clone();
-    let res = do_download_hf_model_cancellable(&repo_id, &filename, cancel, move |progress| {
+    let res = do_download_hf_model_cancellable(&repo_id, &filename, revision.as_deref(), cancel, move |progress| {
         if let Some(mgr) = app_for_cb.try_state::<ModelDownloadManager>() {
             mgr.update(&progress);
         }

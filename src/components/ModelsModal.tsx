@@ -217,6 +217,10 @@ function formatBytes(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
 }
 
+function getFileRevision(file: HfGgufFile): string | undefined {
+  return /^https:\/\/huggingface\.co\/[^/]+\/[^/]+\/resolve\/([a-f0-9]{40})\//i.exec(file.download_url)?.[1]?.toLowerCase();
+}
+
 function formatCount(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
@@ -618,9 +622,15 @@ export function ModelsModal({
     }
   };
 
-  const handleDownload = (repoId: string, filename: string, sizeBytes?: number) => {
+  const handleDownload = (repoId: string, file: HfGgufFile) => {
+    const filename = file.filename;
+    const revision = getFileRevision(file);
+    if (!revision) {
+      setError(locale === "es" ? "Revisión del modelo inválida. Actualiza el listado." : "Invalid model revision. Refresh the listing.");
+      return;
+    }
     setError(null);
-    void startModelDownload(repoId, filename, sizeBytes ?? null).then((savedPath) => {
+    void startModelDownload(repoId, filename, file.size_bytes, revision).then((savedPath) => {
       if (savedPath) {
         refreshLocal();
         onNotice?.(
@@ -633,8 +643,8 @@ export function ModelsModal({
   };
 
   const findLocalMatch = (repoId: string, file: HfGgufFile): LocalModelFile | undefined => {
-    const revision = file.download_url.split("/resolve/")[1]?.split("/")[0];
-    if (!revision || !/^[a-f0-9]{40}$/i.test(revision)) return undefined;
+    const revision = getFileRevision(file);
+    if (!revision) return undefined;
     const suffix = `/${repoId}/${revision}/${file.filename}`;
     return localModels.find((model) => {
       const normalized = model.path.replace(/\\/g, "/");
@@ -1442,7 +1452,7 @@ export function ModelsModal({
                                   type="button"
                                   className="btn-secondary"
                                   onClick={() =>
-                                    handleDownload(selectedRepo, f.filename, f.size_bytes)
+                                    handleDownload(selectedRepo, f)
                                   }
                                 >
                                   <Download size={13} />

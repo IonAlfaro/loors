@@ -20,7 +20,7 @@ use crate::inference;
 use crate::mcp::{
     load_saved_mcp_servers, probe_mcp_server, save_mcp_servers, McpServerConfig, SavedMcpServer,
 };
-use crate::models::{download_hf_model, list_hf_gguf_files, search_hf_models};
+use crate::models::{download_hf_model_at_revision, list_hf_gguf_files, search_hf_models};
 use crate::runtime::{
     check_runtime_updates, get_runtime_status, install_runtime, save_custom_runtime_path, uninstall_runtime,
 };
@@ -429,7 +429,12 @@ pub async fn dispatch_rpc(
             let repo_id = get_str(&args, &["repoId", "repo_id"]);
             let filename = get_str(&args, &["filename"]);
             let st = state.clone();
-            let path = download_hf_model(&repo_id, &filename, move |p| {
+            let revision = match args.get("revision") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(sha)) => Some(sha.as_str()),
+                Some(_) => return Err("Invalid Hugging Face revision".into()),
+            };
+            let path = download_hf_model_at_revision(&repo_id, &filename, revision, Arc::new(AtomicBool::new(false)), move |p| {
                 st.emit_event("loors://model-download", p);
             })
             .await?;

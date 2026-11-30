@@ -409,10 +409,27 @@ pub async fn download_hf_model_cancellable<F>(
 where
     F: Fn(ModelDownloadEvent) + Send + Sync,
 {
+    download_hf_model_at_revision(repo_id, filename, None, cancel, on_progress).await
+}
+
+pub async fn download_hf_model_at_revision<F>(
+    repo_id: &str,
+    filename: &str,
+    requested_revision: Option<&str>,
+    cancel: Arc<AtomicBool>,
+    on_progress: F,
+) -> Result<String, String>
+where
+    F: Fn(ModelDownloadEvent) + Send + Sync,
+{
     hf_destination(repo_id, filename)?;
     let metadata = tokio::select! {
         result = async {
-            let revision = resolve_hf_revision(repo_id).await?;
+            let revision = match requested_revision {
+                Some(sha) if sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()) => sha.to_ascii_lowercase(),
+                Some(_) => return Err("Invalid Hugging Face commit SHA".into()),
+                None => resolve_hf_revision(repo_id).await?,
+            };
             let files = list_hf_raw_gguf_files(repo_id, &revision).await?;
             Ok::<_, String>((revision, files))
         } => result,
