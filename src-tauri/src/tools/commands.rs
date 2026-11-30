@@ -261,7 +261,7 @@ fn required_isolation_rejects_host_shell() {
     assert!(shell_mode_allowed("host", false));
 }
 
-pub(super) fn shell_command(root: &std::path::Path, script: &str) -> Result<Command, String> {
+pub(crate) fn shell_command(root: &std::path::Path, script: &str) -> Result<Command, String> {
     let mode = match std::env::var("LOORS_SHELL_ISOLATION") {
         Ok(mode) => mode,
         Err(std::env::VarError::NotPresent) => "host".into(),
