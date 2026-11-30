@@ -74,6 +74,7 @@ pub struct HeadlessState {
     pub events_tx: broadcast::Sender<(String, Value)>,
     event_connections: tokio::sync::Semaphore,
     auth_failures: std::sync::Mutex<AuthFailures>,
+    rpc_access: RpcAccess,
     pub auth_token: Option<String>,
     pub dist_dir: Option<PathBuf>,
 }
@@ -94,6 +95,7 @@ impl HeadlessState {
             events_tx,
             event_connections: tokio::sync::Semaphore::new(8),
             auth_failures: std::sync::Mutex::new(AuthFailures::default()),
+            rpc_access: RpcAccess::from_env().unwrap_or(RpcAccess::ReadOnly),
             auth_token,
             dist_dir,
         });
@@ -438,6 +440,38 @@ fn parse_backend(args: &Value) -> RuntimeBackendKind {
     args.get("backend")
         .and_then(|v| serde_json::from_value::<RuntimeBackendKind>(v.clone()).ok())
         .unwrap_or(RuntimeBackendKind::Auto)
+}
+
+// Network RPC policy is independent of the local desktop dispatcher.
+// Default remains full for compatibility; operators can restrict the exposed surface.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RpcAccess { ReadOnly, Execute, Full }
+
+impl RpcAccess {
+    fn from_env() -> Result<Self, String> {
+        match std::env::var("LOORS_HEADLESS_RPC_ACCESS") {
+            Ok(v) => match v.as_str() {
+                "readonly" => Ok(Self::ReadOnly),
+                "execute" => Ok(Self::Execute),
+                "full" => Ok(Self::Full),
+                _ => Err("Invalid LOORS_HEADLESS_RPC_ACCESS (readonly, execute, full)".into()),
+            },
+            Err(std::env::VarError::NotPresent) => Ok(Self::Full),
+            Err(_) => Err("Invalid RPC access configuration".into()),
+        }
+    }
+
+    fn allows(self, cmd: &str) -> bool {
+        if self == Self::Full { return true; }
+        if matches!(cmd, "ping_engine" | "get_app_version" | "detect_hardware" |
+            "get_runtime_status" | "scan_local_models" | "get_engine_busy_state" |
+            "list_saved_workflows" | "list_agent_sessions" | "get_trigger_status" |
+            "get_update_repo" | "list_custom_nodes") { return true; }
+        self == Self::Execute && matches!(cmd, "start_workflow" | "stop_workflow" |
+            "send_agent_instruction" | "resolve_human_gate" | "run_agent_turn" |
+            "stop_agent_turn" | "resolve_agent_permission" | "resolve_agent_question" |
+            "load_agent_session" | "save_agent_session" | "load_workflow_from_library")
+    }
 }
 
 pub async fn dispatch_rpc(
@@ -980,6 +1014,7 @@ pub struct HeadlessServerConfig {
 }
 
 pub async fn run_headless_server(cfg: HeadlessServerConfig) -> Result<(), String> {
+    RpcAccess::from_env()?;
     let bind_addr = format!("{}:{}", cfg.host, cfg.port);
     let listener = TcpListener::bind(&bind_addr)
         .await
@@ -1280,6 +1315,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
 
         // Server-Sent Events stream
         if req.method == "GET" && req.path == "/api/events" {
+            if state.rpc_access == RpcAccess::ReadOnly { return write_json(&mut stream, 403, "Forbidden", &json!({"ok":false,"error":"Event stream disabled by server policy"})).await; }
             let Ok(_event_permit) = state.event_connections.try_acquire() else {
                 return write_json(&mut stream, 503, "Service Unavailable", &json!({"ok":false,"error":"Event stream limit reached"})).await;
             };
@@ -1328,6 +1364,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
         // Unified RPC endpoint: POST /api/rpc/<cmd>
         if req.method == "POST" && req.path.starts_with("/api/rpc/") {
             let cmd = req.path.trim_start_matches("/api/rpc/").trim();
+            if !state.rpc_access.allows(cmd) { return write_json(&mut stream, 403, "Forbidden", &json!({"ok":false,"error":"RPC method disabled by server policy"})).await; }
             let args: Value = if req.body.is_empty() {
                 json!({})
             } else {
@@ -1355,6 +1392,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
         }
 
         if req.method == "POST" && req.path == "/api/runs" {
+            if !state.rpc_access.allows("start_workflow") { return write_json(&mut stream, 403, "Forbidden", &json!({"ok":false,"error":"Workflow execution disabled by server policy"})).await; }
             let body_val: Value = match serde_json::from_slice::<Value>(&req.body) { Ok(v) if v.is_object() => v, _ => return write_json(&mut stream, 400, "Bad Request", &json!({"ok":false,"error":"Invalid JSON object"})).await };
             match dispatch_rpc(state, "start_workflow", body_val).await {
                 Ok(run_id) => {
@@ -1407,6 +1445,18 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rpc_policy_rejects_unlisted_and_mutating_methods() {
+        assert!(RpcAccess::ReadOnly.allows("ping_engine"));
+        assert!(!RpcAccess::ReadOnly.allows("start_workflow"));
+        assert!(RpcAccess::Execute.allows("start_workflow"));
+        for cmd in ["install_runtime", "delete_local_model", "save_mcp_servers", "unknown"] {
+            assert!(!RpcAccess::Execute.allows(cmd));
+            assert!(!RpcAccess::ReadOnly.allows(cmd));
+        }
+        assert!(RpcAccess::Full.allows("install_runtime"));
+    }
 
     #[test]
     fn auth_failure_budget_is_bounded_and_expires() {
