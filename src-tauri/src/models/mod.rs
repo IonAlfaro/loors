@@ -331,6 +331,7 @@ pub(crate) fn split_gguf_name(name: &str) -> Option<(&str, u32, u32)> {
         return None;
     }
     let (index, count): (u32, u32) = (index.parse().ok()?, count.parse().ok()?);
+    if prefix.rsplit('/').next().unwrap_or(prefix).is_empty() { return None; }
     (count > 1 && index > 0 && index <= count).then_some((prefix, index, count))
 }
 
@@ -345,6 +346,7 @@ fn complete_gguf_groups(files: Vec<HfGgufFile>) -> Vec<Vec<HfGgufFile>> {
     let mut groups = HashMap::<(String, u32), Vec<HfGgufFile>>::new();
     let mut result = Vec::new();
     for file in files {
+        if file.size_bytes == 0 { continue; }
         if let Some((prefix, _, count)) = split_gguf_name(&file.filename) {
             groups.entry((prefix.to_owned(), count)).or_default().push(file);
         } else {
@@ -353,7 +355,7 @@ fn complete_gguf_groups(files: Vec<HfGgufFile>) -> Vec<Vec<HfGgufFile>> {
     }
     for ((_, count), mut group) in groups {
         group.sort_by(|a, b| a.filename.cmp(&b.filename));
-        if group.len() == count as usize && group.iter().enumerate().all(|(i, f)| {
+        if group.len() == count as usize && group.iter().try_fold(0u64, |sum, f| sum.checked_add(f.size_bytes)).is_some() && group.iter().enumerate().all(|(i, f)| {
             split_gguf_name(&f.filename).map(|(_, index, _)| index == i as u32 + 1).unwrap_or(false)
         }) {
             result.push(group);
@@ -897,6 +899,19 @@ mod split_gguf_tests {
         let split = groups.iter().find(|g| g.len() == 2).unwrap();
         assert_eq!(split[0].filename, "q4/model-00001-of-00002.gguf");
         assert_eq!(split.iter().map(|f| f.size_bytes).sum::<u64>(), 50);
+    }
+
+    #[test]
+    fn rejects_empty_and_overflowing_shard_sets() {
+        assert!(complete_gguf_groups(vec![
+            file("model-00001-of-00002.gguf", 0),
+            file("model-00002-of-00002.gguf", 10),
+        ]).is_empty());
+        assert!(complete_gguf_groups(vec![
+            file("model-00001-of-00002.gguf", u64::MAX),
+            file("model-00002-of-00002.gguf", 1),
+        ]).is_empty());
+        assert!(split_gguf_name("-00001-of-00002.gguf").is_none());
     }
 
     #[test]
