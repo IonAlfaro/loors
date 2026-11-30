@@ -1193,16 +1193,28 @@ where
         if plan.is_complete() {
             return Err("The checkpoint plan is already complete.".into());
         }
-        let evidence: HashMap<String, Vec<String>> = serde_json::from_value(checkpoint["evidence"].clone())
+        let mut evidence: HashMap<String, Vec<String>> = serde_json::from_value(checkpoint["evidence"].clone())
             .map_err(|err| format!("Invalid checkpoint evidence: {err}"))?;
         let failures: HashMap<String, std::collections::HashSet<String>> =
             serde_json::from_value(checkpoint["failedChecks"].clone())
                 .map_err(|err| format!("Invalid checkpoint failures: {err}"))?;
         let mut verification: HashMap<String, bool> = serde_json::from_value(checkpoint["verification"].clone())
             .map_err(|err| format!("Invalid checkpoint verification: {err}"))?;
+        // Persisted evidence describes a previous workspace state. Require
+        // fresh evidence for unfinished tasks, without resetting failed checks
+        // or the independent review budget.
+        evidence.retain(|id, _| plan.tasks.iter().any(|task|
+            &task.id == id && task.status == PlanTaskStatus::Done));
+        verification.retain(|id, _| plan.tasks.iter().any(|task| &task.id == id));
         for task in &plan.tasks {
             if task.status != PlanTaskStatus::Done && verification.contains_key(&task.id) {
                 verification.insert(task.id.clone(), false);
+            }
+            if task.status == PlanTaskStatus::Done &&
+                (!evidence.get(&task.id).is_some_and(|ids| ids.iter().any(|id| !id.trim().is_empty()))
+                 || verification.get(&task.id) == Some(&false)
+                 || failures.get(&task.id).is_some_and(|checks| !checks.is_empty())) {
+                return Err(format!("Checkpoint has inconsistent completion evidence for task {}.", task.id));
             }
         }
         *turn.execution_plan.lock().map_err(|_| "Plan lock poisoned")? = Some(plan);
