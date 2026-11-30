@@ -2821,15 +2821,6 @@ mod windows_appcontainer {
         Ok((job, process, pipe))
     }
 
-    #[allow(dead_code)]
-    fn launch_fixed_broker() -> io::Result<(super::WindowsJob, OwnedHandle, CapturedStdio)> {
-        let executable = std::env::current_exe()?;
-        let directory = executable.parent().ok_or_else(|| io::Error::other("Missing executable directory"))?;
-        let command = FIXED_BROKER_COMMAND_LINE.encode_utf16().chain(Some(0)).collect();
-        launch_job_process(&executable, directory, command, broker_environment()?,
-            super::WindowsJob::new_broker_supervisor()?)
-    }
-
     fn launch_job_process(executable: &std::path::Path, directory: &std::path::Path,
         command: Vec<u16>, environment: Vec<u16>, job: super::WindowsJob)
         -> io::Result<(super::WindowsJob, OwnedHandle, CapturedStdio)> {
@@ -2896,14 +2887,25 @@ mod windows_appcontainer {
     pub(super) async fn supervise_fixed_broker(cancelled: &std::sync::atomic::AtomicBool) -> io::Result<()> {
         use std::sync::atomic::Ordering;
         use std::time::{Duration, Instant};
-        use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+        use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING};
+        use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
+        use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, PeekNamedPipe};
+        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, GetProcessId};
         const MAX_RESPONSE: usize = 256;
         let start = Instant::now();
         if cancelled.load(Ordering::Acquire) {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "AppContainer broker cancelled"));
         }
-        let (job, process, mut capture) = launch_fixed_broker()?;
-        // The owned job is also dropped if this future is cancelled.
+        let mut nonce = [0u8; 16];
+        getrandom::fill(&mut nonce).map_err(|_| io::Error::other("Cannot generate diagnostic pipe identity"))?;
+        let (job, process, pipe) = launch_pipe_broker(&hex::encode(nonce))?;
+        let expected_pid = unsafe { GetProcessId(process.as_raw_handle()) };
+        if expected_pid == 0 { return Err(io::Error::last_os_error()); }
+        let mut connected = false;
+        let mut acknowledged = false;
+        let mut response = Vec::new();
+        // Both the pipe and job are non-inheritable. The broker owns its
+        // independent client connection, not a handle inherited at launch.
         let result = loop {
             if cancelled.load(Ordering::Acquire) {
                 break Err(io::Error::new(io::ErrorKind::Interrupted, "AppContainer broker cancelled"));
@@ -2911,18 +2913,65 @@ mod windows_appcontainer {
             if start.elapsed() >= Duration::from_secs(30) {
                 break Err(io::Error::new(io::ErrorKind::TimedOut, "AppContainer broker timed out"));
             }
-            if let Err(error) = capture.stdout.drain_chunk().and_then(|_| capture.stderr.drain_chunk()) {
-                break Err(error);
+            if !connected {
+                let ok = unsafe { ConnectNamedPipe(pipe.as_raw_handle(), null_mut()) };
+                if ok == 0 {
+                    let error = io::Error::last_os_error();
+                    match error.raw_os_error() {
+                        Some(code) if code == ERROR_PIPE_LISTENING as i32 => {
+                            if process_has_exited(&process, 0) { break Err(io::Error::other("Broker exited before connecting")); }
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                            continue;
+                        }
+                        Some(code) if code == ERROR_PIPE_CONNECTED as i32 => (),
+                        _ => break Err(error),
+                    }
+                }
+                let mut peer = 0;
+                if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut peer) } == 0
+                    || peer != expected_pid {
+                    break Err(io::Error::new(io::ErrorKind::PermissionDenied, "Unverified diagnostic pipe peer"));
+                }
+                connected = true;
             }
-            if capture.stdout.truncated || capture.stdout.bytes.len() > MAX_RESPONSE {
-                break Err(io::Error::new(io::ErrorKind::InvalidData, "Oversized AppContainer broker response"));
+            if !acknowledged {
+                let mut available = 0u32;
+                if unsafe { PeekNamedPipe(pipe.as_raw_handle(), null_mut(), 0, null_mut(), &mut available, null_mut()) } == 0 {
+                    break Err(io::Error::last_os_error());
+                }
+                if available as usize > MAX_RESPONSE.saturating_sub(response.len()) {
+                    break Err(io::Error::new(io::ErrorKind::InvalidData, "Oversized diagnostic frame"));
+                }
+                if available != 0 {
+                    let mut buffer = [0u8; MAX_RESPONSE];
+                    let mut read = 0u32;
+                    if unsafe { ReadFile(pipe.as_raw_handle(), buffer.as_mut_ptr(), available, &mut read, null_mut()) } == 0 {
+                        break Err(io::Error::last_os_error());
+                    }
+                    if read == 0 || read > available {
+                        break Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid diagnostic pipe read"));
+                    }
+                    response.extend_from_slice(&buffer[..read as usize]);
+                }
+                if response.contains(&b'\n') {
+                    if response != b"{\"version\":1,\"ok\":true}\n" && response != b"{\"version\":1,\"ok\":false}\n" {
+                        break Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid diagnostic frame"));
+                    }
+                    let mut written = 0u32;
+                    if unsafe { WriteFile(pipe.as_raw_handle(), [0x06u8].as_ptr(), 1, &mut written, null_mut()) } == 0
+                        || written != 1 {
+                        break Err(io::Error::other("Diagnostic acknowledgement failed"));
+                    }
+                    acknowledged = true;
+                }
             }
-            if process_has_exited(&process, 0) && capture.stdout.closed {
+            if process_has_exited(&process, 0) {
+                if !acknowledged { break Err(io::Error::other("Broker exited without verified response")); }
                 let mut code = 0u32;
                 if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } == 0 {
                     break Err(io::Error::last_os_error());
                 }
-                break super::validate_broker_diagnostic_response(i32::try_from(code).ok(), &capture.stdout.bytes);
+                break super::validate_broker_diagnostic_response(i32::try_from(code).ok(), &response);
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         };
@@ -3762,6 +3811,18 @@ mod windows_appcontainer {
             let error = host_shell_output(&command, 1, 1024).await.unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::TimedOut);
             assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        }
+
+        #[test]
+        fn diagnostic_pipe_name_accepts_only_fixed_local_namespace_and_hex_nonce() {
+            let nonce = "0123456789abcdef0123456789abcdef";
+            let name = diagnostic_pipe_name(nonce).unwrap();
+            assert_eq!(String::from_utf16(&name[..name.len()-1]).unwrap(),
+                format!(r"\\.\pipe\loors-diagnostic-{nonce}"));
+            for bad in ["", "remote", "../test", "0123456789abcdef0123456789abcdeF",
+                "0123456789abcdef0123456789abcdef\\", "0123456789abcdef0123456789abcdef\0"] {
+                assert!(diagnostic_pipe_name(bad).is_err());
+            }
         }
 
         #[test]
