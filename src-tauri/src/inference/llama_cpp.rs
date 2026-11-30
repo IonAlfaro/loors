@@ -631,7 +631,7 @@ impl LlamaCppManager {
         });
         let mut gpu_oom = false;
         let mut mtp_attempted = false;
-        let mut error = match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom, true, &mut mtp_attempted, MoeOffload::None).await {
+        let mut error = match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom, true, &mut mtp_attempted, MoeOffload::None, &mut false).await {
             Ok(port) => return Ok(port),
             Err(error) => error,
         };
@@ -648,7 +648,7 @@ impl LlamaCppManager {
             emit_load_progress("starting", &short_model_name(&config.model_path), Some(10),
                 "MTP startup failed. Retrying without speculative decoding.");
             let mut ignored_mtp = false;
-            match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom, false, &mut ignored_mtp, MoeOffload::None).await {
+            match self.load_runtime(config.clone(), slots, cancel, &mut gpu_oom, false, &mut ignored_mtp, MoeOffload::None, &mut false).await {
                 Ok(port) => return Ok(port),
                 Err(retry_error) => {
                     if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
@@ -664,7 +664,7 @@ impl LlamaCppManager {
                 format!("GPU memory exhausted. Retrying once with microbatch {} instead of {}.",
                     retry.ubatch_size, config.ubatch_size));
             let mut ignored_mtp = false;
-            match self.load_runtime(retry, slots, cancel, &mut gpu_oom, false, &mut ignored_mtp, MoeOffload::None).await {
+            match self.load_runtime(retry, slots, cancel, &mut gpu_oom, false, &mut ignored_mtp, MoeOffload::None, &mut false).await {
                 Ok(port) => {
                     if let Some(runtime) = self.active.lock().await.as_mut() {
                         runtime.retry_original = Some(config);
@@ -696,13 +696,13 @@ impl LlamaCppManager {
                 check_load_cancel(cancel)?;
                 let mut ignored_mtp = false;
                 let mut retry_oom = false;
-                match self.load_runtime(config.clone(), slots, cancel, &mut retry_oom, false, &mut ignored_mtp, mode).await {
+                let mut unsupported = false;
+                match self.load_runtime(config.clone(), slots, cancel, &mut retry_oom, false, &mut ignored_mtp, mode, &mut unsupported).await {
                     Ok(port) => return Ok(port),
                     Err(retry_error) => {
                         if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
                             return Err("__CANCELLED__".into());
                         }
-                        let unsupported = retry_error == "Requested CPU expert offload unavailable for this model or runtime";
                         error = format!("{error}\nCPU expert offload retry: {retry_error}");
                         // Only escalate placement after another GPU OOM, or when
                         // the current mode is unsupported (full-only runtimes).
@@ -718,7 +718,7 @@ impl LlamaCppManager {
         // Attempt recovery once only; don't recurse into replace_runtime.
         let mut ignored = false;
         let mut ignored_mtp = false;
-        match self.load_runtime(previous_config, previous_slots, cancel, &mut ignored, previous_mtp, &mut ignored_mtp, previous_moe).await {
+        match self.load_runtime(previous_config, previous_slots, cancel, &mut ignored, previous_mtp, &mut ignored_mtp, previous_moe, &mut false).await {
             Ok(_) => {
                 if let Some(runtime) = self.active.lock().await.as_mut() {
                     runtime.retry_original = previous_original;
@@ -831,9 +831,11 @@ impl LlamaCppManager {
         allow_mtp: bool,
         mtp_attempted: &mut bool,
         cpu_moe_retry: MoeOffload,
+        moe_unsupported: &mut bool,
     ) -> Result<u16, String> {
         *gpu_oom = false;
         *mtp_attempted = false;
+        *moe_unsupported = false;
         check_load_cancel(cancel)?;
         let client = local_client()?;
         let extra_args = validated_extra_args(&config.extra_args)?;
@@ -859,7 +861,10 @@ impl LlamaCppManager {
             let metadata = super::gguf_metadata::read_metadata(Path::new(&model_file))
                 .ok_or("MoE metadata unavailable")?;
             moe_offload_args(cpu_moe_retry, &capabilities, &metadata)
-                .ok_or("Requested CPU expert offload unavailable for this model or runtime")?
+                .ok_or_else(|| {
+                    *moe_unsupported = true;
+                    "Requested CPU expert offload unavailable for this model or runtime"
+                })?
         };
         let mut guard = self.active.lock().await;
         check_load_cancel(cancel)?;
