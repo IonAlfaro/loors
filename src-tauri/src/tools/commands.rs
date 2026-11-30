@@ -864,6 +864,38 @@ mod broker_workspace {
         Ok(snapshot)
     }
 
+    // The approval must explicitly cover possible creation, replacement
+    // and deletion of each named path. This operation is distinct from
+    // replacement-only approval; never reuse an existing command grant.
+    #[cfg(windows)]
+    pub(super) fn prepare_authorized_lifecycle(
+        project: &Path, names: &[String], cancelled: &std::sync::atomic::AtomicBool,
+        approve_lifecycle: impl FnOnce(&Path, &[String]) -> bool,
+    ) -> io::Result<(std::path::PathBuf, std::fs::File, LifecycleSnapshot)> {
+        use std::sync::atomic::Ordering;
+        let interrupted = || io::Error::new(io::ErrorKind::Interrupted, "Lifecycle transfer cancelled");
+        if cancelled.load(Ordering::Acquire) { return Err(interrupted()); }
+        if !project.is_absolute() || names.is_empty() || names.len() > MAX_FILES { return Err(invalid()); }
+        let manifest: Vec<_> = names.iter().map(|name| ApprovedFile {
+            relative: name.as_str(), bytes: &[],
+        }).collect();
+        validate(&manifest)?;
+        let root = super::authorize_workspace(project).map_err(|_| invalid())?;
+        super::check_workspace_containment(&root, &root).map_err(|_| invalid())?;
+        let pinned = open_native_directory(&root)?;
+        if !approve_lifecycle(&root, names) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Lifecycle transfer not approved"));
+        }
+        if cancelled.load(Ordering::Acquire) { return Err(interrupted()); }
+        let current = super::authorize_workspace(&root).map_err(|_| invalid())?;
+        if current != root { return Err(invalid()); }
+        verify_native_handle(&pinned, &root, true)?;
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let snapshot = read_lifecycle_root(&root, &names, true)?;
+        if cancelled.load(Ordering::Acquire) { return Err(interrupted()); }
+        Ok((root, pinned, snapshot))
+    }
+
     fn plain_directory(path: &Path) -> io::Result<()> {
         let meta = std::fs::symlink_metadata(path)?;
         if !meta.is_dir() || meta.file_type().is_symlink() { return Err(invalid()); }
@@ -2007,6 +2039,39 @@ mod broker_workspace {
             malformed.extend_from_slice(&present);
             malformed.extend_from_slice(&absent);
             assert!(LifecycleSnapshot::decode(&malformed).is_err());
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn lifecycle_authorization_precedes_source_reads_and_supports_absent_names() {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let root = tempfile::tempdir().unwrap();
+            let cancelled = AtomicBool::new(false);
+            let names = vec!["a.txt".to_owned(), "future.txt".to_owned()];
+            std::fs::write(root.path().join("a.txt"), b"original").unwrap();
+            let denied = prepare_authorized_lifecycle(root.path(), &names, &cancelled, |_, _| false)
+                .err().expect("denied");
+            assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+            let unsafe_names = vec!["../secret.txt".to_owned()];
+            assert!(prepare_authorized_lifecycle(root.path(), &unsafe_names, &cancelled,
+                |_, _| panic!("unsafe name must not reach approval")).is_err());
+            let (project, pinned, snapshot) = prepare_authorized_lifecycle(root.path(), &names, &cancelled,
+                |path, selected| {
+                    assert_eq!(path, root.path().canonicalize().unwrap());
+                    assert_eq!(selected, names.as_slice());
+                    true
+                }).unwrap();
+            assert_eq!(snapshot.entries, vec![
+                ("a.txt".into(), Some(b"original".to_vec())), ("future.txt".into(), None),
+            ]);
+            verify_native_handle(&pinned, &project, true).unwrap();
+            drop(pinned);
+            let error = prepare_authorized_lifecycle(root.path(), &names, &cancelled, |_, _| {
+                cancelled.store(true, Ordering::Release);
+                true
+            }).err().expect("cancelled");
+            assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+            assert!(!root.path().join("future.txt").exists());
         }
 
         #[cfg(windows)]
@@ -3284,7 +3349,7 @@ mod windows_appcontainer {
         }
 
         fn requires_manifest(self) -> bool {
-            matches!(self, Self::TransferReadTest | Self::VerifySnapshot | Self::ExecuteSnapshot | Self::ExecuteAndPropose)
+            matches!(self, Self::TransferReadTest | Self::VerifySnapshot | Self::ExecuteSnapshot | Self::ExecuteAndPropose | Self::ExecuteLifecycle)
         }
 
         fn requires_script(self) -> bool {
@@ -4884,6 +4949,56 @@ mod windows_appcontainer {
         }
 
         #[test]
+        fn lifecycle_reply_requires_complete_authorized_path_set_and_success() {
+            use super::super::broker_workspace::{read_lifecycle_root, LifecycleChange};
+            let before = tempfile::tempdir().unwrap();
+            let after = tempfile::tempdir().unwrap();
+            let before_root = before.path().canonicalize().unwrap();
+            let after_root = after.path().canonicalize().unwrap();
+            std::fs::write(before_root.join("delete.txt"), b"before").unwrap();
+            std::fs::write(after_root.join("create.txt"), b"").unwrap();
+            let original = read_lifecycle_root(&before_root, &["delete.txt", "create.txt"], true).unwrap();
+            let modified = read_lifecycle_root(&after_root, &["delete.txt", "create.txt"], true).unwrap();
+            let request = lifecycle_request(&original, "exit 0").unwrap();
+            assert_eq!(&request[..8], &BrokerOperation::ExecuteLifecycle.frame());
+            assert!(broker_request_with_script(BrokerOperation::ExecuteLifecycle, None, Some("exit 0")).is_err());
+            assert!(lifecycle_request(&original, "").is_err());
+            let output = CapturedOutput {
+                exit_code: 0, stdout: b"done".to_vec(), stderr: Vec::new(),
+                stdout_truncated: false, stderr_truncated: false,
+            };
+            let make_reply = |wire: Vec<u8>| {
+                let mut reply = encode_execution_reply(&output).unwrap();
+                reply.extend_from_slice(&(wire.len() as u32).to_le_bytes());
+                reply.extend_from_slice(&wire);
+                reply
+            };
+            let valid = make_reply(modified.encode().unwrap());
+            match decode_lifecycle_reply(&original, &valid).unwrap() {
+                BrokerReply::Lifecycle(result, changes) => {
+                    assert_eq!(result.stdout, b"done");
+                    assert_eq!(changes.len(), 2);
+                    assert!(matches!(&changes[0], LifecycleChange::Delete { relative, .. } if relative == "delete.txt"));
+                    assert!(matches!(&changes[1], LifecycleChange::Create { relative, bytes } if relative == "create.txt" && bytes.is_empty()));
+                }
+                _ => panic!("missing lifecycle changes"),
+            }
+            for len in 0..valid.len() {
+                assert!(decode_lifecycle_reply(&original, &valid[..len]).is_err());
+            }
+            for names in [&["create.txt"][..], &["delete.txt", "new.txt"][..]] {
+                let invalid = read_lifecycle_root(&after_root, names, true).unwrap();
+                assert!(decode_lifecycle_reply(&original, &make_reply(invalid.encode().unwrap())).is_err());
+            }
+            let mut failed = valid.clone();
+            failed[8..12].copy_from_slice(&7u32.to_le_bytes());
+            assert!(decode_lifecycle_reply(&original, &failed).is_err());
+            let mut trailing = valid;
+            trailing.push(0);
+            assert!(decode_lifecycle_reply(&original, &trailing).is_err());
+        }
+
+        #[test]
         fn proposal_response_requires_success_and_rejects_unapproved_files() {
             let original = [super::super::broker_workspace::ApprovedFile {
                 relative: "a.txt", bytes: b"before",
@@ -5846,6 +5961,46 @@ pub(crate) async fn propose_appcontainer_project_changes(
             return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "AppContainer proposals cancelled"));
         }
         Ok(PendingAppContainerChanges { output, project, pinned_root, original: snapshot, proposals })
+    }.await;
+    guard.armed = false;
+    result
+}
+
+// Deliberately separate from PendingAppContainerChanges: the existing
+// replacement-only registry and recovery journal must not silently treat
+// creation/deletion as ordinary replacements. No writer or IPC entry point
+// accepts this value yet.
+#[cfg(windows)]
+#[allow(dead_code)]
+pub(crate) struct PendingAppContainerLifecycle {
+    pub(crate) output: AppContainerCommandResult,
+    project: std::path::PathBuf,
+    pinned_root: std::fs::File,
+    original: broker_workspace::LifecycleSnapshot,
+    changes: Vec<broker_workspace::LifecycleChange>,
+}
+
+#[cfg(windows)]
+#[allow(dead_code)]
+pub(crate) async fn propose_appcontainer_lifecycle(
+    project: std::path::PathBuf, names: Vec<String>, script: String,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    approve_lifecycle: impl FnOnce(&std::path::Path, &[String], &str) -> bool + Send + 'static,
+) -> std::io::Result<PendingAppContainerLifecycle> {
+    windows_appcontainer::isolated_script_line(&script)?;
+    let mut guard = BrokerCancelOnDrop { flag: cancelled.clone(), armed: true };
+    let worker_flag = cancelled.clone();
+    let approved_script = script.clone();
+    let result = async {
+        let (project, pinned_root, original) = tokio::task::spawn_blocking(move || {
+            broker_workspace::prepare_authorized_lifecycle(&project, &names, &worker_flag,
+                |root, files| approve_lifecycle(root, files, &approved_script))
+        }).await.map_err(|_| std::io::Error::other("Lifecycle snapshot preparation unavailable"))??;
+        let (output, changes) = windows_appcontainer::supervise_lifecycle(&original, &script, &cancelled).await?;
+        if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "Lifecycle proposals cancelled"));
+        }
+        Ok(PendingAppContainerLifecycle { output, project, pinned_root, original, changes })
     }.await;
     guard.armed = false;
     result
