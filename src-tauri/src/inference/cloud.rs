@@ -1660,7 +1660,12 @@ mod tests {
         let loaded = load_cloud_providers_from(&tmp);
         assert_eq!(loaded.len(), list.len());
         assert!(loaded[0].enabled);
-        assert_eq!(loaded[0].api_key, "${OPENAI_API_KEY}");
+        // Environment references are persisted as references, never as keys.
+        assert_eq!(loaded[0].api_key, "");
+        assert!(loaded[0].api_key_is_ref);
+        assert_eq!(loaded[0].api_key_store, "${OPENAI_API_KEY}");
+        let raw = fs::read_to_string(&tmp).unwrap();
+        assert!(!raw.contains("keyring:"), "env references must not be copied into the native store");
         let _ = fs::remove_file(&tmp);
     }
 }

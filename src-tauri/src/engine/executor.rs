@@ -4366,7 +4366,6 @@ mod tests {
         assert!(missing.is_err());
     }
     use crate::engine::types::GraphNodeData;
-    use crate::inference::compute_auto_context_size;
     use serde_json::json;
 
     #[tokio::test]
@@ -4673,7 +4672,8 @@ mod tests {
         } else {
             println!("[AUDIT] Descargando {repo_id}/{filename} con Loors models::download_hf_model...");
             let last_pct = std::sync::atomic::AtomicU32::new(0);
-            crate::models::download_hf_model(repo_id, filename, move |ev| {
+            let manager = crate::models::ModelDownloadManager::default();
+            crate::models::run_managed_download(&manager, repo_id, filename, None, move |ev| {
                 if let Some(p) = ev.percent {
                     let bucket = (p as u32) / 10;
                     if bucket > last_pct.load(Ordering::Relaxed) {
@@ -4686,7 +4686,7 @@ mod tests {
             .expect("Error descargando Qwen3.8-27B desde Hugging Face")
         };
 
-        let auto_ctx = compute_auto_context_size(&model_path);
+        let auto_ctx = crate::inference::load_model_profile(&model_path).effective_context_size;
         println!("[AUDIT] Auto context size calculado para este equipo: {auto_ctx} tokens");
 
         let ws = std::env::var("LOORS_E2E_WORKSPACE")
@@ -5155,8 +5155,9 @@ mod tests {
             ],
         };
 
-        // Run 1: full execution populates LastRunSnapshot
-        let outcome1 = execute_graph(
+        // Run 1: full execution populates this tab's LastRunSnapshot
+        let resume_slot: ResumeSlot = Arc::new(Mutex::new(None));
+        let outcome1 = execute_graph_with_depth(
             "resume-run-1".into(),
             make_graph(gen_cmd),
             RuntimeBackendKind::Cpu,
@@ -5164,6 +5165,9 @@ mod tests {
             Arc::new(Mutex::new(None)),
             Arc::new(AtomicBool::new(false)),
             Arc::new(|_| {}),
+            0,
+            None,
+            Some(resume_slot.clone()),
         )
         .await;
         assert!(matches!(outcome1, RunOutcomeKind::Completed));
@@ -5192,7 +5196,7 @@ mod tests {
             emitter,
             0,
             Some("val".into()),
-            None,
+            Some(resume_slot),
         )
         .await;
 

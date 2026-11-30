@@ -1592,9 +1592,14 @@ struct CompletionReview {
 }
 
 fn parse_completion_review(raw: &str, successful_ids: &HashSet<String>) -> Option<CompletionVerdict> {
-    let raw = raw.trim();
-    let raw = raw.strip_prefix("```json").and_then(|text| text.strip_suffix("```"))
-        .map(str::trim).unwrap_or(raw);
+    let mut raw = raw.trim();
+    // Small local models often wrap the object in prose, fences or a leaked
+    // reasoning block. Only the outermost JSON object is considered.
+    if let Some(end) = raw.rfind("</think>") { raw = raw[end + "</think>".len()..].trim(); }
+    let raw = match (raw.find('{'), raw.rfind('}')) {
+        (Some(start), Some(end)) if start < end => &raw[start..=end],
+        _ => raw,
+    };
     let review: CompletionReview = serde_json::from_str(raw).ok()?;
     // A reviewer cannot manufacture execution receipts. Other verdicts must
     // not cite execution receipts as a substitute for their actual decision.
@@ -1696,7 +1701,9 @@ For every status except completed_action, use an empty evidence_ids array. Never
         min_p: None,
         repeat_penalty: None,
         seed: None,
-        reasoning_effort: Some("low".into()),
+        // A thinking budget larger than max_tokens truncated every review on
+        // reasoning models. This is a short classification; disable thinking.
+        reasoning_effort: Some("off".into()),
     };
     let result = if let Some(port) = port {
         llama.chat_stream(port, req, Some(cancel), |_, _| {}).await
@@ -2035,6 +2042,8 @@ mod execution_state_tests {
             (r#"{"status":"completed","evidence_ids":[]}"#, None),
             (r#"{"status":"answered","evidence_ids":[],"extra":true}"#, None),
             ("PASS", None),
+            ("<think>check</think>\n{\"status\":\"answered\",\"evidence_ids\":[]}", Some(CompletionVerdict::Answered)),
+            ("Result: {\"status\":\"continue\",\"evidence_ids\":[]} done", Some(CompletionVerdict::Continue)),
         ] {
             assert_eq!(parse_completion_review(raw, &ids), expected, "{raw}");
         }
@@ -3427,12 +3436,15 @@ where
             Ok(r) => r,
             Err(err) => {
                 if let Some(rejected) = crate::inference::llama_cpp::rejected_tool_name(&err) {
+                    // Revealing a permitted hidden tool is bounded by the catalog
+                    // size and is progress, so it does not consume the budget
+                    // reserved for genuinely unknown tool names.
+                    let loaded = rejected.is_some_and(|name| tool_catalog.reveal_rejected_tool(&request_tools, name));
                     if _step < max_steps
-                        && rejected_tool_recoveries < state.budget.recovery_attempts
+                        && (loaded || rejected_tool_recoveries < state.budget.recovery_attempts.max(2))
                         && state.inference_count.load(Ordering::SeqCst) < state.budget.total_inferences
                     {
-                        rejected_tool_recoveries += 1;
-                        let loaded = rejected.is_some_and(|name| tool_catalog.reveal_rejected_tool(&request_tools, name));
+                        if !loaded { rejected_tool_recoveries += 1; }
                         let correction = if loaded {
                             "A tool call was rejected because its definition had not been loaded. The tool is now available in the next request. Reissue it using the provided schema if still needed. No tool from the rejected response was executed."
                         } else {
@@ -3623,6 +3635,13 @@ where
                         execution.finish(TurnOutcome::Incomplete);
                         final_summary = "The completion check found unfinished work; the recovery budget or available tools were insufficient.".into();
                     }
+                    None if !session.messages.last().is_some_and(|message| !message.tool_calls.is_empty())
+                        && !resp.content.trim().is_empty() => {
+                        // The reviewer itself failed (invalid output, transport
+                        // error). Do not label an ordinary answer as incomplete.
+                        execution.finish(TurnOutcome::Completed);
+                        final_summary.clear();
+                    }
                     Some(CompletionVerdict::Uncertain) | None => {
                         // Do not blindly retry operations when evidence may be
                         // missing or the reviewer returned invalid output.
@@ -3787,7 +3806,6 @@ where
                         record.status = "denied".into();
                         tool_output = "This turn selected isolated execution. Other tools are unavailable until the next user turn.".into();
                     } else if tool_name == "run_isolated_cmd" {
-                        isolated_command_selected = true;
                         // This operation is never dispatched through the
                         // generic tool runner or automatic safety review.
                         #[cfg(windows)]
@@ -3800,6 +3818,9 @@ where
                                     &session.workspace, &parsed_args, &cancel, _spanish).await {
                                     Ok((output, pending, exit_code)) => {
                                         isolated_review_pending = pending;
+                                        // Only proposals awaiting review make other tools unsafe;
+                                        // a denied, cancelled or no-op run must not block the turn.
+                                        isolated_command_selected |= pending;
                                         tool_output = record.apply_tool_result(ToolResult::command(Some(exit_code), output));
                                         // Pending proposals are never treated as applied, even on exit 0.
                                         if pending { record.status = "pending_review".into(); }
@@ -4247,7 +4268,10 @@ async fn run_isolated_agent_command(owner: &AgentChatState, turn: &AgentTurnStat
     let pending = crate::tools::commands::propose_appcontainer_lifecycle(
         PathBuf::from(workspace), request.files, request.command, cancel.clone(),
         move |root, files, script| confirm_isolated_agent_execution(root, files, script, spanish),
-    ).await.map_err(|_| "Isolated execution was denied, failed or cancelled. No proposals were applied.".to_owned())?;
+    ).await.map_err(|error| {
+        eprintln!("[agent] isolated execution failed: {error}");
+        "Isolated execution was denied, failed or cancelled. No proposals were applied. Use another advertised tool if appropriate.".to_owned()
+    })?;
     let paths = pending.changed_paths().into_iter().map(|path| {
         let operation = pending.review(path).map(|(operation, _, _)| operation).unwrap_or("unknown");
         format!("{operation}: {path}")

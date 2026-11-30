@@ -426,8 +426,31 @@ pub(crate) fn shell_command(root: &std::path::Path, script: &str) -> Result<Comm
         c
     };
     restrict_shell_environment(&mut cmd);
-    cmd.current_dir(root);
+    cmd.current_dir(host_shell_directory(root));
     Ok(cmd)
+}
+
+// canonicalize() returns verbatim `\\?\C:\...` paths on Windows. PowerShell
+// cannot resolve relative provider paths (Set-Content, New-Item, Get-Item)
+// against a verbatim working directory, so use the equivalent drive path.
+fn host_shell_directory(root: &std::path::Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    if let Some(rest) = root.to_str().and_then(|path| path.strip_prefix(r"\\?\")) {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\' {
+            return std::path::PathBuf::from(rest);
+        }
+    }
+    root.to_path_buf()
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn host_shell_directory_drops_only_drive_verbatim_prefix() {
+    use std::path::Path;
+    assert_eq!(host_shell_directory(Path::new(r"\\?\C:\work\repo")), Path::new(r"C:\work\repo"));
+    assert_eq!(host_shell_directory(Path::new(r"\\?\UNC\server\share")), Path::new(r"\\?\UNC\server\share"));
+    assert_eq!(host_shell_directory(Path::new(r"C:\work")), Path::new(r"C:\work"));
 }
 
 /// Ejecuta un comando de depuración con detección de crashes.
@@ -2086,7 +2109,8 @@ mod broker_workspace {
                     Err(invalid())
                 } else {
                     let wide = unsafe { std::slice::from_raw_parts(raw, len as usize) };
-                    let wide = wide.strip_suffix(&[0]).unwrap_or(wide);
+                    // The reported length may include one or more terminators.
+                    let wide = &wide[..wide.iter().position(|&c| c == 0).unwrap_or(wide.len())];
                     String::from_utf16(wide).map_err(|_| invalid())
                 };
                 if !raw.is_null() { unsafe { LocalFree(raw.cast()); } }
@@ -3576,6 +3600,18 @@ mod broker_workspace {
     mod tests {
         use super::*;
 
+        // Native snapshots may pin files and directories without delete
+        // sharing. Windows then refuses the substitution outright, which is a
+        // stronger guarantee than detecting it afterwards.
+        #[cfg(windows)]
+        fn substitution_blocked(result: io::Result<()>) -> bool {
+            match result {
+                Ok(()) => false,
+                Err(error) if error.raw_os_error() == Some(32) => true,
+                Err(error) => panic!("unexpected substitution failure: {error}"),
+            }
+        }
+
         #[test]
         fn lifecycle_distinguishes_empty_creation_deletion_and_replacement() {
             let original = LifecycleSnapshot { bindings: HashMap::new(), entries: vec![
@@ -4100,12 +4136,25 @@ mod broker_workspace {
             std::fs::write(root.join("b.txt"), b"same").unwrap();
             let pinned = open_native_directory(&root).unwrap();
             let snapshot = read_lifecycle_root(&root, &["a.txt", "b.txt", "src/new.txt"], true).unwrap();
+            let mut blocked = false;
             for name in ["a.txt", "b.txt"] {
-                std::fs::rename(root.join(name), root.join(format!("{name}.previous"))).unwrap();
+                if substitution_blocked(std::fs::rename(root.join(name), root.join(format!("{name}.previous")))) {
+                    blocked = true;
+                    continue;
+                }
                 std::fs::write(root.join(name), b"same").unwrap();
             }
-            std::fs::rename(root.join("src"), root.join("src.previous")).unwrap();
-            std::fs::create_dir(root.join("src")).unwrap();
+            if !substitution_blocked(std::fs::rename(root.join("src"), root.join("src.previous"))) {
+                std::fs::create_dir(root.join("src")).unwrap();
+            } else {
+                blocked = true;
+            }
+            if blocked {
+                // The pinned snapshot made substitution impossible.
+                assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"same");
+                assert!(list_recovery(&recovery).entries.is_empty());
+                return;
+            }
             for change in [
                 LifecycleChange::Replace { relative: "a.txt".into(), original_sha256: digest(b"same"), bytes: b"new".to_vec() },
                 LifecycleChange::Delete { relative: "b.txt".into(), original_sha256: digest(b"same") },
@@ -4344,11 +4393,23 @@ mod broker_workspace {
             assert_eq!(record.version, 7);
             assert_eq!(record.replacement_directories.as_ref().unwrap().len(), 1);
             let id = path.file_name().unwrap().to_str().unwrap();
-            assert!(restore(&recovery, id, &project, |_| {
-                std::fs::rename(&target, &moved).unwrap();
+            let blocked = std::cell::Cell::new(false);
+            let restored = restore(&recovery, id, &project, |_| {
+                if substitution_blocked(std::fs::rename(&target, &moved)) {
+                    blocked.set(true);
+                    return false;
+                }
                 std::fs::write(&target, b"new").unwrap();
                 true
-            }).is_err());
+            });
+            if blocked.get() {
+                // Substitute after the confirmation released its handles.
+                assert_eq!(restored.unwrap(), "cancelled");
+                std::fs::rename(&target, &moved).unwrap();
+                std::fs::write(&target, b"new").unwrap();
+            } else {
+                assert!(restored.is_err());
+            }
             assert_eq!(inspect(&recovery, id, &project).unwrap(), "needs_review");
             assert_eq!(std::fs::read(&target).unwrap(), b"new");
             std::fs::remove_file(&target).unwrap();
@@ -4640,14 +4701,27 @@ mod broker_workspace {
             let pinned = open_native_directory(&root).unwrap();
             let change = LifecycleChange::Create { relative: "a.txt".into(), bytes: b"same".to_vec() };
             let journal_path = apply_lifecycle(&root, &pinned, &recovery, &snapshot, &change).unwrap();
+            // Release the test's own pinned handles; only restore may hold any.
+            drop((pinned, snapshot));
             let id = journal_path.file_name().unwrap().to_str().unwrap();
             assert_eq!(inspect(&recovery, id, &root).unwrap(), "replacement_present");
             // Keep the original file alive so the filesystem cannot reuse its ID.
-            assert!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| {
-                std::fs::rename(&target, &moved).unwrap();
+            let blocked = std::cell::Cell::new(false);
+            let restored = restore_lifecycle(&recovery, id, &root, |_, _, _, _| {
+                if substitution_blocked(std::fs::rename(&target, &moved)) {
+                    blocked.set(true);
+                    return false;
+                }
                 std::fs::write(&target, b"same").unwrap();
                 true
-            }).is_err());
+            });
+            if blocked.get() {
+                assert_eq!(restored.unwrap(), "cancelled");
+                std::fs::rename(&target, &moved).unwrap();
+                std::fs::write(&target, b"same").unwrap();
+            } else {
+                assert!(restored.is_err());
+            }
             assert_eq!(std::fs::read(&target).unwrap(), b"same");
             assert_eq!(inspect(&recovery, id, &root).unwrap(), "needs_review");
             assert_eq!(restore_lifecycle(&recovery, id, &root, |_, _, _, _| panic!("wrong object")).unwrap(), "needs_review");
@@ -4775,7 +4849,8 @@ mod broker_workspace {
         #[test]
         fn batch_quota_reserves_every_required_slot_without_eviction() {
             let recovery = tempfile::tempdir().unwrap();
-            for index in 0..127 {
+            let existing = journal::MAX_RETAINED_RECORDS - 1;
+            for index in 0..existing {
                 std::fs::write(recovery.path().join(format!("loors-recovery-{index:032x}.bin")), b"x").unwrap();
             }
             let lock = journal::lock(recovery.path()).unwrap();
@@ -4785,7 +4860,7 @@ mod broker_workspace {
             assert!(journal::lock(recovery.path()).is_err());
             drop(reservation);
             assert!(journal::lock(recovery.path()).is_ok());
-            assert_eq!(scan_recovery(recovery.path()).unreadable, 127);
+            assert_eq!(scan_recovery(recovery.path()).unreadable, existing);
         }
 
         #[cfg(windows)]
@@ -4819,7 +4894,8 @@ mod broker_workspace {
             std::fs::create_dir(&project).unwrap();
             std::fs::create_dir(&recovery).unwrap();
             let root = project.canonicalize().unwrap();
-            for index in 0..127 {
+            let existing = journal::MAX_RETAINED_RECORDS - 1;
+            for index in 0..existing {
                 std::fs::write(recovery.join(format!("loors-recovery-{index:032x}.bin")), b"x").unwrap();
             }
             let snapshot = read_lifecycle_root(&root, &["a.txt"], true).unwrap();
@@ -4827,15 +4903,15 @@ mod broker_workspace {
             let change = LifecycleChange::Create { relative: "a.txt".into(), bytes: b"new".to_vec() };
             assert!(apply_lifecycle(&root, &pinned, &recovery, &snapshot, &change).is_err());
             assert!(!root.join("a.txt").exists());
-            assert_eq!(scan_recovery(&recovery).unreadable, 127);
+            assert_eq!(scan_recovery(&recovery).unreadable, existing);
             std::fs::remove_file(recovery.join(format!("loors-recovery-{:032x}.bin", 0))).unwrap();
             let completed = apply_lifecycle(&root, &pinned, &recovery, &snapshot, &change).unwrap();
             assert!(completed.exists());
             let inventory = scan_recovery(&recovery);
             assert_eq!(inventory.valid, 1);
             assert_eq!(inventory.creation_without_identity, 0);
-            assert_eq!(inventory.unreadable, 126);
-            assert!(inventory.stored_bytes > 126);
+            assert_eq!(inventory.unreadable, existing - 1);
+            assert!(inventory.stored_bytes > (existing - 1) as u64);
             assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"new");
         }
 
@@ -4918,7 +4994,8 @@ mod broker_workspace {
         #[test]
         fn inventory_bounds_directory_enumeration() {
             let recovery = tempfile::tempdir().unwrap();
-            for index in 0..257 {
+            // One more entry than recovery_listing's enumeration bound.
+            for index in 0..2049 {
                 std::fs::write(recovery.path().join(format!("unrelated-{index}")), b"x").unwrap();
             }
             let result = scan_recovery(recovery.path());

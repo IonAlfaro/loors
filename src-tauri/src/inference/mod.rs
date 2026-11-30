@@ -184,7 +184,7 @@ pub(crate) fn validate_response_tools(calls: &[ToolCall], offered: &[Value]) -> 
         let definition = offered.iter().find(|tool| {
             tool.get("type").and_then(Value::as_str) == Some("function")
                 && tool.pointer("/function/name").and_then(Value::as_str) == Some(call.function.name.as_str())
-        }).ok_or("Model requested a function not offered for this turn")?;
+        }).ok_or_else(|| llama_cpp::unadvertised_tool_error(&call.function.name))?;
         if call.function.name.is_empty() { return Err("Empty tool function name".into()); }
         let arguments: Value = serde_json::from_str(&call.function.arguments)
             .map_err(|_| "Invalid JSON in tool arguments")?;

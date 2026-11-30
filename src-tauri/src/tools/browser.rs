@@ -1245,9 +1245,20 @@ pub async fn browser_interact(req: BrowserInteractRequest) -> Result<BrowserInte
 /// Pure-Rust embedded browser driver using Chrome DevTools Protocol (CDP).
 /// Zero Node.js or Playwright dependencies: compiles directly into loors.exe
 /// and keeps a persistent Edge/Chrome session alive across steps with live mouse cursor overlay.
+// Test-only escape hatch so end-to-end tests can drive a loopback fixture.
+// It does not exist in non-test builds.
+#[cfg(test)]
+static ALLOW_LOOPBACK_NAVIGATION_FOR_TESTS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 async fn validate_agent_navigation(raw: &str) -> Result<(), String> {
     if raw == "about:blank" { return Ok(()); }
     let url = reqwest::Url::parse(raw).map_err(|_| "Invalid browser URL")?;
+    #[cfg(test)]
+    if ALLOW_LOOPBACK_NAVIGATION_FOR_TESTS.load(std::sync::atomic::Ordering::SeqCst)
+        && url.scheme() == "http" && url.host_str() == Some("127.0.0.1") {
+        return Ok(());
+    }
     if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
         return Err("Agent navigation requires HTTP(S) without embedded credentials".into());
     }
@@ -2359,6 +2370,7 @@ fn pick_free_port() -> Result<u16, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
     use std::time::{SystemTime, UNIX_EPOCH};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -2382,8 +2394,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agent_navigation_blocks_loopback_and_nonstandard_ports_by_default() {
+        let _browser = BROWSER_TEST_LOCK.lock().await;
+        assert!(!ALLOW_LOOPBACK_NAVIGATION_FOR_TESTS.load(Ordering::SeqCst));
+        assert!(validate_agent_navigation("http://127.0.0.1:8080/").await.is_err());
+        assert!(validate_agent_navigation("http://127.0.0.1/").await.is_err());
+        assert!(validate_agent_navigation("file:///C:/Windows/win.ini").await.is_err());
+        assert!(validate_agent_navigation("https://user:pw@example.com/").await.is_err());
+        assert!(validate_agent_navigation("about:blank").await.is_ok());
+    }
+
+    struct LoopbackNavigationForTest;
+    impl LoopbackNavigationForTest {
+        fn enable() -> Self {
+            ALLOW_LOOPBACK_NAVIGATION_FOR_TESTS.store(true, Ordering::SeqCst);
+            Self
+        }
+    }
+    impl Drop for LoopbackNavigationForTest {
+        fn drop(&mut self) { ALLOW_LOOPBACK_NAVIGATION_FOR_TESTS.store(false, Ordering::SeqCst); }
+    }
+
+    #[tokio::test]
     async fn e2e_browser_goto_type_click_and_screenshot() {
         let _browser = BROWSER_TEST_LOCK.lock().await;
+        let _loopback = LoopbackNavigationForTest::enable();
         // Spin up a local test page on 127.0.0.1 with an input and clickable button
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -2503,7 +2538,7 @@ mod tests {
 
     #[tokio::test]
     async fn e2e_browser_interact_screencast_navigate_click_scroll_and_tabs() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::atomic::AtomicUsize;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 

@@ -579,7 +579,7 @@ struct ToolCallParts {
 
 const UNADVERTISED_TOOL_ERROR: &str = "llama-server requested a function not offered for this turn";
 
-fn unadvertised_tool_error(name: &str) -> String {
+pub(crate) fn unadvertised_tool_error(name: &str) -> String {
     // Only expose bounded identifier characters; arbitrary model text must not
     // become a recovery instruction or an error containing control characters.
     if !name.is_empty() && name.len() <= 256 && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) {

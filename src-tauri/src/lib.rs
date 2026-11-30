@@ -1191,12 +1191,15 @@ async fn list_agent_sessions() -> Result<Vec<AgentSessionSummary>, String> {
 }
 
 #[tauri::command]
-fn load_agent_session(id: String) -> Result<AgentSession, String> {
-    load_session_in(&sessions_dir(), &id)
+async fn load_agent_session(id: String) -> Result<AgentSession, String> {
+    // Native decryption and anchor checks must not block the UI thread.
+    tokio::task::spawn_blocking(move || load_session_in(&sessions_dir(), &id))
+        .await.map_err(|_| "Session loading worker failed".to_string())?
 }
 
+// Async commands run on a runtime worker instead of the UI thread.
 #[tauri::command]
-fn save_agent_session(mut session: AgentSession, agent_state: State<'_, AgentChatState>) -> Result<AgentSession, String> {
+async fn save_agent_session(mut session: AgentSession, agent_state: State<'_, AgentChatState>) -> Result<AgentSession, String> {
     let id = session.id.clone();
     agent_state.with_idle_session(&id, || {
         // Ordinary history saves must not discard a valid review. A change
@@ -1224,12 +1227,12 @@ fn save_agent_session(mut session: AgentSession, agent_state: State<'_, AgentCha
 }
 
 #[tauri::command]
-fn recover_agent_session(id: String, agent_state: State<'_, AgentChatState>) -> Result<AgentSession, String> {
+async fn recover_agent_session(id: String, agent_state: State<'_, AgentChatState>) -> Result<AgentSession, String> {
     agent_state.with_idle_session(&id, || recover_session_in(&sessions_dir(), &id))
 }
 
 #[tauri::command]
-fn delete_agent_session(id: String, agent_state: State<'_, AgentChatState>) -> Result<(), String> {
+async fn delete_agent_session(id: String, agent_state: State<'_, AgentChatState>) -> Result<(), String> {
     agent_state.with_idle_session(&id, || {
         agent_state.invalidate_isolated_reviews(&id);
         delete_session_in(&sessions_dir(), &id)
@@ -1424,7 +1427,7 @@ async fn read_generated_document(
 ) -> Result<String, String> {
     use base64::Engine as _;
 
-    let session = load_agent_session(session_id)?;
+    let session = load_agent_session(session_id).await?;
     let call = session
         .messages
         .iter()
