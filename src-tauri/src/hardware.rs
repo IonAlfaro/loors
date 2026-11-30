@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 use std::sync::OnceLock;
 use sysinfo::System;
 
@@ -56,6 +57,9 @@ pub fn detect_hardware_profile() -> HardwareProfile {
     profile.available_ram_mb = Some(sys.available_memory() / (1024 * 1024));
     #[cfg(target_os = "linux")]
     { profile.largest_free_vram_mb = largest_linux_free_vram(std::path::Path::new("/sys/class/drm")); }
+    if profile.gpus.iter().any(|gpu| gpu.vendor.eq_ignore_ascii_case("nvidia")) {
+        profile.largest_free_vram_mb = profile.largest_free_vram_mb.max(largest_nvidia_free_vram());
+    }
     profile
 }
 
@@ -185,6 +189,53 @@ fn detect_linux_drm_gpus(gpus: &mut Vec<GpuInfo>) {
     }
 }
 
+// Use a temporary file rather than a pipe to avoid deadlocks when the
+// command fills its stdout buffer. Only consume a bounded amount of output.
+fn probe_output(command: &mut Command, timeout: Duration) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const LIMIT: u64 = 64 * 1024;
+    let mut output = tempfile::tempfile().ok()?;
+    let mut child = command.stdin(Stdio::null()).stderr(Stdio::null())
+        .stdout(Stdio::from(output.try_clone().ok()?)).spawn().ok()?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    output.seek(SeekFrom::Start(0)).ok()?;
+    let mut bytes = Vec::new();
+    output.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > LIMIT { return None; }
+    String::from_utf8(bytes).ok()
+}
+
+fn parse_nvidia_free_vram(stdout: &str) -> Option<u64> {
+    stdout.lines().filter_map(|line| {
+        let (total, free) = line.split_once(',')?;
+        let total = total.trim().parse::<u64>().ok()?;
+        let free = free.trim().parse::<u64>().ok()?;
+        (total > 0 && free <= total).then_some(free)
+    }).max()
+}
+
+fn largest_nvidia_free_vram() -> Option<u64> {
+    let mut command = Command::new("nvidia-smi");
+    command.args(["--query-gpu=memory.total,memory.free", "--format=csv,noheader,nounits"]);
+    #[cfg(target_os = "windows")]
+    command.creation_flags(CREATE_NO_WINDOW);
+    parse_nvidia_free_vram(&probe_output(&mut command, Duration::from_secs(3))?)
+}
+
 fn detect_gpus() -> Vec<GpuInfo> {
     let mut gpus = Vec::new();
 
@@ -197,9 +248,8 @@ fn detect_gpus() -> Vec<GpuInfo> {
     #[cfg(target_os = "windows")]
     nv_cmd.creation_flags(CREATE_NO_WINDOW);
 
-    if let Ok(output) = nv_cmd.output() {
-        if output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
+    if let Some(stdout) = probe_output(&mut nv_cmd, Duration::from_secs(3)) {
+        {
             for line in stdout.lines() {
                 let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
                 if let Some(name) = parts.first() {
@@ -237,9 +287,8 @@ fn detect_gpus() -> Vec<GpuInfo> {
                 "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name",
             ])
             .creation_flags(CREATE_NO_WINDOW);
-        if let Ok(output) = ps_cmd.output() {
-            if output.status.success() {
-                let stdout = String::from_utf8_lossy(&output.stdout);
+        if let Some(stdout) = probe_output(&mut ps_cmd, Duration::from_secs(8)) {
+            {
                 for line in stdout.lines() {
                     let name = line.trim();
                     if name.is_empty() {
@@ -274,6 +323,23 @@ fn detect_gpus() -> Vec<GpuInfo> {
 #[cfg(test)]
 mod memory_tests {
     use super::*;
+    #[test]
+    fn nvidia_free_vram_rejects_invalid_and_unavailable_counters() {
+        assert_eq!(parse_nvidia_free_vram("24576, 4096\n16384, 12288\n"), Some(12288));
+        assert_eq!(parse_nvidia_free_vram("8192, 0\n"), Some(0));
+        assert_eq!(parse_nvidia_free_vram("8192, [N/A]\n0, 0\n1024, 2048\n"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hardware_probe_times_out_instead_of_waiting_for_hung_command() {
+        let mut command = Command::new("sleep");
+        command.arg("5");
+        let start = Instant::now();
+        assert!(probe_output(&mut command, Duration::from_millis(50)).is_none());
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
     #[test]
     fn free_vram_uses_largest_measured_adapter_and_preserves_unknown() {
         let dir = tempfile::tempdir().unwrap();

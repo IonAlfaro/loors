@@ -393,7 +393,11 @@ pub async fn dispatch_rpc(
     match cmd {
         "ping_engine" => Ok(json!("loors-core ready (headless)")),
         "get_app_version" => Ok(json!(env!("CARGO_PKG_VERSION"))),
-        "detect_hardware" => Ok(json!(detect_hardware_profile())),
+        "detect_hardware" => {
+            let profile = tokio::task::spawn_blocking(detect_hardware_profile).await
+                .map_err(|e| format!("Hardware probe failed: {e}"))?;
+            Ok(json!(profile))
+        },
         "get_runtime_status" => Ok(json!(get_runtime_status())),
         "check_runtime_updates" => Ok(json!(check_runtime_updates().await?)),
         "install_runtime" => {

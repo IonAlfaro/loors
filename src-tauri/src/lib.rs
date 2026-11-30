@@ -186,8 +186,9 @@ fn delete_workflow_from_library(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn detect_hardware() -> HardwareProfile {
-    detect_hardware_profile()
+async fn detect_hardware() -> Result<HardwareProfile, String> {
+    tokio::task::spawn_blocking(detect_hardware_profile).await
+        .map_err(|e| format!("Hardware probe failed: {e}"))
 }
 
 #[tauri::command]
