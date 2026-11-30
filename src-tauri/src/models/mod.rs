@@ -531,8 +531,32 @@ where
     hf_destination(repo_id, filename)?;
     let final_path = models_dir().join(repo_id).join(revision).join(filename);
     let dest_dir = final_path.parent().ok_or("Invalid GGUF destination")?;
-    fs::create_dir_all(dest_dir)
-        .map_err(|e| format!("No se pudo crear carpeta de modelos: {e}"))?;
+    let root = models_dir();
+    fs::create_dir_all(&root).map_err(|e| format!("Error creating models directory: {e}"))?;
+    let canonical_root = fs::canonicalize(&root).map_err(|e| e.to_string())?;
+    let relative = dest_dir.strip_prefix(&root).map_err(|_| "Invalid model destination")?;
+    let mut current = canonical_root.clone();
+    for component in relative.components() {
+        current.push(component.as_os_str());
+        match fs::create_dir(&current) {
+            Ok(()) => {},
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {},
+            Err(e) => return Err(format!("Error creating model directory: {e}")),
+        }
+        let meta = fs::symlink_metadata(&current).map_err(|e| e.to_string())?;
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            return Err("Refusing linked or non-directory model destination".into());
+        }
+        let resolved = fs::canonicalize(&current).map_err(|e| e.to_string())?;
+        if !resolved.starts_with(&canonical_root) {
+            return Err("Model destination escapes models directory".into());
+        }
+    }
+    if let Ok(meta) = fs::symlink_metadata(&final_path) {
+        if !meta.is_file() {
+            return Err("Refusing non-regular GGUF destination".into());
+        }
+    }
 
 
     let url = format!("https://huggingface.co/{repo_id}/resolve/{revision}/{filename}");
