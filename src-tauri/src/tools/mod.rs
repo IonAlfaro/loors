@@ -946,10 +946,288 @@ fn typed_json_result(output: String, success_key: &str) -> ToolResult {
     else { ToolResult::failed(output) }
 }
 
+async fn execute_file_tool(workspace: &str, name: &str, args: &Value) -> ToolResult {
+    match name {
+        "list_files" => {
+            let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            let recursive = args
+                .get("recursive")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            #[cfg(target_os = "linux")]
+            if commands::isolated_tools_required() {
+                return match workspace_root(workspace).and_then(|root| isolated_list_paths(&root, Path::new(rel), recursive, if recursive { 250 } else { 200 })) {
+                    Ok((names, partial)) => ToolResult::success(isolated_listing_output(names, partial)),
+                    Err(e) => ToolResult::failed(format!("Error: {e}")),
+                };
+            }
+            match resolve_safe_path(workspace, rel) {
+                Ok(dir) => {
+                    if recursive {
+                        let mut out = Vec::new();
+                        walk_files(&dir, &dir, &mut out, 0, 250);
+                        out.sort();
+                        ToolResult::success(out.join("\n"))
+                    } else {
+                        match fs::read_dir(&dir) {
+                            Ok(entries) => {
+                                let mut names: Vec<String> = entries
+                                    .flatten()
+                                    .map(|e| {
+                                        let suffix = if e.path().is_dir() { "/" } else { "" };
+                                        format!("{}{}", e.file_name().to_string_lossy(), suffix)
+                                    })
+                                    .collect();
+                                names.sort();
+                                names.truncate(200);
+                                ToolResult::success(names.join("\n"))
+                            }
+                            Err(e) => ToolResult::failed(format!("Error listando '{}': {e}", rel)),
+                        }
+                    }
+                }
+                Err(e) => typed_read(Err(e)),
+            }
+        }
+
+        "find_files" => {
+            let Some(pattern) = args.get("pattern").and_then(|v| v.as_str()) else {
+                return ToolResult::failed("Falta el parámetro obligatorio 'pattern'.");
+            };
+            let needle = pattern.to_lowercase();
+            #[cfg(target_os = "linux")]
+            if commands::isolated_tools_required() {
+                return match workspace_root(workspace).and_then(|root| isolated_list_paths(&root, Path::new("."), true, 1500)) {
+                    Ok((names, partial)) => {
+                        let mut matches: Vec<_> = names.into_iter().filter(|name| name.to_lowercase().contains(&needle)).collect();
+                        let partial = partial || matches.len() > 100;
+                        matches.truncate(100);
+                        ToolResult::success(isolated_listing_output(matches, partial))
+                    }
+                    Err(e) => ToolResult::failed(format!("Error: {e}")),
+                };
+            }
+            match workspace_root(workspace) {
+                Ok(root) => {
+                    let mut all = Vec::new();
+                    walk_files(&root, &root, &mut all, 0, 1500);
+                    let matches: Vec<String> = all
+                        .into_iter()
+                        .filter(|p| p.to_lowercase().contains(&needle))
+                        .take(100)
+                        .collect();
+                    if matches.is_empty() {
+                        ToolResult::success(format!("No se encontraron archivos que coincidan con '{pattern}'.") )
+                    } else {
+                        ToolResult::success(matches.join("\n"))
+                    }
+                }
+                Err(e) => typed_read(Err(e)),
+            }
+        }
+
+        "grep_search" => {
+            let Some(pattern) = args.get("pattern").and_then(|v| v.as_str()) else {
+                return ToolResult::failed("Falta el parámetro obligatorio 'pattern'.");
+            };
+            let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            #[cfg(target_os = "linux")]
+            if commands::isolated_tools_required() {
+                let root = match workspace_root(workspace) {
+                    Ok(root) => root,
+                    Err(e) => return ToolResult::failed(format!("Error: {e}")),
+                };
+                let path = PathBuf::from(rel);
+                let pattern = pattern.to_owned();
+                return match tokio::task::spawn_blocking(move || isolated_grep(&root, &path, &pattern)).await {
+                    Ok(Ok(output)) => ToolResult::success(output),
+                    Ok(Err(e)) => ToolResult::failed(format!("Error: {e}")),
+                    Err(_) => ToolResult::failed("Error: isolated search worker failed"),
+                };
+            }
+            let compiled_re = regex::RegexBuilder::new(pattern)
+                .case_insensitive(true)
+                .build()
+                .ok();
+            let needle_lower = pattern.to_lowercase();
+
+            match resolve_safe_path(workspace, rel) {
+                Ok(target_path) => {
+                    let file_pairs: Vec<(String, PathBuf)> = if target_path.is_file() {
+                        vec![(rel.to_string(), target_path)]
+                    } else {
+                        let mut files = Vec::new();
+                        walk_files(&target_path, &target_path, &mut files, 0, 1500);
+                        files
+                            .into_iter()
+                            .map(|f| {
+                                let full = target_path.join(&f);
+                                (f, full)
+                            })
+                            .collect()
+                    };
+
+                    let mut hits = Vec::new();
+                    for (display_name, full) in file_pairs {
+                        if hits.len() >= 80 {
+                            break;
+                        }
+                        let Ok(meta) = fs::metadata(&full) else {
+                            continue;
+                        };
+                        if !meta.is_file() || meta.len() > 1024 * 1024 {
+                            continue;
+                        }
+                        let Ok(content) = fs::read_to_string(&full) else {
+                            continue;
+                        };
+                        for (idx, line) in content.lines().enumerate() {
+                            let matched = match &compiled_re {
+                                Some(re) => re.is_match(line),
+                                None => line.to_lowercase().contains(&needle_lower),
+                            };
+                            if matched {
+                                hits.push(format!("{}:{}: {}", display_name, idx + 1, line.trim().chars().take(2048).collect::<String>()));
+                                if hits.len() >= 80 {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if hits.is_empty() {
+                        ToolResult::success(format!("Sin coincidencias para '{pattern}'.") )
+                    } else {
+                        ToolResult::success(hits.join("\n"))
+                    }
+                }
+                Err(e) => typed_read(Err(e)),
+            }
+        }
+
+        "edit_file" => {
+            let Some(rel) = args.get("path").and_then(|v| v.as_str()) else {
+                return ToolResult::failed("Falta el parámetro obligatorio 'path'.");
+            };
+            let Some(old_text) = args.get("old_text").and_then(|v| v.as_str()) else {
+                return ToolResult::failed("Falta el parámetro obligatorio 'old_text'.");
+            };
+            let Some(new_text) = args.get("new_text").and_then(|v| v.as_str()) else {
+                return ToolResult::failed("Falta el parámetro obligatorio 'new_text'.");
+            };
+
+            #[cfg(target_os = "linux")]
+            if commands::isolated_tools_required() {
+                return match isolated_mutate_text(workspace, rel, "edit", old_text, new_text).await {
+                    Ok(_) => ToolResult::success(format!("Archivo '{rel}' editado correctamente.")),
+                    Err(e) => ToolResult::failed(format!("Error: {e}")),
+                };
+            }
+            let _mutation = match WORKSPACE_MUTATIONS.lock() {
+                Ok(guard) => guard,
+                Err(_) => return ToolResult::failed("Error: file mutation lock poisoned"),
+            };
+            if old_text.is_empty() { return ToolResult::failed("Error: old_text must not be empty"); }
+            match resolve_safe_path(workspace, rel) {
+                Ok(path) => match read_editable_file(&path) {
+                    Ok(content) => {
+                        let Some((updated, match_line)) = apply_fuzzy_edit(&content, old_text, new_text) else {
+                            return ToolResult::failed(format!(
+                                "No se encontró el bloque 'old_text' en '{rel}' (ni con normalización CRLF ni por líneas). Lee el archivo primero con read_file."
+                            ));
+                        };
+                        match atomic_write_workspace_file_checked(&path, &updated, Some(&content)) {
+                            Ok(_) => {
+                                let lines: Vec<&str> = updated.lines().collect();
+                                let new_line_count = new_text.lines().count().max(1);
+                                let snippet_start = match_line.saturating_sub(4);
+                                let snippet_end = (match_line + new_line_count + 5).min(lines.len());
+                                let snippet: String = lines[snippet_start..snippet_end]
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, l)| format!("{:>4} | {l}", snippet_start + i + 1))
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                ToolResult::success(format!(
+                                    "Archivo '{rel}' editado correctamente.\nLíneas actualizadas ({}..{}):\n{snippet}",
+                                    snippet_start + 1,
+                                    snippet_end
+                                ))
+                            }
+                            Err(e) => ToolResult::failed(format!("Error guardando '{rel}': {e}")),
+                        }
+                    }
+                    Err(e) => ToolResult::failed(format!("Error leyendo '{}': {e}", rel)),
+                },
+                Err(e) => typed_read(Err(e)),
+            }
+        }
+
+        "write_file" => {
+            let Some(rel) = args.get("path").and_then(|v| v.as_str()) else {
+                return ToolResult::failed("Falta el parámetro obligatorio 'path'.");
+            };
+            let Some(content) = args.get("content").and_then(|v| v.as_str()) else {
+                return ToolResult::failed("Falta el parámetro obligatorio 'content'.");
+            };
+            let _mutation = match WORKSPACE_MUTATIONS.lock() {
+                Ok(guard) => guard,
+                Err(_) => return ToolResult::failed("Error: file mutation lock poisoned"),
+            };
+            #[cfg(target_os = "linux")]
+            if commands::isolated_tools_required() {
+                let result = workspace_root(workspace)
+                    .and_then(|root| isolated_create_text(&root, Path::new(rel), content));
+                return match result {
+                    Ok(()) => ToolResult::success(format!("Archivo '{rel}' creado ({} bytes).", content.len())),
+                    Err(e) => ToolResult::failed(format!("Error: {e}")),
+                };
+            }
+            match resolve_safe_path(workspace, rel) {
+                Ok(path) => {
+                    match atomic_write_workspace_file(&path, content) {
+                        Ok(_) => ToolResult::success(format!("Archivo '{}' escrito ({} bytes).", rel, content.len())),
+                        Err(e) => ToolResult::failed(format!("Error escribiendo '{}': {e}", rel)),
+                    }
+                }
+                Err(e) => typed_read(Err(e)),
+            }
+        }
+
+        "delete_file" => {
+            let Some(rel) = args.get("path").and_then(|v| v.as_str()) else {
+                return ToolResult::failed("Falta el parámetro obligatorio 'path'.");
+            };
+            #[cfg(target_os = "linux")]
+            if commands::isolated_tools_required() {
+                return match isolated_mutate_text(workspace, rel, "delete", "", "").await {
+                    Ok(_) => ToolResult::success(format!("Archivo '{rel}' eliminado.")),
+                    Err(e) => ToolResult::failed(format!("Error: {e}")),
+                };
+            }
+            let _mutation = match WORKSPACE_MUTATIONS.lock() {
+                Ok(guard) => guard,
+                Err(_) => return ToolResult::failed("Error: file mutation lock poisoned"),
+            };
+            match resolve_safe_path(workspace, rel) {
+                Ok(path) if path.is_file() => match fs::remove_file(&path) {
+                    Ok(_) => ToolResult::success(format!("Archivo '{rel}' eliminado.")),
+                    Err(e) => ToolResult::failed(format!("Error eliminando '{rel}': {e}")),
+                },
+                Ok(_) => ToolResult::failed("Error: deletion requires a regular file"),
+                Err(e) => typed_read(Err(e)),
+            }
+        }
+
+        _ => ToolResult::failed("Unknown file tool"),
+    }
+}
+
 async fn execute_tool_typed(workspace: &str, name: &str, args: &Value) -> ToolResult {
     match name {
         "read_file" => typed_read(read_file_result(workspace, args).await),
         "run_cmd" => commands::execute_command_result(workspace, args).await,
+        "list_files" | "find_files" | "grep_search" | "edit_file" | "write_file" | "delete_file" =>
+            execute_file_tool(workspace, name, args).await,
         "create_excel" | "create_csv" | "create_word" | "create_pdf" =>
             typed_json_result(execute_tool(workspace, name, args).await, "path"),
         "browser_action" => typed_json_result(execute_tool(workspace, name, args).await, "ok"),
@@ -1491,161 +1769,8 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
     }
     if let Err(error) = validate_tool_input(name, args) { return format!("Error: {error}"); }
     match name {
-        "list_files" => {
-            let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
-            let recursive = args
-                .get("recursive")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            #[cfg(target_os = "linux")]
-            if commands::isolated_tools_required() {
-                return match workspace_root(workspace).and_then(|root| isolated_list_paths(&root, Path::new(rel), recursive, if recursive { 250 } else { 200 })) {
-                    Ok((names, partial)) => isolated_listing_output(names, partial),
-                    Err(e) => format!("Error: {e}"),
-                };
-            }
-            match resolve_safe_path(workspace, rel) {
-                Ok(dir) => {
-                    if recursive {
-                        let mut out = Vec::new();
-                        walk_files(&dir, &dir, &mut out, 0, 250);
-                        out.sort();
-                        out.join("\n")
-                    } else {
-                        match fs::read_dir(&dir) {
-                            Ok(entries) => {
-                                let mut names: Vec<String> = entries
-                                    .flatten()
-                                    .map(|e| {
-                                        let suffix = if e.path().is_dir() { "/" } else { "" };
-                                        format!("{}{}", e.file_name().to_string_lossy(), suffix)
-                                    })
-                                    .collect();
-                                names.sort();
-                                names.truncate(200);
-                                names.join("\n")
-                            }
-                            Err(e) => format!("Error listando '{}': {e}", rel),
-                        }
-                    }
-                }
-                Err(e) => e,
-            }
-        }
-
-        "find_files" => {
-            let Some(pattern) = args.get("pattern").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'pattern'.".to_string();
-            };
-            let needle = pattern.to_lowercase();
-            #[cfg(target_os = "linux")]
-            if commands::isolated_tools_required() {
-                return match workspace_root(workspace).and_then(|root| isolated_list_paths(&root, Path::new("."), true, 1500)) {
-                    Ok((names, partial)) => {
-                        let mut matches: Vec<_> = names.into_iter().filter(|name| name.to_lowercase().contains(&needle)).collect();
-                        let partial = partial || matches.len() > 100;
-                        matches.truncate(100);
-                        isolated_listing_output(matches, partial)
-                    }
-                    Err(e) => format!("Error: {e}"),
-                };
-            }
-            match workspace_root(workspace) {
-                Ok(root) => {
-                    let mut all = Vec::new();
-                    walk_files(&root, &root, &mut all, 0, 1500);
-                    let matches: Vec<String> = all
-                        .into_iter()
-                        .filter(|p| p.to_lowercase().contains(&needle))
-                        .take(100)
-                        .collect();
-                    if matches.is_empty() {
-                        format!("No se encontraron archivos que coincidan con '{pattern}'.")
-                    } else {
-                        matches.join("\n")
-                    }
-                }
-                Err(e) => e,
-            }
-        }
-
-        "grep_search" => {
-            let Some(pattern) = args.get("pattern").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'pattern'.".to_string();
-            };
-            let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
-            #[cfg(target_os = "linux")]
-            if commands::isolated_tools_required() {
-                let root = match workspace_root(workspace) {
-                    Ok(root) => root,
-                    Err(e) => return format!("Error: {e}"),
-                };
-                let path = PathBuf::from(rel);
-                let pattern = pattern.to_owned();
-                return match tokio::task::spawn_blocking(move || isolated_grep(&root, &path, &pattern)).await {
-                    Ok(Ok(output)) => output,
-                    Ok(Err(e)) => format!("Error: {e}"),
-                    Err(_) => "Error: isolated search worker failed".into(),
-                };
-            }
-            let compiled_re = regex::RegexBuilder::new(pattern)
-                .case_insensitive(true)
-                .build()
-                .ok();
-            let needle_lower = pattern.to_lowercase();
-
-            match resolve_safe_path(workspace, rel) {
-                Ok(target_path) => {
-                    let file_pairs: Vec<(String, PathBuf)> = if target_path.is_file() {
-                        vec![(rel.to_string(), target_path)]
-                    } else {
-                        let mut files = Vec::new();
-                        walk_files(&target_path, &target_path, &mut files, 0, 1500);
-                        files
-                            .into_iter()
-                            .map(|f| {
-                                let full = target_path.join(&f);
-                                (f, full)
-                            })
-                            .collect()
-                    };
-
-                    let mut hits = Vec::new();
-                    for (display_name, full) in file_pairs {
-                        if hits.len() >= 80 {
-                            break;
-                        }
-                        let Ok(meta) = fs::metadata(&full) else {
-                            continue;
-                        };
-                        if !meta.is_file() || meta.len() > 1024 * 1024 {
-                            continue;
-                        }
-                        let Ok(content) = fs::read_to_string(&full) else {
-                            continue;
-                        };
-                        for (idx, line) in content.lines().enumerate() {
-                            let matched = match &compiled_re {
-                                Some(re) => re.is_match(line),
-                                None => line.to_lowercase().contains(&needle_lower),
-                            };
-                            if matched {
-                                hits.push(format!("{}:{}: {}", display_name, idx + 1, line.trim().chars().take(2048).collect::<String>()));
-                                if hits.len() >= 80 {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    if hits.is_empty() {
-                        format!("Sin coincidencias para '{pattern}'.")
-                    } else {
-                        hits.join("\n")
-                    }
-                }
-                Err(e) => e,
-            }
-        }
+        "list_files" | "find_files" | "grep_search" =>
+            execute_file_tool(workspace, name, args).await.into_message(),
 
         "create_excel" | "create_csv" => {
             let path = args.get("path").and_then(Value::as_str).unwrap_or_default();
@@ -1672,119 +1797,8 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
         }
         "read_file" => read_file_result(workspace, args).await.unwrap_or_else(|message| message),
 
-        "edit_file" => {
-            let Some(rel) = args.get("path").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'path'.".to_string();
-            };
-            let Some(old_text) = args.get("old_text").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'old_text'.".to_string();
-            };
-            let Some(new_text) = args.get("new_text").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'new_text'.".to_string();
-            };
-
-            #[cfg(target_os = "linux")]
-            if commands::isolated_tools_required() {
-                return match isolated_mutate_text(workspace, rel, "edit", old_text, new_text).await {
-                    Ok(_) => format!("Archivo '{rel}' editado correctamente."),
-                    Err(e) => format!("Error: {e}"),
-                };
-            }
-            let _mutation = match WORKSPACE_MUTATIONS.lock() {
-                Ok(guard) => guard,
-                Err(_) => return "Error: file mutation lock poisoned".into(),
-            };
-            if old_text.is_empty() { return "Error: old_text must not be empty".into(); }
-            match resolve_safe_path(workspace, rel) {
-                Ok(path) => match read_editable_file(&path) {
-                    Ok(content) => {
-                        let Some((updated, match_line)) = apply_fuzzy_edit(&content, old_text, new_text) else {
-                            return format!(
-                                "No se encontró el bloque 'old_text' en '{rel}' (ni con normalización CRLF ni por líneas). Lee el archivo primero con read_file."
-                            );
-                        };
-                        match atomic_write_workspace_file_checked(&path, &updated, Some(&content)) {
-                            Ok(_) => {
-                                let lines: Vec<&str> = updated.lines().collect();
-                                let new_line_count = new_text.lines().count().max(1);
-                                let snippet_start = match_line.saturating_sub(4);
-                                let snippet_end = (match_line + new_line_count + 5).min(lines.len());
-                                let snippet: String = lines[snippet_start..snippet_end]
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, l)| format!("{:>4} | {l}", snippet_start + i + 1))
-                                    .collect::<Vec<_>>()
-                                    .join("\n");
-                                format!(
-                                    "Archivo '{rel}' editado correctamente.\nLíneas actualizadas ({}..{}):\n{snippet}",
-                                    snippet_start + 1,
-                                    snippet_end
-                                )
-                            }
-                            Err(e) => format!("Error guardando '{rel}': {e}"),
-                        }
-                    }
-                    Err(e) => format!("Error leyendo '{}': {e}", rel),
-                },
-                Err(e) => e,
-            }
-        }
-
-        "write_file" => {
-            let Some(rel) = args.get("path").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'path'.".to_string();
-            };
-            let Some(content) = args.get("content").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'content'.".to_string();
-            };
-            let _mutation = match WORKSPACE_MUTATIONS.lock() {
-                Ok(guard) => guard,
-                Err(_) => return "Error: file mutation lock poisoned".into(),
-            };
-            #[cfg(target_os = "linux")]
-            if commands::isolated_tools_required() {
-                let result = workspace_root(workspace)
-                    .and_then(|root| isolated_create_text(&root, Path::new(rel), content));
-                return match result {
-                    Ok(()) => format!("Archivo '{rel}' creado ({} bytes).", content.len()),
-                    Err(e) => format!("Error: {e}"),
-                };
-            }
-            match resolve_safe_path(workspace, rel) {
-                Ok(path) => {
-                    match atomic_write_workspace_file(&path, content) {
-                        Ok(_) => format!("Archivo '{}' escrito ({} bytes).", rel, content.len()),
-                        Err(e) => format!("Error escribiendo '{}': {e}", rel),
-                    }
-                }
-                Err(e) => e,
-            }
-        }
-
-        "delete_file" => {
-            let Some(rel) = args.get("path").and_then(|v| v.as_str()) else {
-                return "Falta el parámetro obligatorio 'path'.".to_string();
-            };
-            #[cfg(target_os = "linux")]
-            if commands::isolated_tools_required() {
-                return match isolated_mutate_text(workspace, rel, "delete", "", "").await {
-                    Ok(_) => format!("Archivo '{rel}' eliminado."),
-                    Err(e) => format!("Error: {e}"),
-                };
-            }
-            let _mutation = match WORKSPACE_MUTATIONS.lock() {
-                Ok(guard) => guard,
-                Err(_) => return "Error: file mutation lock poisoned".into(),
-            };
-            match resolve_safe_path(workspace, rel) {
-                Ok(path) if path.is_file() => match fs::remove_file(&path) {
-                    Ok(_) => format!("Archivo '{rel}' eliminado."),
-                    Err(e) => format!("Error eliminando '{rel}': {e}"),
-                },
-                Ok(_) => "Error: deletion requires a regular file".into(),
-                Err(e) => e,
-            }
-        }
+        "edit_file" | "write_file" | "delete_file" =>
+            execute_file_tool(workspace, name, args).await.into_message(),
 
         "run_cmd" => execute_command(workspace, args).await,
 
