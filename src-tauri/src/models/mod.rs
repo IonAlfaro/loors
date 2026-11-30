@@ -422,6 +422,8 @@ pub async fn download_hf_model_at_revision<F>(
 where
     F: Fn(ModelDownloadEvent) + Send + Sync,
 {
+    let _operation = crate::MODEL_FILE_OPERATIONS.try_read()
+        .map_err(|_| "Cannot download a model while deletion is in progress".to_string())?;
     hf_destination(repo_id, filename)?;
     let metadata = tokio::select! {
         result = async {

@@ -234,7 +234,7 @@ async fn list_hf_gguf_files(repo_id: String) -> Result<Vec<HfGgufFile>, String> 
 }
 
 // Downloads may run concurrently, but deletion requires exclusive access.
-static MODEL_FILE_OPERATIONS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+pub(crate) static MODEL_FILE_OPERATIONS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
 #[tauri::command]
 async fn download_hf_model(
@@ -244,8 +244,6 @@ async fn download_hf_model(
     filename: String,
     revision: Option<String>,
 ) -> Result<String, String> {
-    let _operation = MODEL_FILE_OPERATIONS.try_read()
-        .map_err(|_| "No se puede descargar mientras se elimina un modelo.".to_string())?;
     let cancel = downloads.register(&repo_id, &filename)?;
     let app_for_cb = app.clone();
     let cancel_for_result = cancel.clone();
@@ -301,9 +299,7 @@ fn local_model_roots() -> Vec<PathBuf> {
         candidate_roots.push(home.join(".lmstudio").join("models"));
         candidate_roots.push(home.join(".cache").join("lm-studio").join("models"));
     }
-    if let Some(local) = dirs::data_local_dir() {
-        candidate_roots.push(local.join("loors").join("models"));
-    }
+    candidate_roots.push(models::models_dir());
     candidate_roots.push(PathBuf::from("models"));
 
     candidate_roots
@@ -921,14 +917,7 @@ async fn unload_model(
     Ok(())
 }
 
-#[tauri::command]
-async fn delete_local_model(
-    app: AppHandle,
-    engine: State<'_, EngineManager>,
-    path: String,
-) -> Result<(), String> {
-    let _operation = MODEL_FILE_OPERATIONS.try_write()
-        .map_err(|_| "No se puede eliminar un modelo mientras hay descargas u otras eliminaciones activas.".to_string())?;
+pub(crate) fn local_model_delete_targets(path: &str) -> Result<Vec<PathBuf>, String> {
     let target = Path::new(path.trim());
     let is_gguf = target
         .extension()
@@ -971,6 +960,18 @@ async fn delete_local_model(
     } else if !fs::symlink_metadata(target).map_err(|e| e.to_string())?.is_file() {
         return Err("Refusing to delete non-regular GGUF file".into());
     }
+    Ok(targets)
+}
+
+#[tauri::command]
+async fn delete_local_model(
+    app: AppHandle,
+    engine: State<'_, EngineManager>,
+    path: String,
+) -> Result<(), String> {
+    let _operation = MODEL_FILE_OPERATIONS.try_write()
+        .map_err(|_| "No se puede eliminar un modelo mientras hay descargas u otras eliminaciones activas.".to_string())?;
+    let targets = local_model_delete_targets(&path)?;
     engine.llama.shutdown().await;
     let _ = app.emit(
         "loors://engine-event",

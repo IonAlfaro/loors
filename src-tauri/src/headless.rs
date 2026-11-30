@@ -441,16 +441,23 @@ pub async fn dispatch_rpc(
             Ok(json!(path))
         }
         "delete_local_model" => {
-            let model_path = get_str(&args, &["modelPath", "model_path"]);
-            let p = Path::new(&model_path);
-            if !p.exists() || !p.is_file() {
-                return Err("Model file not found.".to_string());
-            }
-            if !model_path.to_ascii_lowercase().ends_with(".gguf") {
-                return Err("Only .gguf model files can be deleted.".to_string());
-            }
+            let model_path = get_str(&args, &["path", "modelPath", "model_path"]);
+            let _operation = crate::MODEL_FILE_OPERATIONS.try_write()
+                .map_err(|_| "Cannot delete a model while downloads or deletions are in progress".to_string())?;
+            let targets = crate::local_model_delete_targets(&model_path)?;
             state.engine.llama.shutdown().await;
-            fs::remove_file(p).map_err(|e| format!("Failed to delete model: {e}"))?;
+            state.emit_event(
+                "loors://engine-event",
+                EngineEvent::ModelState {
+                    loaded: false,
+                    model_name: None,
+                    context_size: None,
+                },
+            );
+            for target in targets {
+                fs::remove_file(&target)
+                    .map_err(|e| format!("Failed to delete {}: {e}", target.display()))?;
+            }
             Ok(json!(null))
         }
         "unload_model" => {
