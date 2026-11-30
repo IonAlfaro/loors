@@ -391,41 +391,48 @@ pub fn compute_auto_context_size(model_path: &str) -> u32 {
     compute_auto_context_size_for_cache(model_path, &profile.cache_type_k, &profile.cache_type_v)
 }
 
-fn compute_auto_context_size_for_cache(model_path: &str, cache_k: &str, cache_v: &str) -> u32 {
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelMemoryEstimate {
+    pub weight_bytes: Option<u64>,
+    pub kv_bytes_per_token: Option<u64>,
+    pub context_limit: Option<u32>,
+    pub auto_context_size: u32,
+}
+
+pub fn estimate_model_memory(model_path: &str, cache_k: &str, cache_v: &str) -> ModelMemoryEstimate {
     let mut sys = sysinfo::System::new();
     sys.refresh_memory();
     let total_ram_gb = sys.total_memory() as f64 / (1024.0 * 1024.0 * 1024.0);
-    let Some(weight_bytes) = crate::models::gguf_weight_bytes(Path::new(model_path)) else {
-        // An incomplete or unknown local model must not receive an optimistic context.
-        return 8192;
-    };
-    let model_gb = weight_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-    // Reserve ~6 GB for OS + Loors + apps
-    let headroom_gb = (total_ram_gb - model_gb - 6.0).max(0.0);
-
-    let suggested = if headroom_gb >= 24.0 {
-        65536
-    } else if headroom_gb >= 12.0 {
-        32768
-    } else if headroom_gb >= 6.0 {
-        16384
-    } else {
-        8192
-    };
-    let Some(metadata) = gguf_metadata::read_metadata(Path::new(model_path)) else {
-        return suggested;
-    };
-    let suggested = metadata.context_length.map_or(suggested, |limit| suggested.min(limit));
-    if let Some(per_token) = metadata.kv_bytes_per_token(cache_k, cache_v) {
-        // Reserve another 20% of the remaining budget for cache alignment,
-        // graph buffers and runtime allocations. Never increase the previous
-        // heuristic based solely on this estimate.
-        let budget = (headroom_gb * (1024.0 * 1024.0 * 1024.0) * 0.8) as u64;
-        let tokens = budget.checked_div(per_token).unwrap_or(0);
-        let aligned = (tokens / 256 * 256).max(512);
-        return suggested.min(aligned.min(u32::MAX as u64) as u32);
+    let weight_bytes = crate::models::gguf_weight_bytes(Path::new(model_path));
+    let metadata = if weight_bytes.is_some() {
+        gguf_metadata::read_metadata(Path::new(model_path))
+    } else { None };
+    let context_limit = metadata.as_ref().and_then(|m| m.context_length);
+    let kv_bytes_per_token = metadata.as_ref().and_then(|m| m.kv_bytes_per_token(cache_k, cache_v));
+    let mut auto_context_size = 8192;
+    if let Some(weights) = weight_bytes {
+        let model_gb = weights as f64 / (1024.0 * 1024.0 * 1024.0);
+        let headroom_gb = (total_ram_gb - model_gb - 6.0).max(0.0);
+        auto_context_size = if headroom_gb >= 24.0 { 65536 }
+            else if headroom_gb >= 12.0 { 32768 }
+            else if headroom_gb >= 6.0 { 16384 }
+            else { 8192 };
+        if let Some(per_token) = kv_bytes_per_token {
+            let budget = (headroom_gb * (1024.0 * 1024.0 * 1024.0) * 0.8) as u64;
+            let tokens = budget.checked_div(per_token).unwrap_or(0);
+            let aligned = (tokens / 256 * 256).max(512);
+            auto_context_size = auto_context_size.min(aligned.min(u32::MAX as u64) as u32);
+        }
     }
-    suggested
+    if let Some(limit) = context_limit {
+        auto_context_size = auto_context_size.min(limit);
+    }
+    ModelMemoryEstimate { weight_bytes, kv_bytes_per_token, context_limit, auto_context_size }
+}
+
+fn compute_auto_context_size_for_cache(model_path: &str, cache_k: &str, cache_v: &str) -> u32 {
+    estimate_model_memory(model_path, cache_k, cache_v).auto_context_size
 }
 
 #[derive(Debug, Clone)]

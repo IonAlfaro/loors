@@ -37,19 +37,13 @@ const DEFAULT_PROFILE: ModelTuningProfile = {
 
 const KV_TYPES = ["f16", "q8_0", "q5_0", "q4_0", "iq4_nl"];
 
-function kvFactor(kind: string): number {
-  switch (kind) {
-    case "q8_0":
-      return 0.5;
-    case "q5_0":
-      return 0.34;
-    case "q4_0":
-    case "iq4_nl":
-      return 0.28;
-    default:
-      return 1.0;
-  }
+interface ModelMemoryEstimate {
+  weightBytes: number | null;
+  kvBytesPerToken: number | null;
+  contextLimit: number | null;
+  autoContextSize: number;
 }
+
 
 export function ModelTuningModal() {
   const { locale } = useI18n();
@@ -64,6 +58,7 @@ export function ModelTuningModal() {
   const [activePath, setActivePath] = useState("");
   const [profile, setProfile] = useState<ModelTuningProfile>(DEFAULT_PROFILE);
   const [hw, setHw] = useState<HardwareProfile | null>(null);
+  const [memoryResult, setMemoryResult] = useState<{ key: string; value: ModelMemoryEstimate } | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [loadedProfilePath, setLoadedProfilePath] = useState("");
@@ -120,6 +115,23 @@ export function ModelTuningModal() {
     [models]
   );
 
+  const estimateKey = JSON.stringify([activePath, profile.cacheTypeK, profile.cacheTypeV]);
+  useEffect(() => {
+    if (!modelPath || !activePath || loadedProfilePath !== activePath || isLocalApiModelPath(activePath)) return;
+    let current = true;
+    const timer = window.setTimeout(() => {
+      invoke<ModelMemoryEstimate>("estimate_model_memory", {
+        modelPath: activePath, cacheTypeK: profile.cacheTypeK, cacheTypeV: profile.cacheTypeV,
+      }).then((value) => {
+        if (current) setMemoryResult({ key: estimateKey, value });
+      }).catch(() => {
+        if (current) setMemoryResult(null);
+      });
+    }, 150);
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [modelPath, activePath, loadedProfilePath, profile.cacheTypeK, profile.cacheTypeV, estimateKey]);
+
+  const memory = memoryResult?.key === estimateKey ? memoryResult.value : null;
   if (!modelPath) return null;
 
   const patch = (next: Partial<ModelTuningProfile>) => {
@@ -135,7 +147,7 @@ export function ModelTuningModal() {
   const maxModelCtx =
     profile.contextSize > 0
       ? profile.contextSize
-      : profile.autoContextSize || 32768;
+      : memory?.autoContextSize ?? (profile.autoContextSize || 32768);
   const agentParallelism = profile.agentParallelism ?? 0;
   const agentContext = Math.floor(maxModelCtx / Math.max(agentParallelism, 1));
   const profileReady = loadedProfilePath === activePath && !!activePath;
@@ -146,14 +158,13 @@ export function ModelTuningModal() {
       : Math.round(maxModelCtx * 0.75);
   const compactPct = Math.min(100, Math.round((compactTokens / maxModelCtx) * 100));
 
-  const totalRamGb = hw ? hw.total_ram_mb / 1024 : 64;
-  const weightsGb = currentModelInfo ? currentModelInfo.size_mb / 1024 : 16;
-  const baseF16KvPer32K = Math.max(1.2, Math.min(4.8, weightsGb * 0.14));
-  const kvFactorAvg = (kvFactor(profile.cacheTypeK) + kvFactor(profile.cacheTypeV)) / 2;
-  const estimatedKvGb = (maxModelCtx / 32768) * baseF16KvPer32K * kvFactorAvg;
-  const freeGb = Math.max(0, totalRamGb - weightsGb - estimatedKvGb);
-  const weightsPct = Math.min(100, (weightsGb / totalRamGb) * 100);
-  const kvPct = Math.min(100 - weightsPct, (estimatedKvGb / totalRamGb) * 100);
+  const totalRamGb = hw && hw.total_ram_mb > 0 ? hw.total_ram_mb / 1024 : null;
+  const weightsGb = memory?.weightBytes != null ? memory.weightBytes / 1073741824
+    : currentModelInfo ? currentModelInfo.size_mb / 1024 : null;
+  const estimatedKvGb = memory?.kvBytesPerToken != null
+    ? memory.kvBytesPerToken * maxModelCtx / 1073741824 : null;
+  const weightsPct = totalRamGb && weightsGb != null ? Math.min(100, weightsGb / totalRamGb * 100) : 0;
+  const kvPct = totalRamGb && estimatedKvGb != null ? Math.min(100 - weightsPct, estimatedKvGb / totalRamGb * 100) : 0;
   const vForcedFa = profile.cacheTypeV !== "f16";
 
   const handleSave = async (reload: boolean) => {
@@ -319,14 +330,18 @@ export function ModelTuningModal() {
             <div className="sheet-mem-head tabular-nums">
               <span>{L("Estimated memory", "Memoria estimada")}</span>
               <span>
-                {(weightsGb + estimatedKvGb).toFixed(1)} GB {L("used", "usados")} ·{" "}
-                {freeGb.toFixed(1)} GB {L("free", "libres")}
+                {weightsGb == null ? "—" : `${weightsGb.toFixed(2)} GiB ${L("weights", "pesos")}`} ·{" "}
+                {estimatedKvGb == null ? L("KV unknown", "KV sin estimación") : `${estimatedKvGb.toFixed(2)} GiB KV`}
               </span>
             </div>
             <div className="vram-bar-track">
               <div className="vram-seg-weights" style={{ width: `${weightsPct}%` }} />
               <div className="vram-seg-kv" style={{ width: `${kvPct}%` }} />
             </div>
+            <p className="context-hint">{L("Estimated storage only, compared with total system RAM. Excludes runtime buffers and GPU allocation limits.", "Solo almacenamiento estimado, comparado con la RAM total. No incluye buffers de ejecución ni límites de asignación GPU.")}</p>
+            {memory?.contextLimit != null && maxModelCtx > memory.contextLimit && (
+              <p className="context-hint">{L("Selected context exceeds the model metadata limit.", "El contexto seleccionado supera el límite declarado por el modelo.")}</p>
+            )}
           </div>
 
           <div className="sheet-divider" />

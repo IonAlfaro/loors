@@ -816,6 +816,15 @@ fn stop_architect_chat(architect_state: State<'_, ArchitectState>) -> Result<(),
 }
 
 #[tauri::command]
+async fn estimate_model_memory(
+    model_path: String, cache_type_k: String, cache_type_v: String,
+) -> Result<inference::ModelMemoryEstimate, String> {
+    tokio::task::spawn_blocking(move || {
+        inference::estimate_model_memory(&model_path, &cache_type_k, &cache_type_v)
+    }).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_model_profile(model_path: String, agent_mode: Option<bool>) -> inference::ModelTuningProfile {
     inference::load_model_profile_for_ui(&model_path, agent_mode.unwrap_or(false))
 }
@@ -1372,6 +1381,7 @@ pub fn run() {
             unload_model,
             delete_local_model,
             get_model_profile,
+            estimate_model_memory,
             save_model_tuning_profile,
             reload_model_with_profile,
             resolve_human_gate,

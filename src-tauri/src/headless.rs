@@ -494,6 +494,15 @@ pub async fn dispatch_rpc(
             );
             Ok(json!(null))
         }
+        "estimate_model_memory" => {
+            let model_path = get_str(&args, &["modelPath", "model_path"]);
+            let cache_k = get_str(&args, &["cacheTypeK", "cache_type_k"]);
+            let cache_v = get_str(&args, &["cacheTypeV", "cache_type_v"]);
+            let estimate = tokio::task::spawn_blocking(move || {
+                inference::estimate_model_memory(&model_path, &cache_k, &cache_v)
+            }).await.map_err(|e| e.to_string())?;
+            Ok(json!(estimate))
+        }
         "get_model_profile" => {
             let model_path = get_str(&args, &["modelPath", "model_path"]);
             let agent_mode = args.get("agentMode").or_else(|| args.get("agent_mode"))
