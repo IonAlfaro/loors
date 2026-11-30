@@ -1764,6 +1764,8 @@ mod tests {
             cpu_brand: "Ryzen".into(),
             cpu_cores: 16,
             total_ram_mb: 32768,
+            available_ram_mb: None,
+            shared_memory_likely: false,
             gpus: vec![crate::hardware::GpuInfo {
                 name: "RTX 4090".into(),
                 vendor: "NVIDIA".into(),

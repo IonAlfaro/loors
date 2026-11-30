@@ -47,6 +47,8 @@ interface HfGgufFile {
 
 interface HardwareSnapshot {
   total_ram_mb: number;
+  available_ram_mb?: number | null;
+  shared_memory_likely?: boolean;
   gpus: { name: string; vendor: string; vram_mb: number | null }[];
 }
 
@@ -417,10 +419,13 @@ export function ModelsModal({
     // CPU/hybrid capacity is not a guarantee of full GPU offload.
     // Never add RAM and VRAM: integrated GPUs may share the same physical memory.
     const hostBudget = Math.max(0, ramGb - Math.max(4, ramGb * 0.28));
-    // Names are hints only; the driver-reported VRAM is not an allocation limit.
-    const sharedLikely = hardware.gpus.some((g) =>
-      /apple|radeon\s+80[456]0s|strix halo/i.test(g.name));
-    return { host: hostBudget, gpu: gpuVram / 1024, sharedLikely };
+    const available = hardware.available_ram_mb;
+    const currentHostBudget = typeof available === "number" && Number.isFinite(available)
+      ? Math.min(hostBudget, Math.max(0, available / 1024 - 1))
+      : hostBudget;
+    // Backend classification is a hint, not a guarantee of GPU allocatable memory.
+    const sharedLikely = hardware.shared_memory_likely ?? false;
+    return { host: currentHostBudget, gpu: gpuVram / 1024, sharedLikely };
   }, [hardware]);
 
   const localFamilies = useMemo(() => {

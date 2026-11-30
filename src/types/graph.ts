@@ -846,6 +846,8 @@ export interface HardwareProfile {
   cpu_brand: string;
   cpu_cores: number;
   total_ram_mb: number;
+  available_ram_mb?: number | null;
+  shared_memory_likely?: boolean;
   gpus: GpuInfo[];
   recommended_backend: RuntimeBackendKind;
   available_backends: RuntimeBackendKind[];

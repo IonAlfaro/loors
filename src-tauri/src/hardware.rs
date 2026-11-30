@@ -35,15 +35,22 @@ pub struct HardwareProfile {
     pub cpu_brand: String,
     pub cpu_cores: usize,
     pub total_ram_mb: u64,
+    #[serde(default)]
+    pub available_ram_mb: Option<u64>,
+    #[serde(default)]
+    pub shared_memory_likely: bool,
     pub gpus: Vec<GpuInfo>,
     pub recommended_backend: RuntimeBackendKind,
     pub available_backends: Vec<RuntimeBackendKind>,
 }
 
 pub fn detect_hardware_profile() -> HardwareProfile {
-    CACHED_HARDWARE
-        .get_or_init(detect_hardware_profile_uncached)
-        .clone()
+    let mut profile = CACHED_HARDWARE.get_or_init(detect_hardware_profile_uncached).clone();
+    // Cache expensive GPU probes, not the current memory availability.
+    let mut sys = System::new();
+    sys.refresh_memory();
+    profile.available_ram_mb = Some(sys.available_memory() / (1024 * 1024));
+    profile
 }
 
 fn detect_hardware_profile_uncached() -> HardwareProfile {
@@ -62,6 +69,7 @@ fn detect_hardware_profile_uncached() -> HardwareProfile {
     let total_ram_mb = sys.total_memory() / (1024 * 1024);
 
     let gpus = detect_gpus();
+    let shared_memory_likely = likely_shared_memory(&cpu_brand, &gpus, std::env::consts::OS, std::env::consts::ARCH);
 
     let has_nvidia = gpus
         .iter()
@@ -95,9 +103,54 @@ fn detect_hardware_profile_uncached() -> HardwareProfile {
         cpu_brand,
         cpu_cores,
         total_ram_mb,
+        available_ram_mb: Some(sys.available_memory() / (1024 * 1024)),
+        shared_memory_likely,
         gpus,
         recommended_backend,
         available_backends,
+    }
+}
+
+fn likely_shared_memory(cpu: &str, gpus: &[GpuInfo], os: &str, arch: &str) -> bool {
+    if os == "macos" && arch == "aarch64" { return true; }
+    let cpu = cpu.to_ascii_lowercase();
+    gpus.iter().any(|gpu| {
+        let name = gpu.name.to_ascii_lowercase();
+        gpu.vendor.eq_ignore_ascii_case("amd") &&
+            (cpu.contains("ryzen ai max") || name.contains("strix halo")
+             || ["radeon 8060s", "radeon 8050s", "radeon 8040s"].iter().any(|hint| name.contains(*hint)))
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn detect_linux_drm_gpus(gpus: &mut Vec<GpuInfo>) {
+    use std::fs;
+    let Ok(entries) = fs::read_dir("/sys/class/drm") else { return; };
+    let mut seen = std::collections::HashSet::new();
+    let nvidia_detected = gpus.iter().any(|g| g.vendor == "NVIDIA");
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(card) = name.to_str().and_then(|n| n.strip_prefix("card")) else { continue; };
+        if card.is_empty() || !card.bytes().all(|b| b.is_ascii_digit()) { continue; }
+        let dev = entry.path().join("device");
+        let Ok(canonical) = fs::canonicalize(&dev) else { continue; };
+        if !seen.insert(canonical) { continue; }
+        let Ok(id) = fs::read_to_string(dev.join("vendor")) else { continue; };
+        let vendor = match id.trim() {
+            "0x1002" => "AMD",
+            "0x8086" => "Intel",
+            "0x10de" if nvidia_detected => continue,
+            "0x10de" => "NVIDIA",
+            _ => continue,
+        };
+        let vram_mb = fs::read_to_string(dev.join("mem_info_vram_total")).ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|v| *v > 0).map(|v| v / (1024 * 1024));
+        let device = fs::read_to_string(dev.join("device")).unwrap_or_default();
+        let name = fs::read_to_string(dev.join("product_name")).ok()
+            .map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("{vendor} GPU ({})", device.trim()));
+        gpus.push(GpuInfo { name, vendor: vendor.to_owned(), vram_mb });
     }
 }
 
@@ -130,6 +183,14 @@ fn detect_gpus() -> Vec<GpuInfo> {
                 }
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    detect_linux_drm_gpus(&mut gpus);
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if gpus.is_empty() {
+        gpus.push(GpuInfo { name: "Apple Silicon GPU".into(), vendor: "Apple".into(), vram_mb: None });
     }
 
     // 2. On Windows, also inspect Win32_VideoController for AMD/Intel GPUs if none found yet
@@ -172,4 +233,17 @@ fn detect_gpus() -> Vec<GpuInfo> {
     }
 
     gpus
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+    #[test]
+    fn shared_memory_is_a_platform_hint_not_a_vram_limit() {
+        let amd = GpuInfo { name: "AMD GPU".into(), vendor: "AMD".into(), vram_mb: None };
+        assert!(likely_shared_memory("AMD Ryzen AI Max+ 392", &[amd.clone()], "linux", "x86_64"));
+        assert!(!likely_shared_memory("AMD Ryzen 5 2600", &[amd], "linux", "x86_64"));
+        assert!(likely_shared_memory("Apple", &[], "macos", "aarch64"));
+        assert!(!likely_shared_memory("Intel", &[], "macos", "x86_64"));
+    }
 }
