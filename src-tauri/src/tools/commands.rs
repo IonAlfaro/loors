@@ -1147,6 +1147,10 @@ mod broker_workspace {
         // only, not authorization to apply or undo the entire batch.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         group: Option<RecoveryGroup>,
+        // Source journal for an inverse performed by a batch. This link
+        // is persisted inside DPAPI, never accepted from the renderer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inverse_of: Option<String>,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1265,6 +1269,7 @@ mod broker_workspace {
                 replacement_identity: None,
                 replacement_directories: None,
                 group: None,
+                inverse_of: None,
             })
         }
 
@@ -1292,6 +1297,7 @@ mod broker_workspace {
                 replacement_identity: None,
                 replacement_directories: None,
                 group: None,
+                inverse_of: None,
             };
             record.original_state()?;
             Ok(record)
@@ -1369,6 +1375,12 @@ mod broker_workspace {
                 || self.project.len() > 131072
                 || self.original_base64.len() > MAX_FILE_BYTES.div_ceil(3) * 4 {
                 return Err(invalid());
+            }
+            if let Some(source) = &self.inverse_of {
+                if !recovery_filename(source) || self.group.is_some()
+                    || (!matches!(self.version, 7..=9) && !(self.version == 2 && self.original_absent)) {
+                    return Err(invalid());
+                }
             }
             if let Some(group) = &self.group {
                 group.validate()?;
@@ -1465,6 +1477,7 @@ mod broker_workspace {
         identity_bound: bool,
         has_original: bool,
         group: Option<RecoveryGroup>,
+        inverse_of: Option<String>,
     }
 
     #[derive(Debug, Default, serde::Serialize)]
@@ -1484,6 +1497,7 @@ mod broker_workspace {
         status: &'static str,
         current_sha256: Option<String>,
         restored_sha256: Option<String>,
+        inverse_record: Option<String>,
     }
 
     #[derive(Debug, PartialEq, Eq, serde::Serialize)]
@@ -1566,13 +1580,14 @@ mod broker_workspace {
             directory: PathBuf,
             remaining_bytes: u64,
             remaining_slots: usize,
+            pub(super) source_id: Option<String>,
         }
 
         impl BatchReservation {
             pub(super) fn begin(directory: &Path, lock: std::fs::File, bytes: u64, slots: usize) -> io::Result<Self> {
                 let directory = directory.canonicalize()?;
                 check_capacity(&directory, bytes, slots)?;
-                Ok(Self { _lock: lock, directory, remaining_bytes: bytes, remaining_slots: slots })
+                Ok(Self { _lock: lock, directory, remaining_bytes: bytes, remaining_slots: slots, source_id: None })
             }
 
             fn charge(&mut self, directory: &Path, bytes: u64, slots: usize) -> io::Result<()> {
@@ -1860,6 +1875,7 @@ mod broker_workspace {
             // before the original file can be mutated.
             let mut record = RecoveryRecord::new_verified_replacement(&root, proposal, &before, identity, directories)?;
             record.group = group.cloned();
+                    record.inverse_of = batch.as_ref().and_then(|b| b.source_id.clone());
             let journal_path = journal::persist_with_batch(&recovery, &record, batch)?;
             verify_handle(&file, &path, false)?;
 
@@ -2198,6 +2214,7 @@ mod broker_workspace {
                     // process wins CREATE_NEW, leave its file untouched.
                     let mut record = RecoveryRecord::new_lifecycle(&root, relative, None, Some(bytes))?;
                     record.group = group.cloned();
+                    record.inverse_of = batch.as_ref().and_then(|b| b.source_id.clone());
                     let reservation = journal::CreationReservation::begin_with_batch(&recovery, &record, batch)?;
                     let pending_path = reservation.pending.clone();
                     let mut file = if let Some(dacl) = protected_dacl {
@@ -2229,6 +2246,7 @@ mod broker_workspace {
                         let mut completed = RecoveryRecord::new_verified_creation(&root, relative, bytes,
                             recovery_file_identity(&file)?, directories.clone())?;
                         completed.group = group.cloned();
+                        completed.inverse_of = record.inverse_of.clone();
                         reservation.complete(&completed)
                     })();
                     let journal_path = match result {
@@ -2248,7 +2266,8 @@ mod broker_workspace {
                         if let Ok((_, _directory, pending, stored)) = open_recovery_record(&recovery, id, true) {
                             if stored.version == 2 && stored.original_absent
                                 && stored.project == record.project && stored.relative == record.relative
-                                && stored.replacement_sha256 == record.replacement_sha256 && stored.group == record.group {
+                                && stored.replacement_sha256 == record.replacement_sha256 && stored.group == record.group
+                                && stored.inverse_of == record.inverse_of {
                                 let _ = mark_deleted(&pending);
                             }
                         }
@@ -2294,6 +2313,7 @@ mod broker_workspace {
                     let mut record = RecoveryRecord::new_protected_deletion(&root, relative, &current,
                         recovery_times(&info)?, &security, protected_dacl, directories)?;
                     record.group = group.cloned();
+                    record.inverse_of = batch.as_ref().and_then(|b| b.source_id.clone());
                     let journal_path = journal::persist_with_batch(&recovery, &record, batch)?;
                     verify_handle(&file, &path, false)?;
                     verify_recovery_security(&file, &security)?;
@@ -2380,14 +2400,14 @@ mod broker_workspace {
                         entries.push(RecoveryEntry {
                             id: name.to_owned(), relative: Some(record.relative), status: "unverified",
                             operation: Some(operation), identity_bound, has_original: !record.original_absent,
-                            group: record.group,
+                            group: record.group, inverse_of: record.inverse_of,
                         });
                     }
                     Err(_) => {
                         inventory.unreadable += 1;
                         entries.push(RecoveryEntry {
                             id: name.to_owned(), relative: None, status: "unreadable",
-                            operation: None, identity_bound: false, has_original: false, group: None,
+                            operation: None, identity_bound: false, has_original: false, group: None, inverse_of: None,
                         });
                     }
                 }
@@ -2468,6 +2488,12 @@ mod broker_workspace {
                 plan.status = "incomplete_inventory";
                 return Ok(plan);
             }
+            let mut inverses: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+            for entry in &listing.entries {
+                if let Some(source) = &entry.inverse_of {
+                    inverses.entry(source.clone()).or_default().push(entry.id.clone());
+                }
+            }
             let mut entries: Vec<_> = listing.entries.into_iter()
                 .filter(|entry| entry.group.as_ref().is_some_and(|group| group.id == group_id))
                 .collect();
@@ -2498,25 +2524,80 @@ mod broker_workspace {
                 }
                 let inverse = if record.original_absent { "delete" }
                     else if record.replacement_absent { "create" } else { "replace" };
-                let status = match pin_recovery_directories(&root, &record) {
+                let mut status = match pin_recovery_directories(root, &record) {
                     Ok((pinned, parents, _)) => {
                         directory_handles.push(pinned);
                         directory_handles.extend(parents);
-                        inspect_recovery(&recovery, &entry.id, &root)?
+                        inspect_recovery(recovery, &entry.id, root)?
                     }
                     Err(_) => "needs_review",
                 };
-                if status != "replacement_present" { blocked = true; }
+                let mut inverse_record = None;
+                if let Some(ids) = inverses.get(&entry.id) {
+                    // Duplicate, provisional or inconsistent inverse
+                    // records are ambiguous; never replay their source.
+                    if ids.len() == 1 && status == "original_intact"
+                        && verify_completed_inverse(recovery, root, &entry.id, &record, &ids[0])? {
+                        status = "already_restored";
+                        inverse_record = Some(ids[0].clone());
+                        let (_, directory, journal, _) = open_recovery_record(recovery, &ids[0], false)?;
+                        journal_handles.push((directory, journal));
+                    } else { status = "needs_review"; }
+                }
+                if !matches!(status, "replacement_present" | "already_restored") { blocked = true; }
                 plan.steps.push(RecoveryBatchStep {
                     id: entry.id, relative: record.relative, ordinal: group.ordinal, inverse, status,
                     current_sha256: (!record.replacement_absent).then(|| hex::encode(record.replacement_sha256)),
                     restored_sha256: (!record.original_absent).then(|| hex::encode(record.original_sha256)),
+                    inverse_record,
                 });
                 journal_handles.push((directory_handle, journal_handle));
             }
             plan.status = if ordinals.len() != plan.proposed { "incomplete_group" }
-                else if blocked { "needs_review" } else { "ready_for_recheck" };
+                else if blocked { "needs_review" }
+                else if plan.steps.iter().all(|step| step.status == "already_restored") { "already_restored" }
+                else { "ready_for_recheck" };
             Ok(plan)
+        }
+
+        // Require a uniquely linked inverse with reversed endpoints,
+        // identical project/directory bindings and a verified live result.
+        // This establishes a safe skip, not proof of who performed a write.
+        fn verify_completed_inverse(recovery: &Path, root: &Path, source_id: &str,
+            source: &RecoveryRecord, inverse_id: &str) -> io::Result<bool> {
+            let (_, _directory, _journal, inverse) = open_recovery_record(recovery, inverse_id, false)?;
+            if inverse.inverse_of.as_deref() != Some(source_id) || inverse.group.is_some()
+                || !matches!((source.version, inverse.version), (7, 7) | (8, 9) | (9, 8))
+                || source.project != inverse.project || source.relative != inverse.relative
+                || source.replacement_directories != inverse.replacement_directories
+                || source.original_absent != inverse.replacement_absent
+                || source.replacement_absent != inverse.original_absent
+                || source.original_sha256 != inverse.replacement_sha256
+                || source.replacement_sha256 != inverse.original_sha256
+                || (source.version == 7 && source.replacement_identity != inverse.replacement_identity) {
+                return Ok(false);
+            }
+            if inspect_recovery(recovery, inverse_id, root)? != "replacement_present" {
+                return Ok(false);
+            }
+            if source.version == 9 {
+                let (_pinned, _parents, path) = pin_recovery_directories(root, source)?;
+                let file = open_checked(&path, false)?;
+                if recovery_file_identity(&file).ok() != inverse.created_identity { return Ok(false); }
+                let security = source.original_security.as_deref().ok_or_else(invalid)
+                    .and_then(decode_recovery_security)?;
+                if recovery_security(&file)? != security { return Ok(false); }
+                let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+                if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let actual = recovery_times(&info)?;
+                let expected = source.original_times.ok_or_else(invalid)?;
+                if actual.created != expected.created || actual.modified != expected.modified {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
         }
 
         // Trusted internal entry point only. Approval covers the exact
@@ -2566,6 +2647,16 @@ mod broker_workspace {
                 let (pinned, parents, path) = pin_recovery_directories(&root, &record)?;
                 directories.push(pinned);
                 directories.extend(parents);
+                if step.status == "already_restored" {
+                    let inverse_id = step.inverse_record.as_deref().ok_or_else(invalid)?;
+                    let (_, inverse_dir, inverse_file, _) = open_recovery_record(&recovery, inverse_id, false)?;
+                    if !verify_completed_inverse(&recovery, &root, &step.id, &record, inverse_id)? {
+                        return Ok(RecoveryBatchResult { status: "plan_changed", steps: Vec::new() });
+                    }
+                    journals.push((inverse_dir, inverse_file));
+                    journals.push((directory_handle, journal_handle));
+                    continue;
+                }
                 let allowance = if inverse == "create" {
                     slots += 2;
                     2 * 1024 * 1024
@@ -2595,7 +2686,9 @@ mod broker_workspace {
             let mut stopped = false;
             let mut restored = 0usize;
             for step in &mut steps {
+                if step.status == "already_restored" { restored += 1; continue; }
                 if stopped { step.status = "not_attempted"; continue; }
+                reservation.source_id = Some(step.id.clone());
                 let expected_path = root.join(&step.relative);
                 let result = restore_any_reserved(&recovery, &step.id, &root,
                     |path, operation, before, after| {
@@ -3758,6 +3851,18 @@ mod broker_workspace {
             assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"new");
             assert!(originals.iter().all(|path| path.exists()));
             assert_eq!(list_recovery(&recovery).entries.len(), 4);
+            let plan = preflight_batch(&recovery, &group.id, &root).unwrap();
+            assert_eq!(plan.status, "ready_for_recheck");
+            assert_eq!(plan.steps[0].status, "already_restored");
+            let resumed = execute_batch(&recovery, &group.id, &root, |_| true).unwrap();
+            assert_eq!(resumed.status, "restored");
+            assert_eq!(resumed.steps[0].status, "already_restored");
+            assert!(names.iter().all(|name| std::fs::read(root.join(name)).unwrap() == b"old"));
+            assert_eq!(list_recovery(&recovery).entries.len(), 6);
+            assert_eq!(preflight_batch(&recovery, &group.id, &root).unwrap().status, "already_restored");
+            // A later edit invalidates the previously completed step.
+            std::fs::write(root.join("c.txt"), b"user").unwrap();
+            assert_eq!(preflight_batch(&recovery, &group.id, &root).unwrap().status, "needs_review");
         }
 
         #[cfg(windows)]
@@ -3798,6 +3903,7 @@ mod broker_workspace {
             assert!(!b.exists());
             assert!(first.exists() && second.exists());
             assert_eq!(list_recovery(&recovery).entries.len(), 4);
+            assert_eq!(preflight_batch(&recovery, &group.id, &root).unwrap().status, "already_restored");
         }
 
         #[cfg(windows)]
