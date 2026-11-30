@@ -739,6 +739,8 @@ async fn architect_chat(
         );
     }
 
+    let turn = architect_state.start_guard();
+    let cancel = &turn.cancel;
     let (port, has_mmproj, cloud_model_opt, _runtime_lease) = if is_cloud {
         let model_short = inference::cloud::parse_cloud_model(&model_path)
             .map(|(p, m)| format!("{p}/{m}"))
@@ -758,14 +760,7 @@ async fn architect_chat(
                 "No hay runtime llama.cpp instalado. Descárgalo primero en Runtime.".to_string()
             })?;
 
-        let raw_ctx = context_size.unwrap_or(0);
-        let effective_ctx = if raw_ctx == 0 {
-            inference::compute_auto_context_size(&model_path)
-        } else {
-            raw_ctx
-        };
-
-        let model_short = Path::new(&model_path)
+         let model_short = Path::new(&model_path)
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or(&model_path)
@@ -774,12 +769,13 @@ async fn architect_chat(
         let (load_cfg, _profile) = inference::resolve_load_config_with_profile(
             rt.binary_path,
             &model_path,
-            Some(effective_ctx),
+            context_size,
             None,
         );
+        let effective_ctx = load_cfg.context_size;
 
         let has_mmproj = load_cfg.mmproj_path.is_some();
-        let lease = engine.llama.lease_for_request(load_cfg, None).await?;
+        let lease = engine.llama.lease_for_request(load_cfg, Some(cancel)).await?;
         let port = lease.port;
 
         let _ = app.emit(
@@ -793,7 +789,6 @@ async fn architect_chat(
         (port, has_mmproj, None, Some(lease))
     };
 
-    let cancel = architect_state.start_turn();
     let app_stream = app.clone();
     let res = run_architect_chat(
         &engine.llama,
@@ -803,13 +798,12 @@ async fn architect_chat(
         reasoning_effort,
         messages,
         current_graph_json,
-        Some(&cancel),
+        Some(cancel),
         move |ev| {
             let _ = app_stream.emit("loors://architect-event", ev);
         },
     )
     .await;
-    architect_state.clear_turn();
     res
 }
 
