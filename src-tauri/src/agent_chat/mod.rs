@@ -3269,12 +3269,20 @@ where
             .and_then(|v| v.as_array())
             .cloned()
             .unwrap_or_default();
-        if tasks.is_empty() {
+        if tasks.is_empty() || tasks.len() > 4 {
             record.status = "error".to_string();
-            return "spawn_parallel_subagents requires at least one task.".to_string();
+            return "spawn_parallel_subagents requires between one and four tasks; no tasks started.".to_string();
+        }
+        if tasks.iter().any(|item| item.get("task").and_then(Value::as_str).is_none_or(|task| task.trim().is_empty())) {
+            record.status = "error".to_string();
+            return "Every parallel subagent requires a non-empty task; no tasks started.".into();
+        }
+        if cancel.load(Ordering::Acquire) {
+            record.status = "cancelled".into();
+            return "Parallel subagents cancelled before dispatch.".into();
         }
         let mut futs = Vec::new();
-        for item in tasks.into_iter().take(4) {
+        for item in tasks {
             let role = item
                 .get("role")
                 .and_then(|v| v.as_str())
@@ -3312,6 +3320,7 @@ where
             });
         }
         let reports = futures_util::future::join_all(futs).await;
+        if cancel.load(Ordering::Acquire) { record.status = "cancelled".into(); }
         return reports.join("\n\n---\n\n");
     }
 
