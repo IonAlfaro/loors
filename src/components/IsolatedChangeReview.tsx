@@ -10,6 +10,9 @@ type Review = {
   after_bytes: number;
   before_sha256: string;
   after_sha256: string;
+  operation: "create" | "replace" | "delete";
+  before_absent: boolean;
+  after_absent: boolean;
   reviewable: boolean;
 };
 
@@ -31,15 +34,28 @@ function parseReview(raw: unknown, item: Item): Review {
   if (!raw || typeof raw !== "object") throw Error("Invalid review");
   const v = raw as Record<string, unknown>;
   if (v.relative !== item.relative || typeof v.reviewable !== "boolean" ||
-      typeof v.before_sha256 !== "string" || !hash.test(v.before_sha256) ||
-      typeof v.after_sha256 !== "string" || !hash.test(v.after_sha256)) throw Error("Invalid review");
+      typeof v.before_absent !== "boolean" || typeof v.after_absent !== "boolean") throw Error("Invalid review");
+  if (!((v.operation === "create" && v.before_absent && !v.after_absent) ||
+        (v.operation === "delete" && !v.before_absent && v.after_absent) ||
+        (v.operation === "replace" && !v.before_absent && !v.after_absent))) throw Error("Invalid operation");
+  for (const [absent, content, size, digest] of [
+    [v.before_absent, v.before, v.before_bytes, v.before_sha256],
+    [v.after_absent, v.after, v.after_bytes, v.after_sha256],
+  ]) {
+    if (absent ? (content !== null || size !== 0 || digest !== "") :
+        (typeof digest !== "string" || !hash.test(digest))) throw Error("Invalid file state");
+  }
   for (const n of [v.before_bytes, v.after_bytes]) {
     if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0 || n > 4 * 1024 * 1024) throw Error("Invalid size");
   }
   for (const t of [v.before, v.after]) {
     if (t !== null && (typeof t !== "string" || t.length > 65536)) throw Error("Invalid review text");
   }
-  if (v.reviewable !== (typeof v.before === "string" && typeof v.after === "string")) throw Error("Invalid review state");
+  if (v.reviewable !== ((v.before_absent || typeof v.before === "string") &&
+      (v.after_absent || typeof v.after === "string"))) throw Error("Invalid review state");
+  const encoder = new TextEncoder();
+  if ((typeof v.before === "string" && encoder.encode(v.before).length !== v.before_bytes) ||
+      (typeof v.after === "string" && encoder.encode(v.after).length !== v.after_bytes)) throw Error("Invalid text size");
   return v as Review;
 }
 
@@ -53,6 +69,13 @@ function FileTextView({ value, label }: { value: string; label: string }) {
       (i + 1).toString().padStart(6) + " | " + line.replace(/\\/g, "\\\\").replace(/\r/g, "\\r").replace(/\t/g, "\\t") +
       (i < lines.length - 1 ? "\\n" : " [EOF]")
     ).join("\n")}</pre>
+  </section>;
+}
+
+function AbsentFileView({ label, spanish }: { label: string; spanish: boolean }) {
+  return <section className="isolated-review-text">
+    <strong>{label}</strong>
+    <p>{spanish ? "El archivo no existe." : "File does not exist."}</p>
   </section>;
 }
 
@@ -148,20 +171,30 @@ export function IsolatedChangeReview({ sessionId, running, awaitingReview, spani
     {selected && <div>
       <strong>{selected.relative}</strong>
       {review && <>
+        <p><strong>{review.operation === "create" ? (spanish ? "Crear archivo" : "Create file")
+          : review.operation === "delete" ? (spanish ? "Eliminar archivo" : "Delete file")
+          : (spanish ? "Modificar archivo" : "Modify file")}</strong></p>
         <div className="isolated-review-hashes">
-          <div>Original: {review.before_bytes} B <code>{review.before_sha256}</code></div>
-          <div>{spanish ? "Nuevo" : "Replacement"}: {review.after_bytes} B <code>{review.after_sha256}</code></div>
+          <div>Original: {review.before_absent ? (spanish ? "Ausente" : "Absent") :
+            <>{review.before_bytes} B <code>{review.before_sha256}</code></>}</div>
+          <div>{spanish ? "Resultado" : "Result"}: {review.after_absent ? (spanish ? "Ausente" : "Absent") :
+            <>{review.after_bytes} B <code>{review.after_sha256}</code></>}</div>
         </div>
-        {review.reviewable && review.before !== null && review.after !== null
+        {review.reviewable
           ? <div className="isolated-review-columns">
-              <FileTextView value={review.before} label={spanish ? "Antes" : "Before"} />
-              <FileTextView value={review.after} label={spanish ? "Después" : "After"} />
+              {review.before_absent ? <AbsentFileView label={spanish ? "Antes" : "Before"} spanish={spanish} /> :
+                <FileTextView value={review.before ?? ""} label={spanish ? "Antes" : "Before"} />}
+              {review.after_absent ? <AbsentFileView label={spanish ? "Después" : "After"} spanish={spanish} /> :
+                <FileTextView value={review.after ?? ""} label={spanish ? "Después" : "After"} />}
             </div>
           : <p>{spanish ? "No se puede revisar todo el contenido de forma segura. Solo se permite rechazar." : "Full safe text review is unavailable. Only rejection is allowed."}</p>}
       </>}
       <div className="permission-actions">
         <button type="button" className="btn-primary" disabled={busy || !review?.reviewable}
-          onClick={() => void decide(true)}>{spanish ? "Aplicar con confirmación" : "Apply with confirmation"}</button>
+          onClick={() => void decide(true)}>{review?.operation === "delete"
+            ? (spanish ? "Eliminar con confirmación" : "Delete with confirmation")
+            : review?.operation === "create" ? (spanish ? "Crear con confirmación" : "Create with confirmation")
+            : (spanish ? "Aplicar con confirmación" : "Apply with confirmation")}</button>
         <button type="button" className="btn-secondary" disabled={busy} onClick={() => void decide(false)}>
           {spanish ? "Rechazar" : "Reject"}</button>
       </div>
