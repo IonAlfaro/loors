@@ -247,6 +247,7 @@ async fn download_hf_model(
         .map_err(|_| "No se puede descargar mientras se elimina un modelo.".to_string())?;
     let cancel = downloads.register(&repo_id, &filename)?;
     let app_for_cb = app.clone();
+    let cancel_for_result = cancel.clone();
     let res = do_download_hf_model_cancellable(&repo_id, &filename, cancel, move |progress| {
         if let Some(mgr) = app_for_cb.try_state::<ModelDownloadManager>() {
             mgr.update(&progress);
@@ -254,6 +255,25 @@ async fn download_hf_model(
         let _ = app_for_cb.emit("loors://model-download", progress);
     })
     .await;
+    if let Err(message) = &res {
+        if let Some(mut latest) = downloads.list_active().into_iter().find(|ev|
+            ModelDownloadManager::key(&ev.repo_id, &ev.filename) ==
+                ModelDownloadManager::key(&repo_id, &filename))
+        {
+            if latest.stage != "error" && latest.stage != "cancelled" {
+                latest.stage = if cancel_for_result.load(std::sync::atomic::Ordering::SeqCst) {
+                    "cancelled".into()
+                } else {
+                    "error".into()
+                };
+                latest.message = message.clone();
+                latest.speed_bps = None;
+                latest.saved_path = None;
+                downloads.update(&latest);
+                let _ = app.emit("loors://model-download", latest);
+            }
+        }
+    }
     downloads.finish(&repo_id, &filename);
     res
 }
