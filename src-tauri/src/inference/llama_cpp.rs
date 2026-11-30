@@ -893,6 +893,25 @@ impl LlamaCppManager {
         // Capability discovery is read-only and can be cancelled before the old
         // runtime is disturbed.
         let capabilities = wait_or_cancel(runtime_capabilities(&config.binary_path), cancel).await?;
+        // Advisory only: native fitting remains responsible for placement.
+        // Skip recovery attempts and explicit GPU configurations.
+        if allow_mtp && config.gpu_layers == super::GPU_LAYERS_AUTO && cpu_moe_retry == MoeOffload::None {
+            let path = std::path::PathBuf::from(&model_file);
+            let pressure = wait_or_cancel(async move {
+                tokio::task::spawn_blocking(move || {
+                    let bytes = super::gguf_metadata::model_file_storage_bytes(&path)?;
+                    let hardware = crate::hardware::detect_hardware_profile();
+                    let available = initial_available_memory_mb(
+                        hardware.shared_memory_likely, hardware.gpus.len(),
+                        hardware.available_ram_mb, hardware.largest_free_vram_mb)?;
+                    initial_storage_pressure(bytes, available)
+                }).await.ok().flatten()
+            }, cancel).await?;
+            if pressure == Some(true) {
+                emit_load_progress("starting", &short_model_name(&config.model_path), Some(5),
+                    "Model storage approaches available memory. Automatic placement may be needed.");
+            }
+        }
         let shared_context = slots == Some(0) && capabilities.unified_context;
         let gpu_args = gpu_args_for_placement(config.gpu_layers, &capabilities, cpu_moe_retry)?;
         let moe_args = if cpu_moe_retry == MoeOffload::None {
