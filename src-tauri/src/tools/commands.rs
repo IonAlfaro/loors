@@ -699,6 +699,165 @@ impl Drop for ProcessGroupGuard {
     }
 }
 
+// Stage only byte buffers explicitly approved by the trusted parent. Never
+// enumerate a real project or open a caller-supplied source path here.
+// This is a conservative initial policy, not a general secret detector.
+#[cfg(any(windows, test))]
+#[allow(dead_code)]
+mod broker_workspace {
+    use std::collections::HashSet;
+    use std::io::{self, Write};
+    use std::path::Path;
+
+    const MAX_FILES: usize = 256;
+    const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
+    const MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+
+    pub(super) struct ApprovedFile<'a> {
+        pub(super) relative: &'a str,
+        pub(super) bytes: &'a [u8],
+    }
+
+    fn invalid() -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidInput, "Invalid staged workspace manifest")
+    }
+
+    fn validate_path(path: &str) -> io::Result<String> {
+        if path.is_empty() || path.len() > 240 { return Err(invalid()); }
+        let mut depth = 0;
+        for component in path.split('/') {
+            depth += 1;
+            if depth > 16 || component.is_empty() || component.len() > 100
+                || component.starts_with('.') || component.ends_with('.')
+                || !component.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            {
+                return Err(invalid());
+            }
+            let lower = component.to_ascii_lowercase();
+            let stem = lower.split('.').next().unwrap_or("");
+            if matches!(stem, "con" | "prn" | "aux" | "nul" | "com0" | "com1" | "com2" | "com3"
+                | "com4" | "com5" | "com6" | "com7" | "com8" | "com9" | "lpt0" | "lpt1" | "lpt2"
+                | "lpt3" | "lpt4" | "lpt5" | "lpt6" | "lpt7" | "lpt8" | "lpt9"
+                | "credentials" | "secrets" | "id_rsa" | "id_ed25519")
+                || [".pem", ".key", ".pfx", ".p12", ".kdbx"].iter().any(|suffix| lower.ends_with(*suffix))
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(path.to_ascii_lowercase())
+    }
+
+    fn validate(files: &[ApprovedFile<'_>]) -> io::Result<()> {
+        if files.len() > MAX_FILES { return Err(invalid()); }
+        let mut total = 0usize;
+        let mut names = HashSet::new();
+        for file in files {
+            if file.bytes.len() > MAX_FILE_BYTES { return Err(invalid()); }
+            total = total.checked_add(file.bytes.len()).ok_or_else(invalid)?;
+            if total > MAX_TOTAL_BYTES || !names.insert(validate_path(file.relative)?) {
+                return Err(invalid());
+            }
+        }
+        for name in &names {
+            let mut prefix = name.as_str();
+            while let Some((parent, _)) = prefix.rsplit_once('/') {
+                if names.contains(parent) { return Err(invalid()); }
+                prefix = parent;
+            }
+        }
+        Ok(())
+    }
+
+    fn plain_directory(path: &Path) -> io::Result<()> {
+        let meta = std::fs::symlink_metadata(path)?;
+        if !meta.is_dir() || meta.file_type().is_symlink() { return Err(invalid()); }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 { return Err(invalid()); }
+        }
+        Ok(())
+    }
+
+    // The root must be a fresh, private, OS-provisioned directory owned by
+    // this launch, before any sandbox child starts. Do not use this routine
+    // on a live or attacker-writable directory.
+    pub(super) fn stage(root: &Path, files: &[ApprovedFile<'_>]) -> io::Result<()> {
+        validate(files)?;
+        plain_directory(root)?;
+        if std::fs::read_dir(root)?.next().is_some() { return Err(invalid()); }
+        for file in files {
+            let mut components = file.relative.split('/').peekable();
+            let mut target = root.to_path_buf();
+            while let Some(component) = components.next() {
+                target.push(component);
+                if components.peek().is_some() {
+                    match std::fs::create_dir(&target) {
+                        Ok(()) => (),
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+                        Err(error) => return Err(error),
+                    }
+                    plain_directory(&target)?;
+                } else {
+                    // Never overwrite or follow a pre-existing target.
+                    let mut output = std::fs::OpenOptions::new()
+                        .write(true).create_new(true).open(&target)?;
+                    output.write_all(file.bytes)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn rejects_unsafe_or_ambiguous_windows_paths() {
+            for path in ["", "/src/a", "../a", "src/../a", "C:/a", "a:b", "src\\a",
+                "src//a", "a.", "a ", "NUL.txt", "COM1.rs", "LPT9", ".git/config",
+                ".env.production", "secrets/token", "id_rsa", "cert.PEM", "src/é.rs"] {
+                assert!(validate_path(path).is_err(), "{path}");
+            }
+            assert_eq!(validate_path("src/Main.rs").unwrap(), "src/main.rs");
+            for paths in [["src/A.rs", "SRC/a.rs"], ["src", "src/a.rs"]] {
+                let files = paths.map(|relative| ApprovedFile { relative, bytes: b"x" });
+                assert!(validate(&files).is_err());
+            }
+        }
+
+        #[test]
+        fn validates_limits_before_creating_files() {
+            let dir = tempfile::tempdir().unwrap();
+            let oversized = vec![0; MAX_FILE_BYTES + 1];
+            let files = [
+                ApprovedFile { relative: "valid.rs", bytes: b"safe" },
+                ApprovedFile { relative: "large.bin", bytes: &oversized },
+            ];
+            assert!(stage(dir.path(), &files).is_err());
+            assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+            let maximum = vec![0; MAX_FILE_BYTES];
+            let names = ["a", "b", "c", "d", "e"];
+            let files = names.map(|relative| ApprovedFile { relative, bytes: &maximum });
+            assert!(validate(&files).is_err());
+        }
+
+        #[test]
+        fn stages_only_approved_bytes_and_never_reuses_directory() {
+            let dir = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let original = outside.path().join("main.rs");
+            std::fs::write(&original, b"original").unwrap();
+            let files = [ApprovedFile { relative: "src/main.rs", bytes: b"approved" }];
+            stage(dir.path(), &files).unwrap();
+            assert_eq!(std::fs::read(dir.path().join("src/main.rs")).unwrap(), b"approved");
+            assert_eq!(std::fs::read(&original).unwrap(), b"original");
+            assert!(stage(dir.path(), &files).is_err());
+        }
+    }
+}
+
 // Native AppContainer building blocks. Do not select this backend until
 // workspace ACL provisioning, stdio isolation and process lifecycle are
 // validated end-to-end and all concurrent process launch paths are audited.
@@ -1049,8 +1208,19 @@ mod windows_appcontainer {
         }
 
         pub(super) fn launch_in_private_workspace(executable: &std::path::Path, command_line: &str) -> io::Result<Self> {
+            Self::launch_with_staged_files(executable, command_line, &[])
+        }
+
+        // No real project ACL changes. Failure to stage any approved input
+        // aborts the launch and lets Profile clean up the private directory.
+        pub(super) fn launch_with_staged_files(
+            executable: &std::path::Path,
+            command_line: &str,
+            files: &[super::broker_workspace::ApprovedFile<'_>],
+        ) -> io::Result<Self> {
             let profile = Profile::create()?;
             let workspace = profile.private_workspace()?;
+            super::broker_workspace::stage(&workspace, files)?;
             Self::launch_with_profile(profile, executable, command_line, &workspace, Some(workspace.clone()))
         }
 
