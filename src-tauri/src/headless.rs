@@ -540,7 +540,7 @@ pub async fn dispatch_rpc(
                 .map_err(|e| format!("Model loaded, but profile was not saved: {e}"))?;
             Ok(json!(null))
         }
-        "get_cloud_providers" => Ok(json!(inference::cloud::load_cloud_providers())),
+        "get_cloud_providers" => Ok(json!(inference::cloud::cloud_providers_for_ui())),
         "save_cloud_providers" => {
             let providers: Vec<inference::cloud::CloudProviderConfig> = serde_json::from_value(
                 args.get("providers").cloned().unwrap_or(json!([])),

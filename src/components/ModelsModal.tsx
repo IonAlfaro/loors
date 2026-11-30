@@ -60,6 +60,8 @@ interface ModelsModalProps {
   onNotice: (msg: string) => void;
 }
 
+const STORED_API_KEY = "__LOORS_STORED_API_KEY__";
+
 const DEFAULT_CLOUD_PROVIDERS: CloudProviderConfig[] = [
   {
     id: "openai",
@@ -956,10 +958,12 @@ export function ModelsModal({
                                 <KeyRound size={13} className="cloud-key-icon" />
                                 <input
                                   type={showKeyIds[prov.id] ? "text" : "password"}
-                                  value={prov.apiKey}
+                                  value={prov.apiKey === STORED_API_KEY ? "" : prov.apiKey}
                                   onChange={(e) => updateProvider(idx, { apiKey: e.target.value })}
                                   placeholder={
-                                    isLocalApi
+                                    prov.apiKey === STORED_API_KEY
+                                      ? (locale === "es" ? "Clave guardada — escribe para reemplazar" : "Stored key — type to replace")
+                                      : isLocalApi
                                       ? locale === "es"
                                         ? "Opcional — Bearer token o ${ENV_VAR}"
                                         : "Optional — Bearer token or ${ENV_VAR}"
@@ -977,6 +981,14 @@ export function ModelsModal({
                                 >
                                   {showKeyIds[prov.id] ? <EyeOff size={13} /> : <Eye size={13} />}
                                 </button>
+                                {prov.apiKey === STORED_API_KEY && (
+                                  <button type="button" className="cloud-eye-btn"
+                                    title={locale === "es" ? "Eliminar clave guardada" : "Remove stored key"}
+                                    aria-label={locale === "es" ? "Eliminar clave guardada" : "Remove stored key"}
+                                    onClick={() => updateProvider(idx, { apiKey: "" })}>
+                                    <Trash2 size={13} />
+                                  </button>
+                                )}
                               </div>
                             </label>
 

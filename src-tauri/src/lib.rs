@@ -694,7 +694,7 @@ async fn install_app_update(
 
 #[tauri::command]
 fn get_cloud_providers() -> Vec<inference::cloud::CloudProviderConfig> {
-    inference::cloud::load_cloud_providers()
+    inference::cloud::cloud_providers_for_ui()
 }
 
 #[tauri::command]

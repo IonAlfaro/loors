@@ -241,8 +241,53 @@ pub fn load_cloud_providers_from(path: &Path) -> Vec<CloudProviderConfig> {
     default_providers()
 }
 
+// This marker represents an unchanged stored credential, never the key itself.
+const STORED_API_KEY: &str = "__LOORS_STORED_API_KEY__";
+
+pub fn cloud_providers_for_ui() -> Vec<CloudProviderConfig> {
+    let mut providers = load_cloud_providers();
+    for provider in &mut providers {
+        if !provider.api_key.trim().is_empty() {
+            provider.api_key = STORED_API_KEY.to_owned();
+        }
+    }
+    providers
+}
+
+fn resolve_stored_credential(
+    provider: &CloudProviderConfig, stored: &[CloudProviderConfig],
+) -> Result<CloudProviderConfig, String> {
+    let mut resolved = provider.clone();
+    if provider.api_key != STORED_API_KEY { return Ok(resolved); }
+    let existing = stored.iter().find(|p| p.id == provider.id)
+        .ok_or("Stored provider credential is no longer available")?;
+    // A masked key must never be reused at a different endpoint or with a
+    // different provider protocol, even if the ID is unchanged.
+    if existing.kind != provider.kind ||
+        validate_provider_url(&existing.base_url)? != validate_provider_url(&provider.base_url)? {
+        return Err("Provider endpoint changed; enter the API key again".into());
+    }
+    if existing.api_key.trim().is_empty() || existing.api_key == STORED_API_KEY {
+        return Err("Stored provider credential is no longer available".into());
+    }
+    resolved.api_key = existing.api_key.clone();
+    Ok(resolved)
+}
+
 pub fn save_cloud_providers(providers: &[CloudProviderConfig]) -> Result<(), String> {
-    save_cloud_providers_to(&providers_config_path(), providers)
+    let path = providers_config_path();
+    let stored = if providers.iter().any(|p| p.api_key == STORED_API_KEY) {
+        let raw = read_provider_config(&path).map_err(|e| format!("Cannot read stored provider credentials: {e}"))?;
+        serde_json::from_str::<Vec<CloudProviderConfig>>(&raw)
+            .map_err(|_| "Invalid stored provider configuration")?
+    } else { Vec::new() };
+    let mut ids = std::collections::HashSet::new();
+    let mut resolved = Vec::with_capacity(providers.len());
+    for provider in providers {
+        if !ids.insert(provider.id.as_str()) { return Err("Duplicate provider ID".into()); }
+        resolved.push(resolve_stored_credential(provider, &stored)?);
+    }
+    save_cloud_providers_to(&path, &resolved)
 }
 
 pub fn save_cloud_providers_to(
@@ -360,6 +405,15 @@ fn provider_client(base_url: &str) -> Result<reqwest::ClientBuilder, String> {
 }
 
 pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec<String>, String> {
+    let resolved;
+    let provider = if provider.api_key == STORED_API_KEY {
+        let raw = read_provider_config(&providers_config_path())
+            .map_err(|e| format!("Cannot read stored provider credentials: {e}"))?;
+        let stored: Vec<CloudProviderConfig> = serde_json::from_str(&raw)
+            .map_err(|_| "Invalid stored provider configuration")?;
+        resolved = resolve_stored_credential(provider, &stored)?;
+        &resolved
+    } else { provider };
     let base_url = provider.base_url.trim().trim_end_matches('/');
     if base_url.is_empty() {
         return Err(format!(
@@ -1226,6 +1280,25 @@ mod tests {
             Some(("ollama".to_string(), "qwen2.5-coder:14b".to_string()))
         );
         assert_eq!(parse_cloud_model("cloud::openai"), None);
+    }
+
+    #[test]
+    fn masked_credentials_cannot_be_transferred_to_another_endpoint() {
+        let mut saved = default_providers().remove(0);
+        saved.api_key = "private-test-key".into();
+        let mut submitted = saved.clone();
+        submitted.api_key = STORED_API_KEY.into();
+        submitted.models.push("new-model".into());
+        let resolved = resolve_stored_credential(&submitted, &[saved.clone()]).unwrap();
+        assert_eq!(resolved.api_key, saved.api_key);
+        assert_eq!(resolved.models, submitted.models);
+        submitted.base_url = "https://different.example/v1".into();
+        assert!(resolve_stored_credential(&submitted, &[saved.clone()]).is_err());
+        submitted.base_url = saved.base_url.clone();
+        submitted.kind = "anthropic".into();
+        assert!(resolve_stored_credential(&submitted, &[saved.clone()]).is_err());
+        submitted.api_key.clear();
+        assert!(resolve_stored_credential(&submitted, &[saved]).unwrap().api_key.is_empty());
     }
 
     #[test]
