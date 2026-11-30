@@ -867,7 +867,7 @@ mod broker_workspace {
     mod source {
         use super::*;
         use std::fs::{File, OpenOptions};
-        use std::io::Read;
+        use std::io::{Read, Seek, SeekFrom};
         use std::os::windows::ffi::OsStringExt;
         use std::os::windows::fs::OpenOptionsExt;
         use std::os::windows::io::AsRawHandle;
@@ -894,6 +894,11 @@ mod broker_workspace {
             let file = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ)
                 .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | if directory { FILE_FLAG_BACKUP_SEMANTICS } else { 0 })
                 .open(path)?;
+            verify_handle(&file, path, directory)?;
+            Ok(file)
+        }
+
+        fn verify_handle(file: &File, path: &Path, directory: bool) -> io::Result<()> {
             let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
             if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
                 return Err(io::Error::last_os_error());
@@ -906,10 +911,73 @@ mod broker_workspace {
             }
             // Compare the opened object, not a second path lookup. Exact
             // spelling is intentionally conservative on case-sensitive NTFS.
-            if final_path(&file)?.as_os_str() != path.as_os_str() {
+            if final_path(file)?.as_os_str() != path.as_os_str() {
                 return Err(invalid());
             }
-            Ok(file)
+            Ok(())
+        }
+
+        // Internal primitive only. The caller must obtain explicit approval
+        // for this exact replacement. Never expose it as a sandbox operation.
+        // In-place writes preserve the verified handle and prevent a
+        // check/rename race, but are NOT crash-atomic. Keep disabled until
+        // persistent recovery and the approval workflow are implemented.
+        pub(in super::super) fn apply_approved_replacement(
+            trusted_project: &Path,
+            original: &ApprovedSnapshot,
+            proposal: &ProposedReplacement,
+        ) -> io::Result<()> {
+            verify_originals(std::slice::from_ref(proposal), original)?;
+            let root = super::super::authorize_workspace(trusted_project)
+                .map_err(|_| invalid())?;
+            super::super::check_workspace_containment(&root, &root)
+                .map_err(|_| invalid())?;
+            if !matches!(root.components().next(),
+                Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_))) {
+                return Err(invalid());
+            }
+            let _root = open_checked(&root, true)?;
+            let mut path = root.clone();
+            let mut parents = Vec::new();
+            let mut parts = proposal.relative.split('/').peekable();
+            while let Some(part) = parts.next() {
+                path.push(part);
+                if parts.peek().is_some() {
+                    parents.push(open_checked(&path, true)?);
+                }
+            }
+
+            // Do not truncate on open. Hold a single non-sharing handle
+            // throughout verification, writing, syncing and any rollback.
+            let mut file = OpenOptions::new().read(true).write(true)
+                .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&path)?;
+            verify_handle(&file, &path, false)?;
+            if file.metadata()?.len() > MAX_FILE_BYTES as u64 { return Err(invalid()); }
+            let mut before = Vec::new();
+            (&mut file).take((MAX_FILE_BYTES + 1) as u64).read_to_end(&mut before)?;
+            if before.len() > MAX_FILE_BYTES { return Err(invalid()); }
+            if digest(&before) != proposal.original_sha256 {
+                return Err(io::Error::other("Original project file changed since approval"));
+            }
+            // Revalidate the live handle just before mutating it.
+            verify_handle(&file, &path, false)?;
+            if before == proposal.replacement { return Ok(()); }
+
+            fn write_bytes(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+                file.seek(SeekFrom::Start(0))?;
+                file.write_all(bytes)?;
+                file.set_len(bytes.len() as u64)?;
+                file.sync_all()
+            }
+
+            if let Err(error) = write_bytes(&mut file, &proposal.replacement) {
+                if write_bytes(&mut file, &before).is_err() {
+                    return Err(io::Error::other("Project write and rollback failed; manual recovery required"));
+                }
+                return Err(error);
+            }
+            Ok(())
         }
 
         pub(in super::super) fn read_approved(
@@ -976,7 +1044,7 @@ mod broker_workspace {
     }
 
     #[cfg(windows)]
-    pub(super) use source::{read_approved, read_verified_root};
+    pub(super) use source::{apply_approved_replacement, read_approved, read_verified_root};
 
     // The root must be a fresh, private, OS-provisioned directory owned by
     // this launch, before any sandbox child starts. Do not use this routine
@@ -1076,6 +1144,51 @@ mod broker_workspace {
             symlink_dir(&outside, root.join("linked")).unwrap();
             assert!(read_approved(&root, &["alias.txt"]).is_err());
             assert!(read_approved(&root, &["linked/input.txt"]).is_err());
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn replacement_rechecks_live_content_and_preserves_unapproved_files() {
+            let outer = tempfile::tempdir().unwrap();
+            let root = outer.path().join("project");
+            std::fs::create_dir(&root).unwrap();
+            let path = root.join("a.txt");
+            let other = root.join("b.txt");
+            std::fs::write(&path, b"original-long").unwrap();
+            std::fs::write(&other, b"unapproved").unwrap();
+            let before = read_approved(&root, &["a.txt"]).unwrap();
+            let after = ApprovedSnapshot { files: vec![("a.txt".into(), b"new".to_vec())] };
+            let mut changes = propose(&before, after).unwrap();
+            let proposal = changes.pop().unwrap();
+
+            std::fs::write(&path, b"user edit").unwrap();
+            assert!(apply_approved_replacement(&root, &before, &proposal).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), b"user edit");
+            std::fs::write(&path, b"original-long").unwrap();
+            apply_approved_replacement(&root, &before, &proposal).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), b"new");
+            assert_eq!(std::fs::read(&other).unwrap(), b"unapproved");
+            assert!(apply_approved_replacement(&root, &before, &proposal).is_err());
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn replacement_refuses_existing_handles_and_hard_links() {
+            let outer = tempfile::tempdir().unwrap();
+            let root = outer.path().join("project");
+            std::fs::create_dir(&root).unwrap();
+            let path = root.join("a.txt");
+            std::fs::write(&path, b"old").unwrap();
+            let before = read_approved(&root, &["a.txt"]).unwrap();
+            let after = ApprovedSnapshot { files: vec![("a.txt".into(), b"new".to_vec())] };
+            let changes = propose(&before, after).unwrap();
+            let held = std::fs::File::open(&path).unwrap();
+            assert!(apply_approved_replacement(&root, &before, &changes[0]).is_err());
+            drop(held);
+            let alias = outer.path().join("alias.txt");
+            std::fs::hard_link(&path, &alias).unwrap();
+            assert!(apply_approved_replacement(&root, &before, &changes[0]).is_err());
+            assert_eq!(std::fs::read(&alias).unwrap(), b"old");
         }
 
         #[test]
