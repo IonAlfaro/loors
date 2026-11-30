@@ -345,7 +345,6 @@ fn complete_gguf_groups(files: Vec<HfGgufFile>) -> Vec<Vec<HfGgufFile>> {
     let mut groups = HashMap::<(String, u32), Vec<HfGgufFile>>::new();
     let mut result = Vec::new();
     for file in files {
-        if is_gguf_projector(&file.filename) { continue; }
         if let Some((prefix, _, count)) = split_gguf_name(&file.filename) {
             groups.entry((prefix.to_owned(), count)).or_default().push(file);
         } else {
@@ -792,13 +791,13 @@ mod split_gguf_tests {
     }
 
     #[test]
-    fn projectors_are_not_standalone_models() {
+    fn projectors_are_classified_and_retained_for_download() {
         assert!(is_gguf_projector("vision/mmproj-F16.gguf"));
         assert!(is_gguf_projector("model-mmproj.gguf"));
         assert!(!is_gguf_projector("model-Q4_K_M.gguf"));
         let groups = complete_gguf_groups(vec![file("mmproj-F16.gguf", 10), file("model.gguf", 20)]);
-        assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0][0].filename, "model.gguf");
+        assert_eq!(groups.len(), 2);
+        assert!(groups.iter().any(|g| is_gguf_projector(&g[0].filename)));
     }
 
     #[test]
