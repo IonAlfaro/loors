@@ -167,6 +167,92 @@ function parseRecoveryListing(value: unknown): { inventory: RecoveryInventory; e
   return { inventory, entries };
 }
 
+type RecoveryBatchStep = {
+  id: string;
+  relative: string;
+  ordinal: number;
+  inverse: "create" | "replace" | "delete";
+  status: string;
+  current_sha256: string | null;
+  restored_sha256: string | null;
+};
+type RecoveryBatchReview = { groupId: string; fingerprint: string; status: string; steps: RecoveryBatchStep[] };
+type RecoveryBatchOutcome = { status: string; steps: RecoveryBatchStep[] };
+
+const recoveryBatchStates = new Set([
+  "ready_for_recheck", "already_restored", "incomplete_group", "incomplete_inventory",
+  "ambiguous_group", "needs_review", "project_mismatch", "unavailable", "plan_changed",
+  "capacity_unavailable", "cancelled", "restored", "partial", "stopped",
+]);
+const recoveryBatchStepStates = new Set([
+  "replacement_present", "already_restored", "original_intact", "needs_review",
+  "project_mismatch", "unavailable", "restored", "not_attempted", "unverified_failure", "cancelled",
+]);
+function parseRecoveryBatchOutcome(value: unknown): RecoveryBatchOutcome {
+  if (typeof value !== "object" || value === null) throw new Error("Invalid batch outcome");
+  const { status, steps } = value as Record<string, unknown>;
+  if (typeof status !== "string" || !recoveryBatchStates.has(status) ||
+      !Array.isArray(steps) || steps.length > 256) throw new Error("Invalid batch outcome");
+  const ids = new Set<string>();
+  const ordinals = new Set<number>();
+  const hash = (v: unknown): v is string | null => v === null || (typeof v === "string" && /^[0-9a-f]{64}$/.test(v));
+  const parsed = steps.map((step: unknown): RecoveryBatchStep => {
+    if (typeof step !== "object" || step === null) throw new Error("Invalid batch step");
+    const { id, relative, ordinal, inverse, status, current_sha256, restored_sha256 } = step as Record<string, unknown>;
+    if (typeof id !== "string" || !/^loors-recovery-[0-9a-f]{32}\.bin$/.test(id) || ids.has(id) ||
+        typeof relative !== "string" || !relative || relative.length > 240 ||
+        typeof ordinal !== "number" || !Number.isSafeInteger(ordinal) || ordinal < 1 || ordinal > 256 || ordinals.has(ordinal) ||
+        (inverse !== "create" && inverse !== "replace" && inverse !== "delete") ||
+        typeof status !== "string" || !recoveryBatchStepStates.has(status) ||
+        !hash(current_sha256) || !hash(restored_sha256) ||
+        (inverse === "create") !== (current_sha256 === null) ||
+        (inverse === "delete") !== (restored_sha256 === null)) throw new Error("Invalid batch step");
+    ids.add(id);
+    ordinals.add(ordinal);
+    return { id, relative, ordinal, inverse, status, current_sha256, restored_sha256 };
+  });
+  return { status, steps: parsed };
+}
+function parseRecoveryBatchReview(value: unknown, groupId: string): RecoveryBatchReview {
+  if (typeof value !== "object" || value === null) throw new Error("Invalid batch review");
+  const { plan, fingerprint } = value as Record<string, unknown>;
+  if (typeof fingerprint !== "string" || !/^[0-9a-f]{64}$/.test(fingerprint) ||
+      typeof plan !== "object" || plan === null) throw new Error("Invalid batch review");
+  const { group_id, proposed } = plan as Record<string, unknown>;
+  const parsed = parseRecoveryBatchOutcome(plan);
+  if (group_id !== groupId || typeof proposed !== "number" || !Number.isSafeInteger(proposed) ||
+      proposed < 0 || proposed > 256 || parsed.steps.some(step => step.ordinal > proposed) ||
+      (parsed.status === "ready_for_recheck" &&
+        (parsed.steps.length !== proposed || !parsed.steps.some(step => step.status === "replacement_present") ||
+          parsed.steps.some(step => step.status !== "replacement_present" && step.status !== "already_restored")))) {
+    throw new Error("Invalid batch review");
+  }
+  return { groupId, fingerprint, ...parsed };
+}
+function recoveryBatchMessage(status: string, spanish: boolean): string {
+  const messages: Record<string, [string, string]> = {
+    ready_for_recheck: ["Plan verificado. Requiere nueva comprobación y confirmación nativa.", "Plan verified. Recheck and native confirmation required."],
+    already_restored: ["Ya restaurado y verificado.", "Already restored and verified."],
+    replacement_present: ["Pendiente de restaurar.", "Pending restoration."],
+    original_intact: ["Estado original presente, sin prueba de reversión.", "Original state present, reversal not proven."],
+    incomplete_group: ["Faltan registros del lote.", "Batch records are missing."],
+    incomplete_inventory: ["Inventario incompleto o ilegible.", "Inventory incomplete or unreadable."],
+    ambiguous_group: ["Lote ambiguo o duplicado.", "Ambiguous or duplicate batch."],
+    needs_review: ["Conflicto: requiere revisión manual.", "Conflict: manual review required."],
+    project_mismatch: ["Proyecto incorrecto.", "Wrong project."],
+    unavailable: ["No disponible.", "Unavailable."],
+    plan_changed: ["El plan ha cambiado. Comprueba el lote otra vez.", "Plan changed. Check the batch again."],
+    capacity_unavailable: ["No hay capacidad suficiente para los registros inversos.", "Insufficient capacity for inverse records."],
+    cancelled: ["Operación cancelada.", "Operation cancelled."],
+    restored: ["Restaurado.", "Restored."],
+    partial: ["Restauración parcial. Comprueba el lote antes de reanudar.", "Partial restoration. Check the batch before resuming."],
+    stopped: ["Restauración detenida. Revisa los registros.", "Restoration stopped. Review records."],
+    not_attempted: ["No ejecutado.", "Not attempted."],
+    unverified_failure: ["Fallo no verificado. Requiere revisión.", "Unverified failure. Review required."],
+  };
+  return messages[status]?.[spanish ? 0 : 1] ?? status;
+}
+
 type RecoveryFileState = "original_intact" | "replacement_present" | "needs_review" | "project_mismatch" | "unavailable" | "restored" | "cancelled" | "discarded" | "exported";
 
 function recoveryFileMessage(state: RecoveryFileState, spanish: boolean): string {
@@ -193,11 +279,54 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
   const [results, setResults] = useState<Record<string, RecoveryFileState | "error">>({});
   const checkingRef = useRef(false);
   const [notice, setNotice] = useState<"restored" | "discarded" | null>(null);
+  const [batchReview, setBatchReview] = useState<RecoveryBatchReview | null>(null);
+  const [batchOutcome, setBatchOutcome] = useState<RecoveryBatchOutcome | null>(null);
+  const [batchError, setBatchError] = useState(false);
+  const [batchBusy, setBatchBusy] = useState<"inspect" | "restore" | null>(null);
+  const groupIds = [...new Set(listing?.entries.flatMap(entry => entry.group ? [entry.group.id] : []) ?? [])];
+
+  const reviewBatch = async (groupId: string) => {
+    if (checkingRef.current || loading) return;
+    checkingRef.current = true;
+    setBatchBusy("inspect");
+    setBatchReview(null);
+    setBatchOutcome(null);
+    setBatchError(false);
+    try {
+      const result = await invoke<unknown>("inspect_appcontainer_recovery_batch", { groupId });
+      if (result !== null) setBatchReview(parseRecoveryBatchReview(result, groupId));
+    } catch { setBatchError(true); }
+    finally { checkingRef.current = false; setBatchBusy(null); }
+  };
+
+  const restoreBatch = async () => {
+    if (checkingRef.current || loading || batchReview?.status !== "ready_for_recheck") return;
+    const { groupId, fingerprint } = batchReview;
+    checkingRef.current = true;
+    setBatchBusy("restore");
+    setBatchError(false);
+    setBatchOutcome(null);
+    // Always consume the visual review; even cancellation requires a new check.
+    setBatchReview(null);
+    try {
+      const result = await invoke<unknown>("restore_appcontainer_recovery_batch", { groupId, fingerprint });
+      if (result !== null) setBatchOutcome(parseRecoveryBatchOutcome(result));
+    } catch { setBatchError(true); }
+    finally {
+      checkingRef.current = false;
+      setBatchBusy(null);
+      setLoading(true);
+      setRefresh(n => n + 1);
+    }
+  };
 
   const inspectRecord = async (id: string, operation: "inspect" | "restore" | "discard" | "export" = "inspect") => {
     if (checkingRef.current) return;
     checkingRef.current = true;
     setChecking(id);
+    setBatchReview(null);
+    setBatchOutcome(null);
+    setBatchError(false);
     setAction(operation);
     setNotice(null);
     setResults((old) => {
@@ -251,7 +380,7 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
   }, [refresh]);
 
   return (
-    <ModalBackdrop label={spanish ? "Registros de recuperación" : "Recovery records"} onClose={checking ? undefined : onClose}>
+    <ModalBackdrop label={spanish ? "Registros de recuperación" : "Recovery records"} onClose={checking || batchBusy ? undefined : onClose}>
       <div className="modal-card" style={{ maxWidth: 720, width: "min(720px, 94vw)" }}>
         <div className="modal-header">
           <strong>{spanish ? "Revisión de recuperación" : "Recovery review"}</strong>
@@ -269,6 +398,55 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
           {listing?.entries.some(entry => entry.group !== null) && <p>{spanish
             ? "Los registros agrupados pertenecen a una misma revisión del agente. Pueden faltar propuestas rechazadas, fallidas o registros descartados. Comprueba cada archivo antes de deshacerlo."
             : "Grouped records belong to the same agent review. Rejected or failed proposals and discarded records may be missing. Verify each file before undoing it."}</p>}
+          {groupIds.length > 0 && (
+            <section aria-label={spanish ? "Restauración de lotes" : "Batch restoration"} style={{ display: "grid", gap: 8, marginBlock: 12 }}>
+              <strong>{spanish ? "Restaurar o reanudar un lote" : "Restore or resume a batch"}</strong>
+              <p>{spanish
+                ? "Se verificará todo el lote. Las operaciones no son atómicas: un fallo puede dejar una restauración parcial."
+                : "The entire batch will be checked. Operations are not atomic: a failure may leave a partial restoration."}</p>
+              {groupIds.map(groupId => (
+                <button key={groupId} type="button" className="btn-secondary" style={{ overflowWrap: "anywhere" }}
+                  disabled={loading || checking !== null || batchBusy !== null} onClick={() => void reviewBatch(groupId)}>
+                  {spanish ? "Comprobar lote" : "Check batch"} · {groupId}
+                </button>
+              ))}
+            </section>
+          )}
+          {batchBusy && <p role="status">{batchBusy === "inspect"
+            ? (spanish ? "Comprobando lote…" : "Checking batch…")
+            : (spanish ? "Confirmación y restauración en curso…" : "Confirmation and restoration in progress…")}</p>}
+          {batchError && <p role="alert">{spanish
+            ? "No se pudo verificar el resultado del lote. Actualiza los registros antes de volver a intentarlo."
+            : "Could not verify the batch outcome. Refresh records before retrying."}</p>}
+          {(batchReview || batchOutcome) && (
+            <section style={{ border: "1px solid var(--border-strong)", padding: 12, borderRadius: 6, overflowWrap: "anywhere" }}>
+              <strong>{batchReview ? (spanish ? "Plan de reversión" : "Reversal plan") : (spanish ? "Resultado del lote" : "Batch result")}</strong>
+              <p role="status">{recoveryBatchMessage((batchReview ?? batchOutcome)!.status, spanish)}</p>
+              <ol style={{ paddingInlineStart: 20 }}>
+                {(batchReview ?? batchOutcome)!.steps.map(step => (
+                  <li key={step.id} style={{ marginBlock: 8 }}>
+                    <strong>{step.relative}</strong>
+                    <div>{step.inverse === "create" ? (spanish ? "Recuperar archivo" : "Recreate file")
+                      : step.inverse === "delete" ? (spanish ? "Deshacer creación" : "Undo creation")
+                      : (spanish ? "Restaurar contenido" : "Restore contents")} · {recoveryBatchMessage(step.status, spanish)}</div>
+                    {batchReview && <details>
+                      <summary>SHA-256</summary>
+                      <div>{spanish ? "Actual" : "Current"}: <code>{step.current_sha256 ?? (spanish ? "Ausente" : "Absent")}</code></div>
+                      <div>{spanish ? "Resultado" : "Result"}: <code>{step.restored_sha256 ?? (spanish ? "Ausente" : "Absent")}</code></div>
+                    </details>}
+                  </li>
+                ))}
+              </ol>
+              {batchReview?.status === "ready_for_recheck" && (
+                <button type="button" className="btn-primary" disabled={loading || checking !== null || batchBusy !== null}
+                  onClick={() => void restoreBatch()}>
+                  {batchReview.steps.some(step => step.status === "already_restored")
+                    ? (spanish ? "Reanudar con confirmación" : "Resume with confirmation")
+                    : (spanish ? "Restaurar lote con confirmación" : "Restore batch with confirmation")}
+                </button>
+              )}
+            </section>
+          )}
           {listing?.inventory.capacity_reached && <p role="alert">{spanish ? "Almacenamiento de recuperación lleno. Revisa los registros antes de aplicar cambios." : "Recovery storage is full. Review records before applying changes."}</p>}
           {listing?.inventory.incomplete && <p role="alert">{spanish ? "Listado incompleto. Pueden existir más registros." : "Incomplete listing. More records may exist."}</p>}
           {listing && listing.entries.length === 0 && !listing.inventory.incomplete && (
@@ -293,7 +471,7 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
                         : (spanish ? "Sin identidad verificable" : "No verified identity"))
                     : (spanish ? "No se puede validar o leer" : "Cannot validate or read")}</div>
                   {entry.status === "unverified" && (
-                    <button type="button" className="btn-secondary" style={{ marginTop: 8 }} disabled={checking !== null || loading}
+                    <button type="button" className="btn-secondary" style={{ marginTop: 8 }} disabled={checking !== null || loading || batchBusy !== null}
                       onClick={() => void inspectRecord(entry.id)}>
                       {checking === entry.id && action === "inspect"
                         ? (spanish ? "Comprobando…" : "Checking…")
@@ -302,7 +480,7 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
                   )}
                   {entry.identity_bound && (results[entry.id] === "replacement_present" || (checking === entry.id && action === "restore")) && (
                     <button type="button" className="btn-secondary" style={{ marginTop: 8, marginInlineStart: 8 }}
-                      disabled={checking !== null || loading} onClick={() => void inspectRecord(entry.id, "restore")}>
+                      disabled={checking !== null || loading || batchBusy !== null} onClick={() => void inspectRecord(entry.id, "restore")}>
                       {checking === entry.id && action === "restore"
                         ? (spanish ? "Restaurando…" : "Restoring…")
                         : entry.operation === "create" ? (spanish ? "Deshacer creación" : "Undo creation")
@@ -317,7 +495,7 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
                     (entry.operation === "replace" && results[entry.id] === "original_intact") ||
                     (checking === entry.id && action === "discard")) && (
                     <button type="button" className="btn-secondary" style={{ marginTop: 8, marginInlineStart: 8 }}
-                      disabled={checking !== null || loading} onClick={() => void inspectRecord(entry.id, "discard")}>
+                      disabled={checking !== null || loading || batchBusy !== null} onClick={() => void inspectRecord(entry.id, "discard")}>
                       {checking === entry.id && action === "discard"
                         ? (spanish ? "Eliminando…" : "Deleting…")
                         : (spanish ? "Eliminar copia" : "Delete backup")}
@@ -325,7 +503,7 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
                   )}
                   {entry.status === "unverified" && entry.has_original && (
                     <button type="button" className="btn-secondary" style={{ marginTop: 8, marginInlineStart: 8 }}
-                      disabled={checking !== null || loading} onClick={() => void inspectRecord(entry.id, "export")}>
+                      disabled={checking !== null || loading || batchBusy !== null} onClick={() => void inspectRecord(entry.id, "export")}>
                       {checking === entry.id && action === "export"
                         ? (spanish ? "Exportando…" : "Exporting…")
                         : (spanish ? "Exportar copia original" : "Export original copy")}
@@ -342,10 +520,10 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
           )}
         </div>
         <div className="modal-footer">
-          <button type="button" className="btn-secondary" disabled={loading || checking !== null} onClick={() => setRefresh((n) => n + 1)}>
+          <button type="button" className="btn-secondary" disabled={loading || checking !== null || batchBusy !== null} onClick={() => { setBatchReview(null); setBatchOutcome(null); setBatchError(false); setRefresh((n) => n + 1); }}>
             {spanish ? "Actualizar" : "Refresh"}
           </button>
-          <button type="button" className="btn-primary" disabled={checking !== null} onClick={onClose}>{spanish ? "Cerrar" : "Close"}</button>
+          <button type="button" className="btn-primary" disabled={checking !== null || batchBusy !== null} onClick={onClose}>{spanish ? "Cerrar" : "Close"}</button>
         </div>
       </div>
     </ModalBackdrop>
