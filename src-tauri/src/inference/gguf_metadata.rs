@@ -183,16 +183,23 @@ fn complete_expert_groups(groups: &HashMap<u64, (u8, u64)>) -> Option<HashMap<u6
 }
 
 pub(super) fn aggregate_expert_storage(path: &Path) -> Option<HashMap<u64, u64>> {
-    let paths = validated_expert_shards(path)?;
+    let paths = expert_shard_paths(path)?;
+    let count = paths.len() as u64;
+    let mut first: Option<GgufMetadata> = None;
     let mut combined = HashMap::<u64, (u8, u64)>::new();
-    for shard in paths {
-        let metadata = read_metadata_inner(&shard, true)?;
-        for (layer, (mask, bytes)) in metadata.expert_groups? {
+    for (index, shard) in paths.iter().enumerate() {
+        let mut metadata = read_metadata_inner(shard, true)?;
+        let identity = (metadata.split_no, metadata.split_count);
+        if identity != (Some(index as u64), Some(count))
+            && !(count == 1 && identity == (None, None)) { return None; }
+        if first.as_ref().is_some_and(|base| !same_expert_layout(base, &metadata)) { return None; }
+        for (layer, (mask, bytes)) in metadata.expert_groups.take()? {
             let entry = combined.entry(layer).or_default();
             if entry.0 & mask != 0 { return None; }
             entry.0 |= mask;
             entry.1 = entry.1.checked_add(bytes)?;
         }
+        if first.is_none() { first = Some(metadata); }
     }
     complete_expert_groups(&combined)
 }
@@ -226,29 +233,13 @@ pub(super) fn expert_shard_paths(path: &Path) -> Option<Vec<std::path::PathBuf>>
 }
 
 /// Validate shard identity and architecture dimensions before aggregating tensors.
-pub(super) fn validated_expert_shards(path: &Path) -> Option<Vec<std::path::PathBuf>> {
-    let paths = expert_shard_paths(path)?;
-    let first = read_metadata(paths.first()?)?;
-    let count = paths.len() as u64;
-    if count == 1 {
-        return match (first.split_no, first.split_count) {
-            (None, None) | (Some(0), Some(1)) => Some(paths),
-            _ => None,
-        };
-    }
-    for (index, shard) in paths.iter().enumerate() {
-        let metadata = read_metadata(shard)?;
-        if metadata.split_no != Some(index as u64) || metadata.split_count != Some(count)
-            || metadata.architecture != first.architecture
-            || metadata.block_count != first.block_count
-            || metadata.embedding_length != first.embedding_length
-            || metadata.expert_count != first.expert_count
-            || metadata.expert_used_count != first.expert_used_count
-            || metadata.expert_feed_forward_length != first.expert_feed_forward_length {
-            return None;
-        }
-    }
-    Some(paths)
+fn same_expert_layout(first: &GgufMetadata, metadata: &GgufMetadata) -> bool {
+    metadata.architecture == first.architecture
+        && metadata.block_count == first.block_count
+        && metadata.embedding_length == first.embedding_length
+        && metadata.expert_count == first.expert_count
+        && metadata.expert_used_count == first.expert_used_count
+        && metadata.expert_feed_forward_length == first.expert_feed_forward_length
 }
 
 pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
