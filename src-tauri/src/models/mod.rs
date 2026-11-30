@@ -214,6 +214,23 @@ struct HfApiModel {
     likes: u64,
     #[serde(default, rename = "lastModified")]
     last_modified: Option<String>,
+    #[serde(default)]
+    pipeline_tag: Option<String>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+}
+
+// GGUF is a container format, not a chat capability. Prefer the Hub's
+// declared task; for unclassified conversions require positive task metadata.
+fn is_hf_chat_candidate(model: &HfApiModel) -> bool {
+    fn chat_task(task: &str) -> bool {
+        matches!(task.trim(), "text-generation" | "image-text-to-text" | "conversational")
+    }
+
+    match model.pipeline_tag.as_deref().map(str::trim).filter(|task| !task.is_empty()) {
+        Some(task) => chat_task(task),
+        None => model.tags.as_deref().unwrap_or_default().iter().any(|tag| chat_task(tag)),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -326,8 +343,12 @@ fn hf_destination(repo_id: &str, filename: &str) -> Result<PathBuf, String> {
 }
 
 pub async fn search_hf_models(query: &str, sort: Option<&str>) -> Result<Vec<HfModelRepo>, String> {
+    const RESULT_LIMIT: usize = 24;
+    const MAX_PAGES: usize = 5;
     let client = reqwest::Client::builder()
         .user_agent("loors-studio/0.1")
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(20))
         .build()
         .map_err(|e| format!("Error creating HTTP client: {e}"))?;
 
@@ -338,39 +359,71 @@ pub async fn search_hf_models(query: &str, sort: Option<&str>) -> Result<Vec<HfM
         _ => "trendingScore",
     };
 
-    let mut req = client
-        .get("https://huggingface.co/api/models")
-        .query(&[
-            ("filter", "gguf"),
-            ("sort", sort_key),
-            ("direction", "-1"),
-            ("limit", "24"),
-        ]);
-
-    let trimmed = query.trim();
-    if !trimmed.is_empty() {
-        req = req.query(&[("search", trimmed)]);
+    let mut url = reqwest::Url::parse("https://huggingface.co/api/models")
+        .map_err(|e| format!("Invalid Hugging Face URL: {e}"))?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("filter", "gguf")
+            .append_pair("sort", sort_key)
+            .append_pair("direction", "-1")
+            .append_pair("limit", "50");
+        for field in ["pipeline_tag", "tags", "downloads", "likes", "lastModified"] {
+            pairs.append_pair("expand", field);
+        }
+        let trimmed = query.trim();
+        if !trimmed.is_empty() {
+            pairs.append_pair("search", trimmed);
+        }
     }
 
-    let repos: Vec<HfApiModel> = req
-        .send()
-        .await
-        .map_err(|e| format!("Error querying Hugging Face: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("Hugging Face returned HTTP error: {e}"))?
-        .json()
-        .await
-        .map_err(|e| format!("Error reading Hugging Face response: {e}"))?;
-
-    Ok(repos
-        .into_iter()
-        .map(|r| HfModelRepo {
-            id: r.id,
-            downloads: r.downloads,
-            likes: r.likes,
-            last_modified: r.last_modified,
-        })
-        .collect())
+    let mut results = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut visited = std::collections::HashSet::new();
+    for _ in 0..MAX_PAGES {
+        if !visited.insert(url.clone()) {
+            return Err("Repeated Hugging Face pagination URL".into());
+        }
+        let response = client.get(url.clone()).send().await
+            .map_err(|e| format!("Error querying Hugging Face: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("Hugging Face returned HTTP error: {e}"))?;
+        let next = response.headers().get_all(reqwest::header::LINK).iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .find_map(|link| {
+                let (target, params) = link.trim().split_once('>')?;
+                if !params.split(';').any(|p| matches!(p.trim(), "rel=\"next\"" | "rel=next")) {
+                    return None;
+                }
+                target.strip_prefix('<').map(str::to_owned)
+            });
+        let page: Vec<HfApiModel> = response.json().await
+            .map_err(|e| format!("Error reading Hugging Face response: {e}"))?;
+        for model in page {
+            if !is_hf_chat_candidate(&model) || !seen.insert(model.id.clone()) {
+                continue;
+            }
+            results.push(HfModelRepo {
+                id: model.id,
+                downloads: model.downloads,
+                likes: model.likes,
+                last_modified: model.last_modified,
+            });
+            if results.len() == RESULT_LIMIT {
+                return Ok(results);
+            }
+        }
+        let Some(next) = next else { break; };
+        let candidate = url.join(&next).map_err(|e| format!("Invalid pagination URL: {e}"))?;
+        if candidate.scheme() != "https" || candidate.host_str() != Some("huggingface.co")
+            || candidate.port_or_known_default() != Some(443)
+            || !candidate.username().is_empty() || candidate.password().is_some()
+            || candidate.path() != "/api/models" {
+            return Err("Unexpected Hugging Face pagination URL".into());
+        }
+        url = candidate;
+    }
+    Ok(results)
 }
 
 #[derive(Deserialize)]
@@ -1401,6 +1454,46 @@ where
 #[cfg(test)]
 mod split_gguf_tests {
     use super::*;
+
+    #[test]
+    fn hf_catalog_filters_by_task_not_gguf_format() {
+        for (task, expected) in [
+            ("text-generation", true),
+            ("image-text-to-text", true),
+            ("conversational", true),
+            ("image-to-image", false),
+            ("text-to-speech", false),
+            ("automatic-speech-recognition", false),
+            ("feature-extraction", false),
+            ("text-to-image", false),
+            ("audio-to-audio", false),
+        ] {
+            let model: HfApiModel = serde_json::from_value(serde_json::json!({
+                "id": "owner/model-GGUF",
+                "pipeline_tag": task,
+                "tags": ["gguf", "llama.cpp", "text-generation"],
+            })).unwrap();
+            assert_eq!(is_hf_chat_candidate(&model), expected, "{task}");
+        }
+    }
+
+    #[test]
+    fn hf_catalog_requires_positive_evidence_for_missing_task() {
+        for (metadata, expected) in [
+            (serde_json::json!({"tags": ["gguf", "text-generation"]}), true),
+            (serde_json::json!({"pipeline_tag": null, "tags": ["image-text-to-text"]}), true),
+            (serde_json::json!({"pipeline_tag": "", "tags": ["text-generation"]}), true),
+            (serde_json::json!({"tags": ["gguf", "llama.cpp"]}), false),
+            (serde_json::json!({"tags": ["gguf", "text-to-speech"]}), false),
+            (serde_json::json!({"tags": null}), false),
+            (serde_json::json!({}), false),
+        ] {
+            let mut metadata = metadata;
+            metadata["id"] = serde_json::json!("owner/model-GGUF");
+            let model: HfApiModel = serde_json::from_value(metadata).unwrap();
+            assert_eq!(is_hf_chat_candidate(&model), expected);
+        }
+    }
 
     #[test]
     fn model_use_identity_groups_shards_but_not_other_revisions() {
