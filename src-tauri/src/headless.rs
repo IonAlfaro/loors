@@ -471,11 +471,11 @@ pub async fn dispatch_rpc(
             Ok(json!(profile))
         },
         "get_runtime_status" => Ok(json!(get_runtime_status())),
-        "check_runtime_updates" => Ok(json!(check_runtime_updates().await?)),
+        "check_runtime_updates" => Ok(json!(check_runtime_updates(get_str(&args, &["locale"]) == "es").await?)),
         "install_runtime" => {
             let backend = parse_backend(&args);
             let st = state.clone();
-            let info = install_runtime(backend, move |p| {
+            let info = install_runtime(backend, get_str(&args, &["locale"]) == "es", move |p| {
                 st.emit_event("loors://runtime-progress", p);
             })
             .await?;
@@ -483,12 +483,12 @@ pub async fn dispatch_rpc(
         }
         "uninstall_runtime" => {
             let backend = parse_backend(&args);
-            uninstall_runtime(backend)?;
+            uninstall_runtime(backend, get_str(&args, &["locale"]) == "es")?;
             Ok(json!(null))
         }
         "set_custom_runtime_binary" => {
             let path = get_str(&args, &["path"]);
-            save_custom_runtime_path(&path)?;
+            save_custom_runtime_path(&path, get_str(&args, &["locale"]) == "es")?;
             Ok(json!(null))
         }
         "scan_local_models" => Ok(json!(crate::scan_local_models())),

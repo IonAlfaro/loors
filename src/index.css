@@ -11261,6 +11261,7 @@ button.log-node-link {
 
 .hf-split-pane { grid-template-columns: minmax(175px, 32%) minmax(0, 1fr); }
 .hf-repos-col, .hf-quants-col { min-width: 0; }
+.hf-quants-col { container-type: inline-size; }
 .hf-repos-list { gap: 0; padding: 4px 0; }
 .hf-repos-list .hf-repo-card {
   position: relative;
@@ -11300,7 +11301,7 @@ button.log-node-link {
 
 .hf-file-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 65px auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 11rem) max-content;
   align-items: center;
   gap: 8px;
   min-height: 54px;
@@ -11315,10 +11316,24 @@ button.log-node-link {
 .hf-file-meta code { padding: 2px 4px; border-radius: 4px; color: var(--text); background: var(--panel-2); }
 .hf-file-name { margin-top: 3px; color: var(--muted); font-size: 11px; }
 .hf-file-recommended { color: #d3bbff; font-size: 10.5px; }
-.hf-file-size { display: grid; gap: 2px; justify-items: end; font-size: 12px; white-space: nowrap; }
-.hf-file-size .local-model-fit { font-size: 10px; }
+.hf-file-size {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+  justify-items: end;
+  font-size: 12px;
+  text-align: right;
+}
+.hf-file-size > .tabular-nums { white-space: nowrap; }
+.hf-file-size .local-model-fit {
+  min-width: 0;
+  max-width: 100%;
+  font-size: 10px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .hf-file-actions { display: flex; justify-content: flex-end; }
-.hf-file-actions button { min-width: 81px; justify-content: center; }
+.hf-file-actions button { min-width: 81px; flex-shrink: 0; justify-content: center; }
 
 @media (max-width: 880px) {
   .hf-split-pane { grid-template-columns: minmax(0, 1fr); }
@@ -11327,8 +11342,13 @@ button.log-node-link {
   .hub-discover-view .hf-split-pane { flex: none; }
 }
 
+/* The detail pane can be narrow even when the application window is wide. */
+@container (max-width: 440px) {
+  .hf-file-row { grid-template-columns: minmax(0, 1fr) minmax(0, 42%); }
+  .hf-file-actions { grid-column: 1 / -1; }
+}
 @media (max-width: 475px) {
-  .hf-file-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .hf-file-row { grid-template-columns: minmax(0, 1fr) minmax(0, 42%); }
   .hf-file-actions { grid-column: 1 / -1; }
 }
 

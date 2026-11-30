@@ -523,7 +523,7 @@ export function AgentWorkspaceView() {
       });
       const hw = await invoke<HardwareProfile>("detect_hardware");
       const targetBackend = hw.recommended_backend || "cpu";
-      await invoke("install_runtime", { backend: targetBackend });
+      await invoke("install_runtime", { backend: targetBackend, locale });
       const snap = await invoke<RuntimeStatusSnapshot>("get_runtime_status");
       setInstalledBackends((snap.installed ?? []).map((r) => r.backend));
       setSelectedBackend(targetBackend);
@@ -531,13 +531,13 @@ export function AgentWorkspaceView() {
       setError(
         typeof err === "string"
           ? err
-          : "No se pudo instalar llama.cpp automáticamente."
+           : (locale === "es" ? "No se pudo instalar llama.cpp automáticamente." : "Could not install llama.cpp automatically.")
       );
     } finally {
       if (unlisten) unlisten();
       setAutoInstallingRt(false);
     }
-  }, [autoInstallingRt, setSelectedBackend]);
+  }, [autoInstallingRt, setSelectedBackend, locale]);
 
   const [installedBackends, setInstalledBackends] = useState<RuntimeBackendKind[]>([]);
   const [setupChecked, setSetupChecked] = useState(false);

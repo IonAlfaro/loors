@@ -324,29 +324,30 @@ fn get_runtime_status() -> RuntimeStatusSnapshot {
 }
 
 #[tauri::command]
-async fn check_runtime_updates() -> Result<std::collections::BTreeMap<String, String>, String> {
-    do_check_runtime_updates().await
+async fn check_runtime_updates(locale: Option<String>) -> Result<std::collections::BTreeMap<String, String>, String> {
+    do_check_runtime_updates(locale.as_deref() == Some("es")).await
 }
 
 #[tauri::command]
 async fn install_runtime(
     app: AppHandle,
     backend: RuntimeBackendKind,
+    locale: Option<String>,
 ) -> Result<RuntimeInstallInfo, String> {
-    do_install_runtime(backend, move |progress| {
+    do_install_runtime(backend, locale.as_deref() == Some("es"), move |progress| {
         let _ = app.emit("loors://runtime-download", progress);
     })
     .await
 }
 
 #[tauri::command]
-fn uninstall_runtime(backend: RuntimeBackendKind) -> Result<(), String> {
-    do_uninstall_runtime(backend)
+fn uninstall_runtime(backend: RuntimeBackendKind, locale: Option<String>) -> Result<(), String> {
+    do_uninstall_runtime(backend, locale.as_deref() == Some("es"))
 }
 
 #[tauri::command]
-fn set_custom_runtime_binary(path: String) -> Result<(), String> {
-    runtime::save_custom_runtime_path(&path)
+fn set_custom_runtime_binary(path: String, locale: Option<String>) -> Result<(), String> {
+    runtime::save_custom_runtime_path(&path, locale.as_deref() == Some("es"))
 }
 
 #[tauri::command]
