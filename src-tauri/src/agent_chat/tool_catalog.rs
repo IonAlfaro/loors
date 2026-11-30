@@ -113,6 +113,16 @@ impl ToolCatalog {
         tools
     }
 
+    // Recover from a rejected transport-level call without dispatching it.
+    // The catalog was already filtered by work mode and isolation policy.
+    pub(super) fn reveal_rejected_tool(&mut self, advertised: &[Value], tool: &str) -> bool {
+        if advertised.iter().any(|definition| name(definition) == tool)
+            || !self.definitions.iter().any(|definition| name(definition) == tool) {
+            return false;
+        }
+        self.visible.as_mut().is_some_and(|visible| visible.insert(tool.to_owned()))
+    }
+
     // Resolve against the tools advertised for this request, even within a batch of calls.
     pub(super) fn route(
         &mut self,
@@ -246,6 +256,20 @@ mod tests {
             .request_tools()
             .iter()
             .any(|definition| name(definition) == "mcp__example"));
+    }
+
+    #[test]
+    fn rejected_transport_call_can_reveal_only_a_permitted_hidden_tool() {
+        let mut catalog = catalog(true);
+        let first = catalog.request_tools();
+        assert!(!catalog.reveal_rejected_tool(&first, "unknown"));
+        assert!(!catalog.reveal_rejected_tool(&first, "read_file"));
+        assert!(catalog.reveal_rejected_tool(&first, "mcp__example"));
+        assert!(!catalog.reveal_rejected_tool(&first, "mcp__example"));
+        assert!(!first.iter().any(|definition| name(definition) == "mcp__example"));
+        let second = catalog.request_tools();
+        assert!(second.iter().any(|definition| name(definition) == "mcp__example"));
+        assert!(catalog.route(&second, "mcp__example", &json!({})).is_none());
     }
 
     #[test]

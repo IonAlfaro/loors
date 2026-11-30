@@ -2887,6 +2887,7 @@ where
     let mut execution = ExecutionState::new(max_steps);
     let mut plan_reminders = 0usize;
     let mut retried_tool_summary = false;
+    let mut rejected_tool_recoveries = 0usize;
     let mut prompted_additional_check = false;
     let mut command_verification = if resume_requested {
         session.execution_checkpoint.as_ref()
@@ -3203,6 +3204,25 @@ where
             }
             Ok(r) => r,
             Err(err) => {
+                if let Some(rejected) = crate::inference::llama_cpp::rejected_tool_name(&err) {
+                    if _step < max_steps
+                        && rejected_tool_recoveries < state.budget.recovery_attempts
+                        && state.inference_count.load(Ordering::SeqCst) < state.budget.total_inferences
+                    {
+                        rejected_tool_recoveries += 1;
+                        let loaded = rejected.is_some_and(|name| tool_catalog.reveal_rejected_tool(&request_tools, name));
+                        let correction = if loaded {
+                            "A tool call was rejected because its definition had not been loaded. The tool is now available in the next request. Reissue it using the provided schema if still needed. No tool from the rejected response was executed."
+                        } else {
+                            "A tool call was rejected because it was not offered. No tool from that response was executed. Use only the currently advertised functions, call enable_tools if advertised to load an available function, or explain the blocker. Do not invent tool names."
+                        };
+                        llm_messages.push(ChatMessage {
+                            role: "user".into(), content: Some(correction.into()),
+                            tool_calls: None, tool_call_id: None, image_paths: Vec::new(),
+                        });
+                        continue;
+                    }
+                }
                 execution.finish(TurnOutcome::Error);
                 final_summary = err.clone();
                 if let Some(last) = session.messages.last_mut() {

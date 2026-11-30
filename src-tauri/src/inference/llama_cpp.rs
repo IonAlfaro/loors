@@ -577,6 +577,27 @@ struct ToolCallParts {
     arguments: String,
 }
 
+const UNADVERTISED_TOOL_ERROR: &str = "llama-server requested a function not offered for this turn";
+
+fn unadvertised_tool_error(name: &str) -> String {
+    // Only expose bounded identifier characters; arbitrary model text must not
+    // become a recovery instruction or an error containing control characters.
+    if !name.is_empty() && name.len() <= 256 && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) {
+        format!("{UNADVERTISED_TOOL_ERROR}: {name}")
+    } else {
+        UNADVERTISED_TOOL_ERROR.into()
+    }
+}
+
+pub(crate) fn rejected_tool_name(error: &str) -> Option<Option<&str>> {
+    if error == UNADVERTISED_TOOL_ERROR {
+        return Some(None);
+    }
+    error.strip_prefix(UNADVERTISED_TOOL_ERROR)
+        .and_then(|suffix| suffix.strip_prefix(": "))
+        .map(Some)
+}
+
 fn finalize_tool_calls(
     parts: BTreeMap<usize, ToolCallParts>,
     finish_reason: Option<&str>,
@@ -601,7 +622,7 @@ fn finalize_tool_calls(
             tool.get("type").and_then(Value::as_str) == Some("function")
                 && tool.pointer("/function/name").and_then(Value::as_str) == Some(part.name.as_str())
         )) {
-            return Err("llama-server requested a function not offered for this turn".into());
+            return Err(unadvertised_tool_error(&part.name));
         }
         let arguments: Value = serde_json::from_str(&part.arguments)
             .map_err(|_| "Invalid JSON in llama-server tool arguments")?;
@@ -2810,6 +2831,17 @@ mod tests {
             Some("stop"), Some(&tools)).is_err());
         assert!(finalize_tool_calls(BTreeMap::from([(0, make("read_file", "{}", "a"))]),
             Some("tool_calls"), None).is_err());
+    }
+
+    #[test]
+    fn unadvertised_tool_is_rejected_with_safe_recovery_identifier() {
+        let tools = json!([{"type":"function","function":{"name":"read_file"}}]);
+        let error = finalize_tool_calls(BTreeMap::from([(0, ToolCallParts {
+            id: Some("a".into()), name: "mcp__news".into(), arguments: "{}".into(),
+        })]), Some("tool_calls"), Some(&tools)).unwrap_err();
+        assert_eq!(rejected_tool_name(&error), Some(Some("mcp__news")));
+        assert_eq!(rejected_tool_name(&unadvertised_tool_error("bad\nname")), Some(None));
+        assert_eq!(rejected_tool_name("other transport failure"), None);
     }
 
     #[test]
