@@ -253,10 +253,6 @@ pub fn load_cloud_providers_from(path: &Path) -> Vec<CloudProviderConfig> {
     default_providers()
 }
 
-pub fn save_cloud_providers(providers: &[CloudProviderConfig]) -> Result<(), String> {
-    save_cloud_providers_to(&providers_config_path(), providers)
-}
-
 pub(crate) const RETAINED_API_KEY: &str = "__LOORS_SECRET_REDACTED__";
 
 // Expose only a presence marker, never the secret or the credential identifier.
@@ -531,7 +527,8 @@ fn resolve_provider_api_key(provider: &CloudProviderConfig) -> Result<String, St
     Ok(resolve_api_key(&provider.api_key, provider.api_key_is_ref, &provider.api_key_store))
 }
 
-pub fn save_cloud_providers_to(
+#[cfg(test)]
+fn save_cloud_providers_to(
     path: &Path,
     providers: &[CloudProviderConfig],
 ) -> Result<(), String> {

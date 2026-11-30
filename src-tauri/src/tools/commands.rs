@@ -663,6 +663,7 @@ pub async fn run_docker_exec(workspace: &str, image: &str, command_str: &str) ->
 }
 
 /// Drain a pipe without retaining more than the configured byte limit.
+#[cfg(not(windows))]
 async fn bounded_read<R: tokio::io::AsyncRead + Unpin>(mut reader: R, limit: usize) -> std::io::Result<String> {
     use tokio::io::AsyncReadExt;
     let mut kept = Vec::new();
@@ -3265,8 +3266,9 @@ mod broker_workspace {
     }
 
     #[cfg(windows)]
-    pub(super) use source::{apply_approved_replacement, apply_pinned_replacement, apply_lifecycle, apply_grouped_lifecycle, read_approved,
-        read_lifecycle_root, read_verified_root};
+    pub(super) use source::{apply_pinned_replacement, apply_grouped_lifecycle, read_lifecycle_root, read_verified_root};
+    #[cfg(all(windows, test))]
+    pub(super) use source::{apply_approved_replacement, apply_lifecycle, read_approved};
 
     #[cfg(windows)]
     pub(crate) fn list_recovery(directory: &Path) -> RecoveryListing {
@@ -8998,7 +9000,7 @@ pub async fn execute_command(workspace: &str, args: &Value) -> String {
         Ok(p) if p.is_dir() => p,
         _ => return "Error: invalid workspace directory".to_string(),
     };
-    let mut cmd = match shell_command(&workspace_dir, cmd_str) {
+    let cmd = match shell_command(&workspace_dir, cmd_str) {
         Ok(cmd) => cmd,
         Err(e) => return format!("Error: {e}"),
     };
@@ -9017,6 +9019,7 @@ pub async fn execute_command(workspace: &str, args: &Value) -> String {
     }
     #[cfg(not(windows))]
     {
+    let mut cmd = cmd;
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

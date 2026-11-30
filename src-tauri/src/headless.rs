@@ -1083,7 +1083,6 @@ pub async fn run_headless_server(cfg: HeadlessServerConfig) -> Result<(), String
 struct ParsedRequest {
     method: String,
     path: String,
-    query: HashMap<String, String>,
     headers: HashMap<String, String>,
     body: Vec<u8>,
 }
@@ -1150,7 +1149,6 @@ async fn read_http_request(stream: &mut TcpStream) -> Option<ParsedRequest> {
     Some(ParsedRequest {
         method,
         path,
-        query,
         headers,
         body,
     })
@@ -1476,7 +1474,7 @@ mod tests {
 
     #[test]
     fn rejects_rebinding_and_cross_origin_requests() {
-        let mut req = ParsedRequest { method: "POST".into(), path: "/api/rpc/ping_engine".into(), query: HashMap::new(), headers: HashMap::new(), body: Vec::new() };
+        let mut req = ParsedRequest { method: "POST".into(), path: "/api/rpc/ping_engine".into(), headers: HashMap::new(), body: Vec::new() };
         let local = "127.0.0.1:8080".parse().unwrap();
         req.headers.insert("host".into(), "evil.example:8080".into());
         assert!(!request_origin_allowed(&req, local, false));

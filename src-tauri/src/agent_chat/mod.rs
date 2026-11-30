@@ -481,9 +481,14 @@ struct AgentTurnState {
 
 impl AgentTurnState {
     fn reserve_inference(&self) -> bool {
-        self.inference_count.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
-            (used < self.budget.total_inferences).then(|| used + 1)
-        }).is_ok()
+        let mut used = self.inference_count.load(Ordering::SeqCst);
+        loop {
+            if used >= self.budget.total_inferences { return false; }
+            match self.inference_count.compare_exchange_weak(used, used + 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return true,
+                Err(actual) => used = actual,
+            }
+        }
     }
 
     pub fn resolve_question(&self, decision: QuestionDecision) -> Result<(), String> {
@@ -644,6 +649,7 @@ impl Drop for SessionReadKey {
     }
 }
 
+#[cfg(test)]
 fn decode_session_storage(path: &Path, raw: Vec<u8>) -> Result<Vec<u8>, String> {
     decode_session_storage_with_key(path, raw, &mut SessionReadKey::default())
 }
@@ -847,6 +853,7 @@ fn read_session_primary_checked(path: &Path, cache: &mut SessionReadKey) -> Resu
     Ok(primary)
 }
 
+#[cfg(test)]
 fn read_session_storage(path: &Path, backup: bool) -> Result<AgentSession, String> {
     read_session_storage_with_key(path, backup, &mut SessionReadKey::default())
 }
@@ -1915,13 +1922,14 @@ where
     let desktop_broker = state.desktop_isolated_enabled;
     #[cfg(not(windows))]
     let desktop_broker = false;
-    let mut isolated_references: HashMap<String, String> = HashMap::new();
     #[cfg(target_os = "linux")]
-    if crate::tools::commands::isolated_tools_required() {
+    let isolated_references: HashMap<String, String> = if strict_isolation {
         let mut selected = session.pinned_files.clone();
         selected.extend(attachments.iter().cloned());
-        isolated_references = load_isolated_text_references(&session.workspace, &selected)?;
-    }
+        load_isolated_text_references(&session.workspace, &selected)?
+    } else { HashMap::new() };
+    #[cfg(not(target_os = "linux"))]
+    let isolated_references: HashMap<String, String> = HashMap::new();
     let budget = HarnessBudget::resolve(session.agent_limits.unwrap_or_default());
     let turn = state.begin_turn(&session.id, budget)?;
     struct TurnGuard<'a>(&'a AgentChatState, String);

@@ -1,16 +1,22 @@
 //! Authenticated session payload framing. Key custody is deliberately separate.
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 use ring::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
 
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 pub(super) const MAGIC: &[u8] = b"LOORS-SESSION-AEAD-V1\0";
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 const NONCE_BYTES: usize = 12;
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 const MAX_PAYLOAD: usize = super::MAX_SESSION_BYTES;
 
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 fn associated_data(binding: &str) -> Vec<u8> {
     let mut aad = MAGIC.to_vec();
     aad.extend_from_slice(binding.as_bytes());
     aad
 }
 
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 pub(super) fn seal(key: &[u8; 32], binding: &str, plaintext: &[u8]) -> Result<Vec<u8>, String> {
     if plaintext.len() > MAX_PAYLOAD { return Err("Session exceeds size limit".into()); }
     let key = LessSafeKey::new(UnboundKey::new(&aead::AES_256_GCM, key)
@@ -27,6 +33,7 @@ pub(super) fn seal(key: &[u8; 32], binding: &str, plaintext: &[u8]) -> Result<Ve
     Ok(framed)
 }
 
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 pub(super) fn open(key: &[u8; 32], binding: &str, framed: &[u8]) -> Result<Vec<u8>, String> {
     let body = framed.strip_prefix(MAGIC).ok_or("Unknown encrypted session format")?;
     if body.len() < NONCE_BYTES + aead::AES_256_GCM.tag_len()

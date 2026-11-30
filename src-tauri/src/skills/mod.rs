@@ -25,6 +25,7 @@ pub fn global_skills_dir() -> PathBuf {
         .join("skills")
 }
 
+#[cfg(target_os = "linux")]
 const WORKSPACE_SKILL_ROOTS: &[&str] = &[".loors/skills", ".agents/skills", ".claude/skills"];
 
 #[cfg(target_os = "linux")]
@@ -90,10 +91,10 @@ fn discover_isolated_skills(root: &Path) -> Vec<SkillSummary> {
 
 // Only exact paths chosen by the user are accepted in restrictive mode.
 // A matching frontmatter name is not an authorization to load a skill.
-pub fn load_workspace_skill(workspace: &str, path: &Path) -> Result<LoadedSkill, String> {
+pub fn load_workspace_skill(_workspace: &str, path: &Path) -> Result<LoadedSkill, String> {
     if crate::tools::commands::isolated_tools_required() {
         #[cfg(target_os = "linux")]
-        { return read_isolated_skill(&crate::tools::workspace_root(workspace)?, path); }
+        { return read_isolated_skill(&crate::tools::workspace_root(_workspace)?, path); }
         #[cfg(not(target_os = "linux"))]
         { return Err("Isolated skills are unavailable on this platform".into()); }
     }

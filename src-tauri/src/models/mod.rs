@@ -522,8 +522,8 @@ pub(crate) fn gguf_weight_bytes(path: &std::path::Path) -> Option<u64> {
 // Multimodal projectors are companion weights, not standalone language models.
 pub(crate) fn is_gguf_projector(filename: &str) -> bool {
     let name = filename.rsplit('/').next().unwrap_or(filename).to_ascii_lowercase();
-    name == "mmproj.gguf" || name.starts_with("mmproj-") || name.starts_with("mmproj_")
-        || name.ends_with("-mmproj.gguf") || name.ends_with("_mmproj.gguf")
+    name.strip_suffix(".gguf").is_some_and(|stem|
+        stem.split(['-', '_', '.']).any(|part| part == "mmproj"))
 }
 
 // Prefer actual GGUF metadata; filename heuristics are only a fallback.
@@ -567,35 +567,6 @@ pub async fn list_hf_gguf_files(repo_id: &str) -> Result<Vec<HfGgufFile>, String
         }).collect();
     files.sort_by_key(|f| f.size_bytes);
     Ok(files)
-}
-
-pub async fn download_hf_model<F>(
-    repo_id: &str,
-    filename: &str,
-    on_progress: F,
-) -> Result<String, String>
-where
-    F: Fn(ModelDownloadEvent) + Send + Sync,
-{
-    download_hf_model_cancellable(
-        repo_id,
-        filename,
-        Arc::new(AtomicBool::new(false)),
-        on_progress,
-    )
-    .await
-}
-
-pub async fn download_hf_model_cancellable<F>(
-    repo_id: &str,
-    filename: &str,
-    cancel: Arc<AtomicBool>,
-    on_progress: F,
-) -> Result<String, String>
-where
-    F: Fn(ModelDownloadEvent) + Send + Sync,
-{
-    download_hf_model_at_revision(repo_id, filename, None, cancel, on_progress).await
 }
 
 pub async fn download_hf_model_at_revision<F>(
@@ -1594,6 +1565,8 @@ mod split_gguf_tests {
     fn projectors_are_classified_and_retained_for_download() {
         assert!(is_gguf_projector("vision/mmproj-F16.gguf"));
         assert!(is_gguf_projector("model-mmproj.gguf"));
+        assert!(is_gguf_projector("model-mmproj-F16.gguf"));
+        assert!(!is_gguf_projector("not-mmprojector.gguf"));
         assert!(!is_gguf_projector("model-Q4_K_M.gguf"));
         assert!(is_local_gguf_projector("renamed.gguf", Some("clip")));
         assert!(is_local_gguf_projector("mmproj-F16.gguf", None));

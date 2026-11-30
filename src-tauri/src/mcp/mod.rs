@@ -549,11 +549,6 @@ pub fn load_saved_mcp_servers() -> Vec<SavedMcpServer> {
     load_mcp_servers_from(&path)
 }
 
-pub fn save_mcp_servers(servers: &[SavedMcpServer]) -> Result<(), String> {
-    let _guard = MCP_CONFIG_LOCK.lock().map_err(|_| "MCP configuration lock unavailable")?;
-    save_mcp_servers_to(&mcp_servers_path(), servers)
-}
-
 pub fn public_mcp_servers() -> Vec<SavedMcpServer> {
     let mut servers = load_saved_mcp_servers();
     for server in &mut servers {

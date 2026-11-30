@@ -116,7 +116,7 @@ pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<
     map.retain(|_, rec| rec.running.load(Ordering::SeqCst) || rec.started_at.elapsed() < Duration::from_secs(3600));
     if map.len() >= 32 { return Err("Background task limit reached".into()); }
     
-    let mut cmd = super::commands::shell_command(&root, trimmed)?;
+    let cmd = super::commands::shell_command(&root, trimmed)?;
     #[cfg(windows)]
     let child = super::commands::NativeBackgroundShell::start(&cmd)
         .map_err(|e| format!("Failed to start background task: {e}"))?;
@@ -126,6 +126,7 @@ pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<
     let scope = super::commands::LinuxScopeGuard::for_command(&cmd);
     #[cfg(not(windows))]
     let mut child = {
+        let mut cmd = cmd;
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         #[cfg(unix)]
         cmd.process_group(0);
@@ -138,7 +139,7 @@ pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<
     let running = Arc::new(AtomicBool::new(true));
     let exit_code = Arc::new(Mutex::new(None));
     let logs = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES)));
-    let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
+    let (kill_tx, kill_rx) = oneshot::channel::<()>();
 
     #[cfg(not(windows))]
     let stdout_task = child.stdout.take().map(|stdout| tokio::spawn(read_logs(stdout, logs.clone(), "")));
@@ -151,6 +152,7 @@ pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<
     tokio::spawn(run_native_background(child, kill_rx, logs.clone(), run_flag, code_slot));
     #[cfg(not(windows))]
     tokio::spawn(async move {
+        let mut kill_rx = kill_rx;
         #[cfg(target_os = "linux")]
         let _scope = scope;
         tokio::select! {
