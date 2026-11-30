@@ -44,13 +44,70 @@ mod linux_shell_limits_tests {
     }
 }
 
+// Check the effective cgroup files before any agent-controlled code runs.
+// systemd may accept settings even when a controller is not delegated.
+#[cfg(target_os = "linux")]
+fn linux_cgroup_command(sandbox: Command, memory: u64) -> Result<Command, String> {
+    if !std::path::Path::new("/sys/fs/cgroup/cgroup.controllers").is_file() {
+        return Err("linux-cgroup isolation requires cgroup v2".into());
+    }
+    let binary = ["/usr/bin/systemd-run", "/bin/systemd-run"].into_iter()
+        .find(|path| std::path::Path::new(path).is_file())
+        .ok_or("linux-cgroup isolation requires systemd-run")?;
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).map_err(|_| "Cannot generate cgroup scope name")?;
+    let unit = format!("loors-{}.scope", hex::encode(random));
+    let guard = r#"
+set -eu
+unit=$1
+limit=$2
+shift 2
+IFS= read -r group < /proc/self/cgroup
+case "$group" in
+    0::/*/"$unit") ;;
+    *) echo 'Loors: unexpected cgroup membership' >&2; exit 125 ;;
+esac
+dir=/sys/fs/cgroup/${group#0::}
+IFS= read -r mem < "$dir/memory.max"
+IFS= read -r swap < "$dir/memory.swap.max"
+IFS= read -r tasks < "$dir/pids.max"
+read -r quota period < "$dir/cpu.max"
+if ! [ "$mem" -gt 0 ] || ! [ "$mem" -le "$limit" ] ||
+   ! [ "$swap" -eq 0 ] || ! [ "$tasks" -gt 0 ] || ! [ "$tasks" -le 128 ] ||
+   ! [ "$period" -gt 0 ] || ! [ "$quota" -gt 0 ] ||
+   ! [ "$quota" -le "$((period * 2))" ]; then
+    echo 'Loors: effective cgroup limits unavailable' >&2
+    exit 125
+fi
+exec "$@"
+"#;
+    let mut cmd = Command::new(binary);
+    cmd.env_clear().env("PATH", "/usr/bin:/bin").env("LANG", "C");
+    // These are only for contacting the user systemd manager, not the sandbox.
+    for key in ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+        if let Some(value) = std::env::var_os(key) { cmd.env(key, value); }
+    }
+    cmd.args(["--user", "--scope", "--quiet", "--collect", "--no-ask-password",
+        "--expand-environment=no", "--property=TasksMax=128",
+        "--property=CPUQuota=200%", "--property=MemorySwapMax=0"])
+        .arg(format!("--unit={unit}"))
+        .arg(format!("--property=MemoryMax={memory}"))
+        .args(["--", "/bin/sh", "-c", guard, "loors-cgroup-guard", &unit])
+        .arg(memory.to_string())
+        .arg(sandbox.as_std().get_program())
+        .args(["--clearenv", "--setenv", "PATH", "/usr/bin:/bin",
+            "--setenv", "HOME", "/tmp", "--setenv", "TMPDIR", "/tmp", "--setenv", "LANG", "C"])
+        .args(sandbox.as_std().get_args());
+    Ok(cmd)
+}
+
 pub(super) fn shell_command(root: &std::path::Path, script: &str) -> Result<Command, String> {
     let mode = match std::env::var("LOORS_SHELL_ISOLATION") {
         Ok(mode) => mode,
         Err(std::env::VarError::NotPresent) => "host".into(),
         Err(_) => return Err("Invalid shell isolation setting".into()),
     };
-    if mode == "linux" {
+    if matches!(mode.as_str(), "linux" | "linux-cgroup") {
         #[cfg(target_os = "linux")]
         {
             if !root.is_absolute() || root.parent().is_none() || !root.is_dir() {
@@ -89,12 +146,15 @@ pub(super) fn shell_command(root: &std::path::Path, script: &str) -> Result<Comm
                 .arg(address_limit)
                 .args(["--core=0:0", "--nofile=1024:1024",
                     "--fsize=1073741824:1073741824", "--", "/bin/sh", "-c", script]);
+            if mode == "linux-cgroup" {
+                return linux_cgroup_command(cmd, memory);
+            }
             return Ok(cmd);
         }
         #[cfg(not(target_os = "linux"))]
         return Err("Linux shell isolation is unavailable on this platform".into());
     }
-    if mode != "host" { return Err("Invalid LOORS_SHELL_ISOLATION (host or linux)".into()); }
+    if mode != "host" { return Err("Invalid LOORS_SHELL_ISOLATION (host, linux or linux-cgroup)".into()); }
     let mut cmd = if cfg!(target_os = "windows") {
         let mut c = Command::new("powershell");
         c.args(["-NoProfile", "-NonInteractive", "-Command", script]);
