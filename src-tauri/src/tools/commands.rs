@@ -3909,6 +3909,11 @@ mod broker_workspace {
             group.ordinal = 2;
             let second = apply_grouped_lifecycle(&root, &pinned, &recovery, &snapshot,
                 &LifecycleChange::Create { relative: "b.txt".into(), bytes: b"created".to_vec() }, Some(&group)).unwrap();
+            let reviewed = preflight_batch(&recovery, &group.id, &root).unwrap().fingerprint().unwrap();
+            assert_eq!(execute_reviewed_batch(&recovery, &group.id, &root, &"0".repeat(64),
+                |_| panic!("Stale plan must not request approval")).unwrap().status, "plan_changed");
+            assert_eq!(execute_reviewed_batch(&recovery, &group.id, &root, &reviewed,
+                |_| false).unwrap().status, "cancelled");
             assert_eq!(execute_batch(&recovery, &group.id, &root, |_| false).unwrap().status, "cancelled");
             assert_eq!(execute_batch(&recovery, &group.id, &root, |_| {
                 std::fs::write(&a, b"user edit").unwrap();
