@@ -1381,6 +1381,126 @@ fn windows_broker_fixed_diagnostic_succeeds() {
     windows_appcontainer_self_test().expect("AppContainer broker diagnostic");
 }
 
+// Strict response validation: the broker only emits these fixed version-one
+// frames. A successful process exit alone is never evidence of isolation.
+#[cfg(any(windows, test))]
+fn validate_broker_diagnostic_response(code: Option<i32>, bytes: &[u8]) -> std::io::Result<()> {
+    match (code, bytes) {
+        (Some(0), b"{\"version\":1,\"ok\":true}\n") => Ok(()),
+        (Some(1), b"{\"version\":1,\"ok\":false}\n") =>
+            Err(std::io::Error::other("AppContainer broker diagnostic failed")),
+        _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Invalid AppContainer broker response")),
+    }
+}
+
+// Only call from the desktop executable; current_exe() in a test harness
+// or the separate CLI is not the desktop broker entry point.
+#[cfg(windows)]
+#[allow(dead_code)]
+pub(crate) async fn supervise_appcontainer_diagnostic(
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> std::io::Result<()> {
+    use std::io;
+    use std::process::Stdio;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt;
+
+    const MAX_RESPONSE: usize = 256;
+    const DEADLINE: Duration = Duration::from_secs(30);
+
+    if cancelled.load(Ordering::Acquire) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "AppContainer broker cancelled"));
+    }
+    let executable = std::env::current_exe()?;
+    let directory = executable.parent().ok_or_else(|| io::Error::other("Missing executable directory"))?;
+    if !executable.is_absolute() || !executable.is_file() {
+        return Err(io::Error::other("Invalid broker executable"));
+    }
+    let mut command = Command::new(&executable);
+    command.args(["--appcontainer-broker", r#"{"version":1,"operation":"self_test"}"#])
+        .current_dir(directory)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // The trusted broker needs normal user-profile context but must not
+    // receive arbitrary provider keys from the parent environment.
+    command.env_clear();
+    for key in ["SystemRoot", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+        "TEMP", "TMP", "LOORS_WINDOWS_JOB_MEMORY_MIB", "LOORS_WINDOWS_JOB_CPU_PERCENT"] {
+        if let Some(value) = std::env::var_os(key) { command.env(key, value); }
+    }
+
+    // Outer job contains the broker and its descendants. No CPU/memory
+    // controls here: the inner AppContainer job applies those limits.
+    // Dropping this future also closes the outer kill-on-close job.
+    let job = WindowsJob::new_broker_supervisor()?;
+    let mut child = job.spawn(&mut command)?;
+    let stdout = child.stdout.take().ok_or_else(|| io::Error::other("Missing broker stdout"))?;
+
+    let collect = async {
+        let read = async {
+            let mut bytes = Vec::new();
+            stdout.take((MAX_RESPONSE + 1) as u64).read_to_end(&mut bytes).await?;
+            if bytes.len() > MAX_RESPONSE {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "Oversized AppContainer broker response"));
+            }
+            Ok::<_, io::Error>(bytes)
+        };
+        let (bytes, status) = tokio::try_join!(read, child.wait())?;
+        validate_broker_diagnostic_response(status.code(), &bytes)
+    };
+    let cancellation = async {
+        while !cancelled.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    };
+    let result = tokio::select! {
+        biased;
+        _ = cancellation => Err(io::Error::new(io::ErrorKind::Interrupted, "AppContainer broker cancelled")),
+        result = tokio::time::timeout(DEADLINE, collect) => match result {
+            Ok(value) => value,
+            Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "AppContainer broker timed out")),
+        },
+    };
+    // Kill the full outer job even if a malformed response or cancellation
+    // interrupts collection. The child also has kill_on_drop enabled.
+    drop(job);
+    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+    result
+}
+
+#[cfg(test)]
+mod broker_supervisor_tests {
+    use super::validate_broker_diagnostic_response as validate;
+
+    #[test]
+    fn broker_success_requires_matching_status_and_exact_frame() {
+        let good = b"{\"version\":1,\"ok\":true}\n";
+        let failed = b"{\"version\":1,\"ok\":false}\n";
+        assert!(validate(Some(0), good).is_ok());
+        assert_eq!(validate(Some(1), failed).unwrap_err().kind(), std::io::ErrorKind::Other);
+        for (code, bytes) in [
+            (Some(1), good.as_slice()),
+            (Some(0), failed.as_slice()),
+            (None, good.as_slice()),
+            (Some(0), b"".as_slice()),
+            (Some(0), b"{\"version\":2,\"ok\":true}\n".as_slice()),
+            (Some(0), b"{\"version\":1,\"ok\":true}\nextra".as_slice()),
+        ] {
+            assert_eq!(validate(code, bytes).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn pre_cancelled_broker_never_spawns() {
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        let result = super::supervise_appcontainer_diagnostic(&cancelled).await;
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+    }
+}
+
 // The owned, non-inheritable handle terminates the assigned process tree on drop.
 #[cfg(windows)]
 pub(super) struct WindowsJob(std::os::windows::io::OwnedHandle);
@@ -1412,6 +1532,27 @@ fn windows_job_cpu_rate(value: Option<&str>) -> std::io::Result<u32> {
 
 #[cfg(windows)]
 impl WindowsJob {
+    // A separate outer job prevents orphaned broker descendants without
+    // competing with the nested AppContainer resource-control job.
+    fn new_broker_supervisor() -> std::io::Result<Self> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::JobObjects::{
+            CreateJobObjectW, SetInformationJobObject, JobObjectExtendedLimitInformation,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if raw.is_null() { return Err(std::io::Error::last_os_error()); }
+        let job = Self(unsafe { OwnedHandle::from_raw_handle(raw) });
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if unsafe { SetInformationJobObject(job.0.as_raw_handle(), JobObjectExtendedLimitInformation,
+            (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+
     pub(super) fn new() -> std::io::Result<Self> {
         use std::os::windows::io::{AsRawHandle, FromRawHandle};
         use windows_sys::Win32::System::JobObjects::{
