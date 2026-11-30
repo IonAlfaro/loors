@@ -662,7 +662,9 @@ impl LlamaCppManager {
                 }
             }
         }
+        let mut moe_retry_config = config.clone();
         if let Some(retry) = memory_retry_config(&config, gpu_oom) {
+            moe_retry_config = retry.clone();
             check_load_cancel(cancel)?;
             emit_load_progress("starting", &short_model_name(&config.model_path), Some(10),
                 format!("GPU memory exhausted. Retrying once with microbatch {} instead of {}.",
@@ -709,8 +711,13 @@ impl LlamaCppManager {
                 let mut ignored_mtp = false;
                 let mut retry_oom = false;
                 let mut unsupported = false;
-                match self.load_runtime(config.clone(), slots, cancel, &mut retry_oom, false, &mut ignored_mtp, mode, &mut unsupported, Some(&expert_storage)).await {
-                    Ok(port) => return Ok(port),
+                match self.load_runtime(moe_retry_config.clone(), slots, cancel, &mut retry_oom, false, &mut ignored_mtp, mode, &mut unsupported, Some(&expert_storage)).await {
+                    Ok(port) => {
+                        if let Some(runtime) = self.active.lock().await.as_mut() {
+                            runtime.retry_original = Some(config.clone());
+                        }
+                        return Ok(port);
+                    },
                     Err(retry_error) => {
                         if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
                             return Err("__CANCELLED__".into());
