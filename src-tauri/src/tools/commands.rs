@@ -2242,6 +2242,14 @@ mod windows_appcontainer {
         }
 
         fn cleanup_directory(directory: &Path) -> io::Result<usize> {
+            cleanup_directory_with(directory, |name| {
+                let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+                let hr = unsafe { DeleteAppContainerProfile(wide.as_ptr()) };
+                hr >= 0 || hr as u32 == 0x80070490
+            })
+        }
+
+        fn cleanup_directory_with(directory: &Path, mut delete: impl FnMut(&str) -> bool) -> io::Result<usize> {
             let mut removed = 0usize;
             for entry in std::fs::read_dir(directory)?.take(MAX_ENTRIES) {
                 let Ok(entry) = entry else { continue; };
@@ -2255,10 +2263,7 @@ mod windows_appcontainer {
                     || bytes != format!("loors-profile-v1:idle:{name}").as_bytes() {
                     continue;
                 }
-                let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-                let hr = unsafe { DeleteAppContainerProfile(wide.as_ptr()) };
-                // ERROR_NOT_FOUND is safe: the named profile is already gone.
-                if (hr >= 0 || hr as u32 == 0x80070490) && remove_marker(&file).is_ok() {
+                if delete(&name) && remove_marker(&file).is_ok() {
                     removed += 1;
                 }
             }
@@ -2297,6 +2302,27 @@ mod windows_appcontainer {
                 std::fs::write(&path, b"corrupt").unwrap();
                 assert_eq!(cleanup_directory(&root).unwrap(), 0);
                 assert!(path.exists());
+            }
+
+            #[test]
+            fn cleanup_retries_only_verified_idle_marker() {
+                let tmp = tempfile::tempdir().unwrap();
+                let root = tmp.path().canonicalize().unwrap();
+                let nonce = "fedcba9876543210fedcba9876543210";
+                let path = root.join(format!("profile-{nonce}.lease"));
+                let mut lease = Lease { file: open_marker(&path, true).unwrap(),
+                    _directory: super::super::super::broker_workspace::open_native_directory(&root).unwrap(),
+                    name: format!("Loors.Sandbox.{nonce}") };
+                lease.mark(true).unwrap();
+                drop(lease);
+                std::fs::write(root.join("other.lease"), b"loors-profile-v1:idle:unrelated").unwrap();
+                assert_eq!(cleanup_directory_with(&root, |_| false).unwrap(), 0);
+                assert!(path.exists());
+                let mut calls = Vec::new();
+                assert_eq!(cleanup_directory_with(&root, |name| { calls.push(name.to_owned()); true }).unwrap(), 1);
+                assert_eq!(calls, vec![format!("Loors.Sandbox.{nonce}")]);
+                assert!(!path.exists());
+                assert!(root.join("other.lease").exists());
             }
         }
     }
@@ -2696,7 +2722,7 @@ mod windows_appcontainer {
             // treated as proof that the profile is idle.
             profile.lease.mark(false)?;
             profile.cleanup_safe = false;
-            let (process, thread) = child_stdio.with_inheritance(|child_stdio| {
+            let launch = child_stdio.with_inheritance(|child_stdio| {
                 let attrs = profile.attributes(child_stdio)?;
                 let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
                 startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
@@ -2715,7 +2741,16 @@ mod windows_appcontainer {
                 let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
                 let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
                 Ok((process, thread))
-            })?;
+            });
+            let (process, thread) = match launch {
+                Ok(handles) => handles,
+                Err(error) => {
+                    // with_inheritance can only return Err before a
+                    // successful CreateProcessW; no child was created.
+                    profile.cleanup_safe = true;
+                    return Err(error);
+                }
+            };
             let prepared = verify_appcontainer_token(&process, &profile).and_then(|_| {
                 if unsafe { AssignProcessToJobObject(job.0.as_raw_handle(), process.as_raw_handle()) } == 0 {
                     Err(io::Error::last_os_error())
