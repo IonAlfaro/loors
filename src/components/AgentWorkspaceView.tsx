@@ -1307,7 +1307,7 @@ export function AgentWorkspaceView() {
       completedTurns.current.set(id, updated);
       // A paused isolated turn requires explicit user continuation. Never
       // dequeue a message before the backend has accepted the next turn.
-      if (updated.messages.at(-1)?.toolCalls?.some(call => call.status === "pending_review")) {
+      if (updated.messages[updated.messages.length - 1]?.toolCalls?.some(call => call.status === "pending_review")) {
         pausedQueues.current.add(id);
       }
       setSessions((prev) => [summarizeSession(updated), ...prev.filter((summary) => summary.id !== id)]);
@@ -2108,7 +2108,7 @@ export function AgentWorkspaceView() {
               <AgentHistory key={session.id} sessionId={session.id} messages={session.messages} running={isCurrentRunning} locale={locale} modelPath={session.modelPath} expandedThinking={expandedThinking} copiedId={copiedId} modelLoadProgress={modelLoadProgress} expandedTools={expandedTools} savedShots={savedShots} onRetry={retryUserMessage} onCopy={assistantCopy} onToggleThinking={assistantToggleThinking} onToggleTool={assistantToggleTool} onUndo={assistantUndo} />
 
               <IsolatedChangeReview key={session.id} sessionId={session.id} running={isCurrentRunning}
-                awaitingReview={Boolean(session.messages.at(-1)?.toolCalls?.some(call => call.status === "pending_review"))}
+                awaitingReview={Boolean(session.messages[session.messages.length - 1]?.toolCalls?.some(call => call.status === "pending_review"))}
                 spanish={locale === "es"} onApplied={() => {
                   void refreshWorkspaceDiff(session.id, session.workspace);
                 }} onContinue={() => {
