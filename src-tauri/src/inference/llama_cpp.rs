@@ -599,7 +599,8 @@ impl LlamaCppManager {
                 format!("GPU memory exhausted. Retrying once with microbatch {} instead of {}.",
                     retry.ubatch_size, config.ubatch_size));
             let mut ignored = false;
-            match self.load_runtime(retry, slots, cancel, &mut ignored, false, &mut false).await {
+            let mut ignored_mtp = false;
+            match self.load_runtime(retry, slots, cancel, &mut ignored, false, &mut ignored_mtp).await {
                 Ok(port) => {
                     if let Some(runtime) = self.active.lock().await.as_mut() {
                         runtime.retry_original = Some(config);
@@ -620,7 +621,8 @@ impl LlamaCppManager {
         check_load_cancel(cancel)?;
         // Attempt recovery once only; don't recurse into replace_runtime.
         let mut ignored = false;
-        match self.load_runtime(previous_config, previous_slots, cancel, &mut ignored, false, &mut false).await {
+        let mut ignored_mtp = false;
+        match self.load_runtime(previous_config, previous_slots, cancel, &mut ignored, false, &mut ignored_mtp).await {
             Ok(_) => {
                 if let Some(runtime) = self.active.lock().await.as_mut() {
                     runtime.retry_original = previous_original;
@@ -795,6 +797,11 @@ impl LlamaCppManager {
             && super::gguf_metadata::read_metadata(Path::new(&model_file))
                 .is_some_and(|m| mtp_eligible(&capabilities, &m, slots, false)) {
             cmd.args(["--spec-type", "draft-mtp"]);
+            // Some llama-server versions choose multiple slots by default.
+            // MTP is currently admitted only for single-slot runtimes.
+            if slots.is_none() {
+                cmd.args(["--parallel", "1"]);
+            }
             *mtp_attempted = true;
             emit_load_progress("starting", &target_name, Some(10), "Enabling native MTP speculative decoding");
         }
