@@ -9,7 +9,7 @@ use super::{resolve_safe_path, workspace_root};
 
 // Host shell commands should not inherit provider tokens or application secrets.
 // This reduces accidental disclosure; it is not filesystem or network isolation.
-fn restrict_shell_environment(cmd: &mut Command) {
+pub(super) fn restrict_shell_environment(cmd: &mut Command) {
     cmd.env_clear();
     for key in ["PATH", "HOME", "USERPROFILE", "SystemRoot", "WINDIR",
         "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "PATHEXT", "COMSPEC",
