@@ -1239,6 +1239,16 @@ mod broker_workspace {
             original: &ApprovedSnapshot,
             proposal: &ProposedReplacement,
         ) -> io::Result<Option<PathBuf>> {
+            apply_pinned_replacement(trusted_project, None, recovery_directory, original, proposal)
+        }
+
+        pub(in super::super) fn apply_pinned_replacement(
+            trusted_project: &Path,
+            pinned_root: Option<&File>,
+            recovery_directory: &Path,
+            original: &ApprovedSnapshot,
+            proposal: &ProposedReplacement,
+        ) -> io::Result<Option<PathBuf>> {
             verify_originals(std::slice::from_ref(proposal), original)?;
             let root = super::super::authorize_workspace(trusted_project)
                 .map_err(|_| invalid())?;
@@ -1258,6 +1268,17 @@ mod broker_workspace {
             // retain its handle without delete sharing for the transaction.
             let _recovery = open_checked(&recovery, true)?;
             let _root = open_checked(&root, true)?;
+            if let Some(pinned) = pinned_root {
+                verify_handle(pinned, &root, true)?;
+                fn identity(file: &File) -> io::Result<(u32, u32, u32)> {
+                    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+                    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
+                }
+                if identity(pinned)? != identity(&_root)? { return Err(invalid()); }
+            }
             let mut path = root.clone();
             let mut parents = Vec::new();
             let mut parts = proposal.relative.split('/').peekable();
@@ -1661,7 +1682,7 @@ mod broker_workspace {
     }
 
     #[cfg(windows)]
-    pub(super) use source::{apply_approved_replacement, read_approved, read_verified_root};
+    pub(super) use source::{apply_approved_replacement, apply_pinned_replacement, read_approved, read_verified_root};
 
     #[cfg(windows)]
     pub(crate) fn list_recovery(directory: &Path) -> RecoveryListing {
@@ -1695,6 +1716,36 @@ mod broker_workspace {
     pub(super) fn open_native_directory(path: &Path) -> io::Result<std::fs::File> {
         plain_directory(path)?;
         source::open_checked(path, true)
+    }
+
+    // Only the fixed application recovery directory is created. Keep the
+    // verified ancestors open until journaling and the file write finish.
+    #[cfg(windows)]
+    pub(super) fn prepare_recovery_directory(base: &Path, project: &Path)
+        -> io::Result<(std::path::PathBuf, Vec<std::fs::File>)> {
+        use std::path::{Component, Prefix};
+        let base = base.canonicalize()?;
+        if !matches!(base.components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_))) {
+            return Err(invalid());
+        }
+        let desired = base.join("loors").join("appcontainer-recovery");
+        if base.starts_with(project) || desired.starts_with(project) || project.starts_with(&desired) {
+            return Err(invalid());
+        }
+        let mut handles = vec![open_native_directory(&base)?];
+        let mut path = base;
+        for component in ["loors", "appcontainer-recovery"] {
+            path.push(component);
+            if path.starts_with(project) { return Err(invalid()); }
+            match std::fs::create_dir(&path) {
+                Ok(()) => (),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+                Err(error) => return Err(error),
+            }
+            handles.push(open_native_directory(&path)?);
+        }
+        Ok((path, handles))
     }
 
     #[cfg(windows)]
@@ -4856,6 +4907,7 @@ pub(crate) async fn execute_appcontainer_project_files(
 pub(crate) struct PendingAppContainerChanges {
     pub(crate) output: AppContainerCommandResult,
     project: std::path::PathBuf,
+    pinned_root: std::fs::File,
     original: broker_workspace::ApprovedSnapshot,
     proposals: Vec<broker_workspace::ProposedReplacement>,
 }
@@ -4882,23 +4934,27 @@ pub(crate) async fn propose_appcontainer_project_changes(
     let worker_flag = cancelled.clone();
     let approved_script = script.clone();
     let result = async {
-        let (project, snapshot) = tokio::task::spawn_blocking(move || {
+        let (project, pinned_root, snapshot) = tokio::task::spawn_blocking(move || {
             let mut approved_root = None;
+            let mut pinned_root = None;
             let snapshot = broker_workspace::prepare_authorized_snapshot(&project, &names, &worker_flag,
                 |root, files| {
+                    let Ok(handle) = broker_workspace::open_native_directory(root) else { return false; };
                     if !approve(root, files, &approved_script) { return false; }
                     approved_root = Some(root.to_path_buf());
+                    pinned_root = Some(handle);
                     true
                 })?;
             let root = approved_root.ok_or_else(|| std::io::Error::other("Missing approved project root"))?;
-            Ok::<_, std::io::Error>((root, snapshot))
+            let handle = pinned_root.ok_or_else(|| std::io::Error::other("Missing pinned project root"))?;
+            Ok::<_, std::io::Error>((root, handle, snapshot))
         }).await.map_err(|_| std::io::Error::other("Snapshot preparation unavailable"))??;
         let (output, proposals) = windows_appcontainer::supervise_snapshot_proposals(
             &snapshot, &script, &cancelled).await?;
         if cancelled.load(std::sync::atomic::Ordering::Acquire) {
             return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "AppContainer proposals cancelled"));
         }
-        Ok(PendingAppContainerChanges { output, project, original: snapshot, proposals })
+        Ok(PendingAppContainerChanges { output, project, pinned_root, original: snapshot, proposals })
     }.await;
     guard.armed = false;
     result
