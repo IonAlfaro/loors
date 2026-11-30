@@ -259,6 +259,37 @@ pub fn expand_env_key(raw: &str) -> String {
     }
 }
 
+// Only the parsed host determines whether an endpoint is local. A remote
+// hostname or path containing "localhost" is not a loopback endpoint.
+fn is_loopback_provider(url: &reqwest::Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        host.eq_ignore_ascii_case("localhost") ||
+            host.trim_matches(|c| c == '[' || c == ']')
+                .parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    })
+}
+
+fn validate_provider_url(raw: &str) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(raw.trim()).map_err(|_| "Invalid provider base URL")?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none()
+        || !url.username().is_empty() || url.password().is_some()
+        || url.query().is_some() || url.fragment().is_some() {
+        return Err("Provider base URL must be HTTP(S) without credentials, query or fragment".into());
+    }
+    if url.scheme() == "http" && !is_loopback_provider(&url) {
+        return Err("Remote provider URLs must use HTTPS; plain HTTP is only allowed on loopback".into());
+    }
+    Ok(url)
+}
+
+fn provider_client(base_url: &str) -> Result<reqwest::ClientBuilder, String> {
+    let url = validate_provider_url(base_url)?;
+    // In particular, custom x-api-key headers must never be forwarded to a
+    // redirected origin. Keep remote proxy support, but bypass proxies locally.
+    let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    Ok(if is_loopback_provider(&url) { builder.no_proxy() } else { builder })
+}
+
 pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec<String>, String> {
     let base_url = provider.base_url.trim().trim_end_matches('/');
     if base_url.is_empty() {
@@ -268,8 +299,9 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
         ));
     }
 
+    let parsed_base = validate_provider_url(&base_url)?;
     let api_key = expand_env_key(&provider.api_key);
-    let is_local_url = base_url.contains("127.0.0.1") || base_url.contains("localhost");
+    let is_local_url = is_loopback_provider(&parsed_base);
     if api_key.is_empty() && !is_local_url {
         return Err(format!(
             "Introduce tu API Key para '{}' antes de conectar.",
@@ -289,7 +321,7 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
         format!("{base_url}/models")
     };
 
-    let client = reqwest::Client::builder()
+    let client = provider_client(base_url)?
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
@@ -333,7 +365,7 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
         Vec::new()
     };
 
-    let is_openai_official = base_url.contains("api.openai.com");
+    let is_openai_official = parsed_base.host_str() == Some("api.openai.com");
     let mut ids: Vec<String> = Vec::new();
     for item in raw_items {
         let raw_id = item
@@ -408,8 +440,9 @@ where
         ));
     }
 
+    let parsed_base = validate_provider_url(&base_url)?;
     let api_key = expand_env_key(&provider.api_key);
-    let is_local_url = base_url.contains("127.0.0.1") || base_url.contains("localhost");
+    let is_local_url = is_loopback_provider(&parsed_base);
     if api_key.is_empty() && !is_local_url {
         return Err(format!(
             "Falta la API Key para '{}'. Configúrala en Modelos -> APIs / Cloud.",
@@ -484,7 +517,7 @@ where
         }
     }
 
-    let client = reqwest::Client::builder()
+    let client = provider_client(base_url)?
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(300))
         .build()
@@ -815,7 +848,7 @@ where
         body["tools"] = json!(convert_tools_to_anthropic(&request.tools));
     }
 
-    let client = reqwest::Client::builder()
+    let client = provider_client(base_url)?
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(300))
         .build()
@@ -997,10 +1030,8 @@ pub async fn generate_image_cloud(
         .find(|p| {
             p.enabled
                 && !p.id.eq_ignore_ascii_case("anthropic")
-                && !p.base_url.trim().is_empty()
-                && (!expand_env_key(&p.api_key).trim().is_empty()
-                    || p.base_url.contains("127.0.0.1")
-                    || p.base_url.contains("localhost"))
+                && validate_provider_url(&p.base_url).is_ok_and(|url|
+                    !expand_env_key(&p.api_key).trim().is_empty() || is_loopback_provider(&url))
         })
         .ok_or_else(|| {
             "No enabled OpenAI-compatible image provider found. Configure OpenAI or a local image endpoint in Settings -> APIs / Cloud.".to_string()
@@ -1021,7 +1052,7 @@ pub async fn generate_image_cloud(
         "response_format": "b64_json",
     });
 
-    let client = reqwest::Client::builder()
+    let client = provider_client(&provider.base_url)?
         .timeout(Duration::from_secs(120))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
@@ -1084,6 +1115,24 @@ pub async fn generate_image_cloud(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn provider_url_validation_uses_host_and_requires_remote_tls() {
+        for local in ["http://localhost:11434/v1", "http://127.0.0.1:1234/v1",
+            "http://[::1]:8080/v1", "http://127.0.0.2/v1"] {
+            assert!(is_loopback_provider(&validate_provider_url(local).unwrap()));
+        }
+        for remote in ["https://localhost.example.com/v1", "https://example.com/localhost",
+            "https://example.com/127.0.0.1", "https://api.openai.com/v1"] {
+            assert!(!is_loopback_provider(&validate_provider_url(remote).unwrap()));
+        }
+        for invalid in ["http://example.com/v1", "http://192.168.1.2/v1",
+            "http://localhost.example.com/v1", "https://user:pass@example.com/v1",
+            "https://example.com/v1?key=secret", "https://example.com/v1#fragment",
+            "file:///etc/passwd", "ftp://localhost/v1"] {
+            assert!(validate_provider_url(invalid).is_err(), "accepted {invalid}");
+        }
+    }
 
     #[test]
     fn local_api_context_uses_override_then_profile_then_default() {
