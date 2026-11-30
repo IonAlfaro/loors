@@ -21,6 +21,8 @@ pub(super) struct GgufMetadata {
     pub expert_feed_forward_length: Option<u64>,
     pub routed_expert_storage_by_layer: Option<HashMap<u64, u64>>,
     expert_groups: Option<HashMap<u64, (u8, u64)>>,
+    tensor_count: u64,
+    split_tensor_count: Option<u64>,
     pub split_no: Option<u64>,
     pub split_count: Option<u64>,
     pub embedding_length: Option<u64>,
@@ -217,8 +219,15 @@ pub(super) fn aggregate_expert_storage(path: &Path) -> Option<HashMap<u64, u64>>
     let count = paths.len() as u64;
     let mut first: Option<GgufMetadata> = None;
     let mut combined = HashMap::<u64, (u8, u64)>::new();
+    let mut actual_tensors = 0u64;
+    let mut declared_tensors = None;
     for (index, shard) in paths.iter().enumerate() {
         let mut metadata = read_metadata_inner(shard, true, first.as_ref())?;
+        actual_tensors = actual_tensors.checked_add(metadata.tensor_count)?;
+        if let Some(total) = metadata.split_tensor_count {
+            if declared_tensors.is_some_and(|previous| previous != total) { return None; }
+            declared_tensors = Some(total);
+        }
         let identity = (metadata.split_no, metadata.split_count);
         if identity != (Some(index as u64), Some(count))
             && !(count == 1 && identity == (None, None)) { return None; }
@@ -231,6 +240,7 @@ pub(super) fn aggregate_expert_storage(path: &Path) -> Option<HashMap<u64, u64>>
         }
         if first.is_none() { first = Some(metadata); }
     }
+    if declared_tensors.is_some_and(|total| total != actual_tensors) { return None; }
     let base = first?;
     let layers = complete_expert_groups(&combined)?;
     if !complete_routed_layer_coverage(&base, &layers) { return None; }
@@ -355,7 +365,16 @@ fn read_metadata_inner(path: &Path, allow_partial: bool, base: Option<&GgufMetad
     for _ in 0..fields {
         let key = header.text()?;
         let ty = header.u32()?;
-        if matches!(key.as_str(), "split.no" | "split.count") {
+        if key == "split.tensors.count" {
+            if !seen.insert(key.clone()) { return None; }
+            let total = match ty {
+                5 => u64::try_from(header.u32()? as i32).ok()?,
+                0 | 2 | 4 | 10 => header.unsigned(ty)?,
+                _ => return None,
+            };
+            if total == 0 { return None; }
+            values.insert(key, total);
+        } else if matches!(key.as_str(), "split.no" | "split.count") {
             if !seen.insert(key.clone()) { return None; }
             if matches!(ty, 0 | 2 | 4 | 10) { values.insert(key, header.unsigned(ty)?); }
             else { header.skip_value(ty)?; }
@@ -466,6 +485,8 @@ fn read_metadata_inner(path: &Path, allow_partial: bool, base: Option<&GgufMetad
     })();
     let routed_expert_storage_by_layer = expert_groups.as_ref().and_then(complete_expert_groups);
     Some(GgufMetadata {
+        tensor_count,
+        split_tensor_count: values.get("split.tensors.count").copied(),
         expert_groups,
         routed_expert_storage_by_layer,
         split_no,
