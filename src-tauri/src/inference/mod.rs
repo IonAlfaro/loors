@@ -460,7 +460,18 @@ pub fn resolve_load_config_with_profile(
     override_ctx: Option<u32>,
     override_mmproj: Option<String>,
 ) -> (ModelLoadConfig, ModelTuningProfile) {
-    let mut profile = load_model_profile(model_path);
+    let profile = load_model_profile(model_path);
+    resolve_load_config_from_profile(binary_path, model_path, profile, override_ctx, override_mmproj)
+}
+
+pub(crate) fn resolve_load_config_from_profile(
+    binary_path: String,
+    model_path: &str,
+    mut profile: ModelTuningProfile,
+    override_ctx: Option<u32>,
+    override_mmproj: Option<String>,
+) -> (ModelLoadConfig, ModelTuningProfile) {
+    profile.agent_parallelism = profile.agent_parallelism.min(2);
     let raw_ctx = match override_ctx {
         Some(c) if c > 0 => c,
         _ => profile.context_size,
@@ -477,6 +488,7 @@ pub fn resolve_load_config_with_profile(
     };
     let flash_attn = profile.flash_attn || (profile.cache_type_v != "f16" && !profile.cache_type_v.is_empty());
     profile.flash_attn = flash_attn;
+    profile.effective_context_size = effective_ctx;
 
     let load_cfg = ModelLoadConfig {
         binary_path,

@@ -529,28 +529,22 @@ pub async fn dispatch_rpc(
                 .ok_or_else(|| "No llama.cpp runtime installed.".to_string())?;
             inference::llama_cpp::validate_model_files(&model_path,
                 Some(profile.mmproj_path.as_str()).filter(|p| !p.trim().is_empty()))?;
-            inference::save_model_profile(&model_path, &profile)?;
-            let (cfg, _) = inference::resolve_load_config_with_profile(
-                rt.binary_path,
-                &model_path,
-                None,
-                None,
+            let (cfg, normalized) = inference::resolve_load_config_from_profile(
+                rt.binary_path, &model_path, profile, None, None,
             );
-            let ctx = cfg.context_size;
-            state.engine.llama.reload(cfg).await?;
-            let short = Path::new(&model_path)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(&model_path)
-                .to_string();
+            let result = state.engine.llama.reload(cfg).await;
+            let active = state.engine.llama.active_model().await;
             state.emit_event(
                 "loors://engine-event",
                 EngineEvent::ModelState {
-                    loaded: true,
-                    model_name: Some(short),
-                    context_size: Some(ctx),
+                    loaded: active.is_some(),
+                    model_name: active.as_ref().map(|(name, _)| name.clone()),
+                    context_size: active.as_ref().map(|(_, ctx)| *ctx),
                 },
             );
+            result?;
+            inference::save_model_profile(&model_path, &normalized)
+                .map_err(|e| format!("Model loaded, but profile was not saved: {e}"))?;
             Ok(json!(null))
         }
         "get_cloud_providers" => Ok(json!(inference::cloud::load_cloud_providers())),

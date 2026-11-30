@@ -854,25 +854,22 @@ async fn reload_model_with_profile(
         .ok_or_else(|| "No hay runtime llama.cpp instalado.".to_string())?;
     inference::llama_cpp::validate_model_files(&model_path,
         Some(profile.mmproj_path.as_str()).filter(|p| !p.trim().is_empty()))?;
-    inference::save_model_profile(&model_path, &profile)?;
-    let (load_cfg, _saved) =
-        inference::resolve_load_config_with_profile(rt.binary_path, &model_path, None, None);
-    let effective_ctx = load_cfg.context_size;
-    let model_short = Path::new(&model_path)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(&model_path)
-        .to_string();
-    engine.llama.reload(load_cfg).await?;
+    let (load_cfg, normalized) =
+        inference::resolve_load_config_from_profile(rt.binary_path, &model_path, profile, None, None);
+    let result = engine.llama.reload(load_cfg).await;
+    let active = engine.llama.active_model().await;
     let _ = app.emit(
         "loors://engine-event",
         engine::types::EngineEvent::ModelState {
-            loaded: true,
-            model_name: Some(model_short),
-            context_size: Some(effective_ctx),
+            loaded: active.is_some(),
+            model_name: active.as_ref().map(|(name, _)| name.clone()),
+            context_size: active.as_ref().map(|(_, ctx)| *ctx),
         },
     );
-    Ok(())
+    result?;
+    // Persist only a configuration that actually loaded.
+    inference::save_model_profile(&model_path, &normalized)
+        .map_err(|e| format!("Model loaded, but profile was not saved: {e}"))
 }
 
 #[tauri::command]

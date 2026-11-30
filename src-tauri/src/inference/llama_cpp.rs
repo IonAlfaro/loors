@@ -126,7 +126,36 @@ impl LlamaCppManager {
     pub async fn reload(&self, config: ModelLoadConfig) -> Result<u16, String> {
         let _admission = self.admission.lock().await;
         let _exclusive = self.leases.write().await;
-        self.load_runtime(config, None, None).await
+        let previous = self.active.lock().await.as_mut().and_then(|current| {
+            matches!(current.child.try_wait(), Ok(None))
+                .then(|| (current.config.clone(), current.slots))
+        });
+        match self.load_runtime(config, None, None).await {
+            Ok(port) => Ok(port),
+            Err(error) => {
+                // A preflight failure leaves the old runtime untouched.
+                if self.active_model().await.is_some() {
+                    return Err(error);
+                }
+                if let Some((previous_config, previous_slots)) = previous {
+                    match self.load_runtime(previous_config, previous_slots, None).await {
+                        Ok(_) => Err(format!("{error}\nPrevious model restored.")),
+                        Err(restore_error) => Err(format!("{error}\nCould not restore previous model: {restore_error}")),
+                    }
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
+
+    pub(crate) async fn active_model(&self) -> Option<(String, u32)> {
+        self.active.lock().await.as_mut().and_then(|current| {
+            matches!(current.child.try_wait(), Ok(None)).then(|| (
+                short_model_name(&current.config.model_path),
+                current.config.context_size,
+            ))
+        })
     }
 
     pub async fn ensure_loaded(&self, config: ModelLoadConfig) -> Result<u16, String> {
