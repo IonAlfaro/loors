@@ -2,6 +2,15 @@
 
 All notable changes to **Loors** are documented in this file.
 
+## [0.1.13] — Settings, smoother UI and Architect node help
+
+- APIs / Cloud settings scroll again, group providers into cloud, local and custom, and let you remove custom providers. A notice warns about unsaved changes.
+- Scanning local models no longer freezes the window, and Models & AI shows a loading state while it scans.
+- Opening inference settings and other file-backed actions (workflows, skills, custom nodes, uploads) no longer stall the interface.
+- The Run button stays visible when the right panel is open; the header hides secondary status as it narrows.
+- On Windows, Settings explains how agent commands run and how to enable strict AppContainer isolation.
+- Drag a node from the palette onto the AI Architect to have it explained.
+
 ## [0.1.9] ? Agent context compaction
 
 - Compact older conversation turns and tool exchanges while preserving the current request and key evidence from saved sessions.
