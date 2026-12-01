@@ -162,7 +162,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
     setErrorMsg(null);
     try {
       const wf = parseWorkflowJson(await file.text());
-      importWorkflow(wf);
+      importWorkflow(wf, null, { external: true });
       onNotice(L(`Imported: ${wf.name}`, `Importado: ${wf.name}`));
       onClose();
     } catch (err) {
@@ -179,7 +179,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
     setErrorMsg(null);
     try {
       const wf = parseWorkflowJson(pasteJson);
-      importWorkflow(wf);
+      importWorkflow(wf, null, { external: true });
       setPasteJson("");
       onNotice(L(`Imported from JSON: ${wf.name}`, `Importado desde JSON: ${wf.name}`));
       onClose();

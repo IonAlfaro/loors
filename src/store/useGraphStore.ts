@@ -10,6 +10,7 @@ import {
 import {
   NODE_BLUEPRINTS,
   isResourceKind,
+  remoteCloudModelsInNodes,
   parseGgufMetadata,
   type LocalModelFile,
   type AppMode,
@@ -195,6 +196,12 @@ export interface HarnessTabState {
 interface GraphStoreState {
   harnessTabs: HarnessTabState[];
   activeHarnessTabId: string;
+  /**
+   * Tabs holding a harness imported from outside (file, paste, drop) that uses
+   * remote cloud models the user has not yet agreed to run, by tab id.
+   */
+  cloudReviewByTab: Record<string, string[]>;
+  acknowledgeCloudReview: (tabId: string) => void;
   savedLibraryName: string | null;
   dirty: boolean;
   autoSaveHarnesses: boolean;
@@ -296,7 +303,14 @@ interface GraphStoreState {
   importWorkflow: (
     file: LoorsWorkflowFile,
     libraryName?: string | null,
-    opts?: { preserveModels?: boolean; preserveLibraryLink?: boolean; preserveSelection?: boolean; dirty?: boolean }
+    opts?: {
+      preserveModels?: boolean;
+      preserveLibraryLink?: boolean;
+      preserveSelection?: boolean;
+      dirty?: boolean;
+      /** Came from outside Loors (file, paste, drop): ask before its cloud models run. */
+      external?: boolean;
+    }
   ) => void;
 }
 
@@ -499,6 +513,31 @@ function loadInitialTabsState(): { tabs: HarnessTabState[]; activeId: string } {
 }
 
 const BOOT_TABS = loadInitialTabsState();
+
+const CLOUD_REVIEW_STORAGE_KEY = "loors_cloud_review_v1";
+
+function loadCloudReview(tabIds: string[]): Record<string, string[]> {
+  if (typeof window === "undefined") return {};
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(CLOUD_REVIEW_STORAGE_KEY) || "{}") as unknown;
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, string[]> = {};
+    for (const [id, models] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!tabIds.includes(id) || !Array.isArray(models)) continue;
+      const list = models.filter((m): m is string => typeof m === "string");
+      if (list.length > 0) out[id] = list;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record;
+  const { [key]: _removed, ...rest } = record;
+  return rest;
+}
 const BOOT_ACTIVE =
   BOOT_TABS.tabs.find((t) => t.id === BOOT_TABS.activeId) ?? BOOT_TABS.tabs[0];
 
@@ -580,6 +619,9 @@ function restoreGraphEdit(direction: "undo" | "redo") {
 export const useGraphStore = create<GraphStoreState>((set, get) => ({
   harnessTabs: BOOT_TABS.tabs,
   activeHarnessTabId: BOOT_ACTIVE.id,
+  cloudReviewByTab: loadCloudReview(BOOT_TABS.tabs.map((t) => t.id)),
+  acknowledgeCloudReview: (tabId) =>
+    set((s) => ({ cloudReviewByTab: withoutKey(s.cloudReviewByTab, tabId) })),
   savedLibraryName: BOOT_ACTIVE.savedLibraryName,
   dirty: BOOT_ACTIVE.dirty,
   autoSaveHarnesses:
@@ -778,12 +820,14 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
     if (idx === -1) return;
     graphHistories.delete(tabId);
     const remaining = syncedTabs.filter((t) => t.id !== tabId);
+    const cloudReviewByTab = withoutKey(s.cloudReviewByTab, tabId);
     if (tabId !== s.activeHarnessTabId) {
-      set({ harnessTabs: remaining });
+      set({ harnessTabs: remaining, cloudReviewByTab });
       return;
     }
     const next = remaining[Math.max(0, idx - 1)] ?? remaining[0];
     set({
+      cloudReviewByTab,
       harnessTabs: remaining,
       activeHarnessTabId: next.id,
       savedLibraryName: next.savedLibraryName,
@@ -1771,12 +1815,24 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
         data: { ...n.data, status: "idle" as const },
       };
     });
+    // Only the models the file itself names count: a model filled in from the
+    // user's own active selection above is the user's choice, not the file's.
+    // Patches and restores keep whatever review the tab already had.
+    const tabId = get().activeHarnessTabId;
+    const externalCloud = opts?.external ? remoteCloudModelsInNodes(file.nodes || []) : [];
+    const cloudReviewByTab =
+      externalCloud.length > 0
+        ? { ...get().cloudReviewByTab, [tabId]: externalCloud }
+        : opts?.preserveSelection
+          ? get().cloudReviewByTab
+          : withoutKey(get().cloudReviewByTab, tabId);
     const prevSelected = get().selectedNodeId;
     const nextSelected =
       opts?.preserveSelection && prevSelected && nextNodes.some((n) => n.id === prevSelected)
         ? prevSelected
         : null;
     set({
+      cloudReviewByTab,
       workflowName: resolvedName,
       savedLibraryName: resolvedLib,
       dirty: opts?.dirty ?? false,
@@ -1829,6 +1885,7 @@ if (typeof window !== "undefined") {
           TABS_STORAGE_KEY,
           JSON.stringify({ activeId: state.activeHarnessTabId, tabs: allTabs })
         );
+        window.localStorage.setItem(CLOUD_REVIEW_STORAGE_KEY, JSON.stringify(state.cloudReviewByTab));
       } catch {
         // ignore quota errors
       }
