@@ -49,9 +49,10 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml -- -D warnings
       - name: Run cargo audit
-        uses: rustsec/audit-check@v1
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+        working-directory: src-tauri
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit --file Cargo.lock
 
   # DPAPI session storage, Credential Manager anchors, AppContainer isolation
   # and the PowerShell host shell compile and run only on Windows.
