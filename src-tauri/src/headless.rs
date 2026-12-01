@@ -182,7 +182,7 @@ fn public_mcp_servers() -> Vec<SavedMcpServer> {
 
 pub fn list_models_json() -> Value {
     json!({
-        "local": crate::scan_local_models(),
+        "local": crate::scan_local_models_sync(),
         "cloudProviders": public_cloud_providers(),
     })
 }
@@ -491,7 +491,7 @@ pub async fn dispatch_rpc(
             save_custom_runtime_path(&path, get_str(&args, &["locale"]) == "es")?;
             Ok(json!(null))
         }
-        "scan_local_models" => Ok(json!(crate::scan_local_models())),
+        "scan_local_models" => Ok(json!(crate::scan_local_models_sync())),
         "search_hf_models" => {
             let query = get_str(&args, &["query"]);
             let sort = get_opt_str(&args, &["sort"]);
