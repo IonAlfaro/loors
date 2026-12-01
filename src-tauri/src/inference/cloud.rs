@@ -1623,23 +1623,35 @@ fn generated_image_extension(bytes: &[u8]) -> Result<&'static str, String> {
     }
 }
 
+// Built-in providers whose API serves OpenAI-style /images/generations.
+// Every other built-in is chat-only, so an image prompt must never go there.
+// Custom providers are the user's own endpoints and stay eligible.
+const IMAGE_CAPABLE_BUILTINS: &[&str] = &["openai", "gemini", "xai", "together", "zai"];
+
+fn can_generate_images(provider: &CloudProviderConfig, builtin_ids: &[String]) -> bool {
+    let Ok(url) = parsed_provider_url(&provider.base_url) else { return false };
+    let loopback = is_loopback_provider(&url);
+    let has_credential = !provider.api_key.trim().is_empty() || provider.api_key_is_ref;
+    let capable = loopback
+        || IMAGE_CAPABLE_BUILTINS.contains(&provider.id.as_str())
+        || !builtin_ids.iter().any(|id| id == &provider.id);
+    provider.enabled && capable && (has_credential || loopback)
+}
+
+fn pick_image_provider(providers: Vec<CloudProviderConfig>) -> Option<CloudProviderConfig> {
+    let builtin_ids: Vec<String> = default_providers().into_iter().map(|p| p.id).collect();
+    providers.into_iter().find(|p| can_generate_images(p, &builtin_ids))
+}
+
 pub async fn generate_image_cloud(
     prompt: &str,
     size: &str,
     model_opt: Option<&str>,
     out_dir: &Path,
 ) -> Result<String, String> {
-    let providers = load_cloud_providers();
-    let provider = providers
-        .into_iter()
-        .find(|p| {
-            p.enabled
-                && !p.id.eq_ignore_ascii_case("anthropic")
-                && parsed_provider_url(&p.base_url).is_ok_and(|url|
-                    !p.api_key.trim().is_empty() || p.api_key_is_ref || is_loopback_provider(&url))
-        })
+    let provider = pick_image_provider(load_cloud_providers())
         .ok_or_else(|| {
-            "No enabled OpenAI-compatible image provider found. Configure OpenAI or a local image endpoint in Settings -> APIs / Cloud.".to_string()
+            "No enabled image provider found. Configure OpenAI, Gemini, xAI, Together, Z.ai, a custom endpoint or a local image endpoint in Settings -> APIs / Cloud.".to_string()
         })?;
 
     let base = parsed_provider_url(&provider.base_url)?;
@@ -1737,6 +1749,34 @@ mod tests {
         let defaults: Vec<String> = default_providers().into_iter().map(|p| p.id).collect();
         assert_eq!(&ids[..defaults.len()], &defaults[..]);
         assert_eq!(ids.last().map(String::as_str), Some("custom-1"));
+    }
+
+    #[test]
+    fn image_generation_skips_chat_only_builtins() {
+        let configured = |id: &str| {
+            let mut p = default_providers().into_iter().find(|p| p.id == id).unwrap();
+            p.enabled = true;
+            p.api_key_is_ref = true;
+            p
+        };
+        // A chat-only built-in listed first must not receive the image prompt.
+        let picked = pick_image_provider(vec![configured("deepseek"), configured("groq"), configured("xai")]);
+        assert_eq!(picked.map(|p| p.id), Some("xai".to_string()));
+        assert!(pick_image_provider(vec![configured("anthropic"), configured("openrouter")]).is_none());
+
+        // The user's own endpoints stay eligible.
+        let mut custom = configured("openai");
+        custom.id = "custom-1".into();
+        custom.base_url = "https://images.example.com/v1".into();
+        assert_eq!(pick_image_provider(vec![configured("mistral"), custom]).map(|p| p.id), Some("custom-1".to_string()));
+
+        // Local servers need no key; disabled providers are never used.
+        let mut local = configured("lmstudio");
+        local.api_key_is_ref = false;
+        assert_eq!(pick_image_provider(vec![local]).map(|p| p.id), Some("lmstudio".to_string()));
+        let mut off = configured("openai");
+        off.enabled = false;
+        assert!(pick_image_provider(vec![off]).is_none());
     }
 
     use super::*;
