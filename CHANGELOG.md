@@ -2,7 +2,7 @@
 
 All notable changes to **Loors** are documented in this file.
 
-## [0.1.13] — Settings, smoother UI and Architect node help
+## [0.1.13] — More API providers, settings and a smoother UI
 
 - APIs / Cloud settings scroll again, group providers into cloud, local and custom, and let you remove custom providers. A notice warns about unsaved changes.
 - Scanning local models no longer freezes the window, and Models & AI shows a loading state while it scans.
@@ -12,6 +12,11 @@ All notable changes to **Loors** are documented in this file.
 - Drag a node from the palette onto the AI Architect to have it explained.
 - Switching between Files, Diff and Browser in Agent mode no longer rescans the project; the file filter waits for you to stop typing.
 - Workflows reuse a loaded agent runtime when its slot layout fits, instead of reloading the model.
+- New built-in API providers: DeepSeek, Qwen (Alibaba Cloud), Mistral AI, xAI / Grok, Groq, Moonshot AI / Kimi, Z.ai / GLM, Together AI, Fireworks AI and Cerebras. APIs / Cloud shows provider logos.
+- Image generation only uses providers that can create images, so a chat-only API never receives an image prompt.
+- Running a harness imported from outside Loors that uses cloud models asks for confirmation first.
+- The last harness tab can be closed; a blank harness takes its place.
+- Status notices appear as a short-lived toast instead of taking space in the header.
 
 ## [0.1.9] ? Agent context compaction
 
