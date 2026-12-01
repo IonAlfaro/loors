@@ -763,8 +763,13 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
   },
 
   closeHarnessTab: (tabId) => {
+    // The editor always needs a tab: closing the last one opens a blank
+    // harness first, then closes the requested tab as a background tab.
+    if (get().harnessTabs.length <= 1) {
+      if (!get().harnessTabs.some((t) => t.id === tabId)) return;
+      get().createHarnessTab();
+    }
     const s = get();
-    if (s.harnessTabs.length <= 1) return;
     const savedActive = snapshotActiveTab(s);
     const syncedTabs = s.harnessTabs.map((t) =>
       t.id === s.activeHarnessTabId ? savedActive : t
