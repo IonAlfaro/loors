@@ -1037,6 +1037,7 @@ fn get_shell_isolation_blocking() -> serde_json::Value {
         "mode": tools::commands::load_shell_isolation(),
         "platform": std::env::consts::OS,
         "overridden": tools::commands::shell_isolation_overridden(),
+        "isolatedToolsRequired": tools::commands::isolated_tools_required(),
     })
 }
 
