@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { invoke } from "../lib/bridge";
+import { PROVIDER_LOGOS } from "../lib/providerLogos";
 import { useGraphStore } from "../store/useGraphStore";
 import { useI18n } from "../i18n";
 import {
@@ -66,7 +67,11 @@ interface ModelsModalProps {
 }
 
 const STORED_API_KEY = "__LOORS_SECRET_REDACTED__";
-const BUILTIN_PROVIDER_IDS = ["openai", "anthropic", "gemini", "github", "openrouter", "opencode", "lmstudio", "ollama"];
+const BUILTIN_PROVIDER_IDS = [
+  "openai", "anthropic", "gemini", "github", "openrouter", "opencode",
+  "deepseek", "qwen", "mistral", "xai", "groq", "moonshot", "zai", "together", "fireworks", "cerebras",
+  "lmstudio", "ollama",
+];
 const LOCAL_PROVIDER_IDS = ["lmstudio", "ollama"];
 
 const PROVIDER_BRAND: Record<
@@ -120,6 +125,86 @@ const PROVIDER_BRAND: Record<
     descEn: "OpenCode Zen curated models API",
     descEs: "API de modelos curados OpenCode Zen",
     keyUrl: "https://opencode.ai/auth",
+  },
+  deepseek: {
+    badge: "DS",
+    color: "#4d6bfe",
+    bg: "color-mix(in srgb, #4d6bfe 16%, transparent)",
+    descEn: "DeepSeek V3 & R1 reasoning models",
+    descEs: "Modelos DeepSeek V3 y de razonamiento R1",
+    keyUrl: "https://platform.deepseek.com/api_keys",
+  },
+  qwen: {
+    badge: "QW",
+    color: "#615ced",
+    bg: "color-mix(in srgb, #615ced 16%, transparent)",
+    descEn: "Qwen models via Alibaba Cloud Model Studio (international)",
+    descEs: "Modelos Qwen vía Alibaba Cloud Model Studio (internacional)",
+    keyUrl: "https://www.alibabacloud.com/help/en/model-studio/get-api-key",
+  },
+  mistral: {
+    badge: "MI",
+    color: "#fa520f",
+    bg: "color-mix(in srgb, #fa520f 16%, transparent)",
+    descEn: "Mistral Large, Medium, Codestral & open models",
+    descEs: "Mistral Large, Medium, Codestral y modelos abiertos",
+    keyUrl: "https://console.mistral.ai/api-keys",
+  },
+  xai: {
+    badge: "XA",
+    color: "var(--text)",
+    bg: "color-mix(in srgb, var(--overlay) 9%, transparent)",
+    descEn: "Grok models from xAI",
+    descEs: "Modelos Grok de xAI",
+    keyUrl: "https://console.x.ai",
+  },
+  groq: {
+    badge: "GQ",
+    color: "#f55036",
+    bg: "color-mix(in srgb, #f55036 16%, transparent)",
+    descEn: "Very fast inference for open models",
+    descEs: "Inferencia muy rápida de modelos abiertos",
+    keyUrl: "https://console.groq.com/keys",
+  },
+  moonshot: {
+    badge: "KM",
+    color: "var(--text)",
+    bg: "color-mix(in srgb, var(--overlay) 9%, transparent)",
+    descEn: "Kimi models from Moonshot AI",
+    descEs: "Modelos Kimi de Moonshot AI",
+    keyUrl: "https://platform.moonshot.ai/console/api-keys",
+  },
+  zai: {
+    badge: "ZA",
+    color: "#3d7cf4",
+    bg: "color-mix(in srgb, #3d7cf4 16%, transparent)",
+    descEn: "GLM models from Z.ai (Zhipu)",
+    descEs: "Modelos GLM de Z.ai (Zhipu)",
+    keyUrl: "https://z.ai/manage-apikey/apikey-list",
+  },
+  together: {
+    badge: "TG",
+    color: "#0f6fff",
+    bg: "color-mix(in srgb, #0f6fff 16%, transparent)",
+    descEn: "Hosted open models: Llama, Qwen, DeepSeek and more",
+    descEs: "Modelos abiertos alojados: Llama, Qwen, DeepSeek y más",
+    keyUrl: "https://api.together.ai/settings/api-keys",
+  },
+  fireworks: {
+    badge: "FW",
+    color: "#a855f7",
+    bg: "color-mix(in srgb, #a855f7 16%, transparent)",
+    descEn: "Fast hosted open models",
+    descEs: "Modelos abiertos alojados y rápidos",
+    keyUrl: "https://fireworks.ai/account/api-keys",
+  },
+  cerebras: {
+    badge: "CB",
+    color: "#f15a29",
+    bg: "color-mix(in srgb, #f15a29 16%, transparent)",
+    descEn: "Wafer-scale inference for open models",
+    descEs: "Inferencia a escala de oblea para modelos abiertos",
+    keyUrl: "https://cloud.cerebras.ai",
   },
   lmstudio: {
     badge: "LM",
@@ -849,6 +934,7 @@ export function ModelsModal({
               const matchingModels = prov.models.filter((m) => !searchFilter || m.toLowerCase().includes(searchFilter));
               const visibleModels = matchingModels.slice(0, 60);
               const displayName = prov.name.trim() || (es ? "Sin nombre" : "Untitled");
+              const logo = PROVIDER_LOGOS[prov.id];
 
               return (
                 <div
@@ -864,13 +950,26 @@ export function ModelsModal({
                       aria-controls={`provider-config-${prov.id}`}
                       onClick={() => setExpandedProviderId(isExpanded ? null : prov.id)}
                     >
-                      <span
-                        className="cloud-brand-avatar"
-                        aria-hidden="true"
-                        style={{ color: brand.color, background: brand.bg }}
-                      >
-                        {brand.badge}
-                      </span>
+                      {logo ? (
+                        <span className={`cloud-brand-avatar has-logo is-${logo.mode}`} aria-hidden="true">
+                          {logo.mode === "color" ? (
+                            <img src={logo.src} alt="" draggable={false} />
+                          ) : (
+                            <span
+                              className="cloud-brand-mask"
+                              style={{ WebkitMaskImage: `url("${logo.src}")`, maskImage: `url("${logo.src}")` }}
+                            />
+                          )}
+                        </span>
+                      ) : (
+                        <span
+                          className="cloud-brand-avatar"
+                          aria-hidden="true"
+                          style={{ color: brand.color, background: brand.bg }}
+                        >
+                          {brand.badge}
+                        </span>
+                      )}
                       <span className="cloud-row-text">
                         <span className="cloud-row-name">{displayName}</span>
                         <span className="cloud-row-sub">{es ? brand.descEs : brand.descEn}</span>
