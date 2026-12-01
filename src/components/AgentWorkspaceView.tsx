@@ -689,15 +689,34 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
     return () => { cancelled = true; };
   }, [session.workspace]);
 
+  // Scan only while the Files pane is visible: switching to Diff or Browser
+  // must not walk the whole project. Typing in the filter is debounced, and
+  // flipping back to Files within a few seconds reuses the last listing.
+  const filesPaneVisible = rightPanelOpen && rightPanelTab === "files";
+  const lastFileScan = useRef<{ key: string; at: number } | null>(null);
   useEffect(() => {
     const workspace = session.workspace;
+    if (!workspace || workspace === ".") {
+      lastFileScan.current = null;
+      setWorkspaceFiles([]);
+      return;
+    }
+    if (!filesPaneVisible) return;
+    const key = `${workspace}\u0000${fileFilter}`;
+    const last = lastFileScan.current;
+    if (last && last.key === key && Date.now() - last.at < 5000) return;
     let cancelled = false;
-    if (!workspace || workspace === ".") { setWorkspaceFiles([]); return; }
-    invoke<string[]>("find_workspace_files", { workspace, query: fileFilter })
-      .then(files => { if (!cancelled && sessionRef.current.workspace === workspace) setWorkspaceFiles(files); })
-      .catch(() => { if (!cancelled && sessionRef.current.workspace === workspace) setWorkspaceFiles([]); });
-    return () => { cancelled = true; };
-  }, [session.workspace, fileFilter, rightPanelTab, rightPanelOpen]);
+    const timer = window.setTimeout(() => {
+      invoke<string[]>("find_workspace_files", { workspace, query: fileFilter })
+        .then(files => {
+          if (cancelled || sessionRef.current.workspace !== workspace) return;
+          lastFileScan.current = { key, at: Date.now() };
+          setWorkspaceFiles(files);
+        })
+        .catch(() => { if (!cancelled && sessionRef.current.workspace === workspace) setWorkspaceFiles([]); });
+    }, fileFilter ? 180 : 0);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [session.workspace, fileFilter, filesPaneVisible]);
 
   // Listen to live Agent Chat events & Browser CDP frames
   useEffect(() => {

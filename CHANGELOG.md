@@ -10,6 +10,8 @@ All notable changes to **Loors** are documented in this file.
 - The Run button stays visible when the right panel is open; the header hides secondary status as it narrows.
 - On Windows, Settings explains how agent commands run and how to enable strict AppContainer isolation.
 - Drag a node from the palette onto the AI Architect to have it explained.
+- Switching between Files, Diff and Browser in Agent mode no longer rescans the project; the file filter waits for you to stop typing.
+- Workflows reuse a loaded agent runtime when its slot layout fits, instead of reloading the model.
 
 ## [0.1.9] ? Agent context compaction
 
