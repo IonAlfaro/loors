@@ -167,7 +167,7 @@ pub fn resolve_dist_dir(explicit: Option<PathBuf>) -> Option<PathBuf> {
 }
 
 pub fn list_workflows_json() -> Value {
-    json!(crate::list_saved_workflows())
+    json!(crate::list_saved_workflows_blocking())
 }
 
 // A redacted value is a UI placeholder, never a credential to persist.
@@ -214,7 +214,7 @@ fn load_workflow_graph(workflow_ref: &str) -> Result<WorkflowGraph, String> {
         fs::read_to_string(direct)
             .map_err(|e| format!("Failed to read workflow '{}': {e}", direct.display()))?
     } else {
-        let saved = crate::list_saved_workflows();
+        let saved = crate::list_saved_workflows_blocking();
         let needle = workflow_ref.trim().to_ascii_lowercase();
         let found = saved
             .into_iter()
@@ -651,22 +651,22 @@ pub async fn dispatch_rpc(
             let tools = crate::mcp::probe_public_mcp_server(config, workspace).await?;
             Ok(json!(tools))
         }
-        "list_saved_workflows" => Ok(json!(crate::list_saved_workflows())),
+        "list_saved_workflows" => Ok(json!(crate::list_saved_workflows_blocking())),
         "save_workflow_to_library" => {
             let name = get_str(&args, &["name"]);
             let content = get_str(&args, &["content"]);
             let create_only = args.get("createOnly").and_then(Value::as_bool);
-            let path = crate::save_workflow_to_library(name, content, create_only)?;
+            let path = crate::save_workflow_to_library_blocking(name, content, create_only)?;
             Ok(json!(path))
         }
         "load_workflow_from_library" => {
             let path = get_str(&args, &["path"]);
-            let content = crate::load_workflow_from_library(path)?;
+            let content = crate::load_workflow_from_library_blocking(path)?;
             Ok(json!(content))
         }
         "delete_workflow_from_library" => {
             let path = get_str(&args, &["path"]);
-            crate::delete_workflow_from_library(path)?;
+            crate::delete_workflow_from_library_blocking(path)?;
             Ok(json!(null))
         }
         "list_custom_nodes" => {
@@ -892,7 +892,7 @@ pub async fn dispatch_rpc(
         }
         "read_screenshot_base64" => {
             let path = get_str(&args, &["path"]);
-            Ok(json!(crate::read_screenshot_base64(path)?))
+            Ok(json!(crate::read_screenshot_base64_blocking(path)?))
         }
         "browser_interact" => {
             let req: BrowserInteractRequest =

@@ -202,7 +202,13 @@ pub(crate) fn workflows_dir() -> PathBuf {
 }
 
 #[tauri::command]
-fn list_saved_workflows() -> Vec<SavedWorkflowEntry> {
+async fn list_saved_workflows() -> Result<Vec<SavedWorkflowEntry>, String> {
+    tokio::task::spawn_blocking(list_saved_workflows_blocking)
+        .await
+        .map_err(|e| format!("list_saved_workflows worker failed: {e}"))
+}
+
+fn list_saved_workflows_blocking() -> Vec<SavedWorkflowEntry> {
     let dir = workflows_dir();
     let Ok(entries) = fs::read_dir(&dir) else {
         return Vec::new();
@@ -233,7 +239,17 @@ fn list_saved_workflows() -> Vec<SavedWorkflowEntry> {
 }
 
 #[tauri::command]
-fn save_workflow_to_library(
+async fn save_workflow_to_library(
+    name: String,
+    content: String,
+    create_only: Option<bool>,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || save_workflow_to_library_blocking(name, content, create_only))
+        .await
+        .map_err(|e| format!("save_workflow_to_library worker failed: {e}"))?
+}
+
+fn save_workflow_to_library_blocking(
     name: String,
     content: String,
     create_only: Option<bool>,
@@ -299,12 +315,24 @@ fn new_library_workflow_preserves_existing_file_on_collision() {
 }
 
 #[tauri::command]
-fn load_workflow_from_library(path: String) -> Result<String, String> {
+async fn load_workflow_from_library(path: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || load_workflow_from_library_blocking(path))
+        .await
+        .map_err(|e| format!("load_workflow_from_library worker failed: {e}"))?
+}
+
+fn load_workflow_from_library_blocking(path: String) -> Result<String, String> {
     fs::read_to_string(&path).map_err(|e| format!("Error leyendo flujo: {e}"))
 }
 
 #[tauri::command]
-fn delete_workflow_from_library(path: String) -> Result<(), String> {
+async fn delete_workflow_from_library(path: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || delete_workflow_from_library_blocking(path))
+        .await
+        .map_err(|e| format!("delete_workflow_from_library worker failed: {e}"))?
+}
+
+fn delete_workflow_from_library_blocking(path: String) -> Result<(), String> {
     let p = Path::new(&path);
     if p.exists() {
         fs::remove_file(p).map_err(|e| format!("Error eliminando flujo: {e}"))?;
@@ -319,7 +347,13 @@ async fn detect_hardware() -> Result<HardwareProfile, String> {
 }
 
 #[tauri::command]
-fn get_runtime_status() -> RuntimeStatusSnapshot {
+async fn get_runtime_status() -> Result<RuntimeStatusSnapshot, String> {
+    tokio::task::spawn_blocking(get_runtime_status_blocking)
+        .await
+        .map_err(|e| format!("get_runtime_status worker failed: {e}"))
+}
+
+fn get_runtime_status_blocking() -> RuntimeStatusSnapshot {
     runtime_status_snapshot()
 }
 
@@ -341,12 +375,24 @@ async fn install_runtime(
 }
 
 #[tauri::command]
-fn uninstall_runtime(backend: RuntimeBackendKind, locale: Option<String>) -> Result<(), String> {
+async fn uninstall_runtime(backend: RuntimeBackendKind, locale: Option<String>) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || uninstall_runtime_blocking(backend, locale))
+        .await
+        .map_err(|e| format!("uninstall_runtime worker failed: {e}"))?
+}
+
+fn uninstall_runtime_blocking(backend: RuntimeBackendKind, locale: Option<String>) -> Result<(), String> {
     do_uninstall_runtime(backend, locale.as_deref() == Some("es"))
 }
 
 #[tauri::command]
-fn set_custom_runtime_binary(path: String, locale: Option<String>) -> Result<(), String> {
+async fn set_custom_runtime_binary(path: String, locale: Option<String>) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || set_custom_runtime_binary_blocking(path, locale))
+        .await
+        .map_err(|e| format!("set_custom_runtime_binary worker failed: {e}"))?
+}
+
+fn set_custom_runtime_binary_blocking(path: String, locale: Option<String>) -> Result<(), String> {
     runtime::save_custom_runtime_path(&path, locale.as_deref() == Some("es"))
 }
 
@@ -527,22 +573,46 @@ async fn get_workspace_diff(workspace: String) -> String {
 }
 
 #[tauri::command]
-fn list_custom_nodes(workspace: String) -> Vec<CustomNodeDef> {
+async fn list_custom_nodes(workspace: String) -> Result<Vec<CustomNodeDef>, String> {
+    tokio::task::spawn_blocking(move || list_custom_nodes_blocking(workspace))
+        .await
+        .map_err(|e| format!("list_custom_nodes worker failed: {e}"))
+}
+
+fn list_custom_nodes_blocking(workspace: String) -> Vec<CustomNodeDef> {
     do_list_custom_nodes(&workspace)
 }
 
 #[tauri::command]
-fn save_custom_node(def: CustomNodeDef) -> Result<String, String> {
+async fn save_custom_node(def: CustomNodeDef) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || save_custom_node_blocking(def))
+        .await
+        .map_err(|e| format!("save_custom_node worker failed: {e}"))?
+}
+
+fn save_custom_node_blocking(def: CustomNodeDef) -> Result<String, String> {
     do_save_custom_node(def)
 }
 
 #[tauri::command]
-fn delete_custom_node(id: String) -> Result<(), String> {
+async fn delete_custom_node(id: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || delete_custom_node_blocking(id))
+        .await
+        .map_err(|e| format!("delete_custom_node worker failed: {e}"))?
+}
+
+fn delete_custom_node_blocking(id: String) -> Result<(), String> {
     do_delete_custom_node(&id)
 }
 
 #[tauri::command]
-fn list_skills(workspace: String) -> Vec<SkillSummary> {
+async fn list_skills(workspace: String) -> Result<Vec<SkillSummary>, String> {
+    tokio::task::spawn_blocking(move || list_skills_blocking(workspace))
+        .await
+        .map_err(|e| format!("list_skills worker failed: {e}"))
+}
+
+fn list_skills_blocking(workspace: String) -> Vec<SkillSummary> {
     discover_skills(&workspace)
 }
 
@@ -828,7 +898,13 @@ async fn pick_files(initial_dir: Option<String>) -> Result<Vec<String>, String> 
 }
 
 #[tauri::command]
-fn stage_uploaded_file(name: String, bytes: Vec<u8>) -> Result<String, String> {
+async fn stage_uploaded_file(name: String, bytes: Vec<u8>) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || stage_uploaded_file_blocking(name, bytes))
+        .await
+        .map_err(|e| format!("stage_uploaded_file worker failed: {e}"))?
+}
+
+fn stage_uploaded_file_blocking(name: String, bytes: Vec<u8>) -> Result<String, String> {
     let uploads_dir = dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("loors")
@@ -860,7 +936,13 @@ fn stage_uploaded_file(name: String, bytes: Vec<u8>) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn get_architect_skill_info(workspace: Option<String>) -> ArchitectSkillInfo {
+async fn get_architect_skill_info(workspace: Option<String>) -> Result<ArchitectSkillInfo, String> {
+    tokio::task::spawn_blocking(move || get_architect_skill_info_blocking(workspace))
+        .await
+        .map_err(|e| format!("get_architect_skill_info worker failed: {e}"))
+}
+
+fn get_architect_skill_info_blocking(workspace: Option<String>) -> ArchitectSkillInfo {
     let ws = workspace.unwrap_or_else(|| ".".to_string());
     let (_, info) = ensure_and_load_architect_skill(&ws);
     info
@@ -884,12 +966,24 @@ async fn save_mcp_servers(servers: Vec<SavedMcpServer>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn get_update_repo() -> String {
+async fn get_update_repo() -> Result<String, String> {
+    tokio::task::spawn_blocking(get_update_repo_blocking)
+        .await
+        .map_err(|e| format!("get_update_repo worker failed: {e}"))
+}
+
+fn get_update_repo_blocking() -> String {
     updater::configured_update_repo().unwrap_or_default()
 }
 
 #[tauri::command]
-fn set_update_repo(repo: String) -> Result<(), String> {
+async fn set_update_repo(repo: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || set_update_repo_blocking(repo))
+        .await
+        .map_err(|e| format!("set_update_repo worker failed: {e}"))?
+}
+
+fn set_update_repo_blocking(repo: String) -> Result<(), String> {
     updater::save_update_repo(&repo)
 }
 
@@ -932,7 +1026,13 @@ async fn install_app_update(
 }
 
 #[tauri::command]
-fn get_shell_isolation() -> serde_json::Value {
+async fn get_shell_isolation() -> Result<serde_json::Value, String> {
+    tokio::task::spawn_blocking(get_shell_isolation_blocking)
+        .await
+        .map_err(|e| format!("get_shell_isolation worker failed: {e}"))
+}
+
+fn get_shell_isolation_blocking() -> serde_json::Value {
     serde_json::json!({
         "mode": tools::commands::load_shell_isolation(),
         "platform": std::env::consts::OS,
@@ -1085,17 +1185,25 @@ async fn estimate_model_memory(
     }).await.map_err(|e| e.to_string())
 }
 
+// Building the UI profile probes system memory and reads GGUF headers;
+// keep it off the main thread so opening inference settings never stalls.
 #[tauri::command]
-fn get_model_profile(model_path: String, agent_mode: Option<bool>) -> inference::ModelTuningProfile {
-    inference::load_model_profile_for_ui(&model_path, agent_mode.unwrap_or(false))
+async fn get_model_profile(model_path: String, agent_mode: Option<bool>) -> Result<inference::ModelTuningProfile, String> {
+    tokio::task::spawn_blocking(move || {
+        inference::load_model_profile_for_ui(&model_path, agent_mode.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| format!("Model profile worker failed: {e}"))
 }
 
 #[tauri::command]
-fn save_model_tuning_profile(
+async fn save_model_tuning_profile(
     model_path: String,
     profile: inference::ModelTuningProfile,
 ) -> Result<(), String> {
-    inference::save_model_profile(&model_path, &profile)
+    tokio::task::spawn_blocking(move || inference::save_model_profile(&model_path, &profile))
+        .await
+        .map_err(|e| format!("Model profile worker failed: {e}"))?
 }
 
 #[tauri::command]
@@ -1500,12 +1608,24 @@ fn get_engine_busy_state(
 }
 
 #[tauri::command]
-fn read_workspace_memory_files(workspace: String) -> Vec<WorkspaceMemoryFileInfo> {
+async fn read_workspace_memory_files(workspace: String) -> Result<Vec<WorkspaceMemoryFileInfo>, String> {
+    tokio::task::spawn_blocking(move || read_workspace_memory_files_blocking(workspace))
+        .await
+        .map_err(|e| format!("read_workspace_memory_files worker failed: {e}"))
+}
+
+fn read_workspace_memory_files_blocking(workspace: String) -> Vec<WorkspaceMemoryFileInfo> {
     do_read_workspace_memory_files(&workspace)
 }
 
 #[tauri::command]
-fn clear_workspace_memory_file(workspace: String, rel_path: String) -> Result<(), String> {
+async fn clear_workspace_memory_file(workspace: String, rel_path: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || clear_workspace_memory_file_blocking(workspace, rel_path))
+        .await
+        .map_err(|e| format!("clear_workspace_memory_file worker failed: {e}"))?
+}
+
+fn clear_workspace_memory_file_blocking(workspace: String, rel_path: String) -> Result<(), String> {
     do_clear_workspace_memory_file(&workspace, &rel_path)
 }
 
@@ -1585,7 +1705,13 @@ async fn browser_interact(
 }
 
 #[tauri::command]
-fn read_screenshot_base64(path: String) -> Result<String, String> {
+async fn read_screenshot_base64(path: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || read_screenshot_base64_blocking(path))
+        .await
+        .map_err(|e| format!("read_screenshot_base64 worker failed: {e}"))?
+}
+
+fn read_screenshot_base64_blocking(path: String) -> Result<String, String> {
     use base64::Engine as _;
     let p = Path::new(&path);
     let lower = path.to_lowercase();
