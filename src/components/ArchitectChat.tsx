@@ -1,4 +1,4 @@
-import { isLocalProjector } from "../types/graph";
+import { isLocalProjector, NODE_BLUEPRINTS, type LoorsNodeKind } from "../types/graph";
 ﻿import { useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
@@ -22,7 +22,7 @@ import {
 import { invoke } from "../lib/bridge";
 import { listen } from "../lib/bridge";
 import { useGraphStore } from "../store/useGraphStore";
-import { useI18n } from "../i18n";
+import { getNodeDescription, getNodeGuide, getNodeLabel, useI18n } from "../i18n";
 import {
   applyGraphPatch,
   parseGraphPatch,
@@ -573,6 +573,30 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
     }
   };
 
+  const buildNodeExplainPrompt = (kind: LoorsNodeKind) => {
+    const bp = NODE_BLUEPRINTS[kind];
+    const label = getNodeLabel(kind, locale);
+    const ports = (list: typeof bp.inputs) =>
+      list.length > 0 ? list.map((p) => `${p.id} (${p.kind})`).join(", ") : "—";
+    const reference = [
+      `kind: ${kind}`,
+      `${locale === "es" ? "descripción" : "description"}: ${getNodeDescription(kind, locale)}`,
+      `${locale === "es" ? "guía" : "guide"}: ${getNodeGuide(kind, locale) || "—"}`,
+      `inputs: ${ports(bp.inputs)}`,
+      `outputs: ${ports(bp.outputs)}`,
+      `defaultConfig: ${JSON.stringify(bp.defaultConfig)}`,
+    ].join("\n");
+    return locale === "es"
+      ? `Explícame el nodo «${label}»: qué es, para qué sirve, cómo se configura, cómo se conectan sus puertos y un ejemplo breve de uso en un arnés. No modifiques el grafo.
+
+Referencia del nodo:
+${reference}`
+      : `Explain the "${label}" node: what it is, what it's for, how to configure it, how its ports connect, and a short example of using it in a harness. Don't modify the graph.
+
+Node reference:
+${reference}`;
+  };
+
   sendPromptRef.current = (text: string) => sendPrompt(text);
   const L = (en: string, es: string) => (locale === "es" ? es : en);
 
@@ -591,6 +615,11 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
       onDrop={(e) => {
         e.preventDefault();
         setIsDraggingOver(false);
+        const droppedKind = e.dataTransfer?.getData("application/loors-node-kind") as LoorsNodeKind;
+        if (droppedKind && NODE_BLUEPRINTS[droppedKind]) {
+          void sendPrompt(buildNodeExplainPrompt(droppedKind), []);
+          return;
+        }
         if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
           void stageExternalFiles(e.dataTransfer.files);
         }
