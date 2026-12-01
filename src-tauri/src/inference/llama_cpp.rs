@@ -967,7 +967,7 @@ impl LlamaCppManager {
         let shared = wait_or_cancel(self.leases.read(), cancel).await?;
         let compatible_port = self.active.lock().await.as_mut().and_then(|current| {
             ((current.config == config || current.retry_original.as_ref() == Some(&config))
-                && current.slots == slots
+                && slots_compatible(current.slots, current.shared_context.is_some(), slots)
                 && matches!(current.child.try_wait(), Ok(None)))
             .then_some(current.port)
         });
@@ -2178,6 +2178,21 @@ fn apply_reasoning_options(body: &mut Value, effort: Option<&str>) {
     }
 }
 
+/// Whether a runtime started with `current` slots can serve a lease asking for
+/// `requested`. A plain request (`None`, used by workflows, swarm and headless)
+/// only needs the full context window for each sequence, so it can reuse an
+/// agent runtime with one slot, or with automatic slots, where shared-context
+/// admission still applies. Fixed multi-slot runtimes split the window, so
+/// they are not reused.
+fn slots_compatible(current: Option<u32>, shared_context: bool, requested: Option<u32>) -> bool {
+    current == requested
+        || (requested.is_none() && match current {
+            Some(0) | Some(1) => true,
+            Some(_) => shared_context,
+            None => false,
+        })
+}
+
 async fn reserve_shared_context(
     budget: Arc<Semaphore>,
     capacity: u32,
@@ -3271,6 +3286,63 @@ mod tests {
             .expect("reload should proceed once both leases are released");
         assert!(result.is_err(), "the replacement model is intentionally missing");
         assert!(manager.active.lock().await.is_some(), "failed preflight must preserve the active child");
+        manager.shutdown().await;
+    }
+
+    #[test]
+    fn plain_requests_reuse_full_window_agent_runtimes_only() {
+        assert!(slots_compatible(None, false, None));
+        assert!(slots_compatible(Some(2), false, Some(2)));
+        assert!(slots_compatible(Some(1), false, None));
+        assert!(slots_compatible(Some(0), false, None));
+        assert!(slots_compatible(Some(0), true, None));
+        // Fixed slots split the context window between sequences.
+        assert!(!slots_compatible(Some(2), false, None));
+        // Agent turns still need their own slot configuration.
+        assert!(!slots_compatible(None, false, Some(1)));
+        assert!(!slots_compatible(Some(1), false, Some(2)));
+    }
+
+    #[tokio::test]
+    async fn workflow_request_reuses_single_slot_agent_runtime() {
+        let manager = LlamaCppManager::new();
+        let (config, _) = crate::inference::resolve_load_config_from_profile(
+            "missing-llama-server-for-lease-test".into(), "test-model.gguf",
+            crate::inference::ModelTuningProfile::default(), Some(8192), None,
+        );
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = Command::new("cmd.exe");
+            command.args(["/d", "/c", "set", "/p", "input="]);
+            command.creation_flags(0x0800_0000);
+            command
+        };
+        #[cfg(not(windows))]
+        let mut command = Command::new("cat");
+        let child = command.stdin(Stdio::piped()).stdout(Stdio::null())
+            .kill_on_drop(true).spawn().unwrap();
+        *manager.active.lock().await = Some(ActiveRuntime {
+            model_id: "local-gguf".into(),
+            api_key: None,
+            identity: Arc::new(()), config: config.clone(), slots: Some(1), shared_context: None,
+            port: 12345, child, _model_file_locks: Vec::new(),
+            prompt_counts: PromptCountCache::default(),
+            retry_original: None,
+            moe_offload: MoeOffload::None,
+            moe_requested_cpu_layers: Some(0),
+            moe_requested_expert_weight_bytes: Some(0),
+            mtp_enabled: false,
+            memory_history: RuntimeMemoryHistory::default(),
+        });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let agent = manager.lease_for_agent(config.clone(), 1, &cancel).await.unwrap();
+        // The binary is missing, so a reload would fail: success proves reuse.
+        let workflow = tokio::time::timeout(
+            Duration::from_secs(1),
+            manager.lease_for_request(config, Some(&cancel)),
+        ).await.expect("workflow must share the running agent runtime").unwrap();
+        assert_eq!(agent.port, workflow.port);
+        drop((agent, workflow));
         manager.shutdown().await;
     }
 }
