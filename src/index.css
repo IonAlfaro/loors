@@ -13385,3 +13385,59 @@ button.log-node-link {
 .hub-body svg.spin { animation: hub-spin 0.9s linear infinite; }
 @keyframes hub-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .hub-body svg.spin { animation: none; } }
+
+/* Windows: agent command execution info */
+.settings-shell-info {
+  display: flex;
+  gap: 12px;
+  padding: 13px;
+  border: 1px solid color-mix(in srgb, var(--warning) 30%, transparent);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--warning) 7%, var(--studio-surface));
+}
+.settings-shell-info.is-strict {
+  border-color: color-mix(in srgb, var(--success) 30%, transparent);
+  background: color-mix(in srgb, var(--success) 7%, var(--studio-surface));
+}
+.settings-shell-info-icon { display: inline-flex; padding-top: 1px; color: var(--warning); }
+.settings-shell-info.is-strict .settings-shell-info-icon { color: var(--success); }
+.settings-shell-info-body { display: grid; gap: 6px; min-width: 0; }
+.settings-shell-info-body strong { color: var(--text); font-size: var(--fs-md); }
+.settings-shell-info-body small { color: var(--muted); font-size: var(--fs-sm); line-height: 1.45; }
+.settings-shell-info-body code {
+  padding: 1px 5px;
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--overlay) 8%, transparent);
+  color: var(--text);
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+}
+
+/* Harness header: shrink status before actions so Run never slides under the right panel */
+.loors-center { overflow: hidden; }
+.harness-header { container-type: inline-size; min-width: 0; }
+.harness-header .harness-tabs-scroll { flex: 1 1 120px; min-width: 72px; }
+.harness-header .harness-header-actions { flex: 0 1 auto; min-width: 0; }
+.harness-header-actions > :not(.header-status) { flex-shrink: 0; }
+.harness-header .header-status { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.harness-header .header-status > * { min-width: 0; }
+.harness-header .header-status .topbar-banner { flex: 0 1 auto; white-space: nowrap; }
+.harness-header .bg-run-pill { flex: 0 1 auto; max-width: 240px; }
+.harness-header .bg-run-pill > button, .harness-header .bg-run-pill > .live-pulse { flex-shrink: 0; }
+.harness-header .bg-run-pill > .truncate-text { min-width: 0; }
+.harness-header .model-vram-pill { flex: 0 1 auto; min-width: 0; }
+.harness-header .model-vram-pill > :not(.model-vram-name) { flex-shrink: 0; }
+.harness-header .model-vram-name { min-width: 0; }
+@container (max-width: 820px) {
+  .harness-header .header-status .topbar-banner { display: none; }
+}
+@container (max-width: 640px) {
+  .harness-header .model-vram-pill .runtime-mini-tag { display: none; }
+  .harness-header .bg-run-pill .bg-pill-link { display: none; }
+}
+@container (max-width: 520px) {
+  .harness-header .model-vram-pill { display: none; }
+}
+@container (max-width: 420px) {
+  .harness-header .bg-run-pill { display: none; }
+}

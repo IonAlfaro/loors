@@ -39,6 +39,7 @@ interface ShellIsolationState {
   mode: ShellIsolation;
   platform: string;
   overridden: boolean;
+  isolatedToolsRequired?: boolean;
 }
 
 interface SettingsModalProps {
@@ -201,6 +202,9 @@ export function SettingsModal({
     },
   ];
   const showShellSetting = shell !== null && shell.platform !== "windows";
+  // Windows has no selectable shell sandbox: explain what protects commands instead.
+  const showWindowsShellInfo = shell !== null && shell.platform === "windows";
+  const windowsStrict = !!shell?.isolatedToolsRequired;
 
   const languages: { code: AppLocale; label: string }[] = [
     { code: "en", label: "English" },
@@ -379,6 +383,44 @@ export function SettingsModal({
                           : "This mode is fixed by system configuration (LOORS_SHELL_ISOLATION or required isolation).")
                         : shellModes.find((mode) => mode.id === shell.mode)?.description}
                     </small>
+                  </div>
+                )}
+
+                {showWindowsShellInfo && (
+                  <div className="settings-group settings-preference-row">
+                    <div className="settings-group-title">
+                      {locale === "es" ? "Ejecución de comandos del agente" : "Agent command execution"}
+                    </div>
+                    <div className={`settings-shell-info ${windowsStrict ? "is-strict" : ""}`}>
+                      <span className="settings-shell-info-icon" aria-hidden="true">
+                        {windowsStrict ? <ShieldCheck size={16} /> : <ShieldOff size={16} />}
+                      </span>
+                      <span className="settings-shell-info-body">
+                        <strong>
+                          {windowsStrict
+                            ? locale === "es" ? "Aislamiento estricto (AppContainer) activo" : "Strict isolation (AppContainer) active"
+                            : locale === "es" ? "Sin sandbox en Windows" : "No sandbox on Windows"}
+                        </strong>
+                        <small>
+                          {windowsStrict
+                            ? locale === "es"
+                              ? "El agente ejecuta los comandos en un AppContainer sobre una copia del proyecto y tú revisas los cambios antes de aplicarlos. Muchas herramientas (comandos normales, MCP…) están desactivadas en este modo."
+                              : "The agent runs commands in an AppContainer on a copy of the project, and you review the changes before they are applied. Many tools (regular commands, MCP…) are disabled in this mode."
+                            : locale === "es"
+                              ? "Los comandos del agente se ejecutan directamente en tu sistema. La protección son las aprobaciones de cada comando: revisa lo que el agente pide ejecutar antes de permitirlo."
+                              : "Agent commands run directly on your system. Per-command approvals are the protection: check what the agent asks to run before allowing it."}
+                        </small>
+                        {!windowsStrict && (
+                          <small>
+                            {locale === "es" ? "Para un aislamiento estricto, inicia Loors con " : "For strict isolation, start Loors with "}
+                            <code>LOORS_REQUIRE_ISOLATED_TOOLS=1</code>
+                            {locale === "es"
+                              ? ". El agente trabajará sobre una copia del proyecto, pero con muchas menos herramientas."
+                              : ". The agent will work on a copy of the project, but with far fewer tools."}
+                          </small>
+                        )}
+                      </span>
+                    </div>
                   </div>
                 )}
 
