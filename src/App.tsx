@@ -711,7 +711,21 @@ function LoorsStudioInner() {
     return Number.isFinite(saved) && saved >= 280 && saved <= 640 ? saved : 360;
   });
 
-  const [banner, setBanner] = useState<string | null>(null);
+  const [banner, setBannerText] = useState<string | null>(null);
+  // Notices are transient: each call restarts the timer, even for a repeated
+  // message, and hovering the toast keeps it on screen.
+  const [bannerSeq, setBannerSeq] = useState(0);
+  const [bannerHovered, setBannerHovered] = useState(false);
+  const setBanner = useCallback((text: string | null) => {
+    setBannerText(text);
+    setBannerSeq((n) => n + 1);
+  }, []);
+  useEffect(() => {
+    if (!banner || bannerHovered) return;
+    const ms = Math.min(9000, 3500 + banner.length * 40);
+    const timer = window.setTimeout(() => setBannerText(null), ms);
+    return () => window.clearTimeout(timer);
+  }, [banner, bannerSeq, bannerHovered]);
   const [renamingHarness, setRenamingHarness] = useState(false);
   const [harnessNotice, setHarnessNotice] = useState<{ tabId: string; text: string } | null>(null);
   const [canvasZoom, setCanvasZoom] = useState(1);
@@ -1445,11 +1459,6 @@ function LoorsStudioInner() {
                 </button>
               </div>
             )}
-            {banner && (
-              <span className="topbar-banner" role="status" title={banner}>
-                {banner}
-              </span>
-            )}
             {modelLoadProgress &&
             (modelLoadProgress.stage === "unloading" ||
               modelLoadProgress.stage === "starting" ||
@@ -2130,6 +2139,26 @@ function LoorsStudioInner() {
       <ModelTuningModal />
       <HumanGateModal />
       <DownloadsDock onNotice={(msg) => setBanner(msg)} />
+      <div className="app-toast-region" role="status" aria-live="polite">
+        {banner && (
+          <div
+            key={bannerSeq}
+            className="app-toast"
+            onMouseEnter={() => setBannerHovered(true)}
+            onMouseLeave={() => setBannerHovered(false)}
+          >
+            <span className="app-toast-text">{banner}</span>
+            <button
+              type="button"
+              className="app-toast-close"
+              aria-label={locale === "es" ? "Cerrar aviso" : "Dismiss notice"}
+              onClick={() => { setBannerHovered(false); setBannerText(null); }}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        )}
+      </div>
       {webAuthRequired && (
         <WebAuthGate
           onAuthenticated={() => {
