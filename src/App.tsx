@@ -1684,20 +1684,18 @@ function LoorsStudioInner() {
                       </span>
                     )}
                     {tabDirty && <span className="harness-tab-unsaved" aria-label={documentStatus} />}
-                    {harnessTabs.length > 1 && (
-                      <button
-                        type="button"
-                        className="harness-tab-close"
-                        disabled={closingHarnessId === tab.id}
-                        title={locale === "es" ? "Cerrar pestaña" : "Close tab"}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          requestHarnessClose(tab.id);
-                        }}
-                      >
-                        <X size={11} />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      className="harness-tab-close"
+                      disabled={closingHarnessId === tab.id}
+                      title={locale === "es" ? "Cerrar pestaña" : "Close tab"}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        requestHarnessClose(tab.id);
+                      }}
+                    >
+                      <X size={11} />
+                    </button>
                   </div>
                 );
               })}
