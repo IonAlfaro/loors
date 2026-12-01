@@ -20,7 +20,7 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Validate release tag against application version
         id: version
         env:
@@ -74,17 +74,18 @@ jobs:
 
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@b39b52d1213e96004bfcb1c81ac8fc8c86f6c0ee # v4.0.1
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
           cache: npm
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1c87e67578a2a57b94e39a39f49e1b0e4b1c6e7d # stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin' || '' }}
 
       - name: Install Linux dependencies
@@ -101,7 +102,7 @@ jobs:
         run: cargo build --manifest-path src-tauri/Cargo.toml --release --bin loors-cli ${{ matrix.args }}
 
       - name: Build and publish installers
-        uses: tauri-apps/tauri-action@6c35c4972e4ba13e2e0a301bd5128e6a72f8c3a1 # v0.5.3
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LOORS_UPDATE_REPO: ${{ github.repository }}
@@ -119,16 +120,18 @@ jobs:
     name: Build, Sign (SignPath) & Publish (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@b39b52d1213e96004bfcb1c81ac8fc8c86f6c0ee # v4.0.1
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
           cache: npm
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1c87e67578a2a57b94e39a39f49e1b0e4b1c6e7d # stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
 
       - name: Install frontend dependencies
         run: npm ci
@@ -152,7 +155,7 @@ jobs:
 
       - name: Upload unsigned artifact for SignPath verification
         id: upload-unsigned
-        uses: actions/upload-artifact@6f51ac03b9356f520e9adb1b1b7802705f34cd0d # v4.3.0
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: loors-windows-unsigned
           path: staging/
@@ -174,7 +177,7 @@ jobs:
 
       - name: Sign Windows installers with SignPath Foundation
         if: steps.check-signpath.outputs.enabled == 'true'
-        uses: signpath/github-action-submit-signing-request@0d1c37385cb954b0a56f29ae40e3f2c7b4c35f3d # v2.0
+        uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ secrets.SIGNPATH_ORG_ID }}
@@ -195,7 +198,7 @@ jobs:
           }
 
       - name: Publish Windows installers to GitHub Release
-        uses: softprops/action-gh-release@72f2c25fcb4744360987100e7d6c7c4dee6b9a5f # v2.0.1
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
