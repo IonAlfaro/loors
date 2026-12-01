@@ -169,11 +169,12 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
                       draggable
                       onDragStart={(e) => {
                         e.dataTransfer.setData("application/loors-node-kind", kind);
-                        e.dataTransfer.effectAllowed = "move";
+                        e.dataTransfer.setData("text/plain", getNodeLabel(kind, locale));
+                        e.dataTransfer.effectAllowed = "copyMove";
                       }}
                       className="palette-tile"
                       style={{ "--tile-accent": bp.accent } as React.CSSProperties}
-                      title={`${getNodeDescription(kind, locale)}\n(${locale === "es" ? "Clic: se añade tras el paso seleccionado · o arrástralo al lienzo" : "Click: added after the selected step · or drag it onto the canvas"})`}
+                      title={`${getNodeDescription(kind, locale)}\n(${locale === "es" ? "Clic: se añade tras el paso seleccionado · arrástralo al lienzo o al Arquitecto IA para que te lo explique" : "Click: added after the selected step · drag it onto the canvas, or onto the AI Architect to have it explained"})`}
                       onClick={() => {
                         addNodeConnected(kind);
                         setRightPanelTab("inspector");
