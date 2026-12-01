@@ -253,11 +253,18 @@ mod tests {
             .expect("should include id")
             .to_string();
 
-        tokio::time::sleep(Duration::from_millis(1600)).await;
         assert!(!list_scheduled_tasks("other-owner").into_message().contains(&id));
         assert!(cancel_scheduled_task("other-owner", &id).status == super::super::ToolStatus::Failed);
-        let list = list_scheduled_tasks("test-owner").into_message();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let list = loop {
+            let list = list_scheduled_tasks("test-owner").into_message();
+            if list.contains("[finished]") || tokio::time::Instant::now() >= deadline {
+                break list;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
         assert!(list.contains(&id), "Expected {id} in:\n{list}");
+        assert!(list.contains("[finished]") && list.contains("(1/1 runs"), "Expected completed run in:\\n{list}");
         assert!(list.contains("tick-ok"), "Expected tick-ok in:\n{list}");
     }
 }

@@ -288,9 +288,9 @@ mod tests {
     #[tokio::test]
     async fn starts_reads_and_kills_background_task() {
         let cmd = if cfg!(target_os = "windows") {
-            "Write-Output 'bg-hello'; Start-Sleep -Seconds 10"
+            "Write-Output 'bg-hello'; Start-Sleep -Seconds 60"
         } else {
-            "echo bg-hello; exec sleep 10"
+            "echo bg-hello; exec sleep 60"
         };
         let msg = start_bg_task("test-owner", ".", cmd).expect("should spawn bg task");
         let id = msg
@@ -300,8 +300,14 @@ mod tests {
             .expect("should return task id")
             .to_string();
 
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        let status = get_bg_task_status("test-owner", Some(&id), 20).into_message();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let status = loop {
+            let status = get_bg_task_status("test-owner", Some(&id), 20).into_message();
+            if status.contains("bg-hello") || status.contains("State: exited") || Instant::now() >= deadline {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
         assert!(status.contains("bg-hello"), "Expected bg-hello in:\n{status}");
         assert!(status.contains("running"), "Expected running state in:\n{status}");
 
@@ -309,8 +315,14 @@ mod tests {
         assert!(kill_bg_task("other-owner", &id).status == super::super::ToolStatus::Failed);
         let killed = kill_bg_task("test-owner", &id).into_message();
         assert!(killed.contains("Stopped"));
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        let after = get_bg_task_status("test-owner", Some(&id), 20).into_message();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let after = loop {
+            let status = get_bg_task_status("test-owner", Some(&id), 20).into_message();
+            if status.contains("State: exited") || Instant::now() >= deadline {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
         assert!(after.contains("exited"), "Expected exited after kill:\n{after}");
     }
 }
