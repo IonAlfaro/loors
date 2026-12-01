@@ -380,7 +380,7 @@ pub fn ensure_and_load_architect_skill(workspace: &str) -> (String, ArchitectSki
 }
 
 fn scan_models_summary() -> Vec<String> {
-    let mut out: Vec<String> = crate::scan_local_models()
+    let mut out: Vec<String> = crate::scan_local_models_sync()
         .into_iter()
         .map(|m| format!("- {} ({} MB) => {}", m.name, m.size_mb, m.path))
         .collect();

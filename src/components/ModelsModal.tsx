@@ -1,5 +1,5 @@
 ﻿import { ModalBackdrop } from "./ModalBackdrop";
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Boxes,
   Check,
@@ -66,6 +66,8 @@ interface ModelsModalProps {
 }
 
 const STORED_API_KEY = "__LOORS_SECRET_REDACTED__";
+const BUILTIN_PROVIDER_IDS = ["openai", "anthropic", "gemini", "github", "openrouter", "opencode", "lmstudio", "ollama"];
+const LOCAL_PROVIDER_IDS = ["lmstudio", "ollama"];
 
 const PROVIDER_BRAND: Record<
   string,
@@ -223,8 +225,12 @@ export function ModelsModal({
     initialTab ?? "local"
   );
   const [localModels, setLocalModels] = useState<LocalModelFile[]>([]);
+  const [scanningLocal, setScanningLocal] = useState(false);
+  const [hasScannedLocal, setHasScannedLocal] = useState(false);
+  const localScanSeq = useRef(0);
   const [clearingPartials, setClearingPartials] = useState(false);
   const [cloudProviders, setCloudProviders] = useState<CloudProviderConfig[]>([]);
+  const [savedCloudProviders, setSavedCloudProviders] = useState<CloudProviderConfig[]>([]);
   const [savingCloud, setSavingCloud] = useState(false);
   const [fetchingProviderId, setFetchingProviderId] = useState<string | null>(null);
   const [providerErrors, setProviderErrors] = useState<Record<string, string>>({});
@@ -256,20 +262,32 @@ export function ModelsModal({
 
 
   const refreshLocal = useCallback(() => {
+    // Only the latest scan may update the list or clear the spinner.
+    const seq = ++localScanSeq.current;
+    setScanningLocal(true);
     invoke<LocalModelFile[]>("scan_local_models")
       .then((list) => {
+        if (seq !== localScanSeq.current) return;
         setLocalModels(list);
         if (list.length === 0 && !initialTab) {
           setHubTab((prev) => (prev === "local" ? "discover" : prev));
         }
       })
-      .catch(() => setLocalModels([]));
+      .catch(() => {
+        if (seq === localScanSeq.current) setLocalModels([]);
+      })
+      .finally(() => {
+        if (seq !== localScanSeq.current) return;
+        setScanningLocal(false);
+        setHasScannedLocal(true);
+      });
   }, [initialTab]);
 
   const refreshCloudProviders = useCallback(async () => {
     try {
       const list = await invoke<CloudProviderConfig[]>("get_cloud_providers");
       setCloudProviders(list);
+      setSavedCloudProviders(list);
     } catch (err) {
       setError(typeof err === "string" ? err : String(err));
     }
@@ -530,8 +548,38 @@ export function ModelsModal({
     }
   };
 
-  const removeProvider = (index: number) => {
-    setCloudProviders((prev) => prev.filter((_, idx) => idx !== index));
+  const removeProvider = async (prov: CloudProviderConfig) => {
+    const persisted = savedCloudProviders.some((p) => p.id === prov.id);
+    if (!persisted) {
+      // Never saved: just drop the draft.
+      setCloudProviders((prev) => prev.filter((p) => p.id !== prov.id));
+      if (expandedProviderId === prov.id) setExpandedProviderId(null);
+      return;
+    }
+    const label = prov.name.trim() || prov.baseUrl || prov.id;
+    const confirmed = window.confirm(locale === "es"
+      ? `¿Eliminar el proveedor "${label}"? Se borrará su configuración y su clave guardada.`
+      : `Remove provider "${label}"? Its configuration and saved key will be deleted.`);
+    if (!confirmed) return;
+    setSavingCloud(true);
+    setError(null);
+    try {
+      // Commit only the removal; other unsaved edits stay as drafts.
+      await invoke("save_cloud_providers", {
+        providers: savedCloudProviders.filter((p) => p.id !== prov.id),
+      });
+      const fresh = await invoke<CloudProviderConfig[]>("get_cloud_providers");
+      setSavedCloudProviders(fresh);
+      setCloudProviders((prev) => prev.filter((p) => p.id !== prov.id));
+      if (expandedProviderId === prov.id) setExpandedProviderId(null);
+      if (effectiveActivePath.startsWith(`cloud::${prov.id}::`)) setActiveModelPath("");
+      window.dispatchEvent(new CustomEvent("loors:providers-changed"));
+      onNotice(locale === "es" ? `Proveedor eliminado: ${label}` : `Provider removed: ${label}`);
+    } catch (err) {
+      setError(typeof err === "string" ? err : String(err));
+    } finally {
+      setSavingCloud(false);
+    }
   };
 
   const saveCloudProviders = async (silent = false) => {
@@ -699,7 +747,7 @@ export function ModelsModal({
             >
               <HardDrive size={14} />
               <span>{t("models.tabLocal")}</span>
-              <span className="hub-tab-count">{localModels.length}</span>
+              <span className="hub-tab-count">{hasScannedLocal ? localModels.length : "…"}</span>
             </button>
             <button
               type="button"
@@ -742,7 +790,7 @@ export function ModelsModal({
             >
               <HardDrive size={14} />
               <span>{t("models.tabLocal")}</span>
-              <span className="hub-tab-count">{localModels.length}</span>
+              <span className="hub-tab-count">{hasScannedLocal ? localModels.length : "…"}</span>
             </button>
             <button
               type="button"
@@ -770,35 +818,325 @@ export function ModelsModal({
             const totalCloudModels = cloudProviders
               .filter((p) => p.enabled)
               .reduce((acc, p) => acc + p.models.length, 0);
+            const isDirty = JSON.stringify(cloudProviders) !== JSON.stringify(savedCloudProviders);
+            const es = locale === "es";
+
+            const renderProviderRow = (prov: CloudProviderConfig) => {
+              const idx = cloudProviders.findIndex((p) => p.id === prov.id);
+              const isCustom = !BUILTIN_PROVIDER_IDS.includes(prov.id);
+              const isLocalApi = LOCAL_PROVIDER_IDS.includes(prov.id);
+              const isFetching = fetchingProviderId === prov.id;
+              const provErr = providerErrors[prov.id];
+              const isExpanded = expandedProviderId === prov.id;
+              const isConnected = prov.enabled && prov.models.length > 0;
+              const hasKey = prov.apiKey.trim().length > 0;
+              const brand = PROVIDER_BRAND[prov.id] ?? {
+                badge: (prov.name.trim().slice(0, 2) || "API").toUpperCase(),
+                color: "var(--pink)",
+                bg: "color-mix(in srgb, var(--pink) 14%, transparent)",
+                descEn: prov.baseUrl || "Custom OpenAI-compatible or Anthropic API",
+                descEs: prov.baseUrl || "API personalizada compatible con OpenAI o Anthropic",
+              };
+              const statusKind = isConnected ? "connected" : !prov.enabled && (hasKey || prov.models.length) ? "disabled" : hasKey ? "key" : "idle";
+              const statusLabel = isConnected
+                ? (es ? `${prov.models.length} modelos` : `${prov.models.length} models`)
+                : statusKind === "disabled"
+                  ? (es ? "Desactivado" : "Disabled")
+                  : statusKind === "key"
+                    ? (es ? "Clave guardada" : "Key saved")
+                    : (es ? "Sin conectar" : "Not connected");
+              const searchFilter = (providerModelSearch[prov.id] ?? "").trim().toLowerCase();
+              const matchingModels = prov.models.filter((m) => !searchFilter || m.toLowerCase().includes(searchFilter));
+              const visibleModels = matchingModels.slice(0, 60);
+              const displayName = prov.name.trim() || (es ? "Sin nombre" : "Untitled");
+
+              return (
+                <div
+                  key={prov.id}
+                  className={`cloud-row-item ${isExpanded ? "is-expanded" : ""} ${isConnected ? "is-connected" : ""}`}
+                >
+                  <div className="cloud-row-head">
+                    <button
+                      type="button"
+                      className="cloud-row-header"
+                      id={`provider-${prov.id}`}
+                      aria-expanded={isExpanded}
+                      aria-controls={`provider-config-${prov.id}`}
+                      onClick={() => setExpandedProviderId(isExpanded ? null : prov.id)}
+                    >
+                      <span
+                        className="cloud-brand-avatar"
+                        aria-hidden="true"
+                        style={{ color: brand.color, background: brand.bg }}
+                      >
+                        {brand.badge}
+                      </span>
+                      <span className="cloud-row-text">
+                        <span className="cloud-row-name">{displayName}</span>
+                        <span className="cloud-row-sub">{es ? brand.descEs : brand.descEn}</span>
+                      </span>
+                      <span className={`cloud-provider-status is-${statusKind}`}>
+                        <span className="cloud-provider-status-dot" aria-hidden="true" />
+                        {statusLabel}
+                      </span>
+                      <ChevronDown size={15} className="cloud-row-chevron" aria-hidden="true" />
+                    </button>
+                    {isCustom && (
+                      <button
+                        type="button"
+                        className="icon-btn cloud-row-delete"
+                        title={es ? "Eliminar proveedor" : "Remove provider"}
+                        aria-label={es ? `Eliminar ${displayName}` : `Remove ${displayName}`}
+                        disabled={savingCloud}
+                        onClick={() => void removeProvider(prov)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
+
+                  <div id={`provider-config-${prov.id}`} className="cloud-row-drawer" hidden={!isExpanded} aria-labelledby={`provider-${prov.id}`}>
+                    {isExpanded && idx >= 0 && (
+                    <>
+                      <div className="cloud-drawer-grid">
+                        {isCustom && (
+                          <label className="cloud-field-label">
+                            <span>{es ? "Nombre" : "Provider name"}</span>
+                            <input
+                              type="text"
+                              value={prov.name}
+                              onChange={(e) => updateProvider(idx, { name: e.target.value })}
+                              className="cloud-field-input"
+                            />
+                          </label>
+                        )}
+                        {(isCustom || isLocalApi) && (
+                          <label className="cloud-field-label">
+                            <span>{es ? "URL base" : "Base URL"}</span>
+                            <input
+                              type="text"
+                              value={prov.baseUrl}
+                              onChange={(e) => updateProvider(idx, { baseUrl: e.target.value })}
+                              placeholder={
+                                prov.id === "lmstudio"
+                                  ? "http://127.0.0.1:1234/v1"
+                                  : prov.id === "ollama"
+                                    ? "http://127.0.0.1:11434/v1"
+                                    : "https://api.example.com/v1"
+                              }
+                              className="cloud-field-input"
+                            />
+                          </label>
+                        )}
+                        {(isCustom || isLocalApi) && (
+                          <label className="cloud-field-label">
+                            <span>{es ? "Compatibilidad API" : "API compatibility"}</span>
+                            <select
+                              value={prov.kind}
+                              onChange={(e) => updateProvider(idx, { kind: e.target.value })}
+                              className="cloud-field-input"
+                            >
+                              <option value="openai_compat">OpenAI-compatible (/v1)</option>
+                              <option value="anthropic">Anthropic (/v1/messages)</option>
+                            </select>
+                          </label>
+                        )}
+
+                        <label className="cloud-field-label">
+                          <div className="cloud-label-head">
+                            <span>
+                              {isLocalApi
+                                ? es ? "Token / Secret del servidor (opcional)" : "Server token / secret (optional)"
+                                : t("models.apiKey")}
+                            </span>
+                            {brand.keyUrl && (
+                              <a href={brand.keyUrl} target="_blank" rel="noreferrer" className="cloud-key-link">
+                                <span>{es ? "Obtener clave" : "Get API key"}</span>
+                                <ExternalLink size={11} />
+                              </a>
+                            )}
+                          </div>
+                          <div className="cloud-key-input-wrap">
+                            <KeyRound size={13} className="cloud-key-icon" />
+                            <input
+                              type={showKeyIds[prov.id] ? "text" : "password"}
+                              value={prov.apiKey === STORED_API_KEY ? "" : prov.apiKey}
+                              autoComplete="off"
+                              spellCheck={false}
+                              onChange={(e) => updateProvider(idx, { apiKey: e.target.value })}
+                              placeholder={
+                                prov.apiKey === STORED_API_KEY
+                                  ? es ? "Clave guardada — escribe para sustituirla" : "Saved key — type to replace"
+                                  : isLocalApi
+                                    ? es ? "Opcional — Bearer token o ${ENV_VAR}" : "Optional — Bearer token or ${ENV_VAR}"
+                                    : "sk-... or ${API_KEY}"
+                              }
+                              className="cloud-field-input"
+                            />
+                            <button
+                              type="button"
+                              className="cloud-eye-btn"
+                              title={showKeyIds[prov.id] ? (es ? "Ocultar" : "Hide") : (es ? "Mostrar" : "Show")}
+                              onClick={() => setShowKeyIds((prev) => ({ ...prev, [prov.id]: !prev[prov.id] }))}
+                            >
+                              {showKeyIds[prov.id] ? <EyeOff size={13} /> : <Eye size={13} />}
+                            </button>
+                          </div>
+                          {prov.apiKey === STORED_API_KEY && (
+                            <button
+                              type="button"
+                              className="cloud-key-link cloud-key-remove"
+                              disabled={savingCloud || fetchingProviderId !== null}
+                              onClick={() => updateProvider(idx, { apiKey: "" })}
+                            >
+                              {es ? "Quitar clave guardada (al guardar)" : "Remove saved key (on save)"}
+                            </button>
+                          )}
+                        </label>
+                      </div>
+
+                      <div className="cloud-drawer-actions">
+                        <div className="cloud-drawer-actions-left">
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            disabled={isFetching}
+                            onClick={() => void handleFetchProviderModels(idx)}
+                          >
+                            <RefreshCw size={12} className={isFetching ? "spin" : ""} />
+                            <span>
+                              {isFetching
+                                ? t("models.fetching")
+                                : prov.models.length > 0
+                                  ? t("models.refreshModels")
+                                  : t("models.connectLoad")}
+                            </span>
+                          </button>
+                          <label className="cloud-provider-enable">
+                            <input
+                              type="checkbox"
+                              role="switch"
+                              checked={prov.enabled}
+                              onChange={() => updateProvider(idx, { enabled: !prov.enabled })}
+                            />
+                            <span>{es ? "Habilitado" : "Enabled"}</span>
+                          </label>
+                        </div>
+                        {isCustom && (
+                          <button
+                            type="button"
+                            className="btn-secondary cloud-danger-btn"
+                            disabled={savingCloud}
+                            onClick={() => void removeProvider(prov)}
+                          >
+                            <Trash2 size={12} />
+                            <span>{es ? "Eliminar proveedor" : "Remove provider"}</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {provErr && (
+                        <div className="cloud-drawer-error" role="alert">{provErr}</div>
+                      )}
+
+                      {prov.models.length > 0 && (
+                        <div className="cloud-models-block">
+                          <div className="cloud-models-head">
+                            <span>
+                              {es ? "Modelos" : "Models"}
+                              <span className="cloud-models-count">
+                                {searchFilter ? `${matchingModels.length} / ${prov.models.length}` : prov.models.length}
+                              </span>
+                            </span>
+                            {prov.models.length > 8 && (
+                              <div className="cloud-models-search">
+                                <Search size={12} />
+                                <input
+                                  type="text"
+                                  value={providerModelSearch[prov.id] ?? ""}
+                                  onChange={(e) =>
+                                    setProviderModelSearch((prev) => ({ ...prev, [prov.id]: e.target.value }))
+                                  }
+                                  placeholder={es ? "Filtrar modelos…" : "Filter models…"}
+                                />
+                              </div>
+                            )}
+                          </div>
+                          <div className="cloud-models-tray" aria-label={es ? "Modelos del proveedor" : "Provider models"}>
+                            {visibleModels.map((mid) => {
+                              const uri = `cloud::${prov.id}::${mid}`;
+                              const isActive = effectiveActivePath === uri;
+                              return (
+                                <button
+                                  key={mid}
+                                  type="button"
+                                  className={`chip ${isActive ? "active" : ""}`}
+                                  aria-pressed={isActive}
+                                  title={mid}
+                                  onClick={() => void useCloudModel(prov, mid)}
+                                >
+                                  {isActive && <Check size={11} style={{ marginRight: 4, verticalAlign: -1 }} />}
+                                  <span>{mid}</span>
+                                </button>
+                              );
+                            })}
+                            {matchingModels.length > visibleModels.length && (
+                              <span className="cloud-models-more">
+                                {es
+                                  ? `+${matchingModels.length - visibleModels.length} más — filtra para verlos`
+                                  : `+${matchingModels.length - visibleModels.length} more — filter to find them`}
+                              </span>
+                            )}
+                            {matchingModels.length === 0 && (
+                              <span className="cloud-models-more">{es ? "Sin coincidencias" : "No matches"}</span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                    )}
+                  </div>
+                </div>
+              );
+            };
+
+            const cloudList = cloudProviders.filter((p) => BUILTIN_PROVIDER_IDS.includes(p.id) && !LOCAL_PROVIDER_IDS.includes(p.id));
+            const localList = cloudProviders.filter((p) => LOCAL_PROVIDER_IDS.includes(p.id));
+            const customList = cloudProviders.filter((p) => !BUILTIN_PROVIDER_IDS.includes(p.id));
 
             return (
-            <div className="hub-local-view" style={{ gap: 14 }}>
+            <div className="hub-local-view cloud-view">
               <div className="cloud-summary-bar">
                 <div className="cloud-summary-meta">
                   <span className={`cloud-status-dot ${connectedCount > 0 ? "online" : ""}`} />
                   <span>
                     {connectedCount > 0
-                      ? locale === "es"
+                      ? es
                         ? `${connectedCount} conectado(s) · ${totalCloudModels} modelos disponibles`
                         : `${connectedCount} connected · ${totalCloudModels} models available`
-                      : locale === "es"
-                        ? "Selecciona un proveedor para conectar tu clave API o endpoint local"
-                        : "Select a provider below to connect your API key or local endpoint"}
+                      : es
+                        ? "Conecta un proveedor con tu clave API o un endpoint local"
+                        : "Connect a provider with your API key or a local endpoint"}
                   </span>
+                  {isDirty && (
+                    <span className="cloud-unsaved-pill">{es ? "Cambios sin guardar" : "Unsaved changes"}</span>
+                  )}
                 </div>
                 <div className="cloud-summary-actions">
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={addCustomProvider}
-                  >
-                    <Plus size={13} />
-                    <span>{t("models.addCustom")}</span>
-                  </button>
+                  {isDirty && (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={savingCloud}
+                      onClick={() => setCloudProviders(savedCloudProviders)}
+                    >
+                      <span>{es ? "Descartar" : "Discard"}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn-primary"
-                    disabled={savingCloud}
+                    disabled={savingCloud || !isDirty}
                     onClick={() => void saveCloudProviders(false)}
                   >
                     <Save size={13} />
@@ -807,264 +1145,38 @@ export function ModelsModal({
                 </div>
               </div>
 
-              <div className="cloud-provider-list">
-                {cloudProviders.map((prov, idx) => {
-                  const isCustom = !["openai", "anthropic", "gemini", "github", "openrouter", "opencode", "lmstudio", "ollama"].includes(prov.id);
-                  const isLocalApi = prov.id === "ollama" || prov.id === "lmstudio";
-                  const isFetching = fetchingProviderId === prov.id;
-                  const provErr = providerErrors[prov.id];
-                  const isExpanded = expandedProviderId === prov.id;
-                  const isConnected = prov.enabled && prov.models.length > 0;
-                  const hasKey = prov.apiKey.trim().length > 0;
-                  const brand = PROVIDER_BRAND[prov.id] ?? {
-                    badge: "API",
-                    color: "var(--pink)",
-                    bg: "color-mix(in srgb, var(--pink) 14%, transparent)",
-                    descEn: prov.baseUrl || "Custom OpenAI-compatible or Anthropic API",
-                    descEs: prov.baseUrl || "API personalizada compatible con OpenAI o Anthropic",
-                  };
-                  const searchFilter = (providerModelSearch[prov.id] ?? "").trim().toLowerCase();
-                  const visibleModels = prov.models
-                    .filter((m) => !searchFilter || m.toLowerCase().includes(searchFilter))
-                    .slice(0, 30);
+              <div className="cloud-scroll">
+                <section className="cloud-section">
+                  <h4 className="cloud-section-title">
+                    <Cloud size={13} />
+                    <span>{es ? "Proveedores cloud" : "Cloud providers"}</span>
+                  </h4>
+                  <div className="cloud-provider-list">{cloudList.map(renderProviderRow)}</div>
+                </section>
 
-                  return (
-                    <div
-                      key={prov.id}
-                      className={`cloud-row-item ${isExpanded ? "is-expanded" : ""} ${isConnected ? "is-connected" : ""}`}
-                    >
-                      <button
-                        type="button"
-                        className="cloud-row-header"
-                        id={`provider-${prov.id}`}
-                        aria-expanded={isExpanded}
-                        aria-controls={`provider-config-${prov.id}`}
-                        onClick={() => setExpandedProviderId(isExpanded ? null : prov.id)}
-                      >
-                        <span className="cloud-brand-avatar" aria-hidden="true">{brand.badge}</span>
-                        <span className="cloud-row-name">{prov.name}</span>
-                        <span className={`cloud-provider-status ${isConnected ? "connected" : ""}`}>
-                          {isConnected
-                            ? (locale === "es" ? `${prov.models.length} modelos` : `${prov.models.length} models`)
-                            : !prov.enabled && (hasKey || prov.models.length)
-                              ? (locale === "es" ? "Desactivado" : "Disabled")
-                              : hasKey
-                                ? (locale === "es" ? "Clave guardada" : "Key saved")
-                                : (locale === "es" ? "Sin conectar" : "Not connected")}
-                        </span>
-                        <ChevronDown size={15} className="cloud-row-chevron" aria-hidden="true" />
-                      </button>
+                <section className="cloud-section">
+                  <h4 className="cloud-section-title">
+                    <HardDrive size={13} />
+                    <span>{es ? "Servidores locales" : "Local servers"}</span>
+                  </h4>
+                  <div className="cloud-provider-list">{localList.map(renderProviderRow)}</div>
+                </section>
 
-                      <div id={`provider-config-${prov.id}`} className="cloud-row-drawer" hidden={!isExpanded} aria-labelledby={`provider-${prov.id}`}>
-                        {isExpanded && (
-                        <>
-                          <div className="cloud-provider-settings-head">
-                            <p>{locale === "es" ? brand.descEs : brand.descEn}</p>
-                            <label className="cloud-provider-enable">
-                              <span>{locale === "es" ? "Habilitado" : "Enabled"}</span>
-                              <input type="checkbox" role="switch" checked={prov.enabled}
-                                onChange={() => updateProvider(idx, { enabled: !prov.enabled })} />
-                            </label>
-                          </div>
-                          {(isCustom || isLocalApi) && (
-                            <div className="cloud-drawer-grid">
-                              {isCustom ? (
-                                <label className="cloud-field-label">
-                                  <span>{locale === "es" ? "Nombre" : "Provider name"}</span>
-                                  <input
-                                    type="text"
-                                    value={prov.name}
-                                    onChange={(e) => updateProvider(idx, { name: e.target.value })}
-                                    className="cloud-field-input"
-                                  />
-                                </label>
-                              ) : (
-                                <label className="cloud-field-label">
-                                  <span>{locale === "es" ? "URL base" : "Base URL"}</span>
-                                  <input
-                                    type="text"
-                                    value={prov.baseUrl}
-                                    onChange={(e) => updateProvider(idx, { baseUrl: e.target.value })}
-                                    placeholder={
-                                      prov.id === "lmstudio"
-                                        ? "http://127.0.0.1:1234/v1"
-                                        : "http://127.0.0.1:11434/v1"
-                                    }
-                                    className="cloud-field-input"
-                                  />
-                                </label>
-                              )}
-                              <label className="cloud-field-label">
-                                <span>{locale === "es" ? "Compatibilidad API" : "API compatibility"}</span>
-                                <select
-                                  value={prov.kind}
-                                  onChange={(e) => updateProvider(idx, { kind: e.target.value })}
-                                  className="cloud-field-input"
-                                >
-                                  <option value="openai_compat">OpenAI-compatible (/v1)</option>
-                                  <option value="anthropic">Anthropic (/v1/messages)</option>
-                                </select>
-                              </label>
-                            </div>
-                          )}
-
-                          <div className="cloud-drawer-grid">
-                            <label className="cloud-field-label" style={{ gridColumn: isCustom ? undefined : "1 / -1" }}>
-                              <div className="cloud-label-head">
-                                <span>
-                                  {isLocalApi
-                                    ? locale === "es"
-                                      ? "Token / Secret del servidor (opcional)"
-                                      : "Server Token / Secret (optional)"
-                                    : t("models.apiKey")}
-                                </span>
-                                {brand.keyUrl && (
-                                  <a
-                                    href={brand.keyUrl}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="cloud-key-link"
-                                  >
-                                    <span>{locale === "es" ? "Obtener clave" : "Get API key"}</span>
-                                    <ExternalLink size={11} />
-                                  </a>
-                                )}
-                              </div>
-                              <div className="cloud-key-input-wrap">
-                                <KeyRound size={13} className="cloud-key-icon" />
-                                <input
-                                  type={showKeyIds[prov.id] ? "text" : "password"}
-                                  value={prov.apiKey === STORED_API_KEY ? "" : prov.apiKey}
-                                  autoComplete="off"
-                                  spellCheck={false}
-                                  onChange={(e) => updateProvider(idx, { apiKey: e.target.value })}
-                                  placeholder={
-                                    prov.apiKey === STORED_API_KEY
-                                      ? locale === "es" ? "Clave guardada — escribe para sustituirla" : "Saved key — type to replace"
-                                      : isLocalApi
-                                      ? locale === "es"
-                                        ? "Opcional — Bearer token o ${ENV_VAR}"
-                                        : "Optional — Bearer token or ${ENV_VAR}"
-                                      : "sk-... or ${API_KEY}"
-                                  }
-                                  className="cloud-field-input"
-                                />
-                                <button
-                                  type="button"
-                                  className="cloud-eye-btn"
-                                  title={showKeyIds[prov.id] ? "Hide" : "Show"}
-                                  onClick={() =>
-                                    setShowKeyIds((prev) => ({ ...prev, [prov.id]: !prev[prov.id] }))
-                                  }
-                                >
-                                  {showKeyIds[prov.id] ? <EyeOff size={13} /> : <Eye size={13} />}
-                                </button>
-                              </div>
-                              {prov.apiKey === STORED_API_KEY && (
-                                <button
-                                  type="button"
-                                  className="cloud-key-link"
-                                  disabled={savingCloud || fetchingProviderId !== null}
-                                  onClick={() => updateProvider(idx, { apiKey: "" })}
-                                >
-                                  {locale === "es" ? "Quitar clave guardada (al guardar)" : "Remove saved key (on save)"}
-                                </button>
-                              )}
-                            </label>
-
-                            {isCustom && (
-                              <label className="cloud-field-label">
-                                <span>{locale === "es" ? "URL base" : "Base URL"}</span>
-                                <input
-                                  type="text"
-                                  value={prov.baseUrl}
-                                  onChange={(e) => updateProvider(idx, { baseUrl: e.target.value })}
-                                  placeholder="https://api.example.com/v1"
-                                  className="cloud-field-input"
-                                />
-                              </label>
-                            )}
-                          </div>
-
-                          <div className="cloud-drawer-actions">
-                            <button
-                              type="button"
-                              className="btn-primary"
-                              style={{ fontSize: 12, padding: "6px 12px" }}
-                              disabled={isFetching}
-                              onClick={() => void handleFetchProviderModels(idx)}
-                            >
-                              <RefreshCw size={12} className={isFetching ? "spin" : ""} />
-                              <span>
-                                {isFetching
-                                  ? t("models.fetching")
-                                  : prov.models.length > 0
-                                    ? t("models.refreshModels")
-                                    : t("models.connectLoad")}
-                              </span>
-                            </button>
-
-                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                              {prov.models.length > 8 && (
-                                <input
-                                  type="text"
-                                  value={providerModelSearch[prov.id] ?? ""}
-                                  onChange={(e) =>
-                                    setProviderModelSearch((prev) => ({
-                                      ...prev,
-                                      [prov.id]: e.target.value,
-                                    }))
-                                  }
-                                  placeholder={locale === "es" ? "Filtrar modelos…" : "Filter models…"}
-                                  className="cloud-field-input"
-                                  style={{ maxWidth: 180, padding: "4px 9px", fontSize: 12 }}
-                                />
-                              )}
-                              {isCustom && (
-                                <button
-                                  type="button"
-                                  className="btn-secondary"
-                                  style={{ color: "var(--danger)", padding: "5px 9px", fontSize: 12 }}
-                                  onClick={() => removeProvider(idx)}
-                                >
-                                  <Trash2 size={12} />
-                                  <span>{locale === "es" ? "Eliminar" : "Remove"}</span>
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                          {provErr && (
-                            <div className="cloud-drawer-error" role="alert">{provErr}</div>
-                          )}
-
-                          {visibleModels.length > 0 && (
-                            <div className="cloud-models-tray" aria-label={locale === "es" ? "Modelos del proveedor" : "Provider models"}>
-                              {visibleModels.map((mid) => {
-                                const uri = `cloud::${prov.id}::${mid}`;
-                                const isActive = effectiveActivePath === uri;
-                                return (
-                                  <button
-                                    key={mid}
-                                    type="button"
-                                    className={`chip ${isActive ? "active" : ""}`}
-                                    aria-pressed={isActive}
-                                    title={mid}
-                                    onClick={() => void useCloudModel(prov, mid)}
-                                  >
-                                    {isActive && <Check size={11} style={{ marginRight: 4, verticalAlign: -1 }} />}
-                                    <span>{mid}</span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+                <section className="cloud-section">
+                  <h4 className="cloud-section-title">
+                    <Settings size={13} />
+                    <span>{es ? "Personalizados" : "Custom"}</span>
+                    {customList.length > 0 && <span className="cloud-section-count">{customList.length}</span>}
+                  </h4>
+                  <div className="cloud-provider-list">
+                    {customList.map(renderProviderRow)}
+                    <button type="button" className="cloud-add-row" onClick={addCustomProvider}>
+                      <Plus size={14} />
+                      <span>{t("models.addCustom")}</span>
+                      <small>{es ? "Cualquier API compatible con OpenAI o Anthropic" : "Any OpenAI- or Anthropic-compatible API"}</small>
+                    </button>
+                  </div>
+                </section>
               </div>
             </div>
             );
@@ -1112,14 +1224,41 @@ export function ModelsModal({
                   type="button"
                   className="btn-secondary"
                   title={locale === "es" ? "Volver a buscar modelos locales" : "Scan for local models again"}
+                  disabled={scanningLocal}
+                  aria-busy={scanningLocal}
                   onClick={refreshLocal}
                 >
-                  <RefreshCw size={13} />
-                  <span>{locale === "es" ? "Reescanear" : "Rescan"}</span>
+                  <RefreshCw size={13} className={scanningLocal ? "spin" : ""} />
+                  <span>
+                    {scanningLocal
+                      ? locale === "es" ? "Escaneando…" : "Scanning…"
+                      : locale === "es" ? "Reescanear" : "Rescan"}
+                  </span>
                 </button>
               </div>
 
-              {groupedLocalModels.length === 0 ? (
+              {scanningLocal && !hasScannedLocal ? (
+                <div className="local-scan-state" role="status" aria-live="polite">
+                  <div className="local-scan-head">
+                    <RefreshCw size={14} className="spin" />
+                    <span>{locale === "es" ? "Buscando modelos locales…" : "Scanning for local models…"}</span>
+                  </div>
+                  <p>
+                    {locale === "es"
+                      ? "Leyendo las carpetas de modelos y las cabeceras GGUF. Puedes seguir usando la app mientras tanto."
+                      : "Reading model folders and GGUF headers. You can keep using the app meanwhile."}
+                  </p>
+                  {[0, 1, 2].map((i) => (
+                    <div key={i} className="local-scan-skeleton" style={{ animationDelay: `${i * 120}ms` }}>
+                      <span className="local-scan-skel-icon" />
+                      <span className="local-scan-skel-lines">
+                        <span />
+                        <span />
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : groupedLocalModels.length === 0 ? (
                 <div className="hub-empty-box">
                   <HardDrive size={28} style={{ color: "var(--subtle)" }} />
                   <strong>
@@ -1506,7 +1645,7 @@ export function ModelsModal({
 
   if (embedded) {
     return (
-      <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
+      <div className="models-embedded-root">
         {content}
       </div>
     );

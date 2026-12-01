@@ -419,8 +419,15 @@ fn local_model_roots() -> Vec<PathBuf> {
     candidate_roots
 }
 
+// Walking model folders and reading GGUF headers can take seconds on large
+// libraries; run it off the main thread so the window never freezes.
 #[tauri::command]
-fn scan_local_models() -> Vec<LocalModelFile> {
+async fn scan_local_models() -> Result<Vec<LocalModelFile>, String> {
+    tokio::task::spawn_blocking(scan_local_models_sync).await
+        .map_err(|e| format!("Model scan failed: {e}"))
+}
+
+pub(crate) fn scan_local_models_sync() -> Vec<LocalModelFile> {
     let candidate_roots = local_model_roots();
 
     let mut seen_roots = std::collections::HashSet::<String>::new();
