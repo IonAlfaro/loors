@@ -300,6 +300,21 @@ export function isLocalApiModelPath(modelPath: string): boolean {
   return providerId === "ollama" || providerId === "lmstudio";
 }
 
+/** Remote cloud models (not local Ollama / LM Studio) set anywhere in a graph's node configs. */
+export function remoteCloudModelsInNodes(
+  nodes: ReadonlyArray<{ data?: { config?: Record<string, unknown> } }>
+): string[] {
+  const found = new Set<string>();
+  for (const node of nodes) {
+    for (const value of Object.values(node.data?.config ?? {})) {
+      if (typeof value !== "string") continue;
+      const path = value.trim();
+      if (parseCloudModelPath(path) && !isLocalApiModelPath(path)) found.add(path);
+    }
+  }
+  return [...found];
+}
+
 export function formatModelDisplayName(
   modelPath: string,
   providers?: CloudProviderConfig[]

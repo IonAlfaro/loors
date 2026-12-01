@@ -67,8 +67,10 @@ import { useI18n } from "./i18n";
 import {
   isResourceKind,
   NODE_BLUEPRINTS,
+  parseCloudModelPath,
   parseGgufMetadata,
   parseWorkflowJson,
+  remoteCloudModelsInNodes,
   validateGraphBeforeRun,
   workflowRevision,
   type EngineEvent,
@@ -1042,6 +1044,29 @@ function LoorsStudioInner() {
 
     let graph = exportWorkflow();
 
+    // A harness imported from outside may name cloud models: running it sends
+    // prompts and workspace content to those providers on the user's own keys.
+    // Ask once per imported harness, listing the models it uses now.
+    const reviewTabId = useGraphStore.getState().activeHarnessTabId;
+    if (useGraphStore.getState().cloudReviewByTab[reviewTabId]) {
+      const models = remoteCloudModelsInNodes(graph.nodes);
+      if (models.length > 0) {
+        const list = models
+          .map((m) => {
+            const parsed = parseCloudModelPath(m);
+            return `  • ${parsed ? `${parsed.providerId} · ${parsed.modelId}` : m}`;
+          })
+          .join("\n");
+        const proceed = window.confirm(
+          locale === "es"
+            ? `Este arnés viene de fuera de Loors y usa modelos cloud:\n${list}\n\nAl ejecutarlo, sus prompts y el contenido del workspace que procese se enviarán a estos proveedores, y se gastará crédito de tus API keys.\n\n¿Ejecutarlo?`
+            : `This harness came from outside Loors and uses cloud models:\n${list}\n\nRunning it sends its prompts and the workspace content it processes to these providers, and spends credit on your API keys.\n\nRun it?`
+        );
+        if (!proceed) return;
+      }
+      useGraphStore.getState().acknowledgeCloudReview(reviewTabId);
+    }
+
     // Prevent accidentally running on "." (loors/src-tauri) — prompt user to pick a real project folder first
     const ti = graph.nodes.find((n) => n.data.kind === "task_input");
     const ws = String(ti?.data.config.workspace ?? "").trim();
@@ -1189,7 +1214,7 @@ function LoorsStudioInner() {
     }
     try {
       const parsed = parseWorkflowJson(await file.text());
-      importWorkflow(parsed);
+      importWorkflow(parsed, null, { external: true });
       setBanner(locale === "es" ? `Arnés importado: ${parsed.name}` : `Harness imported: ${parsed.name}`);
     } catch (err) {
       setBanner(err instanceof Error ? err.message : locale === "es" ? "JSON de arnés inválido." : "Invalid harness JSON.");
