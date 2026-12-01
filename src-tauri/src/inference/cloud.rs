@@ -147,6 +147,116 @@ pub fn default_providers() -> Vec<CloudProviderConfig> {
             enabled: false,
         },
         CloudProviderConfig {
+            id: "deepseek".to_string(),
+            name: "DeepSeek".to_string(),
+            kind: "openai_compat".to_string(),
+            base_url: "https://api.deepseek.com/v1".to_string(),
+            api_key: String::new(),
+            api_key_is_ref: false,
+            api_key_store: String::new(),
+            models: Vec::new(),
+            enabled: false,
+        },
+        CloudProviderConfig {
+            id: "qwen".to_string(),
+            name: "Qwen (Alibaba Cloud)".to_string(),
+            kind: "openai_compat".to_string(),
+            base_url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1".to_string(),
+            api_key: String::new(),
+            api_key_is_ref: false,
+            api_key_store: String::new(),
+            models: Vec::new(),
+            enabled: false,
+        },
+        CloudProviderConfig {
+            id: "mistral".to_string(),
+            name: "Mistral AI".to_string(),
+            kind: "openai_compat".to_string(),
+            base_url: "https://api.mistral.ai/v1".to_string(),
+            api_key: String::new(),
+            api_key_is_ref: false,
+            api_key_store: String::new(),
+            models: Vec::new(),
+            enabled: false,
+        },
+        CloudProviderConfig {
+            id: "xai".to_string(),
+            name: "xAI / Grok".to_string(),
+            kind: "openai_compat".to_string(),
+            base_url: "https://api.x.ai/v1".to_string(),
+            api_key: String::new(),
+            api_key_is_ref: false,
+            api_key_store: String::new(),
+            models: Vec::new(),
+            enabled: false,
+        },
+        CloudProviderConfig {
+            id: "groq".to_string(),
+            name: "Groq".to_string(),
+            kind: "openai_compat".to_string(),
+            base_url: "https://api.groq.com/openai/v1".to_string(),
+            api_key: String::new(),
+            api_key_is_ref: false,
+            api_key_store: String::new(),
+            models: Vec::new(),
+            enabled: false,
+        },
+        CloudProviderConfig {
+            id: "moonshot".to_string(),
+            name: "Moonshot AI / Kimi".to_string(),
+            kind: "openai_compat".to_string(),
+            base_url: "https://api.moonshot.ai/v1".to_string(),
+            api_key: String::new(),
+            api_key_is_ref: false,
+            api_key_store: String::new(),
+            models: Vec::new(),
+            enabled: false,
+        },
+        CloudProviderConfig {
+            id: "zai".to_string(),
+            name: "Z.ai / GLM".to_string(),
+            kind: "openai_compat".to_string(),
+            base_url: "https://api.z.ai/api/paas/v4".to_string(),
+            api_key: String::new(),
+            api_key_is_ref: false,
+            api_key_store: String::new(),
+            models: Vec::new(),
+            enabled: false,
+        },
+        CloudProviderConfig {
+            id: "together".to_string(),
+            name: "Together AI".to_string(),
+            kind: "openai_compat".to_string(),
+            base_url: "https://api.together.xyz/v1".to_string(),
+            api_key: String::new(),
+            api_key_is_ref: false,
+            api_key_store: String::new(),
+            models: Vec::new(),
+            enabled: false,
+        },
+        CloudProviderConfig {
+            id: "fireworks".to_string(),
+            name: "Fireworks AI".to_string(),
+            kind: "openai_compat".to_string(),
+            base_url: "https://api.fireworks.ai/inference/v1".to_string(),
+            api_key: String::new(),
+            api_key_is_ref: false,
+            api_key_store: String::new(),
+            models: Vec::new(),
+            enabled: false,
+        },
+        CloudProviderConfig {
+            id: "cerebras".to_string(),
+            name: "Cerebras".to_string(),
+            kind: "openai_compat".to_string(),
+            base_url: "https://api.cerebras.ai/v1".to_string(),
+            api_key: String::new(),
+            api_key_is_ref: false,
+            api_key_store: String::new(),
+            models: Vec::new(),
+            enabled: false,
+        },
+        CloudProviderConfig {
             id: "lmstudio".to_string(),
             name: "LM Studio".to_string(),
             kind: "openai_compat".to_string(),
@@ -231,18 +341,17 @@ pub fn load_cloud_providers_from(path: &Path) -> Vec<CloudProviderConfig> {
                         p.name = "OpenRouter".to_string();
                     }
                 }
-                if !list.iter().any(|p| p.id == "opencode") {
-                    if let Some(oc) = default_providers().into_iter().find(|p| p.id == "opencode") {
-                        if let Some(or_idx) = list.iter().position(|p| p.id == "openrouter") {
-                            list.insert(or_idx + 1, oc);
-                        } else {
-                            list.push(oc);
+                // Add any built-in provider a saved list predates, next to the
+                // built-in that precedes it so the default order is kept.
+                let mut cursor = 0;
+                for default in default_providers() {
+                    match list.iter().position(|p| p.id == default.id) {
+                        Some(found) => cursor = found + 1,
+                        None => {
+                            let at = cursor.min(list.len());
+                            list.insert(at, default);
+                            cursor = at + 1;
                         }
-                    }
-                }
-                if !list.iter().any(|p| p.id == "lmstudio") {
-                    if let Some(lm) = default_providers().into_iter().find(|p| p.id == "lmstudio") {
-                        list.push(lm);
                     }
                 }
                 return list;
@@ -1615,6 +1724,21 @@ pub async fn generate_image_cloud(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn saved_lists_gain_missing_builtins_in_default_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("providers.json");
+        let mut saved = default_providers();
+        saved.retain(|p| ["openai", "anthropic", "ollama"].contains(&p.id.as_str()));
+        saved.push(CloudProviderConfig { id: "custom-1".into(), name: "Mine".into(), ..saved[0].clone() });
+        std::fs::write(&path, serde_json::to_string(&saved).unwrap()).unwrap();
+        let ids: Vec<String> = load_cloud_providers_from(&path).into_iter().map(|p| p.id).collect();
+        let defaults: Vec<String> = default_providers().into_iter().map(|p| p.id).collect();
+        assert_eq!(&ids[..defaults.len()], &defaults[..]);
+        assert_eq!(ids.last().map(String::as_str), Some("custom-1"));
+    }
+
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 

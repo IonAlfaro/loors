@@ -13441,3 +13441,18 @@ button.log-node-link {
 @container (max-width: 420px) {
   .harness-header .bg-run-pill { display: none; }
 }
+
+/* Provider logos */
+.cloud-view .cloud-row-header .cloud-brand-avatar.has-logo {
+  background: var(--panel-3);
+  border-color: var(--border);
+  color: var(--text);
+}
+.cloud-brand-avatar.has-logo img { width: 20px; height: 20px; object-fit: contain; }
+.cloud-brand-mask {
+  width: 20px;
+  height: 20px;
+  background-color: currentColor;
+  -webkit-mask: center / contain no-repeat;
+  mask: center / contain no-repeat;
+}
