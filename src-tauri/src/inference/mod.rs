@@ -94,8 +94,44 @@ pub struct ChatMessage {
     pub image_paths: Vec<String>,
 }
 
+#[test]
+fn image_attachment_uses_bytes_and_reports_missing_or_unsupported_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("attachment.png");
+    let name = path.to_str().unwrap();
+    assert!(read_image_attachment(name).is_err());
+    fs::write(&path, b"GIF89a").unwrap();
+    assert_eq!(read_image_attachment(name).unwrap().0, "image/gif");
+    fs::write(&path, b"BM").unwrap();
+    assert!(read_image_attachment(name).is_err());
+}
+
+fn read_image_attachment(path: &str) -> Result<(&'static str, Vec<u8>), String> {
+    use std::io::Read;
+    const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|err| format!("No se pudo leer la imagen {path}: {err}"))?;
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Err(format!("La imagen {path} supera 20 MiB."));
+    }
+    let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        "image/jpeg"
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        "image/webp"
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        "image/gif"
+    } else {
+        return Err(format!("Formato de imagen incompatible en {path}. Usa PNG, JPEG, WebP o GIF."));
+    };
+    Ok((mime, bytes))
+}
+
 impl ChatMessage {
-    pub fn to_openai_json(&self) -> Value {
+    pub fn to_openai_json(&self) -> Result<Value, String> {
         let mut obj = serde_json::Map::new();
         obj.insert("role".into(), json!(self.role));
 
@@ -105,22 +141,12 @@ impl ChatMessage {
                 parts.push(json!({ "type": "text", "text": txt }));
             }
             for img_path in &self.image_paths {
-                if let Ok(bytes) = fs::read(img_path) {
-                    let mime = if img_path.to_lowercase().ends_with(".jpg")
-                        || img_path.to_lowercase().ends_with(".jpeg")
-                    {
-                        "image/jpeg"
-                    } else if img_path.to_lowercase().ends_with(".webp") {
-                        "image/webp"
-                    } else {
-                        "image/png"
-                    };
-                    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-                    parts.push(json!({
-                        "type": "image_url",
-                        "image_url": { "url": format!("data:{mime};base64,{b64}") }
-                    }));
-                }
+                let (mime, bytes) = read_image_attachment(img_path)?;
+                let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+                parts.push(json!({
+                    "type": "image_url",
+                    "image_url": { "url": format!("data:{mime};base64,{b64}") }
+                }));
             }
             obj.insert("content".into(), Value::Array(parts));
         } else if let Some(ref txt) = self.content {
@@ -133,7 +159,7 @@ impl ChatMessage {
         if let Some(ref id) = self.tool_call_id {
             obj.insert("tool_call_id".into(), json!(id));
         }
-        Value::Object(obj)
+        Ok(Value::Object(obj))
     }
 }
 
@@ -563,6 +589,10 @@ pub fn load_model_profile(model_path: &str) -> ModelTuningProfile {
         prof.effective_context_size = cloud::local_api_context(None, prof.context_size);
         return prof;
     }
+    if cloud::is_cloud_model(model_path) {
+        prof.effective_context_size = prof.context_size;
+        return prof;
+    }
     prof.effective_context_size = if prof.context_size > 0 {
         prof.context_size
     } else if !model_path.trim().is_empty() {
@@ -575,7 +605,7 @@ pub fn load_model_profile(model_path: &str) -> ModelTuningProfile {
 
 pub fn load_model_profile_for_ui(model_path: &str, agent_mode: bool) -> ModelTuningProfile {
     let mut profile = load_model_profile(model_path);
-    if cloud::is_local_api_model(model_path) {
+    if cloud::is_cloud_model(model_path) {
         return profile;
     }
     profile.auto_context_size = if profile.context_size == 0 {

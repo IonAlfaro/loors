@@ -1,11 +1,11 @@
-﻿import { ModalBackdrop } from "./ModalBackdrop";
+import { ModalBackdrop } from "./ModalBackdrop";
 import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Trash2, X } from "lucide-react";
 import { useI18n } from "../i18n";
 import { invoke } from "../lib/bridge";
 import { useGraphStore } from "../store/useGraphStore";
 import {
-  isLocalApiModelPath,
+  isCloudModelPath,
   parseGgufMetadata,
   type HardwareProfile,
   type LocalModelFile,
@@ -117,7 +117,7 @@ export function ModelTuningModal() {
     setActivePath(modelPath);
     setStatusMsg(null);
     setAdvancedOpen(false);
-    if (isLocalApiModelPath(modelPath)) return;
+    if (isCloudModelPath(modelPath)) return;
     invoke<LocalModelFile[]>("scan_local_models")
       .then(setModels)
       .catch(() => {});
@@ -175,7 +175,7 @@ export function ModelTuningModal() {
 
   const estimateKey = JSON.stringify([activePath, profile.cacheTypeK, profile.cacheTypeV]);
   useEffect(() => {
-    if (!modelPath || !activePath || loadedProfilePath !== activePath || isLocalApiModelPath(activePath)) return;
+    if (!modelPath || !activePath || loadedProfilePath !== activePath || isCloudModelPath(activePath)) return;
     let current = true;
     const timer = window.setTimeout(() => {
       invoke<ModelMemoryEstimate>("estimate_model_memory", {
@@ -191,7 +191,7 @@ export function ModelTuningModal() {
 
   useEffect(() => {
     setRuntimeMemory(null);
-    if (!modelPath || !activePath || isLocalApiModelPath(activePath)) return;
+    if (!modelPath || !activePath || isCloudModelPath(activePath)) return;
     let stopped = false;
     let pending = false;
     const refresh = async () => {
@@ -315,8 +315,8 @@ export function ModelTuningModal() {
     }
   };
 
-  if (isLocalApiModelPath(modelPath)) {
-    const defaultContext = profile.autoContextSize?.toLocaleString(locale);
+  if (isCloudModelPath(modelPath)) {
+    const defaultContext = profile.autoContextSize ? profile.autoContextSize.toLocaleString(locale) : null;
     return (
       <ModalBackdrop label={L("Agent context", "Contexto del agente")} onClose={() => openTuningModal(null)}>
         <div className="sheet-modal">
@@ -354,6 +354,7 @@ export function ModelTuningModal() {
                   )}
                 </p>}
               </div>
+              {profileReady && !defaultContext && <p className="context-hint">{L("Use 0 if the model context window is unknown.", "Usa 0 si desconoces la ventana del modelo.")}</p>}
               {statusMsg && <div className="sheet-status" role="status">{statusMsg}</div>}
             </div>
             <div className="sheet-footer">
@@ -957,7 +958,7 @@ export function ModelTuningModal() {
             </div>
           )}
 
-          {statusMsg && <div className="sheet-status" role="status">{statusMsg}</div>}
+              {statusMsg && <div className="sheet-status" role="status">{statusMsg}</div>}
         </div>
 
         <div className="sheet-footer">

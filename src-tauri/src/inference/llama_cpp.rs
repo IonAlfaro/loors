@@ -609,8 +609,17 @@ fn finalize_tool_calls(
         }
         return Ok(Vec::new());
     }
+    if finish_reason == Some("length") {
+        // Output hit the token limit mid tool call (typically a large
+        // write_file): the arguments are cut off and unusable. Drop them and
+        // let the caller treat the turn as truncated and retry.
+        return Ok(Vec::new());
+    }
     if finish_reason != Some("tool_calls") {
-        return Err("llama-server returned tool calls without a tool_calls finish reason".into());
+        return Err(format!(
+            "llama-server returned tool calls with unexpected finish reason: {}",
+            finish_reason.unwrap_or("none")
+        ));
     }
     let mut ids = std::collections::HashSet::new();
     let mut calls = Vec::with_capacity(parts.len());
@@ -1664,7 +1673,7 @@ impl LlamaCppManager {
         };
         let mut body = json!({
             "model": model_id,
-            "messages": messages.iter().map(|message| message.to_openai_json()).collect::<Vec<_>>(),
+            "messages": messages.iter().map(|message| message.to_openai_json()).collect::<Result<Vec<_>, _>>()?,
         });
         if !tools.is_empty() {
             body["tools"] = json!(tools);
@@ -1701,7 +1710,7 @@ impl LlamaCppManager {
             .messages
             .iter()
             .map(|m| m.to_openai_json())
-            .collect();
+            .collect::<Result<_, _>>()?;
 
         let mut body = json!({
             "model": model_id,
@@ -2844,6 +2853,9 @@ mod tests {
         assert!(finalize_tool_calls(BTreeMap::new(), Some("tool_calls"), Some(&tools)).is_err());
         assert!(finalize_tool_calls(BTreeMap::from([(0, make("read_file", "{}", "a"))]),
             Some("stop"), Some(&tools)).is_err());
+        // Truncated by the token limit: partial calls are discarded, not an error.
+        assert!(finalize_tool_calls(BTreeMap::from([(0, make("read_file", "{\"pa", "a"))]),
+            Some("length"), Some(&tools)).unwrap().is_empty());
         assert!(finalize_tool_calls(BTreeMap::from([(0, make("read_file", "{}", "a"))]),
             Some("tool_calls"), None).is_err());
     }
