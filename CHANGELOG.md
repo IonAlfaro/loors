@@ -2,7 +2,7 @@
 
 All notable changes to **Loors** are documented in this file.
 
-## [Unreleased] — Enterprise Headless CLI, Autonomous Harness Services & Security Hardening
+## [0.1.16] — Enterprise Headless CLI, Autonomous Harness Services & Security Hardening
 
 ### Added
 - **Self-Contained Background Harness Services (`loors-cli up` & `daemon`)**: Run one or multiple harnesses asynchronously in parallel via their embedded Trigger nodes (`cron` 5-field UTC + shorthands, `interval`, `webhook`, `telegram`, and `email` webhook/poll API) with configurable concurrency policies (`skip`, `queue`, `parallel`), persisted trigger state (`trigger_state/`), automatic port-conflict detection, and clean `SIGINT`/`SIGTERM` run draining.
