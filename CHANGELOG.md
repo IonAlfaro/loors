@@ -2,6 +2,11 @@
 
 All notable changes to **Loors** are documented in this file.
 
+## [0.1.15] — Runtime download fix for Linux and macOS
+
+- Fixed the managed llama.cpp runtime download on Linux and macOS: `.tar.gz` packages are now selected and extracted instead of failing on `.zip` only.
+- Linux runtime selection now matches the right architecture and CUDA/Vulkan variants, and the extracted binary is marked executable.
+
 ## [0.1.14] — Agent and Studio polish
 
 - Refined the Agent composer, work mode and reasoning controls, project selection, and file browser states.
