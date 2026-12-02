@@ -7,7 +7,7 @@ use crate::hardware::RuntimeBackendKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -112,6 +112,14 @@ pub enum TriggerSpec {
         poll_seconds: u64,
         allowed_senders: Vec<String>,
     },
+    EmailImap {
+        imap: crate::email::ImapConfig,
+        mailbox: String,
+        search_query: String,
+        poll_seconds: u64,
+        mark_seen: bool,
+        allowed_senders: Vec<String>,
+    },
 }
 
 impl TriggerSpec {
@@ -121,7 +129,7 @@ impl TriggerSpec {
             Self::Interval { .. } => "interval",
             Self::Cron { .. } => "cron",
             Self::Telegram { .. } => "telegram",
-            Self::EmailWebhook { .. } | Self::EmailPollApi { .. } => "email",
+            Self::EmailWebhook { .. } | Self::EmailPollApi { .. } | Self::EmailImap { .. } => "email",
         }
     }
 
@@ -137,6 +145,9 @@ impl TriggerSpec {
             Self::EmailPollApi {
                 url, poll_seconds, ..
             } => format!("email poll {url} (every {poll_seconds}s)"),
+            Self::EmailImap {
+                imap, mailbox, poll_seconds, ..
+            } => format!("email imap {}:{} ({mailbox}, every {poll_seconds}s)", imap.host, imap.port),
         }
     }
 
@@ -392,7 +403,50 @@ pub fn parse_trigger_config(graph: &WorkflowGraph) -> Result<ParsedTriggerConfig
                 .into_iter()
                 .map(|s| s.to_ascii_lowercase())
                 .collect();
-            if mode == "poll_api" || mode == "poll" {
+            if mode == "imap" {
+                let host = expand_env_vars(&cfg_str(cfg, &["imapHost"])).trim().to_string();
+                if host.is_empty() {
+                    return Err("IMAP email trigger requires 'imapHost'".into());
+                }
+                let port_u64 = cfg_u64(cfg, &["imapPort"], 993);
+                let port = u16::try_from(port_u64)
+                    .ok()
+                    .filter(|&p| p > 0)
+                    .ok_or("Invalid imapPort (expected 1..=65535)")?;
+                let tls = cfg_bool(cfg, &["imapTls"], true);
+                if !tls && !crate::email::is_loopback_host(&host) {
+                    return Err("Remote IMAP email trigger must use TLS".into());
+                }
+                let username = expand_env_vars(&cfg_str(cfg, &["imapUser"])).trim().to_string();
+                let password = expand_env_vars(&cfg_str(cfg, &["imapPassword"]));
+                if username.is_empty() || password.is_empty() {
+                    return Err("IMAP email trigger requires 'imapUser' and 'imapPassword'".into());
+                }
+                let mailbox = {
+                    let m = cfg_str(cfg, &["imapMailbox"]);
+                    if m.is_empty() { "INBOX".to_string() } else { m }
+                };
+                let search_query = {
+                    let q = cfg_str(cfg, &["imapSearch"]);
+                    if q.is_empty() { "UNSEEN".to_string() } else { q }
+                };
+                let poll_seconds = cfg_u64(cfg, &["emailPollSeconds"], 60).clamp(15, 86_400);
+                let mark_seen = cfg_bool(cfg, &["imapMarkSeen"], false);
+                TriggerSpec::EmailImap {
+                    imap: crate::email::ImapConfig {
+                        host,
+                        port,
+                        tls,
+                        username,
+                        password,
+                    },
+                    mailbox,
+                    search_query,
+                    poll_seconds,
+                    mark_seen,
+                    allowed_senders,
+                }
+            } else if mode == "poll_api" || mode == "poll" {
                 let url = validate_email_poll_url(&cfg_str(cfg, &["emailPollUrl"]))?;
                 let raw_tok = cfg_str(cfg, &["emailPollToken", "emailAuthToken"]);
                 let auth_token = if raw_tok.is_empty() {
@@ -842,6 +896,7 @@ struct ParsedEmail {
     to: String,
     subject: String,
     body: String,
+    attachments: Vec<String>,
 }
 
 fn extract_email_address(raw: &str) -> String {
@@ -869,6 +924,66 @@ pub(crate) fn sender_allowed(from: &str, allowed_senders: &[String]) -> bool {
             addr == r
         }
     })
+}
+
+fn resolve_trigger_workspace(graph: &WorkflowGraph) -> PathBuf {
+    let raw = graph
+        .nodes
+        .iter()
+        .find(|n| n.data.kind == "trigger")
+        .and_then(|n| n.data.config.get("workspace").and_then(Value::as_str))
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            graph
+                .nodes
+                .iter()
+                .find(|n| n.data.kind == "task_input")
+                .and_then(|n| n.data.config.get("workspace").and_then(Value::as_str))
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or(".");
+    PathBuf::from(raw.trim())
+}
+
+fn save_json_email_attachments(
+    val: &Value,
+    message_id: &str,
+    workspace: &Path,
+) -> Vec<String> {
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use base64::Engine;
+    let Some(arr) = val.get("attachments").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let folder = crate::email::sanitize_attachment_filename(message_id);
+    let attach_dir = workspace.join(".loors").join("inbox").join(folder);
+    let mut saved = Vec::new();
+    for item in arr.iter().take(20) {
+        let Some(map) = item.as_object() else {
+            continue;
+        };
+        let filename = map
+            .get("filename")
+            .or_else(|| map.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("attachment.bin");
+        let b64 = map
+            .get("content_base64")
+            .or_else(|| map.get("contentBytes"))
+            .or_else(|| map.get("content"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if b64.trim().is_empty() {
+            continue;
+        }
+        let compact: Vec<u8> = b64.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+        if let Ok(bytes) = BASE64.decode(&compact) {
+            if let Ok(rel) = crate::email::save_attachment_bytes(&attach_dir, workspace, filename, &bytes) {
+                saved.push(rel);
+            }
+        }
+    }
+    saved
 }
 
 fn parse_email_json(val: &Value) -> Option<ParsedEmail> {
@@ -947,20 +1062,35 @@ fn parse_email_json(val: &Value) -> Option<ParsedEmail> {
             format!("sha256:{}", hex::encode(hasher.finalize()))
         });
 
+
     Some(ParsedEmail {
         message_id,
         from: from.trim().to_string(),
         to: to.trim().to_string(),
         subject,
         body: body.trim().to_string(),
+        attachments: Vec::new(),
     })
 }
 
 fn inject_email(graph: &mut WorkflowGraph, email: &ParsedEmail) {
-    let formatted = format!(
-        "From: {}\nTo: {}\nSubject: {}\nMessage-ID: {}\n\n{}",
-        email.from, email.to, email.subject, email.message_id, email.body
-    );
+    let attach_json = serde_json::to_string(&email.attachments).unwrap_or_else(|_| "[]".to_string());
+    let formatted = if email.attachments.is_empty() {
+        format!(
+            "From: {}\nTo: {}\nSubject: {}\nMessage-ID: {}\n\n{}",
+            email.from, email.to, email.subject, email.message_id, email.body
+        )
+    } else {
+        format!(
+            "From: {}\nTo: {}\nSubject: {}\nMessage-ID: {}\nAttachments: {}\n\n{}",
+            email.from,
+            email.to,
+            email.subject,
+            email.message_id,
+            email.attachments.join(", "),
+            email.body
+        )
+    };
     inject_payload(graph, "Email", &formatted);
     if let Some(trig) = graph.nodes.iter_mut().find(|n| n.data.kind == "trigger") {
         trig.data
@@ -969,6 +1099,14 @@ fn inject_email(graph: &mut WorkflowGraph, email: &ParsedEmail) {
         trig.data.config.insert(
             "lastEmailSubject".to_string(),
             Value::String(email.subject.clone()),
+        );
+        trig.data.config.insert(
+            "lastEmailMessageId".to_string(),
+            Value::String(email.message_id.clone()),
+        );
+        trig.data.config.insert(
+            "lastEmailAttachments".to_string(),
+            Value::String(attach_json),
         );
     }
 }
@@ -1353,6 +1491,32 @@ impl TriggerManager {
                     .await;
                 });
             }
+            TriggerSpec::EmailImap {
+                imap,
+                mailbox,
+                search_query,
+                poll_seconds,
+                mark_seen,
+                allowed_senders,
+            } => {
+                let rt = runtime.clone();
+                spawn_async(async move {
+                    run_email_imap_loop(
+                        imap,
+                        mailbox,
+                        search_query,
+                        poll_seconds,
+                        mark_seen,
+                        allowed_senders,
+                        rt,
+                        graph,
+                        backend,
+                        engine,
+                        emit,
+                    )
+                    .await;
+                });
+            }
         }
 
         Ok(snap)
@@ -1493,7 +1657,9 @@ impl TriggerManager {
         let parsed = parse_trigger_config(&graph)?;
         if !matches!(
             parsed.spec,
-            TriggerSpec::EmailWebhook { .. } | TriggerSpec::EmailPollApi { .. }
+            TriggerSpec::EmailWebhook { .. }
+                | TriggerSpec::EmailPollApi { .. }
+                | TriggerSpec::EmailImap { .. }
         ) {
             return Err("The workflow trigger node is not configured for email".into());
         }
@@ -1782,7 +1948,8 @@ async fn run_email_webhook_loop(
             write_trigger_json(&mut socket, 400, "Bad Request", &json!({"ok": false, "error": "Expected JSON email payload"})).await;
             continue;
         };
-        let Some(email) = parse_email_json(&val) else {
+        let ws = resolve_trigger_workspace(&graph);
+        let Some(mut email) = parse_email_json(&val) else {
             write_trigger_json(&mut socket, 400, "Bad Request", &json!({"ok": false, "error": "Missing email fields (from/subject/body)"})).await;
             continue;
         };
@@ -1794,6 +1961,7 @@ async fn run_email_webhook_loop(
             write_trigger_json(&mut socket, 200, "OK", &json!({"status": "duplicate", "message_id": email.message_id})).await;
             continue;
         }
+        email.attachments = save_json_email_attachments(&val, &email.message_id, &ws);
         save_checkpoint(&runtime.id, &cp);
 
         let mut run_graph = graph.clone();
@@ -1884,9 +2052,10 @@ async fn run_email_poll_loop(
                         Vec::new()
                     };
 
+                    let ws = resolve_trigger_workspace(&graph);
                     let mut dirty = false;
                     for item in items.into_iter().take(100) {
-                        let Some(email) = parse_email_json(item) else {
+                        let Some(mut email) = parse_email_json(item) else {
                             continue;
                         };
                         if !sender_allowed(&email.from, &allowed_senders) {
@@ -1895,6 +2064,7 @@ async fn run_email_poll_loop(
                         if !record_seen_email(&mut cp, &email.message_id) {
                             continue;
                         }
+                        email.attachments = save_json_email_attachments(item, &email.message_id, &ws);
                         dirty = true;
                         let mut run_graph = graph.clone();
                         inject_email(&mut run_graph, &email);
@@ -1910,6 +2080,78 @@ async fn run_email_poll_loop(
                         save_checkpoint(&runtime.id, &cp);
                     }
                 }
+            }
+        }
+
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(poll_seconds)) => {}
+            _ = runtime.stop_notify.notified() => break,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_email_imap_loop(
+    imap: crate::email::ImapConfig,
+    mailbox: String,
+    search_query: String,
+    poll_seconds: u64,
+    mark_seen: bool,
+    allowed_senders: Vec<String>,
+    runtime: Arc<ServiceRuntime>,
+    graph: WorkflowGraph,
+    backend: RuntimeBackendKind,
+    engine: EngineManager,
+    emit: TriggerEventSink,
+) {
+    let mut cp = load_checkpoint(&runtime.id);
+    let ws = resolve_trigger_workspace(&graph);
+    let attach_dir = ws.join(".loors").join("inbox");
+    let mut poll_cursor = 0;
+
+    while !runtime.stop_flag.load(Ordering::SeqCst) {
+        let fetch_fut = crate::email::fetch_imap_messages(
+            &imap,
+            &mailbox,
+            &search_query,
+            25,
+            mark_seen,
+            &attach_dir,
+            &ws,
+            Some(&mut poll_cursor),
+            |from, id| sender_allowed(from, &allowed_senders) && !cp.seen_email_ids.iter().any(|seen| seen == id),
+        );
+        let fetched = tokio::select! {
+            res = fetch_fut => res,
+            _ = runtime.stop_notify.notified() => break,
+        };
+        if let Ok(messages) = fetched {
+            let mut dirty = false;
+            for item in messages {
+                if !record_seen_email(&mut cp, &item.message_id) {
+                    continue;
+                }
+                dirty = true;
+                let email = ParsedEmail {
+                    message_id: item.message_id,
+                    from: item.from,
+                    to: item.to,
+                    subject: item.subject,
+                    body: item.body,
+                    attachments: item.attachments,
+                };
+                let mut run_graph = graph.clone();
+                inject_email(&mut run_graph, &email);
+                let _ = dispatch_service_event(
+                    &runtime,
+                    run_graph,
+                    backend.clone(),
+                    &engine,
+                    &emit,
+                );
+            }
+            if dirty {
+                save_checkpoint(&runtime.id, &cp);
             }
         }
 
@@ -1976,6 +2218,18 @@ mod tests {
         let parsed_email = parse_trigger_config(&email_graph).unwrap();
         assert_eq!(parsed_email.spec.kind_name(), "email");
         assert_eq!(parsed_email.concurrency, ConcurrencyPolicy::Queue);
+
+        let imap_graph = graph_with_trigger(HashMap::from([
+            ("triggerType".into(), json!("email")),
+            ("emailMode".into(), json!("imap")),
+            ("imapHost".into(), json!("imap.empresa.com")),
+            ("imapPort".into(), json!(993)),
+            ("imapUser".into(), json!("quejas@empresa.com")),
+            ("imapPassword".into(), json!("secret")),
+        ]));
+        let parsed_imap = parse_trigger_config(&imap_graph).unwrap();
+        assert_eq!(parsed_imap.spec.kind_name(), "email");
+        assert!(parsed_imap.spec.describe().contains("imap.empresa.com:993"));
 
         let bad_tg = graph_with_trigger(HashMap::from([
             ("triggerType".into(), json!("telegram")),

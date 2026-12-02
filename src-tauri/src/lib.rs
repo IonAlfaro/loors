@@ -5,6 +5,7 @@ mod architect;
 mod custom_nodes;
 #[cfg(feature = "desktop")]
 mod desktop;
+mod email;
 mod engine;
 mod hardware;
 pub mod headless;

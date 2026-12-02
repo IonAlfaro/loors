@@ -349,9 +349,12 @@ const NODE_LABELS_EN: Partial<Record<LoorsNodeKind, string>> = {
   create_word: "Create Word",
   create_pdf: "Create PDF",
   read_document: "Read Document",
+  compare_documents: "Compare Documents",
   workspace: "Workspace / Project",
   subgraph: "Sub-harness (Subgraph)",
   local_model: "Model (GGUF / API)",
+  llm_dispatcher: "LLM Dispatcher",
+  email: "Email (IMAP / SMTP / Draft)",
 };
 
 const NODE_DESCRIPTIONS_EN: Record<LoorsNodeKind, string> = {
@@ -361,13 +364,15 @@ const NODE_DESCRIPTIONS_EN: Record<LoorsNodeKind, string> = {
   local_model: "Selects the local GGUF model (llama.cpp) or Cloud API for connected agents and judges.",
   skill: "Loads a Markdown Skill (.md) to inject specialized instructions into an Agent.",
   mcp_server: "Connects an external MCP server (stdio) to expose extra tools to the Agent.",
-  knowledge_rag: "Indexes project files and docs (PDF/DOCX/code) for fast BM25 semantic search.",
+  knowledge_rag: "Indexes code, PDFs (with pages/OCR), and Office docs for hybrid BM25 + semantic vector search.",
   agent: "Autonomous AI agent with file, shell, git, RAG, web search, and browser tools.",
   shell: "Runs a shell command, build, or test suite and branches on exit code.",
   http_request: "Calls external REST/JSON APIs (Jira, GitHub, Slack, webhooks) with template variables.",
   memory_file: "Reads, appends, or overwrites a persistent Markdown/JSON state file across loop iterations.",
   condition: "Branches execution based on exit code, output text match, or iteration count.",
   llm_judge: "Evaluates output quality with an AI rubric and routes to pass or fail.",
+  llm_dispatcher: "Classifies input with AI and dynamically routes execution across multiple output ports.",
+  email: "Reads emails and attachments via IMAP, sends emails via SMTP, or saves drafts to IMAP Drafts / .eml.",
   loop_guard: "Controls maximum loop iterations and injects feedback back into the agent.",
   for_each: "Iterates over a JSON array or lines, emitting {{item}} to 'each' and finishing via 'done'.",
   json_validator: "Extracts and validates strict JSON and required keys, routing to 'valid' or 'invalid'.",
@@ -376,10 +381,11 @@ const NODE_DESCRIPTIONS_EN: Record<LoorsNodeKind, string> = {
   create_csv: "Writes an array of JSON objects to a comma-separated CSV file.",
   create_word: "Creates an editable .docx report with a title, sections, and tables.",
   create_pdf: "Creates a PDF report with a title, sections, and tables.",
-  read_document: "Reads the contents of .docx, .xlsx, .pdf, and .csv files in the workspace.",
+  read_document: "Extracts text and tables from .pdf (with pages & automatic OCR), .docx, .odt, .xlsx, .pptx, .epub, .csv, and images.",
+  compare_documents: "Compares two documents (.pdf, .docx, .odt, .xlsx, .txt) and outputs a structured redline diff with page/section headers.",
   git_checkpoint: "Creates a Git snapshot before edits or reverts changes on failure.",
   context_compactor: "Compresses long conversation history and logs to stay within context budget.",
-  human_gate: "Pauses the harness so you can review the Git diff and approve or send feedback.",
+  human_gate: "Pauses the harness so you can review the content or Git diff and approve or send feedback.",
   parallel_fanout: "Spawns isolated Git worktrees to run parallel branches concurrently.",
   swarm: "Synchronized multi-agent team with shared @mention message board, safe GPU/cloud concurrency, and optional Git worktrees.",
   subgraph: "Executes another saved .loors.json harness as a reusable step.",
@@ -414,8 +420,8 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
     es: "Configura un servidor MCP (stdio), prueba sus herramientas y enchufa 'mcp' en un nodo Agent.",
   },
   knowledge_rag: {
-    en: "Plug 'knowledge' into an Agent (or run inline) to give it fast BM25 search over code and documents.",
-    es: "Enchufa 'knowledge' en un Agent (o ejecútalo en línea) para darle búsqueda rápida BM25 sobre código y documentos.",
+    en: "Plug 'knowledge' into an Agent (or run inline) for hybrid BM25 + vector RRF search across code, PDFs, and Office docs with page citations.",
+    es: "Enchufa 'knowledge' en un Agent (o ejecútalo en línea) para búsqueda híbrida BM25 + embeddings sobre código, PDFs y documentos con citas de página.",
   },
   agent: {
     en: "Connect a Model node to 'model', write the System Prompt, pick allowed tools, and wire 'exec' to the next step.",
@@ -440,6 +446,14 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
   llm_judge: {
     en: "Connect a Model node to 'model', write your grading rubric, and wire 'pass' to finish or 'fail' to Loop Guard.",
     es: "Conecta un nodo Model a 'model', escribe la rúbrica de evaluación y conecta 'pass' al final o 'fail' a Loop Guard.",
+  },
+  llm_dispatcher: {
+    en: "Connect a Model node to 'model', define your routes and descriptions, and wire each route port to its target branch.",
+    es: "Conecta un nodo Model a 'model', define tus rutas y criterios, y conecta cada puerto de salida a su rama correspondiente.",
+  },
+  email: {
+    en: "Choose Fetch (IMAP + attachments), Send (SMTP), or Draft (IMAP Drafts / .eml) to compose inbound and outbound mail flows.",
+    es: "Elige Leer (IMAP + adjuntos), Enviar (SMTP) o Borrador (IMAP Drafts / .eml) para componer flujos de correo entrante y saliente.",
   },
   loop_guard: {
     en: "Set max retries (0 = infinite), wire 'retry' BACK to your Agent's 'retry' port, and wire 'max_hit' to Output.",
@@ -466,8 +480,12 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
     es: "Usa la misma estructura JSON que Crear Word y la imprime a PDF con un navegador Chromium disponible. La salida es la ruta del archivo.",
   },
   read_document: {
-    en: "Enter a workspace-relative path or insert the output of a creation node. The output is extracted text. Scanned PDFs require a text layer.",
-    es: "Escribe una ruta relativa al workspace o inserta la salida de un nodo de creación. La salida es texto extraído. Los PDF escaneados requieren una capa de texto.",
+    en: "Enter a workspace-relative path (or variable) and optional page range. Supports .pdf (with automatic OCR for scans), .docx, .odt, .xlsx, .pptx, .epub, .csv, and images.",
+    es: "Escribe una ruta relativa al workspace (o variable) y rango de páginas opcional. Soporta .pdf (con OCR automático si está escaneado), .docx, .odt, .xlsx, .pptx, .epub, .csv e imágenes.",
+  },
+  compare_documents: {
+    en: "Set Base (A) and Revised (B) document paths. Outputs a multi-hunk redline diff with page/clause headers to {{node:<id>}}.",
+    es: "Indica el documento Base (A) y el Revisado (B). Genera un diff redline multi-bloque con páginas y cláusulas en {{node:<id>}}.",
   },
   data_transform: {
     en: "Use JSON Pointer paths such as /results or /metadata/title. Leave the root path blank to use the entire input. Field paths are relative to the selected value or each array element. Use the node's output variable to pass the result to For Each.",
@@ -486,8 +504,8 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
     es: "Colócalo dentro de bucles largos para recortar logs antiguos y evitar desbordar el contexto del modelo.",
   },
   human_gate: {
-    en: "Place before sensitive steps: pauses execution to show you the Git diff and routes to 'approve' or 'reject'.",
-    es: "Colócalo antes de pasos críticos: pausa la ejecución para revisar el Git diff y enruta a 'approve' o 'reject'.",
+    en: "Place before sensitive steps: pauses execution to show you the content or Git diff and routes to 'approved' or 'feedback'.",
+    es: "Colócalo antes de pasos críticos: pausa la ejecución para revisar el contenido o Git diff y enruta a 'approved' o 'feedback'.",
   },
   parallel_fanout: {
     en: "Define parallel branch tasks; Loors creates isolated Git worktrees and merges results on completion.",

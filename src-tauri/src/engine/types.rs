@@ -167,6 +167,13 @@ pub struct ExecutionContext {
     pub last_rag_context: String,
     pub last_swarm_output: String,
     pub last_swarm_board: String,
+    pub last_dispatch_route: String,
+    pub last_dispatch_reason: String,
+    pub last_email_output: String,
+    pub last_email_from: String,
+    pub last_email_subject: String,
+    pub last_email_message_id: String,
+    pub last_email_attachments: String,
     pub node_outputs: HashMap<String, String>,
     pub loop_ledger: Vec<String>,
     pub loop_counts: HashMap<String, u32>,
@@ -196,6 +203,13 @@ impl ExecutionContext {
             .replace("{{rag_context}}", &self.last_rag_context)
             .replace("{{swarm_output}}", &self.last_swarm_output)
             .replace("{{swarm_board}}", &self.last_swarm_board)
+            .replace("{{dispatch_route}}", &self.last_dispatch_route)
+            .replace("{{dispatch_reason}}", &self.last_dispatch_reason)
+            .replace("{{email_output}}", &self.last_email_output)
+            .replace("{{email_from}}", &self.last_email_from)
+            .replace("{{email_subject}}", &self.last_email_subject)
+            .replace("{{email_message_id}}", &self.last_email_message_id)
+            .replace("{{email_attachments}}", &self.last_email_attachments)
             .replace("{{item}}", &self.current_item)
             .replace("{{item_index}}", &self.current_item_index.to_string())
             .replace("{{item_total}}", &self.current_item_total.to_string())

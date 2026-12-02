@@ -9,7 +9,7 @@ use crate::inference::{
     ToolCallFunction,
 };
 use crate::knowledge::{
-    build_knowledge_tree, build_or_update_index, query_knowledge, search_bm25, KnowledgeIndex,
+    build_knowledge_tree, build_or_update_index, KnowledgeIndex,
 };
 use crate::mcp::{mcp_prefixed_tool_name, McpServerConfig, McpSession};
 use crate::runtime::find_installed_binary;
@@ -17,7 +17,7 @@ use crate::skills::{load_skill_file, LoadedSkill};
 use crate::tools::{execute_tool_result_cancellable, tool_definitions, ToolResult, ToolStatus};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -98,6 +98,13 @@ struct LastRunSnapshot {
     last_rag_context: String,
     last_git_diff: String,
     last_judge_reason: String,
+    last_dispatch_route: String,
+    last_dispatch_reason: String,
+    last_email_output: String,
+    last_email_from: String,
+    last_email_subject: String,
+    last_email_message_id: String,
+    last_email_attachments: String,
     last_exit_code: Option<i32>,
     current_item: String,
     current_item_index: usize,
@@ -118,6 +125,13 @@ impl LastRunSnapshot {
             last_rag_context: ctx.last_rag_context.clone(),
             last_git_diff: ctx.last_git_diff.clone(),
             last_judge_reason: ctx.last_judge_reason.clone(),
+            last_dispatch_route: ctx.last_dispatch_route.clone(),
+            last_dispatch_reason: ctx.last_dispatch_reason.clone(),
+            last_email_output: ctx.last_email_output.clone(),
+            last_email_from: ctx.last_email_from.clone(),
+            last_email_subject: ctx.last_email_subject.clone(),
+            last_email_message_id: ctx.last_email_message_id.clone(),
+            last_email_attachments: ctx.last_email_attachments.clone(),
             last_exit_code: ctx.last_exit_code,
             current_item: ctx.current_item.clone(),
             current_item_index: ctx.current_item_index,
@@ -137,6 +151,13 @@ impl LastRunSnapshot {
         ctx.last_rag_context = self.last_rag_context.clone();
         ctx.last_git_diff = self.last_git_diff.clone();
         ctx.last_judge_reason = self.last_judge_reason.clone();
+        ctx.last_dispatch_route = self.last_dispatch_route.clone();
+        ctx.last_dispatch_reason = self.last_dispatch_reason.clone();
+        ctx.last_email_output = self.last_email_output.clone();
+        ctx.last_email_from = self.last_email_from.clone();
+        ctx.last_email_subject = self.last_email_subject.clone();
+        ctx.last_email_message_id = self.last_email_message_id.clone();
+        ctx.last_email_attachments = self.last_email_attachments.clone();
         ctx.last_exit_code = self.last_exit_code;
         ctx.current_item = self.current_item.clone();
         ctx.current_item_index = self.current_item_index;
@@ -668,7 +689,8 @@ fn execute_graph_with_depth(
                 let value = match node.data.kind.as_str() {
                     "agent" => Some(("response", ctx.last_agent_output.as_str())),
                     "shell" => Some(("stderr", ctx.last_stderr.as_str())),
-                    "data_transform" => ctx.node_outputs.get(&node.id).map(|value| ("exec", value.as_str())),
+                    "email" => Some((out_port.as_str(), ctx.last_email_output.as_str())),
+                    "data_transform" | "llm_dispatcher" | "compare_documents" => ctx.node_outputs.get(&node.id).map(|value| (out_port.as_str(), value.as_str())),
                     "create_excel" | "create_csv" | "create_word" | "create_pdf" | "read_document" => {
                         ctx.node_outputs.get(&node.id).map(|value| ("exec", value.as_str()))
                     }
@@ -804,6 +826,14 @@ async fn run_node(
                 ctx.initial_prompt = payload.clone();
                 ctx.current_prompt = payload.clone();
             }
+            let e_from = config_str(node, "lastEmailFrom", "");
+            if !e_from.is_empty() { ctx.last_email_from = e_from; }
+            let e_subj = config_str(node, "lastEmailSubject", "");
+            if !e_subj.is_empty() { ctx.last_email_subject = e_subj; }
+            let e_mid = config_str(node, "lastEmailMessageId", "");
+            if !e_mid.is_empty() { ctx.last_email_message_id = e_mid; }
+            let e_att = config_str(node, "lastEmailAttachments", "");
+            if !e_att.is_empty() { ctx.last_email_attachments = e_att; }
             log(
                 ctx.iteration,
                 LogStreamKind::System,
@@ -1024,11 +1054,15 @@ async fn run_node(
                     let mut knowledge_index: Option<KnowledgeIndex> = None;
                     let mut knowledge_max_chars: usize = 6000;
                     let mut knowledge_top_k: usize = 5;
+                    let mut knowledge_ws = String::new();
+                    let mut knowledge_embedding_model = String::new();
                     if let Some(kn) = knowledge_nodes.first() {
                         let k_ws = effective_workspace(graph, node_map, kn, ctx);
                         let k_sub = config_str(kn, "subpath", "");
                         knowledge_top_k = config_u64(kn, "topK", 5) as usize;
                         knowledge_max_chars = config_u64(kn, "maxChars", 6000) as usize;
+                        knowledge_ws = k_ws.clone();
+                        knowledge_embedding_model = config_str(kn, "embeddingModel", "");
                         match build_or_update_index(&k_ws, &k_sub) {
                             Ok((idx, stats)) => {
                                 log(
@@ -1583,7 +1617,14 @@ async fn run_node(
                                                 .and_then(|v| v.as_u64())
                                                 .map(|v| v as usize)
                                                 .unwrap_or(knowledge_top_k);
-                                            ToolResult::success(search_bm25(idx, q, k, knowledge_max_chars))
+                                            let llama_bin = find_installed_binary(backend.clone()).map(|r| PathBuf::from(r.binary_path));
+                                            let (query_vec, vectors) = crate::knowledge::knowledge_vectors(
+                                                idx, &knowledge_ws, q, &knowledge_embedding_model, llama_bin.as_deref(),
+                                            ).await;
+                                            let out_text = crate::knowledge::search_hybrid_with_vectors(
+                                                idx, q, k, knowledge_max_chars, query_vec.as_deref(), vectors.as_ref(),
+                                            );
+                                            ToolResult::success(out_text)
                                         } else {
                                             ToolResult::failed("No hay índice Knowledge / RAG conectado.")
                                         }
@@ -2024,17 +2065,28 @@ async fn run_node(
         }
 
         "human_gate" => {
-            let prompt_msg = config_str(
+            let prompt_msg = ctx.render_template(&config_str(
                 node,
                 "message",
                 "Revisa los cambios y decide si aprobar o pedir otra iteración.",
-            );
+            ));
+            let preview_tpl = config_str(node, "previewTemplate", "");
+            let timeout_mins = config_u64(node, "timeoutMinutes", 0);
             let iter = ctx.iteration;
-            let diff = capture_git_diff(&ctx.workspace).await;
-            ctx.last_git_diff = diff.clone();
+            let preview_content = if !preview_tpl.trim().is_empty() {
+                ctx.render_template(&preview_tpl)
+            } else {
+                let diff = capture_git_diff(&ctx.workspace).await;
+                ctx.last_git_diff = diff.clone();
+                if diff.trim().is_empty() && !ctx.last_agent_output.trim().is_empty() {
+                    ctx.last_agent_output.clone()
+                } else {
+                    diff
+                }
+            };
 
             let request_id = crate::headless::generate_random_token();
-            let (tx, rx) = oneshot::channel::<HumanDecision>();
+            let (tx, mut rx) = oneshot::channel::<HumanDecision>();
             if let Ok(mut slot) = gate_slot.lock() {
                 if slot.is_some() {
                     return NodeStepOutcome::Finish(RunOutcomeKind::Failed, "Another Human Gate is already pending".into());
@@ -2056,7 +2108,7 @@ async fn run_node(
                 node_title: node.data.title.clone(),
                 iteration: iter,
                 message: prompt_msg.clone(),
-                git_diff: diff,
+                git_diff: preview_content,
             });
             log(
                 iter,
@@ -2064,12 +2116,40 @@ async fn run_node(
                 format!("Human Gate en pausa: {prompt_msg}"),
             );
 
-            let response = tokio::time::timeout(std::time::Duration::from_secs(300), rx).await;
+            let response = if timeout_mins > 0 {
+                let deadline = tokio::time::Instant::now()
+                    + std::time::Duration::from_secs(timeout_mins.saturating_mul(60));
+                loop {
+                    tokio::select! {
+                        res = &mut rx => break Ok(res),
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {
+                            if cancel.load(Ordering::SeqCst) {
+                                break Err("cancelled");
+                            }
+                            if tokio::time::Instant::now() >= deadline {
+                                break Err("expired");
+                            }
+                        }
+                    }
+                }
+            } else {
+                loop {
+                    tokio::select! {
+                        res = &mut rx => break Ok(res),
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {
+                            if cancel.load(Ordering::SeqCst) {
+                                break Err("cancelled");
+                            }
+                        }
+                    }
+                }
+            };
             if let Ok(mut slot) = gate_slot.lock() {
                 if slot.as_ref().map(|(id, _)| id.as_str()) == Some(request_id.as_str()) { slot.take(); }
             }
             match response {
-                Err(_) => NodeStepOutcome::Finish(RunOutcomeKind::Cancelled, "Human Gate approval expired".into()),
+                Err("expired") => NodeStepOutcome::Finish(RunOutcomeKind::Cancelled, "Human Gate approval expired".into()),
+                Err(_) => NodeStepOutcome::Finish(RunOutcomeKind::Cancelled, "Human Gate cancelado.".into()),
                 Ok(Ok(decision)) => {
                     if decision.approved {
                         log(iter, LogStreamKind::System, "Human Gate: APROBADO.".to_string());
@@ -2104,10 +2184,28 @@ async fn run_node(
             let query = ctx.render_template(&query_tpl);
             let top_k = config_u64(node, "topK", 5) as usize;
             let max_chars = config_u64(node, "maxChars", 6000) as usize;
+            let mut embedding_model = config_str(node, "embeddingModel", "");
+            if embedding_model.trim().is_empty() {
+                if let Some(model_node) = find_connected_model_node(graph, node_map, &node.id) {
+                    embedding_model = config_str(model_node, "modelPath", "");
+                }
+            }
+            let llama_bin = find_installed_binary(backend.clone()).map(|rt| PathBuf::from(rt.binary_path));
             let node_ws = effective_workspace(graph, node_map, node, ctx);
             let iter = ctx.iteration;
 
-            match query_knowledge(&node_ws, &subpath, &mode, &query, top_k, max_chars) {
+            match crate::knowledge::query_knowledge_with_embeddings(
+                &node_ws,
+                &subpath,
+                &mode,
+                &query,
+                top_k,
+                max_chars,
+                (!embedding_model.trim().is_empty()).then_some(embedding_model.trim()),
+                llama_bin.as_deref(),
+            )
+            .await
+            {
                 Ok((content, stats)) => {
                     let chars = content.len();
                     ctx.last_rag_context = content;
@@ -2369,6 +2467,315 @@ async fn run_node(
                 NodeStepOutcome::Finish(RunOutcomeKind::Failed, reason)
             } else {
                 NodeStepOutcome::Continue(if passed { "pass" } else { "fail" }.to_string())
+            }
+        }
+
+        "llm_dispatcher" => {
+            let routes = parse_dispatcher_routes(node.data.config.get("routes"));
+            let instructions = ctx.render_template(&config_str(
+                node,
+                "instructions",
+                "Clasifica el contenido en la ruta más adecuada según la descripción de cada destino.",
+            ));
+            let input_tpl = config_str(node, "inputTemplate", "{{current_prompt}}");
+            let iter = ctx.iteration;
+            let mut eval_input = ctx.render_template(&input_tpl);
+            if !input_tpl.contains("{{agent_output}}")
+                && !ctx.last_agent_output.trim().is_empty()
+                && eval_input.trim().len() < 80
+            {
+                eval_input.push_str(&format!(
+                    "\n\nContexto del agente:\n{}",
+                    truncate(&ctx.last_agent_output, 2500)
+                ));
+            }
+
+            let connected_model = find_connected_model_node(graph, node_map, &node.id);
+            let installed_runtime = find_installed_binary(backend.clone());
+            let Some(model_node) = connected_model else {
+                return judge_unavailable("conecta un modelo al dispatcher");
+            };
+            let model_path = config_str(model_node, "modelPath", "");
+            let is_cloud = crate::inference::cloud::is_cloud_model(&model_path);
+            if !is_cloud && (installed_runtime.is_none() || !Path::new(&model_path).exists()) {
+                return judge_unavailable("modelo o runtime no encontrado");
+            }
+
+            let (port_res, model_profile) = if is_cloud {
+                log(iter, LogStreamKind::System, format!("LLM Dispatcher clasificando con Cloud/API '{}'...", model_path));
+                (Ok(None), crate::inference::ModelTuningProfile::default())
+            } else {
+                let rt = installed_runtime.unwrap();
+                let raw_ctx = config_u64(model_node, "contextSize", 0) as u32;
+                let (load_cfg, prof) = resolve_load_config_with_profile(
+                    rt.binary_path,
+                    &model_path,
+                    if raw_ctx > 0 { Some(raw_ctx) } else { None },
+                    opt_config_str(model_node, "mmprojPath"),
+                );
+                log(iter, LogStreamKind::System, format!("LLM Dispatcher clasificando con '{}'...", model_path));
+                (llama.lease_for_request(load_cfg, Some(cancel)).await.map(Some), prof)
+            };
+
+            let port_opt = match port_res {
+                Ok(p) => p,
+                Err(err) => return judge_unavailable(&err),
+            };
+
+            let mut route_lines = String::new();
+            for r in &routes {
+                route_lines.push_str(&format!("- \"{}\": {} — {}\n", r.id, r.label, r.description));
+            }
+            route_lines.push_str("- \"fallback\": Solo si ninguna ruta anterior encaja.\n");
+
+            let req = ChatRequest {
+                messages: vec![
+                    ChatMessage {
+                        role: "system".into(),
+                        content: Some(format!(
+                            "{instructions}\n\nRutas disponibles:\n{route_lines}\nResponde EXCLUSIVAMENTE un objeto JSON válido con las claves \"route\" (uno de los IDs exactos anteriores o \"fallback\") y \"reason\" (explicación breve)."
+                        )),
+                        tool_calls: None,
+                        tool_call_id: None,
+                        image_paths: Vec::new(),
+                    },
+                    ChatMessage {
+                        role: "user".into(),
+                        content: Some(eval_input),
+                        tool_calls: None,
+                        tool_call_id: None,
+                        image_paths: Vec::new(),
+                    },
+                ],
+                tools: Vec::new(),
+                temperature: 0.1,
+                top_p: Some(model_profile.top_p),
+                max_tokens: None,
+                min_p: Some(model_profile.min_p),
+                repeat_penalty: Some(model_profile.repeat_penalty),
+                seed: Some(model_profile.seed),
+                reasoning_effort: opt_config_str(node, "reasoningEffort")
+                    .or_else(|| Some("low".to_string())),
+            };
+            if let Err(outcome) = reserve_llm_call(ctx) { return outcome; }
+            let disp_res = if let Some(lease) = port_opt.as_ref() {
+                llama.chat_stream(lease.port, req, Some(cancel), |_, _| {}).await
+            } else {
+                crate::inference::cloud::chat_stream_cloud(&model_path, req, Some(cancel), |_, _| {}).await
+            };
+
+            let (chosen_route, reason) = match disp_res {
+                Ok(resp) => {
+                    if resp.finish_reason.as_deref() == Some("length") {
+                        return judge_unavailable("respuesta truncada");
+                    }
+                    match parse_dispatcher_verdict(&resp.content, &routes) {
+                        Some(v) => v,
+                        None => return judge_unavailable("ruta devuelta inválida"),
+                    }
+                }
+                Err(err) if err == "__CANCELLED__" => {
+                    return NodeStepOutcome::Finish(
+                        RunOutcomeKind::Cancelled,
+                        "Ejecución detenida durante LLM Dispatcher.".to_string(),
+                    );
+                }
+                Err(err) => return judge_unavailable(&err),
+            };
+
+            ctx.last_dispatch_route = chosen_route.clone();
+            ctx.last_dispatch_reason = reason.clone();
+            let summary_json = serde_json::json!({
+                "route": chosen_route,
+                "reason": reason,
+            }).to_string();
+            ctx.node_outputs.insert(node.id.clone(), summary_json.clone());
+            ctx.node_outputs.insert(node.data.title.clone(), summary_json);
+
+            log(
+                iter,
+                LogStreamKind::Agent,
+                format!("LLM Dispatcher => {} | {}", chosen_route, reason),
+            );
+            if find_next_node(&graph.edges, &node.id, &chosen_route).is_some() {
+                NodeStepOutcome::Continue(chosen_route)
+            } else if chosen_route != "fallback"
+                && find_next_node(&graph.edges, &node.id, "fallback").is_some()
+            {
+                log(iter, LogStreamKind::System, format!("Ruta '{chosen_route}' sin salida conectada; usando 'fallback'."));
+                NodeStepOutcome::Continue("fallback".to_string())
+            } else {
+                NodeStepOutcome::Continue(chosen_route)
+            }
+        }
+
+        "email" => {
+            let action = config_str(node, "action", "send").to_ascii_lowercase();
+            let iter = ctx.iteration;
+            let workspace = effective_workspace(graph, node_map, node, ctx);
+
+            let email_res: Result<NodeStepOutcome, String> = async {
+                match action.as_str() {
+                    "fetch" => {
+                        let imap = crate::email::ImapConfig {
+                            host: expand_env_vars(&config_str(node, "imapHost", "")).trim().to_string(),
+                            port: email_port(node, "imapPort", 993)?,
+                            tls: node.data.config.get("imapTls").and_then(Value::as_bool).unwrap_or(true),
+                            username: expand_env_vars(&config_str(node, "imapUser", "")).trim().to_string(),
+                            password: expand_env_vars(&config_str(node, "imapPassword", "")),
+                        };
+                        let mailbox = config_str(node, "mailbox", "INBOX");
+                        let search_query = ctx.render_template(&config_str(node, "searchQuery", "UNSEEN"));
+                        let max_msgs = config_u64(node, "maxMessages", 10) as usize;
+                        let mark_seen = node.data.config.get("markSeen").and_then(Value::as_bool).unwrap_or(false);
+                        let attach_dir = Path::new(&workspace).join(".loors").join("email").join(run_id);
+
+                        let messages = crate::email::fetch_imap_messages(
+                            &imap,
+                            &mailbox,
+                            &search_query,
+                            max_msgs,
+                            mark_seen,
+                            &attach_dir,
+                            Path::new(&workspace),
+                            None,
+                            |_, _| true,
+                        ).await?;
+                        ctx.last_email_from.clear();
+                        ctx.last_email_subject.clear();
+                        ctx.last_email_message_id.clear();
+                        ctx.last_email_attachments = "[]".into();
+                        if let Some(first) = messages.first() {
+                            ctx.last_email_from = first.from.clone();
+                            ctx.last_email_subject = first.subject.clone();
+                            ctx.last_email_message_id = first.message_id.clone();
+                            ctx.last_email_attachments = serde_json::to_string(&first.attachments)
+                                .unwrap_or_else(|_| "[]".to_string());
+                        }
+                        let json_out = serde_json::to_string(&messages).unwrap_or_else(|_| "[]".to_string());
+                        ctx.last_email_output = json_out.clone();
+                        ctx.node_outputs.insert(node.id.clone(), json_out.clone());
+                        ctx.node_outputs.insert(node.data.title.clone(), json_out);
+                        log(
+                            iter,
+                            LogStreamKind::System,
+                            format!("Email Fetch: {} mensaje(s) leído(s) de '{}'.", messages.len(), mailbox),
+                        );
+                        Ok(NodeStepOutcome::Continue("ok".to_string()))
+                    }
+                    "draft" | "send" => {
+                        let from = ctx.render_template(&expand_env_vars(&config_str(node, "from", ""))).trim().to_string();
+                        let to = parse_email_list(&ctx.render_template(&expand_env_vars(&config_str(node, "to", ""))));
+                        let cc = parse_email_list(&ctx.render_template(&expand_env_vars(&config_str(node, "cc", ""))));
+                        let subject = ctx.render_template(&config_str(node, "subject", "(sin asunto)"));
+                        let body = ctx.render_template(&config_str(node, "bodyTemplate", "{{agent_output}}"));
+                        let html = node.data.config.get("html").and_then(Value::as_bool).unwrap_or(false);
+                        let in_reply_to = {
+                            let r = ctx.render_template(&config_str(node, "inReplyTo", ""));
+                            if r.trim().is_empty() { None } else { Some(r.trim().to_string()) }
+                        };
+                        let att_raw = ctx.render_template(&config_str(node, "attachmentsTemplate", ""));
+                        let attachment_paths = parse_attachment_paths(&att_raw, &workspace)?;
+
+                        let outbound = crate::email::OutboundEmail {
+                            from: if from.is_empty() {
+                                expand_env_vars(&config_str(node, "smtpUser", &config_str(node, "imapUser", "loors@localhost")))
+                            } else {
+                                from
+                            },
+                            to: to.clone(),
+                            cc,
+                            subject: subject.clone(),
+                            body,
+                            html,
+                            in_reply_to,
+                            attachment_paths: attachment_paths.clone(),
+                        };
+                        let raw_rfc5322 = crate::email::build_rfc5322_email(&outbound)?;
+
+                        if action == "send" {
+                            let smtp = crate::email::SmtpConfig {
+                                host: expand_env_vars(&config_str(node, "smtpHost", "")).trim().to_string(),
+                                port: email_port(node, "smtpPort", 587)?,
+                                tls_mode: config_str(node, "smtpTlsMode", "starttls"),
+                                username: expand_env_vars(&config_str(node, "smtpUser", "")).trim().to_string(),
+                                password: expand_env_vars(&config_str(node, "smtpPassword", "")),
+                            };
+                            let smtp_resp = crate::email::send_smtp_email(&smtp, &outbound, &raw_rfc5322).await?;
+                            let out = serde_json::json!({
+                                "status": "sent",
+                                "to": to,
+                                "subject": subject,
+                                "attachments": attachment_paths.len(),
+                                "server": smtp_resp,
+                            }).to_string();
+                            ctx.last_email_output = out.clone();
+                            ctx.node_outputs.insert(node.id.clone(), out.clone());
+                            ctx.node_outputs.insert(node.data.title.clone(), out);
+                            log(iter, LogStreamKind::System, format!("Email enviado a {}", to.join(", ")));
+                            Ok(NodeStepOutcome::Continue("ok".to_string()))
+                        } else {
+                            let imap_host = expand_env_vars(&config_str(node, "imapHost", "")).trim().to_string();
+                            let eml_rel = config_str(node, "emlPath", "").replace("{{run_id}}", run_id);
+                            let eml_rel = ctx.render_template(&eml_rel).trim().to_string();
+                            if imap_host.is_empty() && eml_rel.is_empty() {
+                                return Err("El modo borrador requiere configurar IMAP (Drafts) o una ruta .eml en el workspace.".into());
+                            }
+                            let mut saved_eml: Option<String> = None;
+                            if !eml_rel.is_empty() {
+                                let target = crate::tools::resolve_safe_path(&workspace, &eml_rel)?;
+                                if let Some(parent) = target.parent() {
+                                    let _ = std::fs::create_dir_all(parent);
+                                }
+                                std::fs::write(&target, &raw_rfc5322)
+                                    .map_err(|e| format!("Error guardando borrador .eml: {e}"))?;
+                                saved_eml = Some(eml_rel.clone());
+                            }
+                            let drafts_mailbox = config_str(node, "draftsMailbox", "Drafts");
+                            if !imap_host.is_empty() {
+                                let imap = crate::email::ImapConfig {
+                                    host: imap_host,
+                                    port: email_port(node, "imapPort", 993)?,
+                                    tls: node.data.config.get("imapTls").and_then(Value::as_bool).unwrap_or(true),
+                                    username: expand_env_vars(&config_str(node, "imapUser", "")).trim().to_string(),
+                                    password: expand_env_vars(&config_str(node, "imapPassword", "")),
+                                };
+                                crate::email::append_imap_draft(&imap, &drafts_mailbox, &raw_rfc5322).await?;
+                            }
+                            let out = serde_json::json!({
+                                "status": "draft",
+                                "to": to,
+                                "subject": subject,
+                                "mailbox": drafts_mailbox,
+                                "eml_path": saved_eml,
+                            }).to_string();
+                            ctx.last_email_output = out.clone();
+                            ctx.node_outputs.insert(node.id.clone(), out.clone());
+                            ctx.node_outputs.insert(node.data.title.clone(), out);
+                            log(
+                                iter,
+                                LogStreamKind::System,
+                                format!("Borrador guardado (mailbox='{}', eml={:?}).", drafts_mailbox, saved_eml),
+                            );
+                            Ok(NodeStepOutcome::Continue("ok".to_string()))
+                        }
+                    }
+                    other => Err(format!("Acción de email no soportada: '{other}' (usa fetch, send o draft).")),
+                }
+            }.await;
+
+            match email_res {
+                Ok(outcome) => outcome,
+                Err(msg) => {
+                    ctx.last_email_output = msg.clone();
+                    ctx.last_stderr = msg.clone();
+                    log(iter, LogStreamKind::Stderr, msg.clone());
+                    if find_next_node(&graph.edges, &node.id, "error").is_some() {
+                        NodeStepOutcome::Continue("error".to_string())
+                    } else {
+                        NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg)
+                    }
+                }
             }
         }
 
@@ -3379,13 +3786,25 @@ async fn run_node(
             let result = async {
                 if kind == "read_document" {
                     let supported = Path::new(&path).extension().is_some_and(|ext| {
-                        ["docx", "xlsx", "pdf", "csv"].iter().any(|format| ext.eq_ignore_ascii_case(format))
+                        [
+                            "docx", "odt", "xlsx", "pptx", "epub", "pdf", "csv", "txt", "md",
+                            "png", "jpg", "jpeg", "webp", "bmp", "tiff", "tif",
+                        ]
+                        .iter()
+                        .any(|format| ext.eq_ignore_ascii_case(format))
                     });
                     if !supported {
-                        return Err("La ruta debe apuntar a un archivo .docx, .xlsx, .pdf o .csv.".into());
+                        return Err("Formato no soportado en Leer Documento (usa .pdf, .docx, .odt, .xlsx, .pptx, .epub, .csv, .txt, .md o imagen).".into());
                     }
                     let input = crate::tools::resolve_safe_path(&workspace, &path)?;
-                    return crate::tools::docs::read_document_or_text(&input).await;
+                    let full_text = crate::tools::docs::read_document_or_text(&input).await?;
+                    let sp = config_u64(node, "startPage", 0);
+                    let ep = config_u64(node, "endPage", 0);
+                    return Ok(crate::tools::docs::slice_document_pages(
+                        &full_text,
+                        (sp > 0).then_some(sp as usize),
+                        (ep > 0).then_some(ep as usize),
+                    ));
                 }
                 let source = ctx.render_template(&config_str(node, "sourceTemplate", "{{agent_output}}"));
                 if matches!(kind, "create_excel" | "create_csv") {
@@ -3412,6 +3831,46 @@ async fn run_node(
                 }
                 Err(error) => {
                     log(ctx.iteration, LogStreamKind::Stderr, error.clone());
+                    NodeStepOutcome::Finish(RunOutcomeKind::Failed, error)
+                }
+            }
+        }
+
+        "compare_documents" => {
+            let workspace = effective_workspace(graph, node_map, node, ctx);
+            let path_a = ctx.render_template(&config_str(node, "pathA", "").replace("{{run_id}}", run_id));
+            let path_b = ctx.render_template(&config_str(node, "pathB", "").replace("{{run_id}}", run_id));
+            let context_lines = config_u64(node, "contextLines", 3) as usize;
+            let iter = ctx.iteration;
+            match crate::tools::docs::compare_documents_in_workspace(
+                &workspace,
+                &path_a,
+                &path_b,
+                context_lines,
+            )
+            .await
+            {
+                Ok(diff_text) => {
+                    log(
+                        iter,
+                        LogStreamKind::System,
+                        format!(
+                            "Compare Documents ('{}' vs '{}'): {} chars generados en {{{{node:{}}}}}.",
+                            path_a.trim(),
+                            path_b.trim(),
+                            diff_text.len(),
+                            node.id
+                        ),
+                    );
+                    if ctx.current_prompt.trim().is_empty() {
+                        ctx.current_prompt = diff_text.clone();
+                    }
+                    ctx.node_outputs.insert(node.id.clone(), diff_text.clone());
+                    ctx.node_outputs.insert(node.data.title.clone(), diff_text);
+                    NodeStepOutcome::Continue("exec".into())
+                }
+                Err(error) => {
+                    log(iter, LogStreamKind::Stderr, error.clone());
                     NodeStepOutcome::Finish(RunOutcomeKind::Failed, error)
                 }
             }
@@ -3713,6 +4172,7 @@ fn isolated_workflow_node_allowed(kind: &str) -> bool {
             | "local_model"
             | "agent"
             | "llm_judge"
+            | "llm_dispatcher"
             | "shell"
             | "condition"
             | "loop_guard"
@@ -3766,12 +4226,12 @@ fn isolated_workflow_workspace(root: &Path, allowed: &Path) -> Result<(), String
 #[cfg(test)]
 #[test]
 fn isolated_workflow_policy_rejects_unreviewed_nodes_and_workspace_escape() {
-    for kind in ["custom", "http_request", "git_checkpoint", "human_gate",
+    for kind in ["custom", "http_request", "email", "git_checkpoint", "human_gate",
         "notify", "parallel_fanout", "subgraph", "swarm", "memory_file",
         "mcp_server", "skill", "knowledge_rag", "unknown"] {
         assert!(!isolated_workflow_node_allowed(kind), "should reject {kind}");
     }
-    for kind in ["shell", "data_transform", "local_model", "agent", "llm_judge"] {
+    for kind in ["shell", "data_transform", "local_model", "agent", "llm_judge", "llm_dispatcher"] {
         assert!(isolated_workflow_node_allowed(kind), "should allow {kind}");
     }
     assert!(isolated_agent_tool_allowed("read_file"));
@@ -4050,6 +4510,126 @@ fn judge_unavailable(reason: &str) -> NodeStepOutcome {
     NodeStepOutcome::Finish(RunOutcomeKind::Failed, format!("Evaluación no disponible: {reason}."))
 }
 
+struct DispatcherRoute {
+    id: String,
+    label: String,
+    description: String,
+}
+
+fn sanitize_route_id(raw: &str, fallback: &str) -> String {
+    let mut cleaned = String::new();
+    let mut invalid_run = false;
+    for c in raw.trim().to_ascii_lowercase().chars() {
+        let valid = c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+        if valid || !invalid_run {
+            cleaned.push(if valid { c } else { '_' });
+        }
+        invalid_run = !valid;
+    }
+    let trimmed = cleaned.trim_matches('_').to_string();
+    if trimmed.is_empty() || trimmed == "fallback" || trimmed.ends_with("_ref") {
+        fallback.to_string()
+    } else {
+        trimmed
+    }
+}
+
+fn parse_dispatcher_routes(raw: Option<&Value>) -> Vec<DispatcherRoute> {
+    let mut out = Vec::new();
+    if let Some(Value::Array(arr)) = raw {
+        for (idx, item) in arr.iter().enumerate() {
+            let Some(obj) = item.as_object() else { continue };
+            let raw_id = obj.get("id").and_then(Value::as_str).unwrap_or("");
+            let id = sanitize_route_id(raw_id, &format!("route_{}", idx + 1));
+            let label = obj
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&id)
+                .to_string();
+            let description = obj
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            if !out.iter().any(|r: &DispatcherRoute| r.id == id) {
+                out.push(DispatcherRoute { id, label, description });
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push(DispatcherRoute { id: "route_a".into(), label: "Route A".into(), description: "Primera opción".into() });
+        out.push(DispatcherRoute { id: "route_b".into(), label: "Route B".into(), description: "Segunda opción".into() });
+        out.push(DispatcherRoute { id: "route_c".into(), label: "Route C".into(), description: "Tercera opción".into() });
+    }
+    out
+}
+
+fn parse_dispatcher_verdict(raw: &str, routes: &[DispatcherRoute]) -> Option<(String, String)> {
+    let parsed = parse_json_output(raw, "object").ok()?;
+    let route_raw = parsed.get("route")?.as_str()?.trim();
+    if route_raw.is_empty() {
+        return None;
+    }
+    let reason = parsed
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Clasificado por LLM Dispatcher")
+        .to_string();
+
+    if route_raw.eq_ignore_ascii_case("fallback") {
+        return Some(("fallback".to_string(), reason));
+    }
+    if let Some(matched) = routes.iter().find(|r| r.id == route_raw) {
+        return Some((matched.id.clone(), reason));
+    }
+    if let Some(matched) = routes
+        .iter()
+        .find(|r| r.id.eq_ignore_ascii_case(route_raw) || r.label.eq_ignore_ascii_case(route_raw))
+    {
+        return Some((matched.id.clone(), reason));
+    }
+    None
+}
+
+fn email_port(node: &GraphNode, key: &str, default: u16) -> Result<u16, String> {
+    let port = config_u64(node, key, u64::from(default));
+    u16::try_from(port).ok().filter(|p| *p > 0).ok_or_else(|| format!("{key}: puerto fuera de rango"))
+}
+
+fn parse_email_list(raw: &str) -> Vec<String> {
+    raw.split([',', ';', '\n'])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn parse_attachment_paths(raw: &str, workspace: &str) -> Result<Vec<std::path::PathBuf>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let items: Vec<String> = if trimmed.starts_with('[') {
+        serde_json::from_str::<Vec<String>>(trimmed).map_err(|e| format!("Lista JSON de adjuntos inválida: {e}"))?
+    } else {
+        trimmed
+            .split(['\n', ',', ';'])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+    let mut paths = Vec::new();
+    for item in items {
+        let resolved = crate::tools::resolve_safe_path(workspace, &item)?;
+        paths.push(resolved);
+    }
+    Ok(paths)
+}
+
 #[cfg(test)]
 fn parse_judge_json(raw: &str) -> (bool, String) {
     parse_judge_verdict(raw, false)
@@ -4212,6 +4792,7 @@ fn record_node_output(ctx: &mut ExecutionContext, node: &GraphNode) {
         "agent" => Some(ctx.last_agent_output.clone()),
         "shell" => Some(ctx.last_stdout.clone()),
         "llm_judge" => Some(ctx.last_judge_reason.clone()),
+        "email" => Some(ctx.last_email_output.clone()),
         "memory_file" => Some(ctx.last_memory.clone()),
         "knowledge_rag" => Some(ctx.last_rag_context.clone()),
         "http_request" => Some(ctx.last_http_response.clone()),
@@ -4597,6 +5178,86 @@ mod tests {
             EngineEvent::NodeResult { node_id, value_preview: Some(preview), .. }
             if node_id == "csv_reader" && preview == "total\r\n42\r\n"
         )));
+    }
+
+    #[test]
+    fn dispatcher_verdict_matches_route_id_label_and_fallback() {
+        assert_eq!(parse_dispatcher_routes(None).len(), 3);
+        assert_eq!(sanitize_route_id(" Sales /  EU ", "other"), "sales_eu");
+        let routes = vec![
+            DispatcherRoute { id: "facturacion".into(), label: "Facturación".into(), description: "".into() },
+            DispatcherRoute { id: "soporte".into(), label: "Soporte Técnico".into(), description: "".into() },
+        ];
+        assert_eq!(
+            parse_dispatcher_verdict(r#"{"route":"facturacion","reason":"Pide factura"}"#, &routes),
+            Some(("facturacion".into(), "Pide factura".into()))
+        );
+        assert_eq!(
+            parse_dispatcher_verdict(r#"{"route":"Soporte Técnico","reason":"Error login"}"#, &routes),
+            Some(("soporte".into(), "Error login".into()))
+        );
+        assert_eq!(
+            parse_dispatcher_verdict(r#"{"route":"fallback","reason":"Otro tema"}"#, &routes),
+            Some(("fallback".into(), "Otro tema".into()))
+        );
+        assert_eq!(parse_dispatcher_verdict(r#"{"route":"inexistente","reason":"x"}"#, &routes), None);
+    }
+
+    #[tokio::test]
+    async fn email_node_draft_writes_eml_into_workspace() {
+        let workspace = tempfile::tempdir().unwrap();
+        let node = |id: &str, kind: &str, config: Value| GraphNode {
+            id: id.into(),
+            data: crate::engine::types::GraphNodeData {
+                kind: kind.into(),
+                title: id.into(),
+                config: serde_json::from_value(config).unwrap(),
+            },
+        };
+        let graph = WorkflowGraph {
+            name: "Email draft test".into(),
+            nodes: vec![
+                node("input", "task_input", json!({ "workspace": workspace.path(), "prompt": "Hola cliente" })),
+                node("draft", "email", json!({
+                    "action": "draft",
+                    "from": "soporte@empresa.com",
+                    "to": "cliente@ejemplo.com",
+                    "subject": "Re: Tu consulta",
+                    "bodyTemplate": "{{prompt}}",
+                    "emlPath": ".loors/drafts/reply-{{run_id}}.eml"
+                })),
+                node("end", "output", json!({})),
+            ],
+            edges: [
+                ("input", "exec", "draft"),
+                ("draft", "ok", "end"),
+            ]
+            .into_iter()
+            .map(|(source, sh, target)| GraphEdge {
+                id: format!("{source}-{target}"),
+                source: source.into(),
+                source_handle: Some(sh.into()),
+                target: target.into(),
+                target_handle: Some("exec".into()),
+            })
+            .collect(),
+        };
+        let outcome = execute_graph(
+            "eml-test".into(),
+            graph,
+            RuntimeBackendKind::Cpu,
+            LlamaCppManager::new(),
+            Arc::new(Mutex::new(None)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(|_| {}),
+        )
+        .await;
+        assert!(matches!(outcome, RunOutcomeKind::Completed));
+        let eml = workspace.path().join(".loors/drafts/reply-eml-test.eml");
+        assert!(eml.is_file());
+        let raw = std::fs::read_to_string(eml).unwrap();
+        assert!(raw.contains("To: cliente@ejemplo.com"));
+        assert!(raw.contains("Subject: Re: Tu consulta"));
     }
 
     #[tokio::test]
@@ -5737,5 +6398,77 @@ mod tests {
         graph.edges.pop();
         graph.edges[0].target = "missing".into();
         assert!(validate_graph_connections(&graph, &nodes).unwrap_err().contains("missing"));
+    }
+
+    #[tokio::test]
+    async fn compare_documents_node_publishes_redline_output() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "Clausula 1\nPlazo: 30 dias\n").unwrap();
+        std::fs::write(dir.path().join("b.txt"), "Clausula 1\nPlazo: 15 dias\n").unwrap();
+
+        let graph = WorkflowGraph {
+            name: "compare-docs-test".into(),
+            nodes: vec![
+                GraphNode {
+                    id: "in".into(),
+                    data: GraphNodeData {
+                        kind: "task_input".into(),
+                        title: "Input".into(),
+                        config: HashMap::from([
+                            ("workspace".into(), json!(dir.path().to_string_lossy().to_string())),
+                            ("prompt".into(), json!("Compara contratos")),
+                        ]),
+                    },
+                },
+                GraphNode {
+                    id: "cmp".into(),
+                    data: GraphNodeData {
+                        kind: "compare_documents".into(),
+                        title: "Redline".into(),
+                        config: HashMap::from([
+                            ("pathA".into(), json!("a.txt")),
+                            ("pathB".into(), json!("b.txt")),
+                            ("contextLines".into(), json!(2)),
+                        ]),
+                    },
+                },
+                GraphNode {
+                    id: "out".into(),
+                    data: GraphNodeData {
+                        kind: "output".into(),
+                        title: "Fin".into(),
+                        config: HashMap::from([("labelTemplate".into(), json!("{{node:cmp}}"))]),
+                    },
+                },
+            ],
+            edges: vec![
+                GraphEdge { id: "e1".into(), source: "in".into(), source_handle: Some("exec".into()), target: "cmp".into(), target_handle: Some("exec".into()) },
+                GraphEdge { id: "e2".into(), source: "cmp".into(), source_handle: Some("exec".into()), target: "out".into(), target_handle: Some("exec".into()) },
+            ],
+        };
+
+        let finish_summary = Arc::new(Mutex::new(String::new()));
+        let sum_clone = finish_summary.clone();
+        let emitter: EventEmitter = Arc::new(move |ev| {
+            if let EngineEvent::RunFinished { summary, .. } = ev {
+                *sum_clone.lock().unwrap() = summary;
+            }
+        });
+
+        let outcome = execute_graph(
+            "cmp-test".into(),
+            graph,
+            RuntimeBackendKind::Cpu,
+            LlamaCppManager::new(),
+            Arc::new(Mutex::new(None)),
+            Arc::new(AtomicBool::new(false)),
+            emitter,
+        )
+        .await;
+
+        assert!(matches!(outcome, RunOutcomeKind::Completed));
+        let summary = finish_summary.lock().unwrap().clone();
+        assert!(summary.contains("- Plazo: 30 dias"), "got: {summary}");
+        assert!(summary.contains("+ Plazo: 15 dias"), "got: {summary}");
     }
 }

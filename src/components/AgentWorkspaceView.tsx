@@ -2800,7 +2800,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                     )}
                   </div>
 
-                <ReasoningEffortSelect showLabel
+                <ReasoningEffortSelect
                   value={session.reasoningEffort ?? "medium"}
                   modelPath={session.modelPath}
                   onChange={(next) =>

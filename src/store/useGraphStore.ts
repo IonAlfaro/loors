@@ -8,6 +8,7 @@ import {
   type NodeChange,
 } from "@xyflow/react";
 import {
+  getDispatcherRoutes,
   NODE_BLUEPRINTS,
   isResourceKind,
   remoteCloudModelsInNodes,
@@ -32,6 +33,7 @@ import {
   type SwarmBoardLiveMessage,
 } from "../types/graph";
 import { invoke } from "../lib/bridge";
+import { getVisibleNodePorts } from "../components/nodePorts";
 import { HARNESS_TEMPLATES } from "../templates/harnesses";
 
 const INITIAL_NODES: LoorsFlowNode[] = [
@@ -294,7 +296,7 @@ interface GraphStoreState {
   addNodeConnected: (kind: LoorsNodeKind, anchorId?: string | null) => void;
   autoLayout: () => void;
   updateNodeTitle: (id: string, title: string) => void;
-  updateNodeConfig: (id: string, patch: Record<string, unknown>) => void;
+  updateNodeConfig: (id: string, patch: Record<string, unknown>, renamePort?: { from: string; to: string }) => void;
   deleteNode: (id: string) => void;
   deleteGraphElements: (nodeIds: string[], edgeIds: string[]) => void;
   undoGraphEdit: () => void;
@@ -1615,7 +1617,7 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
       return;
     }
 
-    const anchorPorts = NODE_BLUEPRINTS[anchor.data.kind];
+    const anchorPorts = getVisibleNodePorts(anchor.id, anchor.data, state.edges);
     if (isResourceKind(kind)) {
       const refPort = { local_model: "model_ref", skill: "skill_ref", mcp_server: "mcp_ref",
         knowledge_rag: "knowledge_ref", workspace: "workspace_ref" } as const;
@@ -1732,10 +1734,29 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
     });
   },
 
-  updateNodeConfig: (id, patch) => {
-    const { nodes } = get();
+  updateNodeConfig: (id, patch, renamePort) => {
+    const { nodes, edges } = get();
     const target = nodes.find((node) => node.id === id);
     if (!target || Object.entries(patch).every(([key, value]) => Object.is(target.data.config[key], value))) return;
+    const nextConfig = { ...target.data.config, ...patch };
+    let nextEdges = edges;
+    if (target.data.kind === "llm_dispatcher" && "routes" in patch) {
+      const validHandles = new Set([
+        ...getDispatcherRoutes(nextConfig).map((r) => r.id),
+        "fallback",
+      ]);
+      const renamedEdges = renamePort ? edges.map((edge) =>
+        edge.source === id && edge.sourceHandle === renamePort.from
+          ? { ...edge, sourceHandle: renamePort.to }
+          : edge
+      ) : edges;
+      nextEdges = renamedEdges.filter(
+        (edge) =>
+          edge.source !== id ||
+          !edge.sourceHandle ||
+          validHandles.has(edge.sourceHandle)
+      );
+    }
     editGraph({
       nodes: nodes.map((node) =>
         node === target
@@ -1743,11 +1764,12 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
               ...node,
               data: {
                 ...node.data,
-                config: { ...node.data.config, ...patch },
+                config: nextConfig,
               },
             }
           : node
       ),
+      ...(nextEdges !== edges ? { edges: nextEdges } : {}),
     });
   },
 

@@ -1,4 +1,5 @@
 pub mod cloud;
+pub mod embeddings;
 pub mod llama_cpp;
 mod gguf_metadata;
 
