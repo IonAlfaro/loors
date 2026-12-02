@@ -283,8 +283,8 @@ where
     let primary_name = assets_to_download[0].name.clone();
 
     for asset in &assets_to_download {
-        let zip_path = target_dir.join(&asset.name);
-        download_asset(&client, asset, &zip_path, &backend, spanish, &on_progress).await?;
+        let archive_path = target_dir.join(&asset.name);
+        download_asset(&client, asset, &archive_path, &backend, spanish, &on_progress).await?;
 
         on_progress(RuntimeDownloadEvent {
             backend: backend.clone(),
@@ -295,8 +295,8 @@ where
             message: if spanish { format!("Extrayendo {}...", asset.name) } else { format!("Extracting {}...", asset.name) },
         });
 
-        extract_zip(&zip_path, &target_dir, spanish)?;
-        let _ = fs::remove_file(&zip_path);
+        extract_archive(&archive_path, &target_dir, spanish)?;
+        let _ = fs::remove_file(&archive_path);
     }
 
     let binary_name = if cfg!(target_os = "windows") {
@@ -308,6 +308,9 @@ where
     let binary_path = find_file_recursive(&target_dir, binary_name).ok_or_else(|| {
         if spanish { format!("Se extrajo el paquete pero no se encontró '{binary_name}' dentro de {target_dir:?}.") } else { format!("The package was extracted, but '{binary_name}' was not found inside {target_dir:?}.") }
     })?;
+
+    #[cfg(unix)]
+    ensure_executable(&binary_path, spanish)?;
 
     let info = RuntimeInstallInfo {
         backend: backend.clone(),
@@ -333,23 +336,36 @@ where
     Ok(info)
 }
 
+fn is_supported_archive(name: &str) -> bool {
+    name.ends_with(".zip") || name.ends_with(".tar.gz") || name.ends_with(".tgz")
+}
+
 fn select_release_assets(
     assets: &[GithubAsset],
     backend: &RuntimeBackendKind,
+) -> Option<Vec<GithubAsset>> {
+    select_release_assets_for(assets, backend, std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn select_release_assets_for(
+    assets: &[GithubAsset],
+    backend: &RuntimeBackendKind,
+    os: &str,
+    arch: &str,
 ) -> Option<Vec<GithubAsset>> {
     let find_archive = |predicates: &[&str], excludes: &[&str]| -> Option<GithubAsset> {
         assets
             .iter()
             .find(|a| {
                 let n = a.name.to_lowercase();
-                n.ends_with(".zip")
+                is_supported_archive(&n)
                     && predicates.iter().all(|p| n.contains(p))
                     && excludes.iter().all(|ex| !n.contains(ex))
             })
             .cloned()
     };
 
-    if cfg!(target_os = "windows") {
+    if os == "windows" {
         match backend {
             RuntimeBackendKind::Cuda => {
                 // Match llama-bXXXX-bin-win-cuda-12.4-x64.zip, cuda-13.x, or cuda-cu12.x
@@ -383,19 +399,25 @@ fn select_release_assets(
                     .map(|a| vec![a])
             }
         }
-    } else if cfg!(target_os = "macos") {
-        let arch_hint = if cfg!(target_arch = "aarch64") {
-            "arm64"
-        } else {
-            "x64"
-        };
+    } else if os == "macos" {
+        let arch_hint = if arch == "aarch64" { "arm64" } else { "x64" };
         find_archive(&["macos", arch_hint], &[]).map(|a| vec![a])
     } else {
+        let arch_hint = if arch == "aarch64" { "arm64" } else { "x64" };
         match backend {
             RuntimeBackendKind::Vulkan => {
-                find_archive(&["ubuntu", "vulkan", "x64"], &[]).map(|a| vec![a])
+                find_archive(&["ubuntu", "vulkan", arch_hint], &[]).map(|a| vec![a])
             }
-            _ => find_archive(&["ubuntu", "x64"], &["vulkan", "cuda"]).map(|a| vec![a]),
+            RuntimeBackendKind::Cuda => {
+                find_archive(&["ubuntu", "cuda", arch_hint], &["cudart"]).map(|a| vec![a])
+            }
+            _ => find_archive(
+                &["ubuntu", arch_hint],
+                &[
+                    "vulkan", "cuda", "rocm", "sycl", "openvino", "kompute", "hip", "musa",
+                ],
+            )
+            .map(|a| vec![a]),
         }
     }
 }
@@ -446,6 +468,70 @@ where
         }
     }
 
+    Ok(())
+}
+
+fn extract_archive(archive_path: &Path, dest_dir: &Path, spanish: bool) -> Result<(), String> {
+    let lower = archive_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_lowercase();
+    if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+        extract_tar_gz(archive_path, dest_dir, spanish)
+    } else {
+        extract_zip(archive_path, dest_dir, spanish)
+    }
+}
+
+fn extract_tar_gz(archive_path: &Path, dest_dir: &Path, spanish: bool) -> Result<(), String> {
+    let mut cmd = std::process::Command::new("tar");
+    cmd.arg("-xzf").arg(archive_path).arg("-C").arg(dest_dir);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let output = cmd.output().map_err(|e| {
+        if spanish {
+            format!("Error ejecutando 'tar' para extraer el paquete: {e}")
+        } else {
+            format!("Error running 'tar' to extract package: {e}")
+        }
+    })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if spanish {
+            format!("Error extrayendo archivo .tar.gz: {stderr}")
+        } else {
+            format!("Error extracting .tar.gz archive: {stderr}")
+        });
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn ensure_executable(path: &Path, spanish: bool) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = fs::metadata(path).map_err(|e| {
+        if spanish {
+            format!("No se pudieron leer permisos de {}: {e}", path.display())
+        } else {
+            format!("Could not read permissions of {}: {e}", path.display())
+        }
+    })?;
+    let mut perms = meta.permissions();
+    let mode = perms.mode();
+    if mode & 0o111 == 0 {
+        perms.set_mode(mode | 0o755);
+        fs::set_permissions(path, perms).map_err(|e| {
+            if spanish {
+                format!("No se pudo marcar como ejecutable {}: {e}", path.display())
+            } else {
+                format!("Could not mark {} as executable: {e}", path.display())
+            }
+        })?;
+    }
     Ok(())
 }
 
@@ -503,27 +589,31 @@ fn find_file_recursive(dir: &Path, target_name: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    fn asset(name: &str) -> GithubAsset {
+        GithubAsset {
+            name: name.into(),
+            browser_download_url: String::new(),
+            size: 0,
+        }
+    }
+
     #[test]
     fn reports_only_newer_compatible_builds_for_managed_runtimes() {
         let cpu_archive = if cfg!(target_os = "windows") {
             "llama-bin-win-cpu-x64.zip"
         } else if cfg!(target_os = "macos") {
             if cfg!(target_arch = "aarch64") {
-                "llama-bin-macos-arm64.zip"
+                "llama-bin-macos-arm64.tar.gz"
             } else {
-                "llama-bin-macos-x64.zip"
+                "llama-bin-macos-x64.tar.gz"
             }
         } else {
-            "llama-bin-ubuntu-x64.zip"
+            "llama-bin-ubuntu-x64.tar.gz"
         };
         let release = |tag: &str, draft, name: &str| GithubRelease {
             tag_name: tag.into(),
             draft,
-            assets: vec![GithubAsset {
-                name: name.into(),
-                browser_download_url: String::new(),
-                size: 0,
-            }],
+            assets: vec![asset(name)],
         };
         let releases = [
             release("b1002", true, cpu_archive),
@@ -543,5 +633,34 @@ mod tests {
         for version in ["b1000", "b1001", "custom"] {
             assert!(available_runtime_updates(&[runtime(version)], &releases).is_empty());
         }
+    }
+
+    #[test]
+    fn selects_tar_gz_and_zip_assets_across_platforms() {
+        let assets = vec![
+            asset("llama-b5000-bin-ubuntu-rocm-x64.tar.gz"),
+            asset("llama-b5000-bin-ubuntu-sycl-fp32-x64.tar.gz"),
+            asset("llama-b5000-bin-ubuntu-openvino-x64.tar.gz"),
+            asset("llama-b5000-bin-ubuntu-vulkan-x64.tar.gz"),
+            asset("llama-b5000-bin-ubuntu-cuda-12-x64.tar.gz"),
+            asset("llama-b5000-bin-ubuntu-x64.tar.gz"),
+            asset("llama-b5000-bin-macos-arm64.tar.gz"),
+            asset("llama-b5000-bin-win-cpu-x64.zip"),
+        ];
+
+        let linux_cpu = select_release_assets_for(&assets, &RuntimeBackendKind::Cpu, "linux", "x86_64").unwrap();
+        assert_eq!(linux_cpu[0].name, "llama-b5000-bin-ubuntu-x64.tar.gz");
+
+        let linux_vulkan = select_release_assets_for(&assets, &RuntimeBackendKind::Vulkan, "linux", "x86_64").unwrap();
+        assert_eq!(linux_vulkan[0].name, "llama-b5000-bin-ubuntu-vulkan-x64.tar.gz");
+
+        let linux_cuda = select_release_assets_for(&assets, &RuntimeBackendKind::Cuda, "linux", "x86_64").unwrap();
+        assert_eq!(linux_cuda[0].name, "llama-b5000-bin-ubuntu-cuda-12-x64.tar.gz");
+
+        let macos_metal = select_release_assets_for(&assets, &RuntimeBackendKind::Metal, "macos", "aarch64").unwrap();
+        assert_eq!(macos_metal[0].name, "llama-b5000-bin-macos-arm64.tar.gz");
+
+        let win_cpu = select_release_assets_for(&assets, &RuntimeBackendKind::Cpu, "windows", "x86_64").unwrap();
+        assert_eq!(win_cpu[0].name, "llama-b5000-bin-win-cpu-x64.zip");
     }
 }
