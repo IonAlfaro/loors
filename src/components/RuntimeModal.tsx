@@ -22,6 +22,7 @@ const BACKEND_LABELS: Record<RuntimeBackendKind, string> = {
   auto: "Auto (recommended)",
   cuda: "NVIDIA CUDA (llama.cpp)",
   vulkan: "Vulkan GPU (AMD / Intel / NVIDIA)",
+  rocm: "AMD ROCm (Linux, requires ROCm installed)",
   metal: "Apple Metal",
   cpu: "CPU (AVX2 / fallback)",
 };

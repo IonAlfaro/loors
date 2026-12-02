@@ -103,6 +103,7 @@ pub fn backend_key(backend: &RuntimeBackendKind) -> &'static str {
         RuntimeBackendKind::Auto => "auto",
         RuntimeBackendKind::Cuda => "cuda",
         RuntimeBackendKind::Vulkan => "vulkan",
+        RuntimeBackendKind::Rocm => "rocm",
         RuntimeBackendKind::Metal => "metal",
         RuntimeBackendKind::Cpu => "cpu",
     }
@@ -123,6 +124,7 @@ pub fn get_runtime_status() -> RuntimeStatusSnapshot {
     for kind in [
         RuntimeBackendKind::Cuda,
         RuntimeBackendKind::Vulkan,
+        RuntimeBackendKind::Rocm,
         RuntimeBackendKind::Metal,
         RuntimeBackendKind::Cpu,
     ] {
@@ -392,6 +394,8 @@ fn select_release_assets_for(
             RuntimeBackendKind::Vulkan => {
                 find_archive(&["win", "vulkan", "x64"], &[]).map(|a| vec![a])
             }
+            // ROCm builds are only selected on Linux.
+            RuntimeBackendKind::Rocm => None,
             RuntimeBackendKind::Cpu | RuntimeBackendKind::Auto | RuntimeBackendKind::Metal => {
                 find_archive(&["win", "cpu", "x64"], &[])
                     .or_else(|| find_archive(&["win", "avx2", "x64"], &[]))
@@ -411,6 +415,7 @@ fn select_release_assets_for(
             RuntimeBackendKind::Cuda => {
                 find_archive(&["ubuntu", "cuda", arch_hint], &["cudart"]).map(|a| vec![a])
             }
+            RuntimeBackendKind::Rocm => find_archive(&["ubuntu", "rocm", arch_hint], &[]).map(|a| vec![a]),
             _ => find_archive(
                 &["ubuntu", arch_hint],
                 &[
@@ -657,7 +662,11 @@ mod tests {
         let linux_cuda = select_release_assets_for(&assets, &RuntimeBackendKind::Cuda, "linux", "x86_64").unwrap();
         assert_eq!(linux_cuda[0].name, "llama-b5000-bin-ubuntu-cuda-12-x64.tar.gz");
 
-        let macos_metal = select_release_assets_for(&assets, &RuntimeBackendKind::Metal, "macos", "aarch64").unwrap();
+        let linux_rocm = select_release_assets_for(&assets, &RuntimeBackendKind::Rocm, "linux", "x86_64").unwrap();
+        assert_eq!(linux_rocm[0].name, "llama-b5000-bin-ubuntu-rocm-x64.tar.gz");
+        assert!(select_release_assets_for(&assets, &RuntimeBackendKind::Rocm, "windows", "x86_64").is_none());
+
+        let macos_metal =select_release_assets_for(&assets, &RuntimeBackendKind::Metal, "macos", "aarch64").unwrap();
         assert_eq!(macos_metal[0].name, "llama-b5000-bin-macos-arm64.tar.gz");
 
         let win_cpu = select_release_assets_for(&assets, &RuntimeBackendKind::Cpu, "windows", "x86_64").unwrap();
