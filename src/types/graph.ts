@@ -868,7 +868,7 @@ export function summarizeGraphPatch(patch: LoorsGraphPatch, locale: "es" | "en")
   return parts.join(", ") || (locale === "es" ? "parche" : "patch");
 }
 
-export type RuntimeBackendKind = "auto" | "cuda" | "vulkan" | "metal" | "cpu";
+export type RuntimeBackendKind = "auto" | "cuda" | "vulkan" | "rocm" | "metal" | "cpu";
 
 export interface GpuInfo {
   name: string;

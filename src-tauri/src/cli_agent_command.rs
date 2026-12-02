@@ -44,7 +44,7 @@ impl Options {
                         "--backend" => {
                             if !matches!(
                                 value.as_str(),
-                                "auto" | "cuda" | "vulkan" | "metal" | "cpu"
+                                "auto" | "cuda" | "vulkan" | "rocm" | "metal" | "cpu"
                             ) {
                                 return Err(format!("Unknown backend '{value}'"));
                             }
