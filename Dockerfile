@@ -18,6 +18,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/build.rs ./src-tauri/
 COPY src-tauri/src ./src-tauri/src
+ARG CARGO_BUILD_JOBS=2
 RUN cargo build --locked --release --no-default-features \
     --manifest-path src-tauri/Cargo.toml \
     --bin loors-cli
