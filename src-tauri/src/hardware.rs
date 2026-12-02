@@ -18,6 +18,8 @@ pub enum RuntimeBackendKind {
     Auto,
     Cuda,
     Vulkan,
+    /// AMD ROCm/HIP build of llama.cpp. Linux only; requires the ROCm libraries on the host.
+    Rocm,
     Metal,
     Cpu,
 }
@@ -146,6 +148,9 @@ fn detect_hardware_profile_uncached() -> HardwareProfile {
     let has_nvidia = gpus
         .iter()
         .any(|g| g.vendor.eq_ignore_ascii_case("nvidia") || g.name.to_lowercase().contains("nvidia"));
+    let has_amd = gpus
+        .iter()
+        .any(|g| g.vendor.eq_ignore_ascii_case("amd") || g.name.to_lowercase().contains("radeon"));
     let has_any_gpu = !gpus.is_empty();
 
     let mut available_backends = vec![RuntimeBackendKind::Auto];
@@ -156,6 +161,11 @@ fn detect_hardware_profile_uncached() -> HardwareProfile {
             available_backends.push(RuntimeBackendKind::Cuda);
         }
         available_backends.push(RuntimeBackendKind::Vulkan);
+        // ROCm is opt-in: offered only on Linux with an AMD GPU, never auto-recommended
+        // (Vulkan works without installing the ROCm stack).
+        if cfg!(target_os = "linux") && has_amd {
+            available_backends.push(RuntimeBackendKind::Rocm);
+        }
     }
     available_backends.push(RuntimeBackendKind::Cpu);
 
