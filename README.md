@@ -1,10 +1,10 @@
 <div align="center">
   <img src="docs/logo.png" alt="Loors logo" width="80" height="80" />
   <h1>Loors</h1>
-  <p><strong>A local-first desktop studio for AI agents and repeatable agent workflows.</strong></p>
+  <p><strong>A local-first platform for AI agents and repeatable workflows, with a desktop studio, CLI and self-hosted web panel.</strong></p>
   <p>
-    Work with a coding agent on your projects, turn the tasks you repeat into visual <em>harnesses</em> that loop until the job is done,
-    and run them on your own hardware with embedded <code>llama.cpp</code> — or with the cloud models you already use.
+    Work with a coding agent, build visual <em>harnesses</em> with checks and retry limits,
+    and run them on demand, in CI/CD or as background services. Use embedded <code>llama.cpp</code> or connect to a model API.
   </p>
 
   <p>
@@ -39,13 +39,15 @@
 | **Harness Studio** | Build workflows on a visual canvas — *Coder → Tests → Judge → Loop Guard → Done* — that retry until a check passes, then run them again with one click. |
 | **AI Architect** | Describe a workflow in plain language and get a harness, or ask for a review of the one you have. You see every proposed change before it is applied. |
 | **Your models** | Local GGUF models on an embedded `llama.cpp` (CUDA, Vulkan, Metal or CPU), or OpenAI, Anthropic, Gemini, GitHub Models, OpenRouter, LM Studio, Ollama and custom endpoints. |
-| **Headless** | `loors-cli` runs agents and harnesses from a terminal, CI or cron, and can serve the full web panel over HTTP. |
+| **Headless** | `loors-cli` runs agents, one-shot CI harnesses and background services triggered by cron, intervals, webhooks, Telegram or email. The self-hosted web panel includes per-token roles, JSONL audit logs and Prometheus metrics. |
 
-Loors is local-first: with a local model, prompts and files stay on your machine. Cloud providers and web tools are optional, and using them sends data to those services.
+With a local model, inference happens on your machine. Cloud inference and tools that access external services can send data to those services.
 
 ## Get started
 
-1. **Install** the latest release for your system from [GitHub Releases](https://github.com/IonAlfaro/loors/releases/latest):
+For the desktop app, follow the steps below. For CI/CD or server deployments, see [Headless CLI and web server](#headless-cli-and-web-server).
+
+1. **Install** the latest desktop release for your system from [GitHub Releases](https://github.com/IonAlfaro/loors/releases/latest).
 
    | System | File |
    | :--- | :--- |
@@ -102,7 +104,7 @@ A workspace for longer coding and research tasks.
 
 On Linux and macOS, commands run inside a sandbox (`bubblewrap` or `sandbox-exec`). Choose the policy in **Settings → General**:
 
-- **Sandbox** *(default)* — commands can read the system and your home folder and use the network, but can only write to the project, temporary folders and package caches.
+- **Sandbox** *(default)* — commands can read the system and use the network, but can only write to the project, temporary folders and package caches. On Linux (`bubblewrap`), sensitive `$HOME` credential stores (`.ssh`, `.aws`, `.kube`, `.gnupg`, `.azure`, `.docker`, `.config/gcloud`, `.config/gh`, `.netrc`, `.git-credentials`, `.npmrc`, `.cargo/credentials*`, etc.) are masked automatically.
 - **Strict** — system binaries only, no network and no home folder.
 - **Host** — no sandbox.
 
@@ -135,7 +137,7 @@ The right panel then shows a **setup checklist** — project folder, task and mo
 
 | Group | Nodes |
 | :--- | :--- |
-| **Essentials** | Task Input, Trigger (webhook, cron, Telegram), Agent, Shell / Test, LLM Judge / Router, Loop Guard, For Each, JSON Validator, Transform Data, Output |
+| **Essentials** | Task Input, Trigger (webhook, cron, interval, Telegram, email), Agent, Shell / Test, LLM Judge / Router, Loop Guard, For Each, JSON Validator, Transform Data, Output |
 | **Documents** | Read Document, Create Excel, Create CSV, Create Word, Create PDF |
 | **Context & resources** | Model (GGUF or API), Knowledge / RAG, Memory / State File, Workspace |
 | **Advanced** | Condition, Human Gate, Git Checkpoint, Context Compactor, HTTP Request, Notify, Skill, MCP Server, Parallel Fan-Out, Swarm, Subgraph |
@@ -170,23 +172,39 @@ Streaming support for **OpenAI**, **Anthropic** (including extended thinking and
 
 ## Headless CLI and web server
 
-`loors-cli` shares the desktop app's Rust engine. Use it over SSH, in CI/CD or from cron.
+`loors-cli` shares the desktop app's Rust engine. Build it with `--no-default-features` to run it without Tauri, GTK or WebKitGTK. The capabilities below are listed under **Unreleased** in the [changelog](CHANGELOG.md). Build from this checkout or use Docker to try them. The [Headless and Enterprise Guide](docs/headless-enterprise.md) covers standalone release archives, signature verification and deployment.
+
+| Use case | Command |
+| :--- | :--- |
+| Work on a project from a terminal | `agent` |
+| Check a harness before deploying | `validate` |
+| Execute a harness once in CI/CD | `run` |
+| Keep one triggered harness running | `up` |
+| Host several triggered harnesses in one process | `daemon` |
+| Host the web panel, HTTP API and event stream | `serve` |
+
+Use the Trigger node to set the schedule or event source and choose whether overlapping runs are skipped, queued or run in parallel. Run `validate --service` before deploying a triggered harness.
 
 ```bash
-# Run an agent in an isolated Git worktree with a local model on Vulkan
-loors-cli agent --worktree --model /path/to/model.gguf --backend vulkan --context 16384 "Fix the failing test"
+# Run an agent in an isolated Git worktree with explicit loop/inference budgets
+loors-cli agent --worktree --model /path/to/model.gguf --backend vulkan \
+  --context 16384 --max-iterations 25 --max-inferences 60 "Fix the failing test"
 
-# Run a harness once, with overrides and structured JSONL events
-loors-cli run ./my-harness.loors.json --workspace ./repo --prompt "Fix failing tests" --jsonl
+# Validate a harness (and its embedded trigger) in CI/CD before deploying
+loors-cli validate ./hourly-audit.loors.json --service --json
 
-# Print only the final output, for pipes
-loors-cli run ./my-harness.loors.json --quiet
+# Run a harness once, save output to a file, or stream JSONL events + token/cost usage
+loors-cli run ./my-harness.loors.json --workspace ./repo --prompt "Fix failing tests" --output ./report.md --quiet
+loors-cli run ./my-harness.loors.json --jsonl
 
-# Serve the web panel on localhost (default port 7700)
-loors-cli serve
+# Keep a single self-contained harness running via its embedded Trigger node (cron, webhook, Telegram, email)
+loors-cli --data-dir /var/lib/loors up ./telegram-bot.loors.json --id tg-bot --health-port 7701
 
-# Serve on the network; a Bearer token is required off localhost
-loors-cli serve --host 0.0.0.0 --port 7700 --token "$LOORS_TOKEN"
+# Run multiple independent harnesses asynchronously in one process (with /health and Prometheus /metrics)
+loors-cli --data-dir /var/lib/loors daemon --dir ./workflows --health-host 127.0.0.1 --health-port 7701 --jsonl
+
+# Serve the web panel, REST/RPC API, SSE stream, and /metrics with multi-token RBAC & JSONL audit logs
+loors-cli serve --host 127.0.0.1 --port 7700 --tokens-file ./tokens.json --dist ./dist
 
 # Inspect the installation
 loors-cli status
@@ -194,16 +212,36 @@ loors-cli workflows
 loors-cli models
 ```
 
-- `agent` asks before running commands or editing files, prints the session ID, and saves the conversation so you can continue it in the desktop app. With `--worktree`, it works in a new worktree created from the committed `HEAD` and leaves it in place for review.
-- `--backend` accepts `auto`, `cuda`, `vulkan`, `metal` or `cpu`. Use `cloud::provider::model` with `--model` for an API model, or set `LOORS_MODEL` to reuse one.
-- `run` also accepts `--model`, `--timeout <secs>` and `--max-llm-calls <n>`. `loors-cli help` lists every command and option.
+- `agent` supports `--permission-mode <read_only|ask|auto_review|full_auto>`, `--session <id>` resume, `--reasoning`, `--max-iterations`, `--max-inferences`, `--timeout`, `--jsonl`, and `--worktree`.
+- `--data-dir <dir>` (or `LOORS_DATA_DIR`) isolates workflows, sessions, trigger checkpoints, model profiles, and `audit.jsonl` per instance.
+- `--backend` accepts `auto`, `cuda`, `vulkan`, `rocm`, `metal` or `cpu`. Use `cloud::provider::model` with `--model` (or `LOORS_MODEL`); standard provider env vars (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, etc.) are auto-detected.
+- `run` also accepts `--model`, `--timeout <secs>`, `--max-llm-calls <n>`, `--on-human-gate <fail|approve|reject>`, and `-o/--output <file>`. `loors-cli help` lists every command and option.
 
 | Exit code | Meaning |
 | :--- | :--- |
 | `0` | The harness completed |
-| `1` | The harness failed, or the configuration is invalid |
+| `1` | The harness failed, was blocked by `--on-human-gate=fail`, or the configuration is invalid |
 | `2` | A run budget (`--timeout`, `--max-llm-calls`) or a Loop Guard was exhausted |
-| `130` | Interrupted with `Ctrl+C`; `llama-server` and the browser are shut down cleanly |
+| `130` | Interrupted with `Ctrl+C` (`SIGINT`) or `SIGTERM`; active runs, `llama-server` and the browser are shut down cleanly |
+
+### Docker
+
+An optional multi-stage [Dockerfile](Dockerfile) (pure headless `loors-cli` + frontend `dist/`, non-root user `loors`, `/data` volume, healthcheck) and [docker-compose.yml](docker-compose.yml) are included for server deployments:
+
+```bash
+export LOORS_TOKEN="$(openssl rand -hex 32)"
+export OPENAI_API_KEY="sk-..."
+
+# Headless Web Panel + REST/RPC/SSE API + /metrics on 127.0.0.1:7700
+docker compose up -d --build loors-server
+
+# Also run all *.loors.json harnesses in ./workflows/ asynchronously on 127.0.0.1:7701 (/health & /metrics)
+docker compose --profile daemon up -d --build
+```
+
+For a shared deployment, use separate bearer tokens for each person or service and assign the minimum role they need. The `readonly` role can inspect status and metrics, `execute` can also stop runs and services, and `full` can start runs and access the full API. The server records protected requests in a JSONL audit log. See the [RBAC and audit setup](docs/headless-enterprise.md#multi-token-rbac---tokens-file).
+
+Shell nodes in `linux-standard` mode require working unprivileged user namespaces inside the container. See the [deployment guide](docs/headless-enterprise.md#container-deployment-docker--compose) for a preflight check.
 
 ## Keyboard shortcuts
 
@@ -220,7 +258,9 @@ Use `Cmd` instead of `Ctrl` on macOS. Language (English or Spanish) and theme (d
 
 ## Build from source
 
-You need **Node.js 20+**, a stable **Rust** toolchain and the [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform.
+### Desktop and web panel
+
+Use **Node.js 20+** and stable **Rust**. For the desktop app, install the [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform.
 
 ```bash
 npm ci
@@ -228,9 +268,18 @@ npm run tauri dev          # desktop app with hot reload
 
 npm run build              # type-check and build the frontend into dist/
 npm run tauri build        # native installer for your platform
-cargo build --release --bin loors-cli --manifest-path src-tauri/Cargo.toml
-cargo test --manifest-path src-tauri/Cargo.toml
 ```
+
+### Headless CLI
+
+Use stable **Rust** and a C compiler. On Debian or Ubuntu, install `pkg-config`, `libssl-dev` and `libdbus-1-dev`. Build the frontend separately with `npm run build` if you want to serve the web panel.
+
+```bash
+cargo build --locked --release --no-default-features --bin loors-cli --manifest-path src-tauri/Cargo.toml
+cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test cli_e2e
+```
+
+The executable is written to `src-tauri/target/release/` (`loors-cli.exe` on Windows). See [CONTRIBUTING.md](CONTRIBUTING.md) for the full test suite.
 
 <details>
 <summary><strong>Local model tool benchmark</strong></summary>
@@ -265,18 +314,24 @@ loors/
 │   ├── store/useGraphStore.ts    Canvas, tabs, models and settings state
 │   ├── templates/harnesses.ts    Built-in harness templates
 │   └── i18n.ts                   English and Spanish strings
-├── src-tauri/src/                Rust backend (Tauri v2)
-│   ├── agent_chat/               Agent loop, subagents, permissions, artifacts
-│   ├── architect/                AI Architect and its read-only workspace tools
-│   ├── engine/                   Harness executor, judges, loops, RAG, swarm
-│   ├── inference/                llama.cpp manager and streaming API clients
-│   ├── runtime/                  GPU detection and llama.cpp installer
-│   ├── tools/                    Files, shell sandbox, CDP browser, background tasks
-│   ├── triggers/                 Webhook, cron and Telegram triggers
-│   ├── mcp/                      Model Context Protocol client
-│   ├── headless.rs               HTTP/SSE server and CLI runner
-│   └── bin/loors-cli.rs          Headless CLI entry point
-└── .github/workflows/            CI and multi-platform releases
+├── src-tauri/                    Rust backend (Tauri v2 desktop + pure headless CLI)
+│   ├── src/
+│   │   ├── agent_chat/           Agent loop, subagents, permissions, artifacts
+│   │   ├── architect/            AI Architect and its read-only workspace tools
+│   │   ├── engine/               Harness executor, SSRF guard, judges, loops, RAG, swarm
+│   │   ├── inference/            llama.cpp manager, streaming APIs, token/cost accounting
+│   │   ├── runtime/              GPU detection and llama.cpp installer
+│   │   ├── tools/                Files, shell sandbox, CDP browser, background tasks
+│   │   ├── triggers/             Webhook, cron, interval, Telegram and email services
+│   │   ├── mcp/                  Model Context Protocol client
+│   │   ├── desktop.rs            Desktop Tauri commands & window setup (`desktop` feature)
+│   │   ├── headless.rs           HTTP/1.1 keep-alive/SSE server, RBAC, audit, Prometheus & runner
+│   │   └── bin/loors-cli.rs      Headless CLI entry point
+│   └── tests/cli_e2e.rs          Subprocess E2E tests for `loors-cli`
+├── docs/headless-enterprise.md   Enterprise CLI, RBAC, metrics & container guide
+├── Dockerfile                    Multi-stage pure headless container build
+├── docker-compose.yml            Reference headless server + daemon stack
+└── .github/workflows/            CI (desktop + headless) and signed multi-platform releases
 ```
 
 ## Contributing and security

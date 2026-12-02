@@ -25,9 +25,13 @@ import {
 import { invoke } from "../lib/bridge";
 import { getHarnessReadiness } from "../lib/harnessReadiness";
 import {
+  getDispatcherRoutes,
   isResourceKind,
   NODE_BLUEPRINTS,
+  sanitizeRouteId,
   validateGraphBeforeRun,
+  type DispatcherRouteSpec,
+  type GraphValidationIssue,
   type LoorsFlowNode,
   type PortSpec,
   type CustomFieldDef,
@@ -54,6 +58,11 @@ const TEMPLATE_VARS = [
   "{{loop_ledger}}",
   "{{agent_output}}",
   "{{judge_reason}}",
+  "{{dispatch_route}}",
+  "{{dispatch_reason}}",
+  "{{email_from}}",
+  "{{email_subject}}",
+  "{{email_attachments}}",
   "{{item}}",
   "{{item_index}}",
   "{{iteration}}",
@@ -118,6 +127,7 @@ const TOOL_GROUPS: { titleEn: string; titleEs: string; tools: { id: string; labe
     titleEs: "Código y Archivos",
     tools: [
       { id: "read_file", label: "read_file" },
+      { id: "compare_documents", label: "compare_documents" },
       { id: "edit_file", label: "edit_file" },
       { id: "write_file", label: "write_file" },
       { id: "create_excel", label: "create_excel" },
@@ -692,12 +702,15 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
   const readsDocument = node.data.kind === "read_document";
   const typeLabel = getNodeLabel(node.data.kind, locale);
   const nodeTitle = node.data.title === blueprint.label ? typeLabel : node.data.title;
-  const requiresModel = node.data.kind === "agent" || node.data.kind === "llm_judge";
+  const requiresModel = node.data.kind === "agent" || node.data.kind === "llm_judge" || node.data.kind === "llm_dispatcher";
   const nodeEdges = edges.filter((edge) => edge.source === node.id || edge.target === node.id);
   const modelEdge = nodeEdges.find((edge) => edge.target === node.id && edge.targetHandle === "model_ref");
   const connectedModel = nodes.find((item) => item.id === modelEdge?.source);
   const nodeIssues = validateGraphBeforeRun(nodes, edges, locale).filter((issue) => issue.nodeId === node.id);
-  const fieldWarning = (field: "botToken" | "workspace" | "modelPath", english: string) => {
+  const fieldWarning = (
+    field: NonNullable<GraphValidationIssue["field"]>,
+    english: string
+  ) => {
     const issue = nodeIssues.find((item) => item.field === field);
     return issue && <small className="inspector-port-warning">{L(english, issue.message)}</small>;
   };
@@ -750,7 +763,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   {connections.map((edge) => {
                     const peer = nodes.find((item) => item.id === (incoming ? edge.source : edge.target));
                     if (!peer) return null;
-                    const peerPorts = incoming ? NODE_BLUEPRINTS[peer.data.kind].outputs : NODE_BLUEPRINTS[peer.data.kind].inputs;
+                    const peerPorts = incoming ? getVisibleNodePorts(peer.id, peer.data, edges).outputs : getVisibleNodePorts(peer.id, peer.data, edges).inputs;
                     const peerHandle = incoming ? edge.sourceHandle : edge.targetHandle;
                     const peerPort = peerHandle ? peerPorts.find((item) => item.id === peerHandle) : peerPorts[0];
                     return renderConnection(peer, edge.id, incoming, peerPort);
@@ -780,8 +793,8 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
   const outputs = visiblePorts.outputs.filter((port) => !consumers.includes(port));
   const hasBranches = outputs.length > 1 && !outputs.some((port) => port.kind === "exec");
   const branches = hasBranches && renderPorts(L("Branches", "Ramas"), "output", outputs);
-  const valuePort = blueprint.outputs.find((port) => port.id === executionResult?.value_port);
-  const selectedPort = blueprint.outputs.find((port) => port.id === executionResult?.out_port);
+  const valuePort = visiblePorts.outputs.find((port) => port.id === executionResult?.value_port);
+  const selectedPort = visiblePorts.outputs.find((port) => port.id === executionResult?.out_port);
   const addModel = () => {
     attachResourceToNode(node.id, "local_model");
     const state = useGraphStore.getState();
@@ -1037,6 +1050,11 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
           const tType = String(cfg.triggerType ?? "webhook");
           const port = Number(cfg.webhookPort ?? 14290);
           const mins = Number(cfg.intervalMinutes ?? 30);
+          const emailMode = String(cfg.emailMode ?? "webhook");
+          const emailPort = Number(cfg.emailWebhookPort ?? 14291);
+          const emailPollSecs = Number(cfg.emailPollSeconds ?? 60);
+          const concurrencyPolicy = String(cfg.concurrencyPolicy ?? "");
+          const maxConcurrent = Number(cfg.maxConcurrent ?? 2);
 
           return (
             <>
@@ -1049,8 +1067,10 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   }
                 >
                   <option value="webhook">{L("Local HTTP Webhook (POST /trigger)", "Webhook HTTP local (POST /trigger)")}</option>
-                  <option value="interval">{L("Periodic Schedule / Cron (every N minutes)", "Schedule / Cron periódico (cada N minutos)")}</option>
+                  <option value="cron">{L("Cron Schedule (e.g. 0 * * * * UTC)", "Cron embebido (ej. 0 * * * * UTC)")}</option>
+                  <option value="interval">{L("Periodic Interval (every N minutes)", "Intervalo periódico (cada N minutos)")}</option>
                   <option value="telegram">{L("Telegram Bot (receive messages)", "Telegram Bot (recibir mensajes)")}</option>
+                  <option value="email">{L("Email Inbound (IMAP, webhook or mailbox API)", "Email entrante (IMAP, webhook o API de buzón)")}</option>
                 </select>
               </label>
 
@@ -1070,13 +1090,63 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                       }
                     />
                   </label>
+                  <label className="field">
+                    <span>{L("Bearer Auth Token (min 32 chars)", "Token Bearer (mín. 32 caracteres)")}</span>
+                    <input
+                      type="password"
+                      placeholder="${LOORS_WEBHOOK_TOKEN}"
+                      value={String(cfg.webhookToken ?? "")}
+                      onChange={(e) =>
+                        updateNodeConfig(node.id, { webhookToken: e.target.value })
+                      }
+                    />
+                    {fieldWarning("webhookToken", "Enter a webhook Bearer token (min 32 chars) or ${LOORS_WEBHOOK_TOKEN}.")}
+                  </label>
                   <div className="hw-note">
-                    Endpoint: <code>http://127.0.0.1:{port}/trigger</code>
+                    Endpoint: <code>POST http://127.0.0.1:{port}/trigger</code>
                     <br />
                     {locale === "es" ? (
-                      <>Se activa automáticamente al pulsar <strong>Ejecutar</strong> en el arnés.</>
+                      <>Requiere cabecera <code>Authorization: Bearer &lt;token&gt;</code>. Se levanta con <strong>Ejecutar</strong> o con <code>loors-cli up</code>.</>
                     ) : (
-                      <>Activates automatically when you click <strong>Run</strong> on the harness.</>
+                      <>Requires <code>Authorization: Bearer &lt;token&gt;</code> header. Starts with <strong>Run</strong> or <code>loors-cli up</code>.</>
+                    )}
+                  </div>
+                </>
+              ) : tType === "cron" ? (
+                <>
+                  <label className="field">
+                    <span>{L("Cron expression (UTC)", "Expresión Cron (UTC)")}</span>
+                    <input
+                      type="text"
+                      placeholder="0 * * * *"
+                      value={String(cfg.cronExpr ?? "0 * * * *")}
+                      onChange={(e) =>
+                        updateNodeConfig(node.id, { cronExpr: e.target.value })
+                      }
+                    />
+                    {fieldWarning("cronExpr", "Enter a valid 5-field UTC cron expression (e.g. 0 * * * *) or @hourly.")}
+                  </label>
+                  <label className="check-inline">
+                    <input
+                      type="checkbox"
+                      checked={cfg.runOnStart === true}
+                      onChange={(e) =>
+                        updateNodeConfig(node.id, { runOnStart: e.target.checked })
+                      }
+                    />
+                    <span>{L("Also run immediately when service starts", "Ejecutar también una vez al arrancar el servicio")}</span>
+                  </label>
+                  <div className="hw-note">
+                    {locale === "es" ? (
+                      <>
+                        Formato 5 campos UTC (<code>min hora día mes día_semana</code>) o atajos <code>@hourly</code>, <code>@daily</code>, <code>@weekly</code>, <code>@monthly</code>.
+                        Ejemplo cada 4 h: <code>0 */4 * * *</code>.
+                      </>
+                    ) : (
+                      <>
+                        Standard 5-field UTC format (<code>min hour dom month dow</code>) or <code>@hourly</code>, <code>@daily</code>, <code>@weekly</code>, <code>@monthly</code>.
+                        Every 4 hours: <code>0 */4 * * *</code>.
+                      </>
                     )}
                   </div>
                 </>
@@ -1096,15 +1166,25 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                       }
                     />
                   </label>
+                  <label className="check-inline">
+                    <input
+                      type="checkbox"
+                      checked={cfg.runOnStart === true}
+                      onChange={(e) =>
+                        updateNodeConfig(node.id, { runOnStart: e.target.checked })
+                      }
+                    />
+                    <span>{L("Also run immediately when service starts", "Ejecutar también una vez al arrancar el servicio")}</span>
+                  </label>
                   <div className="hw-note">
                     {locale === "es" ? (
-                      <>Se activará automáticamente cada {mins} min al pulsar <strong>Ejecutar</strong> en el arnés.</>
+                      <>Se ejecutará automáticamente cada {mins} min con <strong>Ejecutar</strong> o <code>loors-cli up</code>.</>
                     ) : (
-                      <>Triggers automatically every {mins} min when you click <strong>Run</strong> on the harness.</>
+                      <>Triggers automatically every {mins} min with <strong>Run</strong> or <code>loors-cli up</code>.</>
                     )}
                   </div>
                 </>
-              ) : (
+              ) : tType === "telegram" ? (
                 <>
                   <label className="field">
                     <span>Bot Token (@BotFather)</span>
@@ -1119,10 +1199,10 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                     {fieldWarning("botToken", "Enter a Telegram bot token or reference a token variable.")}
                   </label>
                   <label className="field">
-                    <span>{L("Allowed Chat ID (optional)", "Chat ID permitido (opcional)")}</span>
+                    <span>{L("Allowed Chat ID(s) (required)", "Chat ID(s) permitidos (obligatorio)")}</span>
                     <input
                       type="text"
-                      placeholder={L("Empty = any chat (recommended to pin your ID)", "Vacío = cualquier chat (recomendado fijar tu ID)")}
+                      placeholder={L("e.g. 123456789 or ${TELEGRAM_CHAT_ID}", "Ej: 123456789 o ${TELEGRAM_CHAT_ID}")}
                       value={String(cfg.allowedChatId ?? "")}
                       onChange={(e) =>
                         updateNodeConfig(node.id, {
@@ -1130,17 +1210,212 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                         })
                       }
                     />
+                    {fieldWarning("allowedChatId", "Enter at least one allowed Telegram Chat ID.")}
                   </label>
                   <div className="hw-note">
                     {locale === "es" ? (
                       <>
-                        Usa long polling (<code>getUpdates</code>): no necesita IP pública ni abrir puertos.
-                        Al pulsar <strong>Ejecutar</strong> queda escuchando y cada mensaje dispara el arnés con su texto en <code>{"{{prompt}}"}</code>.
+                        Usa long polling (<code>getUpdates</code>) con offset persistido en disco: no necesita IP pública ni puertos abiertos.
+                        Acepta varios IDs separados por comas y variables <code>${"{ENV}"}</code>.
                       </>
                     ) : (
                       <>
-                        Uses long polling (<code>getUpdates</code>): no public IP or open ports needed.
-                        Click <strong>Run</strong> to start listening; each message triggers the harness with its text in <code>{"{{prompt}}"}</code>.
+                        Uses long polling (<code>getUpdates</code>) with persisted offset checkpoint: no public IP or open ports needed.
+                        Supports comma-separated IDs and <code>${"{ENV}"}</code> variables.
+                      </>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <label className="field">
+                    <span>{L("Email ingestion mode", "Modo de recepción de email")}</span>
+                    <select
+                      value={emailMode}
+                      onChange={(e) =>
+                        updateNodeConfig(node.id, { emailMode: e.target.value })
+                      }
+                    >
+                      <option value="webhook">{L("Inbound Webhook (POST /email)", "Webhook entrante (POST /email)")}</option>
+                      <option value="poll_api">{L("Poll Mailbox HTTPS JSON API", "Polling a API JSON HTTPS de buzón")}</option>
+                      <option value="imap">{L("IMAP Mailbox (native + attachments)", "Buzón IMAP (nativo + adjuntos)")}</option>
+                    </select>
+                  </label>
+
+                  {emailMode === "imap" ? (
+                    <>
+                      <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 8 }}>
+                        <label className="field">
+                          <span>{L("IMAP Host", "Servidor IMAP")}</span>
+                          <input
+                            type="text"
+                            placeholder="imap.gmail.com"
+                            value={String(cfg.imapHost ?? "")}
+                            onChange={(e) => updateNodeConfig(node.id, { imapHost: e.target.value })}
+                          />
+                          {fieldWarning("imapHost", "Enter the IMAP server host.")}
+                        </label>
+                        <label className="field">
+                          <span>{L("Port", "Puerto")}</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={65535}
+                            value={Number(cfg.imapPort ?? 993)}
+                            onChange={(e) => updateNodeConfig(node.id, { imapPort: Number(e.target.value) })}
+                          />
+                        </label>
+                      </div>
+                      <label className="check-inline">
+                        <input
+                          type="checkbox"
+                          checked={cfg.imapTls !== false}
+                          onChange={(e) => updateNodeConfig(node.id, { imapTls: e.target.checked })}
+                        />
+                        <span>{L("Use TLS (recommended, port 993)", "Usar TLS (recomendado, puerto 993)")}</span>
+                      </label>
+                      <label className="field">
+                        <span>{L("IMAP Username / Email", "Usuario / Email IMAP")}</span>
+                        <input
+                          type="text"
+                          placeholder="quejas@empresa.com"
+                          value={String(cfg.imapUser ?? "")}
+                          onChange={(e) => updateNodeConfig(node.id, { imapUser: e.target.value })}
+                        />
+                        {fieldWarning("imapUser", "Enter the IMAP username.")}
+                      </label>
+                      <label className="field">
+                        <span>{L("IMAP Password / App Password", "Contraseña IMAP / App Password")}</span>
+                        <input
+                          type="password"
+                          placeholder="${IMAP_PASSWORD}"
+                          value={String(cfg.imapPassword ?? "")}
+                          onChange={(e) => updateNodeConfig(node.id, { imapPassword: e.target.value })}
+                        />
+                        {fieldWarning("imapPassword", "Enter the IMAP password or ${ENV_VAR}.")}
+                      </label>
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                        <label className="field">
+                          <span>{L("Mailbox", "Carpeta")}</span>
+                          <input
+                            type="text"
+                            placeholder="INBOX"
+                            value={String(cfg.imapMailbox ?? "INBOX")}
+                            onChange={(e) => updateNodeConfig(node.id, { imapMailbox: e.target.value })}
+                          />
+                        </label>
+                        <label className="field">
+                          <span>{L("Poll (sec)", "Consulta (seg)")}</span>
+                          <input
+                            type="number"
+                            min={15}
+                            max={86400}
+                            value={emailPollSecs}
+                            onChange={(e) => updateNodeConfig(node.id, { emailPollSeconds: Math.max(15, Number(e.target.value)) })}
+                          />
+                        </label>
+                      </div>
+                      <label className="check-inline">
+                        <input
+                          type="checkbox"
+                          checked={cfg.imapMarkSeen === true}
+                          onChange={(e) => updateNodeConfig(node.id, { imapMarkSeen: e.target.checked })}
+                        />
+                        <span>{L("Mark fetched emails as read (Seen)", "Marcar correos leídos como vistos (Seen)")}</span>
+                      </label>
+                    </>
+                  ) : emailMode === "poll_api" ? (
+                    <>
+                      <label className="field">
+                        <span>{L("Mailbox JSON API URL (HTTPS)", "URL API JSON de buzón (HTTPS)")}</span>
+                        <input
+                          type="text"
+                          placeholder="https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$filter=isRead eq false"
+                          value={String(cfg.emailPollUrl ?? "")}
+                          onChange={(e) =>
+                            updateNodeConfig(node.id, { emailPollUrl: e.target.value })
+                          }
+                        />
+                        {fieldWarning("emailPollUrl", "Enter the HTTPS mailbox JSON API URL.")}
+                      </label>
+                      <label className="field">
+                        <span>{L("Bearer Token (optional)", "Token Bearer (opcional)")}</span>
+                        <input
+                          type="password"
+                          placeholder="${EMAIL_API_TOKEN}"
+                          value={String(cfg.emailPollToken ?? "")}
+                          onChange={(e) =>
+                            updateNodeConfig(node.id, { emailPollToken: e.target.value })
+                          }
+                        />
+                      </label>
+                      <label className="field">
+                        <span>{L("Poll interval (seconds)", "Intervalo de consulta (segundos)")}</span>
+                        <input
+                          type="number"
+                          min={15}
+                          max={86400}
+                          value={emailPollSecs}
+                          onChange={(e) =>
+                            updateNodeConfig(node.id, {
+                              emailPollSeconds: Math.max(15, Number(e.target.value)),
+                            })
+                          }
+                        />
+                      </label>
+                    </>
+                  ) : (
+                    <>
+                      <label className="field">
+                        <span>{L("Local HTTP port (127.0.0.1)", "Puerto HTTP local (127.0.0.1)")}</span>
+                        <input
+                          type="number"
+                          min={1024}
+                          max={65535}
+                          value={emailPort}
+                          onChange={(e) =>
+                            updateNodeConfig(node.id, {
+                              emailWebhookPort: Number(e.target.value),
+                            })
+                          }
+                        />
+                      </label>
+                      <label className="field">
+                        <span>{L("Bearer Auth Token (min 32 chars)", "Token Bearer (mín. 32 caracteres)")}</span>
+                        <input
+                          type="password"
+                          placeholder="${LOORS_EMAIL_TOKEN}"
+                          value={String(cfg.emailAuthToken ?? "")}
+                          onChange={(e) =>
+                            updateNodeConfig(node.id, { emailAuthToken: e.target.value })
+                          }
+                        />
+                        {fieldWarning("emailAuthToken", "Enter an email webhook Bearer token (min 32 chars) or ${LOORS_EMAIL_TOKEN}.")}
+                      </label>
+                    </>
+                  )}
+
+                  <label className="field">
+                    <span>{L("Allowed senders / domains (optional)", "Remitentes o dominios permitidos (opcional)")}</span>
+                    <input
+                      type="text"
+                      placeholder="@company.com, ops@partner.org"
+                      value={String(cfg.emailAllowedSenders ?? "")}
+                      onChange={(e) =>
+                        updateNodeConfig(node.id, { emailAllowedSenders: e.target.value })
+                      }
+                    />
+                  </label>
+                  <div className="hw-note">
+                    {emailMode === "imap" ? L("Checks the configured IMAP mailbox.", "Consulta la carpeta IMAP configurada.") : emailMode === "poll_api" ? (
+                      locale === "es" ? (
+                        <>Deduplica automáticamente por <code>message_id</code>/<code>id</code> (compatible con Microsoft Graph, proxies Gmail/IMAP-a-JSON y APIs corporativas).</>
+                      ) : (
+                        <>Automatically deduplicates by <code>message_id</code>/<code>id</code> (compatible with Microsoft Graph, Gmail/IMAP-to-JSON bridges, and custom mailbox APIs).</>
+                      )
+                    ) : (
+                      <>
+                        Endpoint: <code>POST http://127.0.0.1:{emailPort}/email</code> (JSON <code>from</code>, <code>subject</code>, <code>text</code>/<code>body</code>)
                       </>
                     )}
                   </div>
@@ -1148,9 +1423,10 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
               )}
 
               <label className="field">
-                <span>{L("Default Payload / Prompt", "Payload / Prompt por defecto")}</span>
+                <span>{L("Default Payload / Prompt Template", "Plantilla de Prompt / Payload")}</span>
                 <textarea
                   rows={3}
+                  placeholder={L("Use {{payload}} to place incoming webhook, Telegram, or email content", "Usa {{payload}} para insertar el contenido recibido del webhook, Telegram o email")}
                   value={String(cfg.payloadTemplate ?? "")}
                   onChange={(e) =>
                     updateNodeConfig(node.id, {
@@ -1159,6 +1435,47 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   }
                 />
               </label>
+
+              <details className="inspector-disclosure">
+                <summary>{L("Service concurrency & CLI", "Concurrencia del servicio y CLI")}</summary>
+                <label className="field">
+                  <span>{L("Concurrency policy", "Política de concurrencia")}</span>
+                  <select
+                    value={concurrencyPolicy}
+                    onChange={(e) =>
+                      updateNodeConfig(node.id, { concurrencyPolicy: e.target.value })
+                    }
+                  >
+                    <option value="">{L("Automatic (skip for cron/interval, queue for events)", "Automática (skip para cron/interval, queue para eventos)")}</option>
+                    <option value="skip">{L("Skip if already running", "Omitir (skip) si ya está corriendo")}</option>
+                    <option value="queue">{L("Queue incoming events (FIFO)", "Encolar eventos (queue FIFO)")}</option>
+                    <option value="parallel">{L("Parallel (up to N concurrent runs)", "Paralelo (hasta N ejecuciones simultáneas)")}</option>
+                  </select>
+                </label>
+                {concurrencyPolicy === "parallel" && (
+                  <label className="field">
+                    <span>{L("Max concurrent runs", "Máx. ejecuciones simultáneas")}</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={32}
+                      value={maxConcurrent}
+                      onChange={(e) =>
+                        updateNodeConfig(node.id, {
+                          maxConcurrent: Math.max(1, Math.min(32, Number(e.target.value))),
+                        })
+                      }
+                    />
+                  </label>
+                )}
+                <div className="hw-note">
+                  {locale === "es" ? (
+                    <>Lanza este arnés como servicio independiente con <code>loors-cli up mi-arnes.loors.json</code> o varios juntos con <code>loors-cli daemon --dir ./arneses</code>.</>
+                  ) : (
+                    <>Run this harness as a standalone service with <code>loors-cli up harness.loors.json</code> or multiple together via <code>loors-cli daemon --dir ./harnesses</code>.</>
+                  )}
+                </div>
+              </details>
             </>
           );
         })()}
@@ -1777,16 +2094,48 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
         )}
 
         {node.data.kind === "human_gate" && (
-          <label className="field">
-            <span>{L("Message for human reviewer", "Mensaje para el revisor humano")}</span>
-            <textarea
-              rows={3}
-              value={String(cfg.message ?? "")}
-              onChange={(e) =>
-                updateNodeConfig(node.id, { message: e.target.value })
-              }
-            />
-          </label>
+          <>
+            <label className="field">
+              <span>{L("Message for human reviewer", "Mensaje para el revisor humano")}</span>
+              <textarea
+                rows={3}
+                value={String(cfg.message ?? "")}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { message: e.target.value })
+                }
+              />
+            </label>
+            <label className="field">
+              <span>{L("Content to preview (empty = Git diff or agent output)", "Contenido a previsualizar (vacío = Git diff o salida del agente)")}</span>
+              <textarea
+                rows={3}
+                placeholder="{{agent_output}}"
+                value={String(cfg.previewTemplate ?? "")}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { previewTemplate: e.target.value })
+                }
+              />
+              <VarInserter
+                onInsert={(tok) =>
+                  updateNodeConfig(node.id, {
+                    previewTemplate: `${String(cfg.previewTemplate ?? "")}\n${tok}`.trim(),
+                  })
+                }
+              />
+            </label>
+            <label className="field">
+              <span>{L("Expiration timeout in minutes (0 = no timeout)", "Caducidad en minutos (0 = sin límite de tiempo)")}</span>
+              <input
+                type="number"
+                min={0}
+                max={10080}
+                value={Number(cfg.timeoutMinutes ?? 0)}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { timeoutMinutes: Math.max(0, Number(e.target.value)) })
+                }
+              />
+            </label>
+          </>
         )}
 
         {node.data.kind === "knowledge_rag" && (
@@ -1794,15 +2143,63 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
             <label className="field">
               <span>{L("Knowledge mode", "Modo de conocimiento")}</span>
               <select
-                value={String(cfg.mode ?? "hybrid")}
+                value={cfg.mode === "semantic" ? "rag" : String(cfg.mode ?? "hybrid")}
                 onChange={(e) =>
                   updateNodeConfig(node.id, { mode: e.target.value })
                 }
               >
-                <option value="hybrid">{L("Hybrid — Knowledge Tree + BM25 RAG", "Híbrido — Árbol de Conocimiento + RAG BM25")}</option>
+                <option value="hybrid">{L("Hybrid — Knowledge Tree + BM25 / Vector RRF", "Híbrido — Árbol + RAG BM25 / Vectorial RRF")}</option>
                 <option value="tree">{L("Knowledge Tree only (compact Repo Map)", "Solo Árbol de Conocimiento (Repo Map compacto)")}</option>
-                <option value="rag">{L("BM25 RAG only (Top-K relevant chunks)", "Solo RAG BM25 (Top-K fragmentos relevantes)")}</option>
+                <option value="rag">{L("Relevant excerpts only (optional embeddings)", "Solo fragmentos relevantes (embeddings opcionales)")}</option>
               </select>
+            </label>
+            <label className="field">
+              <span>{L("Embedding model (optional, for dense vector RRF)", "Modelo de Embeddings (opcional, para vectores densos)")}</span>
+              <select
+                value={String(cfg.embeddingModel ?? "")}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { embeddingModel: e.target.value })
+                }
+              >
+                <option value="">{L("None — Local BM25 + Fuzzy N-Gram (zero setup)", "Ninguno — BM25 + N-Gramas local (sin modelo extra)")}</option>
+                {cloudProviders
+                  .filter((p) => p.enabled && p.kind !== "anthropic" && p.models.length > 0)
+                  .map((p) => (
+                    <optgroup key={p.id} label={`API · ${p.name}`}>
+                      {p.models.map((mid) => {
+                        const uri = `cloud::${p.id}::${mid}`;
+                        return (
+                          <option key={uri} value={uri}>
+                            {mid} ({p.name.split(" ")[0]})
+                          </option>
+                        );
+                      })}
+                    </optgroup>
+                  ))}
+                {(scannedModels ?? []).map((m) => (
+                  <option key={m.path} value={m.path}>
+                    {m.name} ({(m.size_mb / 1024).toFixed(1)} GB)
+                  </option>
+                ))}
+                {String(cfg.embeddingModel ?? "").trim() &&
+                  !(scannedModels ?? []).some((m) => m.path === String(cfg.embeddingModel ?? "")) &&
+                  !cloudProviders.some((p) =>
+                    p.enabled && p.models.some((mid) => `cloud::${p.id}::${mid}` === String(cfg.embeddingModel ?? ""))
+                  ) && (
+                    <option value={String(cfg.embeddingModel ?? "")}>
+                      {String(cfg.embeddingModel ?? "")}
+                    </option>
+                  )}
+              </select>
+              <input
+                type="text"
+                style={{ marginTop: 4 }}
+                placeholder={L("Or type embedding ID: cloud::openai::text-embedding-3-small", "O escribe ID directo: cloud::openai::text-embedding-3-small")}
+                value={String(cfg.embeddingModel ?? "")}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { embeddingModel: e.target.value })
+                }
+              />
             </label>
             <label className="field">
               <span>{L("Subfolder to index (optional)", "Subcarpeta a indexar (opcional)")}</span>
@@ -2011,6 +2408,411 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
             </details>
           </>
         )}
+
+        {node.data.kind === "llm_dispatcher" && (() => {
+          const routes = getDispatcherRoutes(cfg);
+          const updateRoutes = (next: DispatcherRouteSpec[]) =>
+            updateNodeConfig(node.id, { routes: next });
+          return (
+            <>
+              <label className="field">
+                <span>{L("Classification instructions", "Instrucciones de clasificación")}</span>
+                <textarea
+                  rows={3}
+                  value={String(cfg.instructions ?? "")}
+                  onChange={(e) => updateNodeConfig(node.id, { instructions: e.target.value })}
+                />
+              </label>
+
+              <div className="swarm-worker-section-head">
+                <h3>{L("Output routes", "Rutas de salida")} <span>{routes.length}</span></h3>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => {
+                    let idx = routes.length + 1;
+                    while (routes.some((r) => r.id === `route_${idx}`)) idx += 1;
+                    updateRoutes([
+                      ...routes,
+                      { id: `route_${idx}`, label: `Ruta ${idx}`, description: "" },
+                    ]);
+                  }}
+                >
+                  <Plus size={13} /> {L("Add route", "Añadir ruta")}
+                </button>
+              </div>
+
+              {routes.map((route, index) => (
+                <div key={`${route.id}-${index}`} className="swarm-worker-card" style={{ padding: 10 }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 6, alignItems: "end" }}>
+                    <label className="field">
+                      <span>{L("Port ID", "ID Puerto")}</span>
+                      <input
+                        type="text"
+                        defaultValue={route.id}
+                        onBlur={(e) => {
+                          const nextId = sanitizeRouteId(e.target.value, route.id);
+                          if (nextId === route.id || routes.some((r) => r.id === nextId)) {
+                            e.target.value = route.id;
+                            return;
+                          }
+                          updateNodeConfig(node.id, { routes: routes.map((r, i) => i === index ? { ...r, id: nextId } : r) }, { from: route.id, to: nextId });
+                        }}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>{L("Label", "Etiqueta")}</span>
+                      <input
+                        type="text"
+                        value={route.label}
+                        onChange={(e) =>
+                          updateRoutes(routes.map((r, i) => (i === index ? { ...r, label: e.target.value } : r)))
+                        }
+                      />
+                    </label>
+                    {routes.length > 1 && (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{ padding: "6px 8px" }}
+                        title={L("Remove route", "Eliminar ruta")}
+                        onClick={() => updateRoutes(routes.filter((_, i) => i !== index))}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    )}
+                  </div>
+                  <label className="field" style={{ marginTop: 6 }}>
+                    <span>{L("When to pick this route", "Criterio para elegir esta ruta")}</span>
+                    <textarea
+                      rows={2}
+                      placeholder={L("e.g. Billing complaints, refunds, invoices", "Ej: Quejas de facturación, cobros o reembolsos")}
+                      value={route.description}
+                      onChange={(e) =>
+                        updateRoutes(routes.map((r, i) => (i === index ? { ...r, description: e.target.value } : r)))
+                      }
+                    />
+                  </label>
+                </div>
+              ))}
+
+              {branches}
+
+              <details key={node.id} className="inspector-disclosure">
+                <summary>{L("Advanced settings", "Ajustes avanzados")}</summary>
+                <div className="inspector-advanced-fields">
+                  <label className="field">
+                    <span>{locale === "es" ? "Thinking / Esfuerzo" : "Thinking / Reasoning Effort"}</span>
+                    <select
+                      value={String(cfg.reasoningEffort ?? "low")}
+                      onChange={(e) => updateNodeConfig(node.id, { reasoningEffort: e.target.value })}
+                    >
+                      <option value="off">{locale === "es" ? "Off (sin thinking, rápido)" : "Off (no thinking, fast)"}</option>
+                      <option value="low">{locale === "es" ? "Bajo (Low · recomendado)" : "Low (recommended)"}</option>
+                      <option value="medium">{locale === "es" ? "Medio (Medium)" : "Medium"}</option>
+                      <option value="high">{locale === "es" ? "Alto (High)" : "High"}</option>
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>{L("Input context template", "Contexto enviado al Dispatcher")}</span>
+                    <textarea
+                      rows={3}
+                      value={String(cfg.inputTemplate ?? "{{current_prompt}}")}
+                      onChange={(e) => updateNodeConfig(node.id, { inputTemplate: e.target.value })}
+                    />
+                    <VarInserter
+                      onInsert={(tok) =>
+                        updateNodeConfig(node.id, {
+                          inputTemplate: `${String(cfg.inputTemplate ?? "")}\n${tok}`.trim(),
+                        })
+                      }
+                    />
+                  </label>
+                </div>
+              </details>
+            </>
+          );
+        })()}
+
+        {node.data.kind === "email" && (() => {
+          const action = String(cfg.action ?? "send");
+          return (
+            <>
+              <label className="field">
+                <span>{L("Email action", "Acción de correo")}</span>
+                <select
+                  value={action}
+                  onChange={(e) => updateNodeConfig(node.id, { action: e.target.value })}
+                >
+                  <option value="fetch">{L("Fetch incoming emails + attachments (IMAP)", "Leer correos + adjuntos (IMAP)")}</option>
+                  <option value="send">{L("Send email (SMTP)", "Enviar correo (SMTP)")}</option>
+                  <option value="draft">{L("Save draft (IMAP Drafts / .eml)", "Guardar borrador (IMAP Drafts / .eml)")}</option>
+                </select>
+              </label>
+
+              {(action === "fetch" || action === "draft") && (
+                <>
+                  <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 8 }}>
+                    <label className="field">
+                      <span>{action === "draft" ? L("IMAP Host (optional if .eml only)", "Servidor IMAP (opcional si solo .eml)") : L("IMAP Host", "Servidor IMAP")}</span>
+                      <input
+                        type="text"
+                        placeholder="imap.gmail.com"
+                        value={String(cfg.imapHost ?? "")}
+                        onChange={(e) => updateNodeConfig(node.id, { imapHost: e.target.value })}
+                      />
+                      {fieldWarning("imapHost", "Enter IMAP host or .eml path.")}
+                    </label>
+                    <label className="field">
+                      <span>{L("Port", "Puerto")}</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={65535}
+                        value={Number(cfg.imapPort ?? 993)}
+                        onChange={(e) => updateNodeConfig(node.id, { imapPort: Number(e.target.value) })}
+                      />
+                    </label>
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                    <label className="field">
+                      <span>{L("IMAP User", "Usuario IMAP")}</span>
+                      <input
+                        type="text"
+                        placeholder="buzon@empresa.com"
+                        value={String(cfg.imapUser ?? "")}
+                        onChange={(e) => updateNodeConfig(node.id, { imapUser: e.target.value })}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>{L("IMAP Password", "Contraseña IMAP")}</span>
+                      <input
+                        type="password"
+                        placeholder="${IMAP_PASSWORD}"
+                        value={String(cfg.imapPassword ?? "")}
+                        onChange={(e) => updateNodeConfig(node.id, { imapPassword: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                  <label className="check-inline">
+                    <input
+                      type="checkbox"
+                      checked={cfg.imapTls !== false}
+                      onChange={(e) => updateNodeConfig(node.id, { imapTls: e.target.checked })}
+                    />
+                    <span>{L("Use IMAP TLS", "Usar TLS en IMAP")}</span>
+                  </label>
+                </>
+              )}
+
+              {action === "fetch" && (
+                <>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
+                    <label className="field">
+                      <span>{L("Mailbox", "Carpeta")}</span>
+                      <input
+                        type="text"
+                        value={String(cfg.mailbox ?? "INBOX")}
+                        onChange={(e) => updateNodeConfig(node.id, { mailbox: e.target.value })}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>{L("Search", "Filtro")}</span>
+                      <input
+                        type="text"
+                        value={String(cfg.searchQuery ?? "UNSEEN")}
+                        onChange={(e) => updateNodeConfig(node.id, { searchQuery: e.target.value })}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>{L("Max", "Máx.")}</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={50}
+                        value={Number(cfg.maxMessages ?? 10)}
+                        onChange={(e) => updateNodeConfig(node.id, { maxMessages: Math.max(1, Number(e.target.value)) })}
+                      />
+                    </label>
+                  </div>
+                  <label className="check-inline">
+                    <input
+                      type="checkbox"
+                      checked={cfg.markSeen === true}
+                      onChange={(e) => updateNodeConfig(node.id, { markSeen: e.target.checked })}
+                    />
+                    <span>{L("Mark fetched emails as read", "Marcar correos leídos como vistos")}</span>
+                  </label>
+                  <div className="hw-note">
+                    {L(
+                      "Saves attachments to .loors/email/ and exposes JSON messages in {{email_output}} plus {{email_from}}, {{email_subject}}, {{email_message_id}}, {{email_attachments}}.",
+                      "Guarda adjuntos en .loors/email/ y expone los mensajes JSON en {{email_output}}, además de {{email_from}}, {{email_subject}}, {{email_message_id}} y {{email_attachments}}."
+                    )}
+                  </div>
+                </>
+              )}
+
+              {action === "send" && (
+                <>
+                  <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 8 }}>
+                    <label className="field">
+                      <span>{L("SMTP Host", "Servidor SMTP")}</span>
+                      <input
+                        type="text"
+                        placeholder="smtp.gmail.com"
+                        value={String(cfg.smtpHost ?? "")}
+                        onChange={(e) => updateNodeConfig(node.id, { smtpHost: e.target.value })}
+                      />
+                      {fieldWarning("smtpHost", "Enter the SMTP server host.")}
+                    </label>
+                    <label className="field">
+                      <span>{L("Port", "Puerto")}</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={65535}
+                        value={Number(cfg.smtpPort ?? 587)}
+                        onChange={(e) => updateNodeConfig(node.id, { smtpPort: Number(e.target.value) })}
+                      />
+                    </label>
+                  </div>
+                  <label className="field">
+                    <span>{L("SMTP TLS Mode", "Modo TLS SMTP")}</span>
+                    <select
+                      value={String(cfg.smtpTlsMode ?? "starttls")}
+                      onChange={(e) => updateNodeConfig(node.id, { smtpTlsMode: e.target.value })}
+                    >
+                      <option value="starttls">STARTTLS (puerto 587)</option>
+                      <option value="implicit">TLS implícito (puerto 465)</option>
+                      <option value="none">{L("Plain (localhost only)", "Sin TLS (solo localhost)")}</option>
+                    </select>
+                  </label>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                    <label className="field">
+                      <span>{L("SMTP User", "Usuario SMTP")}</span>
+                      <input
+                        type="text"
+                        placeholder="rrhh@empresa.com"
+                        value={String(cfg.smtpUser ?? "")}
+                        onChange={(e) => updateNodeConfig(node.id, { smtpUser: e.target.value })}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>{L("SMTP Password", "Contraseña SMTP")}</span>
+                      <input
+                        type="password"
+                        placeholder="${SMTP_PASSWORD}"
+                        value={String(cfg.smtpPassword ?? "")}
+                        onChange={(e) => updateNodeConfig(node.id, { smtpPassword: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                </>
+              )}
+
+              {action === "draft" && (
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                  <label className="field">
+                    <span>{L("IMAP Drafts Folder", "Carpeta Drafts IMAP")}</span>
+                    <input
+                      type="text"
+                      placeholder="Drafts"
+                      value={String(cfg.draftsMailbox ?? "Drafts")}
+                      onChange={(e) => updateNodeConfig(node.id, { draftsMailbox: e.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>{L("Local .eml backup path", "Ruta .eml local (opcional)")}</span>
+                    <input
+                      type="text"
+                      placeholder=".loors/drafts/draft-{{run_id}}.eml"
+                      value={String(cfg.emlPath ?? "")}
+                      onChange={(e) => updateNodeConfig(node.id, { emlPath: e.target.value })}
+                    />
+                  </label>
+                </div>
+              )}
+
+              {(action === "send" || action === "draft") && (
+                <>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                    <label className="field">
+                      <span>{L("From", "Remitente (From)")}</span>
+                      <input
+                        type="text"
+                        placeholder="soporte@empresa.com"
+                        value={String(cfg.from ?? "")}
+                        onChange={(e) => updateNodeConfig(node.id, { from: e.target.value })}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>{L("To (comma-separated)", "Para (To, comas)")}</span>
+                      <input
+                        type="text"
+                        placeholder="{{email_from}}"
+                        value={String(cfg.to ?? "")}
+                        onChange={(e) => updateNodeConfig(node.id, { to: e.target.value })}
+                      />
+                      {fieldWarning("emailTo", "Enter at least one recipient.")}
+                    </label>
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                    <label className="field">
+                      <span>{L("Subject", "Asunto")}</span>
+                      <input
+                        type="text"
+                        placeholder="Re: {{email_subject}}"
+                        value={String(cfg.subject ?? "")}
+                        onChange={(e) => updateNodeConfig(node.id, { subject: e.target.value })}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>{L("In-Reply-To (optional)", "In-Reply-To (hilo, opcional)")}</span>
+                      <input
+                        type="text"
+                        placeholder="{{email_message_id}}"
+                        value={String(cfg.inReplyTo ?? "")}
+                        onChange={(e) => updateNodeConfig(node.id, { inReplyTo: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                  <label className="field">
+                    <span>{L("Body template", "Cuerpo del mensaje")}</span>
+                    <textarea
+                      rows={4}
+                      value={String(cfg.bodyTemplate ?? "{{agent_output}}")}
+                      onChange={(e) => updateNodeConfig(node.id, { bodyTemplate: e.target.value })}
+                    />
+                    <VarInserter
+                      onInsert={(v) =>
+                        updateNodeConfig(node.id, {
+                          bodyTemplate: `${String(cfg.bodyTemplate ?? "")}${v}`,
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="field">
+                    <span>{L("Attachments (paths or JSON array, optional)", "Adjuntos (rutas o array JSON, opcional)")}</span>
+                    <input
+                      type="text"
+                      placeholder="{{node:pdf}}"
+                      value={String(cfg.attachmentsTemplate ?? "")}
+                      onChange={(e) => updateNodeConfig(node.id, { attachmentsTemplate: e.target.value })}
+                    />
+                  </label>
+                  <label className="check-inline">
+                    <input
+                      type="checkbox"
+                      checked={cfg.html === true}
+                      onChange={(e) => updateNodeConfig(node.id, { html: e.target.checked })}
+                    />
+                    <span>{L("Send as HTML", "Enviar como HTML")}</span>
+                  </label>
+                </>
+              )}
+            </>
+          );
+        })()}
 
         {node.data.kind === "http_request" && (
           <>
@@ -2725,7 +3527,35 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 onChange={(e) => updateNodeConfig(node.id, { path: e.target.value })}
               />
             </label>
-            {readsDocument && <VarInserter onInsert={(path) => updateNodeConfig(node.id, { path })} />}
+            {readsDocument && (
+              <>
+                <VarInserter onInsert={(path) => updateNodeConfig(node.id, { path })} />
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                  <label className="field">
+                    <span>{L("Start page (0 = all)", "Página inicial (0 = todas)")}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={Number(cfg.startPage ?? 0)}
+                      onChange={(e) =>
+                        updateNodeConfig(node.id, { startPage: Math.max(0, Number(e.target.value)) })
+                      }
+                    />
+                  </label>
+                  <label className="field">
+                    <span>{L("End page (0 = end)", "Página final (0 = fin)")}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={Number(cfg.endPage ?? 0)}
+                      onChange={(e) =>
+                        updateNodeConfig(node.id, { endPage: Math.max(0, Number(e.target.value)) })
+                      }
+                    />
+                  </label>
+                </div>
+              </>
+            )}
             {createsDocument && (
               <>
                 <label className="field">
@@ -2760,6 +3590,51 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 />
               </label>
             )}
+          </>
+        )}
+
+        {node.data.kind === "compare_documents" && (
+          <>
+            <label className="field">
+              <span>{L("Base document (A)", "Documento base (A)")}</span>
+              <input
+                type="text"
+                placeholder="contratos/v1.docx"
+                value={String(cfg.pathA ?? "")}
+                onChange={(e) => updateNodeConfig(node.id, { pathA: e.target.value })}
+              />
+              <VarInserter onInsert={(pathA) => updateNodeConfig(node.id, { pathA })} />
+            </label>
+            <label className="field">
+              <span>{L("Revised document (B)", "Documento revisado (B)")}</span>
+              <input
+                type="text"
+                placeholder="contratos/v2.docx"
+                value={String(cfg.pathB ?? "")}
+                onChange={(e) => updateNodeConfig(node.id, { pathB: e.target.value })}
+              />
+              <VarInserter onInsert={(pathB) => updateNodeConfig(node.id, { pathB })} />
+            </label>
+            <label className="field">
+              <span>{L("Context lines around changes", "Líneas de contexto alrededor de cambios")}</span>
+              <input
+                type="number"
+                min={1}
+                max={10}
+                value={Number(cfg.contextLines ?? 3)}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, {
+                    contextLines: Math.min(10, Math.max(1, Number(e.target.value) || 3)),
+                  })
+                }
+              />
+            </label>
+            <div className="hw-note">
+              {L(
+                `Outputs a multi-hunk redline diff with page & clause headers to {{node:${node.id}}}.`,
+                `Genera un diff redline multi-bloque con páginas y cláusulas en {{node:${node.id}}}.`
+              )}
+            </div>
           </>
         )}
 
@@ -2878,7 +3753,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
           </label>
         )}
         {renderPorts(L("Used by", "Usado por"), "output", consumers)}
-        {hasBranches && node.data.kind !== "llm_judge" && node.data.kind !== "condition" && branches}
+        {hasBranches && node.data.kind !== "llm_judge" && node.data.kind !== "llm_dispatcher" && node.data.kind !== "condition" && branches}
         {renderPorts(L("Inputs", "Entradas"), "input", flowInputs)}
         {!hasBranches && renderPorts(L("Outputs", "Salidas"), "output", outputs)}
         {executionResult && (

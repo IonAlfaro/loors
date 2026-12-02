@@ -282,6 +282,9 @@ pub fn default_providers() -> Vec<CloudProviderConfig> {
 }
 
 fn providers_config_path() -> PathBuf {
+    if let Some(custom) = std::env::var_os("LOORS_DATA_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(custom).join("providers.json");
+    }
     dirs::data_local_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("loors")
@@ -821,15 +824,46 @@ fn validate_provider_url(raw: &str) -> Result<bool, String> {
     Ok(is_loopback_provider(&parsed_provider_url(raw)?))
 }
 
+fn default_provider_env_var(provider_id: &str) -> Option<&'static str> {
+    match provider_id {
+        "openai" => Some("OPENAI_API_KEY"),
+        "anthropic" => Some("ANTHROPIC_API_KEY"),
+        "gemini" => Some("GEMINI_API_KEY"),
+        "github" => Some("GITHUB_TOKEN"),
+        "openrouter" => Some("OPENROUTER_API_KEY"),
+        "deepseek" => Some("DEEPSEEK_API_KEY"),
+        "qwen" => Some("DASHSCOPE_API_KEY"),
+        "mistral" => Some("MISTRAL_API_KEY"),
+        "xai" => Some("XAI_API_KEY"),
+        "groq" => Some("GROQ_API_KEY"),
+        "moonshot" => Some("MOONSHOT_API_KEY"),
+        "together" => Some("TOGETHER_API_KEY"),
+        "fireworks" => Some("FIREWORKS_API_KEY"),
+        "cerebras" => Some("CEREBRAS_API_KEY"),
+        _ => None,
+    }
+}
+
 async fn provider_api_key(provider: &CloudProviderConfig) -> Result<String, String> {
     let provider = provider.clone();
+    let has_configured = !provider.api_key.trim().is_empty()
+        || provider.api_key_is_ref
+        || !provider.api_key_store.trim().is_empty();
     let key = tokio::task::spawn_blocking({
         let provider = provider.clone();
         move || resolve_provider_api_key(&provider)
     }).await.map_err(|_| "Credential worker failed")??;
-    if key.trim().is_empty() && (!provider.api_key.trim().is_empty()
-        || provider.api_key_is_ref || !provider.api_key_store.trim().is_empty()) {
+    if key.trim().is_empty() && has_configured {
         return Err("Configured provider credential is unavailable".into());
+    }
+    if key.trim().is_empty() && !has_configured {
+        if let Some(env_name) = default_provider_env_var(&provider.id) {
+            if let Ok(env_key) = std::env::var(env_name) {
+                if !env_key.trim().is_empty() {
+                    return Ok(env_key.trim().to_string());
+                }
+            }
+        }
     }
     Ok(key)
 }
@@ -971,6 +1005,70 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
     Ok(ids)
 }
 
+pub async fn embed_texts_cloud(model_spec: &str, inputs: &[String]) -> Result<Vec<Vec<f32>>, String> {
+    if inputs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (provider_id, model_id) = parse_cloud_model(model_spec)
+        .ok_or_else(|| format!("Identificador de modelo de embeddings inválido: '{model_spec}'"))?;
+
+    let providers = load_cloud_providers();
+    let provider = providers
+        .into_iter()
+        .find(|p| p.id == provider_id)
+        .ok_or_else(|| {
+            format!("Proveedor '{provider_id}' no encontrado. Configúralo en Modelos -> APIs / Cloud.")
+        })?;
+
+    if provider.kind == "anthropic" {
+        return Err("Anthropic no expone un endpoint /embeddings; usa OpenAI, Gemini, Mistral, Ollama, LM Studio u otro proveedor compatible.".into());
+    }
+
+    let base_url = provider.base_url.trim().trim_end_matches('/').to_string();
+    if base_url.is_empty() {
+        return Err(format!("El proveedor '{}' no tiene Base URL configurada.", provider.name));
+    }
+    let parsed_base = parsed_provider_url(&base_url)?;
+    let api_key = provider_api_key(&provider).await?;
+    let is_local_url = is_loopback_provider(&parsed_base);
+    if api_key.is_empty() && !is_local_url {
+        return Err(format!("Falta la API Key para '{}'. Configúrala en Modelos -> APIs / Cloud.", provider.name));
+    }
+
+    let url = if base_url.ends_with("/embeddings") {
+        base_url.clone()
+    } else {
+        format!("{base_url}/embeddings")
+    };
+    let client = provider_client(&base_url)?
+        .timeout(std::time::Duration::from_secs(45))
+        .build()
+        .map_err(|e| format!("Error creando cliente HTTP de embeddings: {e}"))?;
+
+    let mut out = Vec::with_capacity(inputs.len());
+    for batch in inputs.chunks(64) {
+        let mut req = client.post(&url).json(&json!({
+            "model": model_id,
+            "input": batch,
+        }));
+        if !api_key.is_empty() {
+            req = req.bearer_auth(&api_key);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("Error conectando con embeddings de '{}': {e}", provider.name))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            return Err(format!("Proveedor '{}' devolvió HTTP {status} en /embeddings.", provider.name));
+        }
+        let val = bounded_provider_json(resp, 32 * 1024 * 1024).await?;
+        out.extend(super::embeddings::parse_embedding_response(&val, batch.len())?);
+    }
+
+    Ok(out)
+}
+
 pub async fn chat_stream_cloud<F>(
     model_path: &str,
     request: ChatRequest,
@@ -1109,6 +1207,8 @@ where
     let mut generated_bytes = 0usize;
     let mut received_bytes = 0usize;
     let mut finish_reason: Option<String> = None;
+    let mut prompt_tokens: Option<u64> = None;
+    let mut completion_tokens: Option<u64> = None;
     let mut tool_calls_map: BTreeMap<usize, ToolCall> = BTreeMap::new();
 
     let mut received_done = false;
@@ -1134,6 +1234,13 @@ where
             let parsed = serde_json::from_str::<Value>(data).map_err(|_| "Invalid JSON in cloud SSE event")?;
             if parsed.get("error").is_some_and(|e| !e.is_null()) {
                 return Err("Cloud provider returned a streaming error".into());
+            }
+            if let Some(usage) = parsed.get("usage") {
+                prompt_tokens = usage.get("prompt_tokens").and_then(Value::as_u64).or(prompt_tokens);
+                completion_tokens = usage
+                    .get("completion_tokens")
+                    .and_then(Value::as_u64)
+                    .or(completion_tokens);
             }
             let Some(choice) = parsed
                 .get("choices")
@@ -1218,8 +1325,16 @@ where
         return Err("Cloud stream returned incomplete tool calls".into());
     }
     validate_completed_tool_calls(&tool_calls_map)?;
+    let is_local_endpoint = reqwest::Url::parse(base_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| matches!(h, "localhost" | "127.0.0.1" | "::1" | "[::1]")))
+        .unwrap_or(false);
+    let cost_model = if is_local_endpoint { "local" } else { model_id };
+    let recorded_completion = completion_tokens
+        .unwrap_or_else(|| (generated_bytes as u64).div_ceil(4));
+    super::record_inference_usage(cost_model, prompt_tokens.unwrap_or(0), recorded_completion);
     Ok(ChatResponse {
-        tokens_per_second: None, prefill_ms: None, generation_ms: None, prompt_tokens: None,
+        tokens_per_second: None, prefill_ms: None, generation_ms: None, prompt_tokens,
         content: full_content,
         tool_calls: tool_calls_map.into_values().collect(),
         finish_reason,
@@ -1433,6 +1548,8 @@ where
     let mut generated_bytes = 0usize;
     let mut received_bytes = 0usize;
     let mut finish_reason: Option<String> = None;
+    let mut prompt_tokens: Option<u64> = None;
+    let mut completion_tokens: Option<u64> = None;
     let mut tool_calls_map: BTreeMap<usize, ToolCall> = BTreeMap::new();
 
     let mut received_stop = false;
@@ -1460,6 +1577,32 @@ where
             let parsed = serde_json::from_str::<Value>(data).map_err(|_| "Invalid JSON in Anthropic SSE event")?;
             let ev_type = parsed.get("type").and_then(|t| t.as_str()).unwrap_or("");
             match ev_type {
+                "message_start" => {
+                    if let Some(usage) = parsed.get("message").and_then(|m| m.get("usage")) {
+                        let input = usage.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                        let cache_read = usage
+                            .get("cache_read_input_tokens")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let cache_create = usage
+                            .get("cache_creation_input_tokens")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let total = input
+                            .saturating_add(cache_read)
+                            .saturating_add(cache_create);
+                        if total > 0 {
+                            prompt_tokens = Some(total);
+                        }
+                        if let Some(out) = usage
+                            .get("output_tokens")
+                            .and_then(Value::as_u64)
+                            .filter(|&n| n > 0)
+                        {
+                            completion_tokens = Some(out);
+                        }
+                    }
+                }
                 "content_block_start" => {
                     let idx = parsed.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                     if let Some(block) = parsed.get("content_block") {
@@ -1549,6 +1692,13 @@ where
                     {
                         finish_reason = Some(sr.to_string());
                     }
+                    if let Some(out) = parsed
+                        .get("usage")
+                        .and_then(|u| u.get("output_tokens"))
+                        .and_then(Value::as_u64)
+                    {
+                        completion_tokens = Some(out);
+                    }
                 }
                 "error" => {
                     return Err("Anthropic provider reported a streaming error".into());
@@ -1577,8 +1727,16 @@ where
     }
 
     validate_completed_tool_calls(&tool_calls_map)?;
+    let is_local_endpoint = reqwest::Url::parse(base_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| matches!(h, "localhost" | "127.0.0.1" | "::1" | "[::1]")))
+        .unwrap_or(false);
+    let cost_model = if is_local_endpoint { "local" } else { model_id };
+    let recorded_completion = completion_tokens
+        .unwrap_or_else(|| (generated_bytes as u64).div_ceil(4));
+    super::record_inference_usage(cost_model, prompt_tokens.unwrap_or(0), recorded_completion);
     Ok(ChatResponse {
-        tokens_per_second: None, prefill_ms: None, generation_ms: None, prompt_tokens: None,
+        tokens_per_second: None, prefill_ms: None, generation_ms: None, prompt_tokens,
         content: full_content,
         tool_calls: tool_calls_map.into_values().collect(),
         finish_reason,

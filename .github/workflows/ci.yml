@@ -54,6 +54,46 @@ jobs:
           cargo install cargo-audit --locked
           cargo audit --file Cargo.lock
 
+  rust-headless:
+    name: Pure Headless CLI (Linux, no WebKitGTK)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install minimal headless Linux dependencies (no WebKitGTK/GTK)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libdbus-1-dev bubblewrap
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Clippy pure headless loors-cli
+        run: cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml --bin loors-cli -- -D warnings
+      - name: Run CLI E2E integration tests (pure headless)
+        run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test cli_e2e -- --test-threads=1
+
+  container:
+    name: Headless container smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify the server image
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build -t loors:ci .
+          export LOORS_TOKEN="$(openssl rand -hex 32)"
+          id=$(docker run -d -e LOORS_TOKEN -p 127.0.0.1::7700 loors:ci)
+          trap 'docker rm -fv "$id" >/dev/null' EXIT
+          url="http://$(docker port "$id" 7700/tcp)"
+          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS "$url/api/health" | jq -e '.ok and .authRequired'
+          test "$(docker exec "$id" id -u)" = 10001
+          curl -fsS "$url/" | grep -q 'id="root"'
+          curl -fsS "$url/favicon.svg" | grep -q '<svg'
+          test "$(curl -s -o /dev/null -w '%{http_code}' "$url/metrics")" = 401
+          curl -fsS -H "Authorization: Bearer $LOORS_TOKEN" "$url/metrics" | grep -q loors_build_info
+
   # DPAPI session storage, Credential Manager anchors, AppContainer isolation
   # and the PowerShell host shell compile and run only on Windows.
   rust-windows:
@@ -67,7 +107,9 @@ jobs:
           components: clippy
       - name: Run Clippy
         run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-      - name: Run Rust unit tests
+      - name: Run Clippy (pure headless loors-cli)
+        run: cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml --bin loors-cli -- -D warnings
+      - name: Run Rust unit & CLI E2E tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --skip e2e_browser --test-threads=1
 
   npm-audit:

@@ -50,9 +50,9 @@ export function HumanGateModal() {
           <div className="hw-note">{pendingGate.message}</div>
 
           <div className="field">
-            <span>{L("Git diff / current workspace state", "Git diff / estado actual del workspace")}</span>
+            <span>{L("Content / workspace state to review", "Contenido / estado a revisar")}</span>
             <pre className="diff-viewer">
-              {pendingGate.gitDiff.trim() || L("(No changes detected in Git)", "(Sin cambios detectados en Git)")}
+              {pendingGate.gitDiff.trim() || L("(No content or Git changes to preview)", "(Sin contenido ni cambios en Git para previsualizar)")}
             </pre>
           </div>
 

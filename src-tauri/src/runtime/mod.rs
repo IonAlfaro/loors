@@ -32,10 +32,7 @@ struct CustomRuntimeConfig {
 }
 
 fn custom_runtime_config_path() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("loors")
-        .join("runtime_custom.json")
+    crate::loors_data_dir().join("runtime_custom.json")
 }
 
 pub fn load_custom_runtime_path() -> Option<String> {

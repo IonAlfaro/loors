@@ -1,0 +1,89 @@
+# Enterprise reference deployment for Loors Headless Server + Self-Contained Harness Daemon.
+#
+# Quick start:
+#   export LOORS_TOKEN="$(openssl rand -hex 32)"
+#   export OPENAI_API_KEY="sk-..."
+#   docker compose up -d --build loors-server
+#
+# To also launch background harnesses (cron / telegram / email / webhook) from ./workflows:
+#   docker compose --profile daemon up -d --build
+
+services:
+  loors-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: loors-server
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:7700:7700"
+    environment:
+      LOORS_DATA_DIR: /data
+      LOORS_SHELL_ISOLATION: linux-standard
+      # For RBAC replace the following line with LOORS_TOKENS_FILE: /etc/loors/tokens.json
+      # and enable the read-only mount below. UID 10001 must be able to read it.
+      LOORS_TOKEN: ${LOORS_TOKEN:?Set LOORS_TOKEN (min 32 chars)}
+      LOORS_HEADLESS_RPC_ACCESS: ${LOORS_HEADLESS_RPC_ACCESS:-full}
+      LOORS_AUDIT_LOG: /data/audit.jsonl
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+    volumes:
+      - loors-data:/data
+      # Optional multi-token RBAC file:
+      # - ./tokens.json:/etc/loors/tokens.json:ro
+    command:
+      - serve
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "7700"
+      - --dist
+      - /opt/loors/dist
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:7700/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  loors-daemon:
+    profiles: ["daemon"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: loors-daemon
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:7701:7701"
+    environment:
+      LOORS_DATA_DIR: /data
+      LOORS_SHELL_ISOLATION: linux-standard
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      WEBHOOK_TOKEN: ${WEBHOOK_TOKEN:-}
+    volumes:
+      - loors-daemon-data:/data
+      - ./workflows:/etc/loors/workflows:ro
+    command:
+      - daemon
+      - --dir
+      - /etc/loors/workflows
+      - --health-host
+      - "0.0.0.0"
+      - --health-port
+      - "7701"
+      - --jsonl
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:7701/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  loors-data:
+  loors-daemon-data:

@@ -2,6 +2,20 @@
 
 All notable changes to **Loors** are documented in this file.
 
+## [Unreleased] — Enterprise Headless CLI, Autonomous Harness Services & Security Hardening
+
+### Added
+- **Self-Contained Background Harness Services (`loors-cli up` & `daemon`)**: Run one or multiple harnesses asynchronously in parallel via their embedded Trigger nodes (`cron` 5-field UTC + shorthands, `interval`, `webhook`, `telegram`, and `email` webhook/poll API) with configurable concurrency policies (`skip`, `queue`, `parallel`), persisted trigger state (`trigger_state/`), automatic port-conflict detection, and clean `SIGINT`/`SIGTERM` run draining.
+- **Pre-Deploy Validation & CLI Improvements**: Added `loors-cli validate [--service] [--json]`, global `--data-dir` / `LOORS_DATA_DIR` isolation across workflows/sessions/profiles/triggers/audit logs, `-o/--output` and `--on-human-gate` on `run`, `--max-iterations`/`--max-inferences`/`--session`/`--permission-mode`/`--reasoning`/`--timeout`/`--jsonl` on `agent`, and automatic cloud API key detection from standard environment variables.
+- **Multi-Token RBAC, Audit Logging & Prometheus Metrics**: Added `--tokens-file` / `LOORS_TOKENS_FILE` with per-token roles (`readonly`, `execute`, `full`), constant-time HMAC-SHA256 verification, optional reverse-proxy user attribution (`LOORS_TRUSTED_PROXY_USER_HEADER`), structured JSONL audit logging (`audit.jsonl`, `0600` on Unix, 10 MiB rotation), `GET /metrics` in Prometheus exposition format, and per-run/global LLM token & estimated USD cost accounting (`run_usage`).
+- **Pure Headless Build, Containers & Signed CLI Releases**: Separated Tauri desktop commands behind the default `desktop` Cargo feature so `loors-cli` builds with `--no-default-features` and zero WebKitGTK/GTK dependencies; added multi-stage `Dockerfile`, `docker-compose.yml`, headless Linux CI checks, standalone `loors-cli` release archives with `SHA256SUMS.txt` and Ed25519 `.sig` signatures, and subprocess E2E tests (`src-tauri/tests/cli_e2e.rs`).
+- **HTTP/1.1 Keep-Alive & Reverse-Proxy Hardening**: Upgraded headless HTTP server with HTTP/1.1 keep-alive (up to 64 requests/socket), chunked body decoding, merged proxy headers, `CSP`, `X-Frame-Options: DENY`, and `Strict-Transport-Security` behind TLS proxies.
+
+### Security
+- **SSRF Protection**: Hardened `http_request` and `notify` nodes to validate URLs, DNS resolutions, and redirect hops against private/loopback/IMDS/CGNAT/ULA/link-local addresses, stripping `Authorization` headers across redirects and capping responses at 8 MiB.
+- **Linux Sandbox Credential Masking & Isolated Agents**: Masked sensitive `$HOME` credential directories/files (`.ssh`, `.aws`, `.kube`, `.gnupg`, `.netrc`, `.cargo/credentials*`, etc.) in Linux `bubblewrap` mode and enabled audited `local_model`/`agent`/`llm_judge` nodes inside strict isolated workflows with workspace containment and tool allowlisting.
+- **Path Traversal & RPC Parity**: Hardened workflow library load/delete and screenshot preview against path traversal/symlinks and completed headless RPC parity with desktop commands.
+
 ## [0.1.15] — Runtime download fix for Linux and macOS
 
 - Fixed the managed llama.cpp runtime download on Linux and macOS: `.tar.gz` packages are now selected and extracted instead of failing on `.zip` only.

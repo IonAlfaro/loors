@@ -1,9 +1,11 @@
 use loors_lib::headless::{
-    generate_random_token, list_models_json, list_workflows_json, resolve_dist_dir,
-    run_headless_server, run_workflow_headless, status_json, HeadlessRunOptions,
-    HeadlessServerConfig,
+    generate_random_token, list_models_json, list_workflows_json, load_tokens_file,
+    resolve_dist_dir, run_headless_server, run_workflow_headless, run_workflow_services,
+    status_json, validate_workflow_headless, ConcurrencyPolicy, HeadlessRunOptions,
+    HeadlessServerConfig, HeadlessServiceOptions, HeadlessServiceTarget, HumanGatePolicy,
+    RuntimeBackendKind,
 };
-use serde_json::json;
+use std::fs;
 use std::path::PathBuf;
 
 #[path = "../cli_agent_command.rs"]
@@ -11,30 +13,58 @@ mod agent_command;
 
 fn print_help() {
     println!(
-        r#"loors-cli v{} — Headless AI Agent & Cyclic Harness CLI / Server
+        r#"loors-cli v{} — Headless AI Agent & Self-Contained Harness Runner
 
 USAGE:
-  loors-cli <COMMAND> [OPTIONS]
+  loors-cli [--data-dir <dir>] <COMMAND> [OPTIONS]
 
 COMMANDS:
-  agent [--worktree] <prompt>     Run an agent turn and save the desktop session
+  agent [OPTIONS] <prompt>         Run an interactive or automated agent turn
       --help                       Show agent options
 
-  run <workflow.loors.json|name>   Run a harness headlessly (CI/CD, cron, SSH)
-      --workspace <dir>            Override workspace folder
-      --prompt <text>              Override initial prompt
-      --model <path|cloud::...>    Override model path or cloud URI
-      --backend <auto|cuda|vulkan|metal|cpu>
+  run <workflow.loors.json|name>   Run a harness once headlessly (CI/CD, SSH)
+      -w, --workspace <dir>        Override workspace folder
+      -p, --prompt <text>          Override initial prompt
+      -m, --model <path|cloud::..> Override model path or cloud URI
+      -b, --backend <auto|cuda|vulkan|metal|cpu>
       --timeout <secs>             Max execution time in seconds
       --max-llm-calls <n>          Max LLM calls budget
+      --on-human-gate <fail|approve|reject>  Policy when hitting a human gate (default: fail)
+      -o, --output <file>          Write final harness output to a file
       --jsonl                      Emit structured JSONL events to stdout
-      --quiet                      Print only final output to stdout
+      -q, --quiet                  Print only final output to stdout
 
-  serve                            Start headless HTTP/SSE server + Web Panel
+  up <workflow.loors.json|name>    Keep a single harness running via its embedded Trigger node
+                                   (cron, interval, webhook, telegram, or email)
+      --id <service-id>            Custom service ID for logs & persisted trigger state
+      -w, --workspace <dir>        Override workspace folder
+      -m, --model <path|cloud::..> Override model path or cloud URI
+      -b, --backend <auto|cuda|vulkan|metal|cpu>
+      --timeout <secs>             Max execution time per run in seconds
+      --max-llm-calls <n>          Max LLM calls budget per run
+      --concurrency <skip|queue|parallel>  Override trigger concurrency policy
+      --max-concurrent <n>         Max parallel runs when concurrency=parallel (1..32)
+      --run-now                    Trigger one immediate run on startup
+      --on-human-gate <fail|approve|reject>
+      --health-host <addr>         Bind host for optional /health & /metrics endpoint (default: 127.0.0.1)
+      --health-port <port>         Expose read-only GET /health and GET /metrics on this port
+      --jsonl                      Emit structured JSONL events to stdout
+
+  daemon [wf1 wf2...] [OPTIONS]    Run multiple independent harnesses in one shared process
+      --dir <folder>               Auto-load all *.loors.json harnesses from a directory
+      (accepts all `up` options except --id)
+
+  validate <workflow> [OPTIONS]    Validate a harness graph (and trigger config with --service)
+      --service                    Require and validate an embedded Trigger node
+      --json                       Print JSON validation report
+
+  serve [OPTIONS]                  Start headless HTTP/1.1 + SSE server, /metrics & Web Panel
       --host <addr>                Bind address (default: 127.0.0.1)
-      --port <port>                HTTP port (default: 7700)
-      --token <secret>             Bearer auth token (or LOORS_TOKEN env)
-      --no-auth                    Disable auth even on non-loopback host
+      -p, --port <port>            HTTP port (default: 7700)
+      -t, --token <secret>         Bearer auth token (min 32 ASCII chars; or LOORS_TOKEN env)
+      --token-file <path>          Read single Bearer auth token from a secret file
+      --tokens-file <path>         JSON RBAC tokens file ([{{"id","token","role"}}]; or LOORS_TOKENS_FILE)
+      --no-auth                    Disable auth on loopback hosts only
       --dist <dir>                 Path to built frontend dist/ directory
 
   workflows [--json]               List saved harnesses in library
@@ -46,82 +76,433 @@ COMMANDS:
     );
 }
 
-fn parse_backend_str(s: &str) -> serde_json::Value {
-    match s.to_ascii_lowercase().as_str() {
-        "cuda" => json!("cuda"),
-        "vulkan" => json!("vulkan"),
-        "metal" => json!("metal"),
-        "cpu" => json!("cpu"),
-        _ => json!("auto"),
+fn expand_equals_flags(raw: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut passthrough = false;
+    for arg in raw {
+        if passthrough {
+            out.push(arg.clone());
+            continue;
+        }
+        if arg == "--" {
+            passthrough = true;
+            out.push(arg.clone());
+            continue;
+        }
+        if arg.starts_with("--") {
+            if let Some((flag, val)) = arg.split_once('=') {
+                out.push(flag.to_string());
+                out.push(val.to_string());
+                continue;
+            }
+        }
+        out.push(arg.clone());
+    }
+    out
+}
+
+fn parse_backend(s: &str) -> Result<RuntimeBackendKind, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "auto" => Ok(RuntimeBackendKind::Auto),
+        "cuda" => Ok(RuntimeBackendKind::Cuda),
+        "vulkan" => Ok(RuntimeBackendKind::Vulkan),
+        "metal" => Ok(RuntimeBackendKind::Metal),
+        "cpu" => Ok(RuntimeBackendKind::Cpu),
+        other => Err(format!(
+            "Unknown backend '{other}' (expected auto, cuda, vulkan, metal, or cpu)"
+        )),
     }
 }
 
-#[tokio::main]
-async fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+fn parse_positive_u64(flag: &str, raw: &str) -> Result<u64, String> {
+    raw.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|&n| n > 0)
+        .ok_or_else(|| format!("{flag} requires a positive integer (got '{raw}')"))
+}
+
+fn parse_positive_u32(flag: &str, raw: &str) -> Result<u32, String> {
+    raw.trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|&n| n > 0)
+        .ok_or_else(|| format!("{flag} requires a positive integer (got '{raw}')"))
+}
+
+fn parse_port(flag: &str, raw: &str) -> Result<u16, String> {
+    raw.trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|&p| p > 0)
+        .ok_or_else(|| format!("{flag} requires a valid port 1..=65535 (got '{raw}')"))
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host.trim().trim_matches(|c| c == '[' || c == ']');
+    trimmed.eq_ignore_ascii_case("localhost")
+        || trimmed
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn extract_global_data_dir(raw_args: &[String]) -> Result<(Option<String>, Vec<String>), String> {
+    let expanded = expand_equals_flags(raw_args);
+    let mut data_dir: Option<String> = None;
+    let mut remaining = Vec::with_capacity(expanded.len());
+    let mut i = 0;
+    let mut passthrough = false;
+    while i < expanded.len() {
+        if passthrough {
+            remaining.push(expanded[i].clone());
+            i += 1;
+            continue;
+        }
+        if expanded[i] == "--" {
+            passthrough = true;
+            remaining.push(expanded[i].clone());
+            i += 1;
+            continue;
+        }
+        if expanded[i] == "--data-dir" {
+            if i + 1 >= expanded.len() {
+                return Err("Missing value for --data-dir".into());
+            }
+            let val = expanded[i + 1].trim();
+            if val.is_empty() {
+                return Err("--data-dir cannot be empty".into());
+            }
+            data_dir = Some(val.to_string());
+            i += 2;
+            continue;
+        }
+        remaining.push(expanded[i].clone());
+        i += 1;
+    }
+    Ok((data_dir, remaining))
+}
+
+fn parse_json_only_command(cmd: &str, args: &[String]) -> Result<bool, String> {
+    let mut json_mode = false;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json_mode = true,
+            "-h" | "--help" => {
+                println!("Usage: loors-cli {cmd} [--json]");
+                std::process::exit(0);
+            }
+            other => return Err(format!("Unknown option '{other}' for '{cmd}'")),
+        }
+    }
+    Ok(json_mode)
+}
+
+fn parse_service_args(
+    args: &[String],
+    multi: bool,
+) -> Result<HeadlessServiceOptions, String> {
+    let mut targets: Vec<HeadlessServiceTarget> = Vec::new();
+    let mut explicit_id: Option<String> = None;
+    let mut scan_dir: Option<PathBuf> = None;
+    let mut workspace = None;
+    let mut model = None;
+    let mut backend = RuntimeBackendKind::Auto;
+    let mut timeout_secs = None;
+    let mut max_llm_calls = None;
+    let mut concurrency = None;
+    let mut max_concurrent = None;
+    let mut run_immediately = false;
+    let mut on_human_gate = HumanGatePolicy::Fail;
+    let mut health_host = "127.0.0.1".to_string();
+    let mut health_port = None;
+    let mut jsonl = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                print_help();
+                std::process::exit(0);
+            }
+            "--id" if !multi => {
+                let val = args.get(i + 1).ok_or("Missing value for --id")?;
+                explicit_id = Some(val.clone());
+                i += 2;
+            }
+            "--dir" if multi => {
+                let val = args.get(i + 1).ok_or("Missing value for --dir")?;
+                scan_dir = Some(PathBuf::from(val));
+                i += 2;
+            }
+            "--workspace" | "-w" => {
+                let val = args.get(i + 1).ok_or("Missing value for --workspace")?;
+                workspace = Some(val.clone());
+                i += 2;
+            }
+            "--model" | "-m" => {
+                let val = args.get(i + 1).ok_or("Missing value for --model")?;
+                model = Some(val.clone());
+                i += 2;
+            }
+            "--backend" | "-b" => {
+                let val = args.get(i + 1).ok_or("Missing value for --backend")?;
+                backend = parse_backend(val)?;
+                i += 2;
+            }
+            "--timeout" => {
+                let val = args.get(i + 1).ok_or("Missing value for --timeout")?;
+                timeout_secs = Some(parse_positive_u64("--timeout", val)?);
+                i += 2;
+            }
+            "--max-llm-calls" => {
+                let val = args.get(i + 1).ok_or("Missing value for --max-llm-calls")?;
+                max_llm_calls = Some(parse_positive_u32("--max-llm-calls", val)?);
+                i += 2;
+            }
+            "--concurrency" => {
+                let val = args.get(i + 1).ok_or("Missing value for --concurrency")?;
+                concurrency = Some(ConcurrencyPolicy::parse(val)?);
+                i += 2;
+            }
+            "--max-concurrent" => {
+                let val = args.get(i + 1).ok_or("Missing value for --max-concurrent")?;
+                let parsed = parse_positive_u32("--max-concurrent", val)? as usize;
+                if parsed > 32 {
+                    return Err("--max-concurrent must be between 1 and 32".into());
+                }
+                max_concurrent = Some(parsed);
+                i += 2;
+            }
+            "--run-now" => {
+                run_immediately = true;
+                i += 1;
+            }
+            "--on-human-gate" => {
+                let val = args.get(i + 1).ok_or("Missing value for --on-human-gate")?;
+                on_human_gate = HumanGatePolicy::parse(val)?;
+                i += 2;
+            }
+            "--health-host" => {
+                let val = args.get(i + 1).ok_or("Missing value for --health-host")?;
+                health_host = val.clone();
+                i += 2;
+            }
+            "--health-port" => {
+                let val = args.get(i + 1).ok_or("Missing value for --health-port")?;
+                health_port = Some(parse_port("--health-port", val)?);
+                i += 2;
+            }
+            "--jsonl" | "--json" => {
+                jsonl = true;
+                i += 1;
+            }
+            option if option.starts_with('-') => {
+                return Err(format!("Unknown option '{option}'"));
+            }
+            workflow_ref => {
+                targets.push(HeadlessServiceTarget {
+                    workflow_ref: workflow_ref.to_string(),
+                    service_id: None,
+                });
+                i += 1;
+            }
+        }
+    }
+
+    if !multi {
+        if targets.is_empty() {
+            return Err("Missing workflow path or library name.\nUsage: loors-cli up <workflow.loors.json|name> [options]".into());
+        }
+        if targets.len() > 1 {
+            return Err("`loors-cli up` runs a single harness. Use `loors-cli daemon <wf1> <wf2>...` for multiple harnesses.".into());
+        }
+        targets[0].service_id = explicit_id;
+    }
+
+    Ok(HeadlessServiceOptions {
+        targets,
+        scan_dir,
+        workspace,
+        model,
+        backend,
+        timeout_secs,
+        max_llm_calls,
+        concurrency,
+        max_concurrent,
+        run_immediately,
+        on_human_gate,
+        health_host,
+        health_port,
+        jsonl,
+    })
+}
+
+fn main() {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let (data_dir, args) = match extract_global_data_dir(&raw_args) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            eprintln!("error: {err}");
+            std::process::exit(1);
+        }
+    };
+    // Configure LOORS_DATA_DIR before creating the Tokio runtime threads.
+    if let Some(dir) = data_dir {
+        std::env::set_var("LOORS_DATA_DIR", dir);
+    }
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("Failed to initialize Tokio runtime");
+    let code = runtime.block_on(async_main(args));
+    if code != 0 {
+        std::process::exit(code);
+    }
+}
+
+async fn async_main(args: Vec<String>) -> i32 {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
         print_help();
-        return;
+        return 0;
     }
     if matches!(args[0].as_str(), "-V" | "--version") {
         println!("loors-cli {}", env!("CARGO_PKG_VERSION"));
-        return;
+        return 0;
     }
 
     match args[0].as_str() {
         "agent" => {
             if matches!(args.get(1).map(String::as_str), Some("--help" | "-h")) {
                 println!("{}", agent_command::HELP);
-                return;
+                return 0;
             }
             match agent_command::run(&args[1..]).await {
-                Ok(code) => std::process::exit(code),
+                Ok(code) => code,
                 Err(err) => {
                     eprintln!("error: {err}");
-                    std::process::exit(1);
+                    1
                 }
             }
         }
         "run" => {
+            if matches!(args.get(1).map(String::as_str), Some("--help" | "-h")) {
+                print_help();
+                return 0;
+            }
             if args.len() < 2 {
                 eprintln!("error: missing workflow path or library name.\nUsage: loors-cli run <workflow.loors.json|name> [options]");
-                std::process::exit(1);
+                return 1;
             }
-            let workflow_ref = args[1].clone();
+            let mut workflow_ref: Option<String> = None;
             let mut workspace = None;
             let mut prompt = None;
             let mut model = None;
-            let mut backend_str = "auto".to_string();
+            let mut backend = RuntimeBackendKind::Auto;
             let mut timeout_secs = None;
             let mut max_llm_calls = None;
+            let mut on_human_gate = HumanGatePolicy::Fail;
+            let mut output_file: Option<PathBuf> = None;
             let mut jsonl = false;
             let mut quiet = false;
 
-            let mut i = 2;
+            let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
-                    "--workspace" | "-w" if i + 1 < args.len() => {
-                        workspace = Some(args[i + 1].clone());
+                    "-h" | "--help" => {
+                        print_help();
+                        return 0;
+                    }
+                    "--workspace" | "-w" => {
+                        let Some(v) = args.get(i + 1) else {
+                            eprintln!("error: missing value for {}", args[i]);
+                            return 1;
+                        };
+                        workspace = Some(v.clone());
                         i += 2;
                     }
-                    "--prompt" | "-p" if i + 1 < args.len() => {
-                        prompt = Some(args[i + 1].clone());
+                    "--prompt" | "-p" => {
+                        let Some(v) = args.get(i + 1) else {
+                            eprintln!("error: missing value for {}", args[i]);
+                            return 1;
+                        };
+                        prompt = Some(v.clone());
                         i += 2;
                     }
-                    "--model" | "-m" if i + 1 < args.len() => {
-                        model = Some(args[i + 1].clone());
+                    "--model" | "-m" => {
+                        let Some(v) = args.get(i + 1) else {
+                            eprintln!("error: missing value for {}", args[i]);
+                            return 1;
+                        };
+                        model = Some(v.clone());
                         i += 2;
                     }
-                    "--backend" | "-b" if i + 1 < args.len() => {
-                        backend_str = args[i + 1].clone();
+                    "--backend" | "-b" => {
+                        let Some(v) = args.get(i + 1) else {
+                            eprintln!("error: missing value for {}", args[i]);
+                            return 1;
+                        };
+                        match parse_backend(v) {
+                            Ok(b) => backend = b,
+                            Err(err) => {
+                                eprintln!("error: {err}");
+                                return 1;
+                            }
+                        }
                         i += 2;
                     }
-                    "--timeout" if i + 1 < args.len() => {
-                        timeout_secs = args[i + 1].parse().ok();
+                    "--timeout" => {
+                        let Some(v) = args.get(i + 1) else {
+                            eprintln!("error: missing value for --timeout");
+                            return 1;
+                        };
+                        match parse_positive_u64("--timeout", v) {
+                            Ok(secs) => timeout_secs = Some(secs),
+                            Err(err) => {
+                                eprintln!("error: {err}");
+                                return 1;
+                            }
+                        }
                         i += 2;
                     }
-                    "--max-llm-calls" if i + 1 < args.len() => {
-                        max_llm_calls = args[i + 1].parse().ok();
+                    "--max-llm-calls" => {
+                        let Some(v) = args.get(i + 1) else {
+                            eprintln!("error: missing value for --max-llm-calls");
+                            return 1;
+                        };
+                        match parse_positive_u32("--max-llm-calls", v) {
+                            Ok(n) => max_llm_calls = Some(n),
+                            Err(err) => {
+                                eprintln!("error: {err}");
+                                return 1;
+                            }
+                        }
+                        i += 2;
+                    }
+                    "--on-human-gate" => {
+                        let Some(v) = args.get(i + 1) else {
+                            eprintln!("error: missing value for --on-human-gate");
+                            return 1;
+                        };
+                        match HumanGatePolicy::parse(v) {
+                            Ok(p) => on_human_gate = p,
+                            Err(err) => {
+                                eprintln!("error: {err}");
+                                return 1;
+                            }
+                        }
+                        i += 2;
+                    }
+                    "--output" | "-o" => {
+                        let Some(v) = args.get(i + 1) else {
+                            eprintln!("error: missing value for {}", args[i]);
+                            return 1;
+                        };
+                        if v.trim().is_empty() {
+                            eprintln!("error: --output path cannot be empty");
+                            return 1;
+                        }
+                        output_file = Some(PathBuf::from(v));
                         i += 2;
                     }
                     "--jsonl" | "--json" => {
@@ -132,15 +513,27 @@ async fn main() {
                         quiet = true;
                         i += 1;
                     }
-                    other => {
-                        eprintln!("error: unknown option '{other}'");
-                        std::process::exit(1);
+                    option if option.starts_with('-') => {
+                        eprintln!("error: unknown option '{option}'");
+                        return 1;
+                    }
+                    wf if workflow_ref.is_none() => {
+                        workflow_ref = Some(wf.to_string());
+                        i += 1;
+                    }
+                    extra => {
+                        eprintln!("error: unexpected positional argument '{extra}'");
+                        return 1;
                     }
                 }
             }
 
-            let backend = serde_json::from_value(parse_backend_str(&backend_str)).unwrap();
-            let code = run_workflow_headless(HeadlessRunOptions {
+            let Some(workflow_ref) = workflow_ref else {
+                eprintln!("error: missing workflow path or library name");
+                return 1;
+            };
+
+            run_workflow_headless(HeadlessRunOptions {
                 workflow_ref,
                 workspace,
                 prompt,
@@ -148,38 +541,186 @@ async fn main() {
                 backend,
                 timeout_secs,
                 max_llm_calls,
+                on_human_gate,
+                output_file,
                 jsonl,
                 quiet,
             })
-            .await;
-            std::process::exit(code);
+            .await
+        }
+        "up" => match parse_service_args(&args[1..], false) {
+            Ok(opts) => run_workflow_services(opts).await,
+            Err(err) => {
+                eprintln!("error: {err}");
+                1
+            }
+        },
+        "daemon" => match parse_service_args(&args[1..], true) {
+            Ok(opts) => run_workflow_services(opts).await,
+            Err(err) => {
+                eprintln!("error: {err}");
+                1
+            }
+        },
+        "validate" => {
+            let mut workflow_ref: Option<String> = None;
+            let mut require_trigger = false;
+            let mut json_mode = false;
+            for arg in &args[1..] {
+                match arg.as_str() {
+                    "-h" | "--help" => {
+                        println!("Usage: loors-cli validate <workflow.loors.json|name> [--service] [--json]");
+                        return 0;
+                    }
+                    "--service" => require_trigger = true,
+                    "--json" => json_mode = true,
+                    option if option.starts_with('-') => {
+                        eprintln!("error: unknown option '{option}'");
+                        return 1;
+                    }
+                    wf if workflow_ref.is_none() => workflow_ref = Some(wf.to_string()),
+                    extra => {
+                        eprintln!("error: unexpected argument '{extra}'");
+                        return 1;
+                    }
+                }
+            }
+            let Some(workflow_ref) = workflow_ref else {
+                eprintln!("error: missing workflow path or library name.\nUsage: loors-cli validate <workflow.loors.json|name> [--service] [--json]");
+                return 1;
+            };
+            match validate_workflow_headless(&workflow_ref, require_trigger) {
+                Ok(report) => {
+                    if json_mode {
+                        println!("{}", serde_json::to_string_pretty(&report).unwrap());
+                    } else {
+                        println!(
+                            "OK: '{}' ({} nodes, {} edges)",
+                            report["workflow"].as_str().unwrap_or(""),
+                            report["nodes"].as_u64().unwrap_or(0),
+                            report["edges"].as_u64().unwrap_or(0)
+                        );
+                        if !report["trigger"].is_null() {
+                            println!(
+                                "  Trigger : {} — {} (concurrency={})",
+                                report["trigger"]["type"].as_str().unwrap_or(""),
+                                report["trigger"]["detail"].as_str().unwrap_or(""),
+                                report["trigger"]["concurrency"].as_str().unwrap_or("")
+                            );
+                        }
+                        if let Some(warnings) = report["warnings"].as_array() {
+                            for w in warnings {
+                                if let Some(msg) = w.as_str() {
+                                    eprintln!("  warning : {msg}");
+                                }
+                            }
+                        }
+                    }
+                    0
+                }
+                Err(err) => {
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::json!({ "ok": false, "error": err })
+                        );
+                    } else {
+                        eprintln!("error: {err}");
+                    }
+                    1
+                }
+            }
         }
         "serve" => {
             let mut host = "127.0.0.1".to_string();
             let mut port: u16 = 7700;
             let mut token = std::env::var("LOORS_TOKEN")
                 .ok()
-                .filter(|s| !s.trim().is_empty());
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let mut tokens_file = std::env::var("LOORS_TOKENS_FILE")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            let mut explicit_single_token = false;
             let mut no_auth = false;
             let mut explicit_dist: Option<PathBuf> = None;
 
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
-                    "--host" if i + 1 < args.len() => {
-                        host = args[i + 1].clone();
+                    "-h" | "--help" => {
+                        print_help();
+                        return 0;
+                    }
+                    "--host" => {
+                        let Some(v) = args.get(i + 1) else {
+                            eprintln!("error: missing value for --host");
+                            return 1;
+                        };
+                        host = v.clone();
                         i += 2;
                     }
-                    "--port" | "-p" if i + 1 < args.len() => {
-                        port = args[i + 1].parse().unwrap_or(7700);
+                    "--port" | "-p" => {
+                        let Some(v) = args.get(i + 1) else {
+                            eprintln!("error: missing value for {}", args[i]);
+                            return 1;
+                        };
+                        match parse_port("--port", v) {
+                            Ok(p) => port = p,
+                            Err(err) => {
+                                eprintln!("error: {err}");
+                                return 1;
+                            }
+                        }
                         i += 2;
                     }
-                    "--token" | "-t" if i + 1 < args.len() => {
-                        token = Some(args[i + 1].clone());
+                    "--token" | "-t" => {
+                        let Some(v) = args.get(i + 1) else {
+                            eprintln!("error: missing value for {}", args[i]);
+                            return 1;
+                        };
+                        token = Some(v.trim().to_string());
+                        explicit_single_token = true;
                         i += 2;
                     }
-                    "--dist" if i + 1 < args.len() => {
-                        explicit_dist = Some(PathBuf::from(&args[i + 1]));
+                    "--token-file" => {
+                        let Some(v) = args.get(i + 1) else {
+                            eprintln!("error: missing value for --token-file");
+                            return 1;
+                        };
+                        match fs::read_to_string(v) {
+                            Ok(raw) => {
+                                let trimmed = raw.trim().to_string();
+                                if trimmed.is_empty() {
+                                    eprintln!("error: token file '{v}' is empty");
+                                    return 1;
+                                }
+                                token = Some(trimmed);
+                                explicit_single_token = true;
+                            }
+                            Err(err) => {
+                                eprintln!("error: failed to read --token-file '{v}': {err}");
+                                return 1;
+                            }
+                        }
+                        i += 2;
+                    }
+                    "--tokens-file" => {
+                        let Some(v) = args.get(i + 1) else {
+                            eprintln!("error: missing value for --tokens-file");
+                            return 1;
+                        };
+                        tokens_file = Some(PathBuf::from(v));
+                        i += 2;
+                    }
+                    "--dist" => {
+                        let Some(v) = args.get(i + 1) else {
+                            eprintln!("error: missing value for --dist");
+                            return 1;
+                        };
+                        explicit_dist = Some(PathBuf::from(v));
                         i += 2;
                     }
                     "--no-auth" => {
@@ -188,20 +729,36 @@ async fn main() {
                     }
                     other => {
                         eprintln!("error: unknown option '{other}'");
-                        std::process::exit(1);
+                        return 1;
                     }
                 }
             }
 
-            let is_loopback = host == "127.0.0.1" || host == "localhost" || host == "::1";
-            let effective_token = if no_auth {
-                None
+            let is_loopback = is_loopback_host(&host);
+            if no_auth && !is_loopback {
+                eprintln!("error: --no-auth is only permitted on loopback addresses (127.0.0.1, localhost, ::1)");
+                return 1;
+            }
+            if explicit_single_token && tokens_file.is_some() {
+                eprintln!("error: --tokens-file cannot be combined with --token or --token-file");
+                return 1;
+            }
+            let (effective_token, effective_tokens, token_auto_generated) = if no_auth {
+                (None, Vec::new(), false)
+            } else if let Some(ref path) = tokens_file {
+                match load_tokens_file(path) {
+                    Ok(entries) => (None, entries, false),
+                    Err(err) => {
+                        eprintln!("error: {err}");
+                        return 1;
+                    }
+                }
             } else if token.is_some() {
-                token
+                (token, Vec::new(), false)
             } else if !is_loopback {
-                Some(generate_random_token())
+                (Some(generate_random_token()), Vec::new(), true)
             } else {
-                None
+                (None, Vec::new(), false)
             };
 
             let dist_dir = resolve_dist_dir(explicit_dist);
@@ -209,17 +766,27 @@ async fn main() {
                 host,
                 port,
                 token: effective_token,
+                tokens: effective_tokens,
+                token_auto_generated,
                 dist_dir,
             })
             .await
             {
                 eprintln!("error: {err}");
-                std::process::exit(1);
+                return 1;
             }
+            0
         }
         "workflows" => {
+            let json_mode = match parse_json_only_command("workflows", &args[1..]) {
+                Ok(v) => v,
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    return 1;
+                }
+            };
             let val = list_workflows_json();
-            if args.iter().any(|a| a == "--json") {
+            if json_mode {
                 println!("{}", serde_json::to_string_pretty(&val).unwrap());
             } else if let Some(arr) = val.as_array() {
                 if arr.is_empty() {
@@ -234,10 +801,18 @@ async fn main() {
                     }
                 }
             }
+            0
         }
         "models" => {
+            let json_mode = match parse_json_only_command("models", &args[1..]) {
+                Ok(v) => v,
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    return 1;
+                }
+            };
             let val = list_models_json();
-            if args.iter().any(|a| a == "--json") {
+            if json_mode {
                 println!("{}", serde_json::to_string_pretty(&val).unwrap());
             } else {
                 println!("Local GGUF models:");
@@ -269,10 +844,18 @@ async fn main() {
                     }
                 }
             }
+            0
         }
         "status" => {
+            let json_mode = match parse_json_only_command("status", &args[1..]) {
+                Ok(v) => v,
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    return 1;
+                }
+            };
             let val = status_json();
-            if args.iter().any(|a| a == "--json") {
+            if json_mode {
                 println!("{}", serde_json::to_string_pretty(&val).unwrap());
             } else {
                 println!("Loors v{}", val["version"].as_str().unwrap_or("0.1.0"));
@@ -283,7 +866,7 @@ async fn main() {
                 if let Some(gpus) = val["hardware"]["gpus"].as_array() {
                     for g in gpus {
                         println!(
-                            "  GPU       : {} ({:?})",
+                            "  GPU       : {} ({})",
                             g["name"].as_str().unwrap_or(""),
                             g["vendor"].as_str().unwrap_or("")
                         );
@@ -295,11 +878,87 @@ async fn main() {
                     .unwrap_or(0);
                 println!("  Runtimes  : {installed} llama.cpp binary(ies) installed");
             }
+            0
         }
         other => {
             eprintln!("error: unknown command '{other}'\n");
             print_help();
-            std::process::exit(1);
+            1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vec_s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn global_data_dir_and_equals_flags_parse_cleanly() {
+        let (dir, rest) = extract_global_data_dir(&vec_s(&[
+            "--data-dir=/var/lib/loors",
+            "up",
+            "hourly.loors.json",
+            "--health-port=9090",
+        ]))
+        .unwrap();
+        assert_eq!(dir.as_deref(), Some("/var/lib/loors"));
+        assert_eq!(
+            rest,
+            vec_s(&["up", "hourly.loors.json", "--health-port", "9090"])
+        );
+    }
+
+    #[test]
+    fn service_args_parse_for_up_and_daemon() {
+        let up = parse_service_args(
+            &vec_s(&[
+                "bot.loors.json",
+                "--id",
+                "telegram-bot",
+                "--concurrency",
+                "parallel",
+                "--max-concurrent",
+                "4",
+                "--run-now",
+                "--health-port",
+                "8088",
+            ]),
+            false,
+        )
+        .unwrap();
+        assert_eq!(up.targets.len(), 1);
+        assert_eq!(up.targets[0].service_id.as_deref(), Some("telegram-bot"));
+        assert_eq!(up.concurrency, Some(ConcurrencyPolicy::Parallel));
+        assert_eq!(up.max_concurrent, Some(4));
+        assert!(up.run_immediately);
+        assert_eq!(up.health_port, Some(8088));
+
+        // `up` rejects multiple workflows
+        assert!(parse_service_args(&vec_s(&["a.loors.json", "b.loors.json"]), false).is_err());
+
+        // `daemon` accepts multiple workflows + --dir
+        let daemon = parse_service_args(
+            &vec_s(&["a.loors.json", "b.loors.json", "--dir", "./services"]),
+            true,
+        )
+        .unwrap();
+        assert_eq!(daemon.targets.len(), 2);
+        assert_eq!(daemon.scan_dir, Some(PathBuf::from("./services")));
+    }
+
+    #[test]
+    fn backend_and_loopback_validation_are_strict() {
+        assert!(matches!(parse_backend("CUDA"), Ok(RuntimeBackendKind::Cuda)));
+        assert!(parse_backend("tpu").is_err());
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("::1"));
+        assert!(is_loopback_host("[::1]"));
+        assert!(!is_loopback_host("0.0.0.0"));
+        assert!(!is_loopback_host("10.0.0.5"));
     }
 }

@@ -1,9 +1,11 @@
-import { Handle, Position, useConnection, type NodeProps } from "@xyflow/react";
+import { useLayoutEffect } from "react";
+import { Handle, Position, useConnection, useUpdateNodeInternals, type NodeProps } from "@xyflow/react";
 import {
   Bot,
   Boxes,
   CheckCircle2,
   Cpu,
+  FileDiff,
   FileText,
   FileSpreadsheet,
   Filter,
@@ -14,6 +16,7 @@ import {
   Globe,
   Layers,
   LoaderCircle,
+  Mail,
   Minimize2,
   PlayCircle,
   Plus,
@@ -24,6 +27,7 @@ import {
   Send,
   ShieldAlert,
   Sparkles,
+  Split,
   Terminal,
   Users,
   Wrench,
@@ -56,6 +60,10 @@ export function NodeIcon({ kind }: { kind: LoorsNodeKind }) {
       return <Bot {...props} />;
     case "llm_judge":
       return <Scale {...props} />;
+    case "llm_dispatcher":
+      return <Split {...props} />;
+    case "email":
+      return <Mail {...props} />;
     case "shell":
       return <Terminal {...props} />;
     case "http_request":
@@ -79,6 +87,8 @@ export function NodeIcon({ kind }: { kind: LoorsNodeKind }) {
     case "create_pdf":
     case "read_document":
       return <FileText {...props} />;
+    case "compare_documents":
+      return <FileDiff {...props} />;
     case "git_checkpoint":
       return <GitCommitHorizontal {...props} />;
     case "context_compactor":
@@ -127,6 +137,9 @@ export function LoorsNode({ id, data, selected }: NodeProps<LoorsFlowNode>) {
       : bp.accent;
 
   const { inputs: visibleInputs, outputs: visibleOutputs } = getVisibleNodePorts(id, data, edges);
+  const updateNodeInternals = useUpdateNodeInternals();
+  const portLayout = JSON.stringify([visibleInputs.map((p) => p.id), visibleOutputs.map((p) => p.id)]);
+  useLayoutEffect(() => { updateNodeInternals(id); }, [id, portLayout, updateNodeInternals]);
   const rows = Math.max(visibleInputs.length, visibleOutputs.length);
   const canAddNext = !isResource && visibleOutputs.some((port) => !port.id.endsWith("_ref"));
   const typeLabel = getNodeLabel(data.kind, locale);

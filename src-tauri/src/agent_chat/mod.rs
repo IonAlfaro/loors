@@ -532,10 +532,7 @@ impl AgentTurnState {
 }
 
 pub fn sessions_dir() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("loors")
-        .join("agent_sessions")
+    crate::loors_data_dir().join("agent_sessions")
 }
 
 const MAX_SESSION_BYTES: usize = 32 * 1024 * 1024;
@@ -1608,6 +1605,7 @@ pub const READONLY_TOOLS: &[&str] = &[
     "grep_search",
     "code_symbols",
     "read_file",
+    "compare_documents",
     "binary_inspect",
     "git_diff",
     "git_log",
@@ -1621,6 +1619,7 @@ pub const ALL_MODE_TOOLS: &[&str] = &[
     "grep_search",
     "code_symbols",
     "read_file",
+    "compare_documents",
     "binary_inspect",
     "edit_file",
     "write_file",
@@ -2363,6 +2362,7 @@ fn isolated_text_references_reject_external_and_hidden_files() {
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub async fn run_agent_turn<F>(
     llama: &LlamaCppManager,
