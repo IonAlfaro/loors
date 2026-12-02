@@ -2,6 +2,13 @@
 
 All notable changes to **Loors** are documented in this file.
 
+## [0.1.14] — Agent and Studio polish
+
+- Refined the Agent composer, work mode and reasoning controls, project selection, and file browser states.
+- Improved tool activity, conversation metrics, and Studio logs with clearer statuses, search, and channel filters.
+- Highlighted the invoice workflow demo and added direct access to generated documents and failed workflow steps.
+- Improved workflow execution and inference handling, including document opening from completed runs.
+
 ## [0.1.13] — More API providers, settings and a smoother UI
 
 - APIs / Cloud settings scroll again, group providers into cloud, local and custom, and let you remove custom providers. A notice warns about unsaved changes.
