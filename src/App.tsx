@@ -655,6 +655,16 @@ function LoorsStudioInner() {
   const loadTemplate = useGraphStore((s) => s.loadTemplate);
   const setArchitectSeedPrompt = useGraphStore((s) => s.setArchitectSeedPrompt);
   const [launcherOpen, setLauncherOpen] = useState(false);
+  const [studioWelcome, setStudioWelcome] = useState(false);
+  useEffect(() => {
+    if (appMode !== "harness" || localStorage.getItem("loors_studio_visited")) return;
+    localStorage.setItem("loors_studio_visited", "1");
+    const studio = useGraphStore.getState();
+    if (!studio.dirty && !studio.savedLibraryName && studio.runStatus === "idle") {
+      setStudioWelcome(true);
+      setLauncherOpen(true);
+    }
+  }, [appMode]);
   const switchHarnessTab = useGraphStore((s) => s.switchHarnessTab);
   const closeHarnessTab = useGraphStore((s) => s.closeHarnessTab);
   const savedLibraryName = useGraphStore((s) => s.savedLibraryName);
@@ -949,6 +959,7 @@ function LoorsStudioInner() {
 
   const focusHarnessNode = (id: string) => {
     setSelectedNodeId(id);
+    setRightPanelOpen(true);
     setRightPanelTab("inspector");
     void fitView({ nodes: [{ id }], minZoom: 0.75, maxZoom: 1.15, padding: 0.4, duration: 200 });
   };
@@ -962,14 +973,16 @@ function LoorsStudioInner() {
         || (sourceKind && isResourceKind(sourceKind) && edge.sourceHandle !== "exec"));
       const connected = edge.source === selectedNodeId || edge.target === selectedNodeId;
       const highlighted = connected && edge.id === inspectorEdgeId && rightPanelTab === "inspector" && !rightPanelCollapsed;
-      const stroke = highlighted ? "var(--accent-fg)" : edge.style?.stroke ?? (resource ? "var(--muted)" : "var(--text-2)");
+      const stroke = highlighted ? "var(--accent-fg)" : edge.style?.stroke ?? (resource ? "var(--muted)" : "var(--text)");
+      const retryLabel = edge.sourceHandle === "retry" && (!edge.label || edge.label === "loop retry");
       return {
         ...edge,
         markerEnd: edge.markerEnd ?? (resource ? undefined : {
           type: MarkerType.ArrowClosed, color: stroke, width: 15, height: 15,
         }),
-        label: edge.label ?? (edge.sourceHandle === "retry" && (connected || showEdgeLabels)
-          ? (locale === "es" ? "Reintento" : "Retry") : undefined),
+        label: retryLabel
+          ? (connected || showEdgeLabels ? (locale === "es" ? "Reintentar" : "Retry") : undefined)
+          : edge.label,
         className: connected
           ? [edge.className, "is-connected-to-selection"].filter(Boolean).join(" ")
           : edge.className,
@@ -978,7 +991,7 @@ function LoorsStudioInner() {
           stroke,
           strokeDasharray: edge.style?.strokeDasharray ?? (resource ? "5 4" : undefined),
           opacity: connected ? 1 : dimResourceEdges && resource ? 0.35 : edge.style?.opacity ?? 1,
-          strokeWidth: highlighted ? 4 : connected ? 2.6 : edge.style?.strokeWidth ?? (resource ? 1.4 : 1.9),
+          strokeWidth: highlighted ? 4 : connected ? 3 : edge.style?.strokeWidth ?? (resource ? 1.4 : 2.4),
         },
       };
     });
@@ -1540,6 +1553,7 @@ function LoorsStudioInner() {
             onClick={() => setAppMode("agent")}
           >
             <MessageSquare size={18} />
+            <span className="app-rail-label">{t("nav.agent")}</span>
             {agentRunning && <span className="app-rail-dot" />}
           </button>
           <button
@@ -1552,6 +1566,7 @@ function LoorsStudioInner() {
             onClick={() => setAppMode("harness")}
           >
             <Workflow size={18} />
+            <span className="app-rail-label">Studio</span>
             {anyHarnessRunning && <span className="app-rail-dot amber" />}
           </button>
         </div>
@@ -1736,9 +1751,9 @@ function LoorsStudioInner() {
               <button
                 type="button"
                 className="harness-tab-add"
-                aria-label={locale === "es" ? "Nuevo arnés" : "New harness"}
-                title={locale === "es" ? "Nueva pestaña de arnés" : "New harness tab"}
-                onClick={() => setLauncherOpen(true)}
+                aria-label={locale === "es" ? "Nuevo flujo" : "New workflow"}
+                title={locale === "es" ? "Nuevo flujo" : "New workflow"}
+                onClick={() => { setStudioWelcome(false); setLauncherOpen(true); }}
               >
                 <Plus size={13} />
               </button>
@@ -1804,7 +1819,7 @@ function LoorsStudioInner() {
             onDoubleClick={handlePaneDoubleClick}
           >
             <ReactFlow
-              className={canvasZoom < 0.55 ? "canvas-overview" : undefined}
+              className={canvasZoom < 0.7 ? "canvas-overview" : undefined}
               nodes={nodes}
               edges={displayEdges}
               nodeTypes={nodeTypes}
@@ -2051,7 +2066,7 @@ function LoorsStudioInner() {
             style={{ display: rightPanelTab === "inspector" ? "flex" : "none" }}
           >
             <Inspector key={activeHarnessTabId} onHighlightEdge={setInspectorEdgeId}
-              onShowConsole={() => setConsoleOpen(true)} onStartHarness={() => setLauncherOpen(true)} />
+              onShowConsole={() => setConsoleOpen(true)} onStartHarness={() => { setStudioWelcome(false); setLauncherOpen(true); }} />
           </div>
           <div
             className="right-panel-pane"
@@ -2135,7 +2150,7 @@ function LoorsStudioInner() {
           </div>
         </ModalBackdrop>
       )}
-      <NewHarnessLauncher open={launcherOpen} onClose={() => setLauncherOpen(false)} {...launcherHandlers} />
+      <NewHarnessLauncher open={launcherOpen} welcome={studioWelcome} onClose={() => setLauncherOpen(false)} {...launcherHandlers} />
       <ModelTuningModal />
       <HumanGateModal />
       <DownloadsDock onNotice={(msg) => setBanner(msg)} />
