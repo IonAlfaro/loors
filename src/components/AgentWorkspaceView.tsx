@@ -269,6 +269,9 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
   ] as const;
   const activeWorkMode = workModes.find((mode) => mode.id === workMode) ?? workModes[2];
   const WorkModeIcon = activeWorkMode.icon;
+  const composerPlaceholder = workMode === "chat" ? t("agent.composerPlaceholder")
+    : workMode === "plan" ? (locale === "es" ? "¿Qué quieres planificar?" : "What would you like to plan?")
+      : (locale === "es" ? "Describe la tarea…" : "Describe the task…");
   const composerPrompt = () => {
     const body = input.trim();
     if (/^\/(chat|plan|agent|resume|approve)(\s|$)/.test(body)) return body;
@@ -312,6 +315,8 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
   const diffPanel = rightPanelTab === "diff";
   const activePanelWidth = browserPanel ? browserPanelWidth : diffPanel ? diffPanelWidth : rightPanelWidth;
   const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
+  const [fileScanState, setFileScanState] = useState<"loading" | "ready" | "error">("loading");
+  const [fileScanRevision, setFileScanRevision] = useState(0);
   const [fileFilter, setFileFilter] = useState("");
   const [selectedPreviewFile, setSelectedPreviewFile] = useState<string | null>(null);
   const [selectedPreviewContent, setSelectedPreviewContent] = useState<string>("");
@@ -589,7 +594,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
 
   useEffect(() => {
     const modelPath = session.modelPath;
-    if (!modelPath || (isCloudModelPath(modelPath) && !isLocalApiModelPath(modelPath))) return;
+    if (!modelPath) return;
     let current = true;
     invoke<ModelTuningProfile>("get_model_profile", { modelPath, agentMode: true })
       .then((profile) => {
@@ -693,30 +698,31 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
   // must not walk the whole project. Typing in the filter is debounced, and
   // flipping back to Files within a few seconds reuses the last listing.
   const filesPaneVisible = rightPanelOpen && rightPanelTab === "files";
-  const lastFileScan = useRef<{ key: string; at: number } | null>(null);
   useEffect(() => {
     const workspace = session.workspace;
     if (!workspace || workspace === ".") {
-      lastFileScan.current = null;
       setWorkspaceFiles([]);
       return;
     }
     if (!filesPaneVisible) return;
-    const key = `${workspace}\u0000${fileFilter}`;
-    const last = lastFileScan.current;
-    if (last && last.key === key && Date.now() - last.at < 5000) return;
+    setFileScanState("loading");
     let cancelled = false;
     const timer = window.setTimeout(() => {
       invoke<string[]>("find_workspace_files", { workspace, query: fileFilter })
         .then(files => {
           if (cancelled || sessionRef.current.workspace !== workspace) return;
-          lastFileScan.current = { key, at: Date.now() };
           setWorkspaceFiles(files);
+          setFileScanState("ready");
         })
-        .catch(() => { if (!cancelled && sessionRef.current.workspace === workspace) setWorkspaceFiles([]); });
+        .catch(() => {
+          if (!cancelled && sessionRef.current.workspace === workspace) {
+            setWorkspaceFiles([]);
+            setFileScanState("error");
+          }
+        });
     }, fileFilter ? 180 : 0);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [session.workspace, fileFilter, filesPaneVisible]);
+  }, [session.workspace, fileFilter, filesPaneVisible, fileScanRevision]);
 
   // Listen to live Agent Chat events & Browser CDP frames
   useEffect(() => {
@@ -1394,7 +1400,8 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
       if (queuedItem) setMessageQueue(prev => prev.filter(item => item.id !== queuedItem.id));
       // A paused isolated turn requires explicit user continuation. Never
       // dequeue a message before the backend has accepted the next turn.
-      if (updated.messages[updated.messages.length - 1]?.toolCalls?.some(call => call.status === "pending_review")) {
+      if ((updated.executionCheckpoint as { awaitingApproval?: boolean } | null)?.awaitingApproval === true ||
+          updated.messages[updated.messages.length - 1]?.toolCalls?.some(call => call.status === "pending_review")) {
         pausedQueues.current.add(id);
       }
       setSessions((prev) => [summarizeSession(updated), ...prev.filter((summary) => summary.id !== id)]);
@@ -1567,7 +1574,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
   const localApiModel = isLocalApiModelPath(session.modelPath);
   const cloudContext = isCloudModelPath(session.modelPath) && !localApiModel;
   const effectiveMaxTokens = (isCurrentRunning ? usage?.max_tokens : undefined)
-    ?? (cloudContext ? 128000 : profile?.effectiveContextSize || usage?.max_tokens || 0);
+    ?? (profile?.effectiveContextSize ?? usage?.max_tokens ?? 0);
   const modelDefaultCompact = profile?.compactAtTokens ?? 0;
   const inheritedCompact = !session.compactAtTokens;
   const configuredCompactTokens = Math.min(
@@ -1703,7 +1710,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
           <div className="sidebar-top-action">
             <button
               type="button"
-              className="sidebar-new-conv-btn"
+              className={`sidebar-new-conv-btn${session.messages.length === 0 ? " is-secondary" : ""}`}
               onClick={() => handleNewSession("")}
             >
               <Plus size={14} />
@@ -2186,7 +2193,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
         <div className="agent-body-split">
           <div className="agent-chat-column">
           <div
-            className="agent-feed-scroll"
+            className={`agent-feed-scroll${session.messages.length === 0 ? " is-empty" : ""}`}
             ref={feedRef}
             onScroll={() => {
               const el = feedRef.current;
@@ -2602,6 +2609,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                 )}
               </div>
             )}
+            <div className="agent-composer-shell">
             <div className="floating-composer">
               <MessageQueueTray
                 items={messageQueue}
@@ -2628,7 +2636,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                   locale={locale} disabled={!session.modelPath || Boolean(input.trim()) || pendingAttachments.length > 0}
                   onContinue={(command) => void sendTurn(command, false, [])} />
               )}
-              <AgentComposerInput inputRef={composerInputRef} value={input} placeholder={isCurrentRunning ? t("agent.composerQueuePlaceholder") : t("agent.composerPlaceholder")} label={t("agent.composerPlaceholder")} onChange={setInput} onFiles={(files) => void stageExternalFiles(files)} onSend={() => void sendTurn(composerPrompt())} />
+              <AgentComposerInput inputRef={composerInputRef} value={input} placeholder={isCurrentRunning ? t("agent.composerQueuePlaceholder") : composerPlaceholder} label={composerPlaceholder} onChange={setInput} onFiles={(files) => void stageExternalFiles(files)} onSend={() => void sendTurn(composerPrompt())} />
 
               <div className="composer-bar">
                 <div className="composer-left">
@@ -2745,7 +2753,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                           </div>
                         </div>
 
-                        {session.modelPath && !cloudContext && (
+                        {session.modelPath && (
                           <button
                             type="button"
                             className="model-pop-tuning"
@@ -2792,101 +2800,13 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                     )}
                   </div>
 
-                  <ReasoningEffortSelect
-                    value={session.reasoningEffort ?? "medium"}
-                    modelPath={session.modelPath}
-                    onChange={(next) =>
-                      void persistSession({ ...session, reasoningEffort: next })
-                    }
-                  />
-                <span className="composer-divider" aria-hidden="true" />
-                <div className="effort-pop-wrap" ref={wsMenuRef}>
-                  <button
-                    type="button"
-                    className={`composer-env-pill ${!session.workspace || session.workspace === "." ? "is-none" : ""}`}
-                    title={session.workspace || (locale === "es" ? "Sin proyecto enlazado" : "No linked project")}
-                    onClick={() => setWsMenuOpen((v) => !v)}
-                  >
-                    <Folder size={12} />
-                    <span className="truncate-text" style={{ maxWidth: 160 }}>
-                      {activeWsShort}
-                    </span>
-                    <ChevronUp size={11} className="effort-pill-chev" />
-                  </button>
-
-                  {wsMenuOpen && (
-                    <div className="effort-popover" role="menu" style={{ minWidth: 220 }}>
-                      <div className="effort-popover-title">
-                        {locale === "es"
-                          ? "Proyecto de esta conversación"
-                          : "Conversation workspace"}
-                      </div>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className={`effort-pop-item ${!session.workspace || session.workspace === "." ? "active" : ""}`}
-                        onClick={() => {
-                          setWsMenuOpen(false);
-                          void persistSession({ ...session, workspace: "", pinnedFiles: [] });
-                        }}
-                      >
-                        <div className="effort-pop-item-text">
-                          <span className="effort-pop-item-label">
-                            {locale === "es" ? "Sin proyecto" : "No project"}
-                          </span>
-                          <span className="effort-pop-item-desc">
-                            {locale === "es" ? "Conversación libre" : "General chat"}
-                          </span>
-                        </div>
-                        {(!session.workspace || session.workspace === ".") && (
-                          <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
-                        )}
-                      </button>
-                      {projects.map((p) => {
-                        const name = p.split(/[\\/]/).filter(Boolean).pop() || p;
-                        const active = normWs(session.workspace) === normWs(p);
-                        return (
-                          <button
-                            key={p}
-                            type="button"
-                            role="menuitem"
-                            className={`effort-pop-item ${active ? "active" : ""}`}
-                            title={p}
-                            onClick={() => {
-                              setWsMenuOpen(false);
-                              void persistSession({ ...session, workspace: p, pinnedFiles: [] });
-                            }}
-                          >
-                            <div className="effort-pop-item-text">
-                              <span className="effort-pop-item-label truncate-text">{name}</span>
-                            </div>
-                            {active && (
-                              <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
-                            )}
-                          </button>
-                        );
-                      })}
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="effort-pop-item"
-                        onClick={() => {
-                          setWsMenuOpen(false);
-                          void handlePickWorkspace();
-                        }}
-                      >
-                        <div className="effort-pop-item-text">
-                          <span className="effort-pop-item-label" style={{ color: "var(--accent-fg)" }}>
-                            {locale === "es"
-                              ? "+ Elegir otra carpeta…"
-                              : "+ Choose another folder…"}
-                          </span>
-                        </div>
-                      </button>
-                    </div>
-                  )}
-                </div>
-
+                <ReasoningEffortSelect showLabel
+                  value={session.reasoningEffort ?? "medium"}
+                  modelPath={session.modelPath}
+                  onChange={(next) =>
+                    void persistSession({ ...sessionRef.current, reasoningEffort: next })
+                  }
+                />
                 <div className="effort-pop-wrap" ref={workModeMenuRef}>
                   <button
                     ref={workModeButtonRef}
@@ -2926,26 +2846,23 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                     </div>
                   )}
                 </div>
-
-                <div className="effort-pop-wrap" ref={permMenuRef}>
-                  <AgentPermissionPicker mode={session.permissionMode} permMenuOpen={permMenuOpen} onToggle={() => { setWorkModeMenuOpen(false); setPermMenuOpen(v => !v); }} onSelect={mode => { setPermMenuOpen(false); void persistSession({ ...sessionRef.current, permissionMode: mode }); }} />
-                </div>
                 </div>
 
                 <div className="composer-right">
+                <div className="effort-pop-wrap" ref={permMenuRef}>
+                  <AgentPermissionPicker mode={session.permissionMode} permMenuOpen={permMenuOpen} onToggle={() => { setWorkModeMenuOpen(false); setPermMenuOpen(v => !v); }} onSelect={mode => { setPermMenuOpen(false); void persistSession({ ...sessionRef.current, permissionMode: mode }); }} />
+                </div>
                 <div className="composer-model-wrap" ref={compactPopoverRef}>
                   <button
                     type="button"
                     className={`ctx-trigger-btn tabular-nums ${compactPopoverOpen ? "active" : ""}`}
                     aria-expanded={compactPopoverOpen}
-                    aria-label={usage ? `${contextLabel} · ≈ ${formatTokens(usage.used_tokens)} tokens` : contextLabel}
+                    aria-label={locale === "es" ? "Ajustes de la conversación" : "Conversation settings"}
                     title={usage ? `${contextLabel} · ≈ ${formatTokens(usage.used_tokens)} / ${formatTokens(effectiveMaxTokens)} tokens` : contextLabel}
                     onClick={() => setCompactPopoverOpen((v) => !v)}
                   >
-                    <span className="context-gauge" aria-hidden="true" style={{
-                      background: `conic-gradient(var(--context-accent) ${Math.min(100, usedPct)}%, var(--border-strong) 0)`,
-                    }} />
-                    {usage && effectiveMaxTokens ? `${Math.round(usedPct)}%` : contextLabel}
+                    <Settings size={13} aria-hidden="true" />
+                    {locale === "es" ? "Ajustes" : "Settings"}
                   </button>
 
                   {compactPopoverOpen && (
@@ -2966,7 +2883,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                         </div>
                         <p className="context-hint">
                           {cloudContext
-                            ? (locale === "es" ? "Entrada estimada · Límite de referencia para la API." : "Estimated input · Reference limit for the API.")
+                            ? (locale === "es" ? "Entrada estimada. Configura la ventana del modelo en Ajustes de inferencia." : "Estimated input. Set the model context window in Inference settings.")
                             : localApiModel
                               ? (locale === "es" ? "Entrada estimada de la última solicitud. Puedes ajustar el presupuesto de contexto en las opciones del modelo." : "Estimated input for the latest request. You can set the context budget in model settings.")
                               : (locale === "es" ? "Entrada estimada de la última solicitud. Puedes ajustar las peticiones simultáneas y el contexto por petición en las opciones del modelo." : "Estimated input for the latest request. You can adjust parallel requests and the context per request in model settings.")}
@@ -3073,8 +2990,100 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                     </div>
                   )}
                 </div>
+                  {!session.modelPath && (
+                    <button type="button" className="console-outcome-action" onClick={() => setModelPickerOpen(true)}>
+                      {t("agent.chooseModel")}
+                    </button>
+                  )}
                   <AgentComposerActions running={isCurrentRunning} hasContent={Boolean(input.trim() || pendingAttachments.length)} hasModel={Boolean(session.modelPath)} locale={locale} onStop={() => void handleStop()} onSend={() => void sendTurn(composerPrompt())} />
                 </div>
+              </div>
+            </div>
+              <div className="effort-pop-wrap composer-project-row" ref={wsMenuRef}>
+                <button
+                  type="button"
+                  className={`composer-env-pill ${!session.workspace || session.workspace === "." ? "is-none" : ""}`}
+                  title={session.workspace || (locale === "es" ? "Sin proyecto enlazado" : "No linked project")}
+                  onClick={() => setWsMenuOpen((v) => !v)}
+                >
+                  <Folder size={12} />
+                  <span className="truncate-text" style={{ maxWidth: 160 }}>
+                    {activeWsShort}
+                  </span>
+                  <ChevronUp size={11} className="effort-pill-chev" />
+                </button>
+
+                {wsMenuOpen && (
+                  <div className="effort-popover" role="menu" style={{ minWidth: 220 }}>
+                    <div className="effort-popover-title">
+                      {locale === "es"
+                        ? "Proyecto de esta conversación"
+                        : "Conversation workspace"}
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={`effort-pop-item ${!session.workspace || session.workspace === "." ? "active" : ""}`}
+                      onClick={() => {
+                        setWsMenuOpen(false);
+                        void persistSession({ ...session, workspace: "", pinnedFiles: [] });
+                      }}
+                    >
+                      <div className="effort-pop-item-text">
+                        <span className="effort-pop-item-label">
+                          {locale === "es" ? "Sin proyecto" : "No project"}
+                        </span>
+                        <span className="effort-pop-item-desc">
+                          {locale === "es" ? "Conversación libre" : "General chat"}
+                        </span>
+                      </div>
+                      {(!session.workspace || session.workspace === ".") && (
+                        <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
+                      )}
+                    </button>
+                    {projects.map((p) => {
+                      const name = p.split(/[\\/]/).filter(Boolean).pop() || p;
+                      const active = normWs(session.workspace) === normWs(p);
+                      return (
+                        <button
+                          key={p}
+                          type="button"
+                          role="menuitem"
+                          className={`effort-pop-item ${active ? "active" : ""}`}
+                          title={p}
+                          onClick={() => {
+                            setWsMenuOpen(false);
+                            void persistSession({ ...session, workspace: p, pinnedFiles: [] });
+                          }}
+                        >
+                          <div className="effort-pop-item-text">
+                            <span className="effort-pop-item-label truncate-text">{name}</span>
+                          </div>
+                          {active && (
+                            <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
+                          )}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="effort-pop-item"
+                      onClick={() => {
+                        setWsMenuOpen(false);
+                        void handlePickWorkspace();
+                      }}
+                    >
+                      <div className="effort-pop-item-text">
+                        <span className="effort-pop-item-label" style={{ color: "var(--accent-fg)" }}>
+                          {locale === "es"
+                            ? "+ Elegir otra carpeta…"
+                            : "+ Choose another folder…"}
+                        </span>
+                      </div>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -3110,7 +3119,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                     <>
                       <Folder size={13} />
                       <span>
-                        {locale === "es" ? "Archivos" : "Files"} · {activeWsShort}
+                        {activeWsShort}
                       </span>
                     </>
                   )}
@@ -3121,6 +3130,17 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                     </>
                   )}
                 </div>
+                {rightPanelTab === "files" && session.workspace && session.workspace !== "." && (
+                  <div className="workbench-file-controls">
+                    {fileScanState === "ready" && <span>{workspaceFiles.length === 100 ? "100+" : workspaceFiles.length}</span>}
+                    <button type="button" className="btn-mini"
+                      aria-label={locale === "es" ? "Actualizar archivos" : "Refresh files"}
+                      title={locale === "es" ? "Actualizar archivos" : "Refresh files"}
+                      onClick={() => setFileScanRevision(value => value + 1)}>
+                      <RefreshCw size={13} />
+                    </button>
+                  </div>
+                )}
               </div>
               )}
 
@@ -3130,6 +3150,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                     <Search size={12} />
                     <input
                       type="text"
+                      aria-label={locale === "es" ? "Filtrar archivos" : "Filter files"}
                       placeholder={
                         locale === "es"
                           ? "Filtrar archivos del proyecto…"
@@ -3178,9 +3199,25 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                           ? "Elige un proyecto a la izquierda para ver su árbol de archivos."
                           : "Select a project on the left to browse its file tree."}
                         </div>
-                      ) : workspaceFiles.length === 0 ? (
-                        <div className="muted-empty" style={{ padding: 14 }}>
-                          {locale === "es" ? "Sin archivos que coincidan." : "No matching files."}
+                      ) : fileScanState !== "ready" || workspaceFiles.length === 0 ? (
+                        <div className="workbench-files-state" role="status">
+                          {fileScanState === "loading"
+                            ? (locale === "es" ? "Cargando archivos…" : "Loading files…")
+                            : fileScanState === "error"
+                              ? (locale === "es" ? "No se pudieron cargar los archivos." : "Could not load files.")
+                              : fileFilter.trim()
+                                ? (locale === "es" ? `Sin resultados para «${fileFilter.trim()}».` : `No results for “${fileFilter.trim()}”.`)
+                                : (locale === "es" ? "No hay archivos para mostrar en esta carpeta." : "There are no files to display in this folder.")}
+                          {fileScanState === "error" && (
+                            <button type="button" className="btn-mini" onClick={() => setFileScanRevision(value => value + 1)}>
+                              {locale === "es" ? "Reintentar" : "Retry"}
+                            </button>
+                          )}
+                          {fileScanState === "ready" && fileFilter.trim() && (
+                            <button type="button" className="btn-mini" onClick={() => setFileFilter("")}>
+                              {locale === "es" ? "Limpiar filtro" : "Clear filter"}
+                            </button>
+                          )}
                         </div>
                       ) : (
                         <WorkspaceFileTree
@@ -3193,20 +3230,6 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                       )}
                     </div>
                   )}
-                  <div className="workbench-drawer-foot">
-                    <span>
-                      {locale === "es"
-                        ? `${workspaceFiles.length} archivos en ${activeWsShort}`
-                        : `${workspaceFiles.length} files in ${activeWsShort}`}
-                    </span>
-                    {session.pinnedFiles.length > 0 && (
-                      <span>
-                        {locale === "es"
-                          ? `${session.pinnedFiles.length} fijado(s)`
-                          : `${session.pinnedFiles.length} pinned`}
-                      </span>
-                    )}
-                  </div>
                 </div>
               )}
 

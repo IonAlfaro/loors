@@ -8,6 +8,7 @@ import { isResourceKind } from "../types/graph";
 
 interface NewHarnessLauncherProps {
   open: boolean;
+  welcome: boolean;
   onClose: () => void;
   /** Build the harness from a plain-language description with the AI Architect. */
   onDescribe: (description: string) => void;
@@ -23,18 +24,20 @@ function templateSteps(template: HarnessTemplate) {
     .slice(0, 5);
 }
 
-export function NewHarnessLauncher({ open, onClose, onDescribe, onTemplate, onBasic }: NewHarnessLauncherProps) {
+export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTemplate, onBasic }: NewHarnessLauncherProps) {
   const { locale } = useI18n();
   const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const invoiceDemo = HARNESS_TEMPLATES.find((template) => template.id === "invoice-batch-report" && template.demo);
   const [description, setDescription] = useState("");
   const describeRef = useRef<HTMLTextAreaElement>(null);
+  const demoRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!open) return;
     setDescription("");
-    const id = window.setTimeout(() => describeRef.current?.focus(), 40);
+    const id = window.setTimeout(() => (demoRef.current ?? describeRef.current)?.focus(), 40);
     return () => window.clearTimeout(id);
-  }, [open]);
+  }, [open, welcome]);
 
   if (!open) return null;
 
@@ -44,11 +47,11 @@ export function NewHarnessLauncher({ open, onClose, onDescribe, onTemplate, onBa
   };
 
   return (
-    <ModalBackdrop label={L("New harness", "Nuevo arnés")} onClose={onClose}>
+    <ModalBackdrop label={L("New workflow", "Nuevo flujo")} onClose={onClose}>
       <div className="modal-card harness-launcher" onClick={(event) => event.stopPropagation()}>
         <header className="harness-launcher-head">
           <div>
-            <h2>{L("New harness", "Nuevo arnés")}</h2>
+            <h2>{L("New workflow", "Nuevo flujo")}</h2>
             <p>{L("Describe what you want, start from a template, or build it yourself.",
               "Describe lo que quieres, parte de una plantilla o constrúyelo tú.")}</p>
           </div>
@@ -56,6 +59,19 @@ export function NewHarnessLauncher({ open, onClose, onDescribe, onTemplate, onBa
             <X size={16} />
           </button>
         </header>
+
+        {welcome && invoiceDemo && (
+          <div className="harness-featured-demo">
+            <div>
+              <strong>{L("From invoices to Excel and PDF", "De facturas a Excel y PDF")}</strong>
+              <p>{L("Reconcile two sample invoices and generate a spreadsheet and a report.",
+                "Concilia dos facturas de ejemplo y genera una hoja de cálculo y un informe.")}</p>
+            </div>
+            <button ref={demoRef} type="button" className="harness-demo-action" onClick={() => onTemplate(invoiceDemo.id, true)}>
+              {L("Try sample invoices", "Probar con facturas de ejemplo")} <ArrowRight size={14} />
+            </button>
+          </div>
+        )}
 
         <section className="harness-launcher-describe" aria-labelledby="launcher-describe-title">
           <div className="harness-launcher-section-title" id="launcher-describe-title">
@@ -116,7 +132,7 @@ export function NewHarnessLauncher({ open, onClose, onDescribe, onTemplate, onBa
                     </span>
                     <small>{copy.output}</small>
                   </button>
-                  {template.demo && (
+                  {template.demo && (!welcome || template.id !== invoiceDemo?.id) && (
                     <button
                       type="button"
                       className="harness-template-demo"

@@ -568,6 +568,44 @@ fn collect_gguf(
 }
 
 #[tauri::command]
+async fn open_workflow_document(workspace: String, rel_path: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let path = crate::tools::resolve_safe_path(&workspace, &rel_path)?;
+        let allowed = path.extension().is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("xlsx") || ext.eq_ignore_ascii_case("pdf")
+        });
+        if !allowed || !path.is_file() {
+            return Err("The workflow document is missing or has an unsupported format.".into());
+        }
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            use windows::core::{w, PCWSTR};
+            use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+            let filename: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+            let result = unsafe {
+                ShellExecuteW(None, w!("open"), PCWSTR(filename.as_ptr()), None, None, SW_SHOWNORMAL)
+            };
+            if result.0 as isize <= 32 {
+                return Err("Windows could not open the workflow document.".into());
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+            let status = std::process::Command::new(opener).arg(&path).status()
+                .map_err(|error| error.to_string())?;
+            if !status.success() {
+                return Err("The system could not open the workflow document.".into());
+            }
+        }
+        Ok(())
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn get_workspace_diff(workspace: String) -> String {
     capture_git_diff(&workspace).await
 }
@@ -1631,23 +1669,25 @@ fn clear_workspace_memory_file_blocking(workspace: String, rel_path: String) -> 
 }
 
 #[tauri::command]
-async fn find_workspace_files(workspace: String, query: String) -> Vec<String> {
-    let out = tools::execute_tool_cancellable(
+async fn find_workspace_files(workspace: String, query: String) -> Result<Vec<String>, String> {
+    let result = tools::execute_tool_result_cancellable(
         &workspace,
         "find_files",
-        &serde_json::json!({ "pattern": if query.trim().is_empty() { "." } else { query.trim() } }),
+        &serde_json::json!({ "pattern": query.trim() }),
         None,
     )
     .await;
-    if out.starts_with("No se encontraron") {
-        Vec::new()
-    } else {
-        out.lines()
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty())
-            .take(600)
-            .collect()
+    if result.status.record_status() != "success" {
+        return Err(result.error.unwrap_or(result.output));
     }
+    if result.output.starts_with("No se encontraron archivos que coincidan") {
+        return Ok(Vec::new());
+    }
+    Ok(result.output.lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty() && *l != "[Partial listing: traversal limit or inaccessible entries]")
+            .take(600)
+            .collect())
 }
 
 #[tauri::command]
@@ -2274,6 +2314,7 @@ pub fn run() {
             list_skills,
             test_mcp_server,
             get_workspace_diff,
+            open_workflow_document,
             ping_engine,
             start_workflow,
             stop_workflow,

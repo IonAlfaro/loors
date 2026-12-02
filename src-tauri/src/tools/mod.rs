@@ -993,6 +993,9 @@ async fn execute_file_tool(workspace: &str, name: &str, args: &Value) -> ToolRes
             match workspace_root(workspace) {
                 Ok(root) => {
                     let mut all = Vec::new();
+                    if let Err(error) = fs::read_dir(&root) {
+                        return ToolResult::failed(format!("Error listando el workspace: {error}"));
+                    }
                     walk_files(&root, &root, &mut all, 0, 1500);
                     let matches: Vec<String> = all
                         .into_iter()

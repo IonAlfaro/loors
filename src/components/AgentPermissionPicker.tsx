@@ -53,7 +53,7 @@ export function AgentPermissionPicker({ mode, permMenuOpen, onToggle, onSelect }
                           },
                           {
                             id: "ask" as PermissionMode,
-                            label: t("agent.permAsk"),
+                            label: t("agent.permAskBeforeActing"),
                             desc: t("agent.permAskDesc"),
                             icon: <Lock size={14} />,
                           },

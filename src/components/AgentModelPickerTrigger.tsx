@@ -39,9 +39,6 @@ export function AgentModelPickerTrigger({ modelPath, cloudProviders, activeModel
                           <span className="composer-model-title truncate-text">
                             {activeModelMeta.baseName}
                           </span>
-                          <span className="composer-model-quant">
-                            {activeModelMeta.quant}
-                          </span>
                         </>
                       ) : (
                         <span className="composer-model-title">{chooseLabel}</span>
