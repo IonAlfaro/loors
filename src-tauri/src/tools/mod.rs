@@ -7,9 +7,11 @@ pub(crate) mod report;
 pub(crate) mod spreadsheet;
 
 pub use bg_tasks::{get_bg_task_status, kill_bg_task, start_bg_task};
+#[cfg(feature = "desktop")]
+pub use browser::BrowserInteractResponse;
 pub use browser::{
     browser_interact, set_browser_frame_listener, set_browser_screencast_listener,
-    shutdown_browser, BrowserInteractRequest, BrowserInteractResponse,
+    shutdown_browser, BrowserInteractRequest,
 };
 pub use scheduler::{cancel_scheduled_task, list_scheduled_tasks, schedule_task};
 

@@ -775,10 +775,12 @@ function LoorsStudioInner() {
       webhook_running: boolean;
       interval_running: boolean;
       telegram_running?: boolean;
+      services?: Array<{ running: boolean }>;
     }>("get_trigger_status")
       .then((st) =>
         setTriggerArmed(
-          Boolean(st.webhook_running || st.interval_running || st.telegram_running)
+          Boolean(st.services?.some((service) => service.running) ||
+            st.webhook_running || st.interval_running || st.telegram_running)
         )
       )
       .catch(() => {});
@@ -1150,6 +1152,32 @@ function LoorsStudioInner() {
             : "Telegram bot is listening. Send your bot a message to trigger the harness.");
           return;
         }
+        if (tType === "cron") {
+          const cronExpr = String(trigNode.data.config.cronExpr ?? "0 * * * *").trim();
+          await invoke("start_cron_trigger", {
+            cronExpr,
+            graph,
+            backend: selectedBackend,
+          });
+          setTriggerArmed(true);
+          setConsoleOpen(true);
+          setBanner(locale === "es"
+            ? `Trigger Cron activo (${cronExpr} UTC). El arnés se disparará automáticamente en cada programación.`
+            : `Cron trigger active (${cronExpr} UTC). The harness will fire automatically on schedule.`);
+          return;
+        }
+        if (tType === "email") {
+          await invoke("start_email_trigger", {
+            graph,
+            backend: selectedBackend,
+          });
+          setTriggerArmed(true);
+          setConsoleOpen(true);
+          setBanner(locale === "es"
+            ? "Trigger de Email activo y escuchando nuevos correos."
+            : "Email trigger active and listening for incoming emails.");
+          return;
+        }
         if (tType === "interval") {
           await invoke("start_interval_trigger", {
             minutes: mins,
@@ -1158,10 +1186,12 @@ function LoorsStudioInner() {
           });
           setTriggerArmed(true);
         } else {
+          const authToken = String(trigNode.data.config.webhookToken ?? "").trim();
           await invoke("start_webhook_trigger", {
             port,
             graph,
             backend: selectedBackend,
+            authToken,
           });
           setTriggerArmed(true);
         }
@@ -1197,9 +1227,7 @@ function LoorsStudioInner() {
     const tid = targetTabId ?? activeHarnessTabId;
     try {
       await invoke("stop_workflow", { tabId: tid });
-      await invoke("stop_interval_trigger");
-      await invoke("stop_webhook_trigger");
-      await invoke("stop_telegram_trigger");
+      await invoke("stop_trigger_service");
       setTriggerArmed(false);
       return true;
     } catch {

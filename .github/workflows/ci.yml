@@ -54,6 +54,24 @@ jobs:
           cargo install cargo-audit --locked
           cargo audit --file Cargo.lock
 
+  rust-headless:
+    name: Pure Headless CLI (Linux, no WebKitGTK)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install minimal headless Linux dependencies (no WebKitGTK/GTK)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libdbus-1-dev bubblewrap
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Clippy pure headless loors-cli
+        run: cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml --bin loors-cli -- -D warnings
+      - name: Run CLI E2E integration tests (pure headless)
+        run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test cli_e2e -- --test-threads=1
+
   # DPAPI session storage, Credential Manager anchors, AppContainer isolation
   # and the PowerShell host shell compile and run only on Windows.
   rust-windows:
@@ -67,7 +85,9 @@ jobs:
           components: clippy
       - name: Run Clippy
         run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-      - name: Run Rust unit tests
+      - name: Run Clippy (pure headless loors-cli)
+        run: cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml --bin loors-cli -- -D warnings
+      - name: Run Rust unit & CLI E2E tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --skip e2e_browser --test-threads=1
 
   npm-audit:

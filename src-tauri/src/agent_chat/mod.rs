@@ -532,10 +532,7 @@ impl AgentTurnState {
 }
 
 pub fn sessions_dir() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("loors")
-        .join("agent_sessions")
+    crate::loors_data_dir().join("agent_sessions")
 }
 
 const MAX_SESSION_BYTES: usize = 32 * 1024 * 1024;
@@ -2363,6 +2360,7 @@ fn isolated_text_references_reject_external_and_hidden_files() {
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub async fn run_agent_turn<F>(
     llama: &LlamaCppManager,

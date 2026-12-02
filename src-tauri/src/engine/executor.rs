@@ -68,8 +68,9 @@ struct ActiveRun {
 type ResumeSlot = Arc<Mutex<Option<LastRunSnapshot>>>;
 struct ResumeEntry { fingerprint: [u8; 32], created: std::time::Instant, slot: ResumeSlot }
 
+#[derive(Clone)]
 pub struct EngineManager {
-    resume: Mutex<HashMap<String, ResumeEntry>>,
+    resume: Arc<Mutex<HashMap<String, ResumeEntry>>>,
     runs: Arc<Mutex<HashMap<String, ActiveRun>>>,
     pub llama: LlamaCppManager,
 }
@@ -77,7 +78,7 @@ pub struct EngineManager {
 impl Default for EngineManager {
     fn default() -> Self {
         Self {
-            resume: Mutex::new(HashMap::new()),
+            resume: Arc::new(Mutex::new(HashMap::new())),
             runs: Arc::new(Mutex::new(HashMap::new())),
             llama: LlamaCppManager::new(),
         }
@@ -302,7 +303,7 @@ impl EngineManager {
         // Prepare live log file in %LOCALAPPDATA%/loors/logs/latest.log
         let log_file = open_run_log_file(&run_id);
 
-        tauri::async_runtime::spawn(async move {
+        let task = async move {
             struct CleanupRun {
                 runs: Arc<Mutex<HashMap<String, ActiveRun>>>,
                 tab_key: String,
@@ -344,7 +345,26 @@ impl EngineManager {
                 Some(resume_slot),
             )
             .await;
-        });
+        };
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(task);
+        } else {
+            #[cfg(feature = "desktop")]
+            {
+                tauri::async_runtime::spawn(task);
+            }
+            #[cfg(not(feature = "desktop"))]
+            {
+                std::thread::spawn(move || {
+                    if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        rt.block_on(task);
+                    }
+                });
+            }
+        }
 
         Ok(run_id)
     }
@@ -775,6 +795,10 @@ async fn run_node(
     match node.data.kind.as_str() {
         "trigger" => {
             let trigger_type = config_str(node, "triggerType", "webhook");
+            let ws = config_str(node, "workspace", "");
+            if !ws.trim().is_empty() && (ctx.workspace.trim().is_empty() || ctx.workspace == ".") {
+                ctx.workspace = ws.trim().to_string();
+            }
             let payload = config_str(node, "payloadTemplate", "");
             if !payload.trim().is_empty() && ctx.initial_prompt.is_empty() {
                 ctx.initial_prompt = payload.clone();
@@ -886,11 +910,35 @@ async fn run_node(
                     let raw_max_steps = config_u64(node, "maxSteps", 0) as usize;
                     let auto_steps = raw_max_steps == 0;
                     let max_steps = if auto_steps { 10_000 } else { raw_max_steps };
-                    let enabled_tools = config_str_list(node, "tools");
+                    let mut enabled_tools = config_str_list(node, "tools");
+                    let isolated_mode = crate::tools::commands::isolated_tools_required();
+                    if isolated_mode {
+                        let allowed_dir = std::env::var_os("LOORS_ISOLATED_WORKSPACE")
+                            .filter(|v| !v.is_empty())
+                            .map(std::path::PathBuf::from)
+                            .ok_or_else(|| {
+                                "LOORS_ISOLATED_WORKSPACE is required in isolated workflow mode"
+                                    .to_string()
+                            });
+                        let checked = allowed_dir.and_then(|allowed_path| {
+                            let ws_canon = std::fs::canonicalize(&node_ws)
+                                .map_err(|_| "Agent workspace directory is unavailable".to_string())?;
+                            let allowed_canon = std::fs::canonicalize(&allowed_path)
+                                .map_err(|_| "LOORS_ISOLATED_WORKSPACE is unavailable".to_string())?;
+                            isolated_workflow_workspace(&ws_canon, &allowed_canon)
+                        });
+                        if let Err(err) = checked {
+                            return NodeStepOutcome::Finish(RunOutcomeKind::Failed, err);
+                        }
+                        enabled_tools.retain(|tool| isolated_agent_tool_allowed(tool));
+                    }
 
                     // 1. Load connected Skill nodes (inject vs on_demand)
-                    let skill_nodes =
-                        find_connected_nodes_by_handle(graph, node_map, &node.id, "skill_ref");
+                    let skill_nodes = if isolated_mode {
+                        Vec::new()
+                    } else {
+                        find_connected_nodes_by_handle(graph, node_map, &node.id, "skill_ref")
+                    };
                     let mut on_demand_skills: HashMap<String, LoadedSkill> = HashMap::new();
                     for sn in skill_nodes {
                         let mode = config_str(sn, "mode", "inject");
@@ -936,8 +984,11 @@ async fn run_node(
                     }
 
                     // 2. Connect plugged MCP Server nodes (stdio JSON-RPC 2.0)
-                    let mcp_nodes =
-                        find_connected_nodes_by_handle(graph, node_map, &node.id, "mcp_ref");
+                    let mcp_nodes = if isolated_mode {
+                        Vec::new()
+                    } else {
+                        find_connected_nodes_by_handle(graph, node_map, &node.id, "mcp_ref")
+                    };
                     let mut mcp_sessions: Vec<McpSession> = Vec::new();
                     let mut mcp_routes: HashMap<String, (usize, String)> = HashMap::new();
                     let mut tool_defs = tool_definitions(&enabled_tools);
@@ -960,12 +1011,16 @@ async fn run_node(
                     }
 
                     // Connected Knowledge / RAG nodes (via knowledge_ref handle)
-                    let knowledge_nodes = find_connected_nodes_by_handle(
-                        graph,
-                        node_map,
-                        &node.id,
-                        "knowledge_ref",
-                    );
+                    let knowledge_nodes = if isolated_mode {
+                        Vec::new()
+                    } else {
+                        find_connected_nodes_by_handle(
+                            graph,
+                            node_map,
+                            &node.id,
+                            "knowledge_ref",
+                        )
+                    };
                     let mut knowledge_index: Option<KnowledgeIndex> = None;
                     let mut knowledge_max_chars: usize = 6000;
                     let mut knowledge_top_k: usize = 5;
@@ -1146,7 +1201,16 @@ async fn run_node(
                     let port = runtime_lease.as_ref().map(|lease| lease.port);
                     let image_paths: Vec<String> = opt_config_str(node, "imagePath")
                         .map(|raw| ctx.render_template(&raw))
-                        .and_then(|p| resolve_image_path(&node_ws, &p))
+                        .and_then(|p| {
+                            if isolated_mode {
+                                crate::tools::resolve_safe_path(&node_ws, &p)
+                                    .ok()
+                                    .filter(|path| path.is_file())
+                                    .map(|path| path.to_string_lossy().into_owned())
+                            } else {
+                                resolve_image_path(&node_ws, &p)
+                            }
+                        })
                         .into_iter()
                         .collect();
                     if !image_paths.is_empty() {
@@ -2184,7 +2248,15 @@ async fn run_node(
                 if is_cloud || (installed_runtime.is_some() && Path::new(&model_path).exists()) {
                     let judge_images: Vec<String> = opt_config_str(node, "imagePath")
                         .map(|raw| ctx.render_template(&raw))
-                        .and_then(|p| resolve_image_path(&ctx.workspace, &p))
+                        .and_then(|p| {
+                            if crate::tools::commands::isolated_tools_required() {
+                                crate::tools::resolve_safe_path(&ctx.workspace, &p)
+                                    .ok()
+                                    .and_then(|safe| safe.to_str().map(str::to_string))
+                            } else {
+                                resolve_image_path(&ctx.workspace, &p)
+                            }
+                        })
                         .into_iter()
                         .collect();
 
@@ -2315,6 +2387,7 @@ async fn run_node(
             let iter = ctx.iteration;
 
             let client = match reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
                 .user_agent("loors-studio/0.1")
                 .timeout(Duration::from_secs(20))
                 .build()
@@ -2380,6 +2453,8 @@ async fn run_node(
                 "discord" => {
                     if webhook_url.trim().is_empty() {
                         log(iter, LogStreamKind::Stderr, "Notify Discord omitido: falta webhookUrl.".to_string());
+                    } else if let Err(err) = validate_outbound_http_url(webhook_url.trim(), env_http_allow_private()).await {
+                        log(iter, LogStreamKind::Stderr, format!("Notify Discord bloqueado por política SSRF: {err}"));
                     } else {
                         let content = truncate(&message, 1950);
                         match client
@@ -2403,6 +2478,8 @@ async fn run_node(
                 _ => {
                     if webhook_url.trim().is_empty() {
                         log(iter, LogStreamKind::Stderr, "Notify Webhook omitido: falta webhookUrl.".to_string());
+                    } else if let Err(err) = validate_outbound_http_url(webhook_url.trim(), env_http_allow_private()).await {
+                        log(iter, LogStreamKind::Stderr, format!("Notify Webhook bloqueado por política SSRF: {err}"));
                     } else {
                         match client
                             .post(webhook_url.trim())
@@ -2445,13 +2522,36 @@ async fn run_node(
                 );
             }
 
+            let force_block_private = std::env::var("LOORS_HTTP_BLOCK_PRIVATE")
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            let node_allow_private = node
+                .data
+                .config
+                .get("allowPrivateNetwork")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let allow_private =
+                !force_block_private && (env_http_allow_private() || node_allow_private);
+
+            let initial_url = match validate_outbound_http_url(&url, allow_private).await {
+                Ok(u) => u,
+                Err(err) => {
+                    let msg = format!("Error HTTP (SSRF bloqueado): {err}");
+                    ctx.last_http_status = None;
+                    ctx.last_http_response = msg.clone();
+                    log(iter, LogStreamKind::Stderr, msg);
+                    return NodeStepOutcome::Continue("error".to_string());
+                }
+            };
+
             log(
                 iter,
                 LogStreamKind::System,
-                format!("HTTP {method} {url}"),
+                format!("HTTP {method} {initial_url}"),
             );
 
             let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
                 .user_agent("loors-studio/0.1")
                 .timeout(Duration::from_secs(30))
                 .build();
@@ -2465,29 +2565,98 @@ async fn run_node(
 
             let req_method = reqwest::Method::from_bytes(method.as_bytes())
                 .unwrap_or(reqwest::Method::GET);
-            let mut req = client.request(req_method, &url);
-
             let expanded_headers = expand_env_vars(&ctx.render_template(&headers_raw));
-            if let Ok(serde_json::Value::Object(map)) =
-                serde_json::from_str::<serde_json::Value>(&expanded_headers)
-            {
-                for (k, v) in map {
-                    if let Some(val_str) = v.as_str() {
-                        req = req.header(&k, val_str);
+            let parsed_headers: Vec<(String, String)> =
+                if let Ok(serde_json::Value::Object(map)) =
+                    serde_json::from_str::<serde_json::Value>(&expanded_headers)
+                {
+                    map.into_iter()
+                        .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+            let rendered_body =
+                if !body_tpl.trim().is_empty() && method != "GET" && method != "HEAD" {
+                    Some(ctx.render_template(&body_tpl))
+                } else {
+                    None
+                };
+
+            let mut current_url = initial_url;
+            let mut current_method = req_method;
+            let mut current_body = rendered_body;
+            let mut hops = 0usize;
+            const MAX_REDIRECT_HOPS: usize = 5;
+            const MAX_HTTP_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+
+            let outcome = loop {
+                let mut req = client.request(current_method.clone(), current_url.clone());
+                for (k, v) in &parsed_headers {
+                    if hops > 0 && k.eq_ignore_ascii_case("authorization") {
+                        continue;
                     }
+                    req = req.header(k.as_str(), v.as_str());
                 }
-            }
+                if let Some(ref b) = current_body {
+                    req = req.header("Content-Type", "application/json").body(b.clone());
+                }
+                match req.send().await {
+                    Ok(mut resp) => {
+                        let status = resp.status().as_u16();
+                        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                            if hops >= MAX_REDIRECT_HOPS {
+                                break Err("Too many HTTP redirects".to_string());
+                            }
+                            let Some(loc) = resp
+                                .headers()
+                                .get(reqwest::header::LOCATION)
+                                .and_then(|v| v.to_str().ok())
+                            else {
+                                break Ok((status, false, String::new()));
+                            };
+                            let next_url = match current_url.join(loc) {
+                                Ok(u) => u,
+                                Err(_) => break Err("Invalid HTTP redirect target".to_string()),
+                            };
+                            if let Err(err) =
+                                validate_outbound_http_url(next_url.as_str(), allow_private).await
+                            {
+                                break Err(format!("Redirect blocked by SSRF policy: {err}"));
+                            }
+                            if status == 303
+                                || (matches!(status, 301 | 302)
+                                    && current_method == reqwest::Method::POST)
+                            {
+                                current_method = reqwest::Method::GET;
+                                current_body = None;
+                            }
+                            current_url = next_url;
+                            hops += 1;
+                            continue;
+                        }
+                        let ok = resp.status().is_success();
+                        let mut bytes = Vec::new();
+                        let mut overflow = false;
+                        while let Ok(Some(chunk)) = resp.chunk().await {
+                            if bytes.len().saturating_add(chunk.len()) > MAX_HTTP_RESPONSE_BYTES {
+                                overflow = true;
+                                break;
+                            }
+                            bytes.extend_from_slice(&chunk);
+                        }
+                        if overflow {
+                            break Err("HTTP response exceeds 8 MiB limit".to_string());
+                        }
+                        let text = String::from_utf8_lossy(&bytes).to_string();
+                        break Ok((status, ok, text));
+                    }
+                    Err(err) => break Err(format!("Error HTTP: {err}")),
+                }
+            };
 
-            if !body_tpl.trim().is_empty() && method != "GET" && method != "HEAD" {
-                let rendered_body = ctx.render_template(&body_tpl);
-                req = req.header("Content-Type", "application/json").body(rendered_body);
-            }
-
-            match req.send().await {
-                Ok(resp) => {
-                    let status = resp.status().as_u16();
-                    let ok = resp.status().is_success();
-                    let text = resp.text().await.unwrap_or_default();
+            match outcome {
+                Ok((status, ok, text)) => {
                     ctx.last_http_status = Some(status);
                     ctx.last_http_response = text.clone();
                     if ok && ctx.current_prompt.trim().is_empty() {
@@ -2500,8 +2669,7 @@ async fn run_node(
                     );
                     NodeStepOutcome::Continue(if ok { "ok" } else { "error" }.to_string())
                 }
-                Err(err) => {
-                    let msg = format!("Error HTTP: {err}");
+                Err(msg) => {
                     ctx.last_http_status = None;
                     ctx.last_http_response = msg.clone();
                     log(iter, LogStreamKind::Stderr, msg);
@@ -3440,12 +3608,134 @@ pub fn evaluate_condition(expr: &str, ctx: &ExecutionContext) -> bool {
     code == 0
 }
 
-// In isolated mode, only audited node kinds may run. In particular,
-// Human Gate performs a host git diff, and parallel/subgraph can launch
-// additional operations, so they are not admitted by this initial policy.
+fn env_http_allow_private() -> bool {
+    std::env::var("LOORS_HTTP_ALLOW_PRIVATE")
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
+fn is_blocked_ssrf_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || ip.is_documentation()
+        // CGNAT 100.64.0.0/10
+        || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
+        // Benchmarking 198.18.0.0/15
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+}
+
+pub(crate) fn is_blocked_ssrf_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => is_blocked_ssrf_ipv4(v4),
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_blocked_ssrf_ipv4(mapped);
+            }
+            let seg = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                // Unique-local fc00::/7
+                || (seg[0] & 0xfe00) == 0xfc00
+                // Link-local fe80::/10
+                || (seg[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+pub(crate) async fn validate_outbound_http_url(
+    raw_url: &str,
+    allow_private: bool,
+) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(raw_url.trim())
+        .map_err(|_| "Invalid outbound HTTP URL".to_string())?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(format!("Unsupported URL scheme '{}'", url.scheme()));
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| "Outbound URL is missing a host".to_string())?;
+    if allow_private {
+        return Ok(url);
+    }
+
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower == "metadata.google.internal"
+        || lower == "metadata.goog"
+        || lower == "instance-data"
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+    {
+        return Err(format!("Host '{host}' is blocked by SSRF protection"));
+    }
+
+    let bare_host = host.trim_matches(|c| c == '[' || c == ']');
+    if let Ok(ip) = bare_host.parse::<std::net::IpAddr>() {
+        if is_blocked_ssrf_ip(ip) {
+            return Err(format!("IP address '{ip}' is blocked by SSRF protection"));
+        }
+        return Ok(url);
+    }
+
+    let port = url.port_or_known_default().unwrap_or(80);
+    let resolved = tokio::net::lookup_host((bare_host, port))
+        .await
+        .map_err(|_| format!("Could not resolve host '{host}'"))?;
+    let mut saw_any = false;
+    for addr in resolved {
+        saw_any = true;
+        if is_blocked_ssrf_ip(addr.ip()) {
+            return Err(format!(
+                "Host '{host}' resolved to private/restricted IP '{}'",
+                addr.ip()
+            ));
+        }
+    }
+    if !saw_any {
+        return Err(format!("Host '{host}' resolved to no addresses"));
+    }
+    Ok(url)
+}
+
+// In isolated mode, only audited node kinds may run. Agent and LLM Judge nodes
+// are admitted with strict workspace containment and audited tool filtering.
 fn isolated_workflow_node_allowed(kind: &str) -> bool {
-    matches!(kind, "trigger" | "task_input" | "shell" | "condition" |
-        "loop_guard" | "for_each" | "data_transform" | "json_validator" | "output")
+    matches!(
+        kind,
+        "trigger"
+            | "task_input"
+            | "local_model"
+            | "agent"
+            | "llm_judge"
+            | "shell"
+            | "condition"
+            | "loop_guard"
+            | "for_each"
+            | "data_transform"
+            | "json_validator"
+            | "output"
+    )
+}
+
+fn isolated_agent_tool_allowed(tool: &str) -> bool {
+    matches!(
+        tool,
+        "read_file"
+            | "write_file"
+            | "edit_file"
+            | "delete_file"
+            | "list_files"
+            | "find_files"
+            | "grep_search"
+            | "code_symbols"
+            | "run_cmd"
+    )
 }
 
 fn isolated_workflow_node_policy(node: &GraphNode) -> Result<(), String> {
@@ -3476,12 +3766,20 @@ fn isolated_workflow_workspace(root: &Path, allowed: &Path) -> Result<(), String
 #[cfg(test)]
 #[test]
 fn isolated_workflow_policy_rejects_unreviewed_nodes_and_workspace_escape() {
-    for kind in ["agent", "custom", "http_request", "git_checkpoint", "human_gate",
-        "notify", "parallel_fanout", "subgraph", "swarm", "memory_file", "unknown"] {
-        assert!(!isolated_workflow_node_allowed(kind));
+    for kind in ["custom", "http_request", "git_checkpoint", "human_gate",
+        "notify", "parallel_fanout", "subgraph", "swarm", "memory_file",
+        "mcp_server", "skill", "knowledge_rag", "unknown"] {
+        assert!(!isolated_workflow_node_allowed(kind), "should reject {kind}");
     }
-    assert!(isolated_workflow_node_allowed("shell"));
-    assert!(isolated_workflow_node_allowed("data_transform"));
+    for kind in ["shell", "data_transform", "local_model", "agent", "llm_judge"] {
+        assert!(isolated_workflow_node_allowed(kind), "should allow {kind}");
+    }
+    assert!(isolated_agent_tool_allowed("read_file"));
+    assert!(isolated_agent_tool_allowed("run_cmd"));
+    assert!(!isolated_agent_tool_allowed("docker_exec"));
+    assert!(!isolated_agent_tool_allowed("browser_action"));
+    assert!(!isolated_agent_tool_allowed("sql_query"));
+    assert!(!isolated_agent_tool_allowed("web_fetch"));
     let project = tempfile::tempdir().unwrap();
     let other = tempfile::tempdir().unwrap();
     let root = project.path().canonicalize().unwrap();
@@ -3489,6 +3787,38 @@ fn isolated_workflow_policy_rejects_unreviewed_nodes_and_workspace_escape() {
     std::fs::create_dir(&subdir).unwrap();
     assert!(isolated_workflow_workspace(&subdir, &root).is_ok());
     assert!(isolated_workflow_workspace(&other.path().canonicalize().unwrap(), &root).is_err());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn ssrf_guard_blocks_private_loopback_imds_and_bad_schemes() {
+    for blocked in [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://127.0.0.1:8080/admin",
+        "http://10.0.0.5/internal",
+        "http://172.16.0.1/",
+        "http://192.168.1.1/",
+        "http://100.64.0.1/",
+        "http://[::1]:7700/",
+        "http://[::ffff:169.254.169.254]/",
+        "http://[fc00::1]/",
+        "http://[fe80::1]/",
+        "http://localhost:7700/api/health",
+        "http://metadata.google.internal/computeMetadata/v1/",
+        "file:///etc/passwd",
+    ] {
+        assert!(
+            validate_outbound_http_url(blocked, false).await.is_err(),
+            "expected SSRF guard to block {blocked}"
+        );
+    }
+    assert!(validate_outbound_http_url("http://127.0.0.1:8080/ok", true).await.is_ok());
+    assert!(validate_outbound_http_url("https://93.184.216.34/", false).await.is_ok());
+}
+
+pub(crate) fn validate_workflow_graph(graph: &WorkflowGraph) -> Result<(), String> {
+    let nodes: HashMap<String, &GraphNode> = graph.nodes.iter().map(|n| (n.id.clone(), n)).collect();
+    validate_graph_connections(graph, &nodes)
 }
 
 fn validate_graph_connections(
@@ -3751,7 +4081,7 @@ fn structured_verdict(raw: &str, strict: bool) -> Option<(bool, String)> {
     Some((passed, reason.to_string()))
 }
 
-fn expand_env_vars(input: &str) -> String {
+pub(crate) fn expand_env_vars(input: &str) -> String {
     let mut out = input.to_string();
     while let Some(start) = out.find("${") {
         let Some(rel_end) = out[start + 2..].find('}') else {
@@ -3779,11 +4109,34 @@ fn render_with_node_fields(template: &str, ctx: &ExecutionContext, node: &GraphN
     out
 }
 
+fn prune_old_run_logs(dir: &Path, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return; };
+    let mut logs: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = path.file_name()?.to_str()?;
+            if name == "latest.log" || !name.ends_with(".log") {
+                return None;
+            }
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            Some((modified, path))
+        })
+        .collect();
+    if logs.len() <= keep {
+        return;
+    }
+    logs.sort_by_key(|(modified, _)| *modified);
+    let remove_count = logs.len().saturating_sub(keep);
+    for (_, path) in logs.into_iter().take(remove_count) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 fn open_run_log_file(run_id: &str) -> Option<(std::fs::File, std::fs::File)> {
-    let dir = dirs::data_local_dir()?
-        .join("loors")
-        .join("logs");
+    let dir = crate::loors_data_dir().join("logs");
     std::fs::create_dir_all(&dir).ok()?;
+    prune_old_run_logs(&dir, 200);
     let latest = std::fs::OpenOptions::new()
         .create(true)
         .write(true)

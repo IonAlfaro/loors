@@ -561,7 +561,15 @@ export interface GraphValidationIssue {
   title: string;
   message: string;
   port?: { direction: "input" | "output"; id: string };
-  field?: "botToken" | "workspace" | "modelPath";
+  field?:
+    | "botToken"
+    | "allowedChatId"
+    | "webhookToken"
+    | "cronExpr"
+    | "emailAuthToken"
+    | "emailPollUrl"
+    | "workspace"
+    | "modelPath";
 }
 
 export function isResourceKind(kind: LoorsNodeKind): boolean {
@@ -964,7 +972,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     category: "Entrada",
     accent: "#06b6d4",
     description:
-      "Dispara el arnés por Webhook HTTP, cada N minutos (Cron) o al recibir un mensaje en un Bot de Telegram.",
+      "Dispara el arnés automáticamente por Cron, intervalo, Webhook HTTP, Bot de Telegram o Email entrante.",
     inputs: [],
     outputs: [
       { id: "exec", label: "exec", kind: "exec" },
@@ -973,9 +981,21 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     defaultConfig: {
       triggerType: "webhook",
       webhookPort: 14290,
+      webhookToken: "",
       intervalMinutes: 30,
+      cronExpr: "0 * * * *",
       botToken: "",
       allowedChatId: "",
+      emailMode: "webhook",
+      emailWebhookPort: 14291,
+      emailAuthToken: "",
+      emailPollUrl: "",
+      emailPollToken: "",
+      emailPollSeconds: 60,
+      emailAllowedSenders: "",
+      concurrencyPolicy: "",
+      maxConcurrent: 2,
+      runOnStart: false,
       payloadTemplate: "Evento recibido en Trigger.",
     },
   },
@@ -1498,16 +1518,90 @@ export function validateGraphBeforeRun(
         port: { direction: "output", id: "exec" },
       });
     }
-    if (
-      String(triggerNode.data.config.triggerType ?? "webhook") === "telegram" &&
-      !String(triggerNode.data.config.botToken ?? "").trim()
-    ) {
-      issues.push({
-        nodeId: triggerNode.id,
-        title: triggerNode.data.title,
-        message: L("Enter the Telegram bot token (@BotFather) or ${TELEGRAM_BOT_TOKEN}.", "Introduce el Bot Token de Telegram (@BotFather) o ${TELEGRAM_BOT_TOKEN}."),
-        field: "botToken",
-      });
+    const tType = String(triggerNode.data.config.triggerType ?? "webhook");
+    const isTokenValidOrEnv = (raw: string) =>
+      /\$\{[A-Za-z_][A-Za-z0-9_]*\}/.test(raw) || raw.length >= 32;
+    if (tType === "webhook") {
+      const tok = String(triggerNode.data.config.webhookToken ?? "").trim();
+      if (!tok || !isTokenValidOrEnv(tok)) {
+        issues.push({
+          nodeId: triggerNode.id,
+          title: triggerNode.data.title,
+          message: L(
+            "Enter a webhook Bearer token (min 32 chars) or ${LOORS_WEBHOOK_TOKEN}.",
+            "Introduce un token Bearer para el Webhook (mín. 32 caracteres) o ${LOORS_WEBHOOK_TOKEN}."
+          ),
+          field: "webhookToken",
+        });
+      }
+    } else if (tType === "cron") {
+      const expr = String(triggerNode.data.config.cronExpr ?? "").trim();
+      const validShorthand = ["@hourly", "@daily", "@midnight", "@weekly", "@monthly"].includes(
+        expr.toLowerCase()
+      );
+      const validFields = expr.split(/\s+/).filter(Boolean).length === 5;
+      if (!expr || (!validShorthand && !validFields)) {
+        issues.push({
+          nodeId: triggerNode.id,
+          title: triggerNode.data.title,
+          message: L(
+            "Enter a valid 5-field UTC cron expression (e.g. 0 * * * *) or @hourly / @daily.",
+            "Introduce una expresión cron UTC de 5 campos (ej. 0 * * * *) o @hourly / @daily."
+          ),
+          field: "cronExpr",
+        });
+      }
+    } else if (tType === "telegram") {
+      if (!String(triggerNode.data.config.botToken ?? "").trim()) {
+        issues.push({
+          nodeId: triggerNode.id,
+          title: triggerNode.data.title,
+          message: L(
+            "Enter the Telegram bot token (@BotFather) or ${TELEGRAM_BOT_TOKEN}.",
+            "Introduce el Bot Token de Telegram (@BotFather) o ${TELEGRAM_BOT_TOKEN}."
+          ),
+          field: "botToken",
+        });
+      }
+      if (!String(triggerNode.data.config.allowedChatId ?? "").trim()) {
+        issues.push({
+          nodeId: triggerNode.id,
+          title: triggerNode.data.title,
+          message: L(
+            "Enter at least one allowed Telegram Chat ID (or ${TELEGRAM_CHAT_ID}).",
+            "Introduce al menos un Chat ID permitido de Telegram (o ${TELEGRAM_CHAT_ID})."
+          ),
+          field: "allowedChatId",
+        });
+      }
+    } else if (tType === "email") {
+      const mode = String(triggerNode.data.config.emailMode ?? "webhook");
+      if (mode === "poll_api") {
+        if (!String(triggerNode.data.config.emailPollUrl ?? "").trim()) {
+          issues.push({
+            nodeId: triggerNode.id,
+            title: triggerNode.data.title,
+            message: L(
+              "Enter the HTTPS mailbox JSON API URL to poll for incoming emails.",
+              "Introduce la URL HTTPS de la API JSON del buzón para consultar correos."
+            ),
+            field: "emailPollUrl",
+          });
+        }
+      } else {
+        const tok = String(triggerNode.data.config.emailAuthToken ?? "").trim();
+        if (!tok || !isTokenValidOrEnv(tok)) {
+          issues.push({
+            nodeId: triggerNode.id,
+            title: triggerNode.data.title,
+            message: L(
+              "Enter an email webhook Bearer token (min 32 chars) or ${LOORS_EMAIL_TOKEN}.",
+              "Introduce un token Bearer para el webhook de Email (mín. 32 caracteres) o ${LOORS_EMAIL_TOKEN}."
+            ),
+            field: "emailAuthToken",
+          });
+        }
+      }
     }
   }
   if (taskInput) {

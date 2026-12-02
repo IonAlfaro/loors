@@ -1,12 +1,75 @@
+pub mod cron;
+
+use crate::engine::executor::{expand_env_vars, validate_workflow_graph};
+use crate::engine::types::{EngineEvent, RunOutcomeKind};
 use crate::engine::{EngineManager, WorkflowGraph};
 use crate::hardware::RuntimeBackendKind;
-use serde::Serialize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, Notify, Semaphore};
+
+pub type TriggerEventSink = Arc<dyn Fn(String, EngineEvent) + Send + Sync>;
+
+const MAX_WEBHOOK_HEADER_BYTES: usize = 32 * 1024;
+const MAX_WEBHOOK_BODY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SEEN_EMAIL_IDS: usize = 1000;
+const SERVICE_QUEUE_CAPACITY: usize = 64;
+
+const DESKTOP_WEBHOOK_ID: &str = "desktop-webhook";
+const DESKTOP_INTERVAL_ID: &str = "desktop-interval";
+const DESKTOP_CRON_ID: &str = "desktop-cron";
+const DESKTOP_TELEGRAM_ID: &str = "desktop-telegram";
+const DESKTOP_EMAIL_ID: &str = "desktop-email";
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConcurrencyPolicy {
+    Skip,
+    Queue,
+    Parallel,
+}
+
+impl ConcurrencyPolicy {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "skip" => Ok(Self::Skip),
+            "queue" => Ok(Self::Queue),
+            "parallel" => Ok(Self::Parallel),
+            other => Err(format!(
+                "Invalid concurrency policy '{other}' (expected skip, queue, or parallel)"
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ServiceOverrides {
+    pub concurrency: Option<ConcurrencyPolicy>,
+    pub max_concurrent: Option<usize>,
+    pub run_immediately: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerServiceStatus {
+    pub id: String,
+    pub workflow_name: String,
+    pub trigger_type: String,
+    pub detail: String,
+    pub concurrency: ConcurrencyPolicy,
+    pub active_runs: usize,
+    pub total_runs: u64,
+    pub failed_runs: u64,
+    pub last_triggered_at: Option<u64>,
+    pub running: bool,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TriggerStatus {
@@ -15,50 +78,949 @@ pub struct TriggerStatus {
     pub interval_running: bool,
     pub interval_minutes: u64,
     pub telegram_running: bool,
+    pub services: Vec<TriggerServiceStatus>,
 }
 
-pub struct TriggerManager {
-    webhook_stop: Mutex<Option<Arc<AtomicBool>>>,
-    webhook_port: Mutex<u16>,
-    interval_stop: Mutex<Option<Arc<AtomicBool>>>,
-    interval_minutes: Mutex<u64>,
-    telegram_stop: Mutex<Option<Arc<AtomicBool>>>,
+#[derive(Debug, Clone)]
+pub enum TriggerSpec {
+    Webhook {
+        host: String,
+        port: u16,
+        auth_token: String,
+    },
+    Interval {
+        minutes: u64,
+        run_on_start: bool,
+    },
+    Cron {
+        schedule: cron::CronSchedule,
+        run_on_start: bool,
+    },
+    Telegram {
+        bot_token: String,
+        allowed_chat_ids: Vec<String>,
+    },
+    EmailWebhook {
+        host: String,
+        port: u16,
+        auth_token: String,
+        allowed_senders: Vec<String>,
+    },
+    EmailPollApi {
+        url: String,
+        auth_token: Option<String>,
+        poll_seconds: u64,
+        allowed_senders: Vec<String>,
+    },
 }
 
-impl Default for TriggerManager {
-    fn default() -> Self {
-        Self {
-            webhook_stop: Mutex::new(None),
-            webhook_port: Mutex::new(14290),
-            interval_stop: Mutex::new(None),
-            interval_minutes: Mutex::new(30),
-            telegram_stop: Mutex::new(None),
+impl TriggerSpec {
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Webhook { .. } => "webhook",
+            Self::Interval { .. } => "interval",
+            Self::Cron { .. } => "cron",
+            Self::Telegram { .. } => "telegram",
+            Self::EmailWebhook { .. } | Self::EmailPollApi { .. } => "email",
+        }
+    }
+
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Webhook { host, port, .. } => format!("http://{host}:{port}/trigger"),
+            Self::Interval { minutes, .. } => format!("every {minutes}m"),
+            Self::Cron { schedule, .. } => format!("cron '{}' (UTC)", schedule.expr()),
+            Self::Telegram {
+                allowed_chat_ids, ..
+            } => format!("telegram ({} chat(s))", allowed_chat_ids.len()),
+            Self::EmailWebhook { host, port, .. } => format!("email webhook http://{host}:{port}/email"),
+            Self::EmailPollApi {
+                url, poll_seconds, ..
+            } => format!("email poll {url} (every {poll_seconds}s)"),
+        }
+    }
+
+    pub fn bind_endpoint(&self) -> Option<(String, u16)> {
+        match self {
+            Self::Webhook { host, port, .. } | Self::EmailWebhook { host, port, .. } => {
+                Some((host.clone(), *port))
+            }
+            _ => None,
         }
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ParsedTriggerConfig {
+    pub spec: TriggerSpec,
+    pub concurrency: ConcurrencyPolicy,
+    pub max_concurrent: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct TriggerCheckpoint {
+    #[serde(default)]
+    telegram_offset: i64,
+    #[serde(default)]
+    seen_email_ids: Vec<String>,
+    #[serde(default)]
+    last_fired_epoch: Option<u64>,
+}
+
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn safe_checkpoint_name(service_id: &str) -> String {
+    let cleaned: String = service_id
+        .chars()
+        .take(80)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "service".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn checkpoint_path(service_id: &str) -> PathBuf {
+    crate::loors_data_dir()
+        .join("trigger_state")
+        .join(format!("{}.json", safe_checkpoint_name(service_id)))
+}
+
+fn load_checkpoint(service_id: &str) -> TriggerCheckpoint {
+    let path = checkpoint_path(service_id);
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<TriggerCheckpoint>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_checkpoint(service_id: &str, cp: &TriggerCheckpoint) {
+    use std::io::Write;
+    let path = checkpoint_path(service_id);
+    let Some(dir) = path.parent() else { return };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let Ok(bytes) = serde_json::to_vec_pretty(cp) else {
+        return;
+    };
+    let Ok(mut tmp) = tempfile::NamedTempFile::new_in(dir) else {
+        return;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = tmp
+            .as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
+    if tmp.write_all(&bytes).is_ok() && tmp.as_file().sync_all().is_ok() {
+        let _ = tmp.persist(&path);
+    }
+}
+
+fn validate_trigger_token(raw: &str, label: &str) -> Result<String, String> {
+    let expanded = expand_env_vars(raw).trim().to_string();
+    if expanded.len() >= 32 && expanded.bytes().all(|b| b.is_ascii_graphic()) {
+        Ok(expanded)
+    } else {
+        Err(format!(
+            "{label} requires an authentication token of at least 32 printable ASCII characters (supports ${{ENV_VAR}})"
+        ))
+    }
+}
+
+fn validate_email_poll_url(raw: &str) -> Result<String, String> {
+    let expanded = expand_env_vars(raw).trim().to_string();
+    let url = reqwest::Url::parse(&expanded)
+        .map_err(|_| "Email poll URL must be a valid HTTP(S) URL".to_string())?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return Err("Email poll URL must use HTTP or HTTPS".into());
+    }
+    if url.scheme() == "http" {
+        let loopback = url.host_str().is_some_and(|h| {
+            h.eq_ignore_ascii_case("localhost")
+                || h.trim_matches(|c| c == '[' || c == ']')
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        });
+        if !loopback {
+            return Err("Remote email poll URLs must use HTTPS; plain HTTP is allowed only on loopback".into());
+        }
+    }
+    Ok(expanded)
+}
+
+fn cfg_str(cfg: &HashMap<String, Value>, keys: &[&str]) -> String {
+    for k in keys {
+        if let Some(s) = cfg.get(*k).and_then(Value::as_str) {
+            if !s.trim().is_empty() {
+                return s.trim().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn cfg_u64(cfg: &HashMap<String, Value>, keys: &[&str], default: u64) -> u64 {
+    for k in keys {
+        if let Some(v) = cfg.get(*k) {
+            if let Some(n) = v.as_u64() {
+                return n;
+            }
+            if let Some(s) = v.as_str() {
+                if let Ok(n) = s.trim().parse::<u64>() {
+                    return n;
+                }
+            }
+        }
+    }
+    default
+}
+
+fn cfg_bool(cfg: &HashMap<String, Value>, keys: &[&str], default: bool) -> bool {
+    for k in keys {
+        if let Some(v) = cfg.get(*k).and_then(Value::as_bool) {
+            return v;
+        }
+    }
+    default
+}
+
+fn parse_csv_list(raw: &str) -> Vec<String> {
+    expand_env_vars(raw)
+        .split([',', ';', '\n'])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Parses and validates the embedded `trigger` node of a workflow graph.
+pub fn parse_trigger_config(graph: &WorkflowGraph) -> Result<ParsedTriggerConfig, String> {
+    let trig = graph
+        .nodes
+        .iter()
+        .find(|n| n.data.kind == "trigger")
+        .ok_or_else(|| {
+            format!(
+                "Workflow '{}' has no 'trigger' node; add a Trigger node (cron, interval, webhook, telegram, or email) to run it as a service.",
+                graph.name
+            )
+        })?;
+    let cfg = &trig.data.config;
+    let trigger_type = cfg_str(cfg, &["triggerType"]).to_ascii_lowercase();
+    let trigger_type = if trigger_type.is_empty() {
+        "webhook".to_string()
+    } else {
+        trigger_type
+    };
+
+    let spec = match trigger_type.as_str() {
+        "webhook" => {
+            let host = {
+                let h = expand_env_vars(&cfg_str(cfg, &["webhookHost"]));
+                if h.trim().is_empty() {
+                    "127.0.0.1".to_string()
+                } else {
+                    h.trim().to_string()
+                }
+            };
+            let port_u64 = cfg_u64(cfg, &["webhookPort"], 14290);
+            let port = u16::try_from(port_u64)
+                .ok()
+                .filter(|&p| p > 0)
+                .ok_or("Invalid webhookPort (expected 1..=65535)")?;
+            let raw_token = cfg_str(cfg, &["webhookToken", "authToken"]);
+            let auth_token = validate_trigger_token(&raw_token, "Webhook trigger")?;
+            TriggerSpec::Webhook {
+                host,
+                port,
+                auth_token,
+            }
+        }
+        "interval" => {
+            let minutes = cfg_u64(cfg, &["intervalMinutes"], 30).max(1);
+            let run_on_start = cfg_bool(cfg, &["runOnStart"], false);
+            TriggerSpec::Interval {
+                minutes,
+                run_on_start,
+            }
+        }
+        "cron" => {
+            let raw_expr = cfg_str(cfg, &["cronExpr", "cronExpression"]);
+            if raw_expr.is_empty() {
+                return Err("Cron trigger requires a non-empty 'cronExpr' (e.g. '0 * * * *' or '@hourly')".into());
+            }
+            let schedule = cron::CronSchedule::parse(&raw_expr)?;
+            let run_on_start = cfg_bool(cfg, &["runOnStart"], false);
+            TriggerSpec::Cron {
+                schedule,
+                run_on_start,
+            }
+        }
+        "telegram" => {
+            let raw_token = cfg_str(cfg, &["botToken"]);
+            let bot_token = expand_env_vars(&raw_token).trim().to_string();
+            if bot_token.is_empty() {
+                return Err("Telegram trigger requires 'botToken' (supports ${TELEGRAM_BOT_TOKEN})".into());
+            }
+            let allowed_chat_ids = parse_csv_list(&cfg_str(cfg, &["allowedChatId", "allowedChatIds"]));
+            if allowed_chat_ids.is_empty() {
+                return Err("Telegram trigger requires at least one 'allowedChatId' (fail-closed security policy)".into());
+            }
+            TriggerSpec::Telegram {
+                bot_token,
+                allowed_chat_ids,
+            }
+        }
+        "email" => {
+            let mode = cfg_str(cfg, &["emailMode"]).to_ascii_lowercase();
+            let allowed_senders: Vec<String> = parse_csv_list(&cfg_str(cfg, &["emailAllowedSenders"]))
+                .into_iter()
+                .map(|s| s.to_ascii_lowercase())
+                .collect();
+            if mode == "poll_api" || mode == "poll" {
+                let url = validate_email_poll_url(&cfg_str(cfg, &["emailPollUrl"]))?;
+                let raw_tok = cfg_str(cfg, &["emailPollToken", "emailAuthToken"]);
+                let auth_token = if raw_tok.is_empty() {
+                    None
+                } else {
+                    let expanded = expand_env_vars(&raw_tok).trim().to_string();
+                    if expanded.is_empty() {
+                        return Err("Email poll auth token env variable resolved to empty string".into());
+                    }
+                    Some(expanded)
+                };
+                let poll_seconds = cfg_u64(cfg, &["emailPollSeconds"], 60).clamp(15, 86_400);
+                TriggerSpec::EmailPollApi {
+                    url,
+                    auth_token,
+                    poll_seconds,
+                    allowed_senders,
+                }
+            } else {
+                let host = {
+                    let h = expand_env_vars(&cfg_str(cfg, &["emailWebhookHost", "webhookHost"]));
+                    if h.trim().is_empty() {
+                        "127.0.0.1".to_string()
+                    } else {
+                        h.trim().to_string()
+                    }
+                };
+                let port_u64 = cfg_u64(cfg, &["emailWebhookPort", "webhookPort"], 14291);
+                let port = u16::try_from(port_u64)
+                    .ok()
+                    .filter(|&p| p > 0)
+                    .ok_or("Invalid emailWebhookPort (expected 1..=65535)")?;
+                let raw_tok = cfg_str(cfg, &["emailAuthToken", "webhookToken", "authToken"]);
+                let auth_token = validate_trigger_token(&raw_tok, "Email webhook trigger")?;
+                TriggerSpec::EmailWebhook {
+                    host,
+                    port,
+                    auth_token,
+                    allowed_senders,
+                }
+            }
+        }
+        other => {
+            return Err(format!(
+                "Unsupported triggerType '{other}' (expected webhook, interval, cron, telegram, or email)"
+            ));
+        }
+    };
+
+    let default_concurrency = match &spec {
+        TriggerSpec::Interval { .. } | TriggerSpec::Cron { .. } => ConcurrencyPolicy::Skip,
+        _ => ConcurrencyPolicy::Queue,
+    };
+    let (concurrency, max_concurrent) = trigger_concurrency(graph, default_concurrency)?;
+    Ok(ParsedTriggerConfig { spec, concurrency, max_concurrent })
+}
+
+fn trigger_concurrency(graph: &WorkflowGraph, default_concurrency: ConcurrencyPolicy) -> Result<(ConcurrencyPolicy, usize), String> {
+    let Some(node) = graph.nodes.iter().find(|node| node.data.kind == "trigger") else {
+        return Ok((default_concurrency, 1));
+    };
+    let cfg = &node.data.config;
+    let raw_policy = cfg_str(cfg, &["concurrencyPolicy"]);
+    let concurrency = if raw_policy.is_empty() {
+        default_concurrency
+    } else {
+        ConcurrencyPolicy::parse(&raw_policy)?
+    };
+    let max_concurrent = cfg_u64(cfg, &["maxConcurrent"], 2).clamp(1, 32) as usize;
+    Ok((concurrency, max_concurrent))
+}
+
+struct ServiceRuntime {
+    id: String,
+    workflow_name: String,
+    trigger_type: String,
+    detail: String,
+    concurrency: ConcurrencyPolicy,
+    webhook_port: Option<u16>,
+    interval_minutes: Option<u64>,
+    stop_flag: Arc<AtomicBool>,
+    stop_notify: Arc<Notify>,
+    active_runs: Arc<AtomicUsize>,
+    total_runs: Arc<AtomicU64>,
+    failed_runs: Arc<AtomicU64>,
+    last_triggered_at: Arc<Mutex<Option<u64>>>,
+    run_seq: Arc<AtomicU64>,
+    queue_tx: Mutex<Option<mpsc::Sender<WorkflowGraph>>>,
+    parallel_sem: Option<Arc<Semaphore>>,
+}
+
+impl ServiceRuntime {
+    fn snapshot(&self) -> TriggerServiceStatus {
+        TriggerServiceStatus {
+            id: self.id.clone(),
+            workflow_name: self.workflow_name.clone(),
+            trigger_type: self.trigger_type.clone(),
+            detail: self.detail.clone(),
+            concurrency: self.concurrency,
+            active_runs: self.active_runs.load(Ordering::SeqCst),
+            total_runs: self.total_runs.load(Ordering::SeqCst),
+            failed_runs: self.failed_runs.load(Ordering::SeqCst),
+            last_triggered_at: self.last_triggered_at.lock().ok().and_then(|g| *g),
+            running: !self.stop_flag.load(Ordering::SeqCst),
+        }
+    }
+
+    fn stop(&self) {
+        self.stop_flag.store(true, Ordering::SeqCst);
+        self.stop_notify.notify_waiters();
+        if let Ok(mut tx) = self.queue_tx.lock() {
+            tx.take();
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct TriggerManager {
+    services: Arc<Mutex<HashMap<String, Arc<ServiceRuntime>>>>,
+}
+
+enum DispatchResult {
+    Started(String),
+    Queued,
+    Skipped,
+}
+
+fn spawn_async<F>(fut: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(fut);
+    } else {
+        #[cfg(feature = "desktop")]
+        {
+            tauri::async_runtime::spawn(fut);
+        }
+        #[cfg(not(feature = "desktop"))]
+        {
+            std::thread::spawn(move || {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    rt.block_on(fut);
+                }
+            });
+        }
+    }
+}
+
+fn start_run_tracked(
+    runtime: &Arc<ServiceRuntime>,
+    graph: WorkflowGraph,
+    backend: RuntimeBackendKind,
+    engine: &EngineManager,
+    emit: &TriggerEventSink,
+) -> Result<(String, tokio::sync::oneshot::Receiver<()>), String> {
+    let seq = runtime.run_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    let tab_id = format!("svc:{}:run:{seq}", runtime.id);
+    runtime.active_runs.fetch_add(1, Ordering::SeqCst);
+    runtime.total_runs.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut ts) = runtime.last_triggered_at.lock() {
+        *ts = Some(now_epoch_secs());
+    }
+
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+    let done_tx_cell = Arc::new(Mutex::new(Some(done_tx)));
+    let finished_once = Arc::new(AtomicBool::new(false));
+    let active_ref = runtime.active_runs.clone();
+    let failed_ref = runtime.failed_runs.clone();
+    let emit_clone = emit.clone();
+    let emit_tab = tab_id.clone();
+
+    let res = engine.start_run_in_tab(Some(tab_id), graph, backend, None, move |ev| {
+        if let EngineEvent::RunFinished { ref outcome, .. } = ev {
+            if !finished_once.swap(true, Ordering::SeqCst) {
+                active_ref.fetch_sub(1, Ordering::SeqCst);
+                if matches!(outcome, RunOutcomeKind::Failed | RunOutcomeKind::Exhausted) {
+                    failed_ref.fetch_add(1, Ordering::SeqCst);
+                }
+                if let Ok(mut guard) = done_tx_cell.lock() {
+                    if let Some(tx) = guard.take() {
+                        let _ = tx.send(());
+                    }
+                }
+            }
+        }
+        emit_clone(emit_tab.clone(), ev);
+    });
+
+    match res {
+        Ok(run_id) => Ok((run_id, done_rx)),
+        Err(err) => {
+            runtime.active_runs.fetch_sub(1, Ordering::SeqCst);
+            runtime.failed_runs.fetch_add(1, Ordering::SeqCst);
+            Err(err)
+        }
+    }
+}
+
+fn dispatch_service_event(
+    runtime: &Arc<ServiceRuntime>,
+    graph: WorkflowGraph,
+    backend: RuntimeBackendKind,
+    engine: &EngineManager,
+    emit: &TriggerEventSink,
+) -> Result<DispatchResult, String> {
+    if runtime.stop_flag.load(Ordering::SeqCst) {
+        return Err("Trigger service is stopping".into());
+    }
+    match runtime.concurrency {
+        ConcurrencyPolicy::Skip => {
+            if runtime.active_runs.load(Ordering::SeqCst) > 0 {
+                return Ok(DispatchResult::Skipped);
+            }
+            let (run_id, _done_rx) = start_run_tracked(runtime, graph, backend, engine, emit)?;
+            Ok(DispatchResult::Started(run_id))
+        }
+        ConcurrencyPolicy::Queue => {
+            let tx = runtime
+                .queue_tx
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .ok_or_else(|| "Service queue closed".to_string())?;
+            tx.try_send(graph)
+                .map_err(|_| "Service queue full (64 pending runs)".to_string())?;
+            Ok(DispatchResult::Queued)
+        }
+        ConcurrencyPolicy::Parallel => {
+            let Some(sem) = runtime.parallel_sem.clone() else {
+                let (run_id, _done_rx) = start_run_tracked(runtime, graph, backend, engine, emit)?;
+                return Ok(DispatchResult::Started(run_id));
+            };
+            let Ok(permit) = sem.try_acquire_owned() else {
+                return Ok(DispatchResult::Skipped);
+            };
+            let (run_id, done_rx) = start_run_tracked(runtime, graph, backend, engine, emit)?;
+            spawn_async(async move {
+                let _permit = permit;
+                let _ = done_rx.await;
+            });
+            Ok(DispatchResult::Started(run_id))
+        }
+    }
+}
+
+fn verify_bearer_hmac(expected_token: &str, authorization_header: Option<&str>) -> bool {
+    use hmac::{Hmac, Mac};
+    let Some(candidate) = authorization_header.and_then(|v| {
+        v.strip_prefix("Bearer ")
+            .or_else(|| v.strip_prefix("bearer "))
+    }) else {
+        return false;
+    };
+    let Ok(mut expected_mac) = Hmac::<sha2::Sha256>::new_from_slice(expected_token.as_bytes()) else {
+        return false;
+    };
+    expected_mac.update(b"loors-trigger-auth-v1");
+    let Ok(mut candidate_mac) = Hmac::<sha2::Sha256>::new_from_slice(candidate.as_bytes()) else {
+        return false;
+    };
+    candidate_mac.update(b"loors-trigger-auth-v1");
+    expected_mac
+        .verify_slice(&candidate_mac.finalize().into_bytes())
+        .is_ok()
+}
+
+struct TriggerHttpRequest {
+    method: String,
+    path: String,
+    authorization: Option<String>,
+    body: Vec<u8>,
+}
+
+async fn read_trigger_http_request(socket: &mut TcpStream) -> Option<TriggerHttpRequest> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 4096];
+    let header_end;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        let n = tokio::time::timeout(remaining, socket.read(&mut tmp))
+            .await
+            .ok()?
+            .ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = pos + 4;
+            break;
+        }
+        if buf.len() > MAX_WEBHOOK_HEADER_BYTES {
+            return None;
+        }
+    }
+
+    let head = std::str::from_utf8(&buf[..header_end - 4]).ok()?;
+    let mut lines = head.split("\r\n");
+    let req_line = lines.next()?;
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next()?.to_string();
+    let raw_target = parts.next()?;
+    let version = parts.next()?;
+    if !matches!(version, "HTTP/1.1" | "HTTP/1.0")
+        || parts.next().is_some()
+        || !raw_target.starts_with('/')
+    {
+        return None;
+    }
+    let path = raw_target
+        .split_once('?')
+        .map(|(p, _)| p)
+        .unwrap_or(raw_target)
+        .to_string();
+
+    let mut authorization: Option<String> = None;
+    let mut content_length: Option<usize> = None;
+    for line in lines {
+        let (name, value) = line.split_once(':')?;
+        let trimmed = value.trim();
+        if name.eq_ignore_ascii_case("authorization") {
+            if authorization.replace(trimmed.to_string()).is_some() {
+                return None;
+            }
+        } else if name.eq_ignore_ascii_case("content-length") {
+            if content_length.is_some() {
+                return None;
+            }
+            content_length = Some(trimmed.parse::<usize>().ok()?);
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            return None;
+        }
+    }
+
+    let expected_len = content_length.unwrap_or(0);
+    if expected_len > MAX_WEBHOOK_BODY_BYTES {
+        return None;
+    }
+    let mut body = buf[header_end..].to_vec();
+    while body.len() < expected_len {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        let n = tokio::time::timeout(remaining, socket.read(&mut tmp))
+            .await
+            .ok()?
+            .ok()?;
+        if n == 0 {
+            return None;
+        }
+        body.extend_from_slice(&tmp[..n]);
+        if body.len() > expected_len {
+            return None;
+        }
+    }
+    if body.len() != expected_len {
+        return None;
+    }
+
+    Some(TriggerHttpRequest {
+        method,
+        path,
+        authorization,
+        body,
+    })
+}
+
+async fn write_trigger_json(socket: &mut TcpStream, status: u16, reason: &str, payload: &Value) {
+    let body = serde_json::to_vec(payload).unwrap_or_else(|_| b"{}".to_vec());
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\n\
+         Content-Type: application/json; charset=utf-8\r\n\
+         Content-Length: {}\r\n\
+         Cache-Control: no-store\r\n\
+         Connection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        socket.write_all(head.as_bytes()).await?;
+        socket.write_all(&body).await?;
+        socket.flush().await
+    })
+    .await;
+}
+
+fn merge_trigger_template(existing: &str, header: &str, payload: &str) -> String {
+    let trimmed = existing.trim();
+    if trimmed.contains("{{payload}}") {
+        return trimmed.replace("{{payload}}", payload);
+    }
+    if trimmed.is_empty() || trimmed == "Ejecución automática por evento" {
+        format!("[{header}]:\n{payload}")
+    } else {
+        format!("{trimmed}\n\n[{header}]:\n{payload}")
+    }
+}
+
+fn inject_payload(graph: &mut WorkflowGraph, header: &str, payload: &str) {
+    if payload.trim().is_empty() {
+        return;
+    }
+    if let Some(trig) = graph.nodes.iter_mut().find(|n| n.data.kind == "trigger") {
+        let existing = trig
+            .data
+            .config
+            .get("payloadTemplate")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        trig.data.config.insert(
+            "payloadTemplate".to_string(),
+            Value::String(merge_trigger_template(&existing, header, payload)),
+        );
+    } else if let Some(inp) = graph.nodes.iter_mut().find(|n| n.data.kind == "task_input") {
+        let base_prompt = inp
+            .data
+            .config
+            .get("prompt")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let combined = if base_prompt.trim().is_empty() {
+            format!("[{header}]:\n{payload}")
+        } else {
+            format!("{base_prompt}\n\n[{header}]:\n{payload}")
+        };
+        inp.data
+            .config
+            .insert("prompt".to_string(), Value::String(combined));
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ParsedEmail {
+    message_id: String,
+    from: String,
+    to: String,
+    subject: String,
+    body: String,
+}
+
+fn extract_email_address(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(start) = trimmed.rfind('<') {
+        if let Some(end) = trimmed[start + 1..].find('>') {
+            return trimmed[start + 1..start + 1 + end]
+                .trim()
+                .to_ascii_lowercase();
+        }
+    }
+    trimmed.to_ascii_lowercase()
+}
+
+pub(crate) fn sender_allowed(from: &str, allowed_senders: &[String]) -> bool {
+    if allowed_senders.is_empty() {
+        return true;
+    }
+    let addr = extract_email_address(from);
+    allowed_senders.iter().any(|rule| {
+        let r = rule.trim().to_ascii_lowercase();
+        if r.starts_with('@') {
+            addr.ends_with(&r)
+        } else {
+            addr == r
+        }
+    })
+}
+
+fn parse_email_json(val: &Value) -> Option<ParsedEmail> {
+    let obj = val.as_object()?;
+    let from = obj
+        .get("from")
+        .and_then(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .or_else(|| {
+                    v.pointer("/emailAddress/address")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .or_else(|| v.get("address").and_then(Value::as_str).map(str::to_string))
+        })
+        .or_else(|| obj.get("sender").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_default();
+    let to = obj
+        .get("to")
+        .and_then(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .or_else(|| v.as_array().map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().or_else(|| x.pointer("/emailAddress/address").and_then(Value::as_str)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }))
+        })
+        .unwrap_or_default();
+    let subject = obj
+        .get("subject")
+        .and_then(Value::as_str)
+        .unwrap_or("(no subject)")
+        .trim()
+        .to_string();
+    let body = obj
+        .get("text")
+        .or_else(|| obj.get("plain"))
+        .or_else(|| obj.get("textBody"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| {
+            obj.get("body").and_then(|b| {
+                b.as_str()
+                    .map(str::to_string)
+                    .or_else(|| b.get("content").and_then(Value::as_str).map(str::to_string))
+            })
+        })
+        .or_else(|| obj.get("html").and_then(Value::as_str).map(str::to_string))
+        .or_else(|| obj.get("bodyPreview").and_then(Value::as_str).map(str::to_string))
+        .or_else(|| obj.get("snippet").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_default();
+
+    if from.trim().is_empty() && subject == "(no subject)" && body.trim().is_empty() {
+        return None;
+    }
+
+    let message_id = obj
+        .get("message_id")
+        .or_else(|| obj.get("messageId"))
+        .or_else(|| obj.get("internetMessageId"))
+        .or_else(|| obj.get("id"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            hasher.update(from.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(subject.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(body.as_bytes());
+            format!("sha256:{}", hex::encode(hasher.finalize()))
+        });
+
+    Some(ParsedEmail {
+        message_id,
+        from: from.trim().to_string(),
+        to: to.trim().to_string(),
+        subject,
+        body: body.trim().to_string(),
+    })
+}
+
+fn inject_email(graph: &mut WorkflowGraph, email: &ParsedEmail) {
+    let formatted = format!(
+        "From: {}\nTo: {}\nSubject: {}\nMessage-ID: {}\n\n{}",
+        email.from, email.to, email.subject, email.message_id, email.body
+    );
+    inject_payload(graph, "Email", &formatted);
+    if let Some(trig) = graph.nodes.iter_mut().find(|n| n.data.kind == "trigger") {
+        trig.data
+            .config
+            .insert("lastEmailFrom".to_string(), Value::String(email.from.clone()));
+        trig.data.config.insert(
+            "lastEmailSubject".to_string(),
+            Value::String(email.subject.clone()),
+        );
+    }
+}
+
+fn record_seen_email(cp: &mut TriggerCheckpoint, id: &str) -> bool {
+    if cp.seen_email_ids.iter().any(|existing| existing == id) {
+        return false;
+    }
+    cp.seen_email_ids.push(id.to_string());
+    if cp.seen_email_ids.len() > MAX_SEEN_EMAIL_IDS {
+        let excess = cp.seen_email_ids.len() - MAX_SEEN_EMAIL_IDS;
+        cp.seen_email_ids.drain(0..excess);
+    }
+    true
+}
+
 impl TriggerManager {
     pub fn status(&self) -> TriggerStatus {
-        let webhook_running = self
-            .webhook_stop
-            .lock()
-            .ok()
-            .and_then(|g| g.as_ref().map(|f| !f.load(Ordering::SeqCst)))
-            .unwrap_or(false);
-        let webhook_port = self.webhook_port.lock().map(|g| *g).unwrap_or(14290);
-        let interval_running = self
-            .interval_stop
-            .lock()
-            .ok()
-            .and_then(|g| g.as_ref().map(|f| !f.load(Ordering::SeqCst)))
-            .unwrap_or(false);
-        let interval_minutes = self.interval_minutes.lock().map(|g| *g).unwrap_or(30);
-        let telegram_running = self
-            .telegram_stop
-            .lock()
-            .ok()
-            .and_then(|g| g.as_ref().map(|f| !f.load(Ordering::SeqCst)))
-            .unwrap_or(false);
+        let mut services = Vec::new();
+        let mut webhook_running = false;
+        let mut webhook_port = 14290u16;
+        let mut interval_running = false;
+        let mut interval_minutes = 30u64;
+        let mut telegram_running = false;
+
+        if let Ok(guard) = self.services.lock() {
+            for svc in guard.values() {
+                let snap = svc.snapshot();
+                if snap.running {
+                    match svc.trigger_type.as_str() {
+                        "webhook" => {
+                            webhook_running = true;
+                            if let Some(p) = svc.webhook_port {
+                                webhook_port = p;
+                            }
+                        }
+                        "interval" => {
+                            interval_running = true;
+                            if let Some(m) = svc.interval_minutes {
+                                interval_minutes = m;
+                            }
+                        }
+                        "telegram" => {
+                            telegram_running = true;
+                        }
+                        _ => {}
+                    }
+                }
+                services.push(snap);
+            }
+        }
+        services.sort_by(|a, b| a.id.cmp(&b.id));
 
         TriggerStatus {
             webhook_running,
@@ -66,365 +1028,1046 @@ impl TriggerManager {
             interval_running,
             interval_minutes,
             telegram_running,
+            services,
+        }
+    }
+
+    pub fn active_run_count(&self) -> usize {
+        self.services
+            .lock()
+            .map(|g| {
+                g.values()
+                    .map(|s| s.active_runs.load(Ordering::SeqCst))
+                    .sum()
+            })
+            .unwrap_or(0)
+    }
+
+    pub fn stop_service(&self, service_id: &str) -> bool {
+        if let Ok(mut guard) = self.services.lock() {
+            if let Some(svc) = guard.remove(service_id) {
+                svc.stop();
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn stop_all(&self) {
+        if let Ok(mut guard) = self.services.lock() {
+            for (_, svc) in guard.drain() {
+                svc.stop();
+            }
+        }
+    }
+
+    pub async fn wait_for_active_runs(&self, timeout: Duration) {
+        let deadline = tokio::time::Instant::now() + timeout;
+        while self.active_run_count() > 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(80)).await;
         }
     }
 
     pub fn stop_webhook(&self) {
-        if let Ok(mut guard) = self.webhook_stop.lock() {
-            if let Some(flag) = guard.take() {
-                flag.store(true, Ordering::SeqCst);
-            }
-        }
+        self.stop_service(DESKTOP_WEBHOOK_ID);
     }
 
     pub fn stop_interval(&self) {
-        if let Ok(mut guard) = self.interval_stop.lock() {
-            if let Some(flag) = guard.take() {
-                flag.store(true, Ordering::SeqCst);
-            }
-        }
+        self.stop_service(DESKTOP_INTERVAL_ID);
+    }
+
+    pub fn stop_cron(&self) {
+        self.stop_service(DESKTOP_CRON_ID);
     }
 
     pub fn stop_telegram(&self) {
-        if let Ok(mut guard) = self.telegram_stop.lock() {
-            if let Some(flag) = guard.take() {
-                flag.store(true, Ordering::SeqCst);
+        self.stop_service(DESKTOP_TELEGRAM_ID);
+    }
+
+    pub fn stop_email(&self) {
+        self.stop_service(DESKTOP_EMAIL_ID);
+    }
+
+    /// Starts a workflow's embedded `trigger` node as an independent managed service.
+    pub async fn start_workflow_service(
+        &self,
+        service_id: String,
+        graph: WorkflowGraph,
+        backend: RuntimeBackendKind,
+        engine: EngineManager,
+        emit: TriggerEventSink,
+        overrides: ServiceOverrides,
+    ) -> Result<TriggerServiceStatus, String> {
+        validate_workflow_graph(&graph)?;
+        let parsed = parse_trigger_config(&graph)?;
+        let concurrency = overrides.concurrency.unwrap_or(parsed.concurrency);
+        let max_concurrent = overrides
+            .max_concurrent
+            .unwrap_or(parsed.max_concurrent)
+            .clamp(1, 32);
+
+        self.start_spec(
+            service_id,
+            parsed.spec,
+            concurrency,
+            max_concurrent,
+            overrides.run_immediately,
+            graph,
+            backend,
+            engine,
+            emit,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn start_spec(
+        &self,
+        service_id: String,
+        spec: TriggerSpec,
+        concurrency: ConcurrencyPolicy,
+        max_concurrent: usize,
+        run_immediately: bool,
+        graph: WorkflowGraph,
+        backend: RuntimeBackendKind,
+        engine: EngineManager,
+        emit: TriggerEventSink,
+    ) -> Result<TriggerServiceStatus, String> {
+        self.stop_service(&service_id);
+
+        let webhook_port = match &spec {
+            TriggerSpec::Webhook { port, .. } | TriggerSpec::EmailWebhook { port, .. } => {
+                Some(*port)
+            }
+            _ => None,
+        };
+        let interval_minutes = match &spec {
+            TriggerSpec::Interval { minutes, .. } => Some(*minutes),
+            _ => None,
+        };
+
+        let (queue_tx, queue_rx) = if concurrency == ConcurrencyPolicy::Queue {
+            let (tx, rx) = mpsc::channel::<WorkflowGraph>(SERVICE_QUEUE_CAPACITY);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
+        let parallel_sem = (concurrency == ConcurrencyPolicy::Parallel)
+            .then(|| Arc::new(Semaphore::new(max_concurrent.clamp(1, 32))));
+
+        let runtime = Arc::new(ServiceRuntime {
+            id: service_id.clone(),
+            workflow_name: graph.name.clone(),
+            trigger_type: spec.kind_name().to_string(),
+            detail: spec.describe(),
+            concurrency,
+            webhook_port,
+            interval_minutes,
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            stop_notify: Arc::new(Notify::new()),
+            active_runs: Arc::new(AtomicUsize::new(0)),
+            total_runs: Arc::new(AtomicU64::new(0)),
+            failed_runs: Arc::new(AtomicU64::new(0)),
+            last_triggered_at: Arc::new(Mutex::new(None)),
+            run_seq: Arc::new(AtomicU64::new(0)),
+            queue_tx: Mutex::new(queue_tx),
+            parallel_sem,
+        });
+
+        // Pre-bind TCP listener before registering service so bind errors fail fast cleanly.
+        let listener_opt = match &spec {
+            TriggerSpec::Webhook { host, port, .. }
+            | TriggerSpec::EmailWebhook { host, port, .. } => {
+                let addr = format!("{host}:{port}");
+                let listener = TcpListener::bind(&addr)
+                    .await
+                    .map_err(|e| format!("Failed to bind trigger listener on {addr}: {e}"))?;
+                Some(listener)
+            }
+            _ => None,
+        };
+
+        if let Some(mut rx) = queue_rx {
+            let rt_q = runtime.clone();
+            let eng_q = engine.clone();
+            let emit_q = emit.clone();
+            let be_q = backend.clone();
+            spawn_async(async move {
+                while let Some(next_graph) = rx.recv().await {
+                    if rt_q.stop_flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if let Ok((_, done_rx)) =
+                        start_run_tracked(&rt_q, next_graph, be_q.clone(), &eng_q, &emit_q)
+                    {
+                        tokio::select! {
+                            _ = done_rx => {}
+                            _ = rt_q.stop_notify.notified() => break,
+                        }
+                    }
+                }
+            });
+        }
+
+        if let Ok(mut guard) = self.services.lock() {
+            guard.insert(service_id.clone(), runtime.clone());
+        }
+
+        let snap = runtime.snapshot();
+
+        if run_immediately {
+            let _ = dispatch_service_event(&runtime, graph.clone(), backend.clone(), &engine, &emit);
+        }
+
+        match spec {
+            TriggerSpec::Webhook { auth_token, .. } => {
+                let listener = listener_opt.expect("webhook listener bound");
+                let rt = runtime.clone();
+                spawn_async(async move {
+                    run_webhook_loop(listener, auth_token, rt, graph, backend, engine, emit).await;
+                });
+            }
+            TriggerSpec::Interval {
+                minutes,
+                run_on_start,
+            } => {
+                if run_on_start && !run_immediately {
+                    let _ = dispatch_service_event(
+                        &runtime,
+                        graph.clone(),
+                        backend.clone(),
+                        &engine,
+                        &emit,
+                    );
+                }
+                let rt = runtime.clone();
+                spawn_async(async move {
+                    let mut ticker = tokio::time::interval(Duration::from_secs(minutes * 60));
+                    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    ticker.tick().await;
+                    while !rt.stop_flag.load(Ordering::SeqCst) {
+                        tokio::select! {
+                            _ = ticker.tick() => {
+                                if rt.stop_flag.load(Ordering::SeqCst) { break; }
+                                let _ = dispatch_service_event(&rt, graph.clone(), backend.clone(), &engine, &emit);
+                            }
+                            _ = rt.stop_notify.notified() => break,
+                        }
+                    }
+                });
+            }
+            TriggerSpec::Cron {
+                schedule,
+                run_on_start,
+            } => {
+                if run_on_start && !run_immediately {
+                    let _ = dispatch_service_event(
+                        &runtime,
+                        graph.clone(),
+                        backend.clone(),
+                        &engine,
+                        &emit,
+                    );
+                }
+                let rt = runtime.clone();
+                spawn_async(async move {
+                    let mut cp = load_checkpoint(&rt.id);
+                    while !rt.stop_flag.load(Ordering::SeqCst) {
+                        let now = now_epoch_secs();
+                        let Some(next_ts) = schedule.next_after(now) else {
+                            break;
+                        };
+                        let wait_secs = next_ts.saturating_sub(now).max(1);
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_secs(wait_secs)) => {}
+                            _ = rt.stop_notify.notified() => break,
+                        }
+                        if rt.stop_flag.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        if cp.last_fired_epoch == Some(next_ts) {
+                            continue;
+                        }
+                        cp.last_fired_epoch = Some(next_ts);
+                        save_checkpoint(&rt.id, &cp);
+                        let _ = dispatch_service_event(
+                            &rt,
+                            graph.clone(),
+                            backend.clone(),
+                            &engine,
+                            &emit,
+                        );
+                    }
+                });
+            }
+            TriggerSpec::Telegram {
+                bot_token,
+                allowed_chat_ids,
+            } => {
+                let rt = runtime.clone();
+                spawn_async(async move {
+                    run_telegram_loop(bot_token, allowed_chat_ids, rt, graph, backend, engine, emit)
+                        .await;
+                });
+            }
+            TriggerSpec::EmailWebhook {
+                auth_token,
+                allowed_senders,
+                ..
+            } => {
+                let listener = listener_opt.expect("email webhook listener bound");
+                let rt = runtime.clone();
+                spawn_async(async move {
+                    run_email_webhook_loop(
+                        listener,
+                        auth_token,
+                        allowed_senders,
+                        rt,
+                        graph,
+                        backend,
+                        engine,
+                        emit,
+                    )
+                    .await;
+                });
+            }
+            TriggerSpec::EmailPollApi {
+                url,
+                auth_token,
+                poll_seconds,
+                allowed_senders,
+            } => {
+                let rt = runtime.clone();
+                spawn_async(async move {
+                    run_email_poll_loop(
+                        url,
+                        auth_token,
+                        poll_seconds,
+                        allowed_senders,
+                        rt,
+                        graph,
+                        backend,
+                        engine,
+                        emit,
+                    )
+                    .await;
+                });
             }
         }
+
+        Ok(snap)
     }
+
+    // --- Backward-compatible Desktop / RPC convenience methods ---
 
     pub async fn start_webhook(
         &self,
-        app: AppHandle,
+        engine: EngineManager,
+        emit: TriggerEventSink,
         port: u16,
         graph: WorkflowGraph,
         backend: RuntimeBackendKind,
         auth_token: Option<String>,
     ) -> Result<String, String> {
-        let auth_token = auth_token.filter(|t| t.len() >= 32 && t.bytes().all(|b| b.is_ascii_graphic()))
-            .ok_or("Webhook requires an authentication token of at least 32 characters")?;
-        self.stop_webhook();
-
-        let listener = TcpListener::bind(("127.0.0.1", port))
-            .await
-            .map_err(|e| format!("No se pudo abrir puerto webhook 127.0.0.1:{port}: {e}"))?;
-
-        let stop_flag = Arc::new(AtomicBool::new(false));
-        if let Ok(mut guard) = self.webhook_stop.lock() {
-            *guard = Some(stop_flag.clone());
-        }
-        if let Ok(mut p) = self.webhook_port.lock() {
-            *p = port;
-        }
-
-        tauri::async_runtime::spawn(async move {
-            while !stop_flag.load(Ordering::SeqCst) {
-                let accept = tokio::time::timeout(Duration::from_millis(500), listener.accept()).await;
-                let Ok(Ok((mut socket, _))) = accept else {
-                    continue;
-                };
-
-                let mut buf = vec![0u8; 32_768];
-                let n = match tokio::time::timeout(Duration::from_secs(5), socket.read(&mut buf)).await {
-                    Ok(Ok(n)) if n > 0 => n,
-                    _ => continue,
-                };
-                let req_str = String::from_utf8_lossy(&buf[..n]);
-                
-                let Some((header_block, body)) = req_str.split_once("\r\n\r\n") else {
-                    continue;
-                };
-                let mut headers = header_block.split("\r\n");
-                let method_line = headers.next().unwrap_or_default();
-                if method_line != "POST /trigger HTTP/1.1" && method_line != "POST /trigger HTTP/1.0" {
-                    let _ = socket.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
-                    continue;
-                }
-                let mut authorization = None;
-                let mut length = None;
-                let mut invalid = false;
-                for line in headers {
-                    let Some((name, value)) = line.split_once(':') else { invalid = true; break; };
-                    if name.eq_ignore_ascii_case("authorization") {
-                        if authorization.replace(value.trim()).is_some() { invalid = true; }
-                    } else if name.eq_ignore_ascii_case("content-length") {
-                        if length.is_some() { invalid = true; }
-                        length = value.trim().parse::<usize>().ok();
-                        if length.is_none() { invalid = true; }
-                    } else if name.eq_ignore_ascii_case("transfer-encoding") {
-                        invalid = true;
-                    }
-                }
-                if invalid || length.unwrap_or(0) != body.len() {
-                    let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
-                    continue;
-                }
-                use hmac::{Hmac, Mac};
-                let mut expected = Hmac::<sha2::Sha256>::new_from_slice(auth_token.as_bytes()).expect("HMAC accepts any key length");
-                expected.update(auth_token.as_bytes());
-                let mut actual = Hmac::<sha2::Sha256>::new_from_slice(auth_token.as_bytes()).expect("HMAC accepts any key length");
-                actual.update(authorization.and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default().as_bytes());
-                if actual.verify_slice(&expected.finalize().into_bytes()).is_err() {
-                    let _ = socket.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
-                    continue;
-                }
-                let body = body.to_string();
-
-                let mut run_graph = graph.clone();
-                if !body.is_empty() {
-                    if let Some(trig) = run_graph.nodes.iter_mut().find(|n| n.data.kind == "trigger") {
-                        trig.data.config.insert(
-                            "payloadTemplate".to_string(),
-                            serde_json::Value::String(format!("[Webhook Payload]:\n{body}")),
-                        );
-                    } else if let Some(inp) = run_graph.nodes.iter_mut().find(|n| n.data.kind == "task_input") {
-                        let base_prompt = inp
-                            .data
-                            .config
-                            .get("prompt")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        inp.data.config.insert(
-                            "prompt".to_string(),
-                            serde_json::Value::String(format!(
-                                "{base_prompt}\n\n[Webhook Payload]:\n{body}"
-                            )),
-                        );
-                    }
-                }
-
-                let app_clone = app.clone();
-                let resp_body = if let Some(engine) = app.try_state::<EngineManager>() {
-                    match engine.start_run(run_graph, backend.clone(), move |ev| {
-                        let _ = app_clone.emit("loors://engine-event", ev);
-                    }) {
-                        Ok(run_id) => format!("{{\"status\":\"triggered\",\"run_id\":\"{run_id}\"}}"),
-                        Err(e) => format!("{{\"status\":\"error\",\"error\":\"{e}\"}}"),
-                    }
-                } else {
-                    "{\"status\":\"error\",\"error\":\"EngineManager unavailable\"}".to_string()
-                };
-
-                let http_resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    resp_body.len(),
-                    resp_body
-                );
-                let _ = socket.write_all(http_resp.as_bytes()).await;
-            }
-        });
-
+        let raw = auth_token.unwrap_or_default();
+        let token = validate_trigger_token(&raw, "Webhook")?;
+        let (policy, limit) = trigger_concurrency(&graph, ConcurrencyPolicy::Queue)?;
+        self.start_spec(
+            DESKTOP_WEBHOOK_ID.to_string(),
+            TriggerSpec::Webhook {
+                host: "127.0.0.1".to_string(),
+                port,
+                auth_token: token,
+            },
+            policy,
+            limit,
+            false,
+            graph,
+            backend,
+            engine,
+            emit,
+        )
+        .await?;
         Ok(format!("http://127.0.0.1:{port}/trigger"))
     }
 
-    pub fn start_interval(
+    pub async fn start_interval(
         &self,
-        app: AppHandle,
+        engine: EngineManager,
+        emit: TriggerEventSink,
         minutes: u64,
         graph: WorkflowGraph,
         backend: RuntimeBackendKind,
     ) -> Result<(), String> {
-        self.stop_interval();
         let mins = minutes.max(1);
-
-        let stop_flag = Arc::new(AtomicBool::new(false));
-        if let Ok(mut guard) = self.interval_stop.lock() {
-            *guard = Some(stop_flag.clone());
-        }
-        if let Ok(mut m) = self.interval_minutes.lock() {
-            *m = mins;
-        }
-
-        tauri::async_runtime::spawn(async move {
-            let mut ticker = tokio::time::interval(Duration::from_secs(mins * 60));
-            // Skip immediate first tick so user decides when to run or waits one interval
-            ticker.tick().await;
-            loop {
-                tokio::select! {
-                    _ = ticker.tick() => {
-                        if stop_flag.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        if let Some(engine) = app.try_state::<EngineManager>() {
-                            let app_clone = app.clone();
-                            let _ = engine.start_run(graph.clone(), backend.clone(), move |ev| {
-                                let _ = app_clone.emit("loors://engine-event", ev);
-                            });
-                        }
-                    }
-                    _ = tokio::time::sleep(Duration::from_secs(1)) => {
-                        if stop_flag.load(Ordering::SeqCst) {
-                            break;
-                        }
-                    }
-                }
-            }
-        });
-
+        let (policy, limit) = trigger_concurrency(&graph, ConcurrencyPolicy::Skip)?;
+        self.start_spec(
+            DESKTOP_INTERVAL_ID.to_string(),
+            TriggerSpec::Interval {
+                minutes: mins,
+                run_on_start: false,
+            },
+            policy,
+            limit,
+            false,
+            graph,
+            backend,
+            engine,
+            emit,
+        )
+        .await?;
         Ok(())
     }
 
-    pub fn start_telegram(
+    pub async fn start_cron(
         &self,
-        app: AppHandle,
+        engine: EngineManager,
+        emit: TriggerEventSink,
+        cron_expr: String,
+        graph: WorkflowGraph,
+        backend: RuntimeBackendKind,
+    ) -> Result<(), String> {
+        let schedule = cron::CronSchedule::parse(&cron_expr)?;
+        let (policy, limit) = trigger_concurrency(&graph, ConcurrencyPolicy::Skip)?;
+        self.start_spec(
+            DESKTOP_CRON_ID.to_string(),
+            TriggerSpec::Cron {
+                schedule,
+                run_on_start: false,
+            },
+            policy,
+            limit,
+            false,
+            graph,
+            backend,
+            engine,
+            emit,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn start_telegram(
+        &self,
+        engine: EngineManager,
+        emit: TriggerEventSink,
         bot_token: String,
         allowed_chat_id: String,
         graph: WorkflowGraph,
         backend: RuntimeBackendKind,
     ) -> Result<(), String> {
-        self.stop_telegram();
-        let token = bot_token.trim().to_string();
+        let token = expand_env_vars(&bot_token).trim().to_string();
         if token.is_empty() {
             return Err("Falta el Bot Token de Telegram en el nodo Trigger.".to_string());
         }
-        let allowed = allowed_chat_id.trim().to_string();
-
-        let stop_flag = Arc::new(AtomicBool::new(false));
-        if let Ok(mut guard) = self.telegram_stop.lock() {
-            *guard = Some(stop_flag.clone());
+        let allowed = parse_csv_list(&allowed_chat_id);
+        if allowed.is_empty() {
+            return Err("Falta el Chat ID permitido en el nodo Trigger de Telegram.".to_string());
         }
+        let (policy, limit) = trigger_concurrency(&graph, ConcurrencyPolicy::Queue)?;
+        self.start_spec(
+            DESKTOP_TELEGRAM_ID.to_string(),
+            TriggerSpec::Telegram {
+                bot_token: token,
+                allowed_chat_ids: allowed,
+            },
+            policy,
+            limit,
+            false,
+            graph,
+            backend,
+            engine,
+            emit,
+        )
+        .await?;
+        Ok(())
+    }
 
-        tauri::async_runtime::spawn(async move {
-            let client = reqwest::Client::builder()
-                .timeout(Duration::from_secs(35))
-                .build()
-                .unwrap_or_default();
-            let base_url = format!("https://api.telegram.org/bot{token}/getUpdates");
-            let mut offset: i64 = 0;
+    pub async fn start_email_from_graph(
+        &self,
+        engine: EngineManager,
+        emit: TriggerEventSink,
+        graph: WorkflowGraph,
+        backend: RuntimeBackendKind,
+    ) -> Result<TriggerServiceStatus, String> {
+        let parsed = parse_trigger_config(&graph)?;
+        if !matches!(
+            parsed.spec,
+            TriggerSpec::EmailWebhook { .. } | TriggerSpec::EmailPollApi { .. }
+        ) {
+            return Err("The workflow trigger node is not configured for email".into());
+        }
+        self.start_spec(
+            DESKTOP_EMAIL_ID.to_string(),
+            parsed.spec,
+            parsed.concurrency,
+            parsed.max_concurrent,
+            false,
+            graph,
+            backend,
+            engine,
+            emit,
+        )
+        .await
+    }
+}
 
-            // Drain stale updates once on startup so we only react to new messages
-            if let Ok(resp) = client
-                .get(&base_url)
-                .query(&[("timeout", "0"), ("limit", "50")])
-                .send()
-                .await
-            {
-                if let Ok(val) = resp.json::<serde_json::Value>().await {
-                    if let Some(arr) = val.get("result").and_then(|r| r.as_array()) {
-                        for u in arr {
-                            if let Some(uid) = u.get("update_id").and_then(|v| v.as_i64()) {
-                                offset = offset.max(uid + 1);
-                            }
+async fn run_webhook_loop(
+    listener: TcpListener,
+    auth_token: String,
+    runtime: Arc<ServiceRuntime>,
+    graph: WorkflowGraph,
+    backend: RuntimeBackendKind,
+    engine: EngineManager,
+    emit: TriggerEventSink,
+) {
+    while !runtime.stop_flag.load(Ordering::SeqCst) {
+        let accepted = tokio::select! {
+            res = listener.accept() => res,
+            _ = runtime.stop_notify.notified() => break,
+        };
+        let Ok((mut socket, _)) = accepted else {
+            continue;
+        };
+        let Some(req) = read_trigger_http_request(&mut socket).await else {
+            write_trigger_json(&mut socket, 400, "Bad Request", &json!({"ok": false, "error": "Invalid HTTP request"})).await;
+            continue;
+        };
+        if req.method != "POST" || req.path != "/trigger" {
+            write_trigger_json(&mut socket, 405, "Method Not Allowed", &json!({"ok": false, "error": "Use POST /trigger"})).await;
+            continue;
+        }
+        if !verify_bearer_hmac(&auth_token, req.authorization.as_deref()) {
+            write_trigger_json(&mut socket, 401, "Unauthorized", &json!({"ok": false, "error": "Unauthorized"})).await;
+            continue;
+        }
+        let body_text = String::from_utf8_lossy(&req.body).to_string();
+        let mut run_graph = graph.clone();
+        inject_payload(&mut run_graph, "Webhook Payload", &body_text);
+
+        match dispatch_service_event(&runtime, run_graph, backend.clone(), &engine, &emit) {
+            Ok(DispatchResult::Started(run_id)) => {
+                write_trigger_json(
+                    &mut socket,
+                    200,
+                    "OK",
+                    &json!({"status": "triggered", "service_id": runtime.id, "run_id": run_id}),
+                )
+                .await;
+            }
+            Ok(DispatchResult::Queued) => {
+                write_trigger_json(
+                    &mut socket,
+                    202,
+                    "Accepted",
+                    &json!({"status": "queued", "service_id": runtime.id}),
+                )
+                .await;
+            }
+            Ok(DispatchResult::Skipped) => {
+                write_trigger_json(
+                    &mut socket,
+                    409,
+                    "Conflict",
+                    &json!({"status": "skipped", "service_id": runtime.id, "reason": "service busy"}),
+                )
+                .await;
+            }
+            Err(err) => {
+                write_trigger_json(
+                    &mut socket,
+                    503,
+                    "Service Unavailable",
+                    &json!({"status": "error", "error": err}),
+                )
+                .await;
+            }
+        }
+    }
+}
+
+async fn run_telegram_loop(
+    bot_token: String,
+    allowed_chat_ids: Vec<String>,
+    runtime: Arc<ServiceRuntime>,
+    graph: WorkflowGraph,
+    backend: RuntimeBackendKind,
+    engine: EngineManager,
+    emit: TriggerEventSink,
+) {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(35))
+        .build()
+        .unwrap_or_default();
+    let base_url = format!("https://api.telegram.org/bot{bot_token}/getUpdates");
+    let mut cp = load_checkpoint(&runtime.id);
+    let mut offset = cp.telegram_offset;
+
+    // Drain stale updates only on first boot when no persisted checkpoint exists yet.
+    if offset == 0 {
+        if let Ok(resp) = client
+            .get(&base_url)
+            .query(&[("timeout", "0"), ("limit", "50")])
+            .send()
+            .await
+        {
+            if let Ok(val) = resp.json::<Value>().await {
+                if let Some(arr) = val.get("result").and_then(Value::as_array) {
+                    for u in arr {
+                        if let Some(uid) = u.get("update_id").and_then(Value::as_i64) {
+                            offset = offset.max(uid + 1);
                         }
+                    }
+                    if offset > 0 {
+                        cp.telegram_offset = offset;
+                        save_checkpoint(&runtime.id, &cp);
+                    }
+                }
+            }
+        }
+    }
+
+    while !runtime.stop_flag.load(Ordering::SeqCst) {
+        let req = client
+            .get(&base_url)
+            .query(&[("timeout", "20"), ("offset", &offset.to_string())])
+            .send();
+
+        let resp_res = tokio::select! {
+            r = req => r,
+            _ = runtime.stop_notify.notified() => break,
+        };
+
+        let Ok(resp) = resp_res else {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(3)) => continue,
+                _ = runtime.stop_notify.notified() => break,
+            }
+        };
+        let Ok(val) = resp.json::<Value>().await else {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(2)) => continue,
+                _ = runtime.stop_notify.notified() => break,
+            }
+        };
+        let Some(arr) = val.get("result").and_then(Value::as_array) else {
+            continue;
+        };
+
+        let mut offset_changed = false;
+        for u in arr {
+            if let Some(uid) = u.get("update_id").and_then(Value::as_i64) {
+                if uid + 1 > offset {
+                    offset = uid + 1;
+                    offset_changed = true;
+                }
+            }
+            let Some(msg) = u.get("message") else {
+                continue;
+            };
+            let chat_id = msg
+                .pointer("/chat/id")
+                .and_then(Value::as_i64)
+                .map(|i| i.to_string())
+                .unwrap_or_default();
+            let text = msg
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+
+            if text.is_empty() || chat_id.is_empty() {
+                continue;
+            }
+            if !allowed_chat_ids.iter().any(|allowed| allowed == &chat_id) {
+                continue;
+            }
+
+            let mut run_graph = graph.clone();
+            if let Some(trig) = run_graph.nodes.iter_mut().find(|n| n.data.kind == "trigger") {
+                let existing = trig
+                    .data
+                    .config
+                    .get("payloadTemplate")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let merged = if existing.trim().is_empty()
+                    || existing.trim() == "Ejecución automática por evento"
+                {
+                    text.clone()
+                } else if existing.contains("{{payload}}") {
+                    existing.replace("{{payload}}", &text)
+                } else {
+                    format!("{}\n\n[Telegram]:\n{text}", existing.trim())
+                };
+                trig.data
+                    .config
+                    .insert("payloadTemplate".to_string(), Value::String(merged));
+                trig.data
+                    .config
+                    .insert("lastChatId".to_string(), Value::String(chat_id.clone()));
+            }
+            for n in run_graph.nodes.iter_mut() {
+                if n.data.kind == "notify" {
+                    let has_chat = n
+                        .data
+                        .config
+                        .get("chatId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                    if !has_chat {
+                        n.data
+                            .config
+                            .insert("chatId".to_string(), Value::String(chat_id.clone()));
+                    }
+                    let has_tok = n
+                        .data
+                        .config
+                        .get("botToken")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                    if !has_tok {
+                        n.data
+                            .config
+                            .insert("botToken".to_string(), Value::String(bot_token.clone()));
                     }
                 }
             }
 
-            while !stop_flag.load(Ordering::SeqCst) {
-                let req = client
-                    .get(&base_url)
-                    .query(&[
-                        ("timeout", "20"),
-                        ("offset", &offset.to_string()),
-                    ])
-                    .send();
+            let _ = dispatch_service_event(&runtime, run_graph, backend.clone(), &engine, &emit);
+        }
 
-                let resp_res = tokio::select! {
-                    r = req => r,
-                    _ = async {
-                        while !stop_flag.load(Ordering::SeqCst) {
-                            tokio::time::sleep(Duration::from_millis(250)).await;
-                        }
-                    } => break,
-                };
+        if offset_changed {
+            cp.telegram_offset = offset;
+            save_checkpoint(&runtime.id, &cp);
+        }
+    }
+}
 
-                let Ok(resp) = resp_res else {
-                    tokio::time::sleep(Duration::from_secs(3)).await;
-                    continue;
-                };
-                let Ok(val) = resp.json::<serde_json::Value>().await else {
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                    continue;
-                };
-                let Some(arr) = val.get("result").and_then(|r| r.as_array()) else {
-                    continue;
-                };
+#[allow(clippy::too_many_arguments)]
+async fn run_email_webhook_loop(
+    listener: TcpListener,
+    auth_token: String,
+    allowed_senders: Vec<String>,
+    runtime: Arc<ServiceRuntime>,
+    graph: WorkflowGraph,
+    backend: RuntimeBackendKind,
+    engine: EngineManager,
+    emit: TriggerEventSink,
+) {
+    let mut cp = load_checkpoint(&runtime.id);
+    while !runtime.stop_flag.load(Ordering::SeqCst) {
+        let accepted = tokio::select! {
+            res = listener.accept() => res,
+            _ = runtime.stop_notify.notified() => break,
+        };
+        let Ok((mut socket, _)) = accepted else {
+            continue;
+        };
+        let Some(req) = read_trigger_http_request(&mut socket).await else {
+            write_trigger_json(&mut socket, 400, "Bad Request", &json!({"ok": false, "error": "Invalid HTTP request"})).await;
+            continue;
+        };
+        if req.method != "POST" || !matches!(req.path.as_str(), "/email" | "/trigger") {
+            write_trigger_json(&mut socket, 405, "Method Not Allowed", &json!({"ok": false, "error": "Use POST /email"})).await;
+            continue;
+        }
+        if !verify_bearer_hmac(&auth_token, req.authorization.as_deref()) {
+            write_trigger_json(&mut socket, 401, "Unauthorized", &json!({"ok": false, "error": "Unauthorized"})).await;
+            continue;
+        }
+        let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+            write_trigger_json(&mut socket, 400, "Bad Request", &json!({"ok": false, "error": "Expected JSON email payload"})).await;
+            continue;
+        };
+        let Some(email) = parse_email_json(&val) else {
+            write_trigger_json(&mut socket, 400, "Bad Request", &json!({"ok": false, "error": "Missing email fields (from/subject/body)"})).await;
+            continue;
+        };
+        if !sender_allowed(&email.from, &allowed_senders) {
+            write_trigger_json(&mut socket, 403, "Forbidden", &json!({"ok": false, "error": "Sender not in allowed list"})).await;
+            continue;
+        }
+        if !record_seen_email(&mut cp, &email.message_id) {
+            write_trigger_json(&mut socket, 200, "OK", &json!({"status": "duplicate", "message_id": email.message_id})).await;
+            continue;
+        }
+        save_checkpoint(&runtime.id, &cp);
 
-                for u in arr {
-                    if let Some(uid) = u.get("update_id").and_then(|v| v.as_i64()) {
-                        offset = offset.max(uid + 1);
-                    }
-                    let Some(msg) = u.get("message") else {
-                        continue;
+        let mut run_graph = graph.clone();
+        inject_email(&mut run_graph, &email);
+
+        match dispatch_service_event(&runtime, run_graph, backend.clone(), &engine, &emit) {
+            Ok(DispatchResult::Started(run_id)) => {
+                write_trigger_json(
+                    &mut socket,
+                    200,
+                    "OK",
+                    &json!({"status": "triggered", "service_id": runtime.id, "run_id": run_id, "message_id": email.message_id}),
+                )
+                .await;
+            }
+            Ok(DispatchResult::Queued) => {
+                write_trigger_json(
+                    &mut socket,
+                    202,
+                    "Accepted",
+                    &json!({"status": "queued", "service_id": runtime.id, "message_id": email.message_id}),
+                )
+                .await;
+            }
+            Ok(DispatchResult::Skipped) => {
+                write_trigger_json(
+                    &mut socket,
+                    409,
+                    "Conflict",
+                    &json!({"status": "skipped", "service_id": runtime.id, "reason": "service busy"}),
+                )
+                .await;
+            }
+            Err(err) => {
+                write_trigger_json(
+                    &mut socket,
+                    503,
+                    "Service Unavailable",
+                    &json!({"status": "error", "error": err}),
+                )
+                .await;
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_email_poll_loop(
+    url: String,
+    auth_token: Option<String>,
+    poll_seconds: u64,
+    allowed_senders: Vec<String>,
+    runtime: Arc<ServiceRuntime>,
+    graph: WorkflowGraph,
+    backend: RuntimeBackendKind,
+    engine: EngineManager,
+    emit: TriggerEventSink,
+) {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(25))
+        .build()
+        .unwrap_or_default();
+    let mut cp = load_checkpoint(&runtime.id);
+
+    while !runtime.stop_flag.load(Ordering::SeqCst) {
+        let mut req = client.get(&url);
+        if let Some(ref token) = auth_token {
+            req = req.bearer_auth(token);
+        }
+        let resp_res = tokio::select! {
+            r = req.send() => r,
+            _ = runtime.stop_notify.notified() => break,
+        };
+        if let Ok(resp) = resp_res {
+            if resp.status().is_success() {
+                if let Ok(val) = resp.json::<Value>().await {
+                    let items: Vec<&Value> = if let Some(arr) = val.as_array() {
+                        arr.iter().collect()
+                    } else if let Some(arr) = val
+                        .get("messages")
+                        .or_else(|| val.get("value"))
+                        .or_else(|| val.get("items"))
+                        .and_then(Value::as_array)
+                    {
+                        arr.iter().collect()
+                    } else {
+                        Vec::new()
                     };
-                    let chat_id = msg
-                        .get("chat")
-                        .and_then(|c| c.get("id"))
-                        .and_then(|v| v.as_i64())
-                        .map(|i| i.to_string())
-                        .unwrap_or_default();
-                    let text = msg
-                        .get("text")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
 
-                    if text.is_empty() || chat_id.is_empty() {
-                        continue;
-                    }
-                    // Denegar por defecto si no hay chats autorizados configurados
-                    if allowed.is_empty() {
-                        continue;
-                    }
-                    if allowed != chat_id {
-                        continue;
-                    }
-
-                    let mut run_graph = graph.clone();
-                    if let Some(trig) = run_graph.nodes.iter_mut().find(|n| n.data.kind == "trigger") {
-                        trig.data.config.insert(
-                            "payloadTemplate".to_string(),
-                            serde_json::Value::String(text.clone()),
-                        );
-                        trig.data.config.insert(
-                            "lastChatId".to_string(),
-                            serde_json::Value::String(chat_id.clone()),
-                        );
-                    }
-                    // Also propagate chat_id & token to any notify node that left chatId/botToken empty
-                    for n in run_graph.nodes.iter_mut() {
-                        if n.data.kind == "notify" {
-                            let has_chat = n
-                                .data
-                                .config
-                                .get("chatId")
-                                .and_then(|v| v.as_str())
-                                .map(|s| !s.trim().is_empty())
-                                .unwrap_or(false);
-                            if !has_chat {
-                                n.data.config.insert(
-                                    "chatId".to_string(),
-                                    serde_json::Value::String(chat_id.clone()),
-                                );
-                            }
-                            let has_tok = n
-                                .data
-                                .config
-                                .get("botToken")
-                                .and_then(|v| v.as_str())
-                                .map(|s| !s.trim().is_empty())
-                                .unwrap_or(false);
-                            if !has_tok {
-                                n.data.config.insert(
-                                    "botToken".to_string(),
-                                    serde_json::Value::String(token.clone()),
-                                );
-                            }
+                    let mut dirty = false;
+                    for item in items.into_iter().take(100) {
+                        let Some(email) = parse_email_json(item) else {
+                            continue;
+                        };
+                        if !sender_allowed(&email.from, &allowed_senders) {
+                            continue;
                         }
+                        if !record_seen_email(&mut cp, &email.message_id) {
+                            continue;
+                        }
+                        dirty = true;
+                        let mut run_graph = graph.clone();
+                        inject_email(&mut run_graph, &email);
+                        let _ = dispatch_service_event(
+                            &runtime,
+                            run_graph,
+                            backend.clone(),
+                            &engine,
+                            &emit,
+                        );
                     }
+                    if dirty {
+                        save_checkpoint(&runtime.id, &cp);
+                    }
+                }
+            }
+        }
 
-                    if let Some(engine) = app.try_state::<EngineManager>() {
-                        let app_clone = app.clone();
-                        let _ = engine.start_run(run_graph, backend.clone(), move |ev| {
-                            let _ = app_clone.emit("loors://engine-event", ev);
-                        });
-                    }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(poll_seconds)) => {}
+            _ = runtime.stop_notify.notified() => break,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::types::{GraphEdge, GraphNode, GraphNodeData};
+
+    fn graph_with_trigger(config: HashMap<String, Value>) -> WorkflowGraph {
+        WorkflowGraph {
+            name: "test-svc".into(),
+            nodes: vec![
+                GraphNode {
+                    id: "t1".into(),
+                    data: GraphNodeData {
+                        kind: "trigger".into(),
+                        title: "Trigger".into(),
+                        config,
+                    },
+                },
+                GraphNode {
+                    id: "out".into(),
+                    data: GraphNodeData {
+                        kind: "output".into(),
+                        title: "Done".into(),
+                        config: HashMap::from([("label".into(), json!("ok"))]),
+                    },
+                },
+            ],
+            edges: vec![GraphEdge {
+                id: "e1".into(),
+                source: "t1".into(),
+                source_handle: Some("exec".into()),
+                target: "out".into(),
+                target_handle: Some("exec".into()),
+            }],
+        }
+    }
+
+    #[test]
+    fn parses_cron_email_and_telegram_trigger_configs() {
+        let cron_graph = graph_with_trigger(HashMap::from([
+            ("triggerType".into(), json!("cron")),
+            ("cronExpr".into(), json!("0 */2 * * *")),
+        ]));
+        let parsed = parse_trigger_config(&cron_graph).unwrap();
+        assert_eq!(parsed.spec.kind_name(), "cron");
+        assert_eq!(parsed.concurrency, ConcurrencyPolicy::Skip);
+
+        let email_graph = graph_with_trigger(HashMap::from([
+            ("triggerType".into(), json!("email")),
+            ("emailMode".into(), json!("webhook")),
+            ("emailWebhookPort".into(), json!(14299)),
+            ("emailAuthToken".into(), json!("a".repeat(32))),
+            ("emailAllowedSenders".into(), json!("@corp.example, boss@partner.org")),
+        ]));
+        let parsed_email = parse_trigger_config(&email_graph).unwrap();
+        assert_eq!(parsed_email.spec.kind_name(), "email");
+        assert_eq!(parsed_email.concurrency, ConcurrencyPolicy::Queue);
+
+        let bad_tg = graph_with_trigger(HashMap::from([
+            ("triggerType".into(), json!("telegram")),
+            ("botToken".into(), json!("123:abc")),
+        ]));
+        assert!(parse_trigger_config(&bad_tg).is_err());
+    }
+
+    #[test]
+    fn email_sender_allowlist_and_json_parser_handle_standard_and_graph_payloads() {
+        let allowed = vec!["@empresa.com".to_string(), "ceo@partner.org".to_string()];
+        assert!(sender_allowed("Ana <ana@empresa.com>", &allowed));
+        assert!(sender_allowed("ceo@partner.org", &allowed));
+        assert!(!sender_allowed("attacker@evil.com", &allowed));
+
+        let ms_graph = json!({
+            "id": "msg-42",
+            "subject": "Invoice #12",
+            "from": { "emailAddress": { "address": "billing@empresa.com" } },
+            "body": { "content": "Please process invoice #12" }
+        });
+        let email = parse_email_json(&ms_graph).unwrap();
+        assert_eq!(email.message_id, "msg-42");
+        assert_eq!(email.from, "billing@empresa.com");
+        assert_eq!(email.subject, "Invoice #12");
+        assert_eq!(email.body, "Please process invoice #12");
+    }
+
+    #[tokio::test]
+    async fn multiple_independent_services_run_concurrently_without_cancelling_each_other() {
+        let manager = TriggerManager::default();
+        let engine = EngineManager::default();
+        let finished = Arc::new(Mutex::new(Vec::<String>::new()));
+        let finished_cb = finished.clone();
+        let sink: TriggerEventSink = Arc::new(move |tab_id, ev| {
+            if matches!(ev, EngineEvent::RunFinished { outcome: RunOutcomeKind::Completed, .. }) {
+                if let Ok(mut g) = finished_cb.lock() {
+                    g.push(tab_id);
                 }
             }
         });
 
-        Ok(())
+        let g1 = graph_with_trigger(HashMap::from([
+            ("triggerType".into(), json!("interval")),
+            ("intervalMinutes".into(), json!(60)),
+        ]));
+        let g2 = graph_with_trigger(HashMap::from([
+            ("triggerType".into(), json!("cron")),
+            ("cronExpr".into(), json!("@hourly")),
+        ]));
+
+        manager
+            .start_workflow_service(
+                "svc-one".into(),
+                g1,
+                RuntimeBackendKind::Cpu,
+                engine.clone(),
+                sink.clone(),
+                ServiceOverrides {
+                    run_immediately: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        manager
+            .start_workflow_service(
+                "svc-two".into(),
+                g2,
+                RuntimeBackendKind::Cpu,
+                engine.clone(),
+                sink,
+                ServiceOverrides {
+                    run_immediately: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let status = manager.status();
+        assert_eq!(status.services.len(), 2);
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while finished.lock().unwrap().len() < 2 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        let done = finished.lock().unwrap().clone();
+        assert!(done.iter().any(|t| t.starts_with("svc:svc-one:")));
+        assert!(done.iter().any(|t| t.starts_with("svc:svc-two:")));
+
+        manager.stop_all();
+        assert!(manager.status().services.is_empty());
     }
 }

@@ -69,8 +69,12 @@ jobs:
         include:
           - platform: macos-latest
             args: "--target aarch64-apple-darwin"
+            cli_target: "aarch64-apple-darwin"
+            cli_bin: "src-tauri/target/aarch64-apple-darwin/release/loors-cli"
           - platform: ubuntu-22.04
             args: ""
+            cli_target: "x86_64-unknown-linux-gnu"
+            cli_bin: "src-tauri/target/release/loors-cli"
 
     runs-on: ${{ matrix.platform }}
     steps:
@@ -97,9 +101,21 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build CLI executable
+      - name: Build pure headless CLI executable
         shell: bash
-        run: cargo build --manifest-path src-tauri/Cargo.toml --release --bin loors-cli ${{ matrix.args }}
+        run: cargo build --locked --no-default-features --manifest-path src-tauri/Cargo.toml --release --bin loors-cli ${{ matrix.args }}
+
+      - name: Package standalone CLI archive
+        shell: bash
+        env:
+          TAG: ${{ needs.validate-tag.outputs.tag }}
+          CLI_TARGET: ${{ matrix.cli_target }}
+          CLI_BIN: ${{ matrix.cli_bin }}
+        run: |
+          mkdir -p cli-dist
+          cp "$CLI_BIN" cli-dist/loors-cli
+          chmod +x cli-dist/loors-cli
+          tar -C cli-dist -czf "cli-dist/loors-cli-${TAG}-${CLI_TARGET}.tar.gz" loors-cli
 
       - name: Build and publish installers
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
@@ -110,10 +126,20 @@ jobs:
         with:
           tagName: ${{ needs.validate-tag.outputs.tag }}
           releaseName: "Loors v__VERSION__"
-          releaseBody: "Native installers for Windows (.exe / .msi), macOS (.dmg), and Linux (.AppImage / .deb)."
+          releaseBody: "Native installers for Windows (.exe / .msi), macOS (.dmg), Linux (.AppImage / .deb), and standalone headless `loors-cli` binaries."
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+
+      - name: Publish standalone CLI archive to GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ needs.validate-tag.outputs.tag }}
+          draft: true
+          fail_on_unmatched_files: true
+          files: cli-dist/loors-cli-*.tar.gz
 
   publish-windows:
     needs: validate-tag
@@ -136,8 +162,17 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build CLI executable
-        run: cargo build --manifest-path src-tauri/Cargo.toml --release --bin loors-cli
+      - name: Build pure headless CLI executable
+        run: cargo build --locked --no-default-features --manifest-path src-tauri/Cargo.toml --release --bin loors-cli
+
+      - name: Package standalone Windows CLI archive
+        shell: pwsh
+        env:
+          TAG: ${{ needs.validate-tag.outputs.tag }}
+        run: |
+          New-Item -ItemType Directory -Force -Path cli-staging | Out-Null
+          Compress-Archive -Path "src-tauri/target/release/loors-cli.exe" -DestinationPath "cli-staging/loors-cli-$($env:TAG)-x86_64-pc-windows-msvc.zip" -Force
+          Get-ChildItem cli-staging/
 
       - name: Build Windows installers (NSIS & MSI)
         env:
@@ -197,17 +232,19 @@ jobs:
             Write-Output "dir=staging/*" >> $env:GITHUB_OUTPUT
           }
 
-      - name: Publish Windows installers to GitHub Release
+      - name: Publish Windows installers & CLI archive to GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: ${{ needs.validate-tag.outputs.tag }}
           name: "Loors ${{ needs.validate-tag.outputs.tag }}"
-          body: "Native installers for Windows (.exe / .msi), macOS (.dmg), and Linux (.AppImage / .deb)."
+          body: "Native installers for Windows (.exe / .msi), macOS (.dmg), Linux (.AppImage / .deb), and standalone headless `loors-cli` binaries."
           draft: true
           fail_on_unmatched_files: true
-          files: ${{ steps.pick-files.outputs.dir }}
+          files: |
+            ${{ steps.pick-files.outputs.dir }}
+            cli-staging/loors-cli-*.zip
 
   finalize-release:
     needs: [validate-tag, publish-unix, publish-windows]
@@ -231,14 +268,16 @@ jobs:
           mkdir "$work/assets"
           gh release download "$TAG" --dir "$work/assets" \
             --pattern '*.exe' --pattern '*.msi' --pattern '*.dmg' \
-            --pattern '*.AppImage' --pattern '*.deb' --pattern '*.rpm'
+            --pattern '*.AppImage' --pattern '*.deb' --pattern '*.rpm' \
+            --pattern 'loors-cli-*.tar.gz' --pattern 'loors-cli-*.zip'
           shopt -s nullglob
           installers=("$work"/assets/*)
-          test ${#installers[@]} -gt 0 || { echo "No installers found to sign"; exit 1; }
-          for file in "${installers[@]}"; do
+          test ${#installers[@]} -gt 0 || { echo "No release assets found to sign"; exit 1; }
+          (cd "$work/assets" && sha256sum * > SHA256SUMS.txt)
+          for file in "${installers[@]}" "$work/assets/SHA256SUMS.txt"; do
             openssl pkeyutl -sign -inkey "$work/key.pem" -rawin -in "$file" -out "$file.sig"
           done
-          gh release upload "$TAG" "$work"/assets/*.sig --clobber
+          gh release upload "$TAG" "$work/assets/SHA256SUMS.txt" "$work"/assets/*.sig --clobber
 
       - name: Publish completed release
         env:

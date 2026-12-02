@@ -1801,7 +1801,13 @@ impl LlamaCppManager {
         let mut received_done = false;
         let mut generated_bytes = 0usize;
         let mut watchdog = GenerationWatchdog::new(tokio::time::Instant::now());
-        let (mut tokens_per_second, mut prefill_ms, mut generation_ms, mut prompt_tokens) = (None, None, None, None);
+        let (
+            mut tokens_per_second,
+            mut prefill_ms,
+            mut generation_ms,
+            mut prompt_tokens,
+            mut completion_tokens,
+        ) = (None, None, None, None, None);
 
         'stream: loop {
             if let Some(flag) = cancel {
@@ -1854,7 +1860,10 @@ impl LlamaCppManager {
                     prefill_ms = valid_timing(t.get("prompt_ms")).or(prefill_ms);
                     generation_ms = valid_timing(t.get("predicted_ms")).or(generation_ms);
                 }
-                prompt_tokens = parsed.get("usage").and_then(|u| u.get("prompt_tokens")).and_then(Value::as_u64).or(prompt_tokens);
+                if let Some(usage) = parsed.get("usage") {
+                    prompt_tokens = usage.get("prompt_tokens").and_then(Value::as_u64).or(prompt_tokens);
+                    completion_tokens = usage.get("completion_tokens").and_then(Value::as_u64).or(completion_tokens);
+                }
                 let Some(choice0) = parsed.get("choices").and_then(|c| c.get(0)) else {
                     continue;
                 };
@@ -1968,6 +1977,13 @@ impl LlamaCppManager {
                 runtime.memory_history.last_speculative = last_speculative;
             }
         }
+        let recorded_prompt = prompt_tokens
+            .or_else(|| prefill_sample.map(|(tokens, _)| tokens))
+            .unwrap_or(0);
+        let recorded_completion = completion_tokens
+            .or_else(|| generation_sample.map(|(tokens, _)| tokens))
+            .unwrap_or_else(|| (generated_bytes as u64).div_ceil(4));
+        super::record_inference_usage("local", recorded_prompt, recorded_completion);
         Ok(ChatResponse {
             tokens_per_second, prefill_ms, generation_ms, prompt_tokens,
             content: full_content,
