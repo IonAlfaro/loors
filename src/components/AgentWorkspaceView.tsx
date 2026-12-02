@@ -2747,7 +2747,9 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                                       ? "Vulkan"
                                       : bk === "metal"
                                         ? "Metal"
-                                        : bk.toUpperCase()}
+                                        : bk === "rocm"
+                                          ? "ROCm"
+                                          : bk.toUpperCase()}
                                 </button>
                               ))}
                           </div>

@@ -14,7 +14,7 @@ OPTIONS:
   -w, --workspace <dir>         Workspace directory (default: current directory)
       --worktree                Start in a detached git worktree from HEAD
   -m, --model <path|cloud::...> Model GGUF path or cloud URI (or LOORS_MODEL env)
-  -b, --backend <auto|cuda|vulkan|metal|cpu>
+  -b, --backend <auto|cuda|vulkan|rocm|metal|cpu>
   -c, --context <tokens>        Requested context in tokens per local agent slot
   -p, --permission-mode <read_only|ask|auto_review|full_auto>
                                 Tool execution policy (default: ask)
@@ -125,7 +125,7 @@ impl Options {
                     let normalized = value.trim().to_ascii_lowercase();
                     if !matches!(
                         normalized.as_str(),
-                        "auto" | "cuda" | "vulkan" | "metal" | "cpu"
+                        "auto" | "cuda" | "vulkan" | "rocm" | "metal" | "cpu"
                     ) {
                         return Err(format!("Unknown backend '{value}'"));
                     }

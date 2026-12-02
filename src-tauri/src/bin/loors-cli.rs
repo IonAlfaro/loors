@@ -26,7 +26,7 @@ COMMANDS:
       -w, --workspace <dir>        Override workspace folder
       -p, --prompt <text>          Override initial prompt
       -m, --model <path|cloud::..> Override model path or cloud URI
-      -b, --backend <auto|cuda|vulkan|metal|cpu>
+      -b, --backend <auto|cuda|vulkan|rocm|metal|cpu>
       --timeout <secs>             Max execution time in seconds
       --max-llm-calls <n>          Max LLM calls budget
       --on-human-gate <fail|approve|reject>  Policy when hitting a human gate (default: fail)
@@ -39,7 +39,7 @@ COMMANDS:
       --id <service-id>            Custom service ID for logs & persisted trigger state
       -w, --workspace <dir>        Override workspace folder
       -m, --model <path|cloud::..> Override model path or cloud URI
-      -b, --backend <auto|cuda|vulkan|metal|cpu>
+      -b, --backend <auto|cuda|vulkan|rocm|metal|cpu>
       --timeout <secs>             Max execution time per run in seconds
       --max-llm-calls <n>          Max LLM calls budget per run
       --concurrency <skip|queue|parallel>  Override trigger concurrency policy
@@ -106,10 +106,11 @@ fn parse_backend(s: &str) -> Result<RuntimeBackendKind, String> {
         "auto" => Ok(RuntimeBackendKind::Auto),
         "cuda" => Ok(RuntimeBackendKind::Cuda),
         "vulkan" => Ok(RuntimeBackendKind::Vulkan),
+        "rocm" => Ok(RuntimeBackendKind::Rocm),
         "metal" => Ok(RuntimeBackendKind::Metal),
         "cpu" => Ok(RuntimeBackendKind::Cpu),
         other => Err(format!(
-            "Unknown backend '{other}' (expected auto, cuda, vulkan, metal, or cpu)"
+            "Unknown backend '{other}' (expected auto, cuda, vulkan, rocm, metal, or cpu)"
         )),
     }
 }
