@@ -272,6 +272,16 @@ docker compose up -d --build loors-server
 docker compose --profile daemon up -d --build
 ```
 
+The HTTP health check covers the server. Before deploying workflows that execute shell commands, verify that the container runtime permits Bubblewrap to create a user namespace as the service user:
+
+```bash
+docker compose run --rm --no-deps --entrypoint bwrap loors-server --unshare-user --ro-bind / / /bin/true
+```
+
+If this check reports a namespace permission error, shell workflows using `linux-standard` require a host or container runtime configured to support unprivileged user namespaces. The web panel, metrics, and workflows without shell tools can still run.
+
+> **Bubblewrap inside Docker:** some container runtimes block unprivileged user namespaces inside containers by default. If workflows run `shell` nodes and `bubblewrap` is denied by Docker's seccomp/AppArmor profile, either enable user namespaces for the container or set `LOORS_SHELL_ISOLATION=host` (relying on the container boundary for isolation).
+
 ### systemd Unit Example (Linux)
 
 ```ini
