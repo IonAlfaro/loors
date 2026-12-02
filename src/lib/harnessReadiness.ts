@@ -35,8 +35,12 @@ export function getHarnessReadiness(
   const modelIssueNode = nodes.find((item) => issues.some((problem) => problem.nodeId === item.id) &&
     (item.data.kind === "local_model" || ((item.data.kind === "agent" || item.data.kind === "llm_judge")
       && !edges.some((edge) => edge.target === item.id && edge.targetHandle === "model_ref"))));
-  const checklistIds = new Set([taskNode?.id, modelIssueNode?.id].filter(Boolean));
-  const otherIssues = issues.filter((problem) => !checklistIds.has(problem.nodeId));
+  const otherIssues = issues.filter((problem) => {
+    const projectIssue = problem.nodeId === taskNode?.id && problem.field === "workspace";
+    const modelIssue = problem.nodeId === modelIssueNode?.id &&
+      (problem.field === "modelPath" || problem.port?.id === "model_ref");
+    return !projectIssue && !modelIssue;
+  });
   const missing = Number(!hasProject) + Number(!hasTask) + Number(Boolean(modelIssueNode)) + otherIssues.length;
   return {
     taskNode,
