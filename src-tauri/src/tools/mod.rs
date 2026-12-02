@@ -202,15 +202,36 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "Lee un archivo de texto o documento (.pdf, .docx, .xlsx, .csv, .pptx, .odt, .epub) del workspace con números de línea (soporta rango start_line..end_line).",
+                "description": "Lee un archivo de texto, documento (.pdf con páginas y OCR automático, .docx, .xlsx, .csv, .pptx, .odt, .epub) o imagen (.png/.jpg vía OCR) del workspace con números de línea (soporta start_line..end_line y start_page..end_page).",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string", "description": "Ruta relativa del archivo" },
                         "start_line": { "type": "integer", "description": "Línea inicial (1-indexed, opcional)" },
-                        "end_line": { "type": "integer", "description": "Línea final inclusiva (opcional)" }
+                        "end_line": { "type": "integer", "description": "Línea final inclusiva (opcional)" },
+                        "start_page": { "type": "integer", "description": "Página/slide inicial para PDF/PPTX/EPUB (1-indexed, opcional)" },
+                        "end_page": { "type": "integer", "description": "Página/slide final inclusiva (opcional)" }
                     },
                     "required": ["path"]
+                }
+            }
+        }));
+    }
+
+    if has("compare_documents") {
+        defs.push(json!({
+            "type": "function",
+            "function": {
+                "name": "compare_documents",
+                "description": "Compara dos documentos o archivos del workspace (.pdf, .docx, .odt, .xlsx, .csv, .md, .txt...) y devuelve un diff estructurado multi-sección (redline) indicando cláusulas o líneas añadidas, eliminadas y modificadas con su página o sección.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path_a": { "type": "string", "description": "Ruta relativa del documento base (versión A)" },
+                        "path_b": { "type": "string", "description": "Ruta relativa del documento revisado (versión B)" },
+                        "context_lines": { "type": "integer", "description": "Líneas de contexto alrededor de cada cambio (por defecto 3)" }
+                    },
+                    "required": ["path_a", "path_b"]
                 }
             }
         }));
@@ -1056,6 +1077,7 @@ async fn execute_file_tool(workspace: &str, name: &str, args: &Value) -> ToolRes
                     };
 
                     let mut hits = Vec::new();
+                    let mut rich_docs_scanned = 0usize;
                     for (display_name, full) in file_pairs {
                         if hits.len() >= 80 {
                             break;
@@ -1063,19 +1085,56 @@ async fn execute_file_tool(workspace: &str, name: &str, args: &Value) -> ToolRes
                         let Ok(meta) = fs::metadata(&full) else {
                             continue;
                         };
-                        if !meta.is_file() || meta.len() > 1024 * 1024 {
+                        if !meta.is_file() {
                             continue;
                         }
-                        let Ok(content) = fs::read_to_string(&full) else {
-                            continue;
+                        let ext = full
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .map(|s| s.to_lowercase())
+                            .unwrap_or_default();
+                        let is_rich = docs::is_rich_document_ext(&ext);
+                        let content = if is_rich {
+                            if rich_docs_scanned >= 40 || meta.len() > docs::MAX_DOCUMENT_FILE_SIZE {
+                                continue;
+                            }
+                            rich_docs_scanned += 1;
+                            let Ok(extracted) = docs::read_document_or_text(&full).await else {
+                                continue;
+                            };
+                            extracted
+                        } else {
+                            if meta.len() > 1024 * 1024 {
+                                continue;
+                            }
+                            let Ok(raw) = fs::read_to_string(&full) else {
+                                continue;
+                            };
+                            raw
                         };
+                        let mut current_page_tag: Option<String> = None;
                         for (idx, line) in content.lines().enumerate() {
+                            let trimmed = line.trim();
+                            if is_rich && (trimmed.starts_with("--- [Página ") || trimmed.starts_with("## Slide ")) {
+                                current_page_tag = Some(
+                                    trimmed
+                                        .trim_start_matches("---")
+                                        .trim_end_matches("---")
+                                        .trim()
+                                        .to_string(),
+                                );
+                            }
                             let matched = match &compiled_re {
                                 Some(re) => re.is_match(line),
                                 None => line.to_lowercase().contains(&needle_lower),
                             };
                             if matched {
-                                hits.push(format!("{}:{}: {}", display_name, idx + 1, line.trim().chars().take(2048).collect::<String>()));
+                                let preview: String = trimmed.chars().take(2048).collect();
+                                if let Some(ref ptag) = current_page_tag {
+                                    hits.push(format!("{}:{}: {} {}", display_name, idx + 1, ptag, preview));
+                                } else {
+                                    hits.push(format!("{}:{}: {}", display_name, idx + 1, preview));
+                                }
                                 if hits.len() >= 80 {
                                     break;
                                 }
@@ -1705,6 +1764,10 @@ async fn read_file_result(workspace: &str, args: &Value) -> Result<String, Strin
         .map(|line| line.max(1) as usize);
     let end = args.get("end_line").and_then(Value::as_u64)
         .map(|line| line as usize);
+    let start_page = args.get("start_page").and_then(Value::as_u64)
+        .map(|p| p.max(1) as usize);
+    let end_page = args.get("end_page").and_then(Value::as_u64)
+        .map(|p| p.max(1) as usize);
     let candidate = Path::new(rel);
     let root = workspace_root(workspace)?.canonicalize().map_err(|e| e.to_string())?;
     let content = if commands::isolated_tools_required() {
@@ -1725,6 +1788,7 @@ async fn read_file_result(workspace: &str, args: &Value) -> Result<String, Strin
         .map_err(|error| format!("Error leyendo '{rel}': {error}"))?
 
     };
+    let content = docs::slice_document_pages(&content, start_page, end_page);
     let lines: Vec<_> = content.lines().collect();
     let total = lines.len();
     let start = start.unwrap_or(1).saturating_sub(1).min(total);
@@ -1778,6 +1842,16 @@ async fn execute_tool_typed(workspace: &str, name: &str, args: &Value) -> ToolRe
             }
         }
         "read_file" => typed_read(read_file_result(workspace, args).await),
+
+        "compare_documents" => {
+            let path_a = args.get("path_a").and_then(Value::as_str).unwrap_or_default();
+            let path_b = args.get("path_b").and_then(Value::as_str).unwrap_or_default();
+            let context_lines = args
+                .get("context_lines")
+                .and_then(Value::as_u64)
+                .unwrap_or(3) as usize;
+            typed_read(docs::compare_documents_in_workspace(workspace, path_a, path_b, context_lines).await)
+        }
 
         "edit_file" | "write_file" | "delete_file" =>
             execute_file_tool(workspace, name, args).await,

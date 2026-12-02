@@ -1005,6 +1005,70 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
     Ok(ids)
 }
 
+pub async fn embed_texts_cloud(model_spec: &str, inputs: &[String]) -> Result<Vec<Vec<f32>>, String> {
+    if inputs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (provider_id, model_id) = parse_cloud_model(model_spec)
+        .ok_or_else(|| format!("Identificador de modelo de embeddings inválido: '{model_spec}'"))?;
+
+    let providers = load_cloud_providers();
+    let provider = providers
+        .into_iter()
+        .find(|p| p.id == provider_id)
+        .ok_or_else(|| {
+            format!("Proveedor '{provider_id}' no encontrado. Configúralo en Modelos -> APIs / Cloud.")
+        })?;
+
+    if provider.kind == "anthropic" {
+        return Err("Anthropic no expone un endpoint /embeddings; usa OpenAI, Gemini, Mistral, Ollama, LM Studio u otro proveedor compatible.".into());
+    }
+
+    let base_url = provider.base_url.trim().trim_end_matches('/').to_string();
+    if base_url.is_empty() {
+        return Err(format!("El proveedor '{}' no tiene Base URL configurada.", provider.name));
+    }
+    let parsed_base = parsed_provider_url(&base_url)?;
+    let api_key = provider_api_key(&provider).await?;
+    let is_local_url = is_loopback_provider(&parsed_base);
+    if api_key.is_empty() && !is_local_url {
+        return Err(format!("Falta la API Key para '{}'. Configúrala en Modelos -> APIs / Cloud.", provider.name));
+    }
+
+    let url = if base_url.ends_with("/embeddings") {
+        base_url.clone()
+    } else {
+        format!("{base_url}/embeddings")
+    };
+    let client = provider_client(&base_url)?
+        .timeout(std::time::Duration::from_secs(45))
+        .build()
+        .map_err(|e| format!("Error creando cliente HTTP de embeddings: {e}"))?;
+
+    let mut out = Vec::with_capacity(inputs.len());
+    for batch in inputs.chunks(64) {
+        let mut req = client.post(&url).json(&json!({
+            "model": model_id,
+            "input": batch,
+        }));
+        if !api_key.is_empty() {
+            req = req.bearer_auth(&api_key);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("Error conectando con embeddings de '{}': {e}", provider.name))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            return Err(format!("Proveedor '{}' devolvió HTTP {status} en /embeddings.", provider.name));
+        }
+        let val = bounded_provider_json(resp, 32 * 1024 * 1024).await?;
+        out.extend(super::embeddings::parse_embedding_response(&val, batch.len())?);
+    }
+
+    Ok(out)
+}
+
 pub async fn chat_stream_cloud<F>(
     model_path: &str,
     request: ChatRequest,

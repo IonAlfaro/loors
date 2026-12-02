@@ -22,12 +22,12 @@ const NODE_SECTIONS: { id: string; titleKey: TranslationKey; kinds: LoorsNodeKin
   {
     id: "essentials",
     titleKey: "sidebar.essentials",
-    kinds: ["task_input", "trigger", "agent", "shell", "llm_judge", "loop_guard", "for_each", "json_validator", "data_transform", "output"],
+    kinds: ["task_input", "trigger", "agent", "shell", "llm_judge", "llm_dispatcher", "loop_guard", "for_each", "json_validator", "data_transform", "email", "output"],
   },
   {
     id: "documents",
     titleKey: "sidebar.documents",
-    kinds: ["read_document", "create_excel", "create_csv", "create_word", "create_pdf"],
+    kinds: ["read_document", "compare_documents", "create_excel", "create_csv", "create_word", "create_pdf"],
   },
   {
     id: "context",
@@ -56,6 +56,11 @@ const NODE_SECTIONS: { id: string; titleKey: TranslationKey; kinds: LoorsNodeKin
 const NODE_SEARCH_TERMS: Partial<Record<LoorsNodeKind, string>> = {
   agent: "chat prompt instrucciones",
   llm_judge: "judge review evaluación revisión aprobado reintento",
+  llm_dispatcher: "router switch clasificador departamentos ramas rutas triage",
+  email: "correo mail imap smtp borrador draft bandeja adjuntos",
+  compare_documents: "diff redline comparar versiones contratos documentos cambios",
+  read_document: "ocr pdf docx epub leer escanear paginas",
+  knowledge_rag: "rag embeddings vectores pdf docx bibliografia citas buscar",
   local_model: "modelo model gguf api proveedor",
   loop_guard: "loop bucle reintento retry iteración",
 };

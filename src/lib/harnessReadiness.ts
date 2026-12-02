@@ -33,7 +33,7 @@ export function getHarnessReadiness(
   const hasProject = !taskNode || Boolean(project && project !== ".");
   const hasTask = !taskNode || Boolean(String(taskNode.data.config.prompt ?? "").trim());
   const modelIssueNode = nodes.find((item) => issues.some((problem) => problem.nodeId === item.id) &&
-    (item.data.kind === "local_model" || ((item.data.kind === "agent" || item.data.kind === "llm_judge")
+    (item.data.kind === "local_model" || ((item.data.kind === "agent" || item.data.kind === "llm_judge" || item.data.kind === "llm_dispatcher")
       && !edges.some((edge) => edge.target === item.id && edge.targetHandle === "model_ref"))));
   const otherIssues = issues.filter((problem) => {
     const projectIssue = problem.nodeId === taskNode?.id && problem.field === "workspace";
