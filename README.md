@@ -211,6 +211,23 @@ loors-cli models
 | `2` | A run budget (`--timeout`, `--max-llm-calls`) or a Loop Guard was exhausted |
 | `130` | Interrupted with `Ctrl+C` (`SIGINT`) or `SIGTERM`; active runs, `llama-server` and the browser are shut down cleanly |
 
+### Docker
+
+An optional multi-stage [Dockerfile](Dockerfile) (pure headless `loors-cli` + frontend `dist/`, non-root user `loors`, `/data` volume, healthcheck) and [docker-compose.yml](docker-compose.yml) are included for server deployments:
+
+```bash
+export LOORS_TOKEN="$(openssl rand -hex 32)"
+export OPENAI_API_KEY="sk-..."
+
+# Headless Web Panel + REST/RPC/SSE API + /metrics on 127.0.0.1:7700
+docker compose up -d --build loors-server
+
+# Also run all *.loors.json harnesses in ./workflows/ asynchronously on 127.0.0.1:7701 (/health & /metrics)
+docker compose --profile daemon up -d --build
+```
+
+> Shell nodes in `linux-standard` mode require working unprivileged user namespaces inside the container. See the [deployment guide](docs/headless-enterprise.md#container-deployment-docker--compose) for a preflight check.
+
 ## Keyboard shortcuts
 
 | Shortcut | Action |
