@@ -1,10 +1,10 @@
 <div align="center">
   <img src="docs/logo.png" alt="Loors logo" width="80" height="80" />
   <h1>Loors</h1>
-  <p><strong>A local-first desktop studio for AI agents and repeatable agent workflows.</strong></p>
+  <p><strong>A local-first platform for AI agents and repeatable workflows, with a desktop studio, CLI and self-hosted web panel.</strong></p>
   <p>
-    Work with a coding agent on your projects, turn the tasks you repeat into visual <em>harnesses</em> that loop until the job is done,
-    and run them on your own hardware with embedded <code>llama.cpp</code> — or with the cloud models you already use.
+    Work with a coding agent, build visual <em>harnesses</em> with checks and retry limits,
+    and run them on demand, in CI/CD or as background services. Use embedded <code>llama.cpp</code> or connect to a model API.
   </p>
 
   <p>
@@ -39,19 +39,21 @@
 | **Harness Studio** | Build workflows on a visual canvas — *Coder → Tests → Judge → Loop Guard → Done* — that retry until a check passes, then run them again with one click. |
 | **AI Architect** | Describe a workflow in plain language and get a harness, or ask for a review of the one you have. You see every proposed change before it is applied. |
 | **Your models** | Local GGUF models on an embedded `llama.cpp` (CUDA, Vulkan, Metal or CPU), or OpenAI, Anthropic, Gemini, GitHub Models, OpenRouter, LM Studio, Ollama and custom endpoints. |
-| **Headless** | `loors-cli` runs agents, one-shot CI harnesses, autonomous background services (`up` / `daemon` with embedded cron, webhook, Telegram and email triggers), and a full HTTP/SSE web server with RBAC, audit logs, Prometheus `/metrics` and Docker support. |
+| **Headless** | `loors-cli` runs agents, one-shot CI harnesses and background services triggered by cron, intervals, webhooks, Telegram or email. The self-hosted web panel includes per-token roles, JSONL audit logs and Prometheus metrics. |
 
-Loors is local-first: with a local model, prompts and files stay on your machine. Cloud providers and web tools are optional, and using them sends data to those services.
+With a local model, inference happens on your machine. Cloud inference and tools that access external services can send data to those services.
 
 ## Get started
 
-1. **Install** the latest release for your system from [GitHub Releases](https://github.com/IonAlfaro/loors/releases/latest):
+For the desktop app, follow the steps below. For CI/CD or server deployments, see [Headless CLI and web server](#headless-cli-and-web-server).
+
+1. **Install** the latest desktop release for your system from [GitHub Releases](https://github.com/IonAlfaro/loors/releases/latest).
 
    | System | File |
    | :--- | :--- |
-   | Windows | `Loors_*_x64-setup.exe`, `.msi`, or standalone `loors-cli-*-x86_64-pc-windows-msvc.zip` |
-   | macOS (Apple silicon) | `Loors_*_aarch64.dmg` or standalone `loors-cli-*-aarch64-apple-darwin.tar.gz` |
-   | Linux | `Loors_*.AppImage`, `.deb`, or standalone `loors-cli-*-x86_64-unknown-linux-gnu.tar.gz` |
+   | Windows | `Loors_*_x64-setup.exe` or `.msi` |
+   | macOS (Apple silicon) | `Loors_*_aarch64.dmg` |
+   | Linux | `Loors_*.AppImage` or `.deb` |
 
 2. **Choose a model.** The welcome screen offers two paths:
    - **Local:** install `llama.cpp` in one click (your GPU is detected automatically), then download a GGUF model from the built-in Hugging Face browser or reuse one you already have.
@@ -170,7 +172,18 @@ Streaming support for **OpenAI**, **Anthropic** (including extended thinking and
 
 ## Headless CLI and web server
 
-`loors-cli` shares the desktop app's Rust engine and builds as a **pure headless binary** (`--no-default-features`, zero Tauri or WebKitGTK dependencies on Linux). Use it over SSH, in CI/CD, inside Docker, or as a multi-harness background service runner. See the full [Enterprise & Headless Guide](docs/headless-enterprise.md) for RBAC, audit logging, Prometheus metrics, SSRF controls, and container deployment.
+`loors-cli` shares the desktop app's Rust engine. Build it with `--no-default-features` to run it without Tauri, GTK or WebKitGTK. The capabilities below are listed under **Unreleased** in the [changelog](CHANGELOG.md). Build from this checkout or use Docker to try them. The [Headless and Enterprise Guide](docs/headless-enterprise.md) covers standalone release archives, signature verification and deployment.
+
+| Use case | Command |
+| :--- | :--- |
+| Work on a project from a terminal | `agent` |
+| Check a harness before deploying | `validate` |
+| Execute a harness once in CI/CD | `run` |
+| Keep one triggered harness running | `up` |
+| Host several triggered harnesses in one process | `daemon` |
+| Host the web panel, HTTP API and event stream | `serve` |
+
+Use the Trigger node to set the schedule or event source and choose whether overlapping runs are skipped, queued or run in parallel. Run `validate --service` before deploying a triggered harness.
 
 ```bash
 # Run an agent in an isolated Git worktree with explicit loop/inference budgets
@@ -188,10 +201,10 @@ loors-cli run ./my-harness.loors.json --jsonl
 loors-cli --data-dir /var/lib/loors up ./telegram-bot.loors.json --id tg-bot --health-port 7701
 
 # Run multiple independent harnesses asynchronously in one process (with /health and Prometheus /metrics)
-loors-cli --data-dir /var/lib/loors daemon --dir ./workflows --health-host 0.0.0.0 --health-port 7701 --jsonl
+loors-cli --data-dir /var/lib/loors daemon --dir ./workflows --health-host 127.0.0.1 --health-port 7701 --jsonl
 
 # Serve the web panel, REST/RPC API, SSE stream, and /metrics with multi-token RBAC & JSONL audit logs
-loors-cli serve --host 0.0.0.0 --port 7700 --tokens-file ./tokens.json --dist ./dist
+loors-cli serve --host 127.0.0.1 --port 7700 --tokens-file ./tokens.json --dist ./dist
 
 # Inspect the installation
 loors-cli status
@@ -226,7 +239,9 @@ docker compose up -d --build loors-server
 docker compose --profile daemon up -d --build
 ```
 
-> Shell nodes in `linux-standard` mode require working unprivileged user namespaces inside the container. See the [deployment guide](docs/headless-enterprise.md#container-deployment-docker--compose) for a preflight check.
+For a shared deployment, use separate bearer tokens for each person or service and assign the minimum role they need. The `readonly` role can inspect status and metrics, `execute` can also stop runs and services, and `full` can start runs and access the full API. The server records protected requests in a JSONL audit log. See the [RBAC and audit setup](docs/headless-enterprise.md#multi-token-rbac---tokens-file).
+
+Shell nodes in `linux-standard` mode require working unprivileged user namespaces inside the container. See the [deployment guide](docs/headless-enterprise.md#container-deployment-docker--compose) for a preflight check.
 
 ## Keyboard shortcuts
 
@@ -243,7 +258,9 @@ Use `Cmd` instead of `Ctrl` on macOS. Language (English or Spanish) and theme (d
 
 ## Build from source
 
-You need **Node.js 20+**, a stable **Rust** toolchain and the [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform.
+### Desktop and web panel
+
+Use **Node.js 20+** and stable **Rust**. For the desktop app, install the [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform.
 
 ```bash
 npm ci
@@ -251,16 +268,18 @@ npm run tauri dev          # desktop app with hot reload
 
 npm run build              # type-check and build the frontend into dist/
 npm run tauri build        # native installer for your platform
-
-# Pure headless CLI binary (no Tauri / WebKitGTK required on Linux)
-cargo build --locked --release --no-default-features --bin loors-cli --manifest-path src-tauri/Cargo.toml
-
-# Run unit + CLI E2E tests
-cargo test --locked --manifest-path src-tauri/Cargo.toml
-
-# Container deployment (server + optional multi-harness daemon)
-docker compose up -d --build
 ```
+
+### Headless CLI
+
+Use stable **Rust** and a C compiler. On Debian or Ubuntu, install `pkg-config`, `libssl-dev` and `libdbus-1-dev`. Build the frontend separately with `npm run build` if you want to serve the web panel.
+
+```bash
+cargo build --locked --release --no-default-features --bin loors-cli --manifest-path src-tauri/Cargo.toml
+cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test cli_e2e
+```
+
+The executable is written to `src-tauri/target/release/` (`loors-cli.exe` on Windows). See [CONTRIBUTING.md](CONTRIBUTING.md) for the full test suite.
 
 <details>
 <summary><strong>Local model tool benchmark</strong></summary>
