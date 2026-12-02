@@ -536,6 +536,7 @@ export function ToolActivityRow({
         )}
 
         <div className="codex-tool-right">
+          {(isRunning || isPending || isError) && <span className="tool-state-label">{statusLabel}</span>}
           {((call.addedLines ?? 0) > 0 || (call.removedLines ?? 0) > 0) && (
             <span className="diff-count-badge">
               <em className="plus">+{call.addedLines ?? 0}</em>{" "}
@@ -900,11 +901,13 @@ export function ReasoningEffortSelect({
   onChange,
   modelPath = "",
   disabled = false,
+  showLabel = false,
 }: {
   value: "off" | "low" | "medium" | "high";
   onChange: (next: "off" | "low" | "medium" | "high") => void;
   modelPath?: string;
   disabled?: boolean;
+  showLabel?: boolean;
 }) {
   const { locale } = useI18n();
   const [open, setOpen] = useState(false);
@@ -965,7 +968,7 @@ export function ReasoningEffortSelect({
         onClick={() => setOpen((v) => !v)}
       >
         <Brain size={12} />
-        <span>{current.short}</span>
+        <span>{showLabel ? `${locale === "es" ? "Razonamiento" : "Reasoning"} · ${current.short}` : current.short}</span>
         <ChevronUp size={11} className="effort-pill-chev" />
       </button>
 

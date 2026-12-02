@@ -27,7 +27,7 @@ interface Props {
 export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, sessionId, active, continuation, deferred, locale, modelPath, thinkingOpen, copied, modelLoadProgress, expandedTools, savedShots, onCopy, onToggleThinking, onToggleTool, onUndo }: Props) {
   const historyStyle: CSSProperties | undefined = deferred ? { contentVisibility: "auto", containIntrinsicSize: "auto 160px" } : undefined;
                 const isLastMsg = active;
-                const hasRunningTools = msg.toolCalls.some((t) => t.status === "running");
+                const hasMetrics = [msg.tokensPerSecond, msg.promptTokens, msg.prefillMs, msg.generationMs, msg.inferenceMs].some(value => value != null);
                 const isThinkingLive =
                   active &&
                   isLastMsg &&
@@ -48,11 +48,16 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, 
                         {!continuation && <span className="agent-avatar" aria-hidden="true"><Bot size={12} /></span>}
                         <span>{continuation ? (es ? "Continuación" : "Continuation") : modelLabel}</span>
                       </span>
+                      {hasMetrics && <details className="message-metrics">
+                        <summary>{es ? "Métricas" : "Metrics"}</summary>
+                        <div className="message-metrics-values">
                       {msg.tokensPerSecond != null && <span className="agent-model-tag">{msg.tokensPerSecond.toFixed(1)} tok/s</span>}
                       <AgentContextMeter tokens={msg.promptTokens} capacity={msg.contextCapacity} locale={locale} />
                       {msg.prefillMs != null && <span className="agent-model-tag" title={es ? "Procesado del prompt" : "Prompt processing"}>Prefill {seconds(msg.prefillMs)}</span>}
                       {msg.generationMs != null && <span className="agent-model-tag" title={es ? "Generación" : "Generation"}>Gen {seconds(msg.generationMs)}</span>}
                       {msg.inferenceMs != null && <span className="agent-model-tag" title={es ? "Duración de inferencia / primer fragmento" : "Inference duration / first chunk"}>{seconds(msg.inferenceMs)}{msg.firstTokenMs != null ? ` · TTFT ${seconds(msg.firstTokenMs)}` : ""}</span>}
+                        </div>
+                      </details>}
                       {msg.content && (
                         <button
                           type="button"
@@ -96,7 +101,6 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, 
                         )
                       )
                     )}
-                    {active && isLastMsg && hasRunningTools && <div className="agent-typing-hint"><RefreshCw size={12} className="spin" /><span>{locale === "es" ? "Ejecutando herramientas…" : "Running tools…"}</span></div>}
                     {msg.toolCalls.length > 0 && (
                       <ToolCallGroup
                         collapseSuccessful
