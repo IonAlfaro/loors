@@ -91,6 +91,7 @@ const sampleInvoices = [
 const sampleNodes = sampleInvoices.map(({ id, path, number, total }, index) =>
   node(id, "create_pdf", `Sample invoice ${index + 1}`, index + 1, {
     path,
+    intermediateDocument: true,
     sourceTemplate: JSON.stringify({
       title: `Sample invoice ${number}`,
       sections: [{

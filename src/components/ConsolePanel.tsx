@@ -3,6 +3,9 @@ import {
   ArrowDownToLine,
   ChevronDown,
   ChevronUp,
+  CircleAlert,
+  FileSpreadsheet,
+  FileText,
   RefreshCw,
   Trash2,
 } from "lucide-react";
@@ -24,8 +27,10 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
   const { locale } = useI18n();
   const L = (en: string, es: string) => (locale === "es" ? es : en);
   const nodes = useGraphStore((s) => s.nodes);
+  const edges = useGraphStore((s) => s.edges);
   const nodeIds = useMemo(() => new Set(nodes.map((node) => node.id)), [nodes]);
   const runStatus = useGraphStore((s) => s.runStatus);
+  const nodeResults = useGraphStore((s) => s.nodeResults);
   const currentIteration = useGraphStore((s) => s.currentIteration);
   const maxIterations = useGraphStore((s) => s.maxIterations);
   const runSummary = useGraphStore((s) => s.runSummary);
@@ -77,10 +82,17 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
     return Array.from(set).sort((a, b) => a - b);
   }, [logs]);
 
+  const [logQuery, setLogQuery] = useState("");
+  const [streamFilter, setStreamFilter] = useState("all");
+  const iteration = iterFilter !== "all" && iterations.includes(iterFilter) ? iterFilter : "all";
   const filteredLogs = useMemo(() => {
-    if (iterFilter === "all") return logs;
-    return logs.filter((l) => l.iteration === iterFilter);
-  }, [logs, iterFilter]);
+    const query = logQuery.trim().toLowerCase();
+    return logs.filter(entry =>
+      (iteration === "all" || entry.iteration === iteration) &&
+      (streamFilter === "all" || streamFilter === entry.stream) &&
+      (!query || entry.text.toLowerCase().includes(query) || entry.nodeTitle.toLowerCase().includes(query))
+    );
+  }, [logs, iteration, streamFilter, logQuery]);
 
   const lastLogLen = filteredLogs.length > 0 ? filteredLogs[filteredLogs.length - 1].text.length : 0;
 
@@ -98,7 +110,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
   useEffect(() => {
     if (!consoleOpen || tab !== "logs" || !autoScroll) return;
     scrollToBottom();
-  }, [filteredLogs.length, lastLogLen, consoleOpen, tab, autoScroll, scrollToBottom]);
+  }, [filteredLogs, lastLogLen, consoleOpen, tab, autoScroll, scrollToBottom]);
 
   const handleScroll = () => {
     const el = bodyRef.current;
@@ -202,6 +214,25 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
 
   const activeReport =
     reportFiles.find((f) => f.relPath === selectedReportPath) ?? reportFiles[0] ?? null;
+  const [openError, setOpenError] = useState<{ runId: string; path: string } | null>(null);
+  const failedNode = runStatus === "failed"
+    ? nodes.find((node) => node.data.status === "error")
+    : undefined;
+  const canReviewChanges = runStatus === "completed" &&
+    nodes.some((node) => node.data.kind === "human_gate" && node.data.status === "success");
+  const documents = runStatus === "completed" ? nodes.flatMap((node) => {
+    const format = node.data.kind === "create_excel" ? "Excel"
+      : node.data.kind === "create_pdf" ? "PDF" : null;
+    const result = nodeResults[node.id];
+    if (!format || node.data.config.intermediateDocument === true ||
+      result?.status !== "success" || result.value_truncated || !result.value_preview) return [];
+    const workspaceEdge = edges.find((edge) => edge.target === node.id && edge.targetHandle === "workspace_ref");
+    const workspaceNode = nodes.find((candidate) => candidate.id === workspaceEdge?.source && candidate.data.kind === "workspace");
+    const workspace = String(workspaceNode?.data.config.path ?? "").trim()
+      || String(node.data.config.workspace ?? "").trim()
+      || getActiveWorkspace();
+    return [{ id: node.id, runId: result.run_id, format, path: result.value_preview, workspace }];
+  }) : [];
 
   return (
     <section
@@ -214,6 +245,60 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
           title={L("Drag to resize the console", "Arrastra para cambiar la altura de la consola")}
           onMouseDown={startResize}
         />
+      )}
+      {(failedNode || canReviewChanges || documents.length > 0) && (
+        <div className="console-outcome">
+          {failedNode && (
+            <div className="console-outcome-row">
+              <CircleAlert size={18} className="console-outcome-error" aria-hidden="true" />
+              <div className="console-outcome-copy">
+                <strong>{failedNode.data.title}</strong>
+                <span>{runSummary || L("Step failed", "Error en el paso")}</span>
+              </div>
+              <button type="button" className="console-outcome-action" onClick={() => onFocusNode(failedNode.id)}>
+                {L("View step", "Ver paso")}
+              </button>
+            </div>
+          )}
+          {canReviewChanges && (
+            <button type="button" className="console-outcome-action" onClick={openDiffTab}>
+              {L("Review changes", "Revisar cambios")}
+            </button>
+          )}
+          {documents.map(({ id, runId, format, path, workspace }) => {
+            const Icon = format === "Excel" ? FileSpreadsheet : FileText;
+            const filename = path.split(/[\\/]/).pop() || path;
+            return (
+              <div key={id} className="console-outcome-row">
+                <Icon size={18} aria-hidden="true" />
+                <div className="console-outcome-copy">
+                  <strong title={path}>{filename}</strong>
+                  <span>{format}</span>
+                </div>
+                <button
+                  type="button"
+                  className="console-outcome-action"
+                  aria-label={`${L("Open", "Abrir")} ${filename}`}
+                  onClick={async () => {
+                    setOpenError(null);
+                    try {
+                      await invoke("open_workflow_document", { workspace, relPath: path });
+                    } catch {
+                      setOpenError({ runId, path });
+                      onFocusNode(id);
+                    }
+                  }}
+                >
+                  {L("Open", "Abrir")}
+                </button>
+              </div>
+            );
+          })}
+          {documents.some(({ runId, path }) => runId === openError?.runId && path === openError.path) && (
+            <span role="alert">{L("Could not open the file. See its path in the inspector.",
+              "No se pudo abrir el archivo. Consulta su ruta en el inspector.")}</span>
+          )}
+        </div>
       )}
       <div className="console-bar">
         <div className="console-left">
@@ -293,7 +378,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
             <select
               className="console-iter-select"
               aria-label={L("Filter by iteration", "Filtrar por iteración")}
-              value={iterFilter === "all" ? "all" : String(iterFilter)}
+              value={iteration}
               onChange={(e) =>
                 setIterFilter(e.target.value === "all" ? "all" : Number(e.target.value))
               }
@@ -311,6 +396,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
             <button
               type="button"
               className={`console-icon-btn ${autoScroll ? "active" : ""}`}
+              aria-pressed={autoScroll}
               title={
                 autoScroll
                   ? L("Auto-scroll on (click to pause)", "Auto-scroll activo (clic para pausar)")
@@ -381,6 +467,22 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
       </div>
 
       {consoleOpen && (
+        <>
+        {tab === "logs" && (
+          <div className="log-filters">
+            <input type="search" value={logQuery} onChange={event => setLogQuery(event.target.value)}
+              aria-label={L("Search messages or nodes", "Buscar mensajes o nodos")}
+              placeholder={L("Search messages or nodes…", "Buscar mensajes o nodos…")} />
+            <select value={streamFilter} onChange={event => setStreamFilter(event.target.value)}
+              aria-label={L("Log channel", "Canal de registro")}>
+              <option value="all">{L("All channels", "Todos los canales")}</option>
+              {["system", "stdout", "stderr", "agent", "thinking"].map(stream =>
+                <option key={stream} value={stream}>{stream}</option>
+              )}
+            </select>
+            <span>{filteredLogs.length} / {logs.length}</span>
+          </div>
+        )}
         <div className="console-body" ref={bodyRef} onScroll={handleScroll}>
           {tab === "diff" ? (
             <pre className="diff-inline">
@@ -520,17 +622,9 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
             })()
           ) : filteredLogs.length === 0 ? (
             <div className="console-empty">
-              {locale === "es" ? (
-                <>
-                  Pulsa <strong>Ejecutar</strong> para ver el pensamiento,
-                  streaming de tokens, tools y stdout/stderr en vivo.
-                </>
-              ) : (
-                <>
-                  Click <strong>Run</strong> to stream live thinking, tokens,
-                  tool calls, and stdout/stderr.
-                </>
-              )}
+              {logs.length > 0 ? L("No matching entries", "Ninguna entrada coincide con los filtros")
+                : runStatus === "running" ? L("Waiting for the first entry…", "Esperando el primer registro…")
+                : L("Run a workflow to see its activity here.", "Ejecuta un flujo para ver su actividad aquí.")}
             </div>
           ) : (
             filteredLogs.map((entry) => (
@@ -544,11 +638,12 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
                     {entry.nodeTitle}
                   </button>
                 ) : <span className="log-node">{entry.nodeTitle}</span>}
-                <span className="log-text">{entry.text}</span>
+                <span className="log-text"><small className="log-channel">{entry.stream}</small>{entry.text}</span>
               </div>
             ))
           )}
         </div>
+        </>
       )}
     </section>
   );
