@@ -24,7 +24,7 @@ COMMANDS:
       --workspace <dir>            Override workspace folder
       --prompt <text>              Override initial prompt
       --model <path|cloud::...>    Override model path or cloud URI
-      --backend <auto|cuda|vulkan|metal|cpu>
+      --backend <auto|cuda|vulkan|rocm|metal|cpu>
       --timeout <secs>             Max execution time in seconds
       --max-llm-calls <n>          Max LLM calls budget
       --jsonl                      Emit structured JSONL events to stdout
@@ -50,6 +50,7 @@ fn parse_backend_str(s: &str) -> serde_json::Value {
     match s.to_ascii_lowercase().as_str() {
         "cuda" => json!("cuda"),
         "vulkan" => json!("vulkan"),
+        "rocm" => json!("rocm"),
         "metal" => json!("metal"),
         "cpu" => json!("cpu"),
         _ => json!("auto"),
