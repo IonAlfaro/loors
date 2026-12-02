@@ -20,11 +20,15 @@ npm run tauri dev
 # Frontend TypeScript check + production build
 npm run build
 
-# Rust unit tests
-cargo test --manifest-path src-tauri/Cargo.toml
+# Rust unit & CLI E2E tests
+cargo test --locked --manifest-path src-tauri/Cargo.toml -- --skip e2e_browser --test-threads=1
 
-# Rust linter
-cargo clippy --manifest-path src-tauri/Cargo.toml
+# Pure headless CLI E2E tests (no Tauri / WebKitGTK required)
+cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test cli_e2e -- --test-threads=1
+
+# Rust linters (desktop + pure headless CLI)
+cargo clippy --locked --all-targets --manifest-path src-tauri/Cargo.toml -- -D warnings
+cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml --bin loors-cli -- -D warnings
 ```
 
 ## Pull Request Guidelines

@@ -1,0 +1,16 @@
+**
+!package*.json
+!index.html
+!tsconfig.json
+!vite.config.ts
+!src/
+!src/**
+!public/
+!public/**
+!src-tauri/Cargo.toml
+!src-tauri/Cargo.lock
+!src-tauri/build.rs
+!src-tauri/src/
+!src-tauri/src/**
+src-tauri/target/
+src-tauri/gen/

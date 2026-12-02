@@ -375,6 +375,32 @@ const SANDBOX_HOME_WRITABLE: &[&str] = &[
     ".local/share/fnm", "go", ".gradle", ".m2", ".yarn", "Library/Caches", "Library/pnpm",
 ];
 
+// Sensitive user credential stores masked in the Linux standard sandbox
+// whenever present on the host (unless LOORS_SANDBOX_EXPOSE_HOME_SECRETS=1).
+#[cfg(any(test, target_os = "linux"))]
+const SANDBOX_HOME_HIDDEN_DIRS: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".kube",
+    ".gnupg",
+    ".azure",
+    ".docker",
+    ".config/gcloud",
+    ".config/gh",
+    ".local/share/keyrings",
+    ".local/share/loors",
+];
+
+#[cfg(any(test, target_os = "linux"))]
+const SANDBOX_HOME_HIDDEN_FILES: &[&str] = &[
+    ".netrc",
+    ".git-credentials",
+    ".npmrc",
+    ".pypirc",
+    ".cargo/credentials",
+    ".cargo/credentials.toml",
+];
+
 /// PATH for sandboxed commands: the host PATH plus common per-user toolchain
 /// directories (desktop launchers often start apps with a minimal PATH).
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
@@ -404,7 +430,13 @@ fn sandbox_path(home: &str, host_path: Option<&str>, macos: bool) -> String {
 /// replaced so commands cannot reach the session D-Bus or keyring daemons;
 /// DNS configuration and the ssh agent socket are mounted back.
 #[cfg(any(test, target_os = "linux"))]
-fn linux_standard_bwrap_args(root: &str, home: &str, ssh_auth_sock: Option<&str>) -> Vec<String> {
+fn linux_standard_bwrap_args_with_hidden(
+    root: &str,
+    home: &str,
+    ssh_auth_sock: Option<&str>,
+    hidden_dirs: &[String],
+    hidden_files: &[String],
+) -> Vec<String> {
     let mut args: Vec<String> = [
         "--unshare-all", "--share-net", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
         "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
@@ -421,10 +453,41 @@ fn linux_standard_bwrap_args(root: &str, home: &str, ssh_auth_sock: Option<&str>
             let path = format!("{home}/{relative}");
             args.extend(["--bind-try".into(), path.clone(), path]);
         }
+        // Mask sensitive credential directories & files AFTER writable mounts
+        // (e.g. .cargo/credentials.toml stays hidden even though .cargo is writable).
+        for path in hidden_dirs {
+            args.extend(["--tmpfs".into(), path.clone()]);
+        }
+        for path in hidden_files {
+            args.extend(["--ro-bind".into(), "/dev/null".into(), path.clone()]);
+        }
     }
     // Mounted last so the project is writable wherever it lives.
     args.extend(["--bind".into(), root.into(), root.into(), "--chdir".into(), root.into()]);
     args
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn linux_standard_bwrap_args(root: &str, home: &str, ssh_auth_sock: Option<&str>) -> Vec<String> {
+    let expose = std::env::var("LOORS_SANDBOX_EXPOSE_HOME_SECRETS")
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let mut hidden_dirs = Vec::new();
+    let mut hidden_files = Vec::new();
+    if !expose && home.starts_with('/') && home != "/" {
+        for relative in SANDBOX_HOME_HIDDEN_DIRS {
+            let path = format!("{home}/{relative}");
+            if std::path::Path::new(&path).is_dir() {
+                hidden_dirs.push(path);
+            }
+        }
+        for relative in SANDBOX_HOME_HIDDEN_FILES {
+            let path = format!("{home}/{relative}");
+            if std::path::Path::new(&path).is_file() {
+                hidden_files.push(path);
+            }
+        }
+    }
+    linux_standard_bwrap_args_with_hidden(root, home, ssh_auth_sock, &hidden_dirs, &hidden_files)
 }
 
 /// Seatbelt profile for the macOS "sandbox" mode. Later rules take
@@ -549,6 +612,41 @@ mod standard_sandbox_tests {
         assert!(position("/home/ana/.cargo") > position("/run"));
         assert_eq!(&args[args.len() - 5..], ["--bind", "/home/ana/src/app", "/home/ana/src/app", "--chdir", "/home/ana/src/app"]);
         assert!(!linux_standard_bwrap_args("/p", "/h", Some("relative")).iter().any(|arg| arg == "relative"));
+    }
+
+    #[test]
+    fn linux_sandbox_hides_existing_home_credentials() {
+        let hidden_dirs = vec![
+            "/home/ana/.ssh".to_string(),
+            "/home/ana/.aws".to_string(),
+            "/home/ana/.kube".to_string(),
+            "/home/ana/.local/share/loors".to_string(),
+        ];
+        let hidden_files = vec![
+            "/home/ana/.netrc".to_string(),
+            "/home/ana/.cargo/credentials.toml".to_string(),
+        ];
+        let args = linux_standard_bwrap_args_with_hidden(
+            "/home/ana/src/app",
+            "/home/ana",
+            None,
+            &hidden_dirs,
+            &hidden_files,
+        );
+        let joined = args.join(" ");
+        assert!(joined.contains("--tmpfs /home/ana/.ssh"));
+        assert!(joined.contains("--tmpfs /home/ana/.aws"));
+        assert!(joined.contains("--tmpfs /home/ana/.kube"));
+        assert!(joined.contains("--tmpfs /home/ana/.local/share/loors"));
+        assert!(joined.contains("--ro-bind /dev/null /home/ana/.netrc"));
+        assert!(joined.contains("--ro-bind /dev/null /home/ana/.cargo/credentials.toml"));
+        // Cargo credentials must be masked AFTER .cargo is bind-mounted writable.
+        let cargo_pos = args.iter().position(|a| a == "/home/ana/.cargo").unwrap();
+        let cred_pos = args
+            .iter()
+            .position(|a| a == "/home/ana/.cargo/credentials.toml")
+            .unwrap();
+        assert!(cred_pos > cargo_pos);
     }
 
     #[test]

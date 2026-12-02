@@ -28,6 +28,7 @@ import {
   isResourceKind,
   NODE_BLUEPRINTS,
   validateGraphBeforeRun,
+  type GraphValidationIssue,
   type LoorsFlowNode,
   type PortSpec,
   type CustomFieldDef,
@@ -697,7 +698,10 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
   const modelEdge = nodeEdges.find((edge) => edge.target === node.id && edge.targetHandle === "model_ref");
   const connectedModel = nodes.find((item) => item.id === modelEdge?.source);
   const nodeIssues = validateGraphBeforeRun(nodes, edges, locale).filter((issue) => issue.nodeId === node.id);
-  const fieldWarning = (field: "botToken" | "workspace" | "modelPath", english: string) => {
+  const fieldWarning = (
+    field: NonNullable<GraphValidationIssue["field"]>,
+    english: string
+  ) => {
     const issue = nodeIssues.find((item) => item.field === field);
     return issue && <small className="inspector-port-warning">{L(english, issue.message)}</small>;
   };
@@ -1037,6 +1041,11 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
           const tType = String(cfg.triggerType ?? "webhook");
           const port = Number(cfg.webhookPort ?? 14290);
           const mins = Number(cfg.intervalMinutes ?? 30);
+          const emailMode = String(cfg.emailMode ?? "webhook");
+          const emailPort = Number(cfg.emailWebhookPort ?? 14291);
+          const emailPollSecs = Number(cfg.emailPollSeconds ?? 60);
+          const concurrencyPolicy = String(cfg.concurrencyPolicy ?? "");
+          const maxConcurrent = Number(cfg.maxConcurrent ?? 2);
 
           return (
             <>
@@ -1049,8 +1058,10 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   }
                 >
                   <option value="webhook">{L("Local HTTP Webhook (POST /trigger)", "Webhook HTTP local (POST /trigger)")}</option>
-                  <option value="interval">{L("Periodic Schedule / Cron (every N minutes)", "Schedule / Cron periódico (cada N minutos)")}</option>
+                  <option value="cron">{L("Cron Schedule (e.g. 0 * * * * UTC)", "Cron embebido (ej. 0 * * * * UTC)")}</option>
+                  <option value="interval">{L("Periodic Interval (every N minutes)", "Intervalo periódico (cada N minutos)")}</option>
                   <option value="telegram">{L("Telegram Bot (receive messages)", "Telegram Bot (recibir mensajes)")}</option>
+                  <option value="email">{L("Email Inbound (Webhook or Mailbox API)", "Email entrante (Webhook o API de buzón)")}</option>
                 </select>
               </label>
 
@@ -1070,13 +1081,63 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                       }
                     />
                   </label>
+                  <label className="field">
+                    <span>{L("Bearer Auth Token (min 32 chars)", "Token Bearer (mín. 32 caracteres)")}</span>
+                    <input
+                      type="password"
+                      placeholder="${LOORS_WEBHOOK_TOKEN}"
+                      value={String(cfg.webhookToken ?? "")}
+                      onChange={(e) =>
+                        updateNodeConfig(node.id, { webhookToken: e.target.value })
+                      }
+                    />
+                    {fieldWarning("webhookToken", "Enter a webhook Bearer token (min 32 chars) or ${LOORS_WEBHOOK_TOKEN}.")}
+                  </label>
                   <div className="hw-note">
-                    Endpoint: <code>http://127.0.0.1:{port}/trigger</code>
+                    Endpoint: <code>POST http://127.0.0.1:{port}/trigger</code>
                     <br />
                     {locale === "es" ? (
-                      <>Se activa automáticamente al pulsar <strong>Ejecutar</strong> en el arnés.</>
+                      <>Requiere cabecera <code>Authorization: Bearer &lt;token&gt;</code>. Se levanta con <strong>Ejecutar</strong> o con <code>loors-cli up</code>.</>
                     ) : (
-                      <>Activates automatically when you click <strong>Run</strong> on the harness.</>
+                      <>Requires <code>Authorization: Bearer &lt;token&gt;</code> header. Starts with <strong>Run</strong> or <code>loors-cli up</code>.</>
+                    )}
+                  </div>
+                </>
+              ) : tType === "cron" ? (
+                <>
+                  <label className="field">
+                    <span>{L("Cron expression (UTC)", "Expresión Cron (UTC)")}</span>
+                    <input
+                      type="text"
+                      placeholder="0 * * * *"
+                      value={String(cfg.cronExpr ?? "0 * * * *")}
+                      onChange={(e) =>
+                        updateNodeConfig(node.id, { cronExpr: e.target.value })
+                      }
+                    />
+                    {fieldWarning("cronExpr", "Enter a valid 5-field UTC cron expression (e.g. 0 * * * *) or @hourly.")}
+                  </label>
+                  <label className="check-inline">
+                    <input
+                      type="checkbox"
+                      checked={cfg.runOnStart === true}
+                      onChange={(e) =>
+                        updateNodeConfig(node.id, { runOnStart: e.target.checked })
+                      }
+                    />
+                    <span>{L("Also run immediately when service starts", "Ejecutar también una vez al arrancar el servicio")}</span>
+                  </label>
+                  <div className="hw-note">
+                    {locale === "es" ? (
+                      <>
+                        Formato 5 campos UTC (<code>min hora día mes día_semana</code>) o atajos <code>@hourly</code>, <code>@daily</code>, <code>@weekly</code>, <code>@monthly</code>.
+                        Ejemplo cada 4 h: <code>0 */4 * * *</code>.
+                      </>
+                    ) : (
+                      <>
+                        Standard 5-field UTC format (<code>min hour dom month dow</code>) or <code>@hourly</code>, <code>@daily</code>, <code>@weekly</code>, <code>@monthly</code>.
+                        Every 4 hours: <code>0 */4 * * *</code>.
+                      </>
                     )}
                   </div>
                 </>
@@ -1096,15 +1157,25 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                       }
                     />
                   </label>
+                  <label className="check-inline">
+                    <input
+                      type="checkbox"
+                      checked={cfg.runOnStart === true}
+                      onChange={(e) =>
+                        updateNodeConfig(node.id, { runOnStart: e.target.checked })
+                      }
+                    />
+                    <span>{L("Also run immediately when service starts", "Ejecutar también una vez al arrancar el servicio")}</span>
+                  </label>
                   <div className="hw-note">
                     {locale === "es" ? (
-                      <>Se activará automáticamente cada {mins} min al pulsar <strong>Ejecutar</strong> en el arnés.</>
+                      <>Se ejecutará automáticamente cada {mins} min con <strong>Ejecutar</strong> o <code>loors-cli up</code>.</>
                     ) : (
-                      <>Triggers automatically every {mins} min when you click <strong>Run</strong> on the harness.</>
+                      <>Triggers automatically every {mins} min with <strong>Run</strong> or <code>loors-cli up</code>.</>
                     )}
                   </div>
                 </>
-              ) : (
+              ) : tType === "telegram" ? (
                 <>
                   <label className="field">
                     <span>Bot Token (@BotFather)</span>
@@ -1119,10 +1190,10 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                     {fieldWarning("botToken", "Enter a Telegram bot token or reference a token variable.")}
                   </label>
                   <label className="field">
-                    <span>{L("Allowed Chat ID (optional)", "Chat ID permitido (opcional)")}</span>
+                    <span>{L("Allowed Chat ID(s) (required)", "Chat ID(s) permitidos (obligatorio)")}</span>
                     <input
                       type="text"
-                      placeholder={L("Empty = any chat (recommended to pin your ID)", "Vacío = cualquier chat (recomendado fijar tu ID)")}
+                      placeholder={L("e.g. 123456789 or ${TELEGRAM_CHAT_ID}", "Ej: 123456789 o ${TELEGRAM_CHAT_ID}")}
                       value={String(cfg.allowedChatId ?? "")}
                       onChange={(e) =>
                         updateNodeConfig(node.id, {
@@ -1130,17 +1201,129 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                         })
                       }
                     />
+                    {fieldWarning("allowedChatId", "Enter at least one allowed Telegram Chat ID.")}
                   </label>
                   <div className="hw-note">
                     {locale === "es" ? (
                       <>
-                        Usa long polling (<code>getUpdates</code>): no necesita IP pública ni abrir puertos.
-                        Al pulsar <strong>Ejecutar</strong> queda escuchando y cada mensaje dispara el arnés con su texto en <code>{"{{prompt}}"}</code>.
+                        Usa long polling (<code>getUpdates</code>) con offset persistido en disco: no necesita IP pública ni puertos abiertos.
+                        Acepta varios IDs separados por comas y variables <code>${"{ENV}"}</code>.
                       </>
                     ) : (
                       <>
-                        Uses long polling (<code>getUpdates</code>): no public IP or open ports needed.
-                        Click <strong>Run</strong> to start listening; each message triggers the harness with its text in <code>{"{{prompt}}"}</code>.
+                        Uses long polling (<code>getUpdates</code>) with persisted offset checkpoint: no public IP or open ports needed.
+                        Supports comma-separated IDs and <code>${"{ENV}"}</code> variables.
+                      </>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <label className="field">
+                    <span>{L("Email ingestion mode", "Modo de recepción de email")}</span>
+                    <select
+                      value={emailMode}
+                      onChange={(e) =>
+                        updateNodeConfig(node.id, { emailMode: e.target.value })
+                      }
+                    >
+                      <option value="webhook">{L("Inbound Webhook (POST /email)", "Webhook entrante (POST /email)")}</option>
+                      <option value="poll_api">{L("Poll Mailbox HTTPS JSON API", "Polling a API JSON HTTPS de buzón")}</option>
+                    </select>
+                  </label>
+
+                  {emailMode === "poll_api" ? (
+                    <>
+                      <label className="field">
+                        <span>{L("Mailbox JSON API URL (HTTPS)", "URL API JSON de buzón (HTTPS)")}</span>
+                        <input
+                          type="text"
+                          placeholder="https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$filter=isRead eq false"
+                          value={String(cfg.emailPollUrl ?? "")}
+                          onChange={(e) =>
+                            updateNodeConfig(node.id, { emailPollUrl: e.target.value })
+                          }
+                        />
+                        {fieldWarning("emailPollUrl", "Enter the HTTPS mailbox JSON API URL.")}
+                      </label>
+                      <label className="field">
+                        <span>{L("Bearer Token (optional)", "Token Bearer (opcional)")}</span>
+                        <input
+                          type="password"
+                          placeholder="${EMAIL_API_TOKEN}"
+                          value={String(cfg.emailPollToken ?? "")}
+                          onChange={(e) =>
+                            updateNodeConfig(node.id, { emailPollToken: e.target.value })
+                          }
+                        />
+                      </label>
+                      <label className="field">
+                        <span>{L("Poll interval (seconds)", "Intervalo de consulta (segundos)")}</span>
+                        <input
+                          type="number"
+                          min={15}
+                          max={86400}
+                          value={emailPollSecs}
+                          onChange={(e) =>
+                            updateNodeConfig(node.id, {
+                              emailPollSeconds: Math.max(15, Number(e.target.value)),
+                            })
+                          }
+                        />
+                      </label>
+                    </>
+                  ) : (
+                    <>
+                      <label className="field">
+                        <span>{L("Local HTTP port (127.0.0.1)", "Puerto HTTP local (127.0.0.1)")}</span>
+                        <input
+                          type="number"
+                          min={1024}
+                          max={65535}
+                          value={emailPort}
+                          onChange={(e) =>
+                            updateNodeConfig(node.id, {
+                              emailWebhookPort: Number(e.target.value),
+                            })
+                          }
+                        />
+                      </label>
+                      <label className="field">
+                        <span>{L("Bearer Auth Token (min 32 chars)", "Token Bearer (mín. 32 caracteres)")}</span>
+                        <input
+                          type="password"
+                          placeholder="${LOORS_EMAIL_TOKEN}"
+                          value={String(cfg.emailAuthToken ?? "")}
+                          onChange={(e) =>
+                            updateNodeConfig(node.id, { emailAuthToken: e.target.value })
+                          }
+                        />
+                        {fieldWarning("emailAuthToken", "Enter an email webhook Bearer token (min 32 chars) or ${LOORS_EMAIL_TOKEN}.")}
+                      </label>
+                    </>
+                  )}
+
+                  <label className="field">
+                    <span>{L("Allowed senders / domains (optional)", "Remitentes o dominios permitidos (opcional)")}</span>
+                    <input
+                      type="text"
+                      placeholder="@company.com, ops@partner.org"
+                      value={String(cfg.emailAllowedSenders ?? "")}
+                      onChange={(e) =>
+                        updateNodeConfig(node.id, { emailAllowedSenders: e.target.value })
+                      }
+                    />
+                  </label>
+                  <div className="hw-note">
+                    {emailMode === "poll_api" ? (
+                      locale === "es" ? (
+                        <>Deduplica automáticamente por <code>message_id</code>/<code>id</code> (compatible con Microsoft Graph, proxies Gmail/IMAP-a-JSON y APIs corporativas).</>
+                      ) : (
+                        <>Automatically deduplicates by <code>message_id</code>/<code>id</code> (compatible with Microsoft Graph, Gmail/IMAP-to-JSON bridges, and custom mailbox APIs).</>
+                      )
+                    ) : (
+                      <>
+                        Endpoint: <code>POST http://127.0.0.1:{emailPort}/email</code> (JSON <code>from</code>, <code>subject</code>, <code>text</code>/<code>body</code>)
                       </>
                     )}
                   </div>
@@ -1148,9 +1331,10 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
               )}
 
               <label className="field">
-                <span>{L("Default Payload / Prompt", "Payload / Prompt por defecto")}</span>
+                <span>{L("Default Payload / Prompt Template", "Plantilla de Prompt / Payload")}</span>
                 <textarea
                   rows={3}
+                  placeholder={L("Use {{payload}} to place incoming webhook, Telegram, or email content", "Usa {{payload}} para insertar el contenido recibido del webhook, Telegram o email")}
                   value={String(cfg.payloadTemplate ?? "")}
                   onChange={(e) =>
                     updateNodeConfig(node.id, {
@@ -1159,6 +1343,47 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   }
                 />
               </label>
+
+              <details className="inspector-disclosure">
+                <summary>{L("Service concurrency & CLI", "Concurrencia del servicio y CLI")}</summary>
+                <label className="field">
+                  <span>{L("Concurrency policy", "Política de concurrencia")}</span>
+                  <select
+                    value={concurrencyPolicy}
+                    onChange={(e) =>
+                      updateNodeConfig(node.id, { concurrencyPolicy: e.target.value })
+                    }
+                  >
+                    <option value="">{L("Automatic (skip for cron/interval, queue for events)", "Automática (skip para cron/interval, queue para eventos)")}</option>
+                    <option value="skip">{L("Skip if already running", "Omitir (skip) si ya está corriendo")}</option>
+                    <option value="queue">{L("Queue incoming events (FIFO)", "Encolar eventos (queue FIFO)")}</option>
+                    <option value="parallel">{L("Parallel (up to N concurrent runs)", "Paralelo (hasta N ejecuciones simultáneas)")}</option>
+                  </select>
+                </label>
+                {concurrencyPolicy === "parallel" && (
+                  <label className="field">
+                    <span>{L("Max concurrent runs", "Máx. ejecuciones simultáneas")}</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={32}
+                      value={maxConcurrent}
+                      onChange={(e) =>
+                        updateNodeConfig(node.id, {
+                          maxConcurrent: Math.max(1, Math.min(32, Number(e.target.value))),
+                        })
+                      }
+                    />
+                  </label>
+                )}
+                <div className="hw-note">
+                  {locale === "es" ? (
+                    <>Lanza este arnés como servicio independiente con <code>loors-cli up mi-arnes.loors.json</code> o varios juntos con <code>loors-cli daemon --dir ./arneses</code>.</>
+                  ) : (
+                    <>Run this harness as a standalone service with <code>loors-cli up harness.loors.json</code> or multiple together via <code>loors-cli daemon --dir ./harnesses</code>.</>
+                  )}
+                </div>
+              </details>
             </>
           );
         })()}

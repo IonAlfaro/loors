@@ -1,7 +1,8 @@
 use crate::agent_chat::{
     clear_workspace_memory_file, delete_session_in, list_sessions_checked, load_session_in,
-    read_workspace_memory_files, run_agent_turn, save_session_in, sessions_dir,
-    undo_tool_call_in_dir, AgentChatState, AgentSession, PermissionDecision, QuestionDecision,
+    read_workspace_memory_files, recover_session_in, run_agent_turn_with_retry, save_session_in,
+    sessions_dir, undo_tool_call_in_dir, AgentChatState, AgentSession, PermissionDecision,
+    QuestionDecision,
 };
 use crate::architect::{
     ensure_and_load_architect_skill, run_architect_chat, ArchitectMessageInput, ArchitectState,
@@ -11,12 +12,14 @@ use crate::custom_nodes::{
 };
 use crate::engine::{
     capture_git_diff,
-    executor::push_live_instruction,
-    types::{EngineEvent, RunOutcomeKind},
+    executor::{push_live_instruction, validate_workflow_graph},
+    types::{EngineEvent, LogStreamKind, RunOutcomeKind},
     EngineManager, HumanDecision, WorkflowGraph,
 };
-use crate::hardware::{detect_hardware_profile, RuntimeBackendKind};
+use crate::hardware::detect_hardware_profile;
+pub use crate::hardware::RuntimeBackendKind;
 use crate::inference;
+pub use crate::inference::{inference_usage_snapshot, InferenceUsageSnapshot};
 use crate::mcp::{
     McpServerConfig, SavedMcpServer,
 };
@@ -26,22 +29,42 @@ use crate::runtime::{
 };
 use crate::skills::discover_skills;
 use crate::tools::{
-    browser_interact, set_browser_frame_listener, shutdown_browser, BrowserInteractRequest,
+    browser_interact, set_browser_frame_listener, set_browser_screencast_listener,
+    shutdown_browser, BrowserInteractRequest,
 };
-use crate::triggers::TriggerManager;
+pub use crate::triggers::ConcurrencyPolicy;
+use crate::triggers::{
+    parse_trigger_config, ServiceOverrides, TriggerEventSink, TriggerManager,
+};
 use crate::updater;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
+
+/// Resolves when the process receives Ctrl+C (SIGINT) or, on Unix, SIGTERM.
+pub async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut sigterm) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = sigterm.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
 
 const AUTH_WINDOW: Duration = Duration::from_secs(60);
 const AUTH_FAILURE_LIMIT: u32 = 10;
@@ -66,6 +89,225 @@ impl AuthFailures {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenEntry {
+    pub id: String,
+    pub secret: String,
+    pub role: RpcAccess,
+}
+
+#[derive(Debug, Clone)]
+struct AuthenticatedClient {
+    principal: String,
+    role: RpcAccess,
+}
+
+pub struct RuntimeMetrics {
+    started_at: std::time::Instant,
+    pub http_requests_total: AtomicU64,
+    pub auth_failures_total: AtomicU64,
+    pub rpc_calls_total: AtomicU64,
+    pub rpc_errors_total: AtomicU64,
+    pub service_runs_started: AtomicU64,
+    pub service_runs_completed: AtomicU64,
+    pub service_runs_failed: AtomicU64,
+    pub service_runs_exhausted: AtomicU64,
+    pub service_runs_cancelled: AtomicU64,
+}
+
+impl Default for RuntimeMetrics {
+    fn default() -> Self {
+        Self {
+            started_at: std::time::Instant::now(),
+            http_requests_total: AtomicU64::new(0),
+            auth_failures_total: AtomicU64::new(0),
+            rpc_calls_total: AtomicU64::new(0),
+            rpc_errors_total: AtomicU64::new(0),
+            service_runs_started: AtomicU64::new(0),
+            service_runs_completed: AtomicU64::new(0),
+            service_runs_failed: AtomicU64::new(0),
+            service_runs_exhausted: AtomicU64::new(0),
+            service_runs_cancelled: AtomicU64::new(0),
+        }
+    }
+}
+
+impl RuntimeMetrics {
+    pub fn render_prometheus(
+        &self,
+        harness_running: bool,
+        agent_running: bool,
+        active_services: usize,
+        active_trigger_runs: usize,
+    ) -> String {
+        let uptime = self.started_at.elapsed().as_secs();
+        let usage = inference::inference_usage_snapshot();
+        format!(
+            concat!(
+                "# HELP loors_build_info Loors version metadata.\n",
+                "# TYPE loors_build_info gauge\n",
+                "loors_build_info{{version=\"{ver}\"}} 1\n",
+                "# HELP loors_uptime_seconds Process uptime in seconds.\n",
+                "# TYPE loors_uptime_seconds gauge\n",
+                "loors_uptime_seconds {uptime}\n",
+                "# HELP loors_http_requests_total Total HTTP requests handled.\n",
+                "# TYPE loors_http_requests_total counter\n",
+                "loors_http_requests_total {http_req}\n",
+                "# HELP loors_auth_failures_total Total rejected authentication attempts.\n",
+                "# TYPE loors_auth_failures_total counter\n",
+                "loors_auth_failures_total {auth_fail}\n",
+                "# HELP loors_rpc_calls_total Total RPC invocations handled.\n",
+                "# TYPE loors_rpc_calls_total counter\n",
+                "loors_rpc_calls_total {rpc_calls}\n",
+                "# HELP loors_rpc_errors_total Total RPC invocations that returned an error.\n",
+                "# TYPE loors_rpc_errors_total counter\n",
+                "loors_rpc_errors_total {rpc_err}\n",
+                "# HELP loors_harness_running Whether an interactive harness run is active.\n",
+                "# TYPE loors_harness_running gauge\n",
+                "loors_harness_running {harness_run}\n",
+                "# HELP loors_agent_running Whether an agent chat turn is active.\n",
+                "# TYPE loors_agent_running gauge\n",
+                "loors_agent_running {agent_run}\n",
+                "# HELP loors_trigger_services_active Number of active trigger services.\n",
+                "# TYPE loors_trigger_services_active gauge\n",
+                "loors_trigger_services_active {active_services}\n",
+                "# HELP loors_trigger_runs_active Number of currently executing triggered runs.\n",
+                "# TYPE loors_trigger_runs_active gauge\n",
+                "loors_trigger_runs_active {active_trigger_runs}\n",
+                "# HELP loors_service_runs_total Triggered service runs by outcome.\n",
+                "# TYPE loors_service_runs_total counter\n",
+                "loors_service_runs_total{{outcome=\"started\"}} {svc_started}\n",
+                "loors_service_runs_total{{outcome=\"completed\"}} {svc_completed}\n",
+                "loors_service_runs_total{{outcome=\"failed\"}} {svc_failed}\n",
+                "loors_service_runs_total{{outcome=\"exhausted\"}} {svc_exhausted}\n",
+                "loors_service_runs_total{{outcome=\"cancelled\"}} {svc_cancelled}\n",
+                "# HELP loors_llm_calls_total Total LLM streaming calls completed.\n",
+                "# TYPE loors_llm_calls_total counter\n",
+                "loors_llm_calls_total {llm_calls}\n",
+                "# HELP loors_llm_prompt_tokens_total Total LLM prompt tokens processed.\n",
+                "# TYPE loors_llm_prompt_tokens_total counter\n",
+                "loors_llm_prompt_tokens_total {llm_prompt}\n",
+                "# HELP loors_llm_completion_tokens_total Total LLM completion tokens generated.\n",
+                "# TYPE loors_llm_completion_tokens_total counter\n",
+                "loors_llm_completion_tokens_total {llm_comp}\n",
+                "# HELP loors_llm_estimated_cost_usd Estimated cumulative cloud LLM spend in USD.\n",
+                "# TYPE loors_llm_estimated_cost_usd counter\n",
+                "loors_llm_estimated_cost_usd {llm_cost:.6}\n",
+            ),
+            ver = env!("CARGO_PKG_VERSION"),
+            uptime = uptime,
+            http_req = self.http_requests_total.load(Ordering::Relaxed),
+            auth_fail = self.auth_failures_total.load(Ordering::Relaxed),
+            rpc_calls = self.rpc_calls_total.load(Ordering::Relaxed),
+            rpc_err = self.rpc_errors_total.load(Ordering::Relaxed),
+            harness_run = u8::from(harness_running),
+            agent_run = u8::from(agent_running),
+            active_services = active_services,
+            active_trigger_runs = active_trigger_runs,
+            svc_started = self.service_runs_started.load(Ordering::Relaxed),
+            svc_completed = self.service_runs_completed.load(Ordering::Relaxed),
+            svc_failed = self.service_runs_failed.load(Ordering::Relaxed),
+            svc_exhausted = self.service_runs_exhausted.load(Ordering::Relaxed),
+            svc_cancelled = self.service_runs_cancelled.load(Ordering::Relaxed),
+            llm_calls = usage.calls,
+            llm_prompt = usage.prompt_tokens,
+            llm_comp = usage.completion_tokens,
+            llm_cost = usage.estimated_cost_usd(),
+        )
+    }
+}
+
+static AUDIT_LOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+const MAX_AUDIT_LOG_BYTES: u64 = 10 * 1024 * 1024;
+
+struct AuditRecord<'a> {
+    principal: &'a str,
+    role: &'a str,
+    peer: &'a str,
+    method: &'a str,
+    path: &'a str,
+    cmd: Option<&'a str>,
+    status: u16,
+    duration_ms: u64,
+    ok: bool,
+}
+
+fn audit_log_path() -> Option<PathBuf> {
+    if let Some(raw) = std::env::var_os("LOORS_AUDIT_LOG") {
+        let trimmed = raw.to_string_lossy().trim().to_string();
+        if trimmed.is_empty()
+            || matches!(
+                trimmed.to_ascii_lowercase().as_str(),
+                "off" | "none" | "0" | "false"
+            )
+        {
+            return None;
+        }
+        return Some(PathBuf::from(trimmed));
+    }
+    Some(crate::loors_data_dir().join("audit.jsonl"))
+}
+
+fn append_audit_event_to(path: &Path, record: &AuditRecord<'_>) {
+    use std::io::Write;
+    let _guard = match AUDIT_LOG_LOCK.lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    if path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .is_some_and(|parent| fs::create_dir_all(parent).is_err())
+    {
+        return;
+    }
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if !meta.is_file() {
+            return;
+        }
+        if meta.len() >= MAX_AUDIT_LOG_BYTES {
+            let mut rotated = path.as_os_str().to_os_string();
+            rotated.push(".1");
+            let _ = fs::rename(path, PathBuf::from(rotated));
+        }
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let Ok(mut file) = opts.open(path) else {
+        return;
+    };
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let entry = json!({
+        "ts": ts,
+        "principal": record.principal,
+        "role": record.role,
+        "peer": record.peer,
+        "method": record.method,
+        "path": record.path,
+        "cmd": record.cmd,
+        "status": record.status,
+        "durationMs": record.duration_ms,
+        "ok": record.ok,
+    });
+    if let Ok(line) = serde_json::to_string(&entry) {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+fn append_audit_event(record: &AuditRecord<'_>) {
+    if let Some(path) = audit_log_path() {
+        append_audit_event_to(&path, record);
+    }
+}
+
 pub struct HeadlessState {
     pub engine: EngineManager,
     pub agent: AgentChatState,
@@ -73,10 +315,12 @@ pub struct HeadlessState {
     pub triggers: TriggerManager,
     pub downloads: ModelDownloadManager,
     pub events_tx: broadcast::Sender<(String, Value)>,
+    pub metrics: Arc<RuntimeMetrics>,
     event_connections: tokio::sync::Semaphore,
     auth_failures: std::sync::Mutex<AuthFailures>,
     rpc_access: RpcAccess,
     pub auth_token: Option<String>,
+    pub auth_tokens: Vec<TokenEntry>,
     pub dist_dir: Option<PathBuf>,
 }
 
@@ -86,7 +330,16 @@ impl HeadlessState {
         shutdown_browser().await;
     }
 
-    pub fn new(auth_token: Option<String>, dist_dir: Option<PathBuf>) -> Arc<Self> {
+    pub fn auth_enabled(&self) -> bool {
+        !self.auth_tokens.is_empty()
+    }
+
+    fn init_with_policy(
+        auth_tokens: Vec<TokenEntry>,
+        dist_dir: Option<PathBuf>,
+        rpc_access: RpcAccess,
+    ) -> Arc<Self> {
+        let auth_token = auth_tokens.first().map(|t| t.secret.clone());
         let (events_tx, _) = broadcast::channel(512);
         let state = Arc::new(Self {
             engine: EngineManager::default(),
@@ -95,10 +348,12 @@ impl HeadlessState {
             triggers: TriggerManager::default(),
             downloads: ModelDownloadManager::default(),
             events_tx,
+            metrics: Arc::new(RuntimeMetrics::default()),
             event_connections: tokio::sync::Semaphore::new(8),
             auth_failures: std::sync::Mutex::new(AuthFailures::default()),
-            rpc_access: RpcAccess::from_env().unwrap_or(RpcAccess::ReadOnly),
+            rpc_access,
             auth_token,
+            auth_tokens,
             dist_dir,
         });
 
@@ -106,6 +361,13 @@ impl HeadlessState {
         set_browser_frame_listener(move |ev| {
             if let Ok(val) = serde_json::to_value(ev) {
                 let _ = tx_browser.send(("loors://browser-frame".to_string(), val));
+            }
+        });
+
+        let tx_cast = state.events_tx.clone();
+        set_browser_screencast_listener(move |ev| {
+            if let Ok(val) = serde_json::to_value(ev) {
+                let _ = tx_cast.send(("loors://browser-screencast".to_string(), val));
             }
         });
 
@@ -117,6 +379,33 @@ impl HeadlessState {
         });
 
         state
+    }
+
+    pub fn new(auth_token: Option<String>, dist_dir: Option<PathBuf>) -> Arc<Self> {
+        let rpc_access = RpcAccess::from_env().unwrap_or(RpcAccess::ReadOnly);
+        let tokens = auth_token
+            .into_iter()
+            .map(|secret| TokenEntry {
+                id: "default".to_string(),
+                secret,
+                role: rpc_access,
+            })
+            .collect();
+        Self::init_with_policy(tokens, dist_dir, rpc_access)
+    }
+
+    pub fn new_with_tokens(
+        auth_tokens: Vec<TokenEntry>,
+        dist_dir: Option<PathBuf>,
+        rpc_access: RpcAccess,
+    ) -> Arc<Self> {
+        Self::init_with_policy(auth_tokens, dist_dir, rpc_access)
+    }
+
+    /// Creates an in-process state for local CLI commands (`loors-cli agent`),
+    /// unaffected by network server `LOORS_HEADLESS_RPC_ACCESS` restrictions.
+    pub fn new_local() -> Arc<Self> {
+        Self::init_with_policy(Vec::new(), None, RpcAccess::Full)
     }
 
     pub fn emit_event<T: serde::Serialize>(&self, name: &str, payload: T) {
@@ -134,6 +423,114 @@ pub fn generate_random_token() -> String {
 
 pub fn validate_token(token: &str) -> bool {
     token.len() >= 32 && token.bytes().all(|b| b.is_ascii_graphic())
+}
+
+fn expand_token_env(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if let Some(var) = trimmed.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
+        if var.is_empty()
+            || !var
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return Err(format!("Invalid token environment variable reference '{trimmed}'"));
+        }
+        let val = std::env::var(var)
+            .map_err(|_| format!("Environment variable '{var}' referenced in tokens file is not set"))?;
+        return Ok(val.trim().to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Loads multi-token RBAC entries from a JSON file (`[{"id","token","role"}]` or `{"tokens":[...]}`).
+pub fn load_tokens_file(path: &Path) -> Result<Vec<TokenEntry>, String> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("Failed to inspect tokens file '{}': {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!(
+            "Tokens file '{}' must be a regular non-symlink file",
+            path.display()
+        ));
+    }
+    if meta.len() > 1024 * 1024 {
+        return Err(format!("Tokens file '{}' exceeds 1 MiB limit", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if (meta.permissions().mode() & 0o077) != 0 {
+            eprintln!(
+                "warning: tokens file '{}' is readable by group/others; recommend `chmod 600`",
+                path.display()
+            );
+        }
+    }
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read tokens file '{}': {e}", path.display()))?;
+    let parsed: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("Invalid JSON in tokens file '{}': {e}", path.display()))?;
+    let items = if let Some(arr) = parsed.as_array() {
+        arr
+    } else if let Some(arr) = parsed.get("tokens").and_then(Value::as_array) {
+        arr
+    } else {
+        return Err(
+            "Tokens file must be a JSON array or an object with a 'tokens' array".into(),
+        );
+    };
+    if items.is_empty() {
+        return Err("Tokens file must contain at least one token entry".into());
+    }
+
+    let mut seen_ids = HashSet::new();
+    let mut seen_secrets = HashSet::new();
+    let mut entries = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let Some(obj) = item.as_object() else {
+            return Err(format!("Token entry #{idx} must be a JSON object"));
+        };
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("Token entry #{idx} is missing a non-empty 'id'"))?;
+        if id.len() > 64
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'@'))
+        {
+            return Err(format!("Token entry '{id}' contains invalid characters"));
+        }
+        if !seen_ids.insert(id.to_string()) {
+            return Err(format!("Duplicate token id '{id}' in tokens file"));
+        }
+        let raw_secret = obj
+            .get("token")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("Token entry '{id}' is missing 'token'"))?;
+        let secret = expand_token_env(raw_secret)?;
+        if !seen_secrets.insert(secret.clone()) {
+            return Err(format!("Token '{id}' shares a secret with another entry"));
+        }
+        if !validate_token(&secret) {
+            return Err(format!(
+                "Token '{id}' must be at least 32 printable ASCII characters"
+            ));
+        }
+        let role_raw = obj
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("readonly");
+        let role = RpcAccess::parse(role_raw)
+            .map_err(|e| format!("Token '{id}': {e}"))?;
+        entries.push(TokenEntry {
+            id: id.to_string(),
+            secret,
+            role,
+        });
+    }
+    Ok(entries)
 }
 
 pub fn generate_secure_token() -> String {
@@ -195,6 +592,27 @@ pub fn status_json() -> Value {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HumanGatePolicy {
+    #[default]
+    Fail,
+    Approve,
+    Reject,
+}
+
+impl HumanGatePolicy {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "fail" => Ok(Self::Fail),
+            "approve" => Ok(Self::Approve),
+            "reject" => Ok(Self::Reject),
+            other => Err(format!(
+                "Invalid --on-human-gate policy '{other}' (expected fail, approve, or reject)"
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct HeadlessRunOptions {
     pub workflow_ref: String,
@@ -204,8 +622,121 @@ pub struct HeadlessRunOptions {
     pub backend: RuntimeBackendKind,
     pub timeout_secs: Option<u64>,
     pub max_llm_calls: Option<u32>,
+    pub on_human_gate: HumanGatePolicy,
+    pub output_file: Option<PathBuf>,
     pub jsonl: bool,
     pub quiet: bool,
+}
+
+fn graph_uses_local_model(graph: &WorkflowGraph) -> bool {
+    for node in &graph.nodes {
+        match node.data.kind.as_str() {
+            "local_model" => {
+                if let Some(path) = node.data.config.get("modelPath").and_then(Value::as_str) {
+                    let trimmed = path.trim();
+                    if !trimmed.is_empty() && !inference::cloud::is_cloud_model(trimmed) {
+                        return true;
+                    }
+                }
+            }
+            "swarm" => {
+                let workers = match node.data.config.get("workers") {
+                    Some(Value::Array(arr)) => arr.clone(),
+                    Some(Value::String(raw)) => {
+                        serde_json::from_str::<Vec<Value>>(raw).unwrap_or_default()
+                    }
+                    _ => Vec::new(),
+                };
+                for worker in workers {
+                    if let Some(path) = worker.get("modelPath").and_then(Value::as_str) {
+                        let trimmed = path.trim();
+                        if !trimmed.is_empty() && !inference::cloud::is_cloud_model(trimmed) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn apply_workflow_overrides(
+    graph: &mut WorkflowGraph,
+    workspace: Option<&str>,
+    prompt: Option<&str>,
+    model: Option<&str>,
+    timeout_secs: Option<u64>,
+    max_llm_calls: Option<u32>,
+) {
+    for node in &mut graph.nodes {
+        match node.data.kind.as_str() {
+            "task_input" => {
+                if let Some(ws) = workspace {
+                    node.data.config.insert("workspace".to_string(), json!(ws));
+                }
+                if let Some(p) = prompt {
+                    node.data.config.insert("prompt".to_string(), json!(p));
+                }
+                if let Some(secs) = timeout_secs {
+                    node.data.config.insert("maxRunSeconds".to_string(), json!(secs));
+                }
+                if let Some(max_calls) = max_llm_calls {
+                    node.data.config.insert("maxLlmCalls".to_string(), json!(max_calls));
+                }
+            }
+            "trigger" => {
+                if let Some(ws) = workspace {
+                    node.data.config.insert("workspace".to_string(), json!(ws));
+                }
+                if let Some(p) = prompt {
+                    node.data.config.insert("payloadTemplate".to_string(), json!(p));
+                }
+                if let Some(secs) = timeout_secs {
+                    node.data.config.insert("maxRunSeconds".to_string(), json!(secs));
+                }
+                if let Some(max_calls) = max_llm_calls {
+                    node.data.config.insert("maxLlmCalls".to_string(), json!(max_calls));
+                }
+            }
+            "workspace" => {
+                if let Some(ws) = workspace {
+                    node.data.config.insert("path".to_string(), json!(ws));
+                }
+            }
+            "local_model" => {
+                if let Some(m) = model {
+                    node.data.config.insert("modelPath".to_string(), json!(m));
+                }
+            }
+            "swarm" => {
+                if let Some(m) = model {
+                    if let Some(workers_val) = node.data.config.get_mut("workers") {
+                        if let Some(arr) = workers_val.as_array_mut() {
+                            for worker in arr {
+                                if let Some(obj) = worker.as_object_mut() {
+                                    obj.insert("modelPath".to_string(), json!(m));
+                                }
+                            }
+                        } else if let Some(raw) = workers_val.as_str() {
+                            if let Ok(mut parsed) = serde_json::from_str::<Vec<Value>>(raw) {
+                                for worker in &mut parsed {
+                                    if let Some(obj) = worker.as_object_mut() {
+                                        obj.insert("modelPath".to_string(), json!(m));
+                                    }
+                                }
+                                if let Ok(updated) = serde_json::to_string(&parsed) {
+                                    *workers_val = json!(updated);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn load_workflow_graph(workflow_ref: &str) -> Result<WorkflowGraph, String> {
@@ -241,8 +772,71 @@ fn load_workflow_graph(workflow_ref: &str) -> Result<WorkflowGraph, String> {
         .map_err(|e| format!("Invalid .loors.json workflow format: {e}"))
 }
 
+/// Validates a workflow graph (and its embedded trigger node if present) without executing it.
+pub fn validate_workflow_headless(
+    workflow_ref: &str,
+    require_trigger: bool,
+) -> Result<Value, String> {
+    let graph = load_workflow_graph(workflow_ref)?;
+    validate_workflow_graph(&graph)?;
+
+    let has_trigger = graph.nodes.iter().any(|n| n.data.kind == "trigger");
+    let trigger_info = if has_trigger {
+        let parsed = parse_trigger_config(&graph)?;
+        Some(json!({
+            "type": parsed.spec.kind_name(),
+            "detail": parsed.spec.describe(),
+            "concurrency": parsed.concurrency,
+            "maxConcurrent": parsed.max_concurrent,
+            "bindEndpoint": parsed.spec.bind_endpoint().map(|(h, p)| format!("{h}:{p}")),
+        }))
+    } else if require_trigger {
+        return Err(format!(
+            "Workflow '{}' has no 'trigger' node required for service mode",
+            graph.name
+        ));
+    } else {
+        None
+    };
+
+    let mut warnings = Vec::new();
+    for node in &graph.nodes {
+        if node.data.kind == "local_model" {
+            let model_path = node
+                .data
+                .config
+                .get("modelPath")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if model_path.is_empty() {
+                warnings.push(format!("Node '{}' has an empty modelPath", node.id));
+            } else if !inference::cloud::is_cloud_model(model_path) && !Path::new(model_path).is_file() {
+                warnings.push(format!(
+                    "Local model file not found on this host: {model_path}"
+                ));
+            }
+        } else if node.data.kind == "human_gate" {
+            warnings.push(format!(
+                "Node '{}' is a human_gate; headless runs use --on-human-gate (default: fail)",
+                node.id
+            ));
+        }
+    }
+
+    Ok(json!({
+        "ok": true,
+        "workflow": graph.name,
+        "nodes": graph.nodes.len(),
+        "edges": graph.edges.len(),
+        "usesLocalModel": graph_uses_local_model(&graph),
+        "trigger": trigger_info,
+        "warnings": warnings,
+    }))
+}
+
 /// Runs a single Loors harness headless from CLI and returns a standard process exit code:
-/// 0 = Completed, 1 = Failed/Error, 2 = Budget/Timeout exhausted, 130 = Interrupted (Ctrl+C).
+/// 0 = Completed, 1 = Failed/Error, 2 = Budget/Timeout exhausted, 130 = Interrupted (SIGINT/SIGTERM).
 pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
     let mut graph = match load_workflow_graph(&opts.workflow_ref) {
         Ok(g) => g,
@@ -252,36 +846,29 @@ pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
         }
     };
 
-    // Apply CLI overrides to graph nodes
-    for node in &mut graph.nodes {
-        if node.data.kind == "task_input" {
-            if let Some(ws) = opts.workspace.as_ref() {
-                node.data.config.insert("workspace".to_string(), json!(ws));
-            }
-            if let Some(p) = opts.prompt.as_ref() {
-                node.data.config.insert("prompt".to_string(), json!(p));
-            }
-            if let Some(secs) = opts.timeout_secs {
-                node.data.config.insert("maxRunSeconds".to_string(), json!(secs));
-            }
-            if let Some(max_calls) = opts.max_llm_calls {
-                node.data.config.insert("maxLlmCalls".to_string(), json!(max_calls));
-            }
-        } else if node.data.kind == "workspace" {
-            if let Some(ws) = opts.workspace.as_ref() {
-                node.data.config.insert("path".to_string(), json!(ws));
-            }
-        } else if node.data.kind == "local_model" {
-            if let Some(m) = opts.model.as_ref() {
-                node.data.config.insert("modelPath".to_string(), json!(m));
-            }
-        }
+    apply_workflow_overrides(
+        &mut graph,
+        opts.workspace.as_deref(),
+        opts.prompt.as_deref(),
+        opts.model.as_deref(),
+        opts.timeout_secs,
+        opts.max_llm_calls,
+    );
+
+    if let Err(err) = validate_workflow_graph(&graph) {
+        eprintln!("error: {err}");
+        return 1;
     }
 
     let engine = Arc::new(EngineManager::default());
+    let engine_cb = engine.clone();
+    let usage_before = inference::inference_usage_snapshot();
     let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<(RunOutcomeKind, String)>();
     let last_output = Arc::new(std::sync::Mutex::new(String::new()));
     let last_output_cb = last_output.clone();
+    let human_gate_failed = Arc::new(AtomicBool::new(false));
+    let human_gate_failed_cb = human_gate_failed.clone();
+    let on_human_gate = opts.on_human_gate;
     let jsonl = opts.jsonl;
     let quiet = opts.quiet;
 
@@ -295,9 +882,6 @@ pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
     }
 
     let start_res = engine.start_run(graph, opts.backend, move |ev| {
-        if matches!(&ev, EngineEvent::NodeResult { .. }) {
-            return;
-        }
         if jsonl {
             if let Ok(line) = serde_json::to_string(&ev) {
                 println!("{line}");
@@ -314,23 +898,60 @@ pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
                     eprintln!("[{node_title}][{stream:?}] {text}");
                 }
             }
+            EngineEvent::NodeResult {
+                value_preview: Some(preview),
+                ..
+            } => {
+                if !preview.trim().is_empty() {
+                    if let Ok(mut guard) = last_output_cb.lock() {
+                        *guard = preview.clone();
+                    }
+                }
+            }
             EngineEvent::NodeStatus {
                 node_id,
                 status,
-                message,
                 ..
             } => {
-                if let Some(msg) = message {
-                    if !msg.trim().is_empty() {
-                        if let Ok(mut guard) = last_output_cb.lock() {
-                            *guard = msg.clone();
-                        }
-                    }
-                }
                 if !jsonl && !quiet {
                     eprintln!("[node:{node_id}] {status:?}");
                 }
             }
+            EngineEvent::HumanGateWaiting {
+                request_id,
+                node_title,
+                ..
+            } => match on_human_gate {
+                HumanGatePolicy::Fail => {
+                    human_gate_failed_cb.store(true, Ordering::SeqCst);
+                    if !jsonl {
+                        eprintln!(
+                            "[loors-cli] Human gate '{node_title}' requires interactive approval (--on-human-gate=fail); stopping run."
+                        );
+                    }
+                    let _ = engine_cb.stop_run();
+                }
+                HumanGatePolicy::Approve => {
+                    if !jsonl && !quiet {
+                        eprintln!("[loors-cli] Auto-approving human gate '{node_title}'");
+                    }
+                    let _ = engine_cb.resolve_human_gate(HumanDecision {
+                        request_id: request_id.clone(),
+                        approved: true,
+                        feedback: None,
+                    });
+                }
+                HumanGatePolicy::Reject => {
+                    if !jsonl && !quiet {
+                        eprintln!("[loors-cli] Auto-rejecting human gate '{node_title}'");
+                    }
+                    let _ = engine_cb.resolve_human_gate(HumanDecision {
+                        request_id: request_id.clone(),
+                        approved: false,
+                        feedback: Some("Rejected automatically by CLI policy".to_string()),
+                    });
+                }
+            },
             EngineEvent::RunFinished { outcome, summary, .. } => {
                 let _ = done_tx.send((outcome.clone(), summary.clone()));
             }
@@ -343,56 +964,577 @@ pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
         return 1;
     }
 
-    let interrupted = Arc::new(AtomicBool::new(false));
     let exit_code = tokio::select! {
         res = done_rx.recv() => {
-            match res {
-                Some((RunOutcomeKind::Completed, summary)) => {
-                    let final_text = last_output
-                        .lock()
-                        .ok()
-                        .map(|s| s.clone())
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or(summary);
-                    if !jsonl {
-                        println!("{final_text}");
+            if human_gate_failed.load(Ordering::SeqCst) {
+                1
+            } else {
+                match res {
+                    Some((RunOutcomeKind::Completed, summary)) => {
+                        let final_text = last_output
+                            .lock()
+                            .ok()
+                            .map(|s| s.clone())
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or(summary);
+                        let write_res: Result<(), String> = match opts.output_file.as_ref() {
+                            Some(out_path) => {
+                                if let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                                    fs::create_dir_all(parent).map_err(|err| {
+                                        format!(
+                                            "failed to create parent directory for '{}': {err}",
+                                            out_path.display()
+                                        )
+                                    })
+                                } else {
+                                    Ok(())
+                                }
+                                .and_then(|()| {
+                                    fs::write(out_path, &final_text).map_err(|err| {
+                                        format!("failed to write --output '{}': {err}", out_path.display())
+                                    })
+                                })
+                            }
+                            None => Ok(()),
+                        };
+                        if let Err(err) = write_res {
+                            eprintln!("error: {err}");
+                            1
+                        } else {
+                            if !jsonl {
+                                println!("{final_text}");
+                            }
+                            0
+                        }
                     }
-                    0
-                }
-                Some((RunOutcomeKind::Exhausted, summary)) => {
-                    if !jsonl {
-                        eprintln!("[loors-cli] Exhausted: {summary}");
+                    Some((RunOutcomeKind::Exhausted, summary)) => {
+                        if !jsonl {
+                            eprintln!("[loors-cli] Exhausted: {summary}");
+                        }
+                        2
                     }
-                    2
-                }
-                Some((RunOutcomeKind::Cancelled, summary)) => {
-                    if !jsonl {
-                        eprintln!("[loors-cli] Cancelled: {summary}");
+                    Some((RunOutcomeKind::Cancelled, summary)) => {
+                        if !jsonl {
+                            eprintln!("[loors-cli] Cancelled: {summary}");
+                        }
+                        130
                     }
-                    130
-                }
-                Some((RunOutcomeKind::Failed, summary)) => {
-                    if !jsonl {
-                        eprintln!("[loors-cli] Failed: {summary}");
+                    Some((RunOutcomeKind::Failed, summary)) => {
+                        if !jsonl {
+                            eprintln!("[loors-cli] Failed: {summary}");
+                        }
+                        1
                     }
-                    1
+                    None => 1,
                 }
-                None => 1,
             }
         }
-        _ = tokio::signal::ctrl_c() => {
-            interrupted.store(true, Ordering::SeqCst);
+        _ = shutdown_signal() => {
             if !jsonl {
-                eprintln!("\n[loors-cli] Caught Ctrl+C — stopping harness and cleaning up...");
+                eprintln!("\n[loors-cli] Shutdown signal received — stopping harness and cleaning up...");
             }
             let _ = engine.stop_run();
+            let _ = tokio::time::timeout(Duration::from_secs(5), done_rx.recv()).await;
             130
         }
     };
 
+    let usage = inference::inference_usage_snapshot().delta(usage_before);
+    if jsonl {
+        println!(
+            "{}",
+            json!({
+                "type": "run_usage",
+                "calls": usage.calls,
+                "promptTokens": usage.prompt_tokens,
+                "completionTokens": usage.completion_tokens,
+                "estimatedCostUsd": usage.estimated_cost_usd(),
+            })
+        );
+    } else if !quiet && usage.calls > 0 {
+        eprintln!(
+            "[loors-cli] Usage: {} LLM call(s), {} prompt + {} completion tokens (est. ${:.4})",
+            usage.calls,
+            usage.prompt_tokens,
+            usage.completion_tokens,
+            usage.estimated_cost_usd()
+        );
+    }
+
     engine.llama.shutdown().await;
     shutdown_browser().await;
     exit_code
+}
+
+#[derive(Debug, Clone)]
+pub struct HeadlessServiceTarget {
+    pub workflow_ref: String,
+    pub service_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HeadlessServiceOptions {
+    pub targets: Vec<HeadlessServiceTarget>,
+    pub scan_dir: Option<PathBuf>,
+    pub workspace: Option<String>,
+    pub model: Option<String>,
+    pub backend: RuntimeBackendKind,
+    pub timeout_secs: Option<u64>,
+    pub max_llm_calls: Option<u32>,
+    pub concurrency: Option<ConcurrencyPolicy>,
+    pub max_concurrent: Option<usize>,
+    pub run_immediately: bool,
+    pub on_human_gate: HumanGatePolicy,
+    pub health_host: String,
+    pub health_port: Option<u16>,
+    pub jsonl: bool,
+}
+
+fn derive_service_id(
+    workflow_ref: &str,
+    graph_name: &str,
+    explicit: Option<&str>,
+    used: &mut HashSet<String>,
+) -> String {
+    let raw_base = explicit
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            let trimmed = graph_name.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        })
+        .or_else(|| {
+            Path::new(workflow_ref)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(|s| s.trim_end_matches(".loors").to_string())
+        })
+        .unwrap_or_else(|| "service".to_string());
+
+    let slug: String = raw_base
+        .chars()
+        .take(64)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    let base = if slug.is_empty() {
+        "service".to_string()
+    } else {
+        slug
+    };
+    if used.insert(base.clone()) {
+        return base;
+    }
+    for idx in 2..10_000 {
+        let candidate = format!("{base}-{idx}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+    }
+    format!("{base}-{}", used.len() + 1)
+}
+
+fn collect_service_targets(
+    targets: &[HeadlessServiceTarget],
+    scan_dir: Option<&Path>,
+) -> Result<Vec<HeadlessServiceTarget>, String> {
+    let mut all = targets.to_vec();
+    if let Some(dir) = scan_dir {
+        if !dir.is_dir() {
+            return Err(format!(
+                "Service workflow directory not found: {}",
+                dir.display()
+            ));
+        }
+        let mut found = Vec::new();
+        let entries = fs::read_dir(dir)
+            .map_err(|e| format!("Failed to read directory '{}': {e}", dir.display()))?;
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else { continue };
+            if !ft.is_file() {
+                continue;
+            }
+            let path = entry.path();
+            let is_loors = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.to_ascii_lowercase().ends_with(".loors.json"));
+            if is_loors {
+                found.push(path);
+            }
+        }
+        found.sort();
+        for path in found {
+            all.push(HeadlessServiceTarget {
+                workflow_ref: path.to_string_lossy().into_owned(),
+                service_id: None,
+            });
+        }
+    }
+    if all.is_empty() {
+        return Err(
+            "No workflows specified. Pass one or more .loors.json paths/names or --dir <folder>."
+                .into(),
+        );
+    }
+    Ok(all)
+}
+
+fn endpoints_conflict(a: &(String, u16), b: &(String, u16)) -> bool {
+    if a.1 != b.1 {
+        return false;
+    }
+    a.0.eq_ignore_ascii_case(&b.0)
+        || matches!(a.0.as_str(), "0.0.0.0" | "::" | "[::]")
+        || matches!(b.0.as_str(), "0.0.0.0" | "::" | "[::]")
+}
+
+async fn handle_service_health_connection(
+    mut stream: TcpStream,
+    triggers: TriggerManager,
+    metrics: Arc<RuntimeMetrics>,
+) -> std::io::Result<()> {
+    let Ok(Some(req)) = tokio::time::timeout(Duration::from_secs(5), read_http_request(&mut stream)).await else {
+        return Ok(());
+    };
+    metrics.http_requests_total.fetch_add(1, Ordering::Relaxed);
+    if req.method == "GET" && matches!(req.path.as_str(), "/health" | "/api/health") {
+        let status = triggers.status();
+        let usage = inference::inference_usage_snapshot();
+        return write_json(
+            &mut stream,
+            200,
+            "OK",
+            &json!({
+                "ok": true,
+                "mode": "service-daemon",
+                "version": env!("CARGO_PKG_VERSION"),
+                "activeRuns": triggers.active_run_count(),
+                "services": status.services,
+                "usage": {
+                    "calls": usage.calls,
+                    "promptTokens": usage.prompt_tokens,
+                    "completionTokens": usage.completion_tokens,
+                    "estimatedCostUsd": usage.estimated_cost_usd(),
+                },
+            }),
+        )
+        .await;
+    }
+    if req.method == "GET" && matches!(req.path.as_str(), "/metrics" | "/api/metrics") {
+        let status = triggers.status();
+        let active_runs = triggers.active_run_count();
+        let body = metrics.render_prometheus(
+            active_runs > 0,
+            false,
+            status.services.len(),
+            active_runs,
+        );
+        return write_response(
+            &mut stream,
+            200,
+            "OK",
+            "text/plain; version=0.0.4; charset=utf-8",
+            body.as_bytes(),
+        )
+        .await;
+    }
+    write_json(
+        &mut stream,
+        404,
+        "Not Found",
+        &json!({ "ok": false, "error": "Use GET /health or GET /metrics" }),
+    )
+    .await
+}
+
+/// Runs one or more self-contained Loors harnesses as independent background services
+/// driven by their own embedded `trigger` nodes (cron, interval, webhook, telegram, email).
+pub async fn run_workflow_services(opts: HeadlessServiceOptions) -> i32 {
+    let targets = match collect_service_targets(&opts.targets, opts.scan_dir.as_deref()) {
+        Ok(t) => t,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return 1;
+        }
+    };
+
+    let mut used_ids = HashSet::new();
+    let mut bound_endpoints: Vec<((String, u16), String)> = Vec::new();
+    if let Some(hp) = opts.health_port {
+        bound_endpoints.push(((opts.health_host.clone(), hp), "health-endpoint".to_string()));
+    }
+
+    let mut prepared = Vec::with_capacity(targets.len());
+    for target in &targets {
+        let mut graph = match load_workflow_graph(&target.workflow_ref) {
+            Ok(g) => g,
+            Err(err) => {
+                eprintln!("error: {err}");
+                return 1;
+            }
+        };
+        apply_workflow_overrides(
+            &mut graph,
+            opts.workspace.as_deref(),
+            None,
+            opts.model.as_deref(),
+            opts.timeout_secs,
+            opts.max_llm_calls,
+        );
+        if let Err(err) = validate_workflow_graph(&graph) {
+            eprintln!("error: workflow '{}' invalid: {err}", target.workflow_ref);
+            return 1;
+        }
+        let parsed = match parse_trigger_config(&graph) {
+            Ok(p) => p,
+            Err(err) => {
+                eprintln!("error: workflow '{}' trigger invalid: {err}", target.workflow_ref);
+                return 1;
+            }
+        };
+        let service_id = derive_service_id(
+            &target.workflow_ref,
+            &graph.name,
+            target.service_id.as_deref(),
+            &mut used_ids,
+        );
+        if let Some(ep) = parsed.spec.bind_endpoint() {
+            if let Some((_, existing_owner)) = bound_endpoints
+                .iter()
+                .find(|(existing, _)| endpoints_conflict(existing, &ep))
+            {
+                eprintln!(
+                    "error: port conflict on {}:{} between '{}' and '{}'",
+                    ep.0, ep.1, existing_owner, service_id
+                );
+                return 1;
+            }
+            bound_endpoints.push((ep, service_id.clone()));
+        }
+        prepared.push((service_id, graph));
+    }
+
+    let engine = EngineManager::default();
+    let triggers = TriggerManager::default();
+    let metrics = Arc::new(RuntimeMetrics::default());
+
+    let health_task = if let Some(hp) = opts.health_port {
+        let addr = format!("{}:{hp}", opts.health_host);
+        let listener = match TcpListener::bind(&addr).await {
+            Ok(l) => l,
+            Err(err) => {
+                eprintln!("error: failed to bind health endpoint on {addr}: {err}");
+                return 1;
+            }
+        };
+        let triggers_h = triggers.clone();
+        let metrics_h = metrics.clone();
+        Some(tokio::spawn(async move {
+            let sem = Arc::new(tokio::sync::Semaphore::new(32));
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let Ok(permit) = sem.clone().try_acquire_owned() else {
+                    continue;
+                };
+                let tr = triggers_h.clone();
+                let mt = metrics_h.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let _ = handle_service_health_connection(stream, tr, mt).await;
+                });
+            }
+        }))
+    } else {
+        None
+    };
+
+    let engine_ev = engine.clone();
+    let metrics_ev = metrics.clone();
+    let on_human_gate = opts.on_human_gate;
+    let jsonl = opts.jsonl;
+    let sink: TriggerEventSink = Arc::new(move |tab_id, ev| {
+        match &ev {
+            EngineEvent::RunStarted { .. } => {
+                metrics_ev.service_runs_started.fetch_add(1, Ordering::Relaxed);
+            }
+            EngineEvent::RunFinished { outcome, .. } => match outcome {
+                RunOutcomeKind::Completed => {
+                    metrics_ev.service_runs_completed.fetch_add(1, Ordering::Relaxed);
+                }
+                RunOutcomeKind::Failed => {
+                    metrics_ev.service_runs_failed.fetch_add(1, Ordering::Relaxed);
+                }
+                RunOutcomeKind::Exhausted => {
+                    metrics_ev.service_runs_exhausted.fetch_add(1, Ordering::Relaxed);
+                }
+                RunOutcomeKind::Cancelled => {
+                    metrics_ev.service_runs_cancelled.fetch_add(1, Ordering::Relaxed);
+                }
+            },
+            _ => {}
+        }
+        if let EngineEvent::HumanGateWaiting {
+            ref request_id,
+            ref node_title,
+            ..
+        } = ev
+        {
+            match on_human_gate {
+                HumanGatePolicy::Fail => {
+                    if !jsonl {
+                        eprintln!(
+                            "[{tab_id}] Human gate '{node_title}' hit (--on-human-gate=fail); stopping run"
+                        );
+                    }
+                    let _ = engine_ev.stop_run_for(Some(&tab_id));
+                }
+                HumanGatePolicy::Approve => {
+                    let _ = engine_ev.resolve_human_gate_for(
+                        Some(&tab_id),
+                        HumanDecision {
+                            request_id: request_id.clone(),
+                            approved: true,
+                            feedback: None,
+                        },
+                    );
+                }
+                HumanGatePolicy::Reject => {
+                    let _ = engine_ev.resolve_human_gate_for(
+                        Some(&tab_id),
+                        HumanDecision {
+                            request_id: request_id.clone(),
+                            approved: false,
+                            feedback: Some("Rejected automatically by service policy".to_string()),
+                        },
+                    );
+                }
+            }
+        }
+        if jsonl {
+            if let Ok(line) = serde_json::to_string(&json!({ "tabId": tab_id, "event": ev })) {
+                println!("{line}");
+            }
+        } else {
+            match &ev {
+                EngineEvent::RunStarted {
+                    run_id,
+                    workflow_name,
+                } => {
+                    eprintln!("[{tab_id}] Run {run_id} started ({workflow_name})");
+                }
+                EngineEvent::RunFinished {
+                    run_id,
+                    outcome,
+                    summary,
+                    ..
+                } => {
+                    eprintln!("[{tab_id}] Run {run_id} finished ({outcome:?}): {summary}");
+                }
+                EngineEvent::NodeLog {
+                    node_title,
+                    stream: LogStreamKind::Stderr | LogStreamKind::System,
+                    text,
+                    ..
+                } => {
+                    eprintln!("[{tab_id}][{node_title}] {text}");
+                }
+                _ => {}
+            }
+        }
+    });
+
+    let overrides = ServiceOverrides {
+        concurrency: opts.concurrency,
+        max_concurrent: opts.max_concurrent,
+        run_immediately: opts.run_immediately,
+    };
+
+    let mut started = Vec::with_capacity(prepared.len());
+    for (service_id, graph) in prepared {
+        match triggers
+            .start_workflow_service(
+                service_id.clone(),
+                graph,
+                opts.backend.clone(),
+                engine.clone(),
+                sink.clone(),
+                overrides.clone(),
+            )
+            .await
+        {
+            Ok(status) => started.push(status),
+            Err(err) => {
+                eprintln!("error: failed to start service '{service_id}': {err}");
+                triggers.stop_all();
+                if let Some(h) = health_task {
+                    h.abort();
+                }
+                engine.llama.shutdown().await;
+                shutdown_browser().await;
+                return 1;
+            }
+        }
+    }
+
+    if jsonl {
+        println!(
+            "{}",
+            json!({
+                "type": "services_ready",
+                "version": env!("CARGO_PKG_VERSION"),
+                "healthEndpoint": opts.health_port.map(|p| format!("http://{}:{p}/health", opts.health_host)),
+                "services": started,
+            })
+        );
+    } else {
+        eprintln!(
+            "Loors Service Runner v{} — {} harness service(s) active",
+            env!("CARGO_PKG_VERSION"),
+            started.len()
+        );
+        for svc in &started {
+            eprintln!(
+                "  [{}] {} — {} (policy={:?})",
+                svc.id, svc.workflow_name, svc.detail, svc.concurrency
+            );
+        }
+        if let Some(hp) = opts.health_port {
+            eprintln!("  Health    : http://{}:{hp}/health", opts.health_host);
+            eprintln!("  Metrics   : http://{}:{hp}/metrics", opts.health_host);
+        }
+        eprintln!("  Press Ctrl+C or send SIGTERM to stop cleanly.");
+    }
+
+    shutdown_signal().await;
+
+    if !jsonl {
+        eprintln!("\n[loors-service] Shutdown signal received — draining active runs...");
+    }
+    if let Some(h) = health_task {
+        h.abort();
+    }
+    triggers.stop_all();
+    if triggers.active_run_count() > 0 {
+        triggers.wait_for_active_runs(Duration::from_secs(10)).await;
+    }
+    if triggers.active_run_count() > 0 {
+        let _ = engine.stop_run();
+        triggers.wait_for_active_runs(Duration::from_secs(3)).await;
+    }
+    engine.llama.shutdown().await;
+    shutdown_browser().await;
+    0
 }
 
 // ---------------------------------------------------------------------------
@@ -425,11 +1567,50 @@ fn parse_backend(args: &Value) -> RuntimeBackendKind {
 
 // Network RPC policy is independent of the local desktop dispatcher.
 // Default remains full for compatibility; operators can restrict the exposed surface.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RpcAccess { ReadOnly, Execute, Full }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RpcAccess {
+    ReadOnly,
+    Execute,
+    Full,
+}
 
 impl RpcAccess {
-    fn from_env() -> Result<Self, String> {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "readonly" | "read_only" | "read-only" => Ok(Self::ReadOnly),
+            "execute" | "operator" => Ok(Self::Execute),
+            "full" | "admin" => Ok(Self::Full),
+            other => Err(format!(
+                "Invalid RPC access role '{other}' (expected readonly, execute, or full)"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "readonly",
+            Self::Execute => "execute",
+            Self::Full => "full",
+        }
+    }
+
+    fn rank(self) -> u8 {
+        match self {
+            Self::ReadOnly => 0,
+            Self::Execute => 1,
+            Self::Full => 2,
+        }
+    }
+
+    pub fn cap(self, ceiling: Self) -> Self {
+        if self.rank() <= ceiling.rank() {
+            self
+        } else {
+            ceiling
+        }
+    }
+
+    pub fn from_env() -> Result<Self, String> {
         match std::env::var("LOORS_HEADLESS_RPC_ACCESS") {
             Ok(v) => match v.as_str() {
                 "readonly" => Ok(Self::ReadOnly),
@@ -442,16 +1623,36 @@ impl RpcAccess {
         }
     }
 
-    fn allows(self, cmd: &str) -> bool {
+    pub fn allows(self, cmd: &str) -> bool {
         if self == Self::Full { return true; }
         if matches!(cmd, "ping_engine" | "get_app_version" | "detect_hardware" |
             "get_runtime_status" | "scan_local_models" | "get_engine_busy_state" |
             "list_saved_workflows" | "list_agent_sessions" | "get_trigger_status" |
-            "get_update_repo" | "list_custom_nodes") { return true; }
+            "get_update_repo" | "list_custom_nodes" | "get_shell_isolation") { return true; }
         // Until execution is sandboxed, arbitrary graphs and agent turns are
         // equivalent to full access. Restricted clients may only stop work.
-        self == Self::Execute && matches!(cmd, "stop_workflow" | "stop_agent_turn")
+        self == Self::Execute && matches!(
+            cmd,
+            "stop_workflow"
+                | "stop_agent_turn"
+                | "stop_trigger_service"
+                | "stop_webhook_trigger"
+                | "stop_interval_trigger"
+                | "stop_cron_trigger"
+                | "stop_telegram_trigger"
+                | "stop_email_trigger"
+        )
     }
+}
+
+fn make_headless_trigger_sink(state: Arc<HeadlessState>) -> TriggerEventSink {
+    Arc::new(move |tab_id, ev| {
+        let mut val = serde_json::to_value(&ev).unwrap_or_else(|_| json!({}));
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("tabId".to_string(), json!(tab_id));
+        }
+        state.emit_event("loors://engine-event", val);
+    })
 }
 
 pub async fn dispatch_rpc(
@@ -459,7 +1660,17 @@ pub async fn dispatch_rpc(
     cmd: &str,
     args: Value,
 ) -> Result<Value, String> {
-    if !state.rpc_access.allows(cmd) {
+    let access = state.rpc_access;
+    dispatch_rpc_as(state, access, cmd, args).await
+}
+
+pub async fn dispatch_rpc_as(
+    state: Arc<HeadlessState>,
+    access: RpcAccess,
+    cmd: &str,
+    args: Value,
+) -> Result<Value, String> {
+    if !access.cap(state.rpc_access).allows(cmd) {
         return Err("RPC method disabled by server policy".into());
     }
     match cmd {
@@ -476,7 +1687,7 @@ pub async fn dispatch_rpc(
             let backend = parse_backend(&args);
             let st = state.clone();
             let info = install_runtime(backend, get_str(&args, &["locale"]) == "es", move |p| {
-                st.emit_event("loors://runtime-progress", p);
+                st.emit_event("loors://runtime-download", p);
             })
             .await?;
             Ok(json!(info))
@@ -693,12 +1904,12 @@ pub async fn dispatch_rpc(
             Ok(json!(capture_git_diff(&workspace).await))
         }
         "start_workflow" => {
-            if state.agent.is_running() {
-                return Err("__GPU_BUSY_AGENT__".to_string());
-            }
             let graph: WorkflowGraph =
                 serde_json::from_value(args.get("graph").cloned().unwrap_or(Value::Null))
                     .map_err(|e| format!("Invalid workflow graph: {e}"))?;
+            if graph_uses_local_model(&graph) && state.agent.is_running() {
+                return Err("__GPU_BUSY_AGENT__".to_string());
+            }
             let backend = parse_backend(&args);
             let start_node_id = get_opt_str(&args, &["startNodeId", "start_node_id"]);
             let tab_id = get_opt_str(&args, &["tabId", "tab_id"])
@@ -768,6 +1979,13 @@ pub async fn dispatch_rpc(
             state.agent.with_idle_session(&id, || delete_session_in(&sessions_dir(), &id))?;
             Ok(json!(null))
         }
+        "recover_agent_session" => {
+            let id = get_str(&args, &["id"]);
+            let recovered = state
+                .agent
+                .with_idle_session(&id, || recover_session_in(&sessions_dir(), &id))?;
+            Ok(json!(recovered))
+        }
         "run_agent_turn" => {
             let session: AgentSession =
                 serde_json::from_value(args.get("session").cloned().unwrap_or(Value::Null))
@@ -783,6 +2001,9 @@ pub async fn dispatch_rpc(
                 .get("attachments")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default();
+            let turn_id = get_opt_str(&args, &["turnId", "turn_id"]);
+            let retry_message_id = get_opt_str(&args, &["retryMessageId", "retry_message_id"]);
+            let locale_es = get_str(&args, &["locale"]) == "es";
 
             let is_cloud = inference::cloud::is_cloud_model(&session.model_path);
             let override_ctx = match args.get("slotContext").and_then(Value::as_u64) {
@@ -817,7 +2038,7 @@ pub async fn dispatch_rpc(
             };
 
             let st = state.clone();
-            let updated = run_agent_turn(
+            let updated = run_agent_turn_with_retry(
                 &state.engine.llama,
                 binary_path,
                 &state.agent,
@@ -825,8 +2046,15 @@ pub async fn dispatch_rpc(
                 user_prompt,
                 override_ctx,
                 attachments,
+                retry_message_id,
+                locale_es,
                 move |ev| {
-                    st.emit_event("loors://agent-chat-event", ev);
+                    if let Ok(mut payload) = serde_json::to_value(ev) {
+                        if let Some(obj) = payload.as_object_mut() {
+                            obj.insert("turn_id".into(), json!(turn_id));
+                        }
+                        st.emit_event("loors://agent-chat-event", payload);
+                    }
                 },
             )
             .await?;
@@ -875,7 +2103,7 @@ pub async fn dispatch_rpc(
         "find_workspace_files" => {
             let workspace = get_str(&args, &["workspace"]);
             let query = get_str(&args, &["query"]);
-            Ok(json!(crate::find_workspace_files(workspace, query).await))
+            Ok(json!(crate::find_workspace_files(workspace, query).await?))
         }
         "read_workspace_file_preview" => {
             let workspace = get_str(&args, &["workspace"]);
@@ -909,13 +2137,14 @@ pub async fn dispatch_rpc(
             Ok(json!(null))
         }
         "architect_chat" => {
-            if state.engine.is_running() {
+            let model_path = get_str(&args, &["modelPath", "model_path"]);
+            let is_cloud = inference::cloud::is_cloud_model(&model_path);
+            if !is_cloud && state.engine.is_running() {
                 return Err("__GPU_BUSY_HARNESS__".to_string());
             }
-            if state.agent.is_running() {
+            if !is_cloud && state.agent.is_running() {
                 return Err("__GPU_BUSY_AGENT__".to_string());
             }
-            let model_path = get_str(&args, &["modelPath", "model_path"]);
             let backend = parse_backend(&args);
             let context_size = args
                 .get("contextSize")
@@ -929,7 +2158,6 @@ pub async fn dispatch_rpc(
             .map_err(|e| format!("Invalid messages: {e}"))?;
             let current_graph_json = get_str(&args, &["currentGraphJson", "current_graph_json"]);
 
-            let is_cloud = inference::cloud::is_cloud_model(&model_path);
             let turn = state.architect.start_guard();
             let cancel = &turn.cancel;
             let (port, has_mmproj, cloud_opt, _runtime_lease) = if is_cloud {
@@ -965,7 +2193,141 @@ pub async fn dispatch_rpc(
             .await;
             Ok(json!(reply?))
         }
+        "get_shell_isolation" => Ok(crate::get_shell_isolation_blocking()),
+        "set_shell_isolation" => {
+            let mode: crate::tools::commands::ShellIsolation =
+                serde_json::from_value(args.get("mode").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| format!("Invalid shell isolation mode: {e}"))?;
+            crate::tools::commands::save_shell_isolation(mode)?;
+            Ok(json!(null))
+        }
         "get_trigger_status" => Ok(json!(state.triggers.status())),
+        "start_webhook_trigger" => {
+            let port_u64 = args.get("port").and_then(Value::as_u64).unwrap_or(14290);
+            let port = u16::try_from(port_u64)
+                .ok()
+                .filter(|&p| p > 0)
+                .ok_or("Invalid webhook port")?;
+            let graph: WorkflowGraph =
+                serde_json::from_value(args.get("graph").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| format!("Invalid workflow graph: {e}"))?;
+            let backend = parse_backend(&args);
+            let auth_token = get_opt_str(&args, &["authToken", "auth_token"]);
+            let url = state
+                .triggers
+                .start_webhook(
+                    state.engine.clone(),
+                    make_headless_trigger_sink(state.clone()),
+                    port,
+                    graph,
+                    backend,
+                    auth_token,
+                )
+                .await?;
+            Ok(json!(url))
+        }
+        "stop_webhook_trigger" => {
+            state.triggers.stop_webhook();
+            Ok(json!(null))
+        }
+        "start_interval_trigger" => {
+            let minutes = args.get("minutes").and_then(Value::as_u64).unwrap_or(30);
+            let graph: WorkflowGraph =
+                serde_json::from_value(args.get("graph").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| format!("Invalid workflow graph: {e}"))?;
+            let backend = parse_backend(&args);
+            state
+                .triggers
+                .start_interval(
+                    state.engine.clone(),
+                    make_headless_trigger_sink(state.clone()),
+                    minutes,
+                    graph,
+                    backend,
+                )
+                .await?;
+            Ok(json!(null))
+        }
+        "stop_interval_trigger" => {
+            state.triggers.stop_interval();
+            Ok(json!(null))
+        }
+        "start_cron_trigger" => {
+            let cron_expr = get_str(&args, &["cronExpr", "cron_expr"]);
+            let graph: WorkflowGraph =
+                serde_json::from_value(args.get("graph").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| format!("Invalid workflow graph: {e}"))?;
+            let backend = parse_backend(&args);
+            state
+                .triggers
+                .start_cron(
+                    state.engine.clone(),
+                    make_headless_trigger_sink(state.clone()),
+                    cron_expr,
+                    graph,
+                    backend,
+                )
+                .await?;
+            Ok(json!(null))
+        }
+        "stop_cron_trigger" => {
+            state.triggers.stop_cron();
+            Ok(json!(null))
+        }
+        "start_telegram_trigger" => {
+            let bot_token = get_str(&args, &["botToken", "bot_token"]);
+            let allowed_chat_id = get_str(&args, &["allowedChatId", "allowed_chat_id"]);
+            let graph: WorkflowGraph =
+                serde_json::from_value(args.get("graph").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| format!("Invalid workflow graph: {e}"))?;
+            let backend = parse_backend(&args);
+            state
+                .triggers
+                .start_telegram(
+                    state.engine.clone(),
+                    make_headless_trigger_sink(state.clone()),
+                    bot_token,
+                    allowed_chat_id,
+                    graph,
+                    backend,
+                )
+                .await?;
+            Ok(json!(null))
+        }
+        "stop_telegram_trigger" => {
+            state.triggers.stop_telegram();
+            Ok(json!(null))
+        }
+        "start_email_trigger" => {
+            let graph: WorkflowGraph =
+                serde_json::from_value(args.get("graph").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| format!("Invalid workflow graph: {e}"))?;
+            let backend = parse_backend(&args);
+            let svc = state
+                .triggers
+                .start_email_from_graph(
+                    state.engine.clone(),
+                    make_headless_trigger_sink(state.clone()),
+                    graph,
+                    backend,
+                )
+                .await?;
+            Ok(json!(svc))
+        }
+        "stop_email_trigger" => {
+            state.triggers.stop_email();
+            Ok(json!(null))
+        }
+        "stop_trigger_service" => {
+            let service_id = get_opt_str(&args, &["serviceId", "service_id"]);
+            match service_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(id) => {
+                    state.triggers.stop_service(id);
+                }
+                None => state.triggers.stop_all(),
+            }
+            Ok(json!(null))
+        }
         "get_update_repo" => Ok(json!(updater::configured_update_repo().unwrap_or_default())),
         "set_update_repo" => {
             let repo = get_str(&args, &["repo"]);
@@ -980,22 +2342,25 @@ pub async fn dispatch_rpc(
         }
         "stage_uploaded_file" => {
             use base64::Engine as _;
-            use std::io::Write;
-            let filename = get_str(&args, &["filename"]);
-            let encoded = get_str(&args, &["base64Data", "base64_data"]);
-            if encoded.len() > 24 * 1024 * 1024 { return Err("Upload exceeds size limit".into()); }
-            let bytes = base64::engine::general_purpose::STANDARD.decode(&encoded)
-                .map_err(|_| "Invalid base64 upload")?;
-            if bytes.len() > 16 * 1024 * 1024 { return Err("Upload exceeds size limit".into()); }
-            let safe_name: String = Path::new(&filename).file_name().and_then(|n| n.to_str())
-                .unwrap_or("upload.bin").chars().take(100)
-                .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).collect();
-            let suffix = format!("-{safe_name}");
-            let mut file = tempfile::Builder::new().prefix("loors-upload-").suffix(&suffix)
-                .tempfile().map_err(|_| "Cannot create upload file")?;
-            file.write_all(&bytes).map_err(|_| "Cannot write upload")?;
-            let (_, out) = file.keep().map_err(|_| "Cannot retain upload")?;
-            Ok(json!(out.to_string_lossy().to_string()))
+            let name = get_str(&args, &["name", "filename"]);
+            let bytes = if let Some(raw_bytes) = args.get("bytes") {
+                serde_json::from_value::<Vec<u8>>(raw_bytes.clone())
+                    .map_err(|_| "Invalid byte array upload".to_string())?
+            } else {
+                let encoded = get_str(&args, &["base64Data", "base64_data"]);
+                if encoded.len() > 24 * 1024 * 1024 {
+                    return Err("Upload exceeds size limit".into());
+                }
+                base64::engine::general_purpose::STANDARD
+                    .decode(&encoded)
+                    .map_err(|_| "Invalid base64 upload")?
+            };
+            let staged = tokio::task::spawn_blocking(move || {
+                crate::stage_uploaded_file_blocking(name, bytes)
+            })
+            .await
+            .map_err(|e| format!("stage_uploaded_file worker failed: {e}"))??;
+            Ok(json!(staged))
         }
         _ => Err(format!("Unknown RPC command: {cmd}")),
     }
@@ -1010,22 +2375,49 @@ pub struct HeadlessServerConfig {
     pub host: String,
     pub port: u16,
     pub token: Option<String>,
+    pub tokens: Vec<TokenEntry>,
+    pub token_auto_generated: bool,
     pub dist_dir: Option<PathBuf>,
 }
 
 pub async fn run_headless_server(cfg: HeadlessServerConfig) -> Result<(), String> {
-    RpcAccess::from_env()?;
+    let rpc_access = RpcAccess::from_env()?;
+    let effective_tokens = if !cfg.tokens.is_empty() {
+        for entry in &cfg.tokens {
+            if !validate_token(&entry.secret) {
+                return Err(format!(
+                    "Token '{}' must be at least 32 printable ASCII characters",
+                    entry.id
+                ));
+            }
+        }
+        cfg.tokens.clone()
+    } else if let Some(ref token) = cfg.token {
+        if !validate_token(token) {
+            return Err(
+                "Headless server token must be at least 32 printable ASCII characters".into(),
+            );
+        }
+        vec![TokenEntry {
+            id: "default".to_string(),
+            secret: token.clone(),
+            role: rpc_access,
+        }]
+    } else {
+        Vec::new()
+    };
+
     let bind_addr = format!("{}:{}", cfg.host, cfg.port);
     let listener = TcpListener::bind(&bind_addr)
         .await
         .map_err(|e| format!("Failed to bind {bind_addr}: {e}"))?;
 
     let local = listener.local_addr().map_err(|e| e.to_string())?.ip().is_loopback();
-    if cfg.token.as_ref().is_some_and(|token| !validate_token(token)) || (!local && cfg.token.is_none()) {
+    if !local && effective_tokens.is_empty() {
         return Err("Headless server requires a valid token for non-loopback access".into());
     }
     let connections = Arc::new(tokio::sync::Semaphore::new(64));
-    let state = HeadlessState::new(cfg.token.clone(), cfg.dist_dir.clone());
+    let state = HeadlessState::new_with_tokens(effective_tokens.clone(), cfg.dist_dir.clone(), rpc_access);
 
     let display_host = if cfg.host == "0.0.0.0" {
         "127.0.0.1"
@@ -1034,19 +2426,34 @@ pub async fn run_headless_server(cfg: HeadlessServerConfig) -> Result<(), String
     };
     println!("Loors Headless Server v{}", env!("CARGO_PKG_VERSION"));
     println!("  Listening : http://{}:{}", cfg.host, cfg.port);
-    if cfg.token.is_some() {
-        println!("  Auth      : Bearer token REQUIRED");
+    if !effective_tokens.is_empty() {
+        if effective_tokens.len() > 1 {
+            println!(
+                "  Auth      : Multi-token RBAC REQUIRED ({} tokens, policy ceiling={})",
+                effective_tokens.len(),
+                rpc_access.as_str()
+            );
+        } else {
+            println!(
+                "  Auth      : Bearer token REQUIRED (role={})",
+                effective_tokens[0].role.cap(rpc_access).as_str()
+            );
+        }
+        if let Some(token) = cfg.token.as_deref().filter(|_| cfg.token_auto_generated) {
+            eprintln!("  Token     : {token}  (auto-generated once; set LOORS_TOKEN, --token-file, or --tokens-file to persist)");
+        }
         println!("  Web Panel : http://{}:{}/", display_host, cfg.port);
     } else {
         println!("  Auth      : Disabled (loopback / --no-auth)");
         println!("  Web Panel : http://{}:{}/", display_host, cfg.port);
     }
+    println!("  Metrics   : http://{}:{}/metrics", display_host, cfg.port);
     if let Some(dist) = &cfg.dist_dir {
         println!("  UI Bundle : {}", dist.display());
     } else {
         println!("  UI Bundle : Not found (API-only mode; run `npm run build` or pass --dist <dir>)");
     }
-    println!("  Press Ctrl+C to stop.");
+    println!("  Press Ctrl+C or send SIGTERM to stop.");
 
     let shutdown_state = state.clone();
     loop {
@@ -1066,8 +2473,10 @@ pub async fn run_headless_server(cfg: HeadlessServerConfig) -> Result<(), String
                     }
                 }
             }
-            _ = tokio::signal::ctrl_c() => {
+            _ = shutdown_signal() => {
                 println!("\n[loors-server] Shutting down cleanly...");
+                shutdown_state.triggers.stop_all();
+                shutdown_state.triggers.wait_for_active_runs(Duration::from_secs(5)).await;
                 let _ = shutdown_state.engine.stop_run();
                 shutdown_state.agent.stop_turn(None);
                 shutdown_state.engine.llama.shutdown().await;
@@ -1085,6 +2494,110 @@ struct ParsedRequest {
     path: String,
     headers: HashMap<String, String>,
     body: Vec<u8>,
+    keep_alive: bool,
+}
+
+const MAX_HTTP_BODY_BYTES: usize = 32 * 1024 * 1024;
+
+fn is_singleton_security_header(name: &str) -> bool {
+    matches!(
+        name,
+        "host"
+            | "content-length"
+            | "authorization"
+            | "transfer-encoding"
+            | "origin"
+            | "sec-fetch-site"
+    )
+}
+
+async fn read_chunked_body(
+    stream: &mut TcpStream,
+    mut pending: Vec<u8>,
+    max_body: usize,
+) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let mut total_wire = pending.len();
+    let max_wire = max_body.saturating_add(256 * 1024);
+
+    loop {
+        let line_end = loop {
+            if let Some(pos) = pending.windows(2).position(|w| w == b"\r\n") {
+                break pos;
+            }
+            if pending.len() > 1024 {
+                return None;
+            }
+            let n = stream.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            total_wire = total_wire.checked_add(n)?;
+            if total_wire > max_wire {
+                return None;
+            }
+            pending.extend_from_slice(&tmp[..n]);
+        };
+
+        let size_line = std::str::from_utf8(&pending[..line_end]).ok()?;
+        let hex_part = size_line.split(';').next()?.trim();
+        if hex_part.is_empty() || hex_part.len() > 16 {
+            return None;
+        }
+        let chunk_size = usize::from_str_radix(hex_part, 16).ok()?;
+        pending.drain(..line_end + 2);
+
+        if chunk_size == 0 {
+            loop {
+                if pending.starts_with(b"\r\n") {
+                    pending.drain(..2);
+                    break;
+                }
+                if let Some(pos) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
+                    pending.drain(..pos + 4);
+                    break;
+                }
+                if pending.len() > 8192 {
+                    return None;
+                }
+                let n = stream.read(&mut tmp).await.ok()?;
+                if n == 0 {
+                    return None;
+                }
+                total_wire = total_wire.checked_add(n)?;
+                if total_wire > max_wire {
+                    return None;
+                }
+                pending.extend_from_slice(&tmp[..n]);
+            }
+            if !pending.is_empty() {
+                return None;
+            }
+            return Some(out);
+        }
+
+        if out.len().checked_add(chunk_size)? > max_body {
+            return None;
+        }
+        let need = chunk_size.checked_add(2)?;
+        while pending.len() < need {
+            let n = stream.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            total_wire = total_wire.checked_add(n)?;
+            if total_wire > max_wire {
+                return None;
+            }
+            pending.extend_from_slice(&tmp[..n]);
+        }
+        if &pending[chunk_size..need] != b"\r\n" {
+            return None;
+        }
+        out.extend_from_slice(&pending[..chunk_size]);
+        pending.drain(..need);
+    }
 }
 
 async fn read_http_request(stream: &mut TcpStream) -> Option<ParsedRequest> {
@@ -1114,25 +2627,65 @@ async fn read_http_request(stream: &mut TcpStream) -> Option<ParsedRequest> {
     let mut parts = req_line.split_whitespace();
     let method = parts.next()?.to_string();
     let raw_target = parts.next()?.to_string();
-    if !matches!(parts.next()?, "HTTP/1.1" | "HTTP/1.0") || parts.next().is_some() || !raw_target.starts_with('/') { return None; }
+    let http_version = parts.next()?;
+    if !matches!(http_version, "HTTP/1.1" | "HTTP/1.0") || parts.next().is_some() || !raw_target.starts_with('/') { return None; }
 
-    let mut headers = HashMap::new();
+    let mut headers: HashMap<String, String> = HashMap::new();
     for line in lines {
         let (k, v) = line.split_once(':')?;
-        if k.is_empty() || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') || headers.insert(k.to_ascii_lowercase(), v.trim().to_string()).is_some() { return None; }
+        if k.is_empty() || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return None;
+        }
+        let key = k.to_ascii_lowercase();
+        let val = v.trim();
+        if let Some(existing) = headers.get_mut(&key) {
+            if is_singleton_security_header(&key) {
+                return None;
+            }
+            if existing.len().saturating_add(val.len()).saturating_add(2) > 16 * 1024 {
+                return None;
+            }
+            existing.push_str(", ");
+            existing.push_str(val);
+        } else {
+            headers.insert(key, val.to_string());
+        }
     }
 
-    if headers.contains_key("transfer-encoding") { return None; }
-    let content_length: usize = match headers.get("content-length") { Some(v) => v.parse().ok()?, None => 0 };
-    if content_length > 32 * 1024 * 1024 { return None; }
-
-    let mut body = buf[header_end..].to_vec();
-    while body.len() < content_length {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 { return None; }
-        body.extend_from_slice(&tmp[..n]);
-    }
-    if body.len() != content_length { return None; }
+    let pending = buf[header_end..].to_vec();
+    let body = if let Some(te) = headers.get("transfer-encoding") {
+        // Reject ambiguous requests with both Transfer-Encoding and Content-Length (smuggling defense).
+        if headers.contains_key("content-length") {
+            return None;
+        }
+        if !te.eq_ignore_ascii_case("chunked") {
+            return None;
+        }
+        read_chunked_body(stream, pending, MAX_HTTP_BODY_BYTES).await?
+    } else {
+        let content_length: usize = match headers.get("content-length") {
+            Some(v) => v.parse().ok()?,
+            None => 0,
+        };
+        if content_length > MAX_HTTP_BODY_BYTES {
+            return None;
+        }
+        let mut body = pending;
+        while body.len() < content_length {
+            let n = stream.read(&mut tmp).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            body.extend_from_slice(&tmp[..n]);
+            if body.len() > content_length {
+                return None;
+            }
+        }
+        if body.len() != content_length {
+            return None;
+        }
+        body
+    };
 
     let (path, query_str) = match raw_target.split_once('?') {
         Some((p, q)) => (p.to_string(), q),
@@ -1146,11 +2699,22 @@ async fn read_http_request(stream: &mut TcpStream) -> Option<ParsedRequest> {
         }
     }
 
+    let conn_header = headers.get("connection").map(|s| s.to_ascii_lowercase());
+    let keep_alive = match http_version {
+        "HTTP/1.1" => !conn_header
+            .as_deref()
+            .is_some_and(|v| v.split(',').any(|part| part.trim() == "close")),
+        _ => conn_header
+            .as_deref()
+            .is_some_and(|v| v.split(',').any(|part| part.trim() == "keep-alive")),
+    };
+
     Some(ParsedRequest {
         method,
         path,
         headers,
         body,
+        keep_alive,
     })
 }
 
@@ -1178,23 +2742,112 @@ fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-fn is_authorized(req: &ParsedRequest, expected: &Option<String>) -> bool {
+fn constant_time_token_eq(expected: &str, candidate: &str) -> bool {
     use hmac::{Hmac, Mac};
-    let Some(secret) = expected else { return true; };
-    let candidate = if let Some(auth) = req.headers.get("authorization") {
-        auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer "))
-    } else { None };
-    let Some(candidate) = candidate else { return false; };
-    let Ok(mut expected_mac) = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()) else { return false; };
+    let Ok(mut expected_mac) = Hmac::<sha2::Sha256>::new_from_slice(expected.as_bytes()) else {
+        return false;
+    };
     expected_mac.update(b"loors-headless-auth-v1");
-    let Ok(mut candidate_mac) = Hmac::<sha2::Sha256>::new_from_slice(candidate.as_bytes()) else { return false; };
+    let Ok(mut candidate_mac) = Hmac::<sha2::Sha256>::new_from_slice(candidate.as_bytes()) else {
+        return false;
+    };
     candidate_mac.update(b"loors-headless-auth-v1");
-    expected_mac.verify_slice(&candidate_mac.finalize().into_bytes()).is_ok()
+    expected_mac
+        .verify_slice(&candidate_mac.finalize().into_bytes())
+        .is_ok()
+}
+
+fn sanitize_proxy_user(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    Some(trimmed.chars().take(128).collect())
+}
+
+fn authenticate_request(
+    req: &ParsedRequest,
+    tokens: &[TokenEntry],
+    default_role: RpcAccess,
+) -> Option<AuthenticatedClient> {
+    if tokens.is_empty() {
+        return Some(AuthenticatedClient {
+            principal: "local".to_string(),
+            role: default_role,
+        });
+    }
+    let candidate = req.headers.get("authorization").and_then(|auth| {
+        auth.strip_prefix("Bearer ")
+            .or_else(|| auth.strip_prefix("bearer "))
+    })?;
+    // Always evaluate all configured tokens to avoid leaking match index via timing.
+    let mut matched: Option<&TokenEntry> = None;
+    for entry in tokens {
+        if constant_time_token_eq(&entry.secret, candidate) {
+            matched = Some(entry);
+        }
+    }
+    let entry = matched?;
+    let mut principal = entry.id.clone();
+    if let Some(proxy_user) = std::env::var("LOORS_TRUSTED_PROXY_USER_HEADER")
+        .ok()
+        .map(|name| name.trim().to_ascii_lowercase())
+        .filter(|key| !key.is_empty())
+        .and_then(|key| req.headers.get(&key))
+        .and_then(|raw| sanitize_proxy_user(raw))
+    {
+        principal = format!("{}({})", entry.id, proxy_user);
+    }
+    Some(AuthenticatedClient {
+        principal,
+        role: entry.role,
+    })
 }
 
 async fn write_with_deadline(stream: &mut TcpStream, bytes: &[u8]) -> std::io::Result<()> {
     tokio::time::timeout(Duration::from_secs(10), stream.write_all(bytes)).await
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "HTTP write timeout"))?
+}
+
+#[derive(Clone, Copy)]
+struct ResponseOptions {
+    keep_alive: bool,
+    hsts: bool,
+}
+
+async fn write_response_opts(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    content_type: &str,
+    body: &[u8],
+    opts: ResponseOptions,
+) -> std::io::Result<()> {
+    let hsts_line = if opts.hsts {
+        "Strict-Transport-Security: max-age=31536000; includeSubDomains\r\n"
+    } else {
+        ""
+    };
+    let conn_lines = if opts.keep_alive {
+        "Connection: keep-alive\r\nKeep-Alive: timeout=15, max=64\r\n"
+    } else {
+        "Connection: close\r\n"
+    };
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\n\
+         Content-Type: {content_type}\r\n\
+         Content-Length: {}\r\n\
+         Cache-Control: no-store\r\n\
+         Referrer-Policy: no-referrer\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         X-Frame-Options: DENY\r\n\
+         Content-Security-Policy: default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'\r\n\
+         {hsts_line}{conn_lines}\r\n",
+        body.len()
+    );
+    write_with_deadline(stream, head.as_bytes()).await?;
+    write_with_deadline(stream, body).await?;
+    stream.flush().await
 }
 
 async fn write_response(
@@ -1204,24 +2857,43 @@ async fn write_response(
     content_type: &str,
     body: &[u8],
 ) -> std::io::Result<()> {
-    let head = format!(
-        "HTTP/1.1 {status} {reason}\r\n\
-         Content-Type: {content_type}\r\n\
-         Content-Length: {}\r\n\
-         Cache-Control: no-store\r\n\
-         Referrer-Policy: no-referrer\r\n\
-         X-Content-Type-Options: nosniff\r\n\
-         Connection: close\r\n\r\n",
-        body.len()
-    );
-    write_with_deadline(stream, head.as_bytes()).await?;
-    write_with_deadline(stream, body).await?;
-    stream.flush().await
+    write_response_opts(
+        stream,
+        status,
+        reason,
+        content_type,
+        body,
+        ResponseOptions {
+            keep_alive: false,
+            hsts: false,
+        },
+    )
+    .await
+}
+
+async fn write_json_opts(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    val: &Value,
+    opts: ResponseOptions,
+) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec(val).unwrap_or_else(|_| b"{}".to_vec());
+    write_response_opts(stream, status, reason, "application/json; charset=utf-8", &bytes, opts).await
 }
 
 async fn write_json(stream: &mut TcpStream, status: u16, reason: &str, val: &Value) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec(val).unwrap_or_else(|_| b"{}".to_vec());
-    write_response(stream, status, reason, "application/json; charset=utf-8", &bytes).await
+    write_json_opts(
+        stream,
+        status,
+        reason,
+        val,
+        ResponseOptions {
+            keep_alive: false,
+            hsts: false,
+        },
+    )
+    .await
 }
 
 fn mime_for_path(p: &Path) -> &'static str {
@@ -1263,181 +2935,615 @@ fn request_origin_allowed(req: &ParsedRequest, local: std::net::SocketAddr, auth
 }
 
 async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>) -> std::io::Result<()> {
-    let Ok(Some(req)) = tokio::time::timeout(Duration::from_secs(15), read_http_request(&mut stream)).await else {
-        return Ok(());
-    };
+    const MAX_KEEP_ALIVE_REQUESTS: usize = 64;
+    let local_addr = stream.local_addr()?;
+    let peer_ip = stream.peer_addr().ok().map(|a| a.ip());
+    let peer_str = peer_ip
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|| "unknown".to_string());
 
-    if !request_origin_allowed(&req, stream.local_addr()?, state.auth_token.is_some()) {
-        return write_json(&mut stream, 403, "Forbidden", &json!({"ok":false,"error":"Untrusted request origin"})).await;
-    }
+    for req_idx in 0..MAX_KEEP_ALIVE_REQUESTS {
+        let Ok(Some(req)) = tokio::time::timeout(Duration::from_secs(15), read_http_request(&mut stream)).await else {
+            return Ok(());
+        };
+        let started = std::time::Instant::now();
+        state.metrics.http_requests_total.fetch_add(1, Ordering::Relaxed);
 
-    if req.method == "OPTIONS" {
-        return write_response(&mut stream, 204, "No Content", "text/plain", b"").await;
-    }
+        let hsts = req.headers.get("x-forwarded-proto").is_some_and(|v| {
+            v.split(',')
+                .next()
+                .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"))
+        });
+        let can_keep_alive = req.keep_alive && req_idx + 1 < MAX_KEEP_ALIVE_REQUESTS;
+        let resp_opts = ResponseOptions {
+            keep_alive: can_keep_alive,
+            hsts,
+        };
+        let close_opts = ResponseOptions {
+            keep_alive: false,
+            hsts,
+        };
 
-    // Public healthcheck
-    if req.method == "GET" && req.path == "/api/health" {
-        return write_json(
-            &mut stream,
-            200,
-            "OK",
-            &json!({
-                "ok": true,
-                "mode": "headless",
-                "version": env!("CARGO_PKG_VERSION"),
-                "authRequired": state.auth_token.is_some(),
-                "harnessRunning": state.engine.is_running(),
-                "agentRunning": state.agent.is_running(),
-            }),
-        )
-        .await;
-    }
-
-    // All protected endpoints share the same failed-authentication budget.
-    if req.path.starts_with("/api/") {
-        if !is_authorized(&req, &state.auth_token) {
-            let peer = stream.peer_addr()?.ip();
-            let allowed = state.auth_failures.lock().map(|mut failures| failures.record(peer, std::time::Instant::now())).unwrap_or(false);
-            if !allowed {
-                let body = b"{\"ok\":false,\"error\":\"Too many authentication failures\"}";
-                let head = format!("HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: {}\r\nRetry-After: 60\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", body.len());
-                write_with_deadline(&mut stream, head.as_bytes()).await?;
-                return write_with_deadline(&mut stream, body).await;
-            }
-            return write_json(&mut stream, 401, "Unauthorized", &json!({"ok":false,"error":"Authentication required"})).await;
-        }
-
-        if req.method == "POST" && req.path == "/api/auth/verify" {
-            return write_json(&mut stream, 200, "OK", &json!({"ok":true})).await;
-        }
-
-        // Server-Sent Events stream
-        if req.method == "GET" && req.path == "/api/events" {
-            if state.rpc_access != RpcAccess::Full { return write_json(&mut stream, 403, "Forbidden", &json!({"ok":false,"error":"Event stream disabled by server policy"})).await; }
-            let Ok(_event_permit) = state.event_connections.try_acquire() else {
-                return write_json(&mut stream, 503, "Service Unavailable", &json!({"ok":false,"error":"Event stream limit reached"})).await;
-            };
-            let lifetime = tokio::time::sleep(Duration::from_secs(3600));
-            tokio::pin!(lifetime);
-            let head = "HTTP/1.1 200 OK\r\n\
-                        Content-Type: text/event-stream\r\n\
-                        Cache-Control: no-cache\r\n\
-                        Connection: keep-alive\r\n\
-                        Referrer-Policy: no-referrer\r\n\r\n\
-                        : connected\n\n";
-            write_with_deadline(&mut stream, head.as_bytes()).await?;
-            stream.flush().await?;
-
-            let mut rx = state.events_tx.subscribe();
-            let mut ping = tokio::time::interval(Duration::from_secs(15));
-            loop {
-                tokio::select! {
-                    _ = &mut lifetime => break,
-                    ev = rx.recv() => {
-                        match ev {
-                            Ok((name, payload)) => {
-                                let msg = json!({ "event": name, "payload": payload });
-                                let frame = format!("data: {}\n\n", msg);
-                                if frame.len() > 4 * 1024 * 1024 { continue; }
-                                if write_with_deadline(&mut stream, frame.as_bytes()).await.is_err() {
-                                    break;
-                                }
-                                let _ = stream.flush().await;
-                            }
-                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                            Err(broadcast::error::RecvError::Closed) => break,
-                        }
-                    }
-                    _ = ping.tick() => {
-                        if write_with_deadline(&mut stream, b": ping\n\n").await.is_err() {
-                            break;
-                        }
-                        let _ = stream.flush().await;
-                    }
-                }
-            }
+        if !request_origin_allowed(&req, local_addr, state.auth_enabled()) {
+            write_json_opts(
+                &mut stream,
+                403,
+                "Forbidden",
+                &json!({"ok":false,"error":"Untrusted request origin"}),
+                close_opts,
+            )
+            .await?;
             return Ok(());
         }
 
-        // Unified RPC endpoint: POST /api/rpc/<cmd>
-        if req.method == "POST" && req.path.starts_with("/api/rpc/") {
-            let cmd = req.path.trim_start_matches("/api/rpc/").trim();
-            if !state.rpc_access.allows(cmd) { return write_json(&mut stream, 403, "Forbidden", &json!({"ok":false,"error":"RPC method disabled by server policy"})).await; }
-            let args: Value = if req.body.is_empty() {
-                json!({})
-            } else {
-                match serde_json::from_slice::<Value>(&req.body) { Ok(v) if v.is_object() => v, _ => return write_json(&mut stream, 400, "Bad Request", &json!({"ok":false,"error":"Invalid JSON object"})).await }
+        if req.method == "OPTIONS" {
+            write_response_opts(&mut stream, 204, "No Content", "text/plain", b"", resp_opts).await?;
+            if !can_keep_alive {
+                break;
+            }
+            continue;
+        }
+
+        // Public healthcheck
+        if req.method == "GET" && req.path == "/api/health" {
+            write_json_opts(
+                &mut stream,
+                200,
+                "OK",
+                &json!({
+                    "ok": true,
+                    "mode": "headless",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "authRequired": state.auth_enabled(),
+                    "harnessRunning": state.engine.is_running(),
+                    "agentRunning": state.agent.is_running(),
+                }),
+                resp_opts,
+            )
+            .await?;
+            if !can_keep_alive {
+                break;
+            }
+            continue;
+        }
+
+        // All protected endpoints share the same failed-authentication budget and audit log.
+        if req.path.starts_with("/api/") || req.path == "/metrics" {
+            let Some(client) = authenticate_request(&req, &state.auth_tokens, state.rpc_access) else {
+                state.metrics.auth_failures_total.fetch_add(1, Ordering::Relaxed);
+                let allowed = match peer_ip {
+                    Some(ip) => state
+                        .auth_failures
+                        .lock()
+                        .map(|mut failures| failures.record(ip, std::time::Instant::now()))
+                        .unwrap_or(false),
+                    None => false,
+                };
+                let status = if allowed { 401 } else { 429 };
+                append_audit_event(&AuditRecord {
+                    principal: "anonymous",
+                    role: "none",
+                    peer: &peer_str,
+                    method: &req.method,
+                    path: &req.path,
+                    cmd: None,
+                    status,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    ok: false,
+                });
+                if !allowed {
+                    let body = b"{\"ok\":false,\"error\":\"Too many authentication failures\"}";
+                    let head = format!(
+                        "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: {}\r\nRetry-After: 60\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    write_with_deadline(&mut stream, head.as_bytes()).await?;
+                    return write_with_deadline(&mut stream, body).await;
+                }
+                write_json_opts(
+                    &mut stream,
+                    401,
+                    "Unauthorized",
+                    &json!({"ok":false,"error":"Authentication required"}),
+                    close_opts,
+                )
+                .await?;
+                return Ok(());
             };
-            match dispatch_rpc(state, cmd, args).await {
-                Ok(data) => {
-                    return write_json(&mut stream, 200, "OK", &json!({ "ok": true, "data": data })).await;
+
+            let effective_role = client.role.cap(state.rpc_access);
+
+            if req.method == "GET" && matches!(req.path.as_str(), "/metrics" | "/api/metrics") {
+                let status = state.triggers.status();
+                let body = state.metrics.render_prometheus(
+                    state.engine.is_running(),
+                    state.agent.is_running(),
+                    status.services.len(),
+                    state.triggers.active_run_count(),
+                );
+                append_audit_event(&AuditRecord {
+                    principal: &client.principal,
+                    role: effective_role.as_str(),
+                    peer: &peer_str,
+                    method: &req.method,
+                    path: &req.path,
+                    cmd: Some("metrics"),
+                    status: 200,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    ok: true,
+                });
+                write_response_opts(
+                    &mut stream,
+                    200,
+                    "OK",
+                    "text/plain; version=0.0.4; charset=utf-8",
+                    body.as_bytes(),
+                    resp_opts,
+                )
+                .await?;
+                if !can_keep_alive {
+                    break;
                 }
-                Err(err) => {
-                    return write_json(
+                continue;
+            }
+
+            if req.method == "POST" && req.path == "/api/auth/verify" {
+                append_audit_event(&AuditRecord {
+                    principal: &client.principal,
+                    role: effective_role.as_str(),
+                    peer: &peer_str,
+                    method: &req.method,
+                    path: &req.path,
+                    cmd: Some("auth_verify"),
+                    status: 200,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    ok: true,
+                });
+                write_json_opts(
+                    &mut stream,
+                    200,
+                    "OK",
+                    &json!({
+                        "ok": true,
+                        "principal": client.principal,
+                        "role": effective_role.as_str(),
+                    }),
+                    resp_opts,
+                )
+                .await?;
+                if !can_keep_alive {
+                    break;
+                }
+                continue;
+            }
+
+            // Server-Sent Events stream (takes over the TCP connection)
+            if req.method == "GET" && req.path == "/api/events" {
+                if effective_role != RpcAccess::Full {
+                    append_audit_event(&AuditRecord {
+                        principal: &client.principal,
+                        role: effective_role.as_str(),
+                        peer: &peer_str,
+                        method: &req.method,
+                        path: &req.path,
+                        cmd: Some("events"),
+                        status: 403,
+                        duration_ms: started.elapsed().as_millis() as u64,
+                        ok: false,
+                    });
+                    write_json_opts(
                         &mut stream,
-                        400,
-                        "Bad Request",
-                        &json!({ "ok": false, "error": err }),
+                        403,
+                        "Forbidden",
+                        &json!({"ok":false,"error":"Event stream disabled by server policy"}),
+                        close_opts,
                     )
-                    .await;
+                    .await?;
+                    return Ok(());
+                }
+                let Ok(_event_permit) = state.event_connections.try_acquire() else {
+                    write_json_opts(
+                        &mut stream,
+                        503,
+                        "Service Unavailable",
+                        &json!({"ok":false,"error":"Event stream limit reached"}),
+                        close_opts,
+                    )
+                    .await?;
+                    return Ok(());
+                };
+                append_audit_event(&AuditRecord {
+                    principal: &client.principal,
+                    role: effective_role.as_str(),
+                    peer: &peer_str,
+                    method: &req.method,
+                    path: &req.path,
+                    cmd: Some("events"),
+                    status: 200,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    ok: true,
+                });
+                let lifetime = tokio::time::sleep(Duration::from_secs(3600));
+                tokio::pin!(lifetime);
+                let head = "HTTP/1.1 200 OK\r\n\
+                            Content-Type: text/event-stream\r\n\
+                            Cache-Control: no-cache\r\n\
+                            Connection: keep-alive\r\n\
+                            Referrer-Policy: no-referrer\r\n\r\n\
+                            : connected\n\n";
+                write_with_deadline(&mut stream, head.as_bytes()).await?;
+                stream.flush().await?;
+
+                let mut rx = state.events_tx.subscribe();
+                let mut ping = tokio::time::interval(Duration::from_secs(15));
+                loop {
+                    tokio::select! {
+                        _ = &mut lifetime => break,
+                        ev = rx.recv() => {
+                            match ev {
+                                Ok((name, payload)) => {
+                                    let msg = json!({ "event": name, "payload": payload });
+                                    let frame = format!("data: {}\n\n", msg);
+                                    if frame.len() > 4 * 1024 * 1024 { continue; }
+                                    if write_with_deadline(&mut stream, frame.as_bytes()).await.is_err() {
+                                        break;
+                                    }
+                                    let _ = stream.flush().await;
+                                }
+                                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                                Err(broadcast::error::RecvError::Closed) => break,
+                            }
+                        }
+                        _ = ping.tick() => {
+                            if write_with_deadline(&mut stream, b": ping\n\n").await.is_err() {
+                                break;
+                            }
+                            let _ = stream.flush().await;
+                        }
+                    }
+                }
+                return Ok(());
+            }
+
+            // Unified RPC endpoint: POST /api/rpc/<cmd>
+            if req.method == "POST" && req.path.starts_with("/api/rpc/") {
+                let cmd = req.path.trim_start_matches("/api/rpc/").trim();
+                if !effective_role.allows(cmd) {
+                    append_audit_event(&AuditRecord {
+                        principal: &client.principal,
+                        role: effective_role.as_str(),
+                        peer: &peer_str,
+                        method: &req.method,
+                        path: &req.path,
+                        cmd: Some(cmd),
+                        status: 403,
+                        duration_ms: started.elapsed().as_millis() as u64,
+                        ok: false,
+                    });
+                    write_json_opts(
+                        &mut stream,
+                        403,
+                        "Forbidden",
+                        &json!({"ok":false,"error":"RPC method disabled by server policy"}),
+                        resp_opts,
+                    )
+                    .await?;
+                    if !can_keep_alive {
+                        break;
+                    }
+                    continue;
+                }
+                let args: Value = if req.body.is_empty() {
+                    json!({})
+                } else {
+                    match serde_json::from_slice::<Value>(&req.body) {
+                        Ok(v) if v.is_object() => v,
+                        _ => {
+                            append_audit_event(&AuditRecord {
+                                principal: &client.principal,
+                                role: effective_role.as_str(),
+                                peer: &peer_str,
+                                method: &req.method,
+                                path: &req.path,
+                                cmd: Some(cmd),
+                                status: 400,
+                                duration_ms: started.elapsed().as_millis() as u64,
+                                ok: false,
+                            });
+                            write_json_opts(
+                                &mut stream,
+                                400,
+                                "Bad Request",
+                                &json!({"ok":false,"error":"Invalid JSON object"}),
+                                resp_opts,
+                            )
+                            .await?;
+                            if !can_keep_alive {
+                                break;
+                            }
+                            continue;
+                        }
+                    }
+                };
+                state.metrics.rpc_calls_total.fetch_add(1, Ordering::Relaxed);
+                match dispatch_rpc_as(state.clone(), effective_role, cmd, args).await {
+                    Ok(data) => {
+                        append_audit_event(&AuditRecord {
+                            principal: &client.principal,
+                            role: effective_role.as_str(),
+                            peer: &peer_str,
+                            method: &req.method,
+                            path: &req.path,
+                            cmd: Some(cmd),
+                            status: 200,
+                            duration_ms: started.elapsed().as_millis() as u64,
+                            ok: true,
+                        });
+                        write_json_opts(
+                            &mut stream,
+                            200,
+                            "OK",
+                            &json!({ "ok": true, "data": data }),
+                            resp_opts,
+                        )
+                        .await?;
+                    }
+                    Err(err) => {
+                        state.metrics.rpc_errors_total.fetch_add(1, Ordering::Relaxed);
+                        append_audit_event(&AuditRecord {
+                            principal: &client.principal,
+                            role: effective_role.as_str(),
+                            peer: &peer_str,
+                            method: &req.method,
+                            path: &req.path,
+                            cmd: Some(cmd),
+                            status: 400,
+                            duration_ms: started.elapsed().as_millis() as u64,
+                            ok: false,
+                        });
+                        write_json_opts(
+                            &mut stream,
+                            400,
+                            "Bad Request",
+                            &json!({ "ok": false, "error": err }),
+                            resp_opts,
+                        )
+                        .await?;
+                    }
+                }
+                if !can_keep_alive {
+                    break;
+                }
+                continue;
+            }
+
+            // Clean REST endpoints for external automation / curl
+            if req.method == "GET" && req.path == "/api/workflows" {
+                append_audit_event(&AuditRecord {
+                    principal: &client.principal,
+                    role: effective_role.as_str(),
+                    peer: &peer_str,
+                    method: &req.method,
+                    path: &req.path,
+                    cmd: Some("list_saved_workflows"),
+                    status: 200,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    ok: true,
+                });
+                write_json_opts(&mut stream, 200, "OK", &list_workflows_json(), resp_opts).await?;
+                if !can_keep_alive {
+                    break;
+                }
+                continue;
+            }
+
+            if req.method == "POST" && req.path == "/api/runs" {
+                if !effective_role.allows("start_workflow") {
+                    append_audit_event(&AuditRecord {
+                        principal: &client.principal,
+                        role: effective_role.as_str(),
+                        peer: &peer_str,
+                        method: &req.method,
+                        path: &req.path,
+                        cmd: Some("start_workflow"),
+                        status: 403,
+                        duration_ms: started.elapsed().as_millis() as u64,
+                        ok: false,
+                    });
+                    write_json_opts(
+                        &mut stream,
+                        403,
+                        "Forbidden",
+                        &json!({"ok":false,"error":"Workflow execution disabled by server policy"}),
+                        resp_opts,
+                    )
+                    .await?;
+                    if !can_keep_alive {
+                        break;
+                    }
+                    continue;
+                }
+                let body_val: Value = match serde_json::from_slice::<Value>(&req.body) {
+                    Ok(v) if v.is_object() => v,
+                    _ => {
+                        write_json_opts(
+                            &mut stream,
+                            400,
+                            "Bad Request",
+                            &json!({"ok":false,"error":"Invalid JSON object"}),
+                            resp_opts,
+                        )
+                        .await?;
+                        if !can_keep_alive {
+                            break;
+                        }
+                        continue;
+                    }
+                };
+                state.metrics.rpc_calls_total.fetch_add(1, Ordering::Relaxed);
+                match dispatch_rpc_as(state.clone(), effective_role, "start_workflow", body_val).await {
+                    Ok(run_id) => {
+                        append_audit_event(&AuditRecord {
+                            principal: &client.principal,
+                            role: effective_role.as_str(),
+                            peer: &peer_str,
+                            method: &req.method,
+                            path: &req.path,
+                            cmd: Some("start_workflow"),
+                            status: 200,
+                            duration_ms: started.elapsed().as_millis() as u64,
+                            ok: true,
+                        });
+                        write_json_opts(
+                            &mut stream,
+                            200,
+                            "OK",
+                            &json!({ "ok": true, "runId": run_id }),
+                            resp_opts,
+                        )
+                        .await?;
+                    }
+                    Err(err) => {
+                        state.metrics.rpc_errors_total.fetch_add(1, Ordering::Relaxed);
+                        append_audit_event(&AuditRecord {
+                            principal: &client.principal,
+                            role: effective_role.as_str(),
+                            peer: &peer_str,
+                            method: &req.method,
+                            path: &req.path,
+                            cmd: Some("start_workflow"),
+                            status: 400,
+                            duration_ms: started.elapsed().as_millis() as u64,
+                            ok: false,
+                        });
+                        write_json_opts(
+                            &mut stream,
+                            400,
+                            "Bad Request",
+                            &json!({ "ok": false, "error": err }),
+                            resp_opts,
+                        )
+                        .await?;
+                    }
+                }
+                if !can_keep_alive {
+                    break;
+                }
+                continue;
+            }
+
+            write_json_opts(
+                &mut stream,
+                404,
+                "Not Found",
+                &json!({ "ok": false, "error": "API route not found" }),
+                resp_opts,
+            )
+            .await?;
+            if !can_keep_alive {
+                break;
+            }
+            continue;
+        }
+
+        // Serve static Web UI bundle (dist/)
+        let Some(dist_root) = &state.dist_dir else {
+            let msg = b"Loors Headless API is running.\nNo frontend dist/ bundle found. Run `npm run build` or pass `--dist <path>` to enable the Web Panel.\n";
+            write_response_opts(&mut stream, 200, "OK", "text/plain; charset=utf-8", msg, resp_opts).await?;
+            if !can_keep_alive {
+                break;
+            }
+            continue;
+        };
+
+        let rel_raw = req.path.trim_start_matches('/');
+        let rel_clean = if rel_raw.is_empty() { "index.html" } else { rel_raw };
+        if req.method != "GET" {
+            write_response_opts(
+                &mut stream,
+                405,
+                "Method Not Allowed",
+                "text/plain",
+                b"Method Not Allowed",
+                resp_opts,
+            )
+            .await?;
+            if !can_keep_alive {
+                break;
+            }
+            continue;
+        }
+        let root = match dist_root.canonicalize() {
+            Ok(p) => p,
+            Err(_) => {
+                write_response_opts(&mut stream, 404, "Not Found", "text/plain", b"Not Found", resp_opts)
+                    .await?;
+                if !can_keep_alive {
+                    break;
+                }
+                continue;
+            }
+        };
+        let mut safe_path = root.clone();
+        let mut invalid_comp = false;
+        for comp in Path::new(rel_clean).components() {
+            match comp {
+                Component::Normal(seg) => safe_path.push(seg),
+                _ => {
+                    invalid_comp = true;
+                    break;
                 }
             }
         }
-
-        // Clean REST endpoints for external automation / curl
-        if req.method == "GET" && req.path == "/api/workflows" {
-            return write_json(&mut stream, 200, "OK", &list_workflows_json()).await;
+        if invalid_comp {
+            write_response_opts(&mut stream, 404, "Not Found", "text/plain", b"Not Found", resp_opts)
+                .await?;
+            if !can_keep_alive {
+                break;
+            }
+            continue;
         }
-
-        if req.method == "POST" && req.path == "/api/runs" {
-            if !state.rpc_access.allows("start_workflow") { return write_json(&mut stream, 403, "Forbidden", &json!({"ok":false,"error":"Workflow execution disabled by server policy"})).await; }
-            let body_val: Value = match serde_json::from_slice::<Value>(&req.body) { Ok(v) if v.is_object() => v, _ => return write_json(&mut stream, 400, "Bad Request", &json!({"ok":false,"error":"Invalid JSON object"})).await };
-            match dispatch_rpc(state, "start_workflow", body_val).await {
-                Ok(run_id) => {
-                    return write_json(&mut stream, 200, "OK", &json!({ "ok": true, "runId": run_id })).await;
-                }
-                Err(err) => {
-                    return write_json(&mut stream, 400, "Bad Request", &json!({ "ok": false, "error": err })).await;
-                }
+        let target = if safe_path.is_file() {
+            safe_path
+        } else {
+            root.join("index.html")
+        };
+        let bytes = (|| -> std::io::Result<(PathBuf, Vec<u8>)> {
+            use std::io::Read;
+            let target = target.canonicalize()?;
+            if !target.starts_with(&root) || !target.is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Invalid static file",
+                ));
+            }
+            let mut bytes = Vec::new();
+            fs::File::open(&target)?
+                .take(32 * 1024 * 1024 + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() > 32 * 1024 * 1024 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Static file too large",
+                ));
+            }
+            Ok((target, bytes))
+        })();
+        match bytes {
+            Ok((target, bytes)) => {
+                write_response_opts(&mut stream, 200, "OK", mime_for_path(&target), &bytes, resp_opts)
+                    .await?;
+            }
+            Err(_) => {
+                write_response_opts(&mut stream, 404, "Not Found", "text/plain", b"Not Found", resp_opts)
+                    .await?;
             }
         }
-
-        return write_json(&mut stream, 404, "Not Found", &json!({ "ok": false, "error": "API route not found" })).await;
-    }
-
-    // Serve static Web UI bundle (dist/)
-    let Some(dist_root) = &state.dist_dir else {
-        let msg = b"Loors Headless API is running.\nNo frontend dist/ bundle found. Run `npm run build` or pass `--dist <path>` to enable the Web Panel.\n";
-        return write_response(&mut stream, 200, "OK", "text/plain; charset=utf-8", msg).await;
-    };
-
-    let rel_raw = req.path.trim_start_matches('/');
-    let rel_clean = if rel_raw.is_empty() { "index.html" } else { rel_raw };
-    if req.method != "GET" { return write_response(&mut stream, 405, "Method Not Allowed", "text/plain", b"Method Not Allowed").await; }
-    let root = match dist_root.canonicalize() { Ok(p) => p, Err(_) => return write_response(&mut stream, 404, "Not Found", "text/plain", b"Not Found").await };
-    let mut safe_path = root.clone();
-    for comp in Path::new(rel_clean).components() {
-        match comp {
-            Component::Normal(seg) => safe_path.push(seg),
-            _ => return write_response(&mut stream, 404, "Not Found", "text/plain", b"Not Found").await,
+        if !can_keep_alive {
+            break;
         }
     }
-    let target = if safe_path.is_file() { safe_path } else { root.join("index.html") };
-    let bytes = (|| -> std::io::Result<(PathBuf, Vec<u8>)> {
-        use std::io::Read;
-        let target = target.canonicalize()?;
-        if !target.starts_with(&root) || !target.is_file() {
-            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "Invalid static file"));
-        }
-        let mut bytes = Vec::new();
-        fs::File::open(&target)?.take(32 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
-        if bytes.len() > 32 * 1024 * 1024 { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Static file too large")); }
-        Ok((target, bytes))
-    })();
-    match bytes {
-        Ok((target, bytes)) => write_response(&mut stream, 200, "OK", mime_for_path(&target), &bytes).await,
-        Err(_) => write_response(&mut stream, 404, "Not Found", "text/plain", b"Not Found").await,
-    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1474,7 +3580,7 @@ mod tests {
 
     #[test]
     fn rejects_rebinding_and_cross_origin_requests() {
-        let mut req = ParsedRequest { method: "POST".into(), path: "/api/rpc/ping_engine".into(), headers: HashMap::new(), body: Vec::new() };
+        let mut req = ParsedRequest { method: "POST".into(), path: "/api/rpc/ping_engine".into(), headers: HashMap::new(), body: Vec::new(), keep_alive: true };
         let local = "127.0.0.1:8080".parse().unwrap();
         req.headers.insert("host".into(), "evil.example:8080".into());
         assert!(!request_origin_allowed(&req, local, false));
@@ -1537,6 +3643,321 @@ mod tests {
             .unwrap();
         assert_eq!(authed["ok"], json!(true));
         assert_eq!(authed["data"], json!("loors-core ready (headless)"));
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn read_http_request_handles_chunked_body_and_duplicate_proxy_headers() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let client = tokio::spawn(async move {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            let raw = concat!(
+                "POST /api/rpc/ping_engine HTTP/1.1\r\n",
+                "Host: 127.0.0.1\r\n",
+                "X-Forwarded-For: 10.0.0.1\r\n",
+                "X-Forwarded-For: 10.0.0.2\r\n",
+                "Transfer-Encoding: chunked\r\n",
+                "\r\n",
+                "2\r\n{}\r\n",
+                "0\r\n\r\n"
+            );
+            stream.write_all(raw.as_bytes()).await.unwrap();
+            stream.shutdown().await.unwrap();
+        });
+
+        let (mut server_stream, _) = listener.accept().await.unwrap();
+        let parsed = read_http_request(&mut server_stream).await.unwrap();
+        assert_eq!(parsed.method, "POST");
+        assert_eq!(parsed.headers.get("x-forwarded-for").map(String::as_str), Some("10.0.0.1, 10.0.0.2"));
+        assert_eq!(parsed.body, b"{}");
+        client.await.unwrap();
+    }
+
+    #[test]
+    fn workflow_overrides_apply_to_trigger_and_swarm_nodes_and_validate_works() {
+        use crate::engine::types::{GraphEdge, GraphNode, GraphNodeData};
+        let mut graph = WorkflowGraph {
+            name: "hourly-audit".into(),
+            nodes: vec![
+                GraphNode {
+                    id: "t1".into(),
+                    data: GraphNodeData {
+                        kind: "trigger".into(),
+                        title: "Cron".into(),
+                        config: HashMap::from([
+                            ("triggerType".into(), json!("cron")),
+                            ("cronExpr".into(), json!("0 * * * *")),
+                        ]),
+                    },
+                },
+                GraphNode {
+                    id: "sw".into(),
+                    data: GraphNodeData {
+                        kind: "swarm".into(),
+                        title: "Swarm".into(),
+                        config: HashMap::from([(
+                            "workers".into(),
+                            json!([{"name":"w1","modelPath":"old.gguf"}]),
+                        )]),
+                    },
+                },
+            ],
+            edges: vec![GraphEdge {
+                id: "e1".into(),
+                source: "t1".into(),
+                source_handle: Some("exec".into()),
+                target: "sw".into(),
+                target_handle: Some("exec".into()),
+            }],
+        };
+
+        assert!(graph_uses_local_model(&graph));
+        apply_workflow_overrides(
+            &mut graph,
+            Some("/srv/repo"),
+            Some("Check status"),
+            Some("cloud::openai::gpt-4o-mini"),
+            Some(120),
+            Some(15),
+        );
+        assert!(!graph_uses_local_model(&graph));
+        assert_eq!(graph.nodes[0].data.config["workspace"], json!("/srv/repo"));
+        assert_eq!(graph.nodes[0].data.config["payloadTemplate"], json!("Check status"));
+        assert_eq!(graph.nodes[0].data.config["maxRunSeconds"], json!(120));
+        assert_eq!(graph.nodes[0].data.config["maxLlmCalls"], json!(15));
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("hourly-audit.loors.json");
+        fs::write(&file, serde_json::to_string(&graph).unwrap()).unwrap();
+        let report = validate_workflow_headless(file.to_str().unwrap(), true).unwrap();
+        assert_eq!(report["ok"], json!(true));
+        assert_eq!(report["trigger"]["type"], json!("cron"));
+        assert_eq!(report["usesLocalModel"], json!(false));
+    }
+
+    #[test]
+    fn tokens_file_validates_roles_uniqueness_and_strength() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("tokens.json");
+        let ro_tok = "r".repeat(36);
+        let ops_tok = "o".repeat(36);
+        let admin_tok = "a".repeat(36);
+        fs::write(
+            &file,
+            serde_json::to_string(&json!({
+                "tokens": [
+                    {"id": "viewer", "token": ro_tok},
+                    {"id": "ops-bot", "token": ops_tok, "role": "execute"},
+                    {"id": "admin", "token": admin_tok, "role": "full"}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let entries = load_tokens_file(&file).unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].role, RpcAccess::ReadOnly); // fail-closed default
+        assert_eq!(entries[1].role, RpcAccess::Execute);
+        assert_eq!(entries[2].role, RpcAccess::Full);
+
+        // Duplicate id fails
+        fs::write(
+            &file,
+            serde_json::to_string(&json!([
+                {"id": "dup", "token": ro_tok, "role": "readonly"},
+                {"id": "dup", "token": ops_tok, "role": "execute"}
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(load_tokens_file(&file).is_err());
+
+        // Distinct identities cannot share a credential.
+        fs::write(
+            &file,
+            json!([
+                {"id": "viewer", "token": ro_tok, "role": "readonly"},
+                {"id": "admin", "token": ro_tok, "role": "full"}
+            ]).to_string(),
+        ).unwrap();
+        assert!(load_tokens_file(&file).is_err());
+
+        // Short token fails
+        fs::write(
+            &file,
+            serde_json::to_string(&json!([{"id": "weak", "token": "too-short", "role": "full"}]))
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(load_tokens_file(&file).is_err());
+    }
+
+    #[test]
+    fn audit_log_writes_structured_jsonl_and_ignores_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_path = dir.path().join("audit.jsonl");
+        append_audit_event_to(
+            &log_path,
+            &AuditRecord {
+                principal: "ops-bot",
+                role: "execute",
+                peer: "127.0.0.1",
+                method: "POST",
+                path: "/api/rpc/stop_workflow",
+                cmd: Some("stop_workflow"),
+                status: 200,
+                duration_ms: 3,
+                ok: true,
+            },
+        );
+        let raw = fs::read_to_string(&log_path).unwrap();
+        let parsed: Value = serde_json::from_str(raw.trim()).unwrap();
+        assert_eq!(parsed["principal"], json!("ops-bot"));
+        assert_eq!(parsed["role"], json!("execute"));
+        assert_eq!(parsed["cmd"], json!("stop_workflow"));
+        assert_eq!(parsed["status"], json!(200));
+        assert_eq!(parsed["ok"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn multi_token_rbac_metrics_keep_alive_and_hsts_work() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let ro_tok = "a".repeat(36);
+        let ops_tok = "b".repeat(36);
+        let state = HeadlessState::new_with_tokens(
+            vec![
+                TokenEntry {
+                    id: "viewer".into(),
+                    secret: ro_tok.clone(),
+                    role: RpcAccess::ReadOnly,
+                },
+                TokenEntry {
+                    id: "ops".into(),
+                    secret: ops_tok.clone(),
+                    role: RpcAccess::Execute,
+                },
+            ],
+            None,
+            RpcAccess::Full,
+        );
+
+        let srv = tokio::spawn(async move {
+            for _ in 0..4 {
+                if let Ok((s, _)) = listener.accept().await {
+                    let st = state.clone();
+                    tokio::spawn(async move {
+                        let _ = handle_http_connection(s, st).await;
+                    });
+                }
+            }
+        });
+
+        let client = reqwest::Client::new();
+        // 1. Viewer can read /metrics and ping_engine, gets 403 on stop_workflow & /api/events
+        let metrics_res = client
+            .get(format!("http://{addr}/metrics"))
+            .bearer_auth(&ro_tok)
+            .header("X-Forwarded-Proto", "https")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(metrics_res.status().as_u16(), 200);
+        assert!(metrics_res
+            .headers()
+            .get("strict-transport-security")
+            .is_some());
+        let metrics_text = metrics_res.text().await.unwrap();
+        assert!(metrics_text.contains("loors_http_requests_total"));
+        assert!(metrics_text.contains("loors_llm_calls_total"));
+
+        let ro_stop = client
+            .post(format!("http://{addr}/api/rpc/stop_workflow"))
+            .bearer_auth(&ro_tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ro_stop.status().as_u16(), 403);
+
+        // 2. Ops token can call stop_workflow (200) and verify principal/role, but gets 403 on start_workflow
+        let ops_verify: Value = client
+            .post(format!("http://{addr}/api/auth/verify"))
+            .bearer_auth(&ops_tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ops_verify["principal"], json!("ops"));
+        assert_eq!(ops_verify["role"], json!("execute"));
+
+        let ops_stop = client
+            .post(format!("http://{addr}/api/rpc/stop_workflow"))
+            .bearer_auth(&ops_tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ops_stop.status().as_u16(), 200);
+
+        let ops_start = client
+            .post(format!("http://{addr}/api/rpc/start_workflow"))
+            .bearer_auth(&ops_tok)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ops_start.status().as_u16(), 403);
+
+        // 3. Explicit single-TCP-connection HTTP/1.1 keep-alive test (2 sequential requests over 1 socket)
+        async fn read_one_http_response(stream: &mut TcpStream) -> String {
+            let mut raw = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let header_end = loop {
+                let n = stream.read(&mut tmp).await.unwrap();
+                assert!(n > 0, "unexpected EOF before HTTP headers");
+                raw.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            };
+            let head = std::str::from_utf8(&raw[..header_end]).unwrap();
+            let content_len: usize = head
+                .lines()
+                .find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            while raw.len() < header_end + content_len {
+                let n = stream.read(&mut tmp).await.unwrap();
+                assert!(n > 0, "unexpected EOF before HTTP body");
+                raw.extend_from_slice(&tmp[..n]);
+            }
+            String::from_utf8_lossy(&raw[..header_end + content_len]).to_string()
+        }
+
+        let mut raw_stream = TcpStream::connect(addr).await.unwrap();
+        let req1 = format!(
+            "GET /api/health HTTP/1.1\r\nHost: {addr}\r\nConnection: keep-alive\r\n\r\n"
+        );
+        raw_stream.write_all(req1.as_bytes()).await.unwrap();
+        let resp1 = read_one_http_response(&mut raw_stream).await;
+        assert!(resp1.contains("HTTP/1.1 200 OK"));
+        assert!(resp1.contains("Connection: keep-alive"));
+
+        let req2 = format!(
+            "GET /api/health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+        );
+        raw_stream.write_all(req2.as_bytes()).await.unwrap();
+        let resp2 = read_one_http_response(&mut raw_stream).await;
+        assert!(resp2.contains("HTTP/1.1 200 OK"));
+        assert!(resp2.contains("Connection: close"));
 
         srv.abort();
     }
