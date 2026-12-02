@@ -280,7 +280,7 @@ docker compose run --rm --no-deps --entrypoint bwrap loors-server --unshare-user
 
 If this check reports a namespace permission error, shell workflows using `linux-standard` require a host or container runtime configured to support unprivileged user namespaces. The web panel, metrics, and workflows without shell tools can still run.
 
-> **Bubblewrap inside Docker:** some container runtimes block unprivileged user namespaces inside containers by default. If workflows run `shell` nodes and `bubblewrap` is denied by Docker's seccomp/AppArmor profile, either enable user namespaces for the container or set `LOORS_SHELL_ISOLATION=host` (relying on the container boundary for isolation).
+Setting `LOORS_SHELL_ISOLATION=host` inside the container lets shell commands access files and environment variables available to the service user, including mounted data and provider credentials. Reserve this setting for trusted workflows in a dedicated container.
 
 ### systemd Unit Example (Linux)
 
