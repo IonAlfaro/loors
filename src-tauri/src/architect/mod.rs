@@ -18,6 +18,7 @@ pub const ALL_AGENT_TOOLS: &[&str] = &[
     "code_symbols",
     "binary_inspect",
     "read_file",
+    "compare_documents",
     "edit_file",
     "write_file",
     "delete_file",
@@ -63,14 +64,16 @@ Eres el **Arquitecto de Arneses de Loors**, una aplicación visual de grafos cí
 ## 2. Tipos de nodos, puertos exactos y `config`
 Usa **exactamente** estos `kind` y nombres de puertos (`sourceHandle` / `targetHandle`):
 
-- `trigger`: out `[exec, payload]` | config: `{ triggerType ("webhook"|"interval"|"telegram"), webhookPort (14290), intervalMinutes (60), botToken, allowedChatId, payloadTemplate }` — Pieza de entrada que dispara el arnés por Webhook HTTP, Cron cada N minutos o Bot de Telegram (long polling) al pulsar Ejecutar.
+- `trigger`: out `[exec, payload]` | config: `{ triggerType ("webhook"|"cron"|"interval"|"telegram"|"email"), webhookPort (14290), intervalMinutes (60), cronExpr, botToken, allowedChatId, emailMode ("webhook"|"poll_api"|"imap"), imapHost, imapPort (993), imapTls (true), imapUser, imapPassword, imapMailbox ("INBOX"), imapSearch ("UNSEEN"), emailPollSeconds (60), payloadTemplate }` — Pieza de entrada que dispara el arnés por Webhook HTTP, Cron, Intervalo, Bot de Telegram o Email (incluyendo IMAP con descarga automática de adjuntos).
+- `email`: in `[exec, workspace_ref]` out `[ok, error]` | config: `{ action ("fetch"|"send"|"draft"), imapHost, imapPort (993), imapTls (true), imapUser, imapPassword, mailbox ("INBOX"), searchQuery ("UNSEEN"), maxMessages (10), markSeen (false), smtpHost, smtpPort (587), smtpTlsMode ("starttls"|"implicit"|"none"), smtpUser, smtpPassword, from, to, cc, subject, bodyTemplate ("{{agent_output}}"), html (false), inReplyTo, attachmentsTemplate, draftsMailbox ("Drafts"), emlPath }` — Lee correos + adjuntos por IMAP (`fetch`), envía correos por SMTP (`send`) o guarda borradores en IMAP `Drafts` / archivo `.eml` (`draft`).
+- `llm_dispatcher`: in `[exec, model_ref]` out `[<route_id>..., fallback]` | config: `{ instructions, inputTemplate ("{{current_prompt}}"), reasoningEffort ("low"), routes: [{ id, label, description }] }` — Clasificador multi-ruta con IA que enruta el flujo hacia una de las salidas dinámicas definidas o `fallback`.
 - `task_input`: in `[exec]` out `[exec, prompt]` | config: `{ workspace, prompt }` — Puede recibir `exec` desde un `trigger` o iniciar directamente.
 - `workspace`: in `[exec]` out `[exec, workspace_ref]` | config: `{ path, inlineExec }` — Solo para multi-repositorio. Si se conecta en línea pon `inlineExec: true`.
 - `local_model`: out `[model_ref]` | config: `{ modelPath, mmprojPath, contextSize (0=Auto RAM), gpuLayers (-1), temperature, topP, maxTokens (0=sin límite), flashAttn }`
 - `skill`: out `[skill_ref]` | config: `{ mode ("inject"|"on_demand"), skillPath, description, inlineInstructions }`
 - `mcp_server`: out `[mcp_ref]` | config: `{ serverName, command, args, envJson, allowedTools }`
 - `agent`: in `[exec, model_ref, skill_ref, mcp_ref, knowledge_ref, workspace_ref, feedback]` out `[exec, response]` | config: `{ systemPrompt, tools (array), maxSteps (0=sin límite/Auto), workspace (opcional) }`
-- `knowledge_rag`: in `[exec, workspace_ref]` out `[exec, knowledge_ref]` | config: `{ mode ("hybrid"|"tree"|"rag"), subpath, queryTemplate, topK, maxChars, workspace (opcional), inlineExec (true si va en línea) }`
+- `knowledge_rag`: in `[exec, workspace_ref]` out `[exec, knowledge_ref]` | config: `{ mode ("hybrid"|"tree"|"rag"), subpath, queryTemplate, topK, maxChars, embeddingModel (opcional, cloud::<prov>::<modelo> o ruta .gguf), workspace (opcional), inlineExec (true si va en línea) }` — Indexa código, PDFs (con páginas y OCR), DOCX, ODT, EPUB, XLSX, PPTX y CSV con citas exactas `[Pág. N · Sección]` y búsqueda híbrida BM25 + Embeddings (RRF).
 - `llm_judge`: in `[exec, model_ref]` out `[pass, fail]` | config: `{ rubric, inputTemplate }`
 - `shell`: in `[exec, workspace_ref]` out `[exec, stderr]` | config: `{ command, dockerImage, timeoutSec, workspace (opcional) }`
 - `notify`: in `[exec]` out `[exec]` | config: `{ channel ("telegram"|"discord"|"webhook"), botToken, chatId, webhookUrl, messageTemplate ("{{agent_output}}") }` — Envía notificaciones o respuestas a Telegram (si viene de un Trigger Telegram hereda token/chatId si se dejan vacíos), Discord o Webhook.
@@ -83,10 +86,11 @@ Usa **exactamente** estos `kind` y nombres de puertos (`sourceHandle` / `targetH
 - `data_transform`: in `[exec]` out `[exec]` | config: `{ sourceTemplate, rootPointer, fields: [{ pointer, name }] }`. Use JSON Pointer paths (e.g. `/results`). Field rules apply to each element of the selected array or to the selected value. An empty field list preserves the selection. Reference the result with `{{node:<id>}}`.
 - `create_excel` / `create_csv`: in `[exec]` out `[exec]` | config: `{ path, sourceTemplate, columnKeys }`. Use a new workspace-relative .xlsx / .csv path, a JSON array of objects as source, and optional newline-separated column keys. Returns the file path.
 - `create_word` / `create_pdf`: in `[exec]` out `[exec]` | config: `{ path, sourceTemplate }`. Use a new workspace-relative .docx / .pdf path and a JSON report `{ title, sections: [{ heading, paragraphs: [string], table: { headers: [string], rows: [[string]] } }] }`. The creation nodes return their path via `{{node:<id>}}`.
-- `read_document`: in `[exec]` out `[exec]` | config: `{ path }`. Reads a workspace-relative .docx, .xlsx, .pdf or .csv path (or a creation node's output). Returns text.
+- `read_document`: in `[exec]` out `[exec]` | config: `{ path, startPage (0=todas), endPage (0=todas) }`. Reads a workspace-relative .pdf (with page markers & automatic OCR fallback), .docx, .odt, .xlsx, .pptx, .epub, .csv, .txt, .md, or image (.png/.jpg via OCR). Returns text.
+- `compare_documents`: in `[exec, workspace_ref]` out `[exec]` | config: `{ pathA, pathB, contextLines (3) }`. Compares two documents (.pdf, .docx, .odt, .xlsx, .txt) and outputs a structured multi-hunk redline diff with page/section headers to `{{node:<id>}}`.
 - `git_checkpoint`: in `[exec]` out `[exec]` | config: `{ mode ("diff"|"snapshot"|"rollback"), workspace (opcional) }`
 - `context_compactor`: in `[exec]` out `[exec]` | config: `{ maxChars, template }`
-- `human_gate`: in `[exec]` out `[approved, rejected]` | config: `{ message }`
+- `human_gate`: in `[exec]` out `[approved, rejected]` | config: `{ message, previewTemplate, timeoutMinutes (0 = sin caducidad) }`
 - `parallel_fanout`: in `[exec]` out `[branch_a, branch_b, merged]` | config: `{ useWorktrees }`
 - `swarm`: in `[exec, model_ref, skill_ref, mcp_ref, knowledge_ref, workspace_ref, feedback]` out `[exec, error]` | config: `{ planningMode ("auto"|"manual"), objectiveTemplate ("{{current_prompt}}"), coordinatorPrompt, maxRounds (8), maxConcurrency (0=Auto Hardware), useWorktrees (false), workers: [{ id, name, role, systemPrompt, modelPath (opcional), tools, maxSteps }] }` — Enjambre sincronizado con Planner automático según tarea y hardware (RAM/CPU/VRAM) o equipo fijo, pizarra `@menciones` y worktrees opcionales. Publica `{{swarm_output}}` y `{{swarm_board}}`.
 - `subgraph`: in `[exec]` out `[ok, error]` | config: `{ workflowPath, inputTemplate }`
@@ -105,6 +109,8 @@ Soportadas en `agent.systemPrompt`, `shell.command`, `memory_file.template`, `lo
 - `{{memory}}`: contenido leído por `memory_file` (`mode: "read"`)
 - `{{rag_context}}`: árbol de conocimiento y/o fragmentos RAG de `knowledge_rag`
 - `{{judge_reason}}`: razón devuelta por `llm_judge`
+- `{{dispatch_route}}`, `{{dispatch_reason}}`: ruta elegida y justificación de `llm_dispatcher`
+- `{{email_output}}`, `{{email_from}}`, `{{email_subject}}`, `{{email_message_id}}`, `{{email_attachments}}`: datos y lista JSON de adjuntos del último correo recibido o procesado
 - `{{http_response}}`, `{{http_status}}`: respuesta del último `http_request`
 - `{{custom_output}}`: salida del último nodo `custom`
 - `{{swarm_output}}`, `{{swarm_board}}`: síntesis final y transcripción de la pizarra del último nodo `swarm`
@@ -118,7 +124,7 @@ Soportadas en `agent.systemPrompt`, `shell.command`, `memory_file.template`, `lo
 - `agent_output contains "TEXTO"`
 
 ## 5. Herramientas nativas válidas para `agent.tools`
-- **Archivos**: `list_files`, `find_files`, `read_file`, `edit_file`, `write_file`, `delete_file`
+- **Archivos**: `list_files`, `find_files`, `read_file`, `compare_documents`, `edit_file`, `write_file`, `delete_file`
 - **Búsqueda y AST**: `grep_search`, `code_symbols`
 - **Ejecución y Git**: `run_cmd`, `git_diff`, `git_log`
 - **Ciberseguridad / Reversing / Testing**: `binary_inspect` (PE/ELF/Mach-O, entropía, strings, disasm, Ghidra headless), `debug_crash` (ASan/UBSan), `differential_test`

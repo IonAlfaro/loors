@@ -19,12 +19,15 @@ export type LoorsNodeKind =
   | "create_word"
   | "create_pdf"
   | "read_document"
+  | "compare_documents"
   | "git_checkpoint"
   | "context_compactor"
   | "human_gate"
   | "memory_file"
   | "knowledge_rag"
   | "llm_judge"
+  | "llm_dispatcher"
+  | "email"
   | "http_request"
   | "parallel_fanout"
   | "swarm"
@@ -561,7 +564,61 @@ export interface GraphValidationIssue {
   title: string;
   message: string;
   port?: { direction: "input" | "output"; id: string };
-  field?: "botToken" | "workspace" | "modelPath";
+  field?:
+    | "botToken"
+    | "allowedChatId"
+    | "webhookToken"
+    | "cronExpr"
+    | "emailAuthToken"
+    | "emailPollUrl"
+    | "imapHost"
+    | "imapUser"
+    | "imapPassword"
+    | "smtpHost"
+    | "emailTo"
+    | "workspace"
+    | "modelPath";
+}
+
+export interface DispatcherRouteSpec {
+  id: string;
+  label: string;
+  description: string;
+}
+
+export const DEFAULT_DISPATCHER_ROUTES: DispatcherRouteSpec[] = [
+  { id: "route_a", label: "Ruta A", description: "Primera categoría o departamento" },
+  { id: "route_b", label: "Ruta B", description: "Segunda categoría o departamento" },
+  { id: "route_c", label: "Ruta C", description: "Tercera categoría o departamento" },
+];
+
+export function sanitizeRouteId(raw: string, fallback: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  return !cleaned || cleaned === "fallback" || cleaned.endsWith("_ref") ? fallback : cleaned;
+}
+
+export function getDispatcherRoutes(config: Record<string, unknown>): DispatcherRouteSpec[] {
+  const raw = config.routes;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return DEFAULT_DISPATCHER_ROUTES;
+  }
+  const seen = new Set<string>();
+  const out: DispatcherRouteSpec[] = [];
+  raw.forEach((item, index) => {
+    if (!item || typeof item !== "object") return;
+    const obj = item as Record<string, unknown>;
+    const id = sanitizeRouteId(String(obj.id ?? ""), `route_${index + 1}`);
+    if (seen.has(id)) return;
+    seen.add(id);
+    const label = String(obj.label ?? "").trim() || id;
+    const description = String(obj.description ?? "").trim();
+    out.push({ id, label, description });
+  });
+  return out.length > 0 ? out : DEFAULT_DISPATCHER_ROUTES;
 }
 
 export function isResourceKind(kind: LoorsNodeKind): boolean {
@@ -964,7 +1021,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     category: "Entrada",
     accent: "#06b6d4",
     description:
-      "Dispara el arnés por Webhook HTTP, cada N minutos (Cron) o al recibir un mensaje en un Bot de Telegram.",
+      "Dispara el arnés automáticamente por Cron, intervalo, Webhook HTTP, Bot de Telegram o Email entrante.",
     inputs: [],
     outputs: [
       { id: "exec", label: "exec", kind: "exec" },
@@ -973,9 +1030,21 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     defaultConfig: {
       triggerType: "webhook",
       webhookPort: 14290,
+      webhookToken: "",
       intervalMinutes: 30,
+      cronExpr: "0 * * * *",
       botToken: "",
       allowedChatId: "",
+      emailMode: "webhook",
+      emailWebhookPort: 14291,
+      emailAuthToken: "",
+      emailPollUrl: "",
+      emailPollToken: "",
+      emailPollSeconds: 60,
+      emailAllowedSenders: "",
+      concurrencyPolicy: "",
+      maxConcurrent: 2,
+      runOnStart: false,
       payloadTemplate: "Evento recibido en Trigger.",
     },
   },
@@ -1073,6 +1142,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
         "find_files",
         "grep_search",
         "read_file",
+        "compare_documents",
         "edit_file",
         "write_file",
         "create_excel",
@@ -1156,7 +1226,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     category: "IA Local",
     accent: "#06b6d4",
     description:
-      "Índice RAG local (BM25) + Árbol de Conocimiento (Repo Map). Rellena {{rag_context}} o expone herramientas al Agent.",
+      "Índice RAG híbrido (BM25 + Embeddings semánticos) sobre código, PDFs y documentos Office con citas de página/cláusula.",
     inputs: [
       { id: "exec", label: "exec", kind: "exec" },
       { id: "workspace_ref", label: "workspace", kind: "data" },
@@ -1171,6 +1241,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
       queryTemplate: "{{current_prompt}}",
       topK: 5,
       maxChars: 6000,
+      embeddingModel: "",
       workspace: "",
       inlineExec: false,
     },
@@ -1238,6 +1309,68 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
         "Evalúa si los cambios cumplen el objetivo, pasan los tests y mejoran el proyecto sin regresiones.",
       inputTemplate:
         "Objetivo: {{prompt}}\nExit code: {{exit_code}}\nStderr:\n{{stderr}}\nDiff:\n{{git_diff}}\nMemoria:\n{{memory}}",
+    },
+  },
+  llm_dispatcher: {
+    kind: "llm_dispatcher",
+    label: "LLM Dispatcher",
+    category: "IA Local",
+    accent: "#f59e0b",
+    description: "Clasifica el contexto con IA y enruta dinámicamente el flujo hacia una de múltiples salidas.",
+    inputs: [
+      { id: "exec", label: "exec", kind: "exec" },
+      { id: "model_ref", label: "model", kind: "model" },
+    ],
+    outputs: [{ id: "fallback", label: "Fallback", kind: "false" }],
+    defaultConfig: {
+      instructions:
+        "Analiza la entrada y elige exactamente una ruta según la descripción de cada departamento o categoría.",
+      inputTemplate: "{{current_prompt}}",
+      reasoningEffort: "low",
+      routes: DEFAULT_DISPATCHER_ROUTES,
+    },
+  },
+  email: {
+    kind: "email",
+    label: "Email (IMAP / SMTP / Draft)",
+    category: "Sistema",
+    accent: "#38bdf8",
+    description:
+      "Lee correos y adjuntos por IMAP, envía emails por SMTP o guarda borradores en Drafts / .eml.",
+    inputs: [
+      { id: "exec", label: "exec", kind: "exec" },
+      { id: "workspace_ref", label: "workspace", kind: "data" },
+    ],
+    outputs: [
+      { id: "ok", label: "ok", kind: "true" },
+      { id: "error", label: "error", kind: "false" },
+    ],
+    defaultConfig: {
+      action: "send",
+      imapHost: "",
+      imapPort: 993,
+      imapTls: true,
+      imapUser: "",
+      imapPassword: "",
+      mailbox: "INBOX",
+      searchQuery: "UNSEEN",
+      maxMessages: 10,
+      markSeen: false,
+      smtpHost: "",
+      smtpPort: 587,
+      smtpTlsMode: "starttls",
+      smtpUser: "",
+      smtpPassword: "",
+      from: "",
+      to: "",
+      cc: "",
+      subject: "",
+      bodyTemplate: "{{agent_output}}",
+      html: false,
+      inReplyTo: "",
+      attachmentsTemplate: "",
+      draftsMailbox: "Drafts",
+      emlPath: ".loors/drafts/draft-{{run_id}}.eml",
     },
   },
   http_request: {
@@ -1422,10 +1555,25 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     label: "Leer documento",
     category: "Entrada",
     accent: "#a78bfa",
-    description: "Lee el contenido de archivos .docx, .xlsx, .pdf y .csv del workspace.",
+    description:
+      "Extrae texto y tablas de .pdf (con páginas y OCR automático), .docx, .odt, .xlsx, .pptx, .epub, .csv e imágenes.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [{ id: "exec", label: "exec", kind: "exec" }],
-    defaultConfig: { path: "" },
+    defaultConfig: { path: "", startPage: 0, endPage: 0 },
+  },
+  compare_documents: {
+    kind: "compare_documents",
+    label: "Comparar documentos",
+    category: "Entrada",
+    accent: "#f472b6",
+    description:
+      "Compara dos documentos (.pdf, .docx, .odt, .xlsx, .txt) y genera el diff estructurado (redline) por cláusulas y páginas.",
+    inputs: [
+      { id: "exec", label: "exec", kind: "exec" },
+      { id: "workspace_ref", label: "workspace", kind: "data" },
+    ],
+    outputs: [{ id: "exec", label: "exec", kind: "exec" }],
+    defaultConfig: { pathA: "", pathB: "", contextLines: 3 },
   },
   data_transform: {
     kind: "data_transform",
@@ -1498,16 +1646,115 @@ export function validateGraphBeforeRun(
         port: { direction: "output", id: "exec" },
       });
     }
-    if (
-      String(triggerNode.data.config.triggerType ?? "webhook") === "telegram" &&
-      !String(triggerNode.data.config.botToken ?? "").trim()
-    ) {
-      issues.push({
-        nodeId: triggerNode.id,
-        title: triggerNode.data.title,
-        message: L("Enter the Telegram bot token (@BotFather) or ${TELEGRAM_BOT_TOKEN}.", "Introduce el Bot Token de Telegram (@BotFather) o ${TELEGRAM_BOT_TOKEN}."),
-        field: "botToken",
-      });
+    const tType = String(triggerNode.data.config.triggerType ?? "webhook");
+    const isTokenValidOrEnv = (raw: string) =>
+      /\$\{[A-Za-z_][A-Za-z0-9_]*\}/.test(raw) || raw.length >= 32;
+    if (tType === "webhook") {
+      const tok = String(triggerNode.data.config.webhookToken ?? "").trim();
+      if (!tok || !isTokenValidOrEnv(tok)) {
+        issues.push({
+          nodeId: triggerNode.id,
+          title: triggerNode.data.title,
+          message: L(
+            "Enter a webhook Bearer token (min 32 chars) or ${LOORS_WEBHOOK_TOKEN}.",
+            "Introduce un token Bearer para el Webhook (mín. 32 caracteres) o ${LOORS_WEBHOOK_TOKEN}."
+          ),
+          field: "webhookToken",
+        });
+      }
+    } else if (tType === "cron") {
+      const expr = String(triggerNode.data.config.cronExpr ?? "").trim();
+      const validShorthand = ["@hourly", "@daily", "@midnight", "@weekly", "@monthly"].includes(
+        expr.toLowerCase()
+      );
+      const validFields = expr.split(/\s+/).filter(Boolean).length === 5;
+      if (!expr || (!validShorthand && !validFields)) {
+        issues.push({
+          nodeId: triggerNode.id,
+          title: triggerNode.data.title,
+          message: L(
+            "Enter a valid 5-field UTC cron expression (e.g. 0 * * * *) or @hourly / @daily.",
+            "Introduce una expresión cron UTC de 5 campos (ej. 0 * * * *) o @hourly / @daily."
+          ),
+          field: "cronExpr",
+        });
+      }
+    } else if (tType === "telegram") {
+      if (!String(triggerNode.data.config.botToken ?? "").trim()) {
+        issues.push({
+          nodeId: triggerNode.id,
+          title: triggerNode.data.title,
+          message: L(
+            "Enter the Telegram bot token (@BotFather) or ${TELEGRAM_BOT_TOKEN}.",
+            "Introduce el Bot Token de Telegram (@BotFather) o ${TELEGRAM_BOT_TOKEN}."
+          ),
+          field: "botToken",
+        });
+      }
+      if (!String(triggerNode.data.config.allowedChatId ?? "").trim()) {
+        issues.push({
+          nodeId: triggerNode.id,
+          title: triggerNode.data.title,
+          message: L(
+            "Enter at least one allowed Telegram Chat ID (or ${TELEGRAM_CHAT_ID}).",
+            "Introduce al menos un Chat ID permitido de Telegram (o ${TELEGRAM_CHAT_ID})."
+          ),
+          field: "allowedChatId",
+        });
+      }
+    } else if (tType === "email") {
+      const mode = String(triggerNode.data.config.emailMode ?? "webhook");
+      if (mode === "imap") {
+        if (!String(triggerNode.data.config.imapHost ?? "").trim()) {
+          issues.push({
+            nodeId: triggerNode.id,
+            title: triggerNode.data.title,
+            message: L("Enter the IMAP server host (e.g. imap.gmail.com).", "Introduce el servidor IMAP (ej. imap.gmail.com)."),
+            field: "imapHost",
+          });
+        }
+        if (!String(triggerNode.data.config.imapUser ?? "").trim()) {
+          issues.push({
+            nodeId: triggerNode.id,
+            title: triggerNode.data.title,
+            message: L("Enter the IMAP username / email address.", "Introduce el usuario o email de la cuenta IMAP."),
+            field: "imapUser",
+          });
+        }
+        if (!String(triggerNode.data.config.imapPassword ?? "").trim()) {
+          issues.push({
+            nodeId: triggerNode.id,
+            title: triggerNode.data.title,
+            message: L("Enter the IMAP password or ${ENV_VAR}.", "Introduce la contraseña IMAP o ${ENV_VAR}."),
+            field: "imapPassword",
+          });
+        }
+      } else if (mode === "poll_api") {
+        if (!String(triggerNode.data.config.emailPollUrl ?? "").trim()) {
+          issues.push({
+            nodeId: triggerNode.id,
+            title: triggerNode.data.title,
+            message: L(
+              "Enter the HTTPS mailbox JSON API URL to poll for incoming emails.",
+              "Introduce la URL HTTPS de la API JSON del buzón para consultar correos."
+            ),
+            field: "emailPollUrl",
+          });
+        }
+      } else {
+        const tok = String(triggerNode.data.config.emailAuthToken ?? "").trim();
+        if (!tok || !isTokenValidOrEnv(tok)) {
+          issues.push({
+            nodeId: triggerNode.id,
+            title: triggerNode.data.title,
+            message: L(
+              "Enter an email webhook Bearer token (min 32 chars) or ${LOORS_EMAIL_TOKEN}.",
+              "Introduce un token Bearer para el webhook de Email (mín. 32 caracteres) o ${LOORS_EMAIL_TOKEN}."
+            ),
+            field: "emailAuthToken",
+          });
+        }
+      }
     }
   }
   if (taskInput) {
@@ -1543,7 +1790,7 @@ export function validateGraphBeforeRun(
         });
       }
     }
-    if (n.data.kind === "agent" || n.data.kind === "llm_judge") {
+    if (n.data.kind === "agent" || n.data.kind === "llm_judge" || n.data.kind === "llm_dispatcher") {
       const hasModel = edges.some(
         (e) => e.target === n.id && e.targetHandle === "model_ref"
       );
@@ -1554,6 +1801,52 @@ export function validateGraphBeforeRun(
           message: L("Connect a Model node to the 'model' port.", "Falta conectar un nodo Local Model al puerto 'model'."),
           port: { direction: "input", id: "model_ref" },
         });
+      }
+    }
+    if (n.data.kind === "email") {
+      const act = String(n.data.config.action ?? "send");
+      if (act === "fetch" || (act === "draft" && String(n.data.config.imapHost ?? "").trim())) {
+        for (const field of ["imapUser", "imapPassword"] as const) {
+          if (!String(n.data.config[field] ?? "").trim()) {
+            issues.push({ nodeId: n.id, title: n.data.title, field, message: field === "imapUser"
+              ? L("Enter the IMAP username.", "Introduce el usuario IMAP.")
+              : L("Enter the IMAP password or ${ENV_VAR}.", "Introduce la contraseña IMAP o ${ENV_VAR}.") });
+          }
+        }
+        if (!String(n.data.config.imapHost ?? "").trim()) {
+          issues.push({
+            nodeId: n.id,
+            title: n.data.title,
+            message: L("Enter the IMAP server host.", "Introduce el servidor IMAP."),
+            field: "imapHost",
+          });
+        }
+      } else if (act === "send") {
+        if (!String(n.data.config.smtpHost ?? "").trim()) {
+          issues.push({
+            nodeId: n.id,
+            title: n.data.title,
+            message: L("Enter the SMTP server host.", "Introduce el servidor SMTP."),
+            field: "smtpHost",
+          });
+        }
+        if (!String(n.data.config.to ?? "").trim()) {
+          issues.push({
+            nodeId: n.id,
+            title: n.data.title,
+            message: L("Enter at least one recipient in 'To'.", "Introduce al menos un destinatario en 'Para (To)'."),
+            field: "emailTo",
+          });
+        }
+      } else if (act === "draft") {
+        if (!String(n.data.config.imapHost ?? "").trim() && !String(n.data.config.emlPath ?? "").trim()) {
+          issues.push({
+            nodeId: n.id,
+            title: n.data.title,
+            message: L("Configure an IMAP host (Drafts) or a workspace .eml path.", "Configura un servidor IMAP (Drafts) o una ruta .eml en el workspace."),
+            field: "imapHost",
+          });
+        }
       }
     }
     if (n.data.kind === "loop_guard") {

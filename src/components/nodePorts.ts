@@ -1,4 +1,4 @@
-import { NODE_BLUEPRINTS, type LoorsFlowEdge, type LoorsFlowNode, type LoorsNodeKind, type PortKind, type PortSpec } from "../types/graph";
+import { getDispatcherRoutes, NODE_BLUEPRINTS, type LoorsFlowEdge, type LoorsFlowNode, type LoorsNodeKind, type PortKind, type PortSpec } from "../types/graph";
 
 export const PORT_COLORS: Record<PortKind, string> = {
   exec: "#94a3b8",
@@ -13,6 +13,17 @@ export const PORT_COLORS: Record<PortKind, string> = {
 
 export function getVisibleNodePorts(id: string, data: LoorsFlowNode["data"], edges: LoorsFlowEdge[]) {
   const { inputs, outputs } = NODE_BLUEPRINTS[data.kind];
+  if (data.kind === "llm_dispatcher") {
+    const dynamicOutputs: PortSpec[] = [
+      ...getDispatcherRoutes(data.config).map((route) => ({
+        id: route.id,
+        label: route.label || route.id,
+        kind: "true" as const,
+      })),
+      { id: "fallback", label: "Fallback", kind: "false" as const },
+    ];
+    return { inputs, outputs: dynamicOutputs };
+  }
   if (data.kind !== "workspace" && data.kind !== "knowledge_rag") return { inputs, outputs };
   const usesInlineFlow = data.config.inlineExec === true || edges.some((edge) =>
     (edge.source === id && (edge.sourceHandle ?? "exec") === "exec") ||
@@ -52,6 +63,7 @@ export function getPortLabel(port: PortSpec, locale: "en" | "es", nodeKind?: Loo
     branch_a: ["Branch A", "Rama A"],
     branch_b: ["Branch B", "Rama B"],
     merged: ["Merged", "Unión"],
+    fallback: ["Fallback / Other", "Otra / Fallback"],
   };
   const label = nodeKind === "llm_judge" && port.id === "pass" ? ["Passed", "Aprobado"]
     : nodeKind === "llm_judge" && port.id === "fail" ? ["Failed", "No aprobado"]

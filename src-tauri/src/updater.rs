@@ -37,10 +37,7 @@ struct UpdaterConfig {
 }
 
 fn updater_config_path() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("loors")
-        .join("updater.json")
+    crate::loors_data_dir().join("updater.json")
 }
 
 fn load_saved_repo() -> Option<String> {

@@ -1,0 +1,328 @@
+# Loors Headless CLI & Enterprise Deployment Guide
+
+`loors-cli` runs Loors agents, single-shot harnesses, self-contained background harness services, and the headless HTTP/SSE Web Panel without requiring a desktop GUI.
+
+Build with `--no-default-features` for a **headless binary** that runs without the Tauri desktop runtime, Wry, WebKitGTK, or GTK.
+
+---
+
+## Installation & Build
+
+### Download Signed Standalone Binaries
+
+Each GitHub Release publishes standalone `loors-cli` archives alongside desktop installers, together with `SHA256SUMS.txt` and Ed25519 signatures (`.sig`):
+
+| Platform | Archive |
+| :--- | :--- |
+| Linux (`x86_64`) | `loors-cli-<tag>-x86_64-unknown-linux-gnu.tar.gz` |
+| macOS (Apple silicon) | `loors-cli-<tag>-aarch64-apple-darwin.tar.gz` |
+| Windows (`x86_64`) | `loors-cli-<tag>-x86_64-pc-windows-msvc.zip` |
+
+Verify checksum before extracting:
+
+```bash
+sha256sum -c --ignore-missing SHA256SUMS.txt
+```
+
+### Build Pure Headless From Source
+
+On Debian or Ubuntu, install `pkg-config`, `libssl-dev`, and `libdbus-1-dev` alongside the Rust toolchain and a C compiler:
+
+```bash
+cargo build --locked --release --no-default-features \
+  --manifest-path src-tauri/Cargo.toml \
+  --bin loors-cli
+```
+
+---
+
+## Global Options & Data Isolation
+
+Pass `--data-dir <dir>` before any subcommand (or set `LOORS_DATA_DIR`) to isolate all state — saved workflows, agent sessions, model profiles, cloud provider config, persisted trigger checkpoints (`trigger_state/`), and audit logs (`audit.jsonl`):
+
+```bash
+loors-cli --data-dir /var/lib/loors-team-a daemon --dir /etc/loors/team-a
+```
+
+---
+
+## Commands
+
+### 1. Validate Harnesses (`validate`)
+
+Validate graph connectivity, node policies, and (with `--service`) embedded trigger configuration before deploying in CI/CD:
+
+```bash
+loors-cli validate ./hourly-audit.loors.json --service --json
+```
+
+Exit code `0` on valid configuration, `1` on invalid graph or trigger settings.
+
+### 2. Single-Shot Harness Execution (`run`)
+
+Run a harness once from CI/CD or scripts, override parameters, capture output to a file, or stream structured JSONL events:
+
+```bash
+loors-cli run ./fix-tests.loors.json \
+  --workspace ./repo \
+  --prompt "Fix failing unit tests" \
+  --model cloud::openai::gpt-4o-mini \
+  --timeout 600 \
+  --max-llm-calls 30 \
+  --on-human-gate fail \
+  --output ./artifacts/summary.md \
+  --quiet
+```
+
+- `--on-human-gate <fail|approve|reject>` controls what happens when a `human_gate` node is reached (default: `fail`).
+- `-o, --output <file>` writes the final harness output to disk (creating parent directories automatically).
+- `--jsonl` streams every engine event as one JSON object per line, ending with a `{"type":"run_usage", ...}` event containing LLM call count, prompt/completion tokens, and estimated USD cost.
+
+| Exit code | Meaning |
+| :--- | :--- |
+| `0` | Completed successfully |
+| `1` | Failed, invalid configuration, or blocked by `human_gate` policy |
+| `2` | Run budget (`--timeout`, `--max-llm-calls`) or Loop Guard exhausted |
+| `130` | Interrupted by `SIGINT` (`Ctrl+C`) or `SIGTERM` (clean shutdown) |
+
+### 3. Interactive or Automated Agent (`agent`)
+
+Run an agent turn with explicit permission mode, iteration/inference budgets, and session persistence:
+
+```bash
+loors-cli agent \
+  --workspace ./repo \
+  --worktree \
+  --model cloud::anthropic::claude-3-7-sonnet \
+  --permission-mode full_auto \
+  --reasoning medium \
+  --max-iterations 25 \
+  --max-inferences 60 \
+  --timeout 300 \
+  --jsonl \
+  "Audit error handling in src/api/"
+```
+
+- `-s, --session <id>` resumes an existing session saved in `<data-dir>/agent_sessions/`.
+- `-p, --permission-mode <read_only|ask|auto_review|full_auto>` sets tool approval policy (in `ask` mode, stdin accepts `y`, `a` for always-allow, or `N`).
+- `--max-iterations <1..=200>` and `--max-inferences <1..=1000>` enforce per-turn loop and model call limits.
+
+### 4. Self-Contained Background Harness Services (`up` & `daemon`)
+
+Harnesses with an embedded **Trigger** node can run autonomously as independent asynchronous services — no external cron daemon required.
+
+Supported embedded trigger types:
+
+| Trigger type | Description |
+| :--- | :--- |
+| `cron` | Pure-Rust 5-field UTC cron expressions (`0 */2 * * *`) plus `@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly` |
+| `interval` | Fixed minute interval (`intervalMinutes`) |
+| `webhook` | Dedicated HTTP listener (`webhookHost`, `webhookPort`, Bearer `webhookToken` supporting `${ENV_VAR}`) |
+| `telegram` | Telegram Bot API long-polling (`botToken` supporting `${ENV_VAR}`, mandatory CSV `allowedChatId`, persisted offset checkpoint) |
+| `email` | Inbound email via `webhook` push endpoint or `poll_api` polling with sender allowlist (`allowedSenders`) and persisted message-ID deduplication |
+
+Each service supports concurrency control (`skip`, `queue`, or `parallel` with `maxConcurrent` `1..=32`) and isolates each triggered run under its own execution ID (`svc:<id>:run:<seq>`).
+
+Run a single service:
+
+```bash
+loors-cli --data-dir /var/lib/loors up ./telegram-triage.loors.json \
+  --id telegram-triage \
+  --concurrency parallel \
+  --max-concurrent 4 \
+  --health-host 127.0.0.1 \
+  --health-port 7701
+```
+
+Run multiple independent harnesses in one shared process (with automatic port conflict detection before startup):
+
+```bash
+loors-cli --data-dir /var/lib/loors daemon \
+  --dir /etc/loors/workflows \
+  --health-host 0.0.0.0 \
+  --health-port 7701 \
+  --jsonl
+```
+
+When `--health-port` is set, the runner exposes:
+- `GET /health` (and `/api/health`) — JSON readiness report with active services, running count, and LLM usage totals.
+- `GET /metrics` (and `/api/metrics`) — Prometheus exposition format metrics.
+
+On `SIGINT` or `SIGTERM`, the runner stops accepting new triggers, drains active runs cleanly, and shuts down any local `llama-server` and browser processes.
+
+### 5. Headless HTTP/SSE Server & Web Panel (`serve`)
+
+Host the REST/RPC API, SSE stream, Prometheus `/metrics`, and the compiled React Web Panel:
+
+```bash
+loors-cli --data-dir /var/lib/loors serve \
+  --host 0.0.0.0 \
+  --port 7700 \
+  --tokens-file /etc/loors/tokens.json \
+  --dist /opt/loors/dist
+```
+
+Features:
+- **HTTP/1.1 Keep-Alive** (up to 64 requests per TCP socket, 15s idle timeout) and chunked transfer decoding.
+- **Reverse-proxy ready**: merges duplicate non-critical proxy headers, emits `CSP`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and adds `Strict-Transport-Security` when `X-Forwarded-Proto: https` is present.
+- **Authentication**: `--no-auth` is limited to loopback. For non-loopback deployments, supply a Bearer token (at least 32 printable ASCII characters) via `--token-file`, `LOORS_TOKEN`, `--token`, or an RBAC file. Without a configured credential the CLI generates a token and prints it to stderr at startup. Configure credentials explicitly when collecting service logs.
+
+---
+
+## Multi-Token RBAC (`--tokens-file`)
+
+For multi-user or multi-service environments, configure named tokens with least-privilege roles in a `chmod 600` regular JSON file (symlinks are rejected):
+
+```json
+{
+  "tokens": [
+    {
+      "id": "prometheus-scraper",
+      "token": "${LOORS_METRICS_TOKEN}",
+      "role": "readonly"
+    },
+    {
+      "id": "ops-oncall",
+      "token": "${LOORS_OPS_TOKEN}",
+      "role": "execute"
+    },
+    {
+      "id": "ci-admin",
+      "token": "${LOORS_ADMIN_TOKEN}",
+      "role": "full"
+    }
+  ]
+}
+```
+
+| Role | Permitted Surface |
+| :--- | :--- |
+| `readonly` *(default if omitted)* | `GET /metrics`, `POST /api/auth/verify`, `GET /api/workflows`, read-only RPCs (`ping_engine`, `status`, `list_*`, `get_trigger_status`, etc.) |
+| `execute` (`operator`) | Everything in `readonly` plus stopping active runs and trigger services (`stop_workflow`, `stop_agent_turn`, `stop_*_trigger`) |
+| `full` (`admin`) | Full RPC surface, `POST /api/runs`, and `GET /api/events` SSE stream |
+
+- All tokens are verified in constant time (HMAC-SHA256 evaluated across the full token list without short-circuiting).
+- `LOORS_HEADLESS_RPC_ACCESS` (`readonly`, `execute`, `full`) acts as a global ceiling: effective permissions are `min(token.role, LOORS_HEADLESS_RPC_ACCESS)`.
+- Behind an authenticating reverse proxy (e.g. OAuth2 Proxy / Envoy / Pomerium), set `LOORS_TRUSTED_PROXY_USER_HEADER=X-Forwarded-User` to record the upstream user identity in audit logs alongside the token ID (`token_id(user)`). Valid Bearer auth is always still required.
+
+---
+
+## Observability & Audit Logging
+
+### Prometheus Metrics (`GET /metrics`)
+
+Exposed at `GET /metrics` (authenticated via Bearer token on `serve`; available on `--health-port` for `up`/`daemon`):
+
+- `loors_build_info{version="..."}`
+- `loors_uptime_seconds`
+- `loors_http_requests_total`
+- `loors_auth_failures_total`
+- `loors_rpc_calls_total`, `loors_rpc_errors_total`
+- `loors_harness_running`, `loors_agent_running`
+- `loors_trigger_services_active`, `loors_trigger_runs_active`
+- `loors_service_runs_total{outcome="started|completed|failed|exhausted|cancelled"}`
+- `loors_llm_calls_total`, `loors_llm_prompt_tokens_total`, `loors_llm_completion_tokens_total`, `loors_llm_estimated_cost_usd`
+
+### Structured Audit Log (`audit.jsonl`)
+
+Every protected API/RPC/metrics access (and failed auth attempt) appends a single-line JSON record to `LOORS_AUDIT_LOG` (default `<data-dir>/audit.jsonl`, `0600` on Unix, auto-rotated to `.1` at 10 MiB, symlinks rejected). Set `LOORS_AUDIT_LOG=off` to disable.
+
+```json
+{"ts":1764684000,"principal":"ops-oncall","role":"execute","peer":"10.0.1.14","method":"POST","path":"/api/rpc/stop_workflow","cmd":"stop_workflow","status":200,"durationMs":2,"ok":true}
+```
+
+Tokens and request bodies are never written to the audit log.
+
+---
+
+## Security Hardening
+
+### SSRF Protection (`http_request` & `notify`)
+
+Outbound HTTP requests and Discord/custom webhooks validate URLs (and every redirect target up to 5 hops) against loopback, RFC1918 private networks, link-local / cloud IMDS (`169.254.169.254`), CGNAT (`100.64.0.0/10`), IPv6 ULA/link-local/`::ffff:*`, and internal hostnames (`localhost`, `*.local`, `*.internal`, `metadata.google.internal`), stripping `Authorization` headers across redirects and capping responses at 8 MiB.
+
+- To allow internal endpoints globally: `LOORS_HTTP_ALLOW_PRIVATE=1` (or `allowPrivateNetwork: true` on an individual `http_request` node).
+- To force-block private networks regardless of node config: `LOORS_HTTP_BLOCK_PRIVATE=1`.
+
+### Linux Sandbox Credential Masking
+
+In Linux `standard` (`bubblewrap`) shell isolation mode, existing credential stores in `$HOME` are masked automatically before running commands:
+- Directories masked with `--tmpfs`: `.ssh`, `.aws`, `.kube`, `.gnupg`, `.azure`, `.docker`, `.config/gcloud`, `.config/gh`, `.local/share/keyrings`, `.local/share/loors`.
+- Files masked with `--ro-bind /dev/null`: `.netrc`, `.git-credentials`, `.npmrc`, `.pypirc`, `.cargo/credentials`, `.cargo/credentials.toml`.
+- Opt out only when required with `LOORS_SANDBOX_EXPOSE_HOME_SECRETS=1`.
+
+### Isolated Workflow Mode
+
+When strict tool isolation is enabled (`LOORS_REQUIRE_ISOLATED_TOOLS=1`), set `LOORS_ISOLATED_WORKSPACE=/abs/path/to/project`. Audited node types (`trigger`, `task_input`, `local_model`, `agent`, `llm_judge`, `shell`, `condition`, `loop_guard`, `for_each`, `data_transform`, `json_validator`, `output`) run with strict workspace containment, audited agent tool allowlisting (`read_file`, `write_file`, `edit_file`, `delete_file`, `list_files`, `find_files`, `grep_search`, `code_symbols`, `run_cmd`), and MCP/skills/RAG disabled.
+
+---
+
+## Container Deployment (Docker & Compose)
+
+The repository includes a multi-stage [`Dockerfile`](../Dockerfile) (building pure headless `loors-cli` + frontend `dist/`, running as non-root user `loors` with `bubblewrap`) and [`docker-compose.yml`](../docker-compose.yml):
+
+```bash
+export LOORS_TOKEN="$(openssl rand -hex 32)"
+export OPENAI_API_KEY="sk-..."
+
+# Start the headless server + Web Panel on 127.0.0.1:7700
+docker compose up -d --build loors-server
+
+# Also start the multi-harness service daemon (reading ./workflows/*.loors.json) on 127.0.0.1:7701
+docker compose --profile daemon up -d --build
+```
+
+The HTTP health check covers the server. Before deploying workflows that execute shell commands, verify that the container runtime permits Bubblewrap to create a user namespace as the service user:
+
+```bash
+docker compose run --rm --no-deps --entrypoint bwrap loors-server --unshare-user --ro-bind / / /bin/true
+```
+
+If this check reports a namespace permission error, shell workflows using `linux-standard` require a host or container runtime configured to support unprivileged user namespaces. The web panel, metrics, and workflows without shell tools can still run.
+
+Setting `LOORS_SHELL_ISOLATION=host` inside the container lets shell commands access files and environment variables available to the service user, including mounted data and provider credentials. Reserve this setting for trusted workflows in a dedicated container.
+
+### systemd Unit Example (Linux)
+
+```ini
+[Unit]
+Description=Loors Autonomous Harness Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=loors
+Group=loors
+Environment=LOORS_DATA_DIR=/var/lib/loors
+EnvironmentFile=/etc/loors/secrets.env
+ExecStart=/usr/local/bin/loors-cli daemon --dir /etc/loors/workflows --health-host 127.0.0.1 --health-port 7701 --jsonl
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target
+```
+
+---
+
+## Environment Variable Reference
+
+| Variable | Purpose |
+| :--- | :--- |
+| `LOORS_DATA_DIR` | Override root state directory (equivalent to `--data-dir`) |
+| `LOORS_TOKEN` | Single Bearer token for `loors-cli serve` (min 32 printable ASCII chars) |
+| `LOORS_TOKENS_FILE` | Path to multi-token RBAC JSON file for `loors-cli serve` |
+| `LOORS_HEADLESS_RPC_ACCESS` | Global RPC ceiling: `readonly`, `execute`, or `full` (default: `full`) |
+| `LOORS_TRUSTED_PROXY_USER_HEADER` | Reverse-proxy header name recorded in audit logs after Bearer auth |
+| `LOORS_AUDIT_LOG` | Audit log file path (default: `<data-dir>/audit.jsonl`; set `off` to disable) |
+| `LOORS_MODEL` | Default model path or `cloud::provider::model` URI for `loors-cli agent` |
+| `LOORS_SHELL_ISOLATION` | Override shell isolation backend (`linux-standard`, `linux`, `linux-cgroup`, `macos-standard`, `macos`, `host`) |
+| `LOORS_REQUIRE_ISOLATED_TOOLS` | Set `1` to enforce strict shell sandbox & audited workflow isolation policy |
+| `LOORS_SANDBOX_EXPOSE_HOME_SECRETS` | Set `1` to disable `$HOME` credential masking in Linux `bubblewrap` |
+| `LOORS_ISOLATED_WORKSPACE` | Authorized project root when strict isolated workflow mode is active |
+| `LOORS_HTTP_ALLOW_PRIVATE` | Set `1` to allow private/loopback targets in `http_request` / `notify` |
+| `LOORS_HTTP_BLOCK_PRIVATE` | Set `1` to force-block private targets regardless of node settings |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, etc. | Auto-detected by matching cloud providers when no explicit key is saved in `providers.json` |

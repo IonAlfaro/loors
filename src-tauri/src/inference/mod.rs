@@ -1,4 +1,5 @@
 pub mod cloud;
+pub mod embeddings;
 pub mod llama_cpp;
 mod gguf_metadata;
 
@@ -470,10 +471,7 @@ impl Default for ModelTuningProfile {
 }
 
 pub fn profiles_file_path() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("loors")
-        .join("model_profiles.json")
+    crate::loors_data_dir().join("model_profiles.json")
 }
 
 pub fn model_key(model_path: &str) -> String {
@@ -798,6 +796,113 @@ pub struct ChatResponse {
     pub finish_reason: Option<String>,
 }
 
+static INFERENCE_CALLS_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static INFERENCE_PROMPT_TOKENS_TOTAL: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static INFERENCE_COMPLETION_TOKENS_TOTAL: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static INFERENCE_ESTIMATED_COST_MICROUSD: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InferenceUsageSnapshot {
+    pub calls: u64,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub estimated_cost_microusd: u64,
+}
+
+impl InferenceUsageSnapshot {
+    pub fn delta(self, earlier: Self) -> Self {
+        Self {
+            calls: self.calls.saturating_sub(earlier.calls),
+            prompt_tokens: self.prompt_tokens.saturating_sub(earlier.prompt_tokens),
+            completion_tokens: self.completion_tokens.saturating_sub(earlier.completion_tokens),
+            estimated_cost_microusd: self
+                .estimated_cost_microusd
+                .saturating_sub(earlier.estimated_cost_microusd),
+        }
+    }
+
+    pub fn estimated_cost_usd(self) -> f64 {
+        self.estimated_cost_microusd as f64 / 1_000_000.0
+    }
+}
+
+/// Estimates inference cost in micro-USD (1 USD = 1_000_000 micro-USD) using
+/// conservative reference list prices per 1M input/output tokens. Local and
+/// unrecognized self-hosted models report 0.
+pub fn estimate_cost_microusd(model_id: &str, prompt_tokens: u64, completion_tokens: u64) -> u64 {
+    let lower = model_id.trim().to_ascii_lowercase();
+    if lower.is_empty()
+        || lower == "local"
+        || lower.contains("ollama")
+        || lower.contains("lmstudio")
+    {
+        return 0;
+    }
+    // Prices in milli-USD per 1,000,000 tokens ($1.00/1M = 1_000).
+    let (in_milli, out_milli): (u64, u64) = if lower.contains("claude-3-5-haiku")
+        || lower.contains("claude-haiku")
+    {
+        (800, 4_000)
+    } else if lower.contains("claude-opus") || lower.contains("claude-3-opus") {
+        (15_000, 75_000)
+    } else if lower.contains("claude") {
+        (3_000, 15_000)
+    } else if lower.contains("gpt-4o-mini")
+        || lower.contains("gpt-4.1-mini")
+        || lower.contains("gpt-4.1-nano")
+        || lower.contains("gpt-5-mini")
+        || lower.contains("gpt-5-nano")
+    {
+        (150, 600)
+    } else if lower.contains("gpt-4o") || lower.contains("gpt-4.1") || lower.contains("gpt-5") {
+        (2_500, 10_000)
+    } else if lower.contains("o3-mini") || lower.contains("o4-mini") || lower.contains("o1-mini") {
+        (1_100, 4_400)
+    } else if lower.starts_with("o1") || lower.starts_with("o3") {
+        (10_000, 40_000)
+    } else if lower.contains("gemini") && lower.contains("flash") {
+        (150, 600)
+    } else if lower.contains("gemini") {
+        (1_250, 5_000)
+    } else if lower.contains("deepseek") {
+        (270, 1_100)
+    } else if lower.contains("grok") {
+        (3_000, 15_000)
+    } else {
+        (0, 0)
+    };
+    let in_cost = ((prompt_tokens as u128).saturating_mul(in_milli as u128) / 1_000)
+        .min(u64::MAX as u128) as u64;
+    let out_cost = ((completion_tokens as u128).saturating_mul(out_milli as u128) / 1_000)
+        .min(u64::MAX as u128) as u64;
+    in_cost.saturating_add(out_cost)
+}
+
+pub(crate) fn record_inference_usage(model_id: &str, prompt_tokens: u64, completion_tokens: u64) {
+    use std::sync::atomic::Ordering;
+    let cost = estimate_cost_microusd(model_id, prompt_tokens, completion_tokens);
+    INFERENCE_CALLS_TOTAL.fetch_add(1, Ordering::Relaxed);
+    INFERENCE_PROMPT_TOKENS_TOTAL.fetch_add(prompt_tokens, Ordering::Relaxed);
+    INFERENCE_COMPLETION_TOKENS_TOTAL.fetch_add(completion_tokens, Ordering::Relaxed);
+    if cost > 0 {
+        INFERENCE_ESTIMATED_COST_MICROUSD.fetch_add(cost, Ordering::Relaxed);
+    }
+}
+
+pub fn inference_usage_snapshot() -> InferenceUsageSnapshot {
+    use std::sync::atomic::Ordering;
+    InferenceUsageSnapshot {
+        calls: INFERENCE_CALLS_TOTAL.load(Ordering::Relaxed),
+        prompt_tokens: INFERENCE_PROMPT_TOKENS_TOTAL.load(Ordering::Relaxed),
+        completion_tokens: INFERENCE_COMPLETION_TOKENS_TOTAL.load(Ordering::Relaxed),
+        estimated_cost_microusd: INFERENCE_ESTIMATED_COST_MICROUSD.load(Ordering::Relaxed),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -989,5 +1094,22 @@ mod tests {
         assert_eq!(loaded.batch_size, 4096);
 
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn inference_cost_estimator_and_usage_snapshot_track_deltas() {
+        assert_eq!(estimate_cost_microusd("local", 10_000, 5_000), 0);
+        assert_eq!(estimate_cost_microusd("gpt-4o-mini", 1_000_000, 1_000_000), 750_000);
+        assert_eq!(estimate_cost_microusd("claude-3-7-sonnet", 1_000_000, 0), 3_000_000);
+        assert_eq!(estimate_cost_microusd("unknown-selfhosted-model", 100_000, 100_000), 0);
+
+        let before = inference_usage_snapshot();
+        record_inference_usage("gpt-4o-mini", 10_000, 2_000);
+        let after = inference_usage_snapshot();
+        let diff = after.delta(before);
+        assert!(diff.calls >= 1);
+        assert!(diff.prompt_tokens >= 10_000);
+        assert!(diff.completion_tokens >= 2_000);
+        assert!(diff.estimated_cost_microusd >= 2_700);
     }
 }
