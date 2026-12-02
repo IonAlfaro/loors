@@ -1,3 +1,4 @@
+use super::executor::{reserve_run_llm_call, LLM_BUDGET_EXHAUSTED, RUN_LLM_BUDGET};
 use crate::engine::executor::{parse_inline_tool_calls, EventEmitter};
 use crate::engine::types::{EngineEvent, LogStreamKind};
 use crate::hardware::{detect_hardware_profile, HardwareProfile, RuntimeBackendKind};
@@ -730,6 +731,7 @@ async fn run_single_swarm_agent_turn(
         };
 
         let resp = if is_cloud {
+            reserve_run_llm_call()?;
             crate::inference::cloud::chat_stream_cloud(model_path, req, Some(cancel), |_, _| {})
                 .await
         } else {
@@ -743,6 +745,7 @@ async fn run_single_swarm_agent_turn(
             };
             let cfg = local_config.as_ref().ok_or("Missing local model configuration")?;
             let lease = llama.lease_for_request(cfg.clone(), Some(cancel)).await?;
+            reserve_run_llm_call()?;
             llama.chat_stream(lease.port, req, Some(cancel), |_, _| {}).await
         };
 
@@ -1111,6 +1114,7 @@ async fn run_single_swarm_agent_turn(
             reasoning_effort: None,
         };
         let wrap_res = if is_cloud {
+            reserve_run_llm_call()?;
             crate::inference::cloud::chat_stream_cloud(model_path, wrap_req, Some(cancel), |_, _| {}).await
         } else {
             let _permit = tokio::select! {
@@ -1123,6 +1127,7 @@ async fn run_single_swarm_agent_turn(
             };
             let cfg = local_config.as_ref().ok_or("Missing local model configuration")?;
             let lease = llama.lease_for_request(cfg.clone(), Some(cancel)).await?;
+            reserve_run_llm_call()?;
             llama.chat_stream(lease.port, wrap_req, Some(cancel), |_, _| {}).await
         };
         if let Ok(wresp) = wrap_res {
@@ -1470,9 +1475,10 @@ pub async fn run_swarm_node(
             let emit_c = emit.clone();
             let use_wt = worker.use_worktree.unwrap_or(cfg.use_worktrees);
 
+            let budget = RUN_LLM_BUDGET.try_with(Arc::clone).ok();
             join_set.spawn(async move {
                 let worker_id = worker.id.clone();
-                let result = async {
+                let run_worker = async {
                     emit_c(EngineEvent::SwarmAgentStatus {
                         run_id: run_id_c.clone(),
                         node_id: node_id_c.clone(),
@@ -1557,7 +1563,7 @@ pub async fn run_swarm_node(
                     .await;
 
                     let (_, mentions) = res.map_err(|err| {
-                        if use_wt && err != "__CANCELLED__" {
+                        if use_wt && err != "__CANCELLED__" && err != LLM_BUDGET_EXHAUSTED {
                             format!("{err}. Worktree preserved at {effective_ws}")
                         } else {
                             err
@@ -1583,7 +1589,11 @@ pub async fn run_swarm_node(
                         summary: "Entrega completada".into(),
                     });
                     Ok::<_, String>(mentions)
-                }.await;
+                };
+                let result = match budget {
+                    Some(budget) => RUN_LLM_BUDGET.scope(budget, run_worker).await,
+                    None => run_worker.await,
+                };
                 (worker_id, result)
             });
         }
@@ -1600,6 +1610,7 @@ pub async fn run_swarm_node(
                     cancelled = true;
                     continue;
                 }
+                Ok((_, Err(error))) if error == LLM_BUDGET_EXHAUSTED => return Err(error),
                 Ok((worker, Err(error))) => (worker, error),
                 Err(error) => ("runtime".into(), error.to_string()),
             };

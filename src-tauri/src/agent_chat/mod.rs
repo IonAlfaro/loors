@@ -1828,7 +1828,24 @@ fn completion_review_data(
     let mut successful_ids = HashSet::new();
     let record_limit = (char_budget / 700).clamp(2, 12);
     let preview_limit = (char_budget / 40).clamp(60, 300);
-    let receipts: Vec<_> = calls.iter().rev().take(record_limit).rev().map(|call| {
+    let mut selected: Vec<_> = (0..calls.len()).collect();
+    selected.sort_by_key(|&index| {
+        let call = calls[index];
+        let priority = if call.exit_code.is_some()
+            || matches!(call.name.as_str(), "run_cmd" | "run_isolated_cmd")
+        {
+            0
+        } else if call.status == "failed" || matches!(call.name.as_str(), "edit_file" | "write_file") {
+            1
+        } else {
+            2
+        };
+        (priority, std::cmp::Reverse(index))
+    });
+    selected.truncate(record_limit);
+    selected.sort_unstable();
+    let receipts: Vec<_> = selected.into_iter().map(|index| {
+        let call = calls[index];
         let eligible = call.status == "success" && !call.undone
             && !matches!(call.name.as_str(), "set_execution_plan" | "update_todo_list" | tool_catalog::ENABLE_TOOL | "ask_user" | "ask_question")
             && (call.name != "run_cmd" || call.exit_code == Some(0));
@@ -2572,8 +2589,9 @@ where
         let ctx = crate::inference::cloud::local_api_context(override_ctx, profile.context_size);
         (ctx, true, profile, None)
     } else if is_cloud {
-        let prof = crate::inference::ModelTuningProfile { max_tokens: 0, ..Default::default() };
-        (128_000u32, true, prof, None)
+        let profile = crate::inference::load_model_profile(&session.model_path);
+        let capacity = override_ctx.filter(|&value| value > 0).unwrap_or(profile.context_size);
+        (capacity, true, crate::inference::ModelTuningProfile { max_tokens: 0, ..profile }, None)
     } else {
         let (load_cfg, profile) = resolve_load_config_with_profile(
             binary_path,
@@ -3313,7 +3331,7 @@ where
     } else {
         profile.compact_at_tokens
     };
-    let effective_compact_budget = if bounded_context {
+    let effective_compact_budget = if bounded_context || context_size > 0 {
         local_compaction_threshold(context_size, target_compact_tokens, Some(profile.max_tokens))
     } else {
         compaction_threshold(context_size, target_compact_tokens)
@@ -3540,7 +3558,7 @@ where
             max_tokens: context_size,
             compact_at_tokens: effective_compact_budget,
         });
-        if context_size > 0 && (local_api || measured_tokens.is_some()) && prompt_tokens >= context_size as usize {
+        if context_size > 0 && (is_cloud || measured_tokens.is_some()) && prompt_tokens >= context_size as usize {
             execution.finish(TurnOutcome::Error);
             let source = if measured_tokens.is_some() { "medido por el tokenizador" } else { "estimado" };
             final_summary = format!(
@@ -3560,7 +3578,7 @@ where
             tools: request_tools.clone(),
             temperature: profile.temperature,
             top_p: Some(profile.top_p),
-            max_tokens: if bounded_context && context_size > 0 && prompt_tokens < context_size as usize {
+            max_tokens: if context_size > 0 && prompt_tokens < context_size as usize {
                 let available = context_size - prompt_tokens as u32;
                 Some(if profile.max_tokens == 0 { available } else { profile.max_tokens.min(available) })
             } else if profile.max_tokens > 0 {
@@ -3706,10 +3724,11 @@ where
             last.prefill_ms = resp.prefill_ms;
             last.generation_ms = resp.generation_ms;
             last.prompt_tokens = resp.prompt_tokens;
-            last.context_capacity = bounded_context.then_some(context_size);
+            last.context_capacity = (context_size > 0).then_some(context_size);
         }
-        let mut tool_calls = resp.tool_calls.clone();
-        if tool_calls.is_empty() && resp.content.contains("<tool_call>") {
+        let output_truncated = resp.finish_reason.as_deref() == Some("length");
+        let mut tool_calls = if output_truncated { Vec::new() } else { resp.tool_calls.clone() };
+        if !output_truncated && tool_calls.is_empty() && resp.content.contains("<tool_call>") {
             tool_calls = parse_inline_tool_calls(&resp.content);
         }
 
@@ -3730,7 +3749,7 @@ where
                 final_summary = "El modelo devolvió un resumen interno en lugar de responder.".into();
                 break;
             }
-            let truncated = resp.finish_reason.as_deref() == Some("length")
+            let truncated = output_truncated
                 || resp.content.trim().is_empty();
             if truncated && _step < max_steps && repeat_count < 3 {
                 repeat_count += 1;
@@ -3867,7 +3886,8 @@ where
                         execution.finish(TurnOutcome::Incomplete);
                         final_summary = "The completion check found unfinished work; the recovery budget or available tools were insufficient.".into();
                     }
-                    None if !session.messages.last().is_some_and(|message| !message.tool_calls.is_empty())
+                    None if !session.messages.iter().rev().take_while(|message| message.role != "user").any(|message| !message.tool_calls.is_empty())
+                        && !resume_requested
                         && !resp.content.trim().is_empty() => {
                         // The reviewer itself failed (invalid output, transport
                         // error). Do not label an ordinary answer as incomplete.
@@ -5176,14 +5196,14 @@ async fn run_subagent_loop(
             Err(e) => return SubagentReport { completed: false, text: format!("[Subagent: {role}] Error: {e}") },
         };
 
+        if resp.finish_reason.as_deref() == Some("length") {
+            return SubagentReport { completed: false, text: format!("[Subagent: {role}] Truncated response.") };
+        }
         let mut tcs = resp.tool_calls.clone();
         if tcs.is_empty() && resp.content.contains("<tool_call>") {
             tcs = parse_inline_tool_calls(&resp.content);
         }
         if tcs.is_empty() {
-            if resp.finish_reason.as_deref() == Some("length") {
-                return SubagentReport { completed: false, text: format!("[Subagent: {role}] Truncated response.") };
-            }
             final_reply = resp.content;
             break;
         }

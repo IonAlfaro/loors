@@ -1041,8 +1041,8 @@ where
     let serialized_messages: Vec<Value> = request
         .messages
         .iter()
-        .map(|m| m.to_openai_json())
-        .collect();
+        .map(ChatMessage::to_openai_json)
+        .collect::<Result<_, _>>()?;
 
     let lower_model = model_id.to_ascii_lowercase();
     let is_openai_reasoning =
@@ -1211,6 +1211,9 @@ where
     if !received_done && (finish_reason.is_none() || !sse_buf.is_empty()) {
         return Err("Cloud stream ended before completion".into());
     }
+    if finish_reason.as_deref() == Some("length") {
+        tool_calls_map.clear();
+    }
     if (finish_reason.as_deref() == Some("tool_calls")) != !tool_calls_map.is_empty() {
         return Err("Cloud stream returned incomplete tool calls".into());
     }
@@ -1223,7 +1226,7 @@ where
     })
 }
 
-fn build_anthropic_messages(messages: &[ChatMessage]) -> (String, Vec<Value>) {
+fn build_anthropic_messages(messages: &[ChatMessage]) -> Result<(String, Vec<Value>), String> {
     let mut system_parts: Vec<String> = Vec::new();
     let mut out: Vec<Value> = Vec::new();
 
@@ -1299,26 +1302,12 @@ fn build_anthropic_messages(messages: &[ChatMessage]) -> (String, Vec<Value>) {
             _ => {
                 let mut blocks: Vec<Value> = Vec::new();
                 for img_path in &msg.image_paths {
-                    if let Ok(bytes) = fs::read(img_path) {
-                        let mime = if img_path.to_lowercase().ends_with(".jpg")
-                            || img_path.to_lowercase().ends_with(".jpeg")
-                        {
-                            "image/jpeg"
-                        } else if img_path.to_lowercase().ends_with(".webp") {
-                            "image/webp"
-                        } else {
-                            "image/png"
-                        };
-                        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-                        blocks.push(json!({
-                            "type": "image",
-                            "source": {
-                                "type": "base64",
-                                "media_type": mime,
-                                "data": b64,
-                            }
-                        }));
-                    }
+                    let (mime, bytes) = super::read_image_attachment(img_path)?;
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+                    blocks.push(json!({
+                        "type": "image",
+                        "source": { "type": "base64", "media_type": mime, "data": b64 }
+                    }));
                 }
                 if let Some(ref txt) = msg.content {
                     blocks.push(json!({ "type": "text", "text": txt }));
@@ -1331,7 +1320,7 @@ fn build_anthropic_messages(messages: &[ChatMessage]) -> (String, Vec<Value>) {
         }
     }
 
-    (system_parts.join("\n\n"), out)
+    Ok((system_parts.join("\n\n"), out))
 }
 
 fn convert_tools_to_anthropic(tools: &[Value]) -> Vec<Value> {
@@ -1376,8 +1365,9 @@ where
         format!("{base_url}/v1/messages")
     };
 
-    let (system_prompt, messages) = build_anthropic_messages(&request.messages);
-    let mut max_tokens = request.max_tokens.filter(|&v| v > 0).unwrap_or(8192);
+    let (system_prompt, messages) = build_anthropic_messages(&request.messages)?;
+    let explicit_limit = request.max_tokens.filter(|&v| v > 0);
+    let mut max_tokens = explicit_limit.unwrap_or(8192);
 
     let thinking_budget = request.reasoning_effort.as_deref().and_then(|eff| {
         match eff.trim().to_ascii_lowercase().as_str() {
@@ -1388,11 +1378,15 @@ where
         }
     });
 
-    if let Some(budget) = thinking_budget {
-        if max_tokens <= budget {
-            max_tokens = budget + 4096;
+    let thinking_budget = if let Some(limit) = explicit_limit {
+        thinking_budget.map(|budget| budget.min(limit.saturating_sub(1)))
+            .filter(|&budget| budget >= 1024)
+    } else {
+        if let Some(budget) = thinking_budget {
+            max_tokens = max_tokens.max(budget + 4096);
         }
-    }
+        thinking_budget
+    };
 
     let mut body = json!({
         "model": model_id,
@@ -1564,9 +1558,17 @@ where
         }
     }
 
+    if finish_reason.as_deref() == Some("max_tokens") {
+        finish_reason = Some("length".into());
+        open_tool_blocks.clear();
+        tool_calls_map.clear();
+    }
     if !received_stop || finish_reason.is_none() || !open_tool_blocks.is_empty()
         || ((finish_reason.as_deref() == Some("tool_use")) != !tool_calls_map.is_empty()) {
         return Err("Anthropic stream ended before completion".into());
+    }
+    if finish_reason.as_deref() == Some("tool_use") {
+        finish_reason = Some("tool_calls".into());
     }
     for tc in tool_calls_map.values_mut() {
         if tc.function.arguments.trim().is_empty() {

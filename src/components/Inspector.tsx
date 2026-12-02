@@ -1956,10 +1956,10 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
               <summary>{L("Advanced settings", "Ajustes avanzados")}</summary>
               <div className="inspector-advanced-fields">
                 <label className="field">
-                  <span>{L("Require an explicit model verdict", "Exigir un veredicto explícito del modelo")}</span>
+                  <span>{L("Only accept pass or fail", "Aceptar únicamente pass o fail")}</span>
                   <input
                     type="checkbox"
-                    checked={cfg.strictVerdict === true}
+                    checked={cfg.strictVerdict !== false}
                     onChange={(e) =>
                       updateNodeConfig(node.id, { strictVerdict: e.target.checked })
                     }

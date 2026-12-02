@@ -86,6 +86,7 @@ impl Default for EngineManager {
 
 #[derive(Clone, Default)]
 struct LastRunSnapshot {
+    workspace: String,
     node_outputs: HashMap<String, String>,
     last_agent_output: String,
     last_stdout: String,
@@ -105,6 +106,7 @@ struct LastRunSnapshot {
 impl LastRunSnapshot {
     fn from_ctx(ctx: &ExecutionContext) -> Self {
         Self {
+            workspace: ctx.workspace.clone(),
             node_outputs: ctx.node_outputs.clone(),
             last_agent_output: ctx.last_agent_output.clone(),
             last_stdout: ctx.last_stdout.clone(),
@@ -123,6 +125,7 @@ impl LastRunSnapshot {
     }
 
     fn hydrate_into(&self, ctx: &mut ExecutionContext) {
+        ctx.workspace = self.workspace.clone();
         ctx.node_outputs = self.node_outputs.clone();
         ctx.last_agent_output = self.last_agent_output.clone();
         ctx.last_stdout = self.last_stdout.clone();
@@ -138,6 +141,40 @@ impl LastRunSnapshot {
         ctx.current_item_index = self.current_item_index;
         ctx.current_item_total = self.current_item_total;
     }
+}
+
+pub(super) const LLM_BUDGET_EXHAUSTED: &str = "Límite global de llamadas al modelo alcanzado.";
+
+pub(super) struct RunLlmBudget {
+    limit: usize,
+    remaining: Mutex<usize>,
+}
+
+tokio::task_local! {
+    pub(super) static RUN_LLM_BUDGET: Arc<RunLlmBudget>;
+}
+
+pub(super) fn reserve_run_llm_call() -> Result<(), String> {
+    RUN_LLM_BUDGET.try_with(|budget| {
+        if budget.limit == 0 {
+            return Ok(());
+        }
+        let mut remaining = budget.remaining.lock().map_err(|_| LLM_BUDGET_EXHAUSTED)?;
+        *remaining = remaining.checked_sub(1).ok_or(LLM_BUDGET_EXHAUSTED)?;
+        Ok(())
+    }).unwrap_or(Ok(())).map_err(str::to_string)
+}
+
+fn reserve_llm_call(ctx: &mut ExecutionContext) -> Result<(), NodeStepOutcome> {
+    if ctx.max_llm_calls > 0 && ctx.llm_call_count >= ctx.max_llm_calls {
+        return Err(NodeStepOutcome::Finish(
+            RunOutcomeKind::Exhausted,
+            format!("Run budget reached: {}/{} LLM calls.", ctx.llm_call_count, ctx.max_llm_calls),
+        ));
+    }
+    reserve_run_llm_call().map_err(|message| NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, message))?;
+    ctx.llm_call_count += 1;
+    Ok(())
 }
 
 fn format_duration_ms(ms: u128) -> String {
@@ -409,7 +446,13 @@ fn execute_graph_with_depth(
     start_node_id: Option<String>,
     resume_slot: Option<ResumeSlot>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKind> + Send>> {
-    Box::pin(async move {
+    let root_budget = (depth == 0).then(|| {
+        let limit = graph.nodes.iter()
+            .find(|node| matches!(node.data.kind.as_str(), "task_input" | "trigger"))
+            .map_or(0, |node| config_u64(node, "maxLlmCalls", 0) as usize);
+        Arc::new(RunLlmBudget { limit, remaining: Mutex::new(limit) })
+    });
+    let run = async move {
     let _live_guard = if depth == 0 {
         if let Ok(mut queues) = live_instructions_queue().lock() {
             queues.insert(run_id.clone(), Arc::new(Mutex::new(Vec::new())));
@@ -489,7 +532,18 @@ fn execute_graph_with_depth(
     if requested_start.is_some() {
         if let Some(slot) = &resume_slot {
             if let Ok(snapshot) = slot.lock() {
-                if let Some(snapshot) = snapshot.as_ref() { snapshot.hydrate_into(&mut ctx); }
+                if let Some(snapshot) = snapshot.as_ref() {
+                    if !snapshot.workspace.is_empty() && !Path::new(&snapshot.workspace).is_dir() {
+                        emit(EngineEvent::RunFinished {
+                            run_id,
+                            outcome: RunOutcomeKind::Failed,
+                            total_iterations: 0,
+                            summary: "La carpeta de trabajo guardada ya no está disponible.".into(),
+                        });
+                        return RunOutcomeKind::Failed;
+                    }
+                    snapshot.hydrate_into(&mut ctx);
+                }
             }
         }
     }
@@ -628,7 +682,7 @@ fn execute_graph_with_depth(
                     if let Some(slot) = &resume_slot {
                         if let Ok(mut saved) = slot.lock() {
                             let size = ctx.node_outputs.iter().fold(0usize, |n,(k,v)| n.saturating_add(k.len()).saturating_add(v.len()));
-                            let extra = [&ctx.last_agent_output,&ctx.last_stdout,&ctx.last_stderr,&ctx.last_custom_output,&ctx.last_http_response,&ctx.last_memory,&ctx.last_rag_context,&ctx.last_git_diff,&ctx.last_judge_reason,&ctx.current_item].iter().fold(0usize, |n,v| n.saturating_add(v.len()));
+                            let extra = [&ctx.workspace,&ctx.last_agent_output,&ctx.last_stdout,&ctx.last_stderr,&ctx.last_custom_output,&ctx.last_http_response,&ctx.last_memory,&ctx.last_rag_context,&ctx.last_git_diff,&ctx.last_judge_reason,&ctx.current_item].iter().fold(0usize, |n,v| n.saturating_add(v.len()));
                             *saved = if size.saturating_add(extra) <= 4 * 1024 * 1024 { Some(LastRunSnapshot::from_ctx(&ctx)) } else { None };
                         }
                     }
@@ -677,7 +731,11 @@ fn execute_graph_with_depth(
         summary: format!("Flujo finalizado en {} iteración(es).", ctx.iteration),
     });
     RunOutcomeKind::Completed
-    })
+    };
+    match root_budget {
+        Some(budget) => Box::pin(RUN_LLM_BUDGET.scope(budget, run)),
+        None => Box::pin(run),
+    }
 }
 
 enum NodeStepOutcome {
@@ -1192,15 +1250,7 @@ async fn run_node(
                             message: Some(format!("{step_tag}: pensando...")),
                         });
 
-                        if ctx.max_llm_calls > 0 && ctx.llm_call_count >= ctx.max_llm_calls {
-                            let msg = format!(
-                                "Run budget reached: {}/{} LLM calls.",
-                                ctx.llm_call_count, ctx.max_llm_calls
-                            );
-                            log(iter, LogStreamKind::Stderr, msg.clone());
-                            return NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, msg);
-                        }
-                        ctx.llm_call_count += 1;
+                        if let Err(outcome) = reserve_llm_call(ctx) { return outcome; }
 
                         let agent_req = ChatRequest {
                             messages: messages.clone(),
@@ -1289,6 +1339,7 @@ async fn run_node(
                                     let mut adjusted = retry_req;
                                     adjusted.repeat_penalty = Some(bumped_rp);
                                     adjusted.temperature = bumped_temp;
+                                    if let Err(outcome) = reserve_llm_call(ctx) { return outcome; }
                                     llama.chat_stream(p, adjusted, Some(cancel), &mut handle_tok).await
                                 }
                                 other => other,
@@ -1323,8 +1374,9 @@ async fn run_node(
                             log(iter, LogStreamKind::Agent, token_line.trim().to_string());
                         }
 
-                        let mut effective_tool_calls = resp.tool_calls.clone();
-                        if effective_tool_calls.is_empty() && resp.content.contains("<tool_call>") {
+                        let truncated = resp.finish_reason.as_deref() == Some("length");
+                        let mut effective_tool_calls = if truncated { Vec::new() } else { resp.tool_calls.clone() };
+                        if !truncated && effective_tool_calls.is_empty() && resp.content.contains("<tool_call>") {
                             let rescued = parse_inline_tool_calls(&resp.content);
                             if !rescued.is_empty() {
                                 log(
@@ -1336,13 +1388,9 @@ async fn run_node(
                             }
                         }
 
-                        if !resp.content.is_empty() && effective_tool_calls.is_empty() {
-                            final_output = resp.content.clone();
-                        }
-
                         if effective_tool_calls.is_empty() {
-                            let truncated = resp.finish_reason.as_deref() == Some("length")
-                                || resp.content.trim().is_empty();
+                            let truncated = truncated || resp.content.trim().is_empty()
+                                || matches!(resp.finish_reason.as_deref(), Some("tool_calls" | "function_call"));
                             if truncated && step < max_steps && repeat_call_count < 3 {
                                 repeat_call_count += 1;
                                 log(
@@ -1371,6 +1419,13 @@ async fn run_node(
                                 });
                                 continue;
                             }
+                            if truncated {
+                                return NodeStepOutcome::Finish(
+                                    RunOutcomeKind::Exhausted,
+                                    "El agente agotó los reintentos sin una respuesta completa.".into(),
+                                );
+                            }
+                            final_output = resp.content;
                             break;
                         }
 
@@ -1574,6 +1629,7 @@ async fn run_node(
                             seed,
                             reasoning_effort: opt_config_str(node, "reasoningEffort"),
                         };
+                        if let Err(outcome) = reserve_llm_call(ctx) { return outcome; }
                         let synth_res = if let Some(p) = port {
                             llama.chat_stream(p, synth_req, Some(cancel), |_, _| {}).await
                         } else {
@@ -1585,11 +1641,19 @@ async fn run_node(
                             )
                             .await
                         };
-                        if let Ok(resp) = synth_res {
-                            if !resp.content.trim().is_empty() {
-                                final_output = resp.content.clone();
+                        match synth_res {
+                            Ok(resp) if resp.finish_reason.as_deref() == Some("length") => {
+                                return NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, "Síntesis final truncada.".into());
+                            }
+                            Ok(resp) if !resp.content.trim().is_empty() && resp.tool_calls.is_empty()
+                                && !matches!(resp.finish_reason.as_deref(), Some("tool_calls" | "function_call")) =>
+                            {
+                                final_output = resp.content;
                                 log(iter, LogStreamKind::Agent, truncate(&final_output, 800));
                             }
+                            Ok(_) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, "Síntesis final inválida o vacía.".into()),
+                            Err(err) if err == "__CANCELLED__" => return NodeStepOutcome::Finish(RunOutcomeKind::Cancelled, "Síntesis final cancelada.".into()),
+                            Err(err) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, err),
                         }
                     }
 
@@ -2112,7 +2176,7 @@ async fn run_node(
                 .config
                 .get("strictVerdict")
                 .and_then(|value| value.as_bool())
-                .unwrap_or(false);
+                .unwrap_or(true);
 
             let (passed, reason) = if let Some(model_node) = connected_model {
                 let model_path = config_str(model_node, "modelPath", "");
@@ -2179,6 +2243,7 @@ async fn run_node(
                                 reasoning_effort: opt_config_str(node, "reasoningEffort")
                                     .or_else(|| Some("low".to_string())),
                             };
+                            if let Err(outcome) = reserve_llm_call(ctx) { return outcome; }
                             let judge_res = if let Some(lease) = port_opt.as_ref() {
                                 llama.chat_stream(lease.port, req, Some(cancel), |_, _| {}).await
                             } else {
@@ -2192,12 +2257,12 @@ async fn run_node(
                             };
                             match judge_res {
                                 Ok(resp) => {
-                                    if resp.content.trim().is_empty() {
-                                        (false, "El LLM Judge devolvió una respuesta vacía (solo thinking).".to_string())
-                                    } else if strict_verdict {
-                                        parse_judge_verdict(&resp.content, true)
-                                    } else {
-                                        parse_judge_json(&resp.content)
+                                    if resp.finish_reason.as_deref() == Some("length") {
+                                        return judge_unavailable("respuesta truncada");
+                                    }
+                                    match structured_verdict(&resp.content, strict_verdict) {
+                                        Some(verdict) => verdict,
+                                        None => return judge_unavailable("veredicto inválido"),
                                     }
                                 }
                                 Err(err) if err == "__CANCELLED__" => {
@@ -2206,38 +2271,16 @@ async fn run_node(
                                         "Ejecución detenida durante LLM Judge.".to_string(),
                                     );
                                 }
-                                Err(err) => (false, format!("Error en LLM Judge: {err}")),
+                                Err(err) => return judge_unavailable(&err),
                             }
                         }
-                        Err(err) => (false, format!("Error cargando modelo en Judge: {err}")),
+                        Err(err) => return judge_unavailable(&err),
                     }
                 } else {
-                    let fallback_pass = !strict_verdict && ctx.last_exit_code == Some(0);
-                    (
-                        fallback_pass,
-                        if strict_verdict {
-                            "El juez requiere un modelo disponible para emitir un veredicto.".to_string()
-                        } else {
-                            format!(
-                                "Fallback heurístico (GGUF no encontrado): exit_code={:?}",
-                                ctx.last_exit_code
-                            )
-                        },
-                    )
+                    return judge_unavailable("modelo o runtime no encontrado");
                 }
             } else {
-                let fallback_pass = !strict_verdict && ctx.last_exit_code == Some(0);
-                (
-                    fallback_pass,
-                    if strict_verdict {
-                        "El juez requiere un modelo conectado para emitir un veredicto.".to_string()
-                    } else {
-                        format!(
-                            "Fallback heurístico (sin runtime/modelo conectado): exit_code={:?}",
-                            ctx.last_exit_code
-                        )
-                    },
-                )
+                return judge_unavailable("conecta un modelo al juez");
             };
 
             ctx.last_judge_reason = reason.clone();
@@ -2521,6 +2564,7 @@ async fn run_node(
                                         seed: Some(model_profile.seed),
                                         reasoning_effort: None,
                                     };
+                                    if let Err(outcome) = reserve_llm_call(ctx) { return outcome; }
                                     let custom_res = if let Some(lease) = port_opt.as_ref() {
                                         llama.chat_stream(lease.port, req, Some(cancel), |_, _| {}).await
                                     } else {
@@ -2773,6 +2817,7 @@ async fn run_node(
             .await;
 
             match sub_outcome {
+                RunOutcomeKind::Exhausted => NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, "Sub-arnés agotado.".into()),
                 RunOutcomeKind::Completed => {
                     log(iter, LogStreamKind::System, "Sub-arnés completado con éxito.".into());
                     NodeStepOutcome::Continue("ok".to_string())
@@ -2822,7 +2867,7 @@ async fn run_node(
 
                 async move {
                     let Some(target_id) = start_target else {
-                        return format!("=== Rama {label} ===\n(no conectada)");
+                        return (None, format!("=== Rama {label} ===\n(no conectada)"));
                     };
 
                     // Optional isolated git worktree per branch
@@ -2840,7 +2885,7 @@ async fn run_node(
                             wt_str
                         } else {
                             let _ = out;
-                            return format!("=== Rama {label} ===\nWorktree creation failed; branch not executed");
+                            return (None, format!("=== Rama {label} ===\nWorktree creation failed; branch not executed"));
                         }
                     } else {
                         ws_orig.clone()
@@ -2918,12 +2963,13 @@ async fn run_node(
                         .map(|b| b.iter().rev().take(8).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"))
                         .unwrap_or_default();
 
-                    format!(
+                    let report = format!(
                         "=== Rama {label} (outcome: {:?}) ===\nLogs:\n{}\nDiff:\n{}",
                         outcome,
                         truncate(&summary_logs, 1500),
                         truncate(&diff, 2000)
-                    )
+                    );
+                    (Some(outcome), report)
                 }
             };
 
@@ -2935,7 +2981,11 @@ async fn run_node(
                 ),
             );
 
-            let (res_a, res_b) = tokio::join!(run_branch("A", branch_a), run_branch("B", branch_b));
+            let ((outcome_a, res_a), (outcome_b, res_b)) =
+                tokio::join!(run_branch("A", branch_a), run_branch("B", branch_b));
+            if [outcome_a, outcome_b].into_iter().any(|outcome| matches!(outcome, Some(RunOutcomeKind::Exhausted))) {
+                return NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, format!("{res_a}\n\n{res_b}"));
+            }
             let merged_report = format!("{res_a}\n\n{res_b}");
             ctx.last_custom_output = merged_report.clone();
             ctx.current_prompt = format!(
@@ -3089,6 +3139,7 @@ async fn run_node(
                         NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, ctx.last_swarm_output.clone())
                     }
                 }
+                Err(err) if err == LLM_BUDGET_EXHAUSTED => NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, err),
                 Err(err) if err == "__CANCELLED__" => NodeStepOutcome::Finish(
                     RunOutcomeKind::Cancelled,
                     "Ejecución detenida inmediatamente por el usuario.".to_string(),
@@ -3665,43 +3716,39 @@ fn resolve_workspace_file(workspace: &str, rel: &str) -> Result<std::path::PathB
     Ok(base.join(rel_path))
 }
 
-pub fn parse_judge_json(raw: &str) -> (bool, String) {
+fn judge_unavailable(reason: &str) -> NodeStepOutcome {
+    NodeStepOutcome::Finish(RunOutcomeKind::Failed, format!("Evaluación no disponible: {reason}."))
+}
+
+#[cfg(test)]
+fn parse_judge_json(raw: &str) -> (bool, String) {
     parse_judge_verdict(raw, false)
 }
 
+#[cfg(test)]
 fn parse_judge_verdict(raw: &str, strict: bool) -> (bool, String) {
+    structured_verdict(raw, strict).unwrap_or_else(|| (false, "Veredicto inválido".into()))
+}
+
+fn structured_verdict(raw: &str, strict: bool) -> Option<(bool, String)> {
     let trimmed = raw.trim();
-    let candidate = if let (Some(start), Some(end)) = (trimmed.find('{'), trimmed.rfind('}')) {
-        &trimmed[start..=end]
-    } else {
-        trimmed
-    };
-
-    if let Ok(val) = serde_json::from_str::<serde_json::Value>(candidate) {
-        let decision = val
-            .get("decision")
-            .and_then(|v| v.as_str())
-            .unwrap_or("fail")
-            .to_lowercase();
-        let reason = val
-            .get("reason")
-            .and_then(|v| v.as_str())
-            .filter(|reason| !strict || !reason.trim().is_empty());
-        let passed = if strict {
-            decision == "pass" && reason.is_some()
-        } else {
-            matches!(decision.as_str(), "pass" | "keep" | "done" | "approved" | "true")
-        };
-        let reason = reason
-            .unwrap_or("Sin explicación.")
-            .to_string();
-        return (passed, reason);
+    let candidate = trimmed.strip_prefix("```json")
+        .and_then(|body| body.strip_suffix("```"))
+        .unwrap_or(trimmed)
+        .trim();
+    let verdict: Value = serde_json::from_str(candidate).ok()?;
+    let decision = verdict.get("decision")?.as_str()?.to_lowercase();
+    let reason = verdict.get("reason")?.as_str()?.trim();
+    if reason.is_empty() {
+        return None;
     }
-
-    let lower = trimmed.to_lowercase();
-    let passed = !strict
-        && (lower.contains("\"pass\"") || lower.contains("\"keep\"") || lower.starts_with("pass"));
-    (passed, truncate(trimmed, 220))
+    let passed = match decision.as_str() {
+        "pass" => true,
+        "fail" => false,
+        "keep" | "done" | "approved" | "true" if !strict => true,
+        _ => return None,
+    };
+    Some((passed, reason.to_string()))
 }
 
 fn expand_env_vars(input: &str) -> String {
@@ -4452,6 +4499,30 @@ mod tests {
             .filter(|e| matches!(e, EngineEvent::IterationChanged { .. }))
             .count();
         assert_eq!(iter_changes, 2); // iter 1 -> 2 -> 3, then exhausted on 3rd attempt
+    }
+
+    #[test]
+    fn snapshot_restores_the_workspace_selected_during_execution() {
+        let active = ExecutionContext {
+            workspace: "delivery-worktree".into(),
+            ..Default::default()
+        };
+        let mut resumed = ExecutionContext {
+            workspace: "original-project".into(),
+            ..Default::default()
+        };
+        LastRunSnapshot::from_ctx(&active).hydrate_into(&mut resumed);
+        assert_eq!(resumed.workspace, active.workspace);
+    }
+
+    #[tokio::test]
+    async fn concurrent_workers_share_the_run_call_limit() {
+        let budget = Arc::new(RunLlmBudget { limit: 1, remaining: Mutex::new(1) });
+        let (first, second) = tokio::join!(
+            RUN_LLM_BUDGET.scope(budget.clone(), async { reserve_run_llm_call() }),
+            RUN_LLM_BUDGET.scope(budget, async { reserve_run_llm_call() }),
+        );
+        assert_eq!([first, second].iter().filter(|result| result.is_ok()).count(), 1);
     }
 
     #[test]
