@@ -4,6 +4,7 @@ import { Check, MessageSquareWarning, ShieldAlert } from "lucide-react";
 import { invoke } from "../lib/bridge";
 import { useGraphStore } from "../store/useGraphStore";
 import { useI18n } from "../i18n";
+import { AgentDiff } from "./AgentDiff";
 
 export function HumanGateModal() {
   const pendingGate = useGraphStore((s) => s.pendingGate);
@@ -51,9 +52,15 @@ export function HumanGateModal() {
 
           <div className="field">
             <span>{L("Content / workspace state to review", "Contenido / estado a revisar")}</span>
-            <pre className="diff-viewer">
-              {pendingGate.gitDiff.trim() || L("(No content or Git changes to preview)", "(Sin contenido ni cambios en Git para previsualizar)")}
-            </pre>
+            {/^diff --git /m.test(pendingGate.gitDiff) ? (
+              <div className="diff-viewer diff-viewer--rich">
+                <AgentDiff diff={pendingGate.gitDiff} locale={locale} />
+              </div>
+            ) : (
+              <pre className="diff-viewer">
+                {pendingGate.gitDiff.trim() || L("(No content or Git changes to preview)", "(Sin contenido ni cambios en Git para previsualizar)")}
+              </pre>
+            )}
           </div>
 
           <label className="field">

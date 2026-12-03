@@ -1,7 +1,7 @@
 .agent-diff {
   display: grid;
-  gap: 10px;
-  padding: 12px;
+  gap: 0;
+  padding: 0 0 12px;
   min-width: 0;
 }
 
@@ -10,9 +10,6 @@
 }
 
 .agent-diff-overview {
-  position: sticky;
-  top: 0;
-  z-index: 1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -20,7 +17,8 @@
   color: var(--muted);
   background: var(--panel);
   font-size: var(--fs-sm);
-  padding: 6px 0;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
 }
 
 .agent-diff-actions {
@@ -31,21 +29,29 @@
 
 .agent-diff-file {
   min-width: 0;
+  overflow: clip;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.agent-diff--preview .agent-diff-file {
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--r-md);
-  background: var(--panel);
 }
 
 .agent-diff-file-head {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 9px 10px;
+  padding: 9px 12px;
   list-style: none;
   cursor: pointer;
   color: var(--muted);
-  background: color-mix(in srgb, var(--text) 4%, var(--panel));
+  background: color-mix(in srgb, var(--text) 3%, var(--panel));
+  position: sticky;
+  top: 0;
+  z-index: 1;
 }
 
 .agent-diff-file-head::-webkit-details-marker {
@@ -180,4 +186,61 @@
   grid-column: 1 / -1;
   padding: 2px 10px;
   color: var(--muted);
+}
+
+/* Tinted rows with an accent bar, like a code-review diff. */
+.agent-diff-row {
+  border-left: 3px solid transparent;
+}
+
+.agent-diff-row--add {
+  border-left-color: var(--success);
+  background: color-mix(in srgb, var(--success) 13%, transparent);
+}
+
+.agent-diff-row--remove {
+  border-left-color: var(--danger-fg);
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+
+.agent-diff-row--add .agent-diff-number {
+  background: color-mix(in srgb, var(--success) 18%, transparent);
+}
+
+.agent-diff-row--remove .agent-diff-number {
+  background: color-mix(in srgb, var(--danger) 20%, transparent);
+}
+
+.agent-diff-row--gap,
+.agent-diff-row--hunk {
+  display: block;
+  border-left-color: transparent;
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+.agent-diff-gap {
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 3px 12px;
+  color: var(--muted);
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: var(--fs-sm);
+}
+
+.agent-diff-gap code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.75;
+  font: 11px ui-monospace, Consolas, monospace;
+}
+
+.agent-diff-stats > :first-child,
+.agent-diff-stats > :last-child {
+  font-weight: 600;
 }
