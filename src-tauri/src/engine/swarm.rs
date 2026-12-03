@@ -904,7 +904,9 @@ async fn run_single_swarm_agent_turn(
         }
 
         // Local models have a fixed window: shrink old tool output before it overflows.
-        compact_tool_history(&mut messages, defaults.context_size.unwrap_or(8192) as usize * 2);
+        if !is_cloud {
+            compact_tool_history(&mut messages, defaults.context_size.unwrap_or(8192) as usize * 2);
+        }
         let req = ChatRequest {
             messages: messages.clone(),
             tools: all_tool_defs.clone(),
