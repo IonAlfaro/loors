@@ -722,6 +722,17 @@ fn execute_graph_with_depth(
                 ctx.last_stderr = message;
                 NodeStepOutcome::Continue("error".to_string())
             }
+            // An agent that ran out of steps or whose final answer was cut off is a failure of that
+            // item, not of the run: the run-wide budget and timeout messages are excluded.
+            NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, message)
+                if message != LLM_BUDGET_EXHAUSTED
+                    && message != "Run budget timeout reached."
+                    && !message.starts_with("Sub-arnés")
+                    && find_next_node(&graph.edges, &node.id, "error").is_some() =>
+            {
+                ctx.last_stderr = message;
+                NodeStepOutcome::Continue("error".to_string())
+            }
             other => other,
         };
 
