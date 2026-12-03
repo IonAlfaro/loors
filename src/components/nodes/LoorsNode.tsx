@@ -5,6 +5,7 @@ import {
   Boxes,
   CheckCircle2,
   Cpu,
+  Database,
   FileDiff,
   FileText,
   FileSpreadsheet,
@@ -68,6 +69,8 @@ export function NodeIcon({ kind }: { kind: LoorsNodeKind }) {
       return <Terminal {...props} />;
     case "http_request":
       return <Globe {...props} />;
+    case "database":
+      return <Database {...props} />;
     case "memory_file":
       return <FileText {...props} />;
     case "condition":

@@ -75,6 +75,9 @@ loors-cli run ./fix-tests.loors.json \
 ```
 
 - `--on-human-gate <fail|approve|reject>` controls what happens when a `human_gate` node is reached (default: `fail`).
+- A `human_gate` node with `telegramBotToken` and `telegramChatId` is decided over Telegram instead: it sends the message with a short code and waits for the reply `aprobar <CODE>` or `rechazar <CODE>: reason` (`approve` / `reject` also work) from an allowed chat. Only outbound connections are used. `--on-human-gate` does not apply to such gates, so set `timeoutMinutes` to avoid waiting forever. Use a dedicated bot: a Telegram trigger polling the same bot would compete for its updates.
+- The same gate can use email instead (or as well): set `emailTo`, `emailSmtpHost` and `emailImapHost` (plus `emailSmtpUser/Password`; `emailFrom`, `emailSmtpPort/TlsMode`, `emailImapPort/Tls/User/Password` are optional, and every credential supports `${ENV_VAR}`). The gate emails `emailTo` with the subject `[Loors Human Gate <CODE>] …`. A reply is accepted only from one of those addresses, only if the first line of the text the person wrote is `aprobar <CODE>` or `rechazar <CODE>: reason`, and the subject still contains the code; quoted text is ignored. The mailbox is polled every 15 s over IMAP, and a wrong SMTP/IMAP setting is reported in the node log when the gate opens. Sender addresses can be spoofed, so use an internal mail system that enforces SPF/DKIM/DMARC.
+- Every gate outcome is appended to `<data-dir>/gate_decisions.jsonl` (override with `LOORS_GATE_AUDIT_LOG`, disable with `off`): timestamp, run, node, iteration, `outcome` (`approved`, `rejected`, `expired`, `cancelled`), `channel` (`studio`, `api`, `telegram`, `email`, `policy`), `decidedBy` (OS user in the Studio, token id over the API, Telegram user and chat, sender address for email, or the policy flag), the reviewer's `feedback` (reason), and a SHA-256 of the exact preview shown. `channel` and `decidedBy` are filled in by the server and are ignored if a client sends them. The file rotates at 10 MiB.
 - `-o, --output <file>` writes the final harness output to disk (creating parent directories automatically).
 - `--jsonl` streams every engine event as one JSON object per line, ending with a `{"type":"run_usage", ...}` event containing LLM call count, prompt/completion tokens, and estimated USD cost.
 
@@ -244,6 +247,21 @@ Outbound HTTP requests and Discord/custom webhooks validate URLs (and every redi
 - To allow internal endpoints globally: `LOORS_HTTP_ALLOW_PRIVATE=1` (or `allowPrivateNetwork: true` on an individual `http_request` node).
 - To force-block private networks regardless of node config: `LOORS_HTTP_BLOCK_PRIVATE=1`.
 
+### Database Node (`database`)
+
+The `database` node runs one SQL statement against **SQLite** (a file inside the workflow workspace, default `.loors/db/loors.sqlite`, bundled so no client is needed), **PostgreSQL** or **MySQL / MariaDB**. The result is available to later nodes as `{{db_result}}` (JSON with `columns`, `rows`, `rowCount`, `truncated`, `affectedRows`) and `{{db_row_count}}`. `ok` and `error` are the two output ports.
+
+- **Read-only by default.** SQLite opens read-only behind an authorizer; PostgreSQL runs `SET TRANSACTION READ ONLY`; MySQL runs `START TRANSACTION READ ONLY`. In read mode only statements that return rows are accepted (use `SELECT`). `mode: "write"` must be set on the node explicitly. This is a second line of defense: give the database user only the permissions the harness needs.
+- **No SQL injection by construction.** `query` is static SQL with `?` (SQLite, MySQL) or `$1`, `$2` (PostgreSQL) and one statement. Values go in `paramsTemplate`, a JSON array; each string element is rendered on its own and bound as a parameter. `{{variables}}` inside `query` are rejected when the harness is validated. To convert text (LLM output, stdout) use `{"type": "int|float|bool|text|json", "value": "{{x}}"}`.
+- **PostgreSQL parameter types** come from the server. Types without a direct mapping (`numeric`, dates, `uuid`...) are sent as text, cast in the SQL: `$1::text::numeric`, `$1::text::timestamptz`.
+- **Connection.** `connectionUrl` for PostgreSQL / MySQL must be an environment variable such as `${DB_URL}` holding `postgres://user:pass@host:5432/db` or `mysql://user:pass@host:3306/db`; the password never goes in the workflow file or through templates, and error messages mask it. TLS uses the system store; add `?sslmode=require` (PostgreSQL) or `?require_ssl=true` (MySQL).
+- **Server policy:** `LOORS_DB_ALLOWED_HOSTS` (comma list) restricts which hosts a node may connect to; `LOORS_DB_REQUIRE_TLS=1` refuses non-TLS connections to non-loopback hosts; `LOORS_DB_TLS_ACCEPT_INVALID_CERTS=1` accepts self-signed PostgreSQL certificates.
+- **Always denied in SQLite**, in both modes: `ATTACH`, `DETACH`, `PRAGMA`, and the functions `load_extension`, `readfile`, `writefile`.
+- **Limits:** `maxRows` (default 200, hard cap 10 000), 1 MiB of result data, `timeoutSeconds` (default 30, max 600; enforced by the server for PostgreSQL / MySQL as well).
+- **Isolated Workflow Mode** rejects this node, like `http_request`. Text read from a database can contain instructions aimed at an agent; treat rows as untrusted data.
+- **Oracle** uses `oracle://user:pass@host:1521/SERVICE_NAME` (add `?tls=true` for TCPS). It needs Oracle Instant Client on the machine (`PATH` on Windows, `LD_LIBRARY_PATH` on Linux); the client is loaded when an Oracle node runs, so Loors itself starts without it. Placeholders are `:1`, `:2`, each used once and in order. Read mode uses `SET TRANSACTION READ ONLY` and only `SELECT`. PL/SQL blocks are not supported.
+- **Recording decisions.** After a `human_gate`, a `database` node in write mode can log it with `{{gate_code}}`, `{{gate_recipients}}`, `{{gate_sent_at}}`, `{{gate_outcome}}`, `{{gate_channel}}`, `{{gate_decided_by}}` and `{{gate_feedback}}` in its `paramsTemplate`. These are filled when the gate resolves, so the row is written after the decision, not at the moment the message is sent.
+
 ### Linux Sandbox Credential Masking
 
 In Linux `standard` (`bubblewrap`) shell isolation mode, existing credential stores in `$HOME` are masked automatically before running commands:
@@ -323,6 +341,9 @@ WantedBy=multi-user.target
 | `LOORS_REQUIRE_ISOLATED_TOOLS` | Set `1` to enforce strict shell sandbox & audited workflow isolation policy |
 | `LOORS_SANDBOX_EXPOSE_HOME_SECRETS` | Set `1` to disable `$HOME` credential masking in Linux `bubblewrap` |
 | `LOORS_ISOLATED_WORKSPACE` | Authorized project root when strict isolated workflow mode is active |
+| `LOORS_DB_ALLOWED_HOSTS` | Comma-separated hosts the `database` node may reach (empty = any) |
+| `LOORS_DB_REQUIRE_TLS` | Set `1` to refuse non-TLS database connections to non-loopback hosts |
+| `LOORS_DB_TLS_ACCEPT_INVALID_CERTS` | Set `1` to accept self-signed PostgreSQL server certificates |
 | `LOORS_HTTP_ALLOW_PRIVATE` | Set `1` to allow private/loopback targets in `http_request` / `notify` |
 | `LOORS_HTTP_BLOCK_PRIVATE` | Set `1` to force-block private targets regardless of node settings |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, etc. | Auto-detected by matching cloud providers when no explicit key is saved in `providers.json` |
