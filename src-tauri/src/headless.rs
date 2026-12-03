@@ -446,6 +446,11 @@ impl HeadlessState {
                     gates.insert(request_id.to_string(), entry);
                 }
             }
+            Some("human_gate_resolved") => {
+                if let Some(request_id) = event.get("request_id").and_then(Value::as_str) {
+                    gates.remove(request_id);
+                }
+            }
             Some("run_finished") => {
                 if let Some(run_id) = event.get("run_id").and_then(Value::as_str) {
                     gates.retain(|_, g| g.get("run_id").and_then(Value::as_str) != Some(run_id));
@@ -3753,6 +3758,20 @@ mod tests {
             "type": "human_gate_waiting", "request_id": "req-2", "run_id": "run-2",
         }));
         state.forget_pending_gate("req-2");
+        assert!(state.list_pending_gates().is_empty());
+    }
+
+    #[test]
+    fn a_gate_answered_elsewhere_leaves_the_pending_list_at_once() {
+        let state = HeadlessState::new_local();
+        state.emit_event("loors://engine-event", json!({
+            "type": "human_gate_waiting", "request_id": "req-9", "run_id": "run-9",
+        }));
+        assert_eq!(state.list_pending_gates().len(), 1);
+        // Answered through Telegram/email: the run keeps going, the gate must not linger.
+        state.emit_event("loors://engine-event", json!({
+            "type": "human_gate_resolved", "request_id": "req-9", "run_id": "run-9",
+        }));
         assert!(state.list_pending_gates().is_empty());
     }
 

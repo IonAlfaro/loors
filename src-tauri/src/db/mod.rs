@@ -217,17 +217,18 @@ mod sqlite {
             .map_err(|e| format!("No se pudo abrir la base de datos: {e}"))?;
         conn.busy_timeout(Duration::from_secs(5)).ok();
 
-        if req.write && !existed && !req.schema_sql.trim().is_empty() {
-            conn.execute_batch(&req.schema_sql)
-                .map_err(|e| format!("Error en el esquema inicial: {e}"))?;
-        }
-
         // If the safety policy cannot be installed, refuse to run rather than run unprotected.
+        // It also covers the initial schema, so `schemaSql` cannot ATTACH other files or run forever.
         conn.authorizer(Some(authorize(req.write)))
             .map_err(|e| format!("No se pudo activar la política de seguridad SQL: {e}"))?;
         let deadline = Instant::now() + req.timeout;
         conn.progress_handler(1000, Some(move || Instant::now() >= deadline))
             .map_err(|e| format!("No se pudo activar el límite de tiempo SQL: {e}"))?;
+
+        if req.write && !existed && !req.schema_sql.trim().is_empty() {
+            conn.execute_batch(&req.schema_sql)
+                .map_err(|e| format!("Error en el esquema inicial: {e}"))?;
+        }
 
         let mut stmt = conn
             .prepare(&req.query)
@@ -299,6 +300,21 @@ mod tests {
             max_rows: 200,
             timeout: Duration::from_secs(10),
         }
+    }
+
+    #[tokio::test]
+    async fn initial_schema_runs_under_the_same_safety_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside.sqlite");
+        let path = dir.path().join("main.sqlite");
+        let mut r = req(&path, true, "SELECT 1 AS x", vec![]);
+        r.schema_sql = format!(
+            "ATTACH DATABASE '{}' AS other; CREATE TABLE other.t (id INTEGER);",
+            outside.display().to_string().replace('\\', "/")
+        );
+        let err = execute(r).await.expect_err("ATTACH in schemaSql must be refused");
+        assert!(err.contains("esquema"), "{err}");
+        assert!(!outside.exists(), "no file may be created outside the database");
     }
 
     async fn seeded() -> (tempfile::TempDir, PathBuf) {

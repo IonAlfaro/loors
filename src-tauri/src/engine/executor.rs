@@ -94,6 +94,16 @@ struct LastRunSnapshot {
     last_stderr: String,
     last_custom_output: String,
     last_http_response: String,
+    last_db_result: String,
+    last_db_row_count: usize,
+    last_gate_code: String,
+    last_gate_request_id: String,
+    last_gate_recipients: String,
+    last_gate_sent_at: String,
+    last_gate_outcome: String,
+    last_gate_channel: String,
+    last_gate_decided_by: String,
+    last_gate_feedback: String,
     last_memory: String,
     last_rag_context: String,
     last_git_diff: String,
@@ -121,6 +131,16 @@ impl LastRunSnapshot {
             last_stderr: ctx.last_stderr.clone(),
             last_custom_output: ctx.last_custom_output.clone(),
             last_http_response: ctx.last_http_response.clone(),
+            last_db_result: ctx.last_db_result.clone(),
+            last_db_row_count: ctx.last_db_row_count,
+            last_gate_code: ctx.last_gate_code.clone(),
+            last_gate_request_id: ctx.last_gate_request_id.clone(),
+            last_gate_recipients: ctx.last_gate_recipients.clone(),
+            last_gate_sent_at: ctx.last_gate_sent_at.clone(),
+            last_gate_outcome: ctx.last_gate_outcome.clone(),
+            last_gate_channel: ctx.last_gate_channel.clone(),
+            last_gate_decided_by: ctx.last_gate_decided_by.clone(),
+            last_gate_feedback: ctx.last_gate_feedback.clone(),
             last_memory: ctx.last_memory.clone(),
             last_rag_context: ctx.last_rag_context.clone(),
             last_git_diff: ctx.last_git_diff.clone(),
@@ -147,6 +167,16 @@ impl LastRunSnapshot {
         ctx.last_stderr = self.last_stderr.clone();
         ctx.last_custom_output = self.last_custom_output.clone();
         ctx.last_http_response = self.last_http_response.clone();
+        ctx.last_db_result = self.last_db_result.clone();
+        ctx.last_db_row_count = self.last_db_row_count;
+        ctx.last_gate_code = self.last_gate_code.clone();
+        ctx.last_gate_request_id = self.last_gate_request_id.clone();
+        ctx.last_gate_recipients = self.last_gate_recipients.clone();
+        ctx.last_gate_sent_at = self.last_gate_sent_at.clone();
+        ctx.last_gate_outcome = self.last_gate_outcome.clone();
+        ctx.last_gate_channel = self.last_gate_channel.clone();
+        ctx.last_gate_decided_by = self.last_gate_decided_by.clone();
+        ctx.last_gate_feedback = self.last_gate_feedback.clone();
         ctx.last_memory = self.last_memory.clone();
         ctx.last_rag_context = self.last_rag_context.clone();
         ctx.last_git_diff = self.last_git_diff.clone();
@@ -2234,6 +2264,10 @@ async fn run_node(
             if let Ok(mut slot) = gate_slot.lock() {
                 if slot.as_ref().map(|(id, _)| id.as_str()) == Some(request_id.as_str()) { slot.take(); }
             }
+            emit(EngineEvent::HumanGateResolved {
+                request_id: request_id.clone(),
+                run_id: run_id.to_string(),
+            });
             let audit = |outcome: &str, d: Option<&HumanDecision>| {
                 super::gate_audit::record(&super::gate_audit::GateAuditEntry {
                     run_id,
@@ -5067,6 +5101,7 @@ fn write_event_to_log(
         EngineEvent::HumanGateWaiting { node_title, iteration, message, .. } => {
             format!("[HUMAN_GATE #{iteration}] {node_title}: {message}\n")
         }
+        EngineEvent::HumanGateResolved { .. } => return,
         EngineEvent::SwarmAgentStatus { agent_id, status, summary, .. } => {
             format!("[SWARM_STATUS @{agent_id}] {status} — {summary}\n")
         }
@@ -5820,6 +5855,26 @@ mod tests {
             .filter(|e| matches!(e, EngineEvent::IterationChanged { .. }))
             .count();
         assert_eq!(iter_changes, 2); // iter 1 -> 2 -> 3, then exhausted on 3rd attempt
+    }
+
+    #[test]
+    fn snapshot_keeps_database_and_gate_variables_for_resumed_runs() {
+        let active = ExecutionContext {
+            last_db_result: "[{\"id\":1}]".into(),
+            last_db_row_count: 1,
+            last_gate_code: "ABC123".into(),
+            last_gate_outcome: "approved".into(),
+            last_gate_decided_by: "email:ana@corp.com".into(),
+            last_gate_feedback: "ok".into(),
+            ..Default::default()
+        };
+        let mut resumed = ExecutionContext::default();
+        LastRunSnapshot::from_ctx(&active).hydrate_into(&mut resumed);
+        assert_eq!(resumed.last_db_row_count, 1);
+        assert_eq!(
+            resumed.render_template("{{db_result}} {{gate_code}} {{gate_outcome}} {{gate_decided_by}} {{gate_feedback}}"),
+            "[{\"id\":1}] ABC123 approved email:ana@corp.com ok"
+        );
     }
 
     #[test]

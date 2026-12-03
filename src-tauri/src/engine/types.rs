@@ -119,6 +119,11 @@ pub enum EngineEvent {
         #[serde(default)]
         external_channels: Vec<String>,
     },
+    /// The gate got its answer (from any channel) or stopped waiting.
+    HumanGateResolved {
+        request_id: String,
+        run_id: String,
+    },
     SwarmAgentStatus {
         run_id: String,
         node_id: String,
