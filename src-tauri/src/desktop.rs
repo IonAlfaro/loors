@@ -424,13 +424,21 @@ async fn pick_json_file(
     Ok((!selected.is_empty()).then(|| std::path::PathBuf::from(selected)))
 }
 
+#[derive(serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum HarnessExport {
+    Saved { path: String },
+    Cancelled,
+    PickerUnavailable,
+}
+
 #[tauri::command]
 async fn export_harness_file(
     window: tauri::WebviewWindow,
     name: String,
     content: String,
     spanish: bool,
-) -> Result<Option<String>, String> {
+) -> Result<HarnessExport, String> {
     if window.label() != "main" {
         return Err("Export unavailable".into());
     }
@@ -441,9 +449,13 @@ async fn export_harness_file(
     let safe_name = if safe_name.is_empty() { "workflow" } else { safe_name };
     let filename = format!("{safe_name}.loors.json");
     let title = if spanish { "Exportar arnés" } else { "Export harness" };
-    let Some(path) = pick_json_file(true, &filename, title).await? else { return Ok(None) };
+    let path = match pick_json_file(true, &filename, title).await {
+        Ok(Some(path)) => path,
+        Ok(None) => return Ok(HarnessExport::Cancelled),
+        Err(_) => return Ok(HarnessExport::PickerUnavailable),
+    };
     tokio::fs::write(&path, content).await.map_err(|error| error.to_string())?;
-    Ok(Some(path.to_string_lossy().into_owned()))
+    Ok(HarnessExport::Saved { path: path.to_string_lossy().into_owned() })
 }
 
 #[tauri::command]

@@ -136,18 +136,24 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
     if (isTauriDesktop()) {
       setExporting(true);
       try {
-        const path = await invoke<string | null>("export_harness_file", {
+        const result = await invoke<
+          { status: "saved"; path: string } | { status: "cancelled" | "picker_unavailable" }
+        >("export_harness_file", {
           name: data.name,
           content,
           spanish: locale === "es",
         });
-        if (path) setStatusMsg(L(`Saved to ${path}`, `Guardado en ${path}`));
+        if (result.status === "saved") {
+          setStatusMsg(L(`Saved to ${result.path}`, `Guardado en ${result.path}`));
+          return;
+        }
+        if (result.status === "cancelled") return;
       } catch (error) {
         setErrorMsg(typeof error === "string" ? error : L("Could not export harness.", "No se pudo exportar el arnés."));
+        return;
       } finally {
         setExporting(false);
       }
-      return;
     }
     const blob = new Blob([content], {
       type: "application/json",
