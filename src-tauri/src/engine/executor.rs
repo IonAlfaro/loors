@@ -1375,12 +1375,19 @@ async fn run_node(
                             format!("Agent {step_tag} (llama.cpp local)..."),
                         );
 
+                        let mut req_messages = messages.clone();
+                        crate::agent_chat::context::deduplicate_file_reads(&mut req_messages);
                         let compacted = if port.is_some() {
-                            compact_local_agent_messages(&mut messages, tool_bytes, compact_budget)
+                            compact_local_agent_messages(&mut req_messages, tool_bytes, compact_budget)
                         } else {
-                            compact_agent_messages(&mut messages, tool_bytes, compact_budget)
+                            compact_agent_messages(&mut req_messages, tool_bytes, compact_budget)
                         };
                         if compacted {
+                            if port.is_some() {
+                                compact_local_agent_messages(&mut messages, tool_bytes, compact_budget);
+                            } else {
+                                compact_agent_messages(&mut messages, tool_bytes, compact_budget);
+                            }
                             log(
                                 iter,
                                 LogStreamKind::System,
@@ -1404,7 +1411,7 @@ async fn run_node(
                         if let Err(outcome) = reserve_llm_call(ctx) { return outcome; }
 
                         let agent_req = ChatRequest {
-                            messages: messages.clone(),
+                            messages: req_messages,
                             tools: tool_defs.clone(),
                             temperature,
                             top_p,
