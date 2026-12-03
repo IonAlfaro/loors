@@ -2135,6 +2135,164 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 }
               />
             </label>
+            <div className="hw-note">
+              {L(
+                "Optional: also ask on Telegram. The reviewer replies “aprobar CODE” or “rechazar CODE: reason” (approve / reject also work). Use a dedicated bot: it cannot be the same one used by a Telegram trigger.",
+                "Opcional: pedir también la decisión por Telegram. El revisor responde «aprobar CÓDIGO» o «rechazar CÓDIGO: motivo» (approve / reject también valen). Usa un bot dedicado: no puede ser el mismo que use un trigger de Telegram.",
+              )}
+            </div>
+            <label className="field">
+              <span>{L("Telegram bot token (supports ${ENV_VAR})", "Token del bot de Telegram (admite ${VAR_ENTORNO})")}</span>
+              <input
+                type="text"
+                placeholder="${TELEGRAM_GATE_BOT_TOKEN}"
+                value={String(cfg.telegramBotToken ?? "")}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { telegramBotToken: e.target.value })
+                }
+              />
+            </label>
+            <label className="field">
+              <span>{L("Allowed chat IDs (comma-separated)", "Chat IDs permitidos (separados por comas)")}</span>
+              <input
+                type="text"
+                placeholder="123456789"
+                value={String(cfg.telegramChatId ?? "")}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { telegramChatId: e.target.value })
+                }
+              />
+            </label>
+            <div className="hw-note">
+              {L(
+                "Optional: also ask by email. The reply must come from a listed address and its first line must be “aprobar CODE” or “rechazar CODE: reason”. The subject must not change. SMTP sends the request, IMAP reads the reply.",
+                "Opcional: pedir también la decisión por correo. La respuesta debe venir de una dirección de la lista y su primera línea ser «aprobar CÓDIGO» o «rechazar CÓDIGO: motivo». El asunto no debe cambiar. SMTP envía la petición e IMAP lee la respuesta.",
+              )}
+            </div>
+            <label className="field">
+              <span>{L("Email recipients (only they can reply)", "Destinatarios del correo (solo ellos pueden responder)")}</span>
+              <input
+                type="text"
+                placeholder="ana@empresa.com, luis@empresa.com"
+                value={String(cfg.emailTo ?? "")}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { emailTo: e.target.value })
+                }
+              />
+            </label>
+            <label className="field">
+              <span>{L("From address (empty = SMTP user)", "Remitente (vacío = usuario SMTP)")}</span>
+              <input
+                type="text"
+                placeholder="loors@empresa.com"
+                value={String(cfg.emailFrom ?? "")}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { emailFrom: e.target.value })
+                }
+              />
+            </label>
+            <label className="field">
+              <span>{L("SMTP host", "Servidor SMTP")}</span>
+              <input
+                type="text"
+                placeholder="smtp.empresa.com"
+                value={String(cfg.emailSmtpHost ?? "")}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { emailSmtpHost: e.target.value })
+                }
+              />
+            </label>
+            <label className="field">
+              <span>{L("SMTP port", "Puerto SMTP")}</span>
+              <input
+                type="number"
+                min={1}
+                max={65535}
+                placeholder="587"
+                value={String(cfg.emailSmtpPort ?? "")}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { emailSmtpPort: e.target.value === "" ? undefined : Number(e.target.value) })
+                }
+              />
+            </label>
+            <label className="field">
+              <span>{L("SMTP user", "Usuario SMTP")}</span>
+              <input
+                type="text"
+                placeholder="${GATE_SMTP_USER}"
+                value={String(cfg.emailSmtpUser ?? "")}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { emailSmtpUser: e.target.value })
+                }
+              />
+            </label>
+            <label className="field">
+              <span>{L("SMTP password (use ${ENV_VAR})", "Contraseña SMTP (usa ${VAR_ENTORNO})")}</span>
+              <input
+                type="text"
+                placeholder="${GATE_SMTP_PASSWORD}"
+                value={String(cfg.emailSmtpPassword ?? "")}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { emailSmtpPassword: e.target.value })
+                }
+              />
+            </label>
+            <label className="field">
+              <span>{L("IMAP host (to read the reply)", "Servidor IMAP (para leer la respuesta)")}</span>
+              <input
+                type="text"
+                placeholder="imap.empresa.com"
+                value={String(cfg.emailImapHost ?? "")}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { emailImapHost: e.target.value })
+                }
+              />
+            </label>
+            <label className="field">
+              <span>{L("IMAP port", "Puerto IMAP")}</span>
+              <input
+                type="number"
+                min={1}
+                max={65535}
+                placeholder="993"
+                value={String(cfg.emailImapPort ?? "")}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { emailImapPort: e.target.value === "" ? undefined : Number(e.target.value) })
+                }
+              />
+            </label>
+            <label className="field">
+              <span>{L("IMAP user (empty = SMTP user)", "Usuario IMAP (vacío = usuario SMTP)")}</span>
+              <input
+                type="text"
+                placeholder=""
+                value={String(cfg.emailImapUser ?? "")}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { emailImapUser: e.target.value })
+                }
+              />
+            </label>
+            <label className="field">
+              <span>{L("IMAP password (empty = SMTP password)", "Contraseña IMAP (vacía = contraseña SMTP)")}</span>
+              <input
+                type="text"
+                placeholder=""
+                value={String(cfg.emailImapPassword ?? "")}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { emailImapPassword: e.target.value })
+                }
+              />
+            </label>
+            <label className="field">
+              <span>{L("Include a content preview in the message (Telegram / email)", "Incluir vista previa del contenido en el mensaje (Telegram / correo)")}</span>
+              <input
+                type="checkbox"
+                checked={Boolean(cfg.includeDiffInMessage ?? false)}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { includeDiffInMessage: e.target.checked })
+                }
+              />
+            </label>
           </>
         )}
 
@@ -2813,6 +2971,134 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
             </>
           );
         })()}
+
+        {node.data.kind === "database" && (
+          <>
+            <div className="hw-note">
+              {L(
+                "The SQL is static: put values in Parameters, never {{variables}} in the query. Read mode cannot modify anything; write mode must be chosen explicitly. For PostgreSQL / MySQL use a database user with only the permissions the harness needs.",
+                "El SQL es fijo: pon los valores en Parámetros, nunca {{variables}} en la consulta. El modo lectura no puede modificar nada; el modo escritura hay que elegirlo explícitamente. En PostgreSQL / MySQL usa un usuario de base de datos con solo los permisos que el arnés necesita.",
+              )}
+            </div>
+            <label className="field">
+              <span>{L("Engine", "Motor")}</span>
+              <select
+                value={String(cfg.engine ?? "sqlite")}
+                onChange={(e) => updateNodeConfig(node.id, { engine: e.target.value })}
+              >
+                <option value="sqlite">SQLite ({L("file in the workspace", "archivo en el workspace")})</option>
+                <option value="postgres">PostgreSQL</option>
+                <option value="mysql">MySQL / MariaDB</option>
+                <option value="oracle">Oracle ({L("needs Oracle Instant Client", "requiere Oracle Instant Client")})</option>
+              </select>
+            </label>
+            {String(cfg.engine ?? "sqlite") === "sqlite" ? (
+              <label className="field">
+                <span>{L("Database file (inside the workspace)", "Archivo de base de datos (dentro del workspace)")}</span>
+                <input
+                  type="text"
+                  placeholder=".loors/db/loors.sqlite"
+                  value={String(cfg.path ?? "")}
+                  onChange={(e) => updateNodeConfig(node.id, { path: e.target.value })}
+                />
+              </label>
+            ) : (
+              <label className="field">
+                <span>{L("Connection URL (use an environment variable, never the password itself)", "URL de conexión (usa una variable de entorno, nunca la contraseña en claro)")}</span>
+                <input
+                  type="text"
+                  placeholder={
+                    String(cfg.engine) === "mysql"
+                      ? "${DB_URL}  →  mysql://user:pass@host:3306/db"
+                      : String(cfg.engine) === "oracle"
+                        ? "${DB_URL}  →  oracle://user:pass@host:1521/SERVICE"
+                        : "${DB_URL}  →  postgres://user:pass@host:5432/db"
+                  }
+                  value={String(cfg.connectionUrl ?? "")}
+                  onChange={(e) => updateNodeConfig(node.id, { connectionUrl: e.target.value })}
+                />
+              </label>
+            )}
+            <label className="field">
+              <span>{L("Mode", "Modo")}</span>
+              <select
+                value={String(cfg.mode ?? "read")}
+                onChange={(e) => updateNodeConfig(node.id, { mode: e.target.value })}
+              >
+                <option value="read">{L("Read only (SELECT)", "Solo lectura (SELECT)")}</option>
+                <option value="write">{L("Read and write", "Lectura y escritura")}</option>
+              </select>
+            </label>
+            {String(cfg.mode ?? "read") === "write" && String(cfg.engine ?? "sqlite") === "sqlite" && (
+              <>
+                <label className="field">
+                  <span>{L("Create the database if it does not exist", "Crear la base de datos si no existe")}</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(cfg.createIfMissing ?? false)}
+                    onChange={(e) => updateNodeConfig(node.id, { createIfMissing: e.target.checked })}
+                  />
+                </label>
+                <label className="field">
+                  <span>{L("Initial schema (runs only when the file is created)", "Esquema inicial (solo se ejecuta al crear el archivo)")}</span>
+                  <textarea
+                    rows={4}
+                    placeholder="CREATE TABLE notas (id INTEGER PRIMARY KEY, texto TEXT);"
+                    value={String(cfg.schemaSql ?? "")}
+                    onChange={(e) => updateNodeConfig(node.id, { schemaSql: e.target.value })}
+                  />
+                </label>
+              </>
+            )}
+            <label className="field">
+              <span>
+                {String(cfg.engine ?? "sqlite") === "postgres"
+                  ? L("SQL (one statement, use $1, $2… for values)", "SQL (una sentencia, usa $1, $2… para los valores)")
+                  : String(cfg.engine ?? "sqlite") === "oracle"
+                    ? L("SQL (one statement, use :1, :2… once each, in order)", "SQL (una sentencia, usa :1, :2… una vez cada uno y en orden)")
+                    : L("SQL (one statement, use ? for values)", "SQL (una sentencia, usa ? para los valores)")}
+              </span>
+              <textarea
+                rows={4}
+                value={String(cfg.query ?? "")}
+                onChange={(e) => updateNodeConfig(node.id, { query: e.target.value })}
+              />
+            </label>
+            <label className="field">
+              <span>{L('Parameters (JSON array, supports {{variables}}; use {"type":"int","value":"{{x}}"} to convert text)', 'Parámetros (array JSON, admite {{variables}}; usa {"type":"int","value":"{{x}}"} para convertir texto)')}</span>
+              <textarea
+                rows={2}
+                placeholder='["{{agent_output}}", 5]'
+                value={String(cfg.paramsTemplate ?? "[]")}
+                onChange={(e) => updateNodeConfig(node.id, { paramsTemplate: e.target.value })}
+              />
+            </label>
+            <label className="field">
+              <span>{L("Max rows (1–10000)", "Máximo de filas (1–10000)")}</span>
+              <input
+                type="number"
+                min={1}
+                max={10000}
+                value={Number(cfg.maxRows ?? 200)}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { maxRows: Math.min(10000, Math.max(1, Number(e.target.value))) })
+                }
+              />
+            </label>
+            <label className="field">
+              <span>{L("Timeout in seconds", "Tiempo máximo en segundos")}</span>
+              <input
+                type="number"
+                min={1}
+                max={600}
+                value={Number(cfg.timeoutSeconds ?? 30)}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { timeoutSeconds: Math.min(600, Math.max(1, Number(e.target.value))) })
+                }
+              />
+            </label>
+          </>
+        )}
 
         {node.data.kind === "http_request" && (
           <>

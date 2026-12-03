@@ -77,6 +77,7 @@ Usa **exactamente** estos `kind` y nombres de puertos (`sourceHandle` / `targetH
 - `llm_judge`: in `[exec, model_ref]` out `[pass, fail]` | config: `{ rubric, inputTemplate }`
 - `shell`: in `[exec, workspace_ref]` out `[exec, stderr]` | config: `{ command, dockerImage, timeoutSec, workspace (opcional) }`
 - `notify`: in `[exec]` out `[exec]` | config: `{ channel ("telegram"|"discord"|"webhook"), botToken, chatId, webhookUrl, messageTemplate ("{{agent_output}}") }` — Envía notificaciones o respuestas a Telegram (si viene de un Trigger Telegram hereda token/chatId si se dejan vacíos), Discord o Webhook.
+- `database`: in `[exec]` out `[ok, error]` | config: `{ engine ("sqlite"|"postgres"|"mysql"|"oracle"), path (SQLite: ".loors/db/loors.sqlite", dentro del workspace), connectionUrl (postgres/mysql/oracle: SOLO una variable de entorno, p. ej. "${DB_URL}"; nunca contraseñas en claro), mode ("read"|"write"), createIfMissing (false), schemaSql (solo al crear el archivo), query (SQL FIJO con ? — en postgres $1, $2 y en oracle :1, :2 — NUNCA {{variables}} dentro; en lectura debe ser un SELECT), paramsTemplate (array JSON, p. ej. ["{{agent_output}}", {"type":"int","value":"{{stdout}}"}]; los objetos {type: int|float|bool|text|json, value} convierten texto a ese tipo), maxRows (200), timeoutSeconds (30) }` — Consulta con parámetros enlazados; el resultado queda en `{{db_result}}` (JSON con columns, rows, rowCount, truncated, affectedRows) y `{{db_row_count}}`. Usa mode "read" salvo que el arnés deba escribir.
 - `http_request`: in `[exec]` out `[ok, error]` | config: `{ method, url, headersJson, bodyTemplate }`
 - `memory_file`: in `[exec]` out `[exec]` | config: `{ mode ("read"|"append"|"write"), filePath, template, workspace (opcional) }`
 - `condition`: in `[exec]` out `[true, false]` | config: `{ expression }`
@@ -90,7 +91,7 @@ Usa **exactamente** estos `kind` y nombres de puertos (`sourceHandle` / `targetH
 - `compare_documents`: in `[exec, workspace_ref]` out `[exec]` | config: `{ pathA, pathB, contextLines (3) }`. Compares two documents (.pdf, .docx, .odt, .xlsx, .txt) and outputs a structured multi-hunk redline diff with page/section headers to `{{node:<id>}}`.
 - `git_checkpoint`: in `[exec]` out `[exec]` | config: `{ mode ("diff"|"snapshot"|"rollback"), workspace (opcional) }`
 - `context_compactor`: in `[exec]` out `[exec]` | config: `{ maxChars, template }`
-- `human_gate`: in `[exec]` out `[approved, rejected]` | config: `{ message, previewTemplate, timeoutMinutes (0 = sin caducidad) }`
+- `human_gate`: in `[exec]` out `[approved, rejected]` | config: `{ message, previewTemplate, timeoutMinutes (0 = sin caducidad), telegramBotToken?, telegramChatId?, emailTo?, emailSmtpHost?, emailImapHost?, includeDiffInMessage? }` (con token y chat de Telegram, o con emailTo + SMTP + IMAP, la decisión también se da respondiendo «aprobar CÓDIGO» o «rechazar CÓDIGO: motivo»)
 - `parallel_fanout`: in `[exec]` out `[branch_a, branch_b, merged]` | config: `{ useWorktrees }`
 - `swarm`: in `[exec, model_ref, skill_ref, mcp_ref, knowledge_ref, workspace_ref, feedback]` out `[exec, error]` | config: `{ planningMode ("auto"|"manual"), objectiveTemplate ("{{current_prompt}}"), coordinatorPrompt, maxRounds (8), maxConcurrency (0=Auto Hardware), useWorktrees (false), workers: [{ id, name, role, systemPrompt, modelPath (opcional), tools, maxSteps }] }` — Enjambre sincronizado con Planner automático según tarea y hardware (RAM/CPU/VRAM) o equipo fijo, pizarra `@menciones` y worktrees opcionales. Publica `{{swarm_output}}` y `{{swarm_board}}`.
 - `subgraph`: in `[exec]` out `[ok, error]` | config: `{ workflowPath, inputTemplate }`
@@ -112,6 +113,8 @@ Soportadas en `agent.systemPrompt`, `shell.command`, `memory_file.template`, `lo
 - `{{dispatch_route}}`, `{{dispatch_reason}}`: ruta elegida y justificación de `llm_dispatcher`
 - `{{email_output}}`, `{{email_from}}`, `{{email_subject}}`, `{{email_message_id}}`, `{{email_attachments}}`: datos y lista JSON de adjuntos del último correo recibido o procesado
 - `{{http_response}}`, `{{http_status}}`: respuesta del último `http_request`
+- `{{db_result}}`, `{{db_row_count}}`: resultado y nº de filas del último `database`
+- `{{gate_code}}`, `{{gate_request_id}}`, `{{gate_recipients}}`, `{{gate_sent_at}}`, `{{gate_outcome}}` (pending|approved|rejected|expired|cancelled), `{{gate_channel}}`, `{{gate_decided_by}}`, `{{gate_feedback}}`: datos del último `human_gate`. Úsalos en un `database` en modo "write" tras el gate para registrar quién validó, cuándo, con qué código y por qué
 - `{{custom_output}}`: salida del último nodo `custom`
 - `{{swarm_output}}`, `{{swarm_board}}`: síntesis final y transcripción de la pizarra del último nodo `swarm`
 - `{{iteration}}`: número de iteración actual

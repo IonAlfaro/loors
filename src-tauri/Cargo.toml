@@ -51,6 +51,14 @@ hex = "0.4"
 getrandom = "0.3"
 # Session encryption (Linux/macOS) and update signature verification.
 ring = "0.17.14"
+# Database node. Bundles SQLite (needs a C compiler); always on so the headless CLI has it too.
+rusqlite = { version = "0.43", features = ["bundled", "hooks"] }
+# PostgreSQL / MySQL for the database node (TLS through the system native-tls, like the rest of the app).
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
+postgres-native-tls = "0.5"
+mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "native-tls-tls"] }
+# Oracle through ODPI-C: the Oracle client libraries are loaded at run time, so nothing extra is linked or required to start.
+oracle = "0.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9.12"

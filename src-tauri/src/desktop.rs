@@ -1007,9 +1007,11 @@ fn send_agent_instruction(instruction: String) -> Result<(), String> {
 #[tauri::command]
 fn resolve_human_gate(
     engine: State<'_, EngineManager>,
-    decision: HumanDecision,
+    mut decision: HumanDecision,
     tab_id: Option<String>,
 ) -> Result<(), String> {
+    decision.channel = Some("studio".to_string());
+    decision.decided_by = Some(format!("studio:{}", engine::gate_audit::local_os_user()));
     engine.resolve_human_gate_for(tab_id.as_deref(), decision)
 }
 

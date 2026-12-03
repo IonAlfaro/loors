@@ -3,6 +3,7 @@
 mod agent_chat;
 mod architect;
 mod custom_nodes;
+mod db;
 #[cfg(feature = "desktop")]
 mod desktop;
 mod email;

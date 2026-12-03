@@ -318,6 +318,9 @@ pub struct HeadlessState {
     pub metrics: Arc<RuntimeMetrics>,
     event_connections: tokio::sync::Semaphore,
     auth_failures: std::sync::Mutex<AuthFailures>,
+    /// Human Gates currently waiting for a decision, keyed by `request_id`.
+    /// Lets clients that connect after the event was broadcast still find them.
+    pending_gates: std::sync::Mutex<HashMap<String, Value>>,
     rpc_access: RpcAccess,
     pub auth_token: Option<String>,
     pub auth_tokens: Vec<TokenEntry>,
@@ -351,6 +354,7 @@ impl HeadlessState {
             metrics: Arc::new(RuntimeMetrics::default()),
             event_connections: tokio::sync::Semaphore::new(8),
             auth_failures: std::sync::Mutex::new(AuthFailures::default()),
+            pending_gates: std::sync::Mutex::new(HashMap::new()),
             rpc_access,
             auth_token,
             auth_tokens,
@@ -410,7 +414,65 @@ impl HeadlessState {
 
     pub fn emit_event<T: serde::Serialize>(&self, name: &str, payload: T) {
         if let Ok(val) = serde_json::to_value(payload) {
+            if name == "loors://engine-event" {
+                self.track_pending_gate(&val);
+            }
             let _ = self.events_tx.send((name.to_string(), val));
+        }
+    }
+
+    /// Keeps `pending_gates` in sync with engine events: a gate is added when it
+    /// starts waiting and dropped when its run finishes.
+    fn track_pending_gate(&self, event: &Value) {
+        let Ok(mut gates) = self.pending_gates.lock() else {
+            return;
+        };
+        match event.get("type").and_then(Value::as_str) {
+            Some("human_gate_waiting") => {
+                let Some(request_id) = event.get("request_id").and_then(Value::as_str) else {
+                    return;
+                };
+                let mut entry = event.clone();
+                if let Some(obj) = entry.as_object_mut() {
+                    obj.remove("type");
+                    let ts = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs();
+                    obj.insert("created_at".to_string(), json!(ts));
+                }
+                // Bound memory: gates are one-per-run, but never let this grow unchecked.
+                if gates.len() < 256 {
+                    gates.insert(request_id.to_string(), entry);
+                }
+            }
+            Some("human_gate_resolved") => {
+                if let Some(request_id) = event.get("request_id").and_then(Value::as_str) {
+                    gates.remove(request_id);
+                }
+            }
+            Some("run_finished") => {
+                if let Some(run_id) = event.get("run_id").and_then(Value::as_str) {
+                    gates.retain(|_, g| g.get("run_id").and_then(Value::as_str) != Some(run_id));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn list_pending_gates(&self) -> Vec<Value> {
+        let mut list: Vec<Value> = self
+            .pending_gates
+            .lock()
+            .map(|g| g.values().cloned().collect())
+            .unwrap_or_default();
+        list.sort_by_key(|g| g.get("created_at").and_then(Value::as_u64).unwrap_or(0));
+        list
+    }
+
+    fn forget_pending_gate(&self, request_id: &str) {
+        if let Ok(mut gates) = self.pending_gates.lock() {
+            gates.remove(request_id);
         }
     }
 }
@@ -918,6 +980,18 @@ pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
                 }
             }
             EngineEvent::HumanGateWaiting {
+                node_title,
+                external_channels,
+                ..
+            } if !external_channels.is_empty() => {
+                if !jsonl && !quiet {
+                    eprintln!(
+                        "[loors-cli] Human gate '{node_title}' waiting for a reply via {}",
+                        external_channels.join(", ")
+                    );
+                }
+            }
+            EngineEvent::HumanGateWaiting {
                 request_id,
                 node_title,
                 ..
@@ -939,6 +1013,8 @@ pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
                         request_id: request_id.clone(),
                         approved: true,
                         feedback: None,
+                        channel: Some("policy".to_string()),
+                        decided_by: Some("--on-human-gate=approve".to_string()),
                     });
                 }
                 HumanGatePolicy::Reject => {
@@ -949,6 +1025,8 @@ pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
                         request_id: request_id.clone(),
                         approved: false,
                         feedback: Some("Rejected automatically by CLI policy".to_string()),
+                        channel: Some("policy".to_string()),
+                        decided_by: Some("--on-human-gate=reject".to_string()),
                     });
                 }
             },
@@ -1387,9 +1465,19 @@ pub async fn run_workflow_services(opts: HeadlessServiceOptions) -> i32 {
         if let EngineEvent::HumanGateWaiting {
             ref request_id,
             ref node_title,
+            ref external_channels,
             ..
         } = ev
         {
+            // A gate with a chat channel is decided there, not by the blanket policy.
+            if !external_channels.is_empty() {
+                if !jsonl {
+                    eprintln!(
+                        "[{tab_id}] Human gate '{node_title}' waiting for a reply via {}",
+                        external_channels.join(", ")
+                    );
+                }
+            } else {
             match on_human_gate {
                 HumanGatePolicy::Fail => {
                     if !jsonl {
@@ -1406,6 +1494,8 @@ pub async fn run_workflow_services(opts: HeadlessServiceOptions) -> i32 {
                             request_id: request_id.clone(),
                             approved: true,
                             feedback: None,
+                            channel: Some("policy".to_string()),
+                            decided_by: Some("service policy: approve".to_string()),
                         },
                     );
                 }
@@ -1416,9 +1506,12 @@ pub async fn run_workflow_services(opts: HeadlessServiceOptions) -> i32 {
                             request_id: request_id.clone(),
                             approved: false,
                             feedback: Some("Rejected automatically by service policy".to_string()),
+                            channel: Some("policy".to_string()),
+                            decided_by: Some("service policy: reject".to_string()),
                         },
                     );
                 }
+            }
             }
         }
         if jsonl {
@@ -1570,6 +1663,8 @@ fn parse_backend(args: &Value) -> RuntimeBackendKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RpcAccess {
     ReadOnly,
+    /// Read-only plus the ability to list and resolve pending Human Gates.
+    Approver,
     Execute,
     Full,
 }
@@ -1578,10 +1673,11 @@ impl RpcAccess {
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "readonly" | "read_only" | "read-only" => Ok(Self::ReadOnly),
+            "approver" => Ok(Self::Approver),
             "execute" | "operator" => Ok(Self::Execute),
             "full" | "admin" => Ok(Self::Full),
             other => Err(format!(
-                "Invalid RPC access role '{other}' (expected readonly, execute, or full)"
+                "Invalid RPC access role '{other}' (expected readonly, approver, execute, or full)"
             )),
         }
     }
@@ -1589,6 +1685,7 @@ impl RpcAccess {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::ReadOnly => "readonly",
+            Self::Approver => "approver",
             Self::Execute => "execute",
             Self::Full => "full",
         }
@@ -1597,8 +1694,9 @@ impl RpcAccess {
     fn rank(self) -> u8 {
         match self {
             Self::ReadOnly => 0,
-            Self::Execute => 1,
-            Self::Full => 2,
+            Self::Approver => 1,
+            Self::Execute => 2,
+            Self::Full => 3,
         }
     }
 
@@ -1614,9 +1712,10 @@ impl RpcAccess {
         match std::env::var("LOORS_HEADLESS_RPC_ACCESS") {
             Ok(v) => match v.as_str() {
                 "readonly" => Ok(Self::ReadOnly),
+                "approver" => Ok(Self::Approver),
                 "execute" => Ok(Self::Execute),
                 "full" => Ok(Self::Full),
-                _ => Err("Invalid LOORS_HEADLESS_RPC_ACCESS (readonly, execute, full)".into()),
+                _ => Err("Invalid LOORS_HEADLESS_RPC_ACCESS (readonly, approver, execute, full)".into()),
             },
             Err(std::env::VarError::NotPresent) => Ok(Self::Full),
             Err(_) => Err("Invalid RPC access configuration".into()),
@@ -1629,9 +1728,15 @@ impl RpcAccess {
             "get_runtime_status" | "scan_local_models" | "get_engine_busy_state" |
             "list_saved_workflows" | "list_agent_sessions" | "get_trigger_status" |
             "get_update_repo" | "list_custom_nodes" | "get_shell_isolation") { return true; }
+        // Approvers (and anything above them) may review and decide pending Human Gates.
+        if self.rank() >= Self::Approver.rank()
+            && matches!(cmd, "list_pending_gates" | "resolve_human_gate")
+        {
+            return true;
+        }
         // Until execution is sandboxed, arbitrary graphs and agent turns are
         // equivalent to full access. Restricted clients may only stop work.
-        self == Self::Execute && matches!(
+        self.rank() >= Self::Execute.rank() && matches!(
             cmd,
             "stop_workflow"
                 | "stop_agent_turn"
@@ -1944,15 +2049,26 @@ pub async fn dispatch_rpc_as(
             Ok(json!(null))
         }
         "resolve_human_gate" => {
-            let decision: HumanDecision =
+            let mut decision: HumanDecision =
                 serde_json::from_value(args.get("decision").cloned().unwrap_or(Value::Null))
                     .map_err(|e| format!("Invalid decision: {e}"))?;
+            // Set by the HTTP layer from the verified token; clients cannot supply it.
+            decision.channel = Some("api".to_string());
+            decision.decided_by = Some(
+                args.get("__principal")
+                    .and_then(Value::as_str)
+                    .unwrap_or("local")
+                    .to_string(),
+            );
             let tab_id = get_opt_str(&args, &["tabId", "tab_id"]);
+            let request_id = decision.request_id.clone();
             state
                 .engine
                 .resolve_human_gate_for(tab_id.as_deref(), decision)?;
+            state.forget_pending_gate(&request_id);
             Ok(json!(null))
         }
+        "list_pending_gates" => Ok(json!(state.list_pending_gates())),
         "get_engine_busy_state" => Ok(json!({
             "harnessRunning": state.engine.is_running(),
             "agentRunning": state.agent.is_running(),
@@ -3233,7 +3349,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                     }
                     continue;
                 }
-                let args: Value = if req.body.is_empty() {
+                let mut args: Value = if req.body.is_empty() {
                     json!({})
                 } else {
                     match serde_json::from_slice::<Value>(&req.body) {
@@ -3265,9 +3381,42 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                         }
                     }
                 };
+                if let Some(obj) = args.as_object_mut() {
+                    // Always overwrite: a client-sent value must never pass as identity.
+                    obj.insert("__principal".to_string(), json!(client.principal));
+                }
                 state.metrics.rpc_calls_total.fetch_add(1, Ordering::Relaxed);
+                // Record *what* was decided on a Human Gate, not only who called the RPC.
+                let gate_audit = (cmd == "resolve_human_gate").then(|| {
+                    let d = args.get("decision");
+                    let rid = d
+                        .and_then(|d| d.get("request_id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("?");
+                    let approved = d
+                        .and_then(|d| d.get("approved"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    format!(
+                        "human_gate:{}:{rid}",
+                        if approved { "approved" } else { "rejected" }
+                    )
+                });
                 match dispatch_rpc_as(state.clone(), effective_role, cmd, args).await {
                     Ok(data) => {
+                        if let Some(detail) = gate_audit.as_deref() {
+                            append_audit_event(&AuditRecord {
+                                principal: &client.principal,
+                                role: effective_role.as_str(),
+                                peer: &peer_str,
+                                method: &req.method,
+                                path: &req.path,
+                                cmd: Some(detail),
+                                status: 200,
+                                duration_ms: started.elapsed().as_millis() as u64,
+                                ok: true,
+                            });
+                        }
                         append_audit_event(&AuditRecord {
                             principal: &client.principal,
                             role: effective_role.as_str(),
@@ -3564,6 +3713,66 @@ mod tests {
             assert!(!RpcAccess::ReadOnly.allows(cmd));
         }
         assert!(RpcAccess::Full.allows("install_runtime"));
+    }
+
+    #[test]
+    fn approver_role_can_only_review_and_decide_gates() {
+        assert_eq!(RpcAccess::parse("approver"), Ok(RpcAccess::Approver));
+        for cmd in ["list_pending_gates", "resolve_human_gate", "ping_engine"] {
+            assert!(RpcAccess::Approver.allows(cmd), "{cmd}");
+        }
+        for cmd in ["start_workflow", "stop_workflow", "run_agent_turn", "install_runtime"] {
+            assert!(!RpcAccess::Approver.allows(cmd), "{cmd}");
+        }
+        // Read-only tokens must not be able to decide gates.
+        assert!(!RpcAccess::ReadOnly.allows("resolve_human_gate"));
+        assert!(!RpcAccess::ReadOnly.allows("list_pending_gates"));
+        // A global ceiling of `approver` caps higher roles down to it.
+        assert_eq!(RpcAccess::Full.cap(RpcAccess::Approver), RpcAccess::Approver);
+        assert!(!RpcAccess::Full.cap(RpcAccess::Approver).allows("start_workflow"));
+    }
+
+    #[test]
+    fn pending_gates_are_tracked_until_the_run_finishes() {
+        let state = HeadlessState::new_local();
+        let waiting = json!({
+            "type": "human_gate_waiting", "request_id": "req-1", "run_id": "run-1",
+            "node_id": "n1", "node_title": "Review", "iteration": 1,
+            "message": "ok?", "git_diff": "diff", "tabId": "tab-1",
+        });
+        state.emit_event("loors://engine-event", waiting);
+        let list = state.list_pending_gates();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["request_id"], json!("req-1"));
+        assert_eq!(list[0]["tabId"], json!("tab-1"));
+        assert!(list[0].get("type").is_none());
+
+        // Unrelated events and other runs do not clear it.
+        state.emit_event("loors://engine-event", json!({"type": "run_finished", "run_id": "other"}));
+        assert_eq!(state.list_pending_gates().len(), 1);
+
+        state.emit_event("loors://engine-event", json!({"type": "run_finished", "run_id": "run-1"}));
+        assert!(state.list_pending_gates().is_empty());
+
+        state.emit_event("loors://engine-event", json!({
+            "type": "human_gate_waiting", "request_id": "req-2", "run_id": "run-2",
+        }));
+        state.forget_pending_gate("req-2");
+        assert!(state.list_pending_gates().is_empty());
+    }
+
+    #[test]
+    fn a_gate_answered_elsewhere_leaves_the_pending_list_at_once() {
+        let state = HeadlessState::new_local();
+        state.emit_event("loors://engine-event", json!({
+            "type": "human_gate_waiting", "request_id": "req-9", "run_id": "run-9",
+        }));
+        assert_eq!(state.list_pending_gates().len(), 1);
+        // Answered through Telegram/email: the run keeps going, the gate must not linger.
+        state.emit_event("loors://engine-event", json!({
+            "type": "human_gate_resolved", "request_id": "req-9", "run_id": "run-9",
+        }));
+        assert!(state.list_pending_gates().is_empty());
     }
 
     #[test]
