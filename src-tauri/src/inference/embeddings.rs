@@ -194,28 +194,6 @@ async fn embed_texts_local_gguf(
     Ok(all_vecs)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn rejects_invalid_batches_and_restores_input_order() {
-        let response =
-            json!({"data": [{"index": 1, "embedding": [0,2]}, {"index": 0, "embedding": [3,0]}]});
-        assert_eq!(
-            parse_embedding_response(&response, 2).unwrap(),
-            vec![vec![1.0, 0.0], vec![0.0, 1.0]]
-        );
-        for invalid in [
-            json!([{"index": 1,"embedding":[1]}]),
-            json!([{"embedding":[1,"bad"]}]),
-        ] {
-            assert!(parse_embedding_response(&invalid, 1).is_err());
-        }
-    }
-}
-
 /// Computes and caches L2-normalized embedding vectors in `.loors/rag-vectors.json`
 /// keyed by SHA-256 of each text, only requesting uncached items.
 pub async fn embed_with_workspace_cache(
@@ -262,7 +240,7 @@ pub async fn embed_with_workspace_cache(
             embed_texts_local_gguf(bin, Path::new(trimmed_model), &raw_inputs).await?
         };
 
-        for ((h, _), vec) in missing_pairs.into_iter().zip(computed.into_iter()) {
+        for ((h, _), vec) in missing_pairs.into_iter().zip(computed) {
             cache.vectors.insert(h, vec);
         }
 
@@ -294,4 +272,26 @@ pub async fn embed_with_workspace_cache(
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rejects_invalid_batches_and_restores_input_order() {
+        let response =
+            json!({"data": [{"index": 1, "embedding": [0,2]}, {"index": 0, "embedding": [3,0]}]});
+        assert_eq!(
+            parse_embedding_response(&response, 2).unwrap(),
+            vec![vec![1.0, 0.0], vec![0.0, 1.0]]
+        );
+        for invalid in [
+            json!([{"index": 1,"embedding":[1]}]),
+            json!([{"embedding":[1,"bad"]}]),
+        ] {
+            assert!(parse_embedding_response(&invalid, 1).is_err());
+        }
+    }
 }
