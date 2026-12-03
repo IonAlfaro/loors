@@ -94,6 +94,11 @@ pub struct SwarmConfig {
     pub max_rounds: usize,
     pub max_concurrency: usize,
     pub use_worktrees: bool,
+    /// When false, workers may only address the coordinator (no worker-to-worker mentions).
+    pub peer_messaging: bool,
+    /// When true, round 1 skips the coordinator's turn and starts every worker with its fixed task,
+    /// so the model cannot rewrite the assignment.
+    pub auto_start: bool,
     pub workers: Vec<SwarmWorkerSpec>,
 }
 
@@ -525,6 +530,14 @@ pub fn parse_swarm_config(
         max_rounds,
         max_concurrency,
         use_worktrees,
+        peer_messaging: config
+            .get("peerMessaging")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true),
+        auto_start: config
+            .get("autoStart")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
         workers,
     }
 }
@@ -823,7 +836,7 @@ async fn run_single_swarm_agent_turn(
     max_steps: usize,
     required_files: &[String],
     file_format: Option<&FileFormat>,
-    settle_only: bool,
+    limit_mentions: bool,
     roster: &Arc<Mutex<Vec<SwarmWorkerSpec>>>,
     board: &Arc<SwarmBoard>,
     backend: &RuntimeBackendKind,
@@ -1018,8 +1031,9 @@ async fn run_single_swarm_agent_turn(
                         });
                     let valid_ids_now = current_worker_ids();
                     let mut mentions = extract_mentions(explicit_mentions, &msg, &valid_ids_now);
-                    if is_coordinator && settle_only {
-                        // Every desk already delivered: a note must not wake them to redo their work.
+                    if limit_mentions {
+                        // Coordinator settling: a note must not wake desks to redo their work.
+                        // Workers with peer messaging off: they report to the coordinator only.
                         mentions.retain(|m| m == "coordinator");
                     }
                     for m in &mentions {
@@ -1635,6 +1649,10 @@ pub async fn run_swarm_node(
             )
         };
 
+        let coord_mentions = if cfg.auto_start && round == 1 {
+            // Fixed assignment: workers start from their own task, the coordinator does not rewrite it.
+            Vec::new()
+        } else {
         let (_, coord_mentions) = run_single_swarm_agent_turn(
             run_id,
             node_id,
@@ -1666,6 +1684,8 @@ pub async fn run_swarm_node(
             &emit,
         )
         .await?;
+        coord_mentions
+        };
 
         coord_last_seq = board.latest_seq();
 
@@ -1734,6 +1754,7 @@ pub async fn run_swarm_node(
             let cancel_c = cancel.clone();
             let emit_c = emit.clone();
             let use_wt = worker.use_worktree.unwrap_or(cfg.use_worktrees);
+            let limit_mentions_c = !cfg.peer_messaging;
 
             let budget = RUN_LLM_BUDGET.try_with(Arc::clone).ok();
             join_set.spawn(async move {
@@ -1782,8 +1803,13 @@ pub async fn run_swarm_node(
                     };
 
                     let worker_sys = format!(
-                        "Eres @{} ({}, rol: {}) en un enjambre coordinado de Loors.\n{}\n\nUsa `swarm_post(message, mentions)` para reportar resultados concretos a `@coordinator` (o a otro compañero si necesitas algo). Sé directo, basado en evidencia y conciso.",
-                        worker.id, worker.name, worker.role, worker.system_prompt
+                        "Eres @{} ({}, rol: {}) en un enjambre coordinado de Loors.\n{}\n\nUsa `swarm_post(message, mentions)` para reportar resultados concretos a `@coordinator`{}. Sé directo, basado en evidencia y conciso.",
+                        worker.id, worker.name, worker.role, worker.system_prompt,
+                        if limit_mentions_c {
+                            ". Solo puedes escribir al coordinador: no menciones a otros compañeros, él decide los solapes"
+                        } else {
+                            " (o a otro compañero si necesitas algo)"
+                        }
                     );
                     let task_block = if worker.task.trim().is_empty() {
                         String::new()
@@ -1814,7 +1840,7 @@ pub async fn run_swarm_node(
                         worker.max_steps,
                         &required_files_c,
                         file_format_c.as_ref(),
-                        false,
+                        limit_mentions_c,
                         &roster_c,
                         &board_c,
                         &backend_c,
@@ -2038,6 +2064,18 @@ mod tests {
         let mut small = vec![msg("tool", "x".repeat(100))];
         compact_tool_history(&mut small, 10_000);
         assert_eq!(small[0].content.as_ref().unwrap().len(), 100);
+    }
+
+    #[test]
+    fn swarm_config_reads_peer_messaging_and_auto_start() {
+        let defaults = parse_swarm_config(&HashMap::new(), "o".into(), "c".into());
+        assert!(defaults.peer_messaging && !defaults.auto_start);
+        let raw = HashMap::from([
+            ("peerMessaging".to_string(), json!(false)),
+            ("autoStart".to_string(), json!(true)),
+        ]);
+        let cfg = parse_swarm_config(&raw, "o".into(), "c".into());
+        assert!(!cfg.peer_messaging && cfg.auto_start);
     }
 
     #[test]
