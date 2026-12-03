@@ -1300,7 +1300,12 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
         if (pendingSaves.current.get(id) === latest) break;
       }
     }
-    if (deletedSessions.current.has(id) || !curSession.modelPath) return;
+    if (deletedSessions.current.has(id)) return;
+    if (!curSession.modelPath) {
+      // Nothing to send to yet: guide the user to the picker instead of failing silently.
+      if (!queuedSession && activeSessionIdRef.current === id) setModelPickerOpen(true);
+      return;
+    }
     if (!queuedSession && activeSessionIdRef.current !== id) return;
     if (retryMessage && (curSession.executionCheckpoint || !curSession.messages.some(m => m.id === retryMessage.id && m.role === "user"))) return;
     if (runningTurns.current.has(id)) {
@@ -3173,10 +3178,11 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                           type="button"
                           className="btn-mini"
                           onClick={() => setSelectedPreviewFile(null)}
+                          title={locale === "es" ? "Volver al árbol de archivos" : "Back to file tree"}
                         >
-                          ← {locale === "es" ? "Volver al árbol" : "Back to file tree"}
+                          ← {locale === "es" ? "Archivos" : "Files"}
                         </button>
-                        <span className="truncate-text" style={{ flex: 1, fontSize: 11.5, fontWeight: 600 }}>
+                        <span className="truncate-text" title={selectedPreviewFile} style={{ flex: 1, fontSize: 11.5, fontWeight: 600 }}>
                           {selectedPreviewFile}
                         </span>
                         <button
@@ -3187,7 +3193,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                         >
                           <Pin size={11} />
                           <span>
-                            {session.pinnedFiles.includes(selectedPreviewFile) ? "Fijado" : "Fijar"}
+                            {session.pinnedFiles.includes(selectedPreviewFile) ? (locale === "es" ? "Fijado" : "Pinned") : (locale === "es" ? "Fijar" : "Pin")}
                           </span>
                         </button>
                       </div>
