@@ -12,6 +12,7 @@ import {
 import { invoke } from "../lib/bridge";
 import { useGraphStore } from "../store/useGraphStore";
 import { useI18n } from "../i18n";
+import { AgentDiff } from "./AgentDiff";
 import type { WorkspaceMemoryFileInfo } from "../types/graph";
 
 const STATUS_LABELS: Record<string, { en: string; es: string }> = {
@@ -485,16 +486,20 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
         )}
         <div className="console-body" ref={bodyRef} onScroll={handleScroll}>
           {tab === "diff" ? (
-            <pre className="diff-inline">
-              {loadingDiff
-                ? locale === "es"
-                  ? "Leyendo git diff…"
-                  : "Reading git diff…"
-                : diffText.trim() ||
-                  (locale === "es"
-                    ? "(Sin cambios en el workspace actual)"
-                    : "(No changes in current workspace)")}
-            </pre>
+            !loadingDiff && /^diff --git /m.test(diffText) ? (
+              <AgentDiff diff={diffText} locale={locale} />
+            ) : (
+              <pre className="diff-inline">
+                {loadingDiff
+                  ? locale === "es"
+                    ? "Leyendo git diff…"
+                    : "Reading git diff…"
+                  : diffText.trim() ||
+                    (locale === "es"
+                      ? "(Sin cambios en el workspace actual)"
+                      : "(No changes in current workspace)")}
+              </pre>
+            )
           ) : tab === "reports" ? (
             loadingReports ? (
               <div className="console-empty">

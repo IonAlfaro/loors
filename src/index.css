@@ -1441,6 +1441,12 @@ dialog.loors-dialog::backdrop {
   background: transparent;
 }
 
+.diff-viewer--rich {
+  padding: 0;
+  max-height: 360px;
+  white-space: normal;
+}
+
 .io-actions {
   display: flex;
   flex-wrap: wrap;
@@ -9069,6 +9075,20 @@ dialog.loors-dialog::backdrop {
   opacity: 1;
 }
 
+/* Enlarge the clickable area without changing the visual size. */
+.harness-tab-close {
+  position: relative;
+}
+.harness-tab-close::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+.harness-tab:hover .harness-tab-close,
+.harness-tab-close:focus-visible {
+  opacity: 1;
+}
+
 .harness-tab-add {
   width: 24px;
   height: 24px;
@@ -10340,6 +10360,8 @@ dialog.loors-dialog::backdrop {
 }
 
 .harness-overview-link:hover { color: var(--text); }
+.harness-overview-link { position: relative; }
+.harness-overview-link::after { content: ""; position: absolute; inset: -6px -4px; }
 
 .harness-next-step {
   align-self: flex-start;
