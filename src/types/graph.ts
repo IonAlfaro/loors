@@ -29,6 +29,7 @@ export type LoorsNodeKind =
   | "llm_dispatcher"
   | "email"
   | "http_request"
+  | "database"
   | "parallel_fanout"
   | "swarm"
   | "subgraph"
@@ -1389,6 +1390,30 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
       url: "https://tu-empresa.atlassian.net/rest/api/3/issue/PROJ-123",
       headersJson: "{\n  \"Authorization\": \"Basic ${JIRA_AUTH_B64}\",\n  \"Accept\": \"application/json\"\n}",
       bodyTemplate: "",
+    },
+  },
+  database: {
+    kind: "database",
+    label: "Base de datos (SQL)",
+    category: "Sistema",
+    accent: "#a78bfa",
+    description: "Consulta o escribe en SQLite, PostgreSQL, MySQL u Oracle con parámetros seguros ({{db_result}}).",
+    inputs: [{ id: "exec", label: "exec", kind: "exec" }],
+    outputs: [
+      { id: "ok", label: "ok", kind: "true" },
+      { id: "error", label: "error", kind: "false" },
+    ],
+    defaultConfig: {
+      engine: "sqlite",
+      path: ".loors/db/loors.sqlite",
+      connectionUrl: "",
+      mode: "read",
+      createIfMissing: false,
+      schemaSql: "",
+      query: "SELECT * FROM tabla WHERE columna = ?",
+      paramsTemplate: "[\"{{agent_output}}\"]",
+      maxRows: 200,
+      timeoutSeconds: 30,
     },
   },
   parallel_fanout: {

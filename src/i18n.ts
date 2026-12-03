@@ -355,6 +355,7 @@ const NODE_LABELS_EN: Partial<Record<LoorsNodeKind, string>> = {
   local_model: "Model (GGUF / API)",
   llm_dispatcher: "LLM Dispatcher",
   email: "Email (IMAP / SMTP / Draft)",
+  database: "Database (SQL)",
 };
 
 const NODE_DESCRIPTIONS_EN: Record<LoorsNodeKind, string> = {
@@ -372,6 +373,7 @@ const NODE_DESCRIPTIONS_EN: Record<LoorsNodeKind, string> = {
   condition: "Branches execution based on exit code, output text match, or iteration count.",
   llm_judge: "Evaluates output quality with an AI rubric and routes to pass or fail.",
   llm_dispatcher: "Classifies input with AI and dynamically routes execution across multiple output ports.",
+  database: "Queries or writes SQLite, PostgreSQL, MySQL or Oracle with bound parameters; result in {{db_result}}.",
   email: "Reads emails and attachments via IMAP, sends emails via SMTP, or saves drafts to IMAP Drafts / .eml.",
   loop_guard: "Controls maximum loop iterations and injects feedback back into the agent.",
   for_each: "Iterates over a JSON array or lines, emitting {{item}} to 'each' and finishing via 'done'.",
@@ -430,6 +432,10 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
   shell: {
     en: "Enter a shell command (e.g. npm test, cargo test). Connect 'exec' to continue or 'stderr' / Condition to branch on failure.",
     es: "Escribe un comando (ej. npm test, cargo test). Conecta 'exec' para seguir o usa Condition para bifurcar si falla.",
+  },
+  database: {
+    en: "Write static SQL with ? placeholders and list the values in Parameters (JSON array, supports {{variables}}). Read-only by default. 'ok' returns rows in {{db_result}}; 'error' on any failure.",
+    es: "Escribe SQL fijo con marcadores ? y los valores en Parámetros (array JSON, admite {{variables}}). Solo lectura por defecto. 'ok' devuelve las filas en {{db_result}}; 'error' ante cualquier fallo.",
   },
   http_request: {
     en: "Set method, URL, headers, and JSON body (supports {{variables}}). Use 'ok' for 2xx responses and 'error' for failures.",

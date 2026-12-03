@@ -1,5 +1,7 @@
 mod delivery;
 pub mod executor;
+pub mod gate_audit;
+pub mod gate_channels;
 pub mod swarm;
 pub mod types;
 

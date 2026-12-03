@@ -94,6 +94,16 @@ struct LastRunSnapshot {
     last_stderr: String,
     last_custom_output: String,
     last_http_response: String,
+    last_db_result: String,
+    last_db_row_count: usize,
+    last_gate_code: String,
+    last_gate_request_id: String,
+    last_gate_recipients: String,
+    last_gate_sent_at: String,
+    last_gate_outcome: String,
+    last_gate_channel: String,
+    last_gate_decided_by: String,
+    last_gate_feedback: String,
     last_memory: String,
     last_rag_context: String,
     last_git_diff: String,
@@ -121,6 +131,16 @@ impl LastRunSnapshot {
             last_stderr: ctx.last_stderr.clone(),
             last_custom_output: ctx.last_custom_output.clone(),
             last_http_response: ctx.last_http_response.clone(),
+            last_db_result: ctx.last_db_result.clone(),
+            last_db_row_count: ctx.last_db_row_count,
+            last_gate_code: ctx.last_gate_code.clone(),
+            last_gate_request_id: ctx.last_gate_request_id.clone(),
+            last_gate_recipients: ctx.last_gate_recipients.clone(),
+            last_gate_sent_at: ctx.last_gate_sent_at.clone(),
+            last_gate_outcome: ctx.last_gate_outcome.clone(),
+            last_gate_channel: ctx.last_gate_channel.clone(),
+            last_gate_decided_by: ctx.last_gate_decided_by.clone(),
+            last_gate_feedback: ctx.last_gate_feedback.clone(),
             last_memory: ctx.last_memory.clone(),
             last_rag_context: ctx.last_rag_context.clone(),
             last_git_diff: ctx.last_git_diff.clone(),
@@ -147,6 +167,16 @@ impl LastRunSnapshot {
         ctx.last_stderr = self.last_stderr.clone();
         ctx.last_custom_output = self.last_custom_output.clone();
         ctx.last_http_response = self.last_http_response.clone();
+        ctx.last_db_result = self.last_db_result.clone();
+        ctx.last_db_row_count = self.last_db_row_count;
+        ctx.last_gate_code = self.last_gate_code.clone();
+        ctx.last_gate_request_id = self.last_gate_request_id.clone();
+        ctx.last_gate_recipients = self.last_gate_recipients.clone();
+        ctx.last_gate_sent_at = self.last_gate_sent_at.clone();
+        ctx.last_gate_outcome = self.last_gate_outcome.clone();
+        ctx.last_gate_channel = self.last_gate_channel.clone();
+        ctx.last_gate_decided_by = self.last_gate_decided_by.clone();
+        ctx.last_gate_feedback = self.last_gate_feedback.clone();
         ctx.last_memory = self.last_memory.clone();
         ctx.last_rag_context = self.last_rag_context.clone();
         ctx.last_git_diff = self.last_git_diff.clone();
@@ -2101,6 +2131,44 @@ async fn run_node(
                 iteration: iter,
                 message: Some(prompt_msg.clone()),
             });
+            let telegram_cfg = super::gate_channels::TelegramGateConfig::from_values(
+                &expand_env_vars(&config_str(node, "telegramBotToken", "")),
+                &expand_env_vars(&config_str(node, "telegramChatId", "")),
+                node.data
+                    .config
+                    .get("includeDiffInMessage")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            );
+            let email_cfg = gate_email_config(node);
+            let mut external_channels: Vec<String> = Vec::new();
+            if telegram_cfg.is_some() {
+                external_channels.push("telegram".to_string());
+            }
+            if email_cfg.is_some() {
+                external_channels.push("email".to_string());
+            }
+            // Variables for the nodes that follow ({{gate_code}}, {{gate_decided_by}}...): a
+            // database node can log what was sent, to whom, with which code and the outcome.
+            ctx.last_gate_code = super::gate_channels::short_code(&request_id);
+            ctx.last_gate_request_id = request_id.clone();
+            ctx.last_gate_sent_at = super::gate_audit::iso_utc(
+                SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
+            );
+            ctx.last_gate_recipients = {
+                let mut r: Vec<String> = Vec::new();
+                if let Some(c) = &email_cfg {
+                    r.extend(c.to.iter().cloned());
+                }
+                if let Some(c) = &telegram_cfg {
+                    r.extend(c.chat_ids.iter().map(|id| format!("telegram:{id}")));
+                }
+                r.join(", ")
+            };
+            ctx.last_gate_outcome = "pending".to_string();
+            ctx.last_gate_channel.clear();
+            ctx.last_gate_decided_by.clear();
+            ctx.last_gate_feedback.clear();
             emit(EngineEvent::HumanGateWaiting {
                 request_id: request_id.clone(),
                 run_id: run_id.to_string(),
@@ -2108,13 +2176,62 @@ async fn run_node(
                 node_title: node.data.title.clone(),
                 iteration: iter,
                 message: prompt_msg.clone(),
-                git_diff: preview_content,
+                git_diff: preview_content.clone(),
+                external_channels,
             });
             log(
                 iter,
                 LogStreamKind::System,
                 format!("Human Gate en pausa: {prompt_msg}"),
             );
+            if let Some(cfg) = email_cfg {
+                match super::gate_channels::notify_email(
+                    &cfg,
+                    gate_slot.clone(),
+                    &request_id,
+                    &node.data.title,
+                    iter,
+                    &prompt_msg,
+                    &preview_content,
+                )
+                .await
+                {
+                    Ok(code) => log(
+                        iter,
+                        LogStreamKind::System,
+                        format!("Correo enviado a {}. Se espera la respuesta «aprobar {code}» o «rechazar {code}».", cfg.to.join(", ")),
+                    ),
+                    Err(e) => log(
+                        iter,
+                        LogStreamKind::Stderr,
+                        format!("No se pudo avisar por correo: {e}. El gate sigue esperando otra respuesta o la caducidad."),
+                    ),
+                }
+            }
+            if let Some(cfg) = telegram_cfg {
+                match super::gate_channels::notify_telegram(
+                    &cfg,
+                    gate_slot.clone(),
+                    &request_id,
+                    &node.data.title,
+                    iter,
+                    &prompt_msg,
+                    &preview_content,
+                )
+                .await
+                {
+                    Ok(code) => log(
+                        iter,
+                        LogStreamKind::System,
+                        format!("Aviso enviado a Telegram. Se espera la respuesta «aprobar {code}» o «rechazar {code}»."),
+                    ),
+                    Err(e) => log(
+                        iter,
+                        LogStreamKind::Stderr,
+                        format!("No se pudo avisar por Telegram: {e}. El gate sigue esperando otra respuesta o la caducidad."),
+                    ),
+                }
+            }
 
             let response = if timeout_mins > 0 {
                 let deadline = tokio::time::Instant::now()
@@ -2147,12 +2264,50 @@ async fn run_node(
             if let Ok(mut slot) = gate_slot.lock() {
                 if slot.as_ref().map(|(id, _)| id.as_str()) == Some(request_id.as_str()) { slot.take(); }
             }
+            emit(EngineEvent::HumanGateResolved {
+                request_id: request_id.clone(),
+                run_id: run_id.to_string(),
+            });
+            let audit = |outcome: &str, d: Option<&HumanDecision>| {
+                super::gate_audit::record(&super::gate_audit::GateAuditEntry {
+                    run_id,
+                    node_id: &node.id,
+                    node_title: &node.data.title,
+                    iteration: iter,
+                    request_id: &request_id,
+                    outcome,
+                    channel: d.and_then(|d| d.channel.as_deref()),
+                    decided_by: d.and_then(|d| d.decided_by.as_deref()),
+                    feedback: d.and_then(|d| d.feedback.as_deref()),
+                    message: &prompt_msg,
+                    preview: &preview_content,
+                });
+            };
+            ctx.last_gate_outcome = match &response {
+                Err("expired") => "expired".to_string(),
+                Err(_) | Ok(Err(_)) => "cancelled".to_string(),
+                Ok(Ok(d)) if d.approved => "approved".to_string(),
+                Ok(Ok(_)) => "rejected".to_string(),
+            };
+            if let Ok(Ok(d)) = &response {
+                ctx.last_gate_channel = d.channel.clone().unwrap_or_default();
+                ctx.last_gate_decided_by = d.decided_by.clone().unwrap_or_default();
+                ctx.last_gate_feedback = d.feedback.clone().unwrap_or_default();
+            }
             match response {
-                Err("expired") => NodeStepOutcome::Finish(RunOutcomeKind::Cancelled, "Human Gate approval expired".into()),
-                Err(_) => NodeStepOutcome::Finish(RunOutcomeKind::Cancelled, "Human Gate cancelado.".into()),
+                Err("expired") => {
+                    audit("expired", None);
+                    NodeStepOutcome::Finish(RunOutcomeKind::Cancelled, "Human Gate approval expired".into())
+                }
+                Err(_) => {
+                    audit("cancelled", None);
+                    NodeStepOutcome::Finish(RunOutcomeKind::Cancelled, "Human Gate cancelado.".into())
+                }
                 Ok(Ok(decision)) => {
+                    let who = decision.decided_by.clone().unwrap_or_else(|| "desconocido".to_string());
+                    audit(if decision.approved { "approved" } else { "rejected" }, Some(&decision));
                     if decision.approved {
-                        log(iter, LogStreamKind::System, "Human Gate: APROBADO.".to_string());
+                        log(iter, LogStreamKind::System, format!("Human Gate: APROBADO por {who}."));
                         NodeStepOutcome::Continue("approved".to_string())
                     } else {
                         let fb = decision
@@ -2165,7 +2320,7 @@ async fn run_node(
                         log(
                             iter,
                             LogStreamKind::System,
-                            format!("Human Gate: RECHAZADO con feedback -> {}", truncate(&fb, 180)),
+                            format!("Human Gate: RECHAZADO por {who} con feedback -> {}", truncate(&fb, 180)),
                         );
                         NodeStepOutcome::Continue("rejected".to_string())
                     }
@@ -2912,6 +3067,93 @@ async fn run_node(
                 }
             }
             NodeStepOutcome::Continue("exec".to_string())
+        }
+
+        "database" => {
+            let iter = ctx.iteration;
+            let workspace = effective_workspace(graph, node_map, node, ctx);
+            let started = std::time::Instant::now();
+            let db_res: Result<crate::db::DbResult, String> = async {
+                let engine = crate::db::Engine::parse(&config_str(node, "engine", "sqlite"))?;
+                let query = config_str(node, "query", "");
+                if crate::db::query_has_template(&query) {
+                    return Err("La consulta no admite {{variables}}: usa parámetros (?) y paramsTemplate.".into());
+                }
+                // Parse the parameter list first, then render each string on its own so
+                // a value can never change the JSON structure or reach the SQL text.
+                let raw_params = config_str(node, "paramsTemplate", "[]");
+                let parsed: Value = serde_json::from_str(raw_params.trim())
+                    .map_err(|e| format!("paramsTemplate no es un array JSON válido: {e}"))?;
+                let Value::Array(items) = parsed else {
+                    return Err("paramsTemplate debe ser un array JSON, p. ej. [\"{{agent_output}}\", 5]".into());
+                };
+                let params: Vec<Value> = items
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, v)| db_param(ctx, i, v))
+                    .collect::<Result<_, _>>()?;
+                let (path, url) = if engine == crate::db::Engine::Sqlite {
+                    let rel = Some(config_str(node, "path", ""))
+                        .map(|p| p.trim().to_string())
+                        .filter(|p| !p.is_empty())
+                        .unwrap_or_else(|| ".loors/db/loors.sqlite".to_string());
+                    (crate::tools::resolve_safe_path(&workspace, &rel)?, String::new())
+                } else {
+                    // Only ${ENV} is expanded: the URL (and its password) never goes through templates.
+                    (
+                        std::path::PathBuf::new(),
+                        expand_env_vars(&config_str(node, "connectionUrl", "")).trim().to_string(),
+                    )
+                };
+                let write = config_str(node, "mode", "read").eq_ignore_ascii_case("write");
+                crate::db::execute(crate::db::DbRequest {
+                    engine,
+                    url,
+                    path,
+                    write,
+                    create_if_missing: node
+                        .data
+                        .config
+                        .get("createIfMissing")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    schema_sql: config_str(node, "schemaSql", ""),
+                    query,
+                    params,
+                    max_rows: config_u64(node, "maxRows", 200) as usize,
+                    timeout: Duration::from_secs(config_u64(node, "timeoutSeconds", 30).clamp(1, 600)),
+                })
+                .await
+            }
+            .await;
+            match db_res {
+                Ok(result) => {
+                    ctx.last_db_row_count = result.rows.len();
+                    ctx.last_db_result = result.to_json();
+                    log(
+                        iter,
+                        LogStreamKind::System,
+                        format!(
+                            "Database ({}): {} fila(s){}{} en {} ms.",
+                            config_str(node, "engine", "sqlite"),
+                            result.rows.len(),
+                            result
+                                .affected_rows
+                                .map(|n| format!(", {n} afectada(s)"))
+                                .unwrap_or_default(),
+                            if result.truncated { " (truncado)" } else { "" },
+                            started.elapsed().as_millis()
+                        ),
+                    );
+                    NodeStepOutcome::Continue("ok".to_string())
+                }
+                Err(err) => {
+                    ctx.last_db_row_count = 0;
+                    ctx.last_db_result = serde_json::json!({ "error": err }).to_string();
+                    log(iter, LogStreamKind::Stderr, format!("Database: {err}"));
+                    NodeStepOutcome::Continue("error".to_string())
+                }
+            }
         }
 
         "http_request" => {
@@ -4226,7 +4468,7 @@ fn isolated_workflow_workspace(root: &Path, allowed: &Path) -> Result<(), String
 #[cfg(test)]
 #[test]
 fn isolated_workflow_policy_rejects_unreviewed_nodes_and_workspace_escape() {
-    for kind in ["custom", "http_request", "email", "git_checkpoint", "human_gate",
+    for kind in ["custom", "http_request", "database", "email", "git_checkpoint", "human_gate",
         "notify", "parallel_fanout", "subgraph", "swarm", "memory_file",
         "mcp_server", "skill", "knowledge_rag", "unknown"] {
         assert!(!isolated_workflow_node_allowed(kind), "should reject {kind}");
@@ -4291,6 +4533,14 @@ fn validate_graph_connections(
     let mut config_bytes = 0usize;
     for node in &graph.nodes {
         isolated_workflow_node_policy(node)?;
+        if node.data.kind == "database"
+            && crate::db::query_has_template(&config_str(node, "query", ""))
+        {
+            return Err(format!(
+                "El nodo '{}' usa {{{{variables}}}} dentro de la consulta SQL: usa parámetros (?) y paramsTemplate.",
+                node.data.title
+            ));
+        }
         if node.id.is_empty() || node.id.len() > 256 || node.id.chars().any(char::is_control) {
             return Err("Invalid workflow node identifier".into());
         }
@@ -4601,6 +4851,96 @@ fn email_port(node: &GraphNode, key: &str, default: u16) -> Result<u16, String> 
     u16::try_from(port).ok().filter(|p| *p > 0).ok_or_else(|| format!("{key}: puerto fuera de rango"))
 }
 
+/// Email channel of a Human Gate: needs recipients plus SMTP (send) and IMAP (read replies).
+fn gate_email_config(node: &GraphNode) -> Option<super::gate_channels::EmailGateConfig> {
+    let get = |key: &str| expand_env_vars(&config_str(node, key, "")).trim().to_string();
+    let to = parse_email_list(&get("emailTo"));
+    let smtp_host = get("emailSmtpHost");
+    let imap_host = get("emailImapHost");
+    if to.is_empty() || smtp_host.is_empty() || imap_host.is_empty() {
+        return None;
+    }
+    let smtp_user = get("emailSmtpUser");
+    let smtp_password = expand_env_vars(&config_str(node, "emailSmtpPassword", ""));
+    let imap_user = Some(get("emailImapUser")).filter(|s| !s.is_empty()).unwrap_or_else(|| smtp_user.clone());
+    let imap_password = Some(expand_env_vars(&config_str(node, "emailImapPassword", "")))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| smtp_password.clone());
+    let port = |key: &str, default: u16| {
+        u16::try_from(config_u64(node, key, u64::from(default)))
+            .ok()
+            .filter(|p| *p > 0)
+            .unwrap_or(default)
+    };
+    let from = Some(get("emailFrom")).filter(|s| !s.is_empty()).unwrap_or_else(|| smtp_user.clone());
+    Some(super::gate_channels::EmailGateConfig {
+        smtp: crate::email::SmtpConfig {
+            host: smtp_host,
+            port: port("emailSmtpPort", 587),
+            tls_mode: Some(config_str(node, "emailSmtpTlsMode", "starttls"))
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "starttls".to_string()),
+            username: smtp_user,
+            password: smtp_password,
+        },
+        imap: crate::email::ImapConfig {
+            host: imap_host,
+            port: port("emailImapPort", 993),
+            tls: node.data.config.get("emailImapTls").and_then(Value::as_bool).unwrap_or(true),
+            username: imap_user,
+            password: imap_password,
+        },
+        from,
+        to,
+        include_diff: node
+            .data
+            .config
+            .get("includeDiffInMessage")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+/// One entry of a database node's `paramsTemplate`. Strings are rendered on their own;
+/// `{"type": "int|float|bool|text|json", "value": "{{x}}"}` converts the rendered text,
+/// which is how values that arrive as text (LLM output, stdout) reach numeric columns.
+fn db_param(ctx: &ExecutionContext, index: usize, item: Value) -> Result<Value, String> {
+    let label = index + 1;
+    match item {
+        Value::String(s) => Ok(Value::String(ctx.render_template(&s))),
+        Value::Object(map) => {
+            let ty = map.get("type").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            let raw = match map.get("value") {
+                Some(Value::String(s)) => ctx.render_template(s),
+                Some(Value::Null) | None => return Ok(Value::Null),
+                Some(other) => other.to_string(),
+            };
+            let text = raw.trim();
+            let bad = |what: &str| format!("Parámetro {label}: «{}» no es {what}.", truncate(text, 40));
+            match ty.as_str() {
+                "int" | "integer" => text.parse::<i64>().map(Value::from).map_err(|_| bad("un entero")),
+                "float" | "number" | "double" => text
+                    .parse::<f64>()
+                    .ok()
+                    .and_then(serde_json::Number::from_f64)
+                    .map(Value::Number)
+                    .ok_or_else(|| bad("un número")),
+                "bool" | "boolean" => match text.to_ascii_lowercase().as_str() {
+                    "true" | "1" | "yes" | "si" | "sí" => Ok(Value::Bool(true)),
+                    "false" | "0" | "no" => Ok(Value::Bool(false)),
+                    _ => Err(bad("un booleano")),
+                },
+                "text" | "string" => Ok(Value::String(raw)),
+                "json" => serde_json::from_str(text).map_err(|_| bad("JSON válido")),
+                other => Err(format!(
+                    "Parámetro {label}: tipo '{other}' no válido (int, float, bool, text o json)."
+                )),
+            }
+        }
+        other => Ok(other),
+    }
+}
+
 fn parse_email_list(raw: &str) -> Vec<String> {
     raw.split([',', ';', '\n'])
         .map(|s| s.trim().to_string())
@@ -4761,6 +5101,7 @@ fn write_event_to_log(
         EngineEvent::HumanGateWaiting { node_title, iteration, message, .. } => {
             format!("[HUMAN_GATE #{iteration}] {node_title}: {message}\n")
         }
+        EngineEvent::HumanGateResolved { .. } => return,
         EngineEvent::SwarmAgentStatus { agent_id, status, summary, .. } => {
             format!("[SWARM_STATUS @{agent_id}] {status} — {summary}\n")
         }
@@ -4796,6 +5137,7 @@ fn record_node_output(ctx: &mut ExecutionContext, node: &GraphNode) {
         "memory_file" => Some(ctx.last_memory.clone()),
         "knowledge_rag" => Some(ctx.last_rag_context.clone()),
         "http_request" => Some(ctx.last_http_response.clone()),
+        "database" => Some(ctx.last_db_result.clone()),
         "custom" | "custom_node" | "json_validator" => Some(ctx.last_custom_output.clone()),
         "for_each" => Some(ctx.current_item.clone()),
         "git_checkpoint" if !matches!(
@@ -5516,6 +5858,26 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_keeps_database_and_gate_variables_for_resumed_runs() {
+        let active = ExecutionContext {
+            last_db_result: "[{\"id\":1}]".into(),
+            last_db_row_count: 1,
+            last_gate_code: "ABC123".into(),
+            last_gate_outcome: "approved".into(),
+            last_gate_decided_by: "email:ana@corp.com".into(),
+            last_gate_feedback: "ok".into(),
+            ..Default::default()
+        };
+        let mut resumed = ExecutionContext::default();
+        LastRunSnapshot::from_ctx(&active).hydrate_into(&mut resumed);
+        assert_eq!(resumed.last_db_row_count, 1);
+        assert_eq!(
+            resumed.render_template("{{db_result}} {{gate_code}} {{gate_outcome}} {{gate_decided_by}} {{gate_feedback}}"),
+            "[{\"id\":1}] ABC123 approved email:ana@corp.com ok"
+        );
+    }
+
+    #[test]
     fn snapshot_restores_the_workspace_selected_during_execution() {
         let active = ExecutionContext {
             workspace: "delivery-worktree".into(),
@@ -6174,6 +6536,329 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[tokio::test]
+    async fn database_node_binds_prompt_as_a_parameter_and_routes_errors() {
+        let ws = tempfile::tempdir().unwrap();
+        let ws_str = ws.path().to_string_lossy().to_string();
+        let evil = "x'); DROP TABLE notas; --";
+        let node = |id: &str, kind: &str, title: &str, cfg: Vec<(&str, Value)>| GraphNode {
+            id: id.into(),
+            data: GraphNodeData {
+                kind: kind.into(),
+                title: title.into(),
+                config: cfg.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+            },
+        };
+        let edge = |id: &str, from: &str, port: &str, to: &str| GraphEdge {
+            id: id.into(),
+            source: from.into(),
+            source_handle: Some(port.into()),
+            target: to.into(),
+            target_handle: Some("exec".into()),
+        };
+        let graph = WorkflowGraph {
+            name: "db-node-test".into(),
+            nodes: vec![
+                node("in", "task_input", "Input", vec![
+                    ("workspace", json!(ws_str)),
+                    ("prompt", json!(evil)),
+                    ("maxLlmCalls", json!(5)),
+                    ("maxRunMinutes", json!(2)),
+                ]),
+                node("w", "database", "Guardar", vec![
+                    ("mode", json!("write")),
+                    ("createIfMissing", json!(true)),
+                    ("schemaSql", json!("CREATE TABLE notas (id INTEGER PRIMARY KEY, texto TEXT);")),
+                    ("query", json!("INSERT INTO notas (texto) VALUES (?)")),
+                    ("paramsTemplate", json!("[\"{{prompt}}\"]")),
+                ]),
+                node("r", "database", "Leer", vec![
+                    ("query", json!("SELECT texto FROM notas")),
+                ]),
+                node("bad", "database", "Falla", vec![
+                    ("path", json!(".loors/db/no-existe.sqlite")),
+                    ("query", json!("SELECT 1")),
+                ]),
+                node("out", "output", "Fin", vec![("label", json!("ok"))]),
+            ],
+            edges: vec![
+                edge("e1", "in", "exec", "w"),
+                edge("e2", "w", "ok", "r"),
+                edge("e3", "r", "ok", "bad"),
+                edge("e4", "bad", "error", "out"),
+            ],
+        };
+        let events = Arc::new(Mutex::new(Vec::<EngineEvent>::new()));
+        let ev_clone = events.clone();
+        let emitter: EventEmitter = Arc::new(move |ev| ev_clone.lock().unwrap().push(ev));
+        let outcome = execute_graph(
+            "test-db".into(),
+            graph,
+            RuntimeBackendKind::Cpu,
+            LlamaCppManager::new(),
+            Arc::new(Mutex::new(None)),
+            Arc::new(AtomicBool::new(false)),
+            emitter,
+        )
+        .await;
+        assert!(matches!(outcome, RunOutcomeKind::Completed), "{outcome:?}");
+
+        let ports: Vec<(String, String)> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|ev| match ev {
+                EngineEvent::NodeResult { node_id, out_port: Some(p), .. } => Some((node_id.clone(), p.clone())),
+                _ => None,
+            })
+            .collect();
+        assert!(ports.contains(&("w".into(), "ok".into())), "{ports:?}");
+        assert!(ports.contains(&("r".into(), "ok".into())), "{ports:?}");
+        assert!(ports.contains(&("bad".into(), "error".into())), "{ports:?}");
+
+        // The injection attempt was stored as plain text and the table survived.
+        let rows = crate::db::execute(crate::db::DbRequest {
+            engine: crate::db::Engine::Sqlite,
+            url: String::new(),
+            path: ws.path().join(".loors/db/loors.sqlite"),
+            write: false,
+            create_if_missing: false,
+            schema_sql: String::new(),
+            query: "SELECT texto FROM notas".into(),
+            params: vec![],
+            max_rows: 10,
+            timeout: Duration::from_secs(5),
+        })
+        .await
+        .unwrap();
+        assert_eq!(rows.rows.len(), 1);
+        assert_eq!(rows.rows[0]["texto"], json!(evil));
+    }
+
+    /// Runs only with LOORS_TEST_PG_URL set: the URL reaches the node through `${ENV}`.
+    #[tokio::test]
+    async fn database_node_postgres_url_from_env_with_typed_params() {
+        if std::env::var("LOORS_TEST_PG_URL").is_err() {
+            eprintln!("skipped: LOORS_TEST_PG_URL not set");
+            return;
+        }
+        let ws = tempfile::tempdir().unwrap();
+        let node = |id: &str, kind: &str, title: &str, cfg: Vec<(&str, Value)>| GraphNode {
+            id: id.into(),
+            data: GraphNodeData {
+                kind: kind.into(),
+                title: title.into(),
+                config: cfg.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+            },
+        };
+        let edge = |id: &str, from: &str, port: &str, to: &str| GraphEdge {
+            id: id.into(),
+            source: from.into(),
+            source_handle: Some(port.into()),
+            target: to.into(),
+            target_handle: Some("exec".into()),
+        };
+        let common = |extra: Vec<(&'static str, Value)>| {
+            let mut v = vec![
+                ("engine", json!("postgres")),
+                ("connectionUrl", json!("${LOORS_TEST_PG_URL}")),
+            ];
+            v.extend(extra);
+            v
+        };
+        let graph = WorkflowGraph {
+            name: "db-pg-env".into(),
+            nodes: vec![
+                node("in", "task_input", "Input", vec![
+                    ("workspace", json!(ws.path().to_string_lossy())),
+                    ("prompt", json!("41")),
+                    ("maxLlmCalls", json!(5)),
+                    ("maxRunMinutes", json!(2)),
+                ]),
+                node("sel", "database", "Seleccionar", common(vec![
+                    ("query", json!("SELECT $1::int + 1 AS answer")),
+                    ("paramsTemplate", json!("[{\"type\":\"int\",\"value\":\"{{prompt}}\"}]")),
+                ])),
+                node("bad", "database", "Escribir en lectura", common(vec![
+                    ("query", json!("CREATE TEMP TABLE x (a int)")),
+                ])),
+                node("out", "output", "Fin", vec![("label", json!("ok"))]),
+            ],
+            edges: vec![
+                edge("e1", "in", "exec", "sel"),
+                edge("e2", "sel", "ok", "bad"),
+                edge("e3", "bad", "error", "out"),
+            ],
+        };
+        let events = Arc::new(Mutex::new(Vec::<EngineEvent>::new()));
+        let ev_clone = events.clone();
+        let emitter: EventEmitter = Arc::new(move |ev| ev_clone.lock().unwrap().push(ev));
+        let outcome = execute_graph(
+            "test-db-pg".into(),
+            graph,
+            RuntimeBackendKind::Cpu,
+            LlamaCppManager::new(),
+            Arc::new(Mutex::new(None)),
+            Arc::new(AtomicBool::new(false)),
+            emitter,
+        )
+        .await;
+        assert!(matches!(outcome, RunOutcomeKind::Completed), "{outcome:?}");
+        let recorded = events.lock().unwrap();
+        let logs: Vec<String> = recorded
+            .iter()
+            .filter_map(|ev| match ev {
+                EngineEvent::NodeLog { node_id, text, .. } if node_id == "sel" => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(logs.iter().any(|l| l.contains("Database (postgres): 1 fila")), "{logs:?}");
+        let ports: Vec<(String, String)> = recorded
+            .iter()
+            .filter_map(|ev| match ev {
+                EngineEvent::NodeResult { node_id, out_port: Some(p), .. } => Some((node_id.clone(), p.clone())),
+                _ => None,
+            })
+            .collect();
+        assert!(ports.contains(&("sel".into(), "ok".into())), "{ports:?}");
+        assert!(ports.contains(&("bad".into(), "error".into())), "{ports:?}");
+    }
+
+    /// The flow that motivated the gate variables: a person approves by email, and a
+    /// database node in write mode records who, how, when and with which code.
+    #[tokio::test]
+    async fn database_node_logs_the_human_gate_decision() {
+        let ws = tempfile::tempdir().unwrap();
+        let node = |id: &str, kind: &str, title: &str, cfg: Vec<(&str, Value)>| GraphNode {
+            id: id.into(),
+            data: GraphNodeData {
+                kind: kind.into(),
+                title: title.into(),
+                config: cfg.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+            },
+        };
+        let edge = |id: &str, from: &str, port: &str, to: &str| GraphEdge {
+            id: id.into(),
+            source: from.into(),
+            source_handle: Some(port.into()),
+            target: to.into(),
+            target_handle: Some("exec".into()),
+        };
+        let graph = WorkflowGraph {
+            name: "gate-log".into(),
+            nodes: vec![
+                node("in", "task_input", "Input", vec![
+                    ("workspace", json!(ws.path().to_string_lossy())),
+                    ("prompt", json!("revisar")),
+                    ("maxLlmCalls", json!(5)),
+                    ("maxRunMinutes", json!(2)),
+                ]),
+                node("gate", "human_gate", "Validar", vec![
+                    ("message", json!("¿Apruebas?")),
+                    ("previewTemplate", json!("contenido a validar")),
+                ]),
+                node("log", "database", "Registrar", vec![
+                    ("mode", json!("write")),
+                    ("createIfMissing", json!(true)),
+                    ("schemaSql", json!("CREATE TABLE validaciones (codigo TEXT, resultado TEXT, quien TEXT, canal TEXT, motivo TEXT, enviado TEXT);")),
+                    ("query", json!("INSERT INTO validaciones VALUES (?, ?, ?, ?, ?, ?)")),
+                    ("paramsTemplate", json!("[\"{{gate_code}}\", \"{{gate_outcome}}\", \"{{gate_decided_by}}\", \"{{gate_channel}}\", \"{{gate_feedback}}\", \"{{gate_sent_at}}\"]")),
+                ]),
+                node("out", "output", "Fin", vec![("label", json!("ok"))]),
+            ],
+            edges: vec![
+                edge("e1", "in", "exec", "gate"),
+                edge("e2", "gate", "approved", "log"),
+                edge("e3", "log", "ok", "out"),
+            ],
+        };
+        let slot: GateSlot = Arc::new(Mutex::new(None));
+        let resolver_slot = slot.clone();
+        let resolver = tokio::spawn(async move {
+            loop {
+                let pending = resolver_slot.lock().unwrap().take();
+                if let Some((request_id, tx)) = pending {
+                    let _ = tx.send(HumanDecision {
+                        request_id,
+                        approved: true,
+                        feedback: Some("todo correcto".into()),
+                        channel: Some("email".into()),
+                        decided_by: Some("email:ana@corp.com".into()),
+                    });
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        let emitter: EventEmitter = Arc::new(|_| {});
+        let outcome = execute_graph(
+            "test-gate-log".into(),
+            graph,
+            RuntimeBackendKind::Cpu,
+            LlamaCppManager::new(),
+            slot,
+            Arc::new(AtomicBool::new(false)),
+            emitter,
+        )
+        .await;
+        resolver.await.unwrap();
+        assert!(matches!(outcome, RunOutcomeKind::Completed), "{outcome:?}");
+
+        let rows = crate::db::execute(crate::db::DbRequest {
+            engine: crate::db::Engine::Sqlite,
+            path: ws.path().join(".loors/db/loors.sqlite"),
+            query: "SELECT * FROM validaciones".into(),
+            max_rows: 10,
+            timeout: Duration::from_secs(5),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        assert_eq!(rows.rows.len(), 1);
+        let r = &rows.rows[0];
+        assert_eq!(r["resultado"], json!("approved"));
+        assert_eq!(r["quien"], json!("email:ana@corp.com"));
+        assert_eq!(r["canal"], json!("email"));
+        assert_eq!(r["motivo"], json!("todo correcto"));
+        assert_eq!(r["codigo"].as_str().unwrap().len(), 6);
+        assert!(r["enviado"].as_str().unwrap().ends_with('Z'));
+    }
+
+    #[test]
+    fn database_params_can_be_typed_and_reject_bad_values() {
+        let ctx = ExecutionContext {
+            last_agent_output: "42".into(),
+            ..Default::default()
+        };
+        let p = |v: Value| db_param(&ctx, 0, v);
+        assert_eq!(p(json!("id={{agent_output}}")).unwrap(), json!("id=42"));
+        assert_eq!(p(json!({"type": "int", "value": "{{agent_output}}"})).unwrap(), json!(42));
+        assert_eq!(p(json!({"type": "float", "value": "2.5"})).unwrap(), json!(2.5));
+        assert_eq!(p(json!({"type": "bool", "value": "sí"})).unwrap(), json!(true));
+        assert_eq!(p(json!({"type": "json", "value": "{\"a\":1}"})).unwrap(), json!({"a": 1}));
+        assert_eq!(p(json!({"type": "int", "value": null})).unwrap(), Value::Null);
+        assert_eq!(p(json!(7)).unwrap(), json!(7));
+        assert!(p(json!({"type": "int", "value": "abc"})).is_err());
+        assert!(p(json!({"type": "date", "value": "x"})).is_err());
+    }
+
+    #[test]
+    fn database_node_with_template_in_sql_is_rejected_at_validation() {
+        let graph = WorkflowGraph {
+            name: "bad-sql".into(),
+            nodes: vec![GraphNode {
+                id: "d".into(),
+                data: GraphNodeData {
+                    kind: "database".into(),
+                    title: "DB".into(),
+                    config: HashMap::from([("query".into(), json!("SELECT * FROM t WHERE a = '{{agent_output}}'"))]),
+                },
+            }],
+            edges: vec![],
+        };
+        assert!(validate_workflow_graph(&graph).is_err());
     }
 
     #[tokio::test]
