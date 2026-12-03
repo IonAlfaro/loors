@@ -713,6 +713,18 @@ fn execute_graph_with_depth(
         };
         let elapsed_label = format_duration_ms(node_started.elapsed().as_millis());
 
+        // A node that fails but has an `error` edge hands the failure to that branch, so one
+        // bad item in a loop does not end the whole run. Budget exhaustion and cancellation still end it.
+        let step_result = match step_result {
+            NodeStepOutcome::Finish(RunOutcomeKind::Failed, message)
+                if find_next_node(&graph.edges, &node.id, "error").is_some() =>
+            {
+                ctx.last_stderr = message;
+                NodeStepOutcome::Continue("error".to_string())
+            }
+            other => other,
+        };
+
         match step_result {
             NodeStepOutcome::Continue(out_port) => {
                 record_node_output(&mut ctx, node);
@@ -2383,7 +2395,7 @@ async fn run_node(
 
         "memory_file" => {
             let mode = config_str(node, "mode", "read");
-            let rel_path = config_str(node, "filePath", ".loors/BACKLOG.md");
+            let rel_path = ctx.render_template(&config_str(node, "filePath", ".loors/BACKLOG.md"));
             let template = config_str(
                 node,
                 "template",
@@ -6545,6 +6557,69 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[tokio::test]
+    async fn failing_node_with_an_error_edge_routes_there_and_memory_path_is_templated() {
+        let ws = tempfile::tempdir().unwrap();
+        let ws_str = ws.path().to_string_lossy().to_string();
+        let node = |id: &str, kind: &str, cfg: Vec<(&str, Value)>| GraphNode {
+            id: id.into(),
+            data: GraphNodeData {
+                kind: kind.into(),
+                title: id.into(),
+                config: cfg.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+            },
+        };
+        let edge = |id: &str, from: &str, port: &str, to: &str| GraphEdge {
+            id: id.into(),
+            source: from.into(),
+            source_handle: Some(port.into()),
+            target: to.into(),
+            target_handle: Some("exec".into()),
+        };
+        let graph = WorkflowGraph {
+            name: "error-route-test".into(),
+            nodes: vec![
+                node("in", "task_input", vec![
+                    ("workspace", json!(ws_str)),
+                    ("prompt", json!("lote-7")),
+                    ("maxLlmCalls", json!(5)),
+                    ("maxRunMinutes", json!(2)),
+                ]),
+                // Leaves the workspace, so it fails with Finish(Failed) unless an error edge catches it.
+                node("bad", "memory_file", vec![
+                    ("mode", json!("append")),
+                    ("filePath", json!("../fuera.md")),
+                    ("template", json!("x")),
+                ]),
+                node("ok", "memory_file", vec![
+                    ("mode", json!("append")),
+                    ("filePath", json!("salida-{{prompt}}.md")),
+                    ("template", json!("fallo: {{stderr}}")),
+                ]),
+                node("out", "output", vec![("label", json!("fin"))]),
+            ],
+            edges: vec![
+                edge("e1", "in", "exec", "bad"),
+                edge("e2", "bad", "error", "ok"),
+                edge("e3", "ok", "exec", "out"),
+            ],
+        };
+        let outcome = execute_graph(
+            "test-error-route".into(),
+            graph,
+            RuntimeBackendKind::Cpu,
+            LlamaCppManager::new(),
+            Arc::new(Mutex::new(None)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(|_| {}),
+        )
+        .await;
+        assert!(matches!(outcome, RunOutcomeKind::Completed), "{outcome:?}");
+        let written = std::fs::read_to_string(ws.path().join("salida-lote-7.md")).unwrap();
+        assert!(written.starts_with("fallo: "), "{written}");
+        assert!(written.len() > "fallo: ".len(), "the failure message must reach {{stderr}}");
     }
 
     #[tokio::test]
