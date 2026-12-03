@@ -2,6 +2,15 @@
 
 All notable changes to **Loors** are documented in this file.
 
+## [0.1.17] — Workflow approvals, database nodes and swarm worker contracts
+
+- Added human approval channels with an audit trail and a database workflow node.
+- Added per-worker objectives, required files with format validation, and duplicate URL detection in swarms.
+- Added a syntax-highlighted diff viewer with collapsible unchanged lines.
+- Improved agent execution and recovery, model selection, and harness export.
+- Improved browser control validation and support for Edge launchers that detach.
+- Routed workflow failures along configured error edges, enabled templated memory file paths, and preserved cloud swarm tool history.
+
 ## [0.1.16] — Enterprise Headless CLI, Autonomous Harness Services & Security Hardening
 
 ### Added
