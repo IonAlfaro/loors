@@ -285,6 +285,7 @@ async fn send_imap_command<W: AsyncWrite + Unpin>(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn fetch_imap_messages(
     cfg: &ImapConfig,
     mailbox: &str,

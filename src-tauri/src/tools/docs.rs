@@ -480,9 +480,7 @@ fn encode_rgb_or_gray_bmp(width: u32, height: u32, channels: u8, pixels: &[u8]) 
             bmp.push(g);
             bmp.push(r);
         }
-        for _ in 0..pad {
-            bmp.push(0);
-        }
+        bmp.extend(std::iter::repeat_n(0, pad));
     }
     Some(bmp)
 }
@@ -497,10 +495,10 @@ fn stream_has_dct_filter(stream: &lopdf::Stream) -> bool {
     }
 }
 
-fn resolve_xobject_dict<'a>(
-    document: &'a lopdf::Document,
+fn resolve_xobject_dict(
+    document: &lopdf::Document,
     page_id: lopdf::ObjectId,
-) -> Option<&'a lopdf::Dictionary> {
+) -> Option<&lopdf::Dictionary> {
     let page_dict = document.get_dictionary(page_id).ok()?;
     let resources_obj = page_dict.get(b"Resources").ok()?;
     let resources_dict = match resources_obj {
@@ -891,10 +889,8 @@ fn compute_line_diff_ops<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<DiffOp> {
             continue;
         }
         if let (Some(&(ca, _)), Some(&(cb, idx_b))) = (counts_a.get(line), counts_b.get(line)) {
-            if ca == 1 && cb == 1 {
-                if anchors.last().is_none_or(|&(_, prev_b)| idx_b > prev_b) {
-                    anchors.push((idx_a, idx_b));
-                }
+            if ca == 1 && cb == 1 && anchors.last().is_none_or(|&(_, prev_b)| idx_b > prev_b) {
+                anchors.push((idx_a, idx_b));
             }
         }
     }
