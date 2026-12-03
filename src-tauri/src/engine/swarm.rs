@@ -94,6 +94,14 @@ pub struct SwarmConfig {
     pub max_rounds: usize,
     pub max_concurrency: usize,
     pub use_worktrees: bool,
+    /// When false, workers may only address the coordinator (no worker-to-worker mentions).
+    pub peer_messaging: bool,
+    /// When true, round 1 skips the coordinator's turn and starts every worker with its fixed task,
+    /// so the model cannot rewrite the assignment.
+    pub auto_start: bool,
+    /// When true, the swarm succeeds if at least one desk delivered; desks that could not
+    /// deliver a valid file drop out instead of failing the whole run.
+    pub partial_ok: bool,
     pub workers: Vec<SwarmWorkerSpec>,
 }
 
@@ -525,6 +533,18 @@ pub fn parse_swarm_config(
         max_rounds,
         max_concurrency,
         use_worktrees,
+        peer_messaging: config
+            .get("peerMessaging")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true),
+        auto_start: config
+            .get("autoStart")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        partial_ok: config
+            .get("partialOk")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
         workers,
     }
 }
@@ -823,7 +843,7 @@ async fn run_single_swarm_agent_turn(
     max_steps: usize,
     required_files: &[String],
     file_format: Option<&FileFormat>,
-    settle_only: bool,
+    limit_mentions: bool,
     roster: &Arc<Mutex<Vec<SwarmWorkerSpec>>>,
     board: &Arc<SwarmBoard>,
     backend: &RuntimeBackendKind,
@@ -1018,8 +1038,9 @@ async fn run_single_swarm_agent_turn(
                         });
                     let valid_ids_now = current_worker_ids();
                     let mut mentions = extract_mentions(explicit_mentions, &msg, &valid_ids_now);
-                    if is_coordinator && settle_only {
-                        // Every desk already delivered: a note must not wake them to redo their work.
+                    if limit_mentions {
+                        // Coordinator settling: a note must not wake desks to redo their work.
+                        // Workers with peer messaging off: they report to the coordinator only.
                         mentions.retain(|m| m == "coordinator");
                     }
                     for m in &mentions {
@@ -1577,6 +1598,16 @@ pub async fn run_swarm_node(
             return Err("__CANCELLED__".into());
         }
 
+        if cfg.partial_ok && round > 1 && pending_workers.is_empty() {
+            let ids: Vec<String> = roster.lock().unwrap().iter().map(|w| w.id.clone()).collect();
+            let resolved = ids
+                .iter()
+                .all(|id| failed_workers.contains(id) || board.all_delivered(std::slice::from_ref(id)));
+            if resolved && board.duplicate_url_report().is_none() {
+                break;
+            }
+        }
+
         emit(EngineEvent::NodeLog {
             run_id: run_id.to_string(),
             node_id: node_id.to_string(),
@@ -1628,13 +1659,22 @@ pub async fn run_swarm_node(
             } else {
                 ""
             };
+            let objective_note = if cfg.auto_start {
+                format!("## Objetivo del Enjambre\n{}\n\n", cfg.objective)
+            } else {
+                String::new()
+            };
             format!(
-                "Ronda {round}/{}. Nuevos mensajes en la pizarra:\n{delta_text}{duplicates}{settle_note}\n\nEvalúa el progreso. Reintenta las tareas fallidas mencionando al worker. Despacha las tareas dependientes, como QA, tras recibir la entrega que necesitan. Cuando todo esté verificado llama a `swarm_finish(summary)`; usa `swarm_post` para asignar los siguientes pasos{}.",
+                "{objective_note}Ronda {round}/{}. Nuevos mensajes en la pizarra:\n{delta_text}{duplicates}{settle_note}\n\nEvalúa el progreso. Reintenta las tareas fallidas mencionando al worker. Despacha las tareas dependientes, como QA, tras recibir la entrega que necesitan. Cuando todo esté verificado llama a `swarm_finish(summary)`; usa `swarm_post` para asignar los siguientes pasos{}.",
                 cfg.max_rounds,
                 if allow_spawn { " (o crea nuevos workers si hacen falta)" } else { "" }
             )
         };
 
+        let coord_mentions = if cfg.auto_start && round == 1 {
+            // Fixed assignment: workers start from their own task, the coordinator does not rewrite it.
+            Vec::new()
+        } else {
         let (_, coord_mentions) = run_single_swarm_agent_turn(
             run_id,
             node_id,
@@ -1666,6 +1706,8 @@ pub async fn run_swarm_node(
             &emit,
         )
         .await?;
+        coord_mentions
+        };
 
         coord_last_seq = board.latest_seq();
 
@@ -1734,6 +1776,7 @@ pub async fn run_swarm_node(
             let cancel_c = cancel.clone();
             let emit_c = emit.clone();
             let use_wt = worker.use_worktree.unwrap_or(cfg.use_worktrees);
+            let limit_mentions_c = !cfg.peer_messaging;
 
             let budget = RUN_LLM_BUDGET.try_with(Arc::clone).ok();
             join_set.spawn(async move {
@@ -1782,8 +1825,13 @@ pub async fn run_swarm_node(
                     };
 
                     let worker_sys = format!(
-                        "Eres @{} ({}, rol: {}) en un enjambre coordinado de Loors.\n{}\n\nUsa `swarm_post(message, mentions)` para reportar resultados concretos a `@coordinator` (o a otro compañero si necesitas algo). Sé directo, basado en evidencia y conciso.",
-                        worker.id, worker.name, worker.role, worker.system_prompt
+                        "Eres @{} ({}, rol: {}) en un enjambre coordinado de Loors.\n{}\n\nUsa `swarm_post(message, mentions)` para reportar resultados concretos a `@coordinator`{}. Sé directo, basado en evidencia y conciso.",
+                        worker.id, worker.name, worker.role, worker.system_prompt,
+                        if limit_mentions_c {
+                            ". Solo puedes escribir al coordinador: no menciones a otros compañeros, él decide los solapes"
+                        } else {
+                            " (o a otro compañero si necesitas algo)"
+                        }
                     );
                     let task_block = if worker.task.trim().is_empty() {
                         String::new()
@@ -1794,6 +1842,9 @@ pub async fn run_swarm_node(
                         "## Objetivo general\n{objective_c}{task_block}\n\n## Mensajes recientes en la pizarra\n{board_snapshot}\n\nEjecuta tu parte ahora y reporta en la pizarra con `swarm_post`."
                     );
 
+                    let mut attempt_prompt = worker_prompt.clone();
+                    let mut attempt = 0;
+                    let res = loop {
                     let res = run_single_swarm_agent_turn(
                         &run_id_c,
                         &node_id_c,
@@ -1806,7 +1857,7 @@ pub async fn run_swarm_node(
                         false,
                         false,
                         &worker_sys,
-                        &worker_prompt,
+                        &attempt_prompt,
                         &effective_ws,
                         &worker_model,
                         &defaults_c,
@@ -1814,7 +1865,7 @@ pub async fn run_swarm_node(
                         worker.max_steps,
                         &required_files_c,
                         file_format_c.as_ref(),
-                        false,
+                        limit_mentions_c,
                         &roster_c,
                         &board_c,
                         &backend_c,
@@ -1824,6 +1875,24 @@ pub async fn run_swarm_node(
                         &emit_c,
                     )
                     .await;
+                    if res.is_err() || required_files_c.is_empty() {
+                        break res;
+                    }
+                    let names = required_files_c.join(" ");
+                    let problems =
+                        unfit_claimed_files(&effective_ws, &required_files_c, file_format_c.as_ref(), &names);
+                    if problems.is_empty() {
+                        break res;
+                    }
+                    if attempt >= 1 {
+                        break Err(format!("Mesa sin entrega válida: {}", problems.join("; ")));
+                    }
+                    attempt += 1;
+                    attempt_prompt = format!(
+                        "{worker_prompt}\n\n## Corrección necesaria\nTu entrega anterior no es válida: {}. Escribe con `write_file` el fichero exacto y con el formato indicado en tus instrucciones y vuelve a informar con `swarm_post`.",
+                        problems.join("; ")
+                    );
+                    };
 
                     let (_, mentions) = res.map_err(|err| {
                         if use_wt && err != "__CANCELLED__" && err != LLM_BUDGET_EXHAUSTED {
@@ -1899,6 +1968,25 @@ pub async fn run_swarm_node(
     // Reached maxRounds without explicit swarm_finish: synthesize transcript cleanly
     let transcript = board.format_transcript(40);
     let roster_ids: Vec<String> = roster.lock().unwrap().iter().map(|w| w.id.clone()).collect();
+    let any_delivered = roster_ids
+        .iter()
+        .any(|id| board.all_delivered(std::slice::from_ref(id)));
+    if cfg.partial_ok && any_delivered {
+        let missing: Vec<&str> = roster_ids
+            .iter()
+            .filter(|id| !board.all_delivered(std::slice::from_ref(*id)))
+            .map(|s| s.as_str())
+            .collect();
+        return Ok(SwarmRunResult {
+            output: format!(
+                "Entrega parcial; sin entrega válida de: {}.\n\n{}",
+                if missing.is_empty() { "ninguna".to_string() } else { missing.join(", ") },
+                transcript
+            ),
+            board_transcript: transcript,
+            converged: true,
+        });
+    }
     if failed_workers.is_empty() && board.all_delivered(&roster_ids) {
         // Every desk reported and none failed: the coordinator only forgot to close it.
         return Ok(SwarmRunResult {
@@ -2038,6 +2126,18 @@ mod tests {
         let mut small = vec![msg("tool", "x".repeat(100))];
         compact_tool_history(&mut small, 10_000);
         assert_eq!(small[0].content.as_ref().unwrap().len(), 100);
+    }
+
+    #[test]
+    fn swarm_config_reads_peer_messaging_and_auto_start() {
+        let defaults = parse_swarm_config(&HashMap::new(), "o".into(), "c".into());
+        assert!(defaults.peer_messaging && !defaults.auto_start && !defaults.partial_ok);
+        let raw = HashMap::from([
+            ("peerMessaging".to_string(), json!(false)),
+            ("autoStart".to_string(), json!(true)),
+        ]);
+        let cfg = parse_swarm_config(&raw, "o".into(), "c".into());
+        assert!(!cfg.peer_messaging && cfg.auto_start);
     }
 
     #[test]
