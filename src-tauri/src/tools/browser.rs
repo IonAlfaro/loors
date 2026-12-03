@@ -308,6 +308,9 @@ impl CdpActor {
 
 struct PersistentBrowser {
     child: Child,
+    /// The launcher process exited successfully after handing off to a detached
+    /// browser (e.g. recent msedge.exe builds); liveness is then probed via CDP.
+    detached: bool,
     port: u16,
     headless: bool,
     profile_dir: PathBuf,
@@ -340,6 +343,39 @@ async fn ensure_actor<'a>(
         return Ok((session.actor.as_mut().unwrap(), true));
     }
     Ok((session.actor.as_mut().unwrap(), false))
+}
+
+impl PersistentBrowser {
+    async fn is_alive(&mut self) -> bool {
+        match self.child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(status)) if self.detached && status.success() => {
+                let url = format!("http://127.0.0.1:{}/json/version", self.port);
+                http_client()
+                    .get(&url)
+                    .timeout(Duration::from_millis(800))
+                    .send()
+                    .await
+                    .map(|r| r.status().is_success())
+                    .unwrap_or(false)
+            }
+            _ => false,
+        }
+    }
+
+    async fn terminate(&mut self) {
+        if self.detached {
+            let actor = match self.actor.take() {
+                Some(a) => Some(a),
+                None => CdpActor::connect(self.ws_url.clone(), "shutdown".to_string(), self.port).await.ok(),
+            };
+            if let Some(actor) = actor {
+                let _ = tokio::time::timeout(Duration::from_secs(2), actor.call("Browser.close", json!({}))).await;
+            }
+        }
+        self.actor = None;
+        let _ = self.child.kill().await;
+    }
 }
 
 static BROWSER_SESSION: OnceLock<AsyncMutex<Option<PersistentBrowser>>> = OnceLock::new();
@@ -377,8 +413,7 @@ fn session_mutex() -> &'static AsyncMutex<Option<PersistentBrowser>> {
 pub async fn shutdown_browser() {
     let mut guard = session_mutex().lock().await;
     if let Some(mut b) = guard.take() {
-        b.actor = None;
-        let _ = b.child.kill().await;
+        b.terminate().await;
         if !b.persistent_profile {
             let _ = fs::remove_dir_all(&b.profile_dir);
         }
@@ -485,8 +520,10 @@ async fn spawn_browser_with_profile(
         }
     };
 
+    let detached = matches!(child.try_wait(), Ok(Some(status)) if status.success());
     Ok(PersistentBrowser {
         child,
+        detached,
         port,
         headless: true,
         profile_dir,
@@ -753,13 +790,13 @@ pub async fn browser_interact(req: BrowserInteractRequest) -> Result<BrowserInte
     };
 
     let is_alive = match guard.as_mut() {
-        Some(b) => matches!(b.child.try_wait(), Ok(None)),
+        Some(b) => b.is_alive().await,
         None => false,
     };
 
     if !is_alive {
         if let Some(mut old) = guard.take() {
-            let _ = old.child.kill().await;
+            old.terminate().await;
             if !old.persistent_profile {
                 let _ = fs::remove_dir_all(&old.profile_dir);
             }
@@ -1320,7 +1357,7 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
 
     let needs_restart = match guard.as_mut() {
         None => true,
-        Some(b) => !matches!(b.child.try_wait(), Ok(None)) || b.headless != want_headless,
+        Some(b) => !b.is_alive().await || b.headless != want_headless,
     };
 
     let restored_url = if needs_restart && req_url.is_none() {
@@ -1340,7 +1377,7 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
 
     if needs_restart {
         if let Some(mut old) = guard.take() {
-            let _ = old.child.kill().await;
+            old.terminate().await;
             if !old.persistent_profile {
                 let _ = fs::remove_dir_all(&old.profile_dir);
             }
@@ -1410,7 +1447,8 @@ async fn wait_for_page_target_checked(
 
     for _ in 0..35 {
         if let Some(c) = child.as_deref_mut() {
-            if let Ok(Some(status)) = c.try_wait() {
+            // A clean exit is a launcher handing off to a detached browser: keep polling the port.
+            if let Ok(Some(status)) = c.try_wait().map(|s| s.filter(|st| !st.success())) {
                 return Err(format!(
                     "Browser process exited early ({status}) before opening CDP port {port}."
                 ));
