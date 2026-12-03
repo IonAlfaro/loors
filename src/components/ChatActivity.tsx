@@ -488,7 +488,8 @@ export function ToolActivityRow({
   const isRunning = call.status === "running";
   const isError = ["error", "rejected", "denied", "cancelled", "timeout"].includes(call.status);
   const isPending = call.status === "pending_review";
-  const statusLabel = locale === "es"
+  const isUncertain = call.status === "uncertain";
+  const statusLabel = isUncertain ? (locale === "es" ? "Resultado sin confirmar" : "Outcome unconfirmed") : locale === "es"
     ? ({ success: "Correcto", error: "Error", rejected: "Rechazado", denied: "Permiso denegado", cancelled: "Cancelado", timeout: "Tiempo agotado", pending_review: "Pendiente de revisión", running: "En ejecución" } as Record<string, string>)[call.status] ?? call.status
     : ({ success: "Succeeded", error: "Failed", rejected: "Rejected", denied: "Permission denied", cancelled: "Cancelled", timeout: "Timed out", pending_review: "Pending review", running: "Running" } as Record<string, string>)[call.status] ?? call.status;
   const [downloading, setDownloading] = useState(false);
@@ -536,7 +537,7 @@ export function ToolActivityRow({
         )}
 
         <div className="codex-tool-right">
-          {(isRunning || isPending || isError) && <span className="tool-state-label">{statusLabel}</span>}
+          {(isRunning || isPending || isError || isUncertain) && <span className="tool-state-label">{statusLabel}</span>}
           {((call.addedLines ?? 0) > 0 || (call.removedLines ?? 0) > 0) && (
             <span className="diff-count-badge">
               <em className="plus">+{call.addedLines ?? 0}</em>{" "}

@@ -60,24 +60,8 @@ pub(super) fn compact_for_request(
     // Within a long single turn, discard entire older tool exchanges. Keep
     // the newest exchange in full and leave internal recovery messages intact.
     let active_start = current_user + 1;
-    let mut active_end = active_start;
-    let last_tool = messages.iter().rposition(|message| message.role == "tool");
-    while remaining > target && active_end < messages.len() {
-        let call = &messages[active_end];
-        if call.role != "assistant" || call.tool_calls.as_ref().is_none_or(Vec::is_empty) {
-            break;
-        }
-        let next = messages[active_end + 1..]
-            .iter()
-            .position(|message| message.role != "tool")
-            .map_or(messages.len(), |offset| active_end + 1 + offset);
-        if next == active_end + 1 || last_tool.is_none_or(|index| index < next) {
-            break;
-        }
-        remaining = remaining.saturating_sub(chat_prompt_tokens(&messages[active_end..next], 0));
-        active_end = next;
-    }
-    if history_end == first_user && active_end == active_start {
+    let active = trim_tool_exchanges(&messages[active_start..], remaining, target);
+    if history_end == first_user && active.len() == messages.len() - active_start {
         return messages.to_vec();
     }
 
@@ -85,7 +69,7 @@ pub(super) fn compact_for_request(
     projected.extend_from_slice(&messages[..first_user]);
     let retained_user = projected.len();
     projected.extend_from_slice(&messages[history_end..active_start]);
-    projected.extend_from_slice(&messages[active_end..]);
+    projected.extend(active);
 
     if history_end > first_user {
         let current = projected[retained_user]
@@ -160,6 +144,30 @@ pub(super) fn compact_for_request(
     } else {
         messages.to_vec()
     }
+}
+
+pub(super) fn trim_tool_exchanges(
+    messages: &[ChatMessage], mut used: usize, target: usize,
+) -> Vec<ChatMessage> {
+    let last_tool = messages.iter().rposition(|message| message.role == "tool");
+    let mut projected = Vec::new();
+    let mut index = 0;
+    while index < messages.len() {
+        let start = index;
+        index += 1;
+        let call = &messages[start];
+        if call.role == "assistant" && call.tool_calls.as_ref().is_some_and(|calls| !calls.is_empty()) {
+            while messages.get(index).is_some_and(|message| message.role == "tool") {
+                index += 1;
+            }
+            if used > target && index > start + 1 && last_tool.is_some_and(|last| last >= index) {
+                used = used.saturating_sub(chat_prompt_tokens(&messages[start..index], 0));
+                continue;
+            }
+        }
+        projected.extend_from_slice(&messages[start..index]);
+    }
+    projected
 }
 
 #[cfg(test)]
@@ -238,7 +246,10 @@ mod tests {
             message("system", "system"),
             message("user", "Read the files."),
         ];
-        for (id, size) in [("old", 12000), ("new", 100)] {
+        for (id, size) in [("old", 12000), ("middle", 12000), ("new", 100)] {
+            if id == "middle" {
+                messages.push(message("user", "Recovery instruction."));
+            }
             let mut assistant = message("assistant", "");
             assistant.tool_calls = Some(
                 (0..2)
@@ -261,12 +272,13 @@ mod tests {
             }
         }
         let saved = [saved_message("user", "Read the files.")];
-        assert_eq!(compact_for_request(&messages, &saved, 0, 0).len(), 8);
+        assert_eq!(compact_for_request(&messages, &saved, 0, 0).len(), 12);
         let projected = compact_for_request(&messages, &saved, 0, 1500);
-        assert_eq!(projected.len(), 5);
-        assert_eq!(projected[2].tool_calls.as_ref().unwrap()[0].id, "new-0");
-        assert_eq!(projected[3].tool_call_id.as_deref(), Some("new-0"));
-        assert_eq!(projected[4].tool_call_id.as_deref(), Some("new-1"));
+        assert_eq!(projected.len(), 6);
+        assert_eq!(projected[2].content.as_deref(), Some("Recovery instruction."));
+        assert_eq!(projected[3].tool_calls.as_ref().unwrap()[0].id, "new-0");
+        assert_eq!(projected[4].tool_call_id.as_deref(), Some("new-0"));
+        assert_eq!(projected[5].tool_call_id.as_deref(), Some("new-1"));
         assert_eq!(messages[3].tool_call_id.as_deref(), Some("old-0"));
     }
 }
