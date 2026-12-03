@@ -1583,6 +1583,13 @@ async fn drive_cdp_action(
     let mut action_note = String::new();
     let mut eval_result: Option<String> = None;
 
+    let mut action_error = None;
+    let resolve_index = r"const index = q.match(/^\[?(\d+)\]?$/);
+        if (index) {
+            el = window.__loorsObservedControls?.[Number(index[1]) - 1];
+            if (!el?.isConnected) return { error: 'Control unavailable. Observe the page again.' };
+        }";
+
     match action {
         "click" | "hover" if !selector.is_empty() => {
             let sel_json = serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".into());
@@ -1592,11 +1599,7 @@ async fn drive_cdp_action(
                     const q = {sel_json}.trim();
                     const els = Array.from(document.querySelectorAll("a, button, input, textarea, select, [role='button']"));
                     let el = null;
-                    const idxMatch = q.match(/^\[?(\d+)\]?$/);
-                    if (idxMatch) {{
-                        const idx = parseInt(idxMatch[1], 10) - 1;
-                        if (idx >= 0 && idx < els.length) el = els[idx];
-                    }}
+                    {resolve_index}
                     if (!el) {{
                         try {{ el = document.querySelector(q); }} catch {{}}
                     }}
@@ -1609,6 +1612,10 @@ async fn drive_cdp_action(
                     const r = el.getBoundingClientRect();
                     const cx = Math.round(r.left + r.width / 2);
                     const cy = Math.round(r.top + r.height / 2);
+                    if (el.matches(':disabled, [aria-disabled="true"]') || !el.contains(document.elementFromPoint(cx, cy))) {{
+                        return {{ error: "Control is covered, disabled or outside the viewport: " + q }};
+                    }}
+                    window.__loorsPointerTarget = el;
                     const lbl = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.tagName).replace(/\s+/g, " ").trim().slice(0, 48);
                     let ov = document.getElementById("__loors_ai_cursor__");
                     if (ov) ov.remove();
@@ -1652,28 +1659,36 @@ async fn drive_cdp_action(
                 .await;
                 tokio::time::sleep(Duration::from_millis(220)).await;
 
-                let _ = cdp_call(
+                cdp_call(
                     &mut ws,
                     &mut next_id,
                     "Input.dispatchMouseEvent",
                     json!({ "type": "mouseMoved", "x": cx, "y": cy }),
                 )
-                .await;
-                if action == "click" {
-                    let _ = cdp_call(
+                .await?;
+                let hit = cdp_eval(
+                    &mut ws,
+                    &mut next_id,
+                    &format!("(() => {{ const el = window.__loorsPointerTarget; delete window.__loorsPointerTarget; return !!el?.isConnected && !el.matches(':disabled, [aria-disabled=true]') && el.contains(document.elementFromPoint({cx}, {cy})); }})()"),
+                )
+                .await?;
+                if hit != "true" {
+                    action_error = Some("The control moved or became covered after moving the pointer. Observe the page again.".to_string());
+                } else if action == "click" {
+                    cdp_call(
                         &mut ws,
                         &mut next_id,
                         "Input.dispatchMouseEvent",
                         json!({ "type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": 1 }),
                     )
-                    .await;
-                    let _ = cdp_call(
+                    .await?;
+                    cdp_call(
                         &mut ws,
                         &mut next_id,
                         "Input.dispatchMouseEvent",
                         json!({ "type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": 1 }),
                     )
-                    .await;
+                    .await?;
                     tokio::time::sleep(Duration::from_millis(260)).await;
                     emit_live_jpeg(
                         session_id,
@@ -1694,13 +1709,15 @@ async fn drive_cdp_action(
                     "document.getElementById('__loors_ai_cursor__')?.remove()",
                 )
                 .await;
-                action_note = format!("{act_label} at ({cx}, {cy}) on {}", target_label.clone().unwrap_or_default());
+                if action_error.is_none() {
+                    action_note = format!("{act_label} at ({cx}, {cy}) on {}", target_label.clone().unwrap_or_default());
+                }
             } else {
-                action_note = loc
+                action_error = Some(loc
                     .get("error")
                     .and_then(|v| v.as_str())
                     .unwrap_or("Element not found")
-                    .to_string();
+                    .to_string());
             }
         }
         "type" if !selector.is_empty() => {
@@ -1711,11 +1728,7 @@ async fn drive_cdp_action(
                     const q = {sel_json}.trim();
                     const els = Array.from(document.querySelectorAll("a, button, input, textarea, select, [role='button']"));
                     let el = null;
-                    const idxMatch = q.match(/^\[?(\d+)\]?$/);
-                    if (idxMatch) {{
-                        const idx = parseInt(idxMatch[1], 10) - 1;
-                        if (idx >= 0 && idx < els.length) el = els[idx];
-                    }}
+                    {resolve_index}
                     if (!el) {{ try {{ el = document.querySelector(q); }} catch {{}} }}
                     if (!el) {{
                         const ql = q.toLowerCase();
@@ -1723,10 +1736,14 @@ async fn drive_cdp_action(
                     }}
                     if (!el) return {{ ok: false, error: "Input not found: " + q }};
                     el.scrollIntoView({{ block: "center", behavior: "instant" }});
+                    const prototype = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                    const nativeSetter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
+                    if (!el.matches('input:not([type=hidden]), textarea') || el.matches(':disabled, [readonly]')) {{
+                        return {{ error: 'Control cannot be edited: ' + q }};
+                    }}
                     el.focus();
-                    const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set
-                        || Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
-                    if (nativeSetter && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) {{
+                    if (document.activeElement !== el) return {{ error: 'Could not focus: ' + q }};
+                    if (nativeSetter) {{
                         nativeSetter.call(el, {txt_json});
                     }} else {{
                         el.value = {txt_json};
@@ -1747,31 +1764,35 @@ async fn drive_cdp_action(
                 }})())"##
             );
             let res_raw = cdp_eval(&mut ws, &mut next_id, &js).await?;
-            if let Ok(v) = serde_json::from_str::<Value>(&res_raw) {
+            let v: Value = serde_json::from_str(&res_raw).unwrap_or(Value::Null);
+            if v["ok"] == true {
                 cursor_x = v.get("cx").and_then(|x| x.as_f64());
                 cursor_y = v.get("cy").and_then(|y| y.as_f64());
-                target_label = Some(format!("Type \"{text}\""));
+                target_label = Some(format!("Type into {selector}"));
+                emit_live_jpeg(
+                    session_id,
+                    &mut ws,
+                    &mut next_id,
+                    &session.current_url,
+                    action,
+                    target_label.clone(),
+                    cursor_x,
+                    cursor_y,
+                )
+                .await;
+                tokio::time::sleep(Duration::from_millis(180)).await;
+                let _ = cdp_eval(
+                    &mut ws,
+                    &mut next_id,
+                    "document.getElementById('__loors_ai_cursor__')?.remove()",
+                )
+                .await;
+                action_note = format!("Typed into {selector}");
+            } else {
+                action_error = Some(v["error"].as_str().unwrap_or("Could not write into the control").to_string());
             }
-            emit_live_jpeg(
-                session_id,
-                &mut ws,
-                &mut next_id,
-                &session.current_url,
-                action,
-                target_label.clone(),
-                cursor_x,
-                cursor_y,
-            )
-            .await;
-            tokio::time::sleep(Duration::from_millis(180)).await;
-            let _ = cdp_eval(
-                &mut ws,
-                &mut next_id,
-                "document.getElementById('__loors_ai_cursor__')?.remove()",
-            )
-            .await;
-            action_note = format!("Typed into {selector}");
         }
+        "click" | "hover" | "type" => action_error = Some("A selector is required".to_string()),
         "press" if !key.is_empty() => {
             let _ = cdp_call(
                 &mut ws,
@@ -1832,7 +1853,15 @@ async fn drive_cdp_action(
     // Capture structured DOM snapshot + JS console / network audit
     let snapshot_js = r##"JSON.stringify((() => {
         const els = Array.from(document.querySelectorAll("a, button, input, textarea, select, [role='button']"));
-        const interactive = els.slice(0, 75).map((el, i) => {
+        const visible = els.filter(el => el.getClientRects().length &&
+            getComputedStyle(el).visibility === "visible" && !el.closest("[inert]"));
+        const inViewport = el => {
+            const r = el.getBoundingClientRect();
+            return r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
+        };
+        const controls = [...visible.filter(inViewport), ...visible.filter(el => !inViewport(el))].slice(0, 75);
+        window.__loorsObservedControls = controls;
+        const interactive = controls.map((el, i) => {
             const tag = el.tagName.toLowerCase();
             const id = el.id ? "#" + el.id : "";
             const label = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.getAttribute("name") || el.getAttribute("href") || "").replace(/\s+/g, " ").trim().slice(0, 70);
@@ -1935,7 +1964,8 @@ async fn drive_cdp_action(
     };
 
     Ok(json!({
-        "ok": true,
+        "ok": action_error.is_none(),
+        "error": action_error,
         "engine": "persistent-rust-cdp",
         "port": session.port,
         "url": final_url,
@@ -2426,7 +2456,8 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let html = r#"<!doctype html><html><body style="font-family:sans-serif;padding:24px;">
             <h1>Loors Browser E2E</h1>
-            <input id="name-input" type="text" placeholder="Type name" style="padding:8px;font-size:16px;" />
+            <textarea id="name-input" placeholder="Type name" style="padding:8px;font-size:16px;"></textarea>
+            <button style="display:none">Hidden</button>
             <button id="submit-btn" type="button" style="padding:8px 16px;font-size:16px;"
                 onclick="document.getElementById('status-out').textContent = 'Clicked: ' + document.getElementById('name-input').value">
                 Submit Action
@@ -2472,6 +2503,7 @@ mod tests {
         let goto_val: Value = serde_json::from_str(&goto_raw)
             .unwrap_or_else(|e| panic!("goto returned non-JSON ({e}): {goto_raw}"));
         assert_eq!(goto_val["ok"], true, "goto failed: {goto_raw}");
+        assert_eq!(goto_val["interactive"].as_array().unwrap().len(), 2);
         let initial_text = goto_val["text"].as_str().unwrap_or("");
         assert!(
             initial_text.contains("Loors Browser E2E") && initial_text.contains("Idle"),
@@ -2496,7 +2528,7 @@ mod tests {
         // 3. Click #submit-btn and verify DOM updated + cursor coordinates returned
         let click_raw = run_browser_action(
             &ws_str,
-            &json!({ "action": "click", "selector": "#submit-btn" }),
+            &json!({ "action": "click", "selector": "[2]" }),
         )
         .await;
         let click_val: Value = serde_json::from_str(&click_raw)
@@ -2510,6 +2542,25 @@ mod tests {
         let cx = click_val["cursor"]["x"].as_f64().unwrap_or(0.0);
         let cy = click_val["cursor"]["y"].as_f64().unwrap_or(0.0);
         assert!(cx > 0.0 && cy > 0.0, "Expected positive cursor coords, got ({cx}, {cy})");
+
+        for action in ["click", "type"] {
+            let result = run_browser_action(&ws_str, &json!({
+                "action": action, "selector": "#missing", "text": "Missing"
+            })).await;
+            let result: Value = serde_json::from_str(&result).unwrap();
+            assert_eq!(result["ok"], false, "{result}");
+        }
+
+        run_browser_action(&ws_str, &json!({
+            "action": "evaluate",
+            "script": "const cover = document.createElement('div'); cover.style = 'position:fixed;inset:0;z-index:10'; document.body.append(cover);"
+        })).await;
+        let blocked = run_browser_action(&ws_str, &json!({
+            "action": "click", "selector": "#submit-btn"
+        })).await;
+        let blocked: Value = serde_json::from_str(&blocked).unwrap();
+        assert_eq!(blocked["ok"], false, "{blocked}");
+        assert!(blocked["error"].as_str().unwrap().contains("covered"));
 
         // Chromium blocks port 1 before connecting. A navigation failure must
         // be visible to the caller and leave the browser available for recovery.
