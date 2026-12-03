@@ -10,7 +10,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { invoke } from "../lib/bridge";
+import { invoke, isTauriDesktop } from "../lib/bridge";
 import { useGraphStore } from "../store/useGraphStore";
 import { useI18n } from "../i18n";
 import { HARNESS_TEMPLATES } from "../templates/harnesses";
@@ -42,6 +42,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
   const [pasteJson, setPasteJson] = useState("");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const refreshLibrary = () => {
@@ -127,9 +128,28 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
     }
   };
 
-  const handleDownloadFile = () => {
+  const handleDownloadFile = async () => {
     const data = exportWorkflow();
-    const blob = new Blob([JSON.stringify(data, null, 2)], {
+    const content = JSON.stringify(data, null, 2);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    if (isTauriDesktop()) {
+      setExporting(true);
+      try {
+        const path = await invoke<string | null>("export_harness_file", {
+          name: data.name,
+          content,
+          spanish: locale === "es",
+        });
+        if (path) setStatusMsg(L(`Saved to ${path}`, `Guardado en ${path}`));
+      } catch (error) {
+        setErrorMsg(typeof error === "string" ? error : L("Could not export harness.", "No se pudo exportar el arnés."));
+      } finally {
+        setExporting(false);
+      }
+      return;
+    }
+    const blob = new Blob([content], {
       type: "application/json",
     });
     const url = URL.createObjectURL(blob);
@@ -226,6 +246,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
               type="button"
               className="btn-secondary"
               onClick={handleDownloadFile}
+              disabled={exporting}
             >
               <Download size={14} />
               <span>{t("library.export")}</span>
