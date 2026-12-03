@@ -372,15 +372,12 @@ async fn start_workflow(
 async fn pick_json_file(
     save: bool,
     default_name: &str,
+    title: &str,
 ) -> Result<Option<std::path::PathBuf>, String> {
     let output = {
         #[cfg(target_os = "windows")]
         {
-            let (dialog, title) = if save {
-                ("SaveFileDialog", "Exportar conversaciones")
-            } else {
-                ("OpenFileDialog", "Importar conversaciones")
-            };
+            let dialog = if save { "SaveFileDialog" } else { "OpenFileDialog" };
             let name = default_name.replace('\'', "''");
             let script = format!(
                 "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); \
@@ -401,9 +398,9 @@ async fn pick_json_file(
         {
             let name = default_name.replace(['"', '\\'], "");
             let script = if save {
-                format!("POSIX path of (choose file name with prompt \"Exportar conversaciones\" default name \"{name}\")")
+                format!("POSIX path of (choose file name with prompt \"{title}\" default name \"{name}\")")
             } else {
-                "POSIX path of (choose file with prompt \"Importar conversaciones\")".to_string()
+                format!("POSIX path of (choose file with prompt \"{title}\")")
             };
             tokio::process::Command::new("osascript")
                 .args(["-e", &script])
@@ -414,6 +411,7 @@ async fn pick_json_file(
         {
             let mut cmd = tokio::process::Command::new("zenity");
             cmd.args(["--file-selection", "--file-filter=*.json"]);
+            cmd.arg(format!("--title={title}"));
             if save {
                 cmd.args(["--save", "--confirm-overwrite"])
                     .arg(format!("--filename={default_name}"));
@@ -426,6 +424,40 @@ async fn pick_json_file(
     Ok((!selected.is_empty()).then(|| std::path::PathBuf::from(selected)))
 }
 
+#[derive(serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum HarnessExport {
+    Saved { path: String },
+    Cancelled,
+    PickerUnavailable,
+}
+
+#[tauri::command]
+async fn export_harness_file(
+    window: tauri::WebviewWindow,
+    name: String,
+    content: String,
+    spanish: bool,
+) -> Result<HarnessExport, String> {
+    if window.label() != "main" {
+        return Err("Export unavailable".into());
+    }
+    let safe_name: String = name.chars().take(100)
+        .map(|ch| if ch.is_alphanumeric() || matches!(ch, ' ' | '-' | '_' | '.') { ch } else { '_' })
+        .collect();
+    let safe_name = safe_name.trim_matches([' ', '.']);
+    let safe_name = if safe_name.is_empty() { "workflow" } else { safe_name };
+    let filename = format!("{safe_name}.loors.json");
+    let title = if spanish { "Exportar arnés" } else { "Export harness" };
+    let path = match pick_json_file(true, &filename, title).await {
+        Ok(Some(path)) => path,
+        Ok(None) => return Ok(HarnessExport::Cancelled),
+        Err(_) => return Ok(HarnessExport::PickerUnavailable),
+    };
+    tokio::fs::write(&path, content).await.map_err(|error| error.to_string())?;
+    Ok(HarnessExport::Saved { path: path.to_string_lossy().into_owned() })
+}
+
 #[tauri::command]
 async fn export_agent_sessions(
     window: tauri::WebviewWindow,
@@ -434,7 +466,7 @@ async fn export_agent_sessions(
         return Err("Export unavailable".into());
     }
     let default_name = format!("loors-conversaciones-{}.json", chrono_date_stamp());
-    let Some(path) = pick_json_file(true, &default_name).await? else {
+    let Some(path) = pick_json_file(true, &default_name, "Exportar conversaciones").await? else {
         return Ok(None);
     };
     let target = path.clone();
@@ -452,7 +484,7 @@ async fn import_agent_sessions(
     if window.label() != "main" {
         return Err("Import unavailable".into());
     }
-    let Some(path) = pick_json_file(false, "").await? else {
+    let Some(path) = pick_json_file(false, "", "Importar conversaciones").await? else {
         return Ok(None);
     };
     tokio::task::spawn_blocking(move || agent_chat::import_sessions_in(&sessions_dir(), &path))
@@ -2227,6 +2259,7 @@ pub(crate) fn run() {
             get_shell_isolation,
             set_shell_isolation,
             export_agent_sessions,
+            export_harness_file,
             import_agent_sessions,
             save_cloud_providers,
             fetch_cloud_provider_models,
