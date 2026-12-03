@@ -32,6 +32,9 @@ pub type EventEmitter = Arc<dyn Fn(EngineEvent) + Send + Sync>;
 type LiveQueue = Arc<Mutex<Vec<String>>>;
 static LIVE_INSTRUCTIONS: OnceLock<Mutex<HashMap<String, LiveQueue>>> = OnceLock::new();
 
+/// Outcome message of an agent whose final answer was cut off; routed to its `error` edge when it has one.
+const AGENT_SYNTHESIS_TRUNCATED: &str = "Síntesis final truncada.";
+
 fn live_instructions_queue() -> &'static Mutex<HashMap<String, LiveQueue>> {
     LIVE_INSTRUCTIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
@@ -718,6 +721,16 @@ fn execute_graph_with_depth(
         let step_result = match step_result {
             NodeStepOutcome::Finish(RunOutcomeKind::Failed, message)
                 if find_next_node(&graph.edges, &node.id, "error").is_some() =>
+            {
+                ctx.last_stderr = message;
+                NodeStepOutcome::Continue("error".to_string())
+            }
+            // An agent whose final answer was cut off is a failure of that item, not of the run.
+            // Only that explicit local outcome is routed: every run-wide budget or timeout
+            // exhaustion (LLM calls, tokens, time) keeps ending the run.
+            NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, message)
+                if message == AGENT_SYNTHESIS_TRUNCATED
+                    && find_next_node(&graph.edges, &node.id, "error").is_some() =>
             {
                 ctx.last_stderr = message;
                 NodeStepOutcome::Continue("error".to_string())
@@ -1790,7 +1803,7 @@ async fn run_node(
                         };
                         match synth_res {
                             Ok(resp) if resp.finish_reason.as_deref() == Some("length") => {
-                                return NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, "Síntesis final truncada.".into());
+                                return NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, AGENT_SYNTHESIS_TRUNCATED.into());
                             }
                             Ok(resp) if !resp.content.trim().is_empty() && resp.tool_calls.is_empty()
                                 && !matches!(resp.finish_reason.as_deref(), Some("tool_calls" | "function_call")) =>
