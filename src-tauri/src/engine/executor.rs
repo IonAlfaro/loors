@@ -3833,11 +3833,20 @@ async fn run_node(
             );
             let rendered_coord_prompt = ctx.render_template(&raw_coord_prompt);
 
-            let swarm_cfg = crate::engine::swarm::parse_swarm_config(
+            let mut swarm_cfg = crate::engine::swarm::parse_swarm_config(
                 &node.data.config,
                 rendered_objective,
                 rendered_coord_prompt,
             );
+            for worker in &mut swarm_cfg.workers {
+                if !worker.objective.trim().is_empty() {
+                    worker.objective = ctx.render_template(&worker.objective);
+                }
+                for file in &mut worker.required_files {
+                    *file = ctx.render_template(file).trim().to_string();
+                }
+                worker.required_files.retain(|f| !f.is_empty());
+            }
 
             if default_model_path.trim().is_empty()
                 && swarm_cfg

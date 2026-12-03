@@ -18,6 +18,43 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+/// Shape a worker's deliverable file must have (checked when it writes the file).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileFormat {
+    #[serde(default)]
+    pub min_lines: usize,
+    #[serde(default)]
+    pub max_lines: usize,
+    #[serde(default)]
+    pub max_first_line_chars: usize,
+    #[serde(default)]
+    pub max_line_chars: usize,
+}
+
+/// Why `text` does not fit `fmt`, or None when it does. Mirrors how the file is later read:
+/// the text is trimmed, split into lines, and no line may be empty.
+pub fn validate_file_format(text: &str, fmt: &FileFormat) -> Option<String> {
+    let lines: Vec<&str> = text.trim().lines().collect();
+    if fmt.min_lines > 0 && lines.len() < fmt.min_lines {
+        return Some(format!("tiene {} línea(s) y necesita al menos {}", lines.len(), fmt.min_lines));
+    }
+    if fmt.max_lines > 0 && lines.len() > fmt.max_lines {
+        return Some(format!("tiene {} líneas y el máximo es {}", lines.len(), fmt.max_lines));
+    }
+    for (i, line) in lines.iter().enumerate() {
+        let n = line.trim().chars().count();
+        let limit = if i == 0 { fmt.max_first_line_chars } else { fmt.max_line_chars };
+        if n == 0 {
+            return Some(format!("la línea {} está vacía (no dejes líneas en blanco)", i + 1));
+        }
+        if limit > 0 && n > limit {
+            return Some(format!("la línea {} tiene {n} caracteres y el máximo es {limit}", i + 1));
+        }
+    }
+    None
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SwarmWorkerSpec {
@@ -37,6 +74,16 @@ pub struct SwarmWorkerSpec {
     pub max_steps: usize,
     #[serde(default)]
     pub use_worktree: Option<bool>,
+    /// Objective shown to this worker instead of the swarm-wide one, so it only
+    /// receives the slice of context it needs.
+    #[serde(default)]
+    pub objective: String,
+    /// Files this worker must have written before it may report them on the board.
+    #[serde(default)]
+    pub required_files: Vec<String>,
+    /// Format `required_files` must follow; checked on write and before reporting them.
+    #[serde(default)]
+    pub required_file_format: Option<FileFormat>,
 }
 
 #[derive(Debug, Clone)]
@@ -118,6 +165,57 @@ impl SwarmBoard {
             .collect()
     }
 
+    /// Board entries a worker should see: only those addressed to it.
+    pub fn read_since_for(&self, since_seq: u64, agent_id: &str) -> Vec<SwarmBoardEntry> {
+        self.read_since(since_seq)
+            .into_iter()
+            .filter(|e| e.mentions.iter().any(|m| m == agent_id))
+            .collect()
+    }
+
+    /// URLs reported by more than one worker, so the coordinator can keep two desks
+    /// from publishing the same story.
+    pub fn duplicate_url_report(&self) -> Option<String> {
+        let guard = self.entries.lock().unwrap();
+        let mut by_url: Vec<(String, Vec<String>)> = Vec::new();
+        for e in guard.iter().filter(|e| e.from != "coordinator") {
+            for url in extract_urls(&e.content) {
+                match by_url.iter_mut().find(|(u, _)| *u == url) {
+                    Some((_, authors)) => {
+                        if !authors.contains(&e.from) {
+                            authors.push(e.from.clone());
+                        }
+                    }
+                    None => by_url.push((url, vec![e.from.clone()])),
+                }
+            }
+        }
+        let lines: Vec<String> = by_url
+            .into_iter()
+            .filter(|(_, authors)| authors.len() > 1)
+            .map(|(url, authors)| {
+                let who = authors.iter().map(|a| format!("@{a}")).collect::<Vec<_>>().join(", ");
+                format!("- {url} → {who}")
+            })
+            .collect();
+        if lines.is_empty() {
+            None
+        } else {
+            Some(lines.join("\n"))
+        }
+    }
+
+    /// True when every id in `ids` has posted at least one report that is not a failure.
+    pub fn all_delivered(&self, ids: &[String]) -> bool {
+        let guard = self.entries.lock().unwrap();
+        !ids.is_empty()
+            && ids.iter().all(|id| {
+                guard
+                    .iter()
+                    .any(|e| &e.from == id && !e.content.starts_with("[FAILED]"))
+            })
+    }
+
     pub fn latest_seq(&self) -> u64 {
         self.entries
             .lock()
@@ -158,6 +256,84 @@ impl SwarmBoard {
             .collect::<Vec<_>>()
             .join("\n")
     }
+}
+
+/// Keeps the conversation under `budget_chars` by cutting the oldest tool results first
+/// (the newest one is cut last), so a long research turn cannot overflow the context window.
+fn compact_tool_history(messages: &mut [ChatMessage], budget_chars: usize) {
+    const KEEP: usize = 500;
+    let total = |m: &[ChatMessage]| -> usize {
+        m.iter().map(|x| x.content.as_deref().map_or(0, str::len)).sum()
+    };
+    let tool_idx: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.role == "tool")
+        .map(|(i, _)| i)
+        .collect();
+    for (pos, &i) in tool_idx.iter().enumerate() {
+        if total(messages) <= budget_chars {
+            return;
+        }
+        let keep = if pos + 1 == tool_idx.len() { KEEP * 3 } else { KEEP };
+        if let Some(text) = messages[i].content.as_mut() {
+            if text.len() > keep {
+                let end = text.floor_char_boundary(keep);
+                text.truncate(end);
+                text.push_str("\n... [recortado para caber en el contexto]");
+            }
+        }
+    }
+}
+
+/// Normalised http(s) URLs found in `text` (query, fragment and trailing slash dropped).
+fn extract_urls(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for token in text.split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '(' | ')' | '[' | ']' | '"' | '\'' | '|')) {
+        if !(token.starts_with("http://") || token.starts_with("https://")) {
+            continue;
+        }
+        let trimmed = token.trim_end_matches(['.', ',', ';', ':', '*', '!', '?']);
+        let base = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+        let norm = base.trim_end_matches('/').to_lowercase();
+        if norm.len() > 12 && !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+/// Problems with the files in `required` that the worker names in `message`: missing,
+/// empty, or not following `fmt`. Empty when everything it cites is in order.
+fn unfit_claimed_files(
+    workspace: &str,
+    required: &[String],
+    fmt: Option<&FileFormat>,
+    message: &str,
+) -> Vec<String> {
+    let lowered = message.to_lowercase();
+    required
+        .iter()
+        .filter_map(|rel| {
+            let path = Path::new(rel.as_str());
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(rel.as_str())
+                .to_string();
+            if !lowered.contains(&name.to_lowercase()) {
+                return None;
+            }
+            let full = if path.is_absolute() { path.to_path_buf() } else { Path::new(workspace).join(path) };
+            match fs::read_to_string(&full) {
+                Err(_) => Some(format!("{name} no existe")),
+                Ok(t) if t.trim().is_empty() => Some(format!("{name} está vacío")),
+                Ok(t) => fmt
+                    .and_then(|f| validate_file_format(&t, f))
+                    .map(|why| format!("{name}: {why}")),
+            }
+        })
+        .collect()
 }
 
 fn now_hhmmss() -> String {
@@ -310,6 +486,9 @@ pub fn parse_swarm_config(
                 ],
                 max_steps: 8,
                 use_worktree: None,
+                objective: String::new(),
+                required_files: Vec::new(),
+                required_file_format: None,
             },
             SwarmWorkerSpec {
                 id: "reviewer".into(),
@@ -326,6 +505,9 @@ pub fn parse_swarm_config(
                 ],
                 max_steps: 6,
                 use_worktree: None,
+                objective: String::new(),
+                required_files: Vec::new(),
+                required_file_format: None,
             },
         ];
     } else {
@@ -639,6 +821,9 @@ async fn run_single_swarm_agent_turn(
     defaults: &SwarmModelDefaults,
     enabled_tools: &[String],
     max_steps: usize,
+    required_files: &[String],
+    file_format: Option<&FileFormat>,
+    settle_only: bool,
     roster: &Arc<Mutex<Vec<SwarmWorkerSpec>>>,
     board: &Arc<SwarmBoard>,
     backend: &RuntimeBackendKind,
@@ -718,6 +903,8 @@ async fn run_single_swarm_agent_turn(
             return Err("__CANCELLED__".into());
         }
 
+        // Local models have a fixed window: shrink old tool output before it overflows.
+        compact_tool_history(&mut messages, defaults.context_size.unwrap_or(8192) as usize * 2);
         let req = ChatRequest {
             messages: messages.clone(),
             tools: all_tool_defs.clone(),
@@ -798,6 +985,20 @@ async fn run_single_swarm_agent_turn(
             let tool_name = call.function.name.as_str();
 
             let result_text = match tool_name {
+                "swarm_post"
+                    if !is_coordinator
+                        && args
+                            .get("message")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|m| !unfit_claimed_files(workspace, required_files, file_format, m).is_empty()) =>
+                {
+                    let msg = args.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                    let problems = unfit_claimed_files(workspace, required_files, file_format, msg);
+                    format!(
+                        "NO publicado: el fichero que citas no es válido ({}). Corrígelo con write_file y vuelve a informar; si te abstienes, no cites el fichero.",
+                        problems.join("; ")
+                    )
+                }
                 "swarm_post" => {
                     let msg = args
                         .get("message")
@@ -814,7 +1015,11 @@ async fn run_single_swarm_agent_turn(
                                 .collect()
                         });
                     let valid_ids_now = current_worker_ids();
-                    let mentions = extract_mentions(explicit_mentions, &msg, &valid_ids_now);
+                    let mut mentions = extract_mentions(explicit_mentions, &msg, &valid_ids_now);
+                    if is_coordinator && settle_only {
+                        // Every desk already delivered: a note must not wake them to redo their work.
+                        mentions.retain(|m| m == "coordinator");
+                    }
                     for m in &mentions {
                         if !mentioned_targets.contains(m) {
                             mentioned_targets.push(m.clone());
@@ -859,7 +1064,11 @@ async fn run_single_swarm_agent_turn(
                 }
                 "swarm_read_board" => {
                     let since = args.get("since_seq").and_then(|v| v.as_u64()).unwrap_or(0);
-                    let entries = board.read_since(since);
+                    let entries = if is_coordinator {
+                        board.read_since(since)
+                    } else {
+                        board.read_since_for(since, agent_id)
+                    };
                     if entries.is_empty() {
                         "No new messages on the Swarm board.".to_string()
                     } else {
@@ -911,6 +1120,9 @@ async fn run_single_swarm_agent_turn(
                             tools: raw_tools,
                             max_steps: raw_steps,
                             use_worktree: None,
+                            objective: String::new(),
+                            required_files: Vec::new(),
+                            required_file_format: None,
                         },
                         idx,
                     );
@@ -975,6 +1187,9 @@ async fn run_single_swarm_agent_turn(
                                 tools: raw_tools,
                                 max_steps: raw_steps,
                                 use_worktree: None,
+                                objective: String::new(),
+                                required_files: Vec::new(),
+                                required_file_format: None,
                             },
                             idx,
                         );
@@ -1060,6 +1275,25 @@ async fn run_single_swarm_agent_turn(
                     if res.len() > 8000 {
                         let end = res.floor_char_boundary(8000);
                         res = format!("{}\n... [truncado]", &res[..end]);
+                    }
+                    if tool_name == "write_file" {
+                        if let (Some(fmt), Some(written)) = (
+                            file_format,
+                            args.get("path").and_then(|v| v.as_str()),
+                        ) {
+                            let written_name = Path::new(written).file_name().and_then(|n| n.to_str()).unwrap_or("");
+                            let is_deliverable = required_files.iter().any(|r| {
+                                Path::new(r).file_name().and_then(|n| n.to_str()) == Some(written_name)
+                            });
+                            let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                            if is_deliverable {
+                                if let Some(why) = validate_file_format(content, fmt) {
+                                    res.push_str(&format!(
+                                        "\n⚠ FORMATO INVÁLIDO: {why}. Reescribe {written_name} con write_file respetando el formato exacto indicado en tus instrucciones; mientras no sea válido, tu entrega no cuenta."
+                                    ));
+                                }
+                            }
+                        }
                     }
                     res
                 }
@@ -1351,6 +1585,12 @@ pub async fn run_swarm_node(
         });
 
         let delta = board.read_since(coord_last_seq);
+        let dup_report = board.duplicate_url_report();
+        let roster_ids: Vec<String> = roster.lock().unwrap().iter().map(|w| w.id.clone()).collect();
+        let settle_only = round > 1
+            && failed_workers.is_empty()
+            && dup_report.is_none()
+            && board.all_delivered(&roster_ids);
         let coord_turn_prompt = if round == 1 {
             let extra = if extra_context.trim().is_empty() {
                 String::new()
@@ -1377,8 +1617,17 @@ pub async fn run_swarm_node(
                     .collect::<Vec<_>>()
                     .join("\n")
             };
+            let duplicates = dup_report
+                .clone()
+                .map(|d| format!("\n\n## ⚠ Posibles duplicados entre mesas (misma URL)\nAsigna cada noticia a una sola mesa; ordena a las demás que elijan otra pista o se abstengan antes de terminar:\n{d}"))
+                .unwrap_or_default();
+            let settle_note = if settle_only {
+                "\n\n## Cierre\nTodas las mesas han entregado y no hay duplicados. NO escribas a las mesas (despertarías sus turnos y cambiarían sus pistas): llama ahora a `swarm_finish` con el resumen."
+            } else {
+                ""
+            };
             format!(
-                "Ronda {round}/{}. Nuevos mensajes en la pizarra:\n{delta_text}\n\nEvalúa el progreso. Reintenta las tareas fallidas mencionando al worker. Despacha las tareas dependientes, como QA, tras recibir la entrega que necesitan. Cuando todo esté verificado llama a `swarm_finish(summary)`; usa `swarm_post` para asignar los siguientes pasos{}.",
+                "Ronda {round}/{}. Nuevos mensajes en la pizarra:\n{delta_text}{duplicates}{settle_note}\n\nEvalúa el progreso. Reintenta las tareas fallidas mencionando al worker. Despacha las tareas dependientes, como QA, tras recibir la entrega que necesitan. Cuando todo esté verificado llama a `swarm_finish(summary)`; usa `swarm_post` para asignar los siguientes pasos{}.",
                 cfg.max_rounds,
                 if allow_spawn { " (o crea nuevos workers si hacen falta)" } else { "" }
             )
@@ -1403,6 +1652,9 @@ pub async fn run_swarm_node(
             &defaults,
             &["list_files".into(), "read_file".into(), "git_diff".into()],
             6,
+            &[],
+            None,
+            settle_only,
             &roster,
             &board,
             &backend,
@@ -1449,7 +1701,7 @@ pub async fn run_swarm_node(
                 continue;
             };
             let prev_seq = *worker_last_seq.get(&wid).unwrap_or(&0);
-            let new_msgs = board.read_since(prev_seq);
+            let new_msgs = board.read_since_for(prev_seq, &wid);
             let board_snapshot = new_msgs
                 .iter()
                 .take_while(|entry| entry.seq <= round_seq)
@@ -1462,7 +1714,13 @@ pub async fn run_swarm_node(
             let node_id_c = node_id.to_string();
             let node_title_c = node_title.to_string();
             let ws_orig = workspace.to_string();
-            let objective_c = cfg.objective.clone();
+            let objective_c = if worker.objective.trim().is_empty() {
+                cfg.objective.clone()
+            } else {
+                worker.objective.clone()
+            };
+            let required_files_c = worker.required_files.clone();
+            let file_format_c = worker.required_file_format.clone();
             let defaults_c = defaults.clone();
             let roster_c = roster.clone();
             let board_c = board.clone();
@@ -1552,6 +1810,9 @@ pub async fn run_swarm_node(
                         &defaults_c,
                         &worker.tools,
                         worker.max_steps,
+                        &required_files_c,
+                        file_format_c.as_ref(),
+                        false,
                         &roster_c,
                         &board_c,
                         &backend_c,
@@ -1635,6 +1896,18 @@ pub async fn run_swarm_node(
 
     // Reached maxRounds without explicit swarm_finish: synthesize transcript cleanly
     let transcript = board.format_transcript(40);
+    let roster_ids: Vec<String> = roster.lock().unwrap().iter().map(|w| w.id.clone()).collect();
+    if failed_workers.is_empty() && board.all_delivered(&roster_ids) {
+        // Every desk reported and none failed: the coordinator only forgot to close it.
+        return Ok(SwarmRunResult {
+            output: format!(
+                "Todas las mesas entregaron; el coordinador no llegó a cerrar formalmente en {} rondas.\n\n{}",
+                cfg.max_rounds, transcript
+            ),
+            board_transcript: transcript,
+            converged: true,
+        });
+    }
     Ok(SwarmRunResult {
         output: format!(
             "Enjambre alcanzó el límite de {} rondas. Última actividad:\n\n{}",
@@ -1713,6 +1986,100 @@ mod tests {
         assert_eq!(board.read_since(1)[0].from, "backend");
         assert!(board.format_transcript(10).contains("@backend"));
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn workers_only_see_board_entries_addressed_to_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let board = SwarmBoard::new(&tmp.path().to_string_lossy(), "run-2");
+        board.post("coordinator", vec!["gaming".into()], "Tu turno");
+        board.post("cybersecurity", vec!["coordinator".into()], "Pista A");
+        board.post("technology", vec!["coordinator".into(), "gaming".into()], "Pista B");
+        let seen = board.read_since_for(0, "gaming");
+        assert_eq!(seen.len(), 2);
+        assert!(seen.iter().all(|e| e.from != "cybersecurity"));
+        assert_eq!(board.read_since(0).len(), 3);
+    }
+
+    #[test]
+    fn duplicate_urls_across_desks_are_reported_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let board = SwarmBoard::new(&tmp.path().to_string_lossy(), "run-3");
+        board.post("gaming", vec!["coordinator".into()], "Pista: https://example.com/a/story/?utm=1.");
+        board.post("cybersecurity", vec!["coordinator".into()], "Misma: <https://EXAMPLE.com/a/story#x>");
+        board.post("technology", vec!["coordinator".into()], "Otra https://example.com/other");
+        let report = board.duplicate_url_report().unwrap();
+        assert!(report.contains("https://example.com/a/story"));
+        assert!(report.contains("@gaming") && report.contains("@cybersecurity"));
+        assert!(!report.contains("other"));
+    }
+
+    #[test]
+    fn old_tool_output_is_cut_first_when_over_budget() {
+        let msg = |role: &str, text: String| ChatMessage {
+            role: role.into(),
+            content: Some(text),
+            tool_calls: None,
+            tool_call_id: None,
+            image_paths: Vec::new(),
+        };
+        let mut m = vec![
+            msg("system", "s".repeat(100)),
+            msg("tool", "a".repeat(8000)),
+            msg("tool", "b".repeat(8000)),
+            msg("tool", "c".repeat(8000)),
+        ];
+        compact_tool_history(&mut m, 10_000);
+        assert!(m[1].content.as_ref().unwrap().len() < 600);
+        assert!(m[2].content.as_ref().unwrap().len() < 600);
+        assert_eq!(m[3].content.as_ref().unwrap().len(), 8000);
+        let mut small = vec![msg("tool", "x".repeat(100))];
+        compact_tool_history(&mut small, 10_000);
+        assert_eq!(small[0].content.as_ref().unwrap().len(), 100);
+    }
+
+    #[test]
+    fn all_delivered_requires_a_non_failed_report_from_every_worker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let board = SwarmBoard::new(&tmp.path().to_string_lossy(), "run-4");
+        let ids = vec!["a".to_string(), "b".to_string()];
+        assert!(!board.all_delivered(&ids));
+        board.post("a", vec!["coordinator".into()], "Pista A");
+        board.post("b", vec!["coordinator".into()], "[FAILED] sin red");
+        assert!(!board.all_delivered(&ids));
+        board.post("b", vec!["coordinator".into()], "Pista B");
+        assert!(board.all_delivered(&ids));
+        assert!(!board.all_delivered(&[]));
+    }
+
+    #[test]
+    fn claimed_files_must_exist_and_follow_the_format() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().to_string_lossy().to_string();
+        let fmt = FileFormat { min_lines: 2, max_lines: 4, max_first_line_chars: 300, max_line_chars: 160 };
+        fs::write(tmp.path().join("query-gaming.txt"), "Titular\nfrase corta").unwrap();
+        fs::write(tmp.path().join("query-tech.txt"), format!("Titular\n{}", "x".repeat(200))).unwrap();
+        let required = vec![
+            "query-gaming.txt".to_string(),
+            "query-tech.txt".to_string(),
+            "query-cybersecurity.txt".to_string(),
+        ];
+        assert!(unfit_claimed_files(&ws, &required, Some(&fmt), "Guardado query-gaming.txt").is_empty());
+        let missing = unfit_claimed_files(&ws, &required, Some(&fmt), "Guardado query-cybersecurity.txt");
+        assert_eq!(missing.len(), 1);
+        assert!(missing[0].contains("no existe"));
+        let too_long = unfit_claimed_files(&ws, &required, Some(&fmt), "Guardado query-tech.txt");
+        assert!(too_long[0].contains("200 caracteres"));
+        assert!(unfit_claimed_files(&ws, &required, Some(&fmt), "Me abstengo").is_empty());
+    }
+
+    #[test]
+    fn file_format_matches_how_the_query_is_read() {
+        let fmt = FileFormat { min_lines: 2, max_lines: 4, max_first_line_chars: 300, max_line_chars: 160 };
+        assert!(validate_file_format("Titular\nuna frase", &fmt).is_none());
+        assert!(validate_file_format("Solo titular", &fmt).unwrap().contains("al menos 2"));
+        assert!(validate_file_format("a\nb\nc\nd\ne", &fmt).unwrap().contains("máximo es 4"));
+        assert!(validate_file_format("a\n\nb", &fmt).unwrap().contains("vacía"));
     }
 
     #[test]
