@@ -1173,6 +1173,9 @@ where
         let trimmed = effort.trim().to_ascii_lowercase();
         if matches!(trimmed.as_str(), "low" | "medium" | "high") && is_openai_reasoning {
             body["reasoning_effort"] = json!(trimmed);
+        } else if trimmed == "off" && lower_model.starts_with("deepseek-v4")
+            && (base_url.starts_with("https://opencode.ai/") || base_url.starts_with("https://api.deepseek.com/")) {
+            body["thinking"] = json!({"type": "disabled"});
         }
     }
 

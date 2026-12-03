@@ -28,6 +28,48 @@ const CHAT_TEST: &str = "node --test scripts/tests/chat-history.test.mjs";
 const SNAPSHOT_TEST: &str =
     "node ../check-snapshot-contract.cjs src/main/resources/static/js/chat.js";
 
+async fn run_history_acceptance(
+    workspace: &Path,
+    script: &str,
+    args: &[&str],
+    phase: &str,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let output = tokio::time::timeout(
+        Duration::from_secs(60),
+        tokio::process::Command::new("node")
+            .current_dir(workspace)
+            .args(args)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await??;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let passed = output.status.success();
+    println!("{}", json!({
+        "phase": phase,
+        "check": script,
+        "passed": passed,
+        "exit_code": output.status.code(),
+        "stdout": stdout,
+        "stderr": String::from_utf8_lossy(&output.stderr),
+    }));
+    if output.status.code() != Some(0) && output.status.code() != Some(1) {
+        return Err(format!("Acceptance check exited unexpectedly: {}", output.status).into());
+    }
+    if script == CHAT_TEST && phase == "baseline" && !passed {
+        let reproduced = stdout.split("\nnot ok ").skip(1).any(|failure| {
+            failure.lines().next().is_some_and(|title| {
+                title.contains("message edits and withdrawals at the same revision")
+            }) && failure.lines().take_while(|line| line.trim() != "...")
+                .any(|line| line.trim() == "code: 'ERR_ASSERTION'")
+        });
+        if !reproduced {
+            return Err("Chat history acceptance failed without reproducing the message edit and withdrawal assertion.".into());
+        }
+    }
+    Ok(passed)
+}
+
 pub(super) fn restriction(name: &str) -> String {
     if name == "run_cmd" {
         format!("Evaluation command rejected. Use an exact requested check without wrappers: {CHAT_TEST} or {SNAPSHOT_TEST}")
@@ -274,6 +316,20 @@ async fn mushimu_real_agent_run() -> Result<(), Box<dyn std::error::Error>> {
     let gpu_layers = std::env::var("LOORS_BENCH_GPU_LAYERS")?.parse()?;
     let reasoning_effort = std::env::var("LOORS_REAL_EVAL_REASONING").ok();
     let followup = std::env::var("LOORS_REAL_EVAL_FOLLOWUP").as_deref() == Ok("1");
+    let history_path = workspace.join("scripts/tests/chat-history.test.mjs");
+    let history_source = fs::read(&history_path)?;
+    let snapshot_path = root.join("check-snapshot-contract.cjs");
+    let snapshot_source = followup.then(|| fs::read(&snapshot_path)).transpose()?;
+    let history_args = ["--test", "--test-reporter=tap", "scripts/tests/chat-history.test.mjs"];
+    let snapshot_args = ["../check-snapshot-contract.cjs", CHAT_FILE];
+    let (regression, regression_args) = if followup {
+        (SNAPSHOT_TEST, snapshot_args.as_slice())
+    } else {
+        (CHAT_TEST, history_args.as_slice())
+    };
+    if run_history_acceptance(&workspace, regression, regression_args, "baseline").await? {
+        return Err("The baseline already passes. Start from a fresh workspace that reproduces the regression.".into());
+    }
     let reasoning_budget = std::env::var("LOORS_REAL_EVAL_THINK_BUDGET")
         .ok()
         .map(|value| value.parse::<u32>())
@@ -369,6 +425,20 @@ async fn mushimu_real_agent_run() -> Result<(), Box<dyn std::error::Error>> {
         root.join(session_name),
         serde_json::to_vec_pretty(&session)?,
     )?;
+    if fs::read(history_path)? != history_source {
+        return Err("The chat history test changed during the trial.".into());
+    }
+    if let Some(source) = snapshot_source {
+        if fs::read(snapshot_path)? != source {
+            return Err("The snapshot contract test changed during the trial.".into());
+        }
+        if !run_history_acceptance(&workspace, SNAPSHOT_TEST, &snapshot_args, "final").await? {
+            return Err("The final workspace failed the snapshot contract.".into());
+        }
+    }
+    if !run_history_acceptance(&workspace, CHAT_TEST, &history_args, "final").await? {
+        return Err("The final workspace failed chat history acceptance.".into());
+    }
     Ok(())
 }
 
