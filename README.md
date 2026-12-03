@@ -290,14 +290,14 @@ Measures how reliably a model uses the agent's tools. Set `LOORS_BENCH_MODEL` to
 cargo test --manifest-path src-tauri/Cargo.toml --lib local_model_tool_benchmark -- --ignored --nocapture
 ```
 
-Each trial uses a fresh temporary workspace: the agent must read a file, change one setting and read it again to verify. It runs once with the standard tools and once with only `read_file` and `edit_file`, and prints a JSON result per trial with completion, tool errors, estimated input tokens and wall-clock time. Score trials by the `completed` field.
+Each trial uses a fresh temporary workspace and the same prompt and limits for the standard, reduced and adaptive catalogs. The agent must read a file, change one setting and read it again to verify. The benchmark prints a JSON result per trial with the verified outcome, agent-reported status, tool errors, input tokens for the main loop, inference count including final review, and elapsed time. Score trials by the `completed` field.
 
 | Variable | Purpose |
 | :--- | :--- |
 | `LOORS_BENCH_CONTEXT` | Context budget in tokens, to compare runtimes |
 | `LOORS_BENCH_REPEATS` | Trials per tool set (default `3`) |
 | `LOORS_BENCH_GPU_LAYERS` | Override GPU offload for GGUF runs |
-| `LOORS_BENCH_TOOLS=adaptive` | Use Agent Mode's adaptive tool selection; the agent must also load and use `find_files` |
+| `LOORS_BENCH_TOOLS` | Compare all three catalogs by default (`compare`), or run only the adaptive catalog (`adaptive`) |
 
 GGUF runs use the installed `llama.cpp` runtime; Ollama and LM Studio runs use the provider settings saved in Loors.
 

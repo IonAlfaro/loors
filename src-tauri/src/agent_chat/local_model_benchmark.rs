@@ -6,7 +6,6 @@ const FILE: &str = "config.txt";
 const BEFORE: &str = "app=loors\nmode=preview\nretries=3\n";
 const AFTER: &str = "app=loors\nmode=active\nretries=3\n";
 const PROMPT: &str = "Read config.txt, set only mode to active using edit_file, then read the file again to verify the change. Leave every other line untouched. Use the file tools and finish with a brief summary.";
-const DISCOVERY_PROMPT: &str = "First use find_files with pattern config.txt to locate the file. Then read it, set only mode to active using edit_file, and read it again to verify the change. Leave every other line untouched. Finish with a brief summary.";
 
 #[derive(Clone, Copy)]
 enum ToolSet {
@@ -168,11 +167,7 @@ async fn benchmark_trial(
             binary.to_owned(),
             &state,
             session,
-            match tool_set {
-                ToolSet::Adaptive => DISCOVERY_PROMPT,
-                _ => PROMPT,
-            }
-            .into(),
+            PROMPT.into(),
             context,
             Vec::new(),
             move |event| match event {
@@ -206,7 +201,10 @@ async fn benchmark_trial(
                 AgentChatEvent::ContextUsage { used_tokens, .. } => {
                     let mut stats = event_stats.lock().unwrap();
                     stats.input_tokens += used_tokens;
-                    stats.inference_steps += 1;
+                }
+                AgentChatEvent::HarnessProgress { inferences, .. } => {
+                    let mut stats = event_stats.lock().unwrap();
+                    stats.inference_steps = stats.inference_steps.max(inferences);
                 }
                 AgentChatEvent::ToolFinished { call, .. } => {
                     event_stats.lock().unwrap().calls.push(call);
@@ -235,9 +233,8 @@ async fn benchmark_trial(
             && call.name == "find_files"
             && call.output_preview.lines().any(|line| line.trim() == FILE)
     });
-    let completed = stats.status.as_deref() == Some("completed")
-        && verified_edit(observations, &contents)
-        && (!matches!(tool_set, ToolSet::Adaptive) || discovery_succeeded);
+    let verified = verified_edit(observations, &contents);
+    let completed = stats.status.as_deref() == Some("completed") && verified;
     let invalid_json_calls = stats
         .calls
         .iter()
@@ -258,7 +255,7 @@ async fn benchmark_trial(
             ToolSet::Adaptive => "adaptive",
         },
         "discovery_succeeded": discovery_succeeded,
-        "completed": completed, "status": stats.status, "elapsed_ms": elapsed.as_millis(),
+        "completed": completed, "verified": verified, "status": stats.status, "elapsed_ms": elapsed.as_millis(),
         "gpu_layers_override": gpu_layers,
         "tool_calls": stats.calls.len(),
         "failed_calls": stats.calls.iter().filter(|call| call.status != "success").count(),
@@ -415,14 +412,14 @@ async fn local_model_tool_benchmark() -> Result<(), Box<dyn std::error::Error>> 
             .binary_path
     };
     let mut runs_with_requests = 0;
-    let mut completed = 0;
+    let mut completed = HashMap::new();
     for trial in 0..repeats {
         let tool_sets = if adaptive {
             &[ToolSet::Adaptive][..]
         } else if trial % 2 == 0 {
-            &[ToolSet::Full, ToolSet::Reduced]
+            &[ToolSet::Full, ToolSet::Reduced, ToolSet::Adaptive]
         } else {
-            &[ToolSet::Reduced, ToolSet::Full]
+            &[ToolSet::Adaptive, ToolSet::Reduced, ToolSet::Full]
         };
         for &tool_set in tool_sets {
             let result =
@@ -433,7 +430,8 @@ async fn local_model_tool_benchmark() -> Result<(), Box<dyn std::error::Error>> 
             {
                 runs_with_requests += 1;
             }
-            completed += usize::from(result["completed"] == true);
+            let profile = result["tools"].as_str().expect("benchmark profile").to_owned();
+            *completed.entry(profile).or_insert(0) += usize::from(result["completed"] == true);
             println!("{result}");
         }
     }
@@ -441,9 +439,8 @@ async fn local_model_tool_benchmark() -> Result<(), Box<dyn std::error::Error>> 
         runs_with_requests > 0,
         "No trial reached a usable model response"
     );
-    assert!(
-        !adaptive || completed > 0,
-        "No adaptive trial completed the fixture"
-    );
+    for (profile, successes) in completed {
+        assert!(successes > 0, "No {profile} trial completed the fixture");
+    }
     Ok(())
 }
