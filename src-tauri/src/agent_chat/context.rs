@@ -1,6 +1,124 @@
 use super::{truncate_chars, AgentChatMessage};
 use crate::engine::executor::{chat_prompt_tokens, local_tool_preview};
 use crate::inference::ChatMessage;
+use std::collections::HashMap;
+
+fn is_deduplicable_readonly_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "read_file"
+            | "grep_search"
+            | "list_files"
+            | "find_files"
+            | "code_symbols"
+            | "git_diff"
+            | "knowledge_tree"
+            | "search_knowledge"
+    )
+}
+
+fn canonical_tool_args(raw: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(raw) {
+        Ok(val) => val.to_string(),
+        Err(_) => raw.trim().to_owned(),
+    }
+}
+
+/// Keep the latest full result close to the model's next decision. References
+/// are built before compaction and always point to a newer tool result in the
+/// same request, since compaction only drops older exchanges.
+pub(crate) fn deduplicate_file_reads(messages: &mut [ChatMessage]) {
+    let mut calls: HashMap<&str, (&str, String)> = HashMap::new();
+    for msg in messages.iter().filter(|msg| msg.role == "assistant") {
+        for call in msg
+            .tool_calls
+            .iter()
+            .flatten()
+            .filter(|call| is_deduplicable_readonly_tool(&call.function.name))
+        {
+            calls.insert(
+                call.id.as_str(),
+                (
+                    call.function.name.as_str(),
+                    canonical_tool_args(&call.function.arguments),
+                ),
+            );
+        }
+    }
+    let mut seen: HashMap<(&str, &str, &str), &str> = HashMap::new();
+    let mut replacements = Vec::new();
+    for (index, msg) in messages.iter().enumerate().rev() {
+        if msg.role == "user" {
+            seen.clear();
+        }
+        if msg.role != "tool" || !msg.image_paths.is_empty() {
+            continue;
+        }
+        let Some(id) = msg.tool_call_id.as_deref() else {
+            continue;
+        };
+        let Some((tool_name, args)) = calls.get(id) else {
+            continue;
+        };
+        let Some(body) = msg.content.as_deref() else {
+            continue;
+        };
+        if body.len() < 512 || !body.starts_with("[Tool status: success]\n") {
+            continue;
+        }
+        match seen.entry((*tool_name, args.as_str(), body)) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(id);
+            }
+            std::collections::hash_map::Entry::Occupied(slot) => {
+                replacements.push((
+                    index,
+                    format!(
+                        "[Tool status: success]\nIdentical {tool_name} output shown in later tool result {}.",
+                        slot.get()
+                    ),
+                ));
+            }
+        }
+    }
+    for (index, reference) in replacements {
+        messages[index].content = Some(reference);
+    }
+}
+
+/// Build the final per-request message view: deduplicate repeated read-only
+/// tool outputs first (lossless), then compact older turns/exchanges against
+/// the budget, and finally attach any ephemeral per-step state to the trailing
+/// non-assistant/non-system message so `messages[0]` keeps a stable KV-cache prefix.
+pub(super) fn project_for_request(
+    messages: &[ChatMessage],
+    transcript: &[AgentChatMessage],
+    tool_bytes: usize,
+    threshold: u32,
+    bounded_context: bool,
+    ephemeral_tail: &str,
+) -> Vec<ChatMessage> {
+    let mut deduplicated = messages.to_vec();
+    deduplicate_file_reads(&mut deduplicated);
+    let overhead_bytes = tool_bytes.saturating_add(ephemeral_tail.len());
+    let mut projected = compact_for_request(&deduplicated, transcript, overhead_bytes, threshold);
+    if bounded_context {
+        crate::engine::executor::compact_local_agent_messages(&mut projected, overhead_bytes, threshold);
+    } else {
+        crate::engine::executor::compact_agent_messages(&mut projected, overhead_bytes, threshold);
+    }
+    if !ephemeral_tail.is_empty() {
+        if let Some(last) = projected
+            .last_mut()
+            .filter(|msg| msg.role != "system" && msg.role != "assistant")
+        {
+            last.content
+                .get_or_insert_with(String::new)
+                .push_str(ephemeral_tail);
+        }
+    }
+    projected
+}
 
 /// Translate a measured token overrun back into the heuristic's units for
 /// one stricter projection. Do not retry if the original estimate is unknown
@@ -192,6 +310,115 @@ mod tests {
             tool_call_id: None,
             image_paths: Vec::new(),
         }
+    }
+
+    #[test]
+    fn duplicate_reads_keep_changed_content_and_latest_full_result() {
+        let body = format!("[Tool status: success]\n{}", "fn read() {}\n".repeat(1024));
+        let mut messages = Vec::new();
+        for (id, path, text) in [("a", "foo", body.clone()), ("b", "bar", body.clone()),
+            ("c", "foo", format!("{body}changed")), ("d", "foo", body.clone())] {
+            let mut request = message("assistant", "");
+            request.tool_calls = Some(serde_json::from_value(json!([{"id":id,"type":"function",
+                "function":{"name":"read_file","arguments":path}}])).unwrap());
+            let mut response = message("tool", &text);
+            response.tool_call_id = Some(id.into());
+            messages.extend([request, response]);
+        }
+        let original = messages.clone();
+        deduplicate_file_reads(&mut messages);
+        assert!(messages[1].content.as_ref().unwrap().ends_with(" d."));
+        for index in 2..messages.len() { assert_eq!(messages[index].content, original[index].content); }
+        assert!(chat_prompt_tokens(&messages, 0) + 1000 < chat_prompt_tokens(&original, 0));
+    }
+
+    fn tool_exchange(id: &str, name: &str, args: &str, output: &str) -> [ChatMessage; 2] {
+        let mut request = message("assistant", "");
+        request.tool_calls = Some(vec![ToolCall {
+            id: id.into(),
+            call_type: "function".into(),
+            function: ToolCallFunction {
+                name: name.into(),
+                arguments: args.into(),
+            },
+        }]);
+        let mut response = message("tool", output);
+        response.tool_call_id = Some(id.into());
+        [request, response]
+    }
+
+    #[test]
+    fn deduplicates_before_compaction_preserving_unique_tool_results() {
+        let repeated_read = format!("[Tool status: success]\n{}", "fn same() {}\n".repeat(400));
+        let unique_middle = format!("[Tool status: success]\n{}", "unique_middle_fact ".repeat(40));
+        let mut messages = vec![
+            message("system", "system prompt"),
+            message("user", "Fix the bug."),
+        ];
+        messages.extend(tool_exchange("r1", "read_file", r#"{"path":"a.rs"}"#, &repeated_read));
+        messages.extend(tool_exchange("u1", "grep_search", r#"{"pattern":"unique"}"#, &unique_middle));
+        messages.extend(tool_exchange("r2", "read_file", r#"{"path":"a.rs"}"#, &repeated_read));
+
+        let saved = [saved_message("user", "Fix the bug.")];
+        let raw_tokens = chat_prompt_tokens(&messages, 0);
+        let mut dedup_only = messages.clone();
+        deduplicate_file_reads(&mut dedup_only);
+        let dedup_tokens = chat_prompt_tokens(&dedup_only, 0);
+        // Threshold sits between deduplicated size and raw size so compaction
+        // would drop `u1` if it ran before deduplication.
+        let threshold = ((dedup_tokens + raw_tokens) / 2) as u32;
+        assert!(raw_tokens > threshold as usize);
+        assert!(dedup_tokens < threshold as usize);
+
+        let projected = project_for_request(&messages, &saved, 0, threshold, true, "");
+        assert_eq!(projected.len(), messages.len());
+        assert!(projected[3].content.as_deref().unwrap().ends_with(" r2."));
+        assert_eq!(projected[5].content.as_deref(), Some(unique_middle.as_str()));
+        assert_eq!(projected[7].content.as_deref(), Some(repeated_read.as_str()));
+    }
+
+    #[test]
+    fn canonical_args_and_readonly_tools_deduplicate_and_preserve_system_prefix() {
+        let grep_out = format!("[Tool status: success]\n{}", "src/lib.rs:10: match\n".repeat(40));
+        assert!(grep_out.len() >= 512);
+        let mut messages = vec![
+            message("system", "IMMUTABLE_SYSTEM"),
+            message("user", "Search symbols."),
+        ];
+        messages.extend(tool_exchange(
+            "g1",
+            "grep_search",
+            r#"{"b":2,"a":1}"#,
+            &grep_out,
+        ));
+        messages.extend(tool_exchange(
+            "g2",
+            "grep_search",
+            r#"{"a": 1, "b": 2}"#,
+            &grep_out,
+        ));
+        let saved = [saved_message("user", "Search symbols.")];
+        let projected = project_for_request(
+            &messages,
+            &saved,
+            0,
+            50_000,
+            true,
+            "\n\nCURRENT EXECUTION STATE: {}",
+        );
+        assert_eq!(projected[0].content.as_deref(), Some("IMMUTABLE_SYSTEM"));
+        assert!(projected[3]
+            .content
+            .as_deref()
+            .unwrap()
+            .contains("Identical grep_search output shown in later tool result g2."));
+        assert!(projected
+            .last()
+            .unwrap()
+            .content
+            .as_deref()
+            .unwrap()
+            .ends_with("CURRENT EXECUTION STATE: {}"));
     }
 
     fn saved_message(role: &str, content: &str) -> AgentChatMessage {
