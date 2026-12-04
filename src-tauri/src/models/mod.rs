@@ -754,6 +754,7 @@ async fn verify_cached_gguf(
     size: u64,
     hash: &str,
     cancel: &AtomicBool,
+    progress: &(dyn Fn(u64) + Send + Sync),
 ) -> Result<bool, String> {
     use tokio::io::AsyncReadExt;
     let metadata = match tokio::fs::symlink_metadata(path).await {
@@ -776,6 +777,7 @@ async fn verify_cached_gguf(
         if n == 0 { break; }
         read += n as u64;
         hasher.update(&buffer[..n]);
+        if read / (64 * 1024 * 1024) != (read - n as u64) / (64 * 1024 * 1024) { progress(read); }
     }
     Ok(read == size && format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(hash))
 }
@@ -1152,7 +1154,15 @@ where
     }
 
     if let (Some(size), Some(hash)) = (expected_size, expected_hash) {
-        if verify_cached_gguf(&final_path, size, hash, &cancel).await? {
+        if verify_cached_gguf(&final_path, size, hash, &cancel, &|checked| {
+            on_progress(ModelDownloadEvent {
+                repo_id: repo_id.to_owned(), filename: filename.to_owned(),
+                downloaded_bytes: checked, total_bytes: Some(size),
+                percent: Some((checked as f64 / size as f64 * 100.0) as f32),
+                speed_bps: None, saved_path: None, stage: "starting".into(),
+                message: format!("Checking the file already on disk: {} MB", checked / (1024 * 1024)),
+            });
+        }).await? {
             let path = final_path.to_string_lossy().to_string();
             on_progress(ModelDownloadEvent {
                 repo_id: repo_id.to_owned(), filename: filename.to_owned(),
@@ -1799,12 +1809,12 @@ mod split_gguf_tests {
         fs::write(&path, b"abc").unwrap();
         let hash = format!("{:x}", Sha256::digest(b"abc"));
         let cancel = AtomicBool::new(false);
-        assert!(verify_cached_gguf(&path, 3, &hash, &cancel).await.unwrap());
-        assert!(!verify_cached_gguf(&path, 4, &hash, &cancel).await.unwrap());
+        assert!(verify_cached_gguf(&path, 3, &hash, &cancel, &|_| {}).await.unwrap());
+        assert!(!verify_cached_gguf(&path, 4, &hash, &cancel, &|_| {}).await.unwrap());
         fs::write(&path, b"abd").unwrap();
-        assert!(!verify_cached_gguf(&path, 3, &hash, &cancel).await.unwrap());
+        assert!(!verify_cached_gguf(&path, 3, &hash, &cancel, &|_| {}).await.unwrap());
         cancel.store(true, Ordering::SeqCst);
-        assert!(verify_cached_gguf(&path, 3, &hash, &cancel).await.is_err());
+        assert!(verify_cached_gguf(&path, 3, &hash, &cancel, &|_| {}).await.is_err());
     }
 
     #[test]
