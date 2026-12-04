@@ -144,11 +144,11 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
       const diff = await invoke<string>("get_workspace_diff", { workspace });
       setDiffText(diff);
     } catch {
-      setDiffText("Disponible en modo escritorio (Tauri).");
+      setDiffText(L("Workspace diff is only available in the desktop app.", "Las diferencias del espacio de trabajo solo están disponibles en la app de escritorio."));
     } finally {
       setLoadingDiff(false);
     }
-  }, [getActiveWorkspace]);
+  }, [getActiveWorkspace, locale]);
 
   const refreshReports = useCallback(async () => {
     const workspace = getActiveWorkspace();

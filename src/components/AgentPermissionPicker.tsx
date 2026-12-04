@@ -40,7 +40,7 @@ export function AgentPermissionPicker({ mode, permMenuOpen, onToggle, onSelect }
                     <div
                       className="effort-popover"
                       role="menu"
-                      style={{ left: 0, right: "auto", minWidth: 268 }}
+                      style={{ left: "auto", right: 0, minWidth: 268, maxWidth: "calc(100vw - 24px)" }}
                     >
                       <div className="effort-popover-title">{t("agent.localPermissions")}</div>
                       {(

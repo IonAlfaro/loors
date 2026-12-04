@@ -1392,14 +1392,18 @@ dialog.loors-dialog::backdrop {
 
 /* Composer model trigger: highlighted call to action until a model is chosen */
 .composer-bar .composer-model-btn.is-empty,
-.composer-model-btn.is-empty {
+.composer-model-btn.is-empty,
+.effort-pill-btn.is-empty,
+.architect-drawer .effort-pill-btn.is-empty {
   color: var(--accent-fg);
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
   background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 
 .composer-bar .composer-model-btn.is-empty:hover,
-.composer-model-btn.is-empty:hover {
+.composer-model-btn.is-empty:hover,
+.effort-pill-btn.is-empty:hover,
+.architect-drawer .effort-pill-btn.is-empty:hover {
   background: color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
@@ -1965,18 +1969,21 @@ dialog.loors-dialog::backdrop {
 }
 
 .var-chip {
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
-  color: var(--accent-fg);
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
+  color: var(--text-2);
   border-radius: var(--r-sm);
   padding: 2px 6px;
   font-size: var(--fs-xs);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
 .var-chip:hover {
-  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  color: var(--accent-fg);
 }
 
 .btn-active {
@@ -13912,3 +13919,40 @@ button.log-node-link {
 .u-grid-2 { display: grid !important; grid-template-columns: 1fr 1fr !important; gap: 8px !important; }
 .u-row-6 { display: flex !important; gap: 6px !important; }
 .u-items-center { align-items: center !important; }
+
+/* Composer: when the chat column is narrow (side panels open), the pills
+   collapse to icons so the bar stays on one row instead of wrapping. */
+.composer-wrap {
+  container-type: inline-size;
+  container-name: composer;
+}
+
+@container composer (max-width: 560px) {
+  .composer-bar :is(.effort-pill-btn, .composer-env-pill) > span,
+  .composer-bar :is(.effort-pill-btn, .composer-env-pill) > .effort-pill-chev {
+    display: none;
+  }
+
+  .composer-bar .composer-sep { display: none; }
+  .composer-bar .composer-left .composer-model-title { max-width: 92px; white-space: nowrap; }
+}
+
+@container composer (min-width: 300px) and (max-width: 560px) {
+  .composer-bar .composer-left { flex-wrap: nowrap; }
+}
+
+/* Very narrow chat column: let the bar wrap instead of overlapping */
+@container composer (max-width: 299px) {
+  .composer-bar { flex-wrap: wrap; }
+  .composer-bar .composer-left { flex-wrap: wrap; flex-basis: 100%; }
+  .composer-bar .composer-right { margin-left: auto; }
+}
+
+.palette-empty {
+  margin: 4px 2px 8px;
+  padding: 8px 10px;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}

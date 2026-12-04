@@ -333,7 +333,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
       const diff = await invoke<string>("get_workspace_diff", { workspace: workspace || "." });
       if (current()) setGitDiffText(diff);
     } catch (err) {
-      if (current()) setGitDiffText(`Error: ${String(err)}`);
+      if (current()) setGitDiffText(`Error: ${(err instanceof Error ? err.message : String(err)).replace(/^Error:\s*/, "")}`);
     }
   };
   const [turnOutcomes, setTurnOutcomes] = useState<Record<string, Extract<AgentChatEvent, { type: "turn_finished" }>>>({});
@@ -3120,7 +3120,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
               <aside
                 className={`agent-workbench-drawer ${rightPanelTab === "browser" ? "browser-mode" : ""} ${rightPanelTab === "browser" && browserExpanded ? "expanded" : ""}`}
                 style={browserPanel && browserExpanded ? undefined : {
-                  width: `min(${activePanelWidth}px, ${browserPanel ? 58 : diffPanel ? 46 : 34}vw)`,
+                  width: `max(280px, min(${activePanelWidth}px, ${browserPanel ? 58 : diffPanel ? 46 : 34}vw, calc(100vw - 660px)))`,
                   minWidth: 0,
                 }}
               >

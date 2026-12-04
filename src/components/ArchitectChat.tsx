@@ -1078,7 +1078,7 @@ ${reference}`;
             <div className="composer-model-wrap" ref={modelMenuRef} style={{ minWidth: 0 }}>
               <button
                 type="button"
-                className="effort-pill-btn"
+                className={`effort-pill-btn${activeModelPath ? "" : " is-empty"}`}
                 title={activeModelPath || L("Choose model", "Elegir modelo")}
                 onClick={() => setModelMenuOpen((v) => !v)}
                 style={{ maxWidth: 175 }}
