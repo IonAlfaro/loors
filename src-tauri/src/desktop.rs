@@ -181,6 +181,24 @@ fn cancel_model_download(
 }
 
 #[tauri::command]
+fn pause_model_download(
+    downloads: State<'_, ModelDownloadManager>,
+    repo_id: String,
+    filename: String,
+) -> bool {
+    downloads.set_paused(&repo_id, &filename, true)
+}
+
+#[tauri::command]
+fn resume_model_download(
+    downloads: State<'_, ModelDownloadManager>,
+    repo_id: String,
+    filename: String,
+) -> bool {
+    downloads.set_paused(&repo_id, &filename, false)
+}
+
+#[tauri::command]
 fn list_active_model_downloads(
     downloads: State<'_, ModelDownloadManager>,
 ) -> Vec<ModelDownloadEvent> {
@@ -977,14 +995,15 @@ async fn unload_model(app: AppHandle, engine: State<'_, EngineManager>) -> Resul
 
 #[tauri::command]
 async fn delete_local_model(path: String) -> Result<(), String> {
-    let _operation = MODEL_FILE_OPERATIONS.try_write().map_err(|_| {
-        "No se puede eliminar un modelo mientras hay descargas u otras eliminaciones activas."
-            .to_string()
+    // Shared: only clearing partial downloads is exclusive. What protects this
+    // model is its own use lock below, so other downloads and deletions don't block it.
+    let _operation = MODEL_FILE_OPERATIONS.try_read().map_err(|_| {
+        "Cannot delete a model while partial downloads are being cleared.".to_string()
     })?;
-    let _filesystem_operations = models::lock_model_operations(true)?;
+    let _filesystem_operations = models::lock_model_operations(false)?;
     let targets = crate::local_model_delete_targets(&path)?;
-    let _model_use =
-        models::lock_model_use(targets.first().ok_or("No GGUF files to delete")?, true)?;
+    let _model_use = models::lock_model_use(targets.first().ok_or("No GGUF files to delete")?, true)
+        .map_err(|e| format!("This model is being downloaded or used; cancel the download or unload it first. ({e})"))?;
     for shard in targets {
         fs::remove_file(&shard)
             .map_err(|e| format!("No se pudo eliminar {}: {e}", shard.display()))?;
@@ -2232,6 +2251,8 @@ pub(crate) fn run() {
             list_hf_gguf_files,
             download_hf_model,
             cancel_model_download,
+            pause_model_download,
+            resume_model_download,
             list_active_model_downloads,
             model_partial_stats,
             clear_model_partials,

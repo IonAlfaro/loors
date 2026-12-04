@@ -206,7 +206,8 @@ pub(crate) fn workflows_dir() -> PathBuf {
     loors_data_dir().join("workflows")
 }
 
-// Downloads may run concurrently, but deletion requires exclusive access.
+// Downloads and deletions take this shared, so they run alongside each other (each model is
+// protected by its own use lock). Clearing partial downloads takes it exclusively.
 pub(crate) static MODEL_FILE_OPERATIONS: tokio::sync::RwLock<()> =
     tokio::sync::RwLock::const_new(());
 
