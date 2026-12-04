@@ -355,6 +355,7 @@ WantedBy=multi-user.target
 | `LOORS_HEADLESS_RPC_ACCESS` | Global RPC ceiling: `readonly`, `execute`, or `full` (default: `full`) |
 | `LOORS_TRUSTED_PROXY_USER_HEADER` | Reverse-proxy header name recorded in audit logs after Bearer auth |
 | `LOORS_TRUSTED_PROXY_GROUPS_HEADER` / `LOORS_GROUP_ROLES` | Map the reverse proxy's group header to roles, capped by the proxy token's role |
+| `LOORS_MODEL_FALLBACKS` | Models to try when a cloud model is down, e.g. `cloud::a::big>cloud::b::backup;...` (see Provider fallback) |
 | `LOORS_PII_POLICY` / `LOORS_PII_CATEGORIES` / `LOORS_PII_ALLOW_PROVIDERS` | Personal-data redaction before text goes to cloud models (`off`, `tokenize`, `mask`, `block`; categories `IBAN,CARD,ES_NIE,ES_DNI,EMAIL,PHONE`; providers exempt from it) |
 | `LOORS_AUDIT_LOG` | Audit log file path (default: `<data-dir>/audit.jsonl`; set `off` to disable) |
 | `LOORS_RUN_STORE` | Set `off` to disable the run history database |
@@ -385,3 +386,9 @@ Set `LOORS_PII_POLICY` to filter what leaves for a cloud model provider. Local m
 - `block` refuses the call with an error when any value is found.
 
 Detection is deterministic and checksum-validated (IBAN mod-97, Luhn cards, Spanish DNI/NIE letters), plus emails and phone numbers. It is best effort: it cannot see inside images, and free-text names and addresses are not detected. An invalid policy value blocks personal data instead of switching the protection off.
+
+## Provider fallback and rate limits
+
+A cloud call that gets HTTP 429 waits (the provider's `Retry-After`, otherwise 2 s then 4 s, at most 30 s) and retries up to twice. If the provider keeps limiting, returns 5xx or cannot be reached, the models listed in `LOORS_MODEL_FALLBACKS` are tried in order: `LOORS_MODEL_FALLBACKS="cloud::openai::gpt-x>cloud::anthropic::claude-y>cloud::groq::llama-z"` (separate several chains with `;`; the first model of a chain is the one it protects).
+
+Nothing is retried once the first token has been delivered, and authentication, bad-request and policy errors are never hidden behind another model. Each fallback model goes through the personal-data policy of its own provider, and token usage and budgets are recorded against the model that actually answered.
