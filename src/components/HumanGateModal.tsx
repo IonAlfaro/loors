@@ -161,6 +161,13 @@ export function HumanGateModal() {
           {hasForm && (
             <GateForm schema={pendingGate.formSchema!} data={formData} onChange={setFormData} />
           )}
+          {pendingGate.slaStage && (
+            <div className="hw-error">
+              {pendingGate.slaStage === "escalated"
+                ? L("This gate has been escalated: it has waited past its service level.", "Este gate se ha escalado: lleva esperando más de lo previsto.")
+                : L("Reminder: this gate is waiting for a decision.", "Recordatorio: este gate espera una decisión.")}
+            </div>
+          )}
           {pendingGate.fourEyes && (
             <div className="hw-note">
               {L("Four eyes: the person who started this run cannot decide it.", "Cuatro ojos: quien lanzó este run no puede decidirlo.")}

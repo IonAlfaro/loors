@@ -3,6 +3,7 @@ pub mod executor;
 pub mod gate_audit;
 pub mod gate_channels;
 pub mod gate_form;
+pub mod gate_sla;
 pub mod resume;
 pub mod swarm;
 pub mod types;

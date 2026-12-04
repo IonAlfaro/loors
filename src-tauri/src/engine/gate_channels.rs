@@ -421,6 +421,38 @@ pub fn email_subject(code: &str, title: &str) -> String {
     format!("[Loors Human Gate {code}] {title}")
 }
 
+/// A reminder or an escalation for a gate that is still waiting. It only informs: the answer
+/// goes through the usual channels (the panel, or the code in the original message).
+pub async fn notify_sla_email(
+    cfg: &EmailGateConfig,
+    to: Vec<String>,
+    request_id: &str,
+    title: &str,
+    escalated: bool,
+    message: &str,
+    waited_minutes: u64,
+) -> Result<(), String> {
+    let code = short_code(request_id);
+    let label = if escalated { "ESCALATED" } else { "Reminder" };
+    let outbound = crate::email::OutboundEmail {
+        from: cfg.from.clone(),
+        to,
+        cc: Vec::new(),
+        subject: format!("[Loors Human Gate {code}] {label}: {title}"),
+        body: format!("{title} has been waiting for a decision for about {waited_minutes} minutes.
+
+{message}
+
+Code: {code}
+"),
+        html: false,
+        in_reply_to: None,
+        attachment_paths: Vec::new(),
+    };
+    let raw = crate::email::build_rfc5322_email(&outbound)?;
+    crate::email::send_smtp_email(&cfg.smtp, &outbound, &raw).await.map(|_| ()).map_err(|e| format!("SMTP: {e}"))
+}
+
 fn email_body(title: &str, iteration: u32, message: &str, code: &str, diff: Option<&str>) -> String {
     let mut out = format!(
         "Human Gate: {title} (iteración {iteration})\n\n{}\n\nPara decidir, responde a este correo. La PRIMERA línea de tu respuesta debe ser:\n  aprobar {code}\n  rechazar {code}: motivo\n(Las líneas siguientes se envían como comentarios si rechazas. No cambies el asunto.)",

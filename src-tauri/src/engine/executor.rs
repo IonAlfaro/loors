@@ -2342,6 +2342,13 @@ async fn run_node(
                 .as_ref()
                 .and_then(|_| super::gate_form::parse_initial(&ctx.render_template(&config_str(node, "formDefaults", ""))));
             let four_eyes = node.data.config.get("fourEyes").and_then(Value::as_bool).unwrap_or(false);
+            let sla = match super::gate_sla::GateSla::from_config(
+                |key| node.data.config.get(key).and_then(Value::as_f64),
+                |key| expand_env_vars(&config_str(node, key, "")),
+            ) {
+                Ok(sla) => sla,
+                Err(err) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, format!("Human Gate: {err}")),
+            };
 
             let telegram_cfg = super::gate_channels::TelegramGateConfig::from_values(
                 &expand_env_vars(&config_str(node, "telegramBotToken", "")),
@@ -2353,6 +2360,7 @@ async fn run_node(
                     .unwrap_or(false),
             );
             let email_cfg = gate_email_config(node);
+            let sla_mail = email_cfg.clone();
             // Chat and email replies carry no form data, so a gate with a form is answered in the panel.
             let (telegram_cfg, email_cfg) = if form_schema.is_some() && (telegram_cfg.is_some() || email_cfg.is_some()) {
                 log(iter, LogStreamKind::System, "Human Gate con formulario: se responde en el panel; Telegram y correo no se usan.".to_string());
@@ -2385,6 +2393,8 @@ async fn run_node(
                 form_schema: form_schema.clone(),
                 form_initial: form_initial.clone(),
                 four_eyes,
+                // With a working calendar the expiry is counted in working time too.
+                deadline_ms: sla.calendar.as_ref().filter(|_| timeout_mins > 0).map(|c| c.add_working_seconds(now_ms(), timeout_mins.saturating_mul(60))),
             })
             .and_then(|res| match res {
                 Ok(gate) => Some(gate),
@@ -2528,6 +2538,12 @@ async fn run_node(
                 Ok(Ok(decision))
             } else {
                 let mut ticks: u32 = 0;
+                // Service levels are measured from when the gate was first opened, so a restart
+                // neither repeats a notice that went out nor forgets one that is overdue.
+                let created_ms = stored_gate.as_ref().map(|g| g.created_ms).unwrap_or_else(now_ms);
+                let (remind_at, escalate_at) = (sla.remind_at(created_ms), sla.escalate_at(created_ms));
+                let mut reminded = stored_gate.as_ref().is_some_and(|g| g.reminded_ms.is_some());
+                let mut escalated = stored_gate.as_ref().is_some_and(|g| g.escalated_ms.is_some());
                 loop {
                     tokio::select! {
                         res = &mut rx => break Ok(res),
@@ -2537,6 +2553,53 @@ async fn run_node(
                             }
                             if wait_deadline.is_some_and(|d| tokio::time::Instant::now() >= d) {
                                 break Err("expired");
+                            }
+                            if let Some(stage) = super::gate_sla::due_stage(now_ms(), remind_at, escalate_at, reminded, escalated) {
+                                match stage {
+                                    super::gate_sla::SlaStage::Reminder => reminded = true,
+                                    super::gate_sla::SlaStage::Escalated => { reminded = true; escalated = true; }
+                                }
+                                // Only the process that records the stage sends the notice.
+                                if crate::runstore::gate_sla_mark(&request_id, stage.name()) {
+                                    let is_escalation = stage == super::gate_sla::SlaStage::Escalated;
+                                    emit(EngineEvent::HumanGateSla {
+                                        request_id: request_id.clone(),
+                                        run_id: run_id.to_string(),
+                                        node_id: node.id.clone(),
+                                        node_title: node.data.title.clone(),
+                                        stage: stage.name().to_string(),
+                                        message: prompt_msg.clone(),
+                                    });
+                                    log(iter, LogStreamKind::System, format!(
+                                        "Human Gate {}: lleva {} min esperando una decisión.",
+                                        if is_escalation { "ESCALADO" } else { "recordatorio" },
+                                        now_ms().saturating_sub(created_ms) / 60_000,
+                                    ));
+                                    super::gate_audit::record(&super::gate_audit::GateAuditEntry {
+                                        run_id,
+                                        node_id: &node.id,
+                                        node_title: &node.data.title,
+                                        iteration: iter,
+                                        request_id: &request_id,
+                                        outcome: stage.name(),
+                                        channel: None,
+                                        decided_by: None,
+                                        feedback: None,
+                                        message: &prompt_msg,
+                                        preview: &preview_content,
+                                        data: None,
+                                        diff: None,
+                                    });
+                                    if let Some(cfg) = &sla_mail {
+                                        let to = if is_escalation && !sla.escalate_to.is_empty() { sla.escalate_to.clone() } else { cfg.to.clone() };
+                                        if let Err(err) = super::gate_channels::notify_sla_email(
+                                            cfg, to, &request_id, &node.data.title, is_escalation, &prompt_msg,
+                                            now_ms().saturating_sub(created_ms) / 60_000,
+                                        ).await {
+                                            log(iter, LogStreamKind::Stderr, format!("No se pudo enviar el aviso de SLA por correo: {err}"));
+                                        }
+                                    }
+                                }
                             }
                             // An answer can also arrive through the history (another process, or the
                             // API while this run was not the one holding the gate).
@@ -5565,6 +5628,10 @@ fn write_event_to_log(
             format!("[HUMAN_GATE #{iteration}] {node_title}: {message}\n")
         }
         EngineEvent::HumanGateResolved { .. } => return,
+        EngineEvent::HumanGateSla { node_title, stage, .. } => {
+            format!("[HUMAN_GATE_SLA] {node_title}: {stage}
+")
+        }
         EngineEvent::SwarmAgentStatus { agent_id, status, summary, .. } => {
             format!("[SWARM_STATUS @{agent_id}] {status} — {summary}\n")
         }

@@ -22,6 +22,7 @@ mod models;
 mod otlp;
 mod connections;
 mod gateway;
+mod work_calendar;
 mod pii;
 mod schema_check;
 mod runstore;
