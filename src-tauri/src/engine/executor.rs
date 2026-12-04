@@ -662,7 +662,15 @@ fn execute_graph_inner(
         Arc::new(RunLlmBudget { limit, remaining: Mutex::new(remaining) })
     });
     let usage_run_id = run_id.clone();
-    let run = async move {
+    // Files the run should keep (entry node `artifacts`), collected once it ends.
+    let keep_files = (depth == 0)
+        .then(|| {
+            let entry = graph.nodes.iter().find(|n| matches!(n.data.kind.as_str(), "task_input" | "trigger"))?;
+            let patterns = super::artifacts::parse_patterns(&config_str(entry, "artifacts", ""));
+            (!patterns.is_empty()).then(|| (patterns, config_str(entry, "workspace", "."), run_id.clone(), std::time::SystemTime::now()))
+        })
+        .flatten();
+    let run_inner = async move {
     let _live_guard = if depth == 0 {
         if let Ok(mut queues) = live_instructions_queue().lock() {
             queues.insert(run_id.clone(), Arc::new(Mutex::new(Vec::new())));
@@ -1015,6 +1023,17 @@ fn execute_graph_inner(
         summary: format!("Flujo finalizado en {} iteración(es).", ctx.iteration),
     });
     RunOutcomeKind::Completed
+    };
+    let run = async move {
+        let outcome = run_inner.await;
+        if let Some((patterns, workspace, id, since)) = keep_files {
+            let base = super::artifacts::base();
+            let kept = tokio::task::spawn_blocking(move || super::artifacts::collect(&base, &id, &workspace, &patterns, since)).await;
+            if let Ok(Err(err)) = kept {
+                eprintln!("[artifacts] {err}");
+            }
+        }
+        outcome
     };
     match root_budget {
         Some(budget) => Box::pin(RUN_LLM_BUDGET.scope(budget, crate::runstore::with_run_scope(usage_run_id, run))),

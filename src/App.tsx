@@ -1621,6 +1621,7 @@ function LoorsStudioInner() {
           {rightPanelOpen ? <PanelRightClose size={18} /> : <PanelRightOpen size={18} />}
         </button>
         <span className="app-rail-sep" aria-hidden="true" />
+        {!isTauriDesktop() && (
         <button
           type="button"
           className="app-rail-btn"
@@ -1630,6 +1631,7 @@ function LoorsStudioInner() {
         >
           <Inbox size={18} />
         </button>
+        )}
         <button
           type="button"
           className="app-rail-btn"

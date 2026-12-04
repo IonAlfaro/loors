@@ -1015,6 +1015,16 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 }
               />
             </label>
+            <label className="field">
+              <span>{L("Files to keep from this run", "Archivos a conservar de este run")}</span>
+              <textarea
+                rows={2}
+                placeholder="report.pdf, out/*.csv"
+                value={String(cfg.artifacts ?? "")}
+                onChange={(e) => updateNodeConfig(node.id, { artifacts: e.target.value })}
+              />
+              <small>{L("Paths inside the project folder; * works in the file name. Files the run creates or changes can be downloaded from the Inbox.", "Rutas dentro de la carpeta del proyecto; * vale en el nombre. Los archivos que el run cree o cambie se descargan desde la Bandeja.")}</small>
+            </label>
             <details className="inspector-disclosure">
               <summary>{L("Publish for operators", "Publicar para operadores")}</summary>
               <label className="field">
