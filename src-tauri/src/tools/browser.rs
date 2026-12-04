@@ -249,7 +249,7 @@ impl CdpActor {
             }
 
             for (_, reply) in pending.drain() {
-                let _ = reply.send(Err("Conexión CDP cerrada inesperadamente.".to_string()));
+                let _ = reply.send(Err("CDP connection closed unexpectedly.".to_string()));
             }
         });
 
@@ -281,7 +281,7 @@ impl CdpActor {
         tokio::time::timeout(Duration::from_secs(15), reply_rx)
             .await
             .map_err(|_| format!("Timeout esperando respuesta CDP '{method}'."))?
-            .map_err(|_| format!("Conexión CDP cerrada esperando '{method}'."))?
+            .map_err(|_| format!("CDP connection closed while waiting for '{method}'."))?
     }
 
     async fn eval(&self, expression: &str) -> Result<String, String> {
@@ -2245,7 +2245,7 @@ where
                 }
             }
         }
-        Err("Conexión CDP cerrada inesperadamente.".to_string())
+        Err("CDP connection closed unexpectedly.".to_string())
     };
 
     tokio::time::timeout(Duration::from_secs(20), fut)
@@ -2347,7 +2347,7 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
         })
         .and_then(|item| item.get("url").and_then(|u| u.as_str()))
         .ok_or_else(|| {
-            format!("No se encontró descarga de chrome-headless-shell para '{platform}'.")
+            format!("No chrome-headless-shell download found for '{platform}'.")
         })?
         .to_string();
 
@@ -2379,7 +2379,7 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
         let dir_clone = staging.path();
         let cursor = std::io::Cursor::new(bytes);
         let mut archive = zip::ZipArchive::new(cursor)
-            .map_err(|e| format!("ZIP inválido de chrome-headless-shell: {e}"))?;
+            .map_err(|e| format!("Invalid chrome-headless-shell ZIP: {e}"))?;
         if archive.len() > 4096 { return Err("Too many Chrome archive entries".into()); }
         let mut remaining = 1024u64 * 1024 * 1024;
         for i in 0..archive.len() {
@@ -2435,10 +2435,10 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
         }
     })
     .await
-    .map_err(|e| format!("Error en extracción de navegador: {e}"))??;
+    .map_err(|e| format!("Browser extraction error: {e}"))??;
 
     find_portable_browser().ok_or_else(|| {
-        "chrome-headless-shell se descargó pero no se encontró el ejecutable tras extraer."
+        "chrome-headless-shell was downloaded but the executable was not found after extraction."
             .to_string()
     })
 }

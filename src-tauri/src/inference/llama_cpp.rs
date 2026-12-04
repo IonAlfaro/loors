@@ -1363,7 +1363,7 @@ impl LlamaCppManager {
                     if hint.is_empty() { format!("Error loading {target_name}") } else { hint.to_owned() },
                 );
                 return Err(format!(
-                    "llama-server terminó inesperadamente al cargar el modelo (código {:?}).\n{clean_tail}",
+                    "llama-server exited unexpectedly while loading the model (code {:?}).\n{clean_tail}",
                     status.code()
                 ));
             }
@@ -1790,7 +1790,7 @@ impl LlamaCppManager {
             let err_body = wait_or_cancel(tokio::time::timeout(
                 Duration::from_secs(5), bounded_http_error(resp)), cancel).await?
                 .unwrap_or_else(|_| "Error response body timed out".to_owned());
-            return Err(format!("llama-server devolvió HTTP {status}: {err_body}"));
+            return Err(format!("llama-server returned HTTP {status}: {err_body}"));
         }
 
         let mut stream = resp.bytes_stream();

@@ -2962,7 +2962,7 @@ where
             .await
             .map_err(|e| {
                 if e == "__CANCELLED__" {
-                    "Generación detenida por el usuario.".to_string()
+                    "Generation stopped by the user.".to_string()
                 } else {
                     e
                 }
@@ -4074,7 +4074,7 @@ where
                     continue;
                 }
                 execution.finish(TurnOutcome::Incomplete);
-                final_summary = "El modelo devolvió un resumen interno en lugar de responder.".into();
+                final_summary = "The model returned an internal summary instead of answering.".into();
                 break;
             }
             let truncated = output_truncated
@@ -4387,7 +4387,7 @@ where
                         denied = true;
                         record.status = "denied".to_string();
                         tool_output = format!(
-                            "Permiso denegado: la sesión está en modo Solo Lectura; '{}' no está permitida.",
+                            "Permission denied: the session is in Read-only mode; '{}' is not allowed.",
                             tc.function.name
                         );
                     } else if isolated_command_selected && tool_name != "run_isolated_cmd"
@@ -4548,10 +4548,10 @@ where
                                 tool_output = if permission_timed_out && record.status == "timeout" {
                                     "Permission request timed out; tool was not executed.".into()
                                 } else if cancel.load(Ordering::SeqCst) {
-                                    "Cancelado por el usuario mientras esperaba aprobación.".to_string()
+                                    "Cancelled by the user while waiting for approval.".to_string()
                                 } else {
                                     format!(
-                                        "Permiso no concedido para ejecutar '{}' ({}). Busca una alternativa o pregunta cómo proceder.",
+                                        "Permission not granted to run '{}' ({}). Look for an alternative or ask how to proceed.",
                                         tc.function.name,
                                         truncate_chars(&tc.function.arguments, 120)
                                     )
@@ -6280,7 +6280,7 @@ pub fn undo_tool_call_in_dir(
     let rel = call
         .file_path
         .as_deref()
-        .ok_or_else(|| "Esta herramienta no modificó ningún archivo.".to_string())?;
+        .ok_or_else(|| "This tool did not modify any file.".to_string())?;
     if call.status != "success" || !matches!(call.name.as_str(), "edit_file" | "write_file" | "delete_file") {
         return Err("Only successful, verified text-file mutations can be undone".into());
     }
@@ -6610,7 +6610,7 @@ fn parse_safety_verdict(raw: &str) -> (bool, String) {
             .to_string();
         return (safe, reason);
     }
-    (false, "No se pudo verificar seguridad automáticamente".to_string())
+    (false, "Could not verify security automatically".to_string())
 }
 
 async fn llm_check_tool_safety(
@@ -6666,7 +6666,7 @@ async fn llm_check_tool_safety(
 
     match res {
         Ok(resp) => parse_safety_verdict(&resp.content),
-        Err(_) => (false, "Error consultando verificación de seguridad IA".to_string()),
+        Err(_) => (false, "Error querying the AI security check".to_string()),
     }
 }
 

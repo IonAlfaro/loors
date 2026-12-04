@@ -590,7 +590,7 @@ pub fn search_hybrid_with_vectors(
     };
 
     if query_tokens.is_empty() && query_vec.is_none() {
-        return "Sin términos de búsqueda válidos para RAG.".to_string();
+        return "No valid search terms for RAG.".to_string();
     }
 
     let mut all_chunks: Vec<(&IndexedFile, &RagChunk)> = Vec::new();
@@ -611,7 +611,7 @@ pub fn search_hybrid_with_vectors(
 
     let n = all_chunks.len() as f64;
     if n == 0.0 {
-        return "El índice de conocimiento está vacío.".to_string();
+        return "The knowledge index is empty.".to_string();
     }
     let avg_dl = (total_len as f64 / n).max(1.0);
     let k1 = 1.5_f64;
@@ -816,7 +816,7 @@ pub async fn query_knowledge_with_embeddings(
     let (index, stats) =
         tokio::task::spawn_blocking(move || build_or_update_index(&ws_owned, &sub_owned))
             .await
-            .map_err(|e| format!("Error en worker de indexación RAG: {e}"))??;
+            .map_err(|e| format!("RAG indexing worker error: {e}"))??;
     let budget = max_chars.clamp(500, 32_000);
 
     if mode == "tree" {

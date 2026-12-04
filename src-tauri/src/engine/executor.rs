@@ -33,7 +33,7 @@ type LiveQueue = Arc<Mutex<Vec<String>>>;
 static LIVE_INSTRUCTIONS: OnceLock<Mutex<HashMap<String, LiveQueue>>> = OnceLock::new();
 
 /// Outcome message of an agent whose final answer was cut off; routed to its `error` edge when it has one.
-const AGENT_SYNTHESIS_TRUNCATED: &str = "Síntesis final truncada.";
+const AGENT_SYNTHESIS_TRUNCATED: &str = "Final synthesis truncated.";
 
 fn live_instructions_queue() -> &'static Mutex<HashMap<String, LiveQueue>> {
     LIVE_INSTRUCTIONS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -204,7 +204,7 @@ impl LastRunSnapshot {
     }
 }
 
-pub(super) const LLM_BUDGET_EXHAUSTED: &str = "Límite global de llamadas al modelo alcanzado.";
+pub(super) const LLM_BUDGET_EXHAUSTED: &str = "Global model call limit reached.";
 
 pub(super) struct RunLlmBudget {
     limit: usize,
@@ -561,7 +561,7 @@ impl EngineManager {
             .map_err(|_| "Engine lock poisoned".to_string())?;
         if let Some(tid) = tab_id.map(str::trim).filter(|s| !s.is_empty()) {
             let Some(run) = guard.get(tid) else {
-                return Err("No hay ningún Human Gate esperando respuesta en esta pestaña.".to_string());
+                return Err("No Human Gate is waiting for a response in this tab.".to_string());
             };
             let mut gate = run
                 .pending_gate
@@ -569,7 +569,7 @@ impl EngineManager {
                 .map_err(|_| "Gate lock poisoned".to_string())?;
             if gate.as_ref().map(|(id, _)| id.as_str()) != Some(decision.request_id.as_str()) { return Err("Human Gate request mismatch".into()); }
             let Some((_, tx)) = gate.take() else {
-                return Err("No hay ningún Human Gate esperando respuesta.".to_string());
+                return Err("No Human Gate is waiting for a response.".to_string());
             };
             return tx
                 .send(decision)
@@ -586,7 +586,7 @@ impl EngineManager {
                 }
             }
         }
-        Err("No hay ningún Human Gate esperando respuesta.".to_string())
+        Err("No Human Gate is waiting for a response.".to_string())
     }
 }
 
@@ -781,7 +781,7 @@ fn execute_graph_inner(
                             run_id,
                             outcome: RunOutcomeKind::Failed,
                             total_iterations: 0,
-                            summary: "La carpeta de trabajo guardada ya no está disponible.".into(),
+                            summary: "The saved working folder is no longer available.".into(),
                         });
                         return RunOutcomeKind::Failed;
                     }
@@ -826,7 +826,7 @@ fn execute_graph_inner(
                 run_id,
                 outcome: RunOutcomeKind::Cancelled,
                 total_iterations: ctx.iteration,
-                summary: "Ejecución detenida por el usuario.".to_string(),
+                summary: "Run stopped by the user.".to_string(),
             });
             return RunOutcomeKind::Cancelled;
         }
@@ -850,7 +850,7 @@ fn execute_graph_inner(
                 outcome: RunOutcomeKind::Failed,
                 total_iterations: ctx.iteration,
                 summary: format!(
-                    "Se alcanzó el límite de seguridad ({MAX_SAFETY_STEPS} pasos). Usa un nodo Loop Guard para controlar ciclos."
+                    "Safety limit reached ({MAX_SAFETY_STEPS} steps). Use a Loop Guard node to control cycles."
                 ),
             });
             return RunOutcomeKind::Failed;
@@ -1020,7 +1020,7 @@ fn execute_graph_inner(
         run_id,
         outcome: RunOutcomeKind::Completed,
         total_iterations: ctx.iteration,
-        summary: format!("Flujo finalizado en {} iteración(es).", ctx.iteration),
+        summary: format!("Flow finished in {} iteration(s).", ctx.iteration),
     });
     RunOutcomeKind::Completed
     };
@@ -1509,7 +1509,7 @@ async fn run_node_live(
                             Err(err) if err == "__CANCELLED__" => {
                                 return NodeStepOutcome::Finish(
                                     RunOutcomeKind::Cancelled,
-                                    "Ejecución detenida inmediatamente por el usuario.".to_string(),
+                                    "Run stopped immediately by the user.".to_string(),
                                 );
                             }
                             Err(err) => {
@@ -1637,7 +1637,7 @@ async fn run_node_live(
                             log(
                                 iter,
                                 LogStreamKind::System,
-                                "Auto-compactación de contexto aplicada para evitar exceder ctx_size.".to_string(),
+                                "Automatic context compaction applied to avoid exceeding ctx_size.".to_string(),
                             );
                         }
 
@@ -1737,7 +1737,7 @@ async fn run_node_live(
                                         iter,
                                         LogStreamKind::System,
                                         format!(
-                                            "Tool call JSON truncado por bucle de repetición; reintentando automáticamente con repeat_penalty={bumped_rp:.2}, temperature={bumped_temp:.2}..."
+                                            "Tool call JSON truncated by a repetition loop; retrying automatically with repeat_penalty={bumped_rp:.2}, temperature={bumped_temp:.2}..."
                                         ),
                                     );
                                     let mut adjusted = retry_req;
@@ -1762,7 +1762,7 @@ async fn run_node_live(
                             Err(err) if err == "__CANCELLED__" => {
                                 return NodeStepOutcome::Finish(
                                     RunOutcomeKind::Cancelled,
-                                    "Ejecución detenida inmediatamente por el usuario.".to_string(),
+                                    "Run stopped immediately by the user.".to_string(),
                                 );
                             }
                             Err(err) => {
@@ -1786,7 +1786,7 @@ async fn run_node_live(
                                 log(
                                     iter,
                                     LogStreamKind::System,
-                                    format!("Auto-reparación: rescatadas {} llamadas <tool_call> desde texto.", rescued.len()),
+                                    format!("Auto-repair: recovered {} <tool_call> calls from text.", rescued.len()),
                                 );
                                 effective_tool_calls = rescued;
                             }
@@ -1800,7 +1800,7 @@ async fn run_node_live(
                                 log(
                                     iter,
                                     LogStreamKind::System,
-                                    "El turno terminó durante el bloque de razonamiento (o por límite de tokens de salida); auto-continuando para completar la acción o el informe...".to_string(),
+                                    "The turn ended during the reasoning block (or at the output token limit); auto-continuing to complete the action or report...".to_string(),
                                 );
                                 if !resp.content.trim().is_empty() {
                                     messages.push(ChatMessage {
@@ -1826,7 +1826,7 @@ async fn run_node_live(
                             if truncated {
                                 return NodeStepOutcome::Finish(
                                     RunOutcomeKind::Exhausted,
-                                    "El agente agotó los reintentos sin una respuesta completa.".into(),
+                                    "The agent exhausted its retries without a complete response.".into(),
                                 );
                             }
                             final_output = resp.content;
@@ -1865,7 +1865,7 @@ async fn run_node_live(
                                 messages.push(ChatMessage {
                                     role: "tool".into(),
                                     content: Some(format!(
-                                        "La herramienta '{}' no está habilitada para este nodo.",
+                                        "The tool '{}' is not enabled for this node.",
                                         tc.function.name
                                     )),
                                     tool_calls: None,
@@ -1932,14 +1932,14 @@ async fn run_node_live(
                                             );
                                             ToolResult::success(out_text)
                                         } else {
-                                            ToolResult::failed("No hay índice Knowledge / RAG conectado.")
+                                            ToolResult::failed("No Knowledge / RAG index is connected.")
                                         }
                                     } else if tc.function.name == "knowledge_tree" {
                                         if let Some(idx) = &knowledge_index {
                                             let sub = parsed_args.get("path").and_then(|v| v.as_str());
                                             ToolResult::success(build_knowledge_tree(idx, sub, knowledge_max_chars))
                                         } else {
-                                            ToolResult::failed("No hay índice Knowledge / RAG conectado.")
+                                            ToolResult::failed("No Knowledge / RAG index is connected.")
                                         }
                                     } else if let Some((idx, orig_name)) = mcp_routes.get(&tc.function.name)
                                     {
@@ -2020,7 +2020,7 @@ async fn run_node_live(
                         log(
                             iter,
                             LogStreamKind::System,
-                            "Límite de tool steps alcanzado — generando síntesis final...".to_string(),
+                            "Tool step limit reached — generating final synthesis...".to_string(),
                         );
                         messages.push(ChatMessage {
                             role: "user".into(),
@@ -2062,8 +2062,8 @@ async fn run_node_live(
                                 final_output = resp.content;
                                 log(iter, LogStreamKind::Agent, truncate(&final_output, 800));
                             }
-                            Ok(_) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, "Síntesis final inválida o vacía.".into()),
-                            Err(err) if err == "__CANCELLED__" => return NodeStepOutcome::Finish(RunOutcomeKind::Cancelled, "Síntesis final cancelada.".into()),
+                            Ok(_) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, "Final synthesis is invalid or empty.".into()),
+                            Err(err) if err == "__CANCELLED__" => return NodeStepOutcome::Finish(RunOutcomeKind::Cancelled, "Final synthesis cancelled.".into()),
                             Err(err) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, err),
                         }
                     }
@@ -2072,7 +2072,7 @@ async fn run_node_live(
                     return NodeStepOutcome::Continue("exec".to_string());
                 } else {
                     let msg = format!(
-                        "Modelo GGUF no encontrado en '{}'. Selecciona un modelo GGUF válido en el nodo Local Model (o escanea tus modelos locales).",
+                        "GGUF model not found at '{}'. Select a valid GGUF model in the Local Model node (or scan your local models).",
                         model_path
                     );
                     log(iter, LogStreamKind::Stderr, msg.clone());
@@ -2082,7 +2082,7 @@ async fn run_node_live(
                 log(
                     iter,
                     LogStreamKind::System,
-                    "Runtime llama.cpp no instalado aún (abre 'Runtime' para descargarlo) o sin Local Model conectado. Usando MockAgent.".to_string(),
+                    "The llama.cpp runtime is not installed yet (open 'Runtime' to download it) or no Local Model is connected. Using MockAgent.".to_string(),
                 );
             }
 
@@ -2099,7 +2099,7 @@ async fn run_node_live(
                 );
             }
             let response = format!(
-                "[MockAgent iter {}] Instala llama.cpp en Runtime y apunta el nodo Local Model a un .gguf válido para inferencia real.",
+                "[MockAgent iter {}] Install llama.cpp in Runtime and point the Local Model node to a valid .gguf for real inference.",
                 iter
             );
             ctx.last_agent_output = response.clone();
@@ -2233,12 +2233,12 @@ async fn run_node_live(
                     LogStreamKind::System,
                     if infinite_loop {
                         format!(
-                            "Ciclo continuo #{}: avanzando al siguiente ciclo autónomo.",
+                            "Continuous cycle #{}: advancing to the next autonomous cycle.",
                             ctx.iteration
                         )
                     } else {
                         format!(
-                            "Reintentando loop: iteración {}/{} — inyectando feedback.",
+                            "Retrying loop: iteration {}/{} — injecting feedback.",
                             ctx.iteration, max_iterations
                         )
                     },
@@ -2246,7 +2246,7 @@ async fn run_node_live(
                 NodeStepOutcome::Continue("retry".to_string())
             } else {
                 let msg = format!(
-                    "Loop Guard agotado: se alcanzó el máximo de {max_iterations} iteraciones."
+                    "Loop Guard exhausted: reached the maximum of {max_iterations} iterations."
                 );
                 log(ctx.iteration, LogStreamKind::System, msg.clone());
                 if find_next_node(&graph.edges, &node.id, "exhausted").is_some() {
@@ -2255,7 +2255,7 @@ async fn run_node_live(
                     let summary = if ctx.last_judge_reason.is_empty() {
                         msg
                     } else {
-                        format!("{msg} Última evaluación: {}", ctx.last_judge_reason)
+                        format!("{msg} Last evaluation: {}", ctx.last_judge_reason)
                     };
                     NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, summary)
                 }
@@ -2342,7 +2342,7 @@ async fn run_node_live(
                     log(
                         iter,
                         LogStreamKind::System,
-                        format!("Git Diff capturado ({lines} líneas) disponible en {{{{git_diff}}}}."),
+                        format!("Git Diff captured ({lines} lines) available in {{{{git_diff}}}}."),
                     );
                 }
             }
@@ -2374,7 +2374,7 @@ async fn run_node_live(
             let prompt_msg = ctx.render_template(&config_str(
                 node,
                 "message",
-                "Revisa los cambios y decide si aprobar o pedir otra iteración.",
+                "Review the changes and decide whether to approve or request another iteration.",
             ));
             let preview_tpl = config_str(node, "previewTemplate", "");
             let timeout_mins = config_u64(node, "timeoutMinutes", 0);
@@ -2905,7 +2905,7 @@ async fn run_node_live(
                         format!("{existing}\n{rendered}")
                     };
                     if let Err(e) = std::fs::write(&target, &combined) {
-                        let msg = format!("Error añadiendo a memoria '{}': {e}", rel_path);
+                        let msg = format!("Error appending to memory '{}': {e}", rel_path);
                         log(iter, LogStreamKind::Stderr, msg.clone());
                         return NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg);
                     }
@@ -2923,7 +2923,7 @@ async fn run_node_live(
                         iter,
                         LogStreamKind::System,
                         format!(
-                            "Memory File leído ('{rel_path}', {} bytes) disponible en {{{{memory}}}}.",
+                            "Memory File read ('{rel_path}', {} bytes) available in {{{{memory}}}}.",
                             content.len()
                         ),
                     );
@@ -3062,13 +3062,13 @@ async fn run_node_live(
                                     }
                                     match structured_verdict(&resp.content, strict_verdict) {
                                         Some(verdict) => verdict,
-                                        None => return judge_unavailable("veredicto inválido"),
+                                        None => return judge_unavailable("invalid verdict"),
                                     }
                                 }
                                 Err(err) if err == "__CANCELLED__" => {
                                     return NodeStepOutcome::Finish(
                                         RunOutcomeKind::Cancelled,
-                                        "Ejecución detenida durante LLM Judge.".to_string(),
+                                        "Run stopped during LLM Judge.".to_string(),
                                     );
                                 }
                                 Err(err) => return judge_unavailable(&err),
@@ -3201,13 +3201,13 @@ async fn run_node_live(
                     }
                     match parse_dispatcher_verdict(&resp.content, &routes) {
                         Some(v) => v,
-                        None => return judge_unavailable("ruta devuelta inválida"),
+                        None => return judge_unavailable("invalid route returned"),
                     }
                 }
                 Err(err) if err == "__CANCELLED__" => {
                     return NodeStepOutcome::Finish(
                         RunOutcomeKind::Cancelled,
-                        "Ejecución detenida durante LLM Dispatcher.".to_string(),
+                        "Run stopped during LLM Dispatcher.".to_string(),
                     );
                 }
                 Err(err) => return judge_unavailable(&err),
@@ -3290,7 +3290,7 @@ async fn run_node_live(
                         log(
                             iter,
                             LogStreamKind::System,
-                            format!("Email Fetch: {} mensaje(s) leído(s) de '{}'.", messages.len(), mailbox),
+                            format!("Email Fetch: {} message(s) read from '{}'.", messages.len(), mailbox),
                         );
                         Ok(NodeStepOutcome::Continue("ok".to_string()))
                     }
@@ -3393,7 +3393,7 @@ async fn run_node_live(
                             Ok(NodeStepOutcome::Continue("ok".to_string()))
                         }
                     }
-                    other => Err(format!("Acción de email no soportada: '{other}' (usa fetch, send o draft).")),
+                    other => Err(format!("Unsupported email action: '{other}' (use fetch, send or draft).")),
                 }
             }.await;
 
@@ -3420,7 +3420,7 @@ async fn run_node_live(
             let msg_tpl = config_str(node, "messageTemplate", "{{agent_output}}");
             let rendered_msg = ctx.render_template(&msg_tpl);
             let message = if rendered_msg.trim().is_empty() {
-                "Ejecución de arnés Loors finalizada.".to_string()
+                "Loors harness run finished.".to_string()
             } else {
                 rendered_msg
             };
@@ -3472,7 +3472,7 @@ async fn run_node_live(
                                 log(
                                     iter,
                                     LogStreamKind::Stderr,
-                                    format!("Telegram devolvió HTTP {status}: {}", truncate(&body, 220)),
+                                    format!("Telegram returned HTTP {status}: {}", truncate(&body, 220)),
                                 );
                                 sent_ok = false;
                             }
@@ -3530,7 +3530,7 @@ async fn run_node_live(
                     if webhook_url.trim().is_empty() {
                         log(iter, LogStreamKind::Stderr, "Notify Discord omitido: falta webhookUrl.".to_string());
                     } else if let Err(err) = validate_outbound_http_url(webhook_url.trim(), env_http_allow_private()).await {
-                        log(iter, LogStreamKind::Stderr, format!("Notify Discord bloqueado por política SSRF: {err}"));
+                        log(iter, LogStreamKind::Stderr, format!("Notify Discord blocked by SSRF policy: {err}"));
                     } else {
                         let content = truncate(&message, 1950);
                         match client
@@ -3540,10 +3540,10 @@ async fn run_node_live(
                             .await
                         {
                             Ok(r) if r.status().is_success() => {
-                                log(iter, LogStreamKind::System, "Notificación enviada a Discord Webhook.".to_string());
+                                log(iter, LogStreamKind::System, "Notification sent to Discord Webhook.".to_string());
                             }
                             Ok(r) => {
-                                log(iter, LogStreamKind::Stderr, format!("Discord Webhook devolvió HTTP {}.", r.status()));
+                                log(iter, LogStreamKind::Stderr, format!("Discord Webhook returned HTTP {}.", r.status()));
                             }
                             Err(e) => {
                                 log(iter, LogStreamKind::Stderr, format!("Error enviando a Discord: {e}"));
@@ -3555,7 +3555,7 @@ async fn run_node_live(
                     if webhook_url.trim().is_empty() {
                         log(iter, LogStreamKind::Stderr, "Notify Webhook omitido: falta webhookUrl.".to_string());
                     } else if let Err(err) = validate_outbound_http_url(webhook_url.trim(), env_http_allow_private()).await {
-                        log(iter, LogStreamKind::Stderr, format!("Notify Webhook bloqueado por política SSRF: {err}"));
+                        log(iter, LogStreamKind::Stderr, format!("Notify Webhook blocked by SSRF policy: {err}"));
                     } else {
                         match client
                             .post(webhook_url.trim())
@@ -3568,10 +3568,10 @@ async fn run_node_live(
                             .await
                         {
                             Ok(r) if r.status().is_success() => {
-                                log(iter, LogStreamKind::System, "Notificación enviada al Webhook.".to_string());
+                                log(iter, LogStreamKind::System, "Notification sent to Webhook.".to_string());
                             }
                             Ok(r) => {
-                                log(iter, LogStreamKind::Stderr, format!("Webhook devolvió HTTP {}.", r.status()));
+                                log(iter, LogStreamKind::Stderr, format!("Webhook returned HTTP {}.", r.status()));
                             }
                             Err(e) => {
                                 log(iter, LogStreamKind::Stderr, format!("Error enviando al Webhook: {e}"));
@@ -3591,13 +3591,13 @@ async fn run_node_live(
                 let engine = crate::db::Engine::parse(&config_str(node, "engine", "sqlite"))?;
                 let query = config_str(node, "query", "");
                 if crate::db::query_has_template(&query) {
-                    return Err("La consulta no admite {{variables}}: usa parámetros (?) y paramsTemplate.".into());
+                    return Err("The query does not accept {{variables}}: use parameters (?) and paramsTemplate.".into());
                 }
                 // Parse the parameter list first, then render each string on its own so
                 // a value can never change the JSON structure or reach the SQL text.
                 let raw_params = config_str(node, "paramsTemplate", "[]");
                 let parsed: Value = serde_json::from_str(raw_params.trim())
-                    .map_err(|e| format!("paramsTemplate no es un array JSON válido: {e}"))?;
+                    .map_err(|e| format!("paramsTemplate is not a valid JSON array: {e}"))?;
                 let Value::Array(items) = parsed else {
                     return Err("paramsTemplate debe ser un array JSON, p. ej. [\"{{agent_output}}\", 5]".into());
                 };
@@ -4132,7 +4132,7 @@ async fn run_node_live(
         "subgraph" => {
             let iter = ctx.iteration;
             if depth >= 5 {
-                let msg = "Profundidad máxima de sub-arneses alcanzada (5).".to_string();
+                let msg = "Maximum sub-harness depth reached (5).".to_string();
                 log(iter, LogStreamKind::Stderr, msg.clone());
                 return NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg);
             }
@@ -4143,7 +4143,7 @@ async fn run_node_live(
                 log(
                     iter,
                     LogStreamKind::Stderr,
-                    "Sub-arnés sin ruta .loors.json configurada.".into(),
+                    "Sub-harness has no .loors.json path configured.".into(),
                 );
                 return NodeStepOutcome::Continue("error".to_string());
             }
@@ -4167,7 +4167,7 @@ async fn run_node_live(
                     log(
                         iter,
                         LogStreamKind::Stderr,
-                        format!("No se pudo leer sub-arnés '{}': {e}", wf_path),
+                        format!("Could not read sub-harness '{}': {e}", wf_path),
                     );
                     return NodeStepOutcome::Continue("error".to_string());
                 }
@@ -4179,7 +4179,7 @@ async fn run_node_live(
                     log(
                         iter,
                         LogStreamKind::Stderr,
-                        format!("JSON de sub-arnés inválido: {e}"),
+                        format!("Invalid sub-harness JSON: {e}"),
                     );
                     return NodeStepOutcome::Continue("error".to_string());
                 }
@@ -4203,7 +4203,7 @@ async fn run_node_live(
             log(
                 iter,
                 LogStreamKind::System,
-                format!("Ejecutando sub-arnés '{}' (nivel {})...", sub_graph.name, depth + 1),
+                format!("Running sub-harness '{}' (level {})...", sub_graph.name, depth + 1),
             );
 
             let sub_run_id = format!("{run_id}-sub{}-{}", depth + 1, crate::headless::generate_random_token());
@@ -4232,20 +4232,20 @@ async fn run_node_live(
             .await;
 
             match sub_outcome {
-                RunOutcomeKind::Exhausted => NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, "Sub-arnés agotado.".into()),
+                RunOutcomeKind::Exhausted => NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, "Sub-harness exhausted.".into()),
                 RunOutcomeKind::Completed => {
-                    log(iter, LogStreamKind::System, "Sub-arnés completado con éxito.".into());
+                    log(iter, LogStreamKind::System, "Sub-harness completed successfully.".into());
                     NodeStepOutcome::Continue("ok".to_string())
                 }
                 RunOutcomeKind::Cancelled => NodeStepOutcome::Finish(
                     RunOutcomeKind::Cancelled,
-                    "Sub-arnés cancelado.".to_string(),
+                    "Sub-harness cancelled.".to_string(),
                 ),
                 other => {
                     log(
                         iter,
                         LogStreamKind::Stderr,
-                        format!("Sub-arnés terminó con estado {:?}.", other),
+                        format!("Sub-harness finished with status {:?}.", other),
                     );
                     NodeStepOutcome::Continue("error".to_string())
                 }
@@ -4255,7 +4255,7 @@ async fn run_node_live(
         "parallel_fanout" => {
             let iter = ctx.iteration;
             if depth >= 4 {
-                log(iter, LogStreamKind::Stderr, "Profundidad máxima de paralelismo alcanzada.".into());
+                log(iter, LogStreamKind::Stderr, "Maximum parallelism depth reached.".into());
                 return NodeStepOutcome::Continue("merged".to_string());
             }
 
@@ -4568,7 +4568,7 @@ async fn run_node_live(
                 Err(err) if err == LLM_BUDGET_EXHAUSTED => NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, err),
                 Err(err) if err == "__CANCELLED__" => NodeStepOutcome::Finish(
                     RunOutcomeKind::Cancelled,
-                    "Ejecución detenida inmediatamente por el usuario.".to_string(),
+                    "Run stopped immediately by the user.".to_string(),
                 ),
                 Err(err) => {
                     log(iter, LogStreamKind::Stderr, format!("Swarm error: {err}"));
@@ -4827,7 +4827,7 @@ async fn run_node_live(
                 .map(|template| ctx.render_template(&template))
                 .unwrap_or_else(|| config_str(node, "label", "Completado"));
             let summary = format!(
-                "{label} tras {} iteración(es) (exit_code={:?}).",
+                "{label} after {} iteration(s) (exit_code={:?}).",
                 ctx.iteration, ctx.last_exit_code
             );
             log(ctx.iteration, LogStreamKind::System, summary.clone());
@@ -4838,7 +4838,7 @@ async fn run_node_live(
             log(
                 ctx.iteration,
                 LogStreamKind::System,
-                format!("Nodo '{other}' omitido en flujo de ejecución."),
+                format!("Node '{other}' skipped in the execution flow."),
             );
             NodeStepOutcome::Continue("exec".to_string())
         }
@@ -5188,7 +5188,7 @@ fn validate_graph_connections(
             && crate::db::query_has_template(&config_str(node, "query", ""))
         {
             return Err(format!(
-                "El nodo '{}' usa {{{{variables}}}} dentro de la consulta SQL: usa parámetros (?) y paramsTemplate.",
+                "Node '{}' uses {{{{variables}}}} inside the SQL query: use parameters (?) and paramsTemplate.",
                 node.data.title
             ));
         }
@@ -5207,7 +5207,7 @@ fn validate_graph_connections(
     let mut flow_outputs = HashSet::new();
     for edge in &graph.edges {
         if !nodes.contains_key(&edge.source) || !nodes.contains_key(&edge.target) {
-            return Err(format!("Conexión inválida: {} → {}", edge.source, edge.target));
+            return Err(format!("Invalid connection: {} → {}", edge.source, edge.target));
         }
         let source = edge.source_handle.as_deref().unwrap_or("exec");
         let target = edge.target_handle.as_deref().unwrap_or("exec");
@@ -5412,7 +5412,7 @@ fn resolve_workspace_file(workspace: &str, rel: &str) -> Result<std::path::PathB
 }
 
 fn judge_unavailable(reason: &str) -> NodeStepOutcome {
-    NodeStepOutcome::Finish(RunOutcomeKind::Failed, format!("Evaluación no disponible: {reason}."))
+    NodeStepOutcome::Finish(RunOutcomeKind::Failed, format!("Evaluation unavailable: {reason}."))
 }
 
 struct DispatcherRoute {
@@ -5465,9 +5465,9 @@ fn parse_dispatcher_routes(raw: Option<&Value>) -> Vec<DispatcherRoute> {
         }
     }
     if out.is_empty() {
-        out.push(DispatcherRoute { id: "route_a".into(), label: "Route A".into(), description: "Primera opción".into() });
-        out.push(DispatcherRoute { id: "route_b".into(), label: "Route B".into(), description: "Segunda opción".into() });
-        out.push(DispatcherRoute { id: "route_c".into(), label: "Route C".into(), description: "Tercera opción".into() });
+        out.push(DispatcherRoute { id: "route_a".into(), label: "Route A".into(), description: "First option".into() });
+        out.push(DispatcherRoute { id: "route_b".into(), label: "Route B".into(), description: "Second option".into() });
+        out.push(DispatcherRoute { id: "route_c".into(), label: "Route C".into(), description: "Third option".into() });
     }
     out
 }
@@ -5573,7 +5573,7 @@ fn db_param(ctx: &ExecutionContext, index: usize, item: Value) -> Result<Value, 
                 Some(other) => other.to_string(),
             };
             let text = raw.trim();
-            let bad = |what: &str| format!("Parámetro {label}: «{}» no es {what}.", truncate(text, 40));
+            let bad = |what: &str| format!("Parameter {label}: «{}» is not {what}.", truncate(text, 40));
             match ty.as_str() {
                 "int" | "integer" => text.parse::<i64>().map(Value::from).map_err(|_| bad("un entero")),
                 "float" | "number" | "double" => text
@@ -5581,16 +5581,16 @@ fn db_param(ctx: &ExecutionContext, index: usize, item: Value) -> Result<Value, 
                     .ok()
                     .and_then(serde_json::Number::from_f64)
                     .map(Value::Number)
-                    .ok_or_else(|| bad("un número")),
+                    .ok_or_else(|| bad("a number")),
                 "bool" | "boolean" => match text.to_ascii_lowercase().as_str() {
                     "true" | "1" | "yes" | "si" | "sí" => Ok(Value::Bool(true)),
                     "false" | "0" | "no" => Ok(Value::Bool(false)),
                     _ => Err(bad("un booleano")),
                 },
                 "text" | "string" => Ok(Value::String(raw)),
-                "json" => serde_json::from_str(text).map_err(|_| bad("JSON válido")),
+                "json" => serde_json::from_str(text).map_err(|_| bad("valid JSON")),
                 other => Err(format!(
-                    "Parámetro {label}: tipo '{other}' no válido (int, float, bool, text o json)."
+                    "Parameter {label}: invalid type '{other}' (int, float, bool, text or json)."
                 )),
             }
         }
@@ -5611,7 +5611,7 @@ fn parse_attachment_paths(raw: &str, workspace: &str) -> Result<Vec<std::path::P
         return Ok(Vec::new());
     }
     let items: Vec<String> = if trimmed.starts_with('[') {
-        serde_json::from_str::<Vec<String>>(trimmed).map_err(|e| format!("Lista JSON de adjuntos inválida: {e}"))?
+        serde_json::from_str::<Vec<String>>(trimmed).map_err(|e| format!("Invalid JSON list of attachments: {e}"))?
     } else {
         trimmed
             .split(['\n', ',', ';'])
@@ -5634,7 +5634,7 @@ fn parse_judge_json(raw: &str) -> (bool, String) {
 
 #[cfg(test)]
 fn parse_judge_verdict(raw: &str, strict: bool) -> (bool, String) {
-    structured_verdict(raw, strict).unwrap_or_else(|| (false, "Veredicto inválido".into()))
+    structured_verdict(raw, strict).unwrap_or_else(|| (false, "Invalid verdict".into()))
 }
 
 fn structured_verdict(raw: &str, strict: bool) -> Option<(bool, String)> {
