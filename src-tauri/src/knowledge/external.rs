@@ -426,4 +426,49 @@ mod tests {
         let err = search(&c, "token:ops", "q", 3, 1000).await.unwrap_err();
         assert!(!err.is_empty() && !err.contains("not allowed"), "a loopback address is refused unless the collection opts in: {err}");
     }
+
+    /// Real services (docker): `LOORS_REAL_RAG=1 cargo test real_services -- --ignored --nocapture`.
+    /// Ports and keys come from LOORS_REAL_MEILI_URL / _KEY, LOORS_REAL_QDRANT_URL, LOORS_REAL_OS_URL, LOORS_REAL_EMBED_URL.
+    #[tokio::test]
+    #[ignore]
+    async fn real_services_answer_in_the_shapes_we_parse() {
+        let env = |k: &str| std::env::var(k).ok();
+        if let Some(url) = env("LOORS_REAL_MEILI_URL") {
+            std::env::set_var("LOORS_REAL_MEILI_KEY_VAR", env("LOORS_REAL_MEILI_KEY").unwrap_or_default());
+            let mut c = collection("meilisearch", &url);
+            c.text_field = "text".into();
+            c.api_key_env = Some("LOORS_REAL_MEILI_KEY_VAR".into());
+            c.allow_private_network = true;
+            c.text_field = "text".into();
+            c.source_field = "source".into();
+            let text = search(&c, "token:ops", "refunds", 3, 4000).await.unwrap();
+            assert!(text.contains("policy.pdf") && text.contains("30 days"), "meili: {text}");
+            c.filter = Some(json!("dept = 'finance'"));
+            let text = search(&c, "token:ops", "invoices", 3, 4000).await.unwrap();
+            assert!(text.contains("finance.pdf") && !text.contains("policy.pdf"), "meili filter: {text}");
+            println!("meili ok:
+{text}");
+        }
+        if let (Some(url), Some(embed)) = (env("LOORS_REAL_QDRANT_URL"), env("LOORS_REAL_EMBED_URL")) {
+            let mut c = collection("qdrant", &url);
+            c.embeddings = Some(Embeddings { url: embed, model: "m".into(), connection: None, api_key_env: None });
+            c.allow_private_network = true;
+            c.text_field = "text".into();
+            c.source_field = "source".into();
+            let text = search(&c, "token:ops", "refunds", 1, 4000).await.unwrap();
+            assert!(text.contains("policy.pdf"), "qdrant: {text}");
+            println!("qdrant ok:
+{text}");
+        }
+        if let Some(url) = env("LOORS_REAL_OS_URL") {
+            let mut c = collection("opensearch", &url);
+            c.allow_private_network = true;
+            c.text_field = "text".into();
+            c.source_field = "source".into();
+            let text = search(&c, "token:ops", "refunds", 3, 4000).await.unwrap();
+            assert!(text.contains("policy.pdf") && text.contains("30 days"), "opensearch: {text}");
+            println!("opensearch ok:
+{text}");
+        }
+    }
 }
