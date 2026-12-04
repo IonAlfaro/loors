@@ -418,8 +418,15 @@ function applyEventToTabState(tab: HarnessTabState, event: EngineEvent): Harness
           iteration: event.iteration,
           message: event.message,
           gitDiff: event.git_diff,
+          formSchema: event.form_schema ?? null,
+          formInitial: event.form_initial ?? null,
+          fourEyes: event.four_eyes ?? false,
         },
       };
+    case "human_gate_sla":
+      return tab.pendingGate && tab.pendingGate.requestId === event.request_id
+        ? { ...tab, pendingGate: { ...tab.pendingGate, slaStage: event.stage } }
+        : tab;
     case "run_finished":
       return {
         ...tab,

@@ -495,7 +495,7 @@ fn cli_serve_enforces_multi_token_rbac_keep_alive_and_audit_log() {
     stream.write_all(req1.as_bytes()).unwrap();
     let (s1, h1, b1) = read_http_response(&mut stream);
     assert_eq!(s1, 200);
-    assert!(h1.contains("Connection: keep-alive"), "h1={h1}");
+    assert!(h1.to_ascii_lowercase().contains("connection: keep-alive"), "h1={h1}");
     let v1: Value = serde_json::from_str(&b1).unwrap();
     assert_eq!(v1["principal"], json!("ops"));
     assert_eq!(v1["role"], json!("execute"));
@@ -512,7 +512,7 @@ fn cli_serve_enforces_multi_token_rbac_keep_alive_and_audit_log() {
     stream.write_all(req2.as_bytes()).unwrap();
     let (s2, h2, _) = read_http_response(&mut stream);
     assert_eq!(s2, 200);
-    assert!(h2.contains("Connection: close"), "h2={h2}");
+    assert!(h2.to_ascii_lowercase().contains("connection: close"), "h2={h2}");
 
     // Audit log must contain structured entries for anonymous (401), viewer (403), and ops (200)
     let audit_path = data_dir.join("audit.jsonl");

@@ -2,6 +2,7 @@
 
 mod agent_chat;
 mod architect;
+mod manual;
 mod custom_nodes;
 mod db;
 #[cfg(feature = "desktop")]
@@ -19,6 +20,14 @@ mod mcp;
 #[cfg(any(windows, target_os = "macos"))]
 mod native_credentials;
 mod models;
+mod otlp;
+mod connections;
+mod gateway;
+mod work_calendar;
+mod operator;
+mod pii;
+mod schema_check;
+mod runstore;
 mod runtime;
 mod skills;
 mod tools;

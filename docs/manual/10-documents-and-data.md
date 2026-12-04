@@ -1,0 +1,79 @@
+# 10. Documents and data
+
+## Reading documents
+
+`read_document` reads a workspace-relative `.pdf` (page markers; automatic OCR fallback), `.docx`, `.odt`, `.xlsx`, `.pptx`, `.epub`, `.csv`, `.txt`, `.md` or image (`.png`, `.jpg`, via OCR). `startPage`/`endPage` (0 = all) limit PDFs. `compare_documents` produces a structured redline diff of two documents. `knowledge_rag` indexes the same formats with exact citations (`[Pág. N · Sección]`) and hybrid BM25 + embeddings search.
+
+## Writing documents
+
+- `create_excel`, `create_csv`: from a JSON array of objects (`columnKeys` selects columns).
+- `create_word`, `create_pdf`: from a JSON report `{title, sections:[{heading, paragraphs, table}]}`.
+- Paths must be new and workspace-relative; existing files are never overwritten.
+
+## Word and Excel templates
+
+Fill a document someone designed instead of generating one. Set `templatePath` (a `.docx` or `.xlsx` in the project); the JSON source must be an **object** and the output path must share the template's extension. Only text in the document XML is rewritten: styles, headers, footers, formulas, charts, images and all other parts are copied byte for byte.
+
+| Placeholder | Meaning |
+| :--- | :--- |
+| `{{name}}`, `{{customer.address.city}}`, `{{lines.0.amount}}` | A value from the JSON (dotted path) |
+| `{{name\|upper}}`, `{{name\|lower}}`, `{{total\|number}}` | Filters; `number` reads `1.234,56` or `1,234.56` and writes two decimals |
+| `{{#each lines}}` in a Word table row | Repeats that row per item; inside use `{{item.field}}`, `{{item}}`, `{{index}}` (from 1) |
+
+Word splits text into runs (`{{cus` `tomer}}`); Loors reassembles the placeholder and keeps the first run's formatting. Placeholders work in headers, footers and footnotes. In Excel a cell holding only `{{total|number}}` becomes a number; cells with formulas are never touched and the workbook recalculates on open. If the data lacks a value the template needs, **nothing is written** and the error lists the missing names (up to 20) unless `allowMissing` is on.
+
+Not supported: images and logos, `{{#if}}`, nested-table loops, row loops in Excel. Open one real template in Word/Excel/LibreOffice before relying on it.
+
+## PDF pages as images
+
+For scans and layouts text extraction loses: `read_document` with `renderPages` renders pages to PNG for a vision model. `startPage`/`endPage` (max 100 pages), `dpi` (50–300, default 150), `pagesDir` (default `.loors/pages/<run id>`; earlier pages there are removed first). Output: a JSON list of image paths in page order.
+
+Typical chain: `read_document` (render) → `for_each` (`itemsSource` = `{{node:<id>}}`, leaving by `each`) → model node with `imagePath` = `{{item}}` and a prompt asking for fields → `json_validator` with `rules`. It runs `pdftoppm` (Poppler) as an external program: install `poppler-utils` (included in the container image) or set `LOORS_PDFTOPPM`. The PDF must be under 100 MiB; rendering stops after 3 minutes.
+
+## Value checks
+
+A model can misread a document and sound sure, so what must be right is checked by code. `json_validator` takes `rules` (a JSON array). After the shape check, every rule runs; on any failure the node leaves by `invalid`, `{{judge_reason}}` and `{{stderr}}` list **every** failure, and the data stays in `{{custom_output}}` so a human gate with a form can show it for correction. Unreadable rules stop the run rather than check nothing.
+
+```json
+[
+  {"field": "supplier.nif", "check": "spanish_id"},
+  {"field": "iban", "check": "iban"},
+  {"field": "date", "check": "date", "format": "dmy", "max": "2030-01-01"},
+  {"check": "sum", "fields": ["base", "iva"], "equals": "total", "tolerance": 0.01},
+  {"field": "currency", "check": "enum", "values": ["EUR", "USD"]},
+  {"field": "po", "check": "regex", "pattern": "^PO-\\d{4}$", "optional": true}
+]
+```
+
+| Check | Passes when |
+| :--- | :--- |
+| `required` | present and not empty |
+| `spanish_id`, `nif`, `nie`, `cif` | the control letter or digit is right (`spanish_id` accepts any) |
+| `iban` | 15–34 characters and mod-97 |
+| `luhn` | card-style digits (8+) pass Luhn |
+| `date` | real date in `format` `iso` (default), `dmy`, `mdy`; optional `min`/`max` |
+| `number`, `range` | parses `1234.56`, `1.234,56`, `1,234.56`, `€ 12,5`; `range` takes `min`/`max` |
+| `regex`, `enum`, `email` | pattern, one of `values` (case-insensitive), looks like an address |
+| `sum` | `fields` add up to the field named in `equals` within `tolerance` (default 0.01) |
+
+`field` is a dotted path; a missing value fails unless `"optional": true`; `message` overrides the text. A valid NIF or IBAN is well formed, not proof it exists.
+
+## Knowledge: local and external
+
+`knowledge_rag` modes: `hybrid` (BM25 + embeddings), `tree`, `rag` and **`external`**.
+
+**External** searches the company's own service. Set `"mode": "external"` and a `collection`. Collections are declared by the administrator in `<data dir>/rag-collections.json`, so workflow authors cannot point the server at arbitrary addresses:
+
+```json
+[ { "name": "policies", "provider": "meilisearch", "url": "https://search.corp.local:7700", "index": "policies",
+    "apiKeyEnv": "MEILI_KEY", "allow": ["studio:*", "token:ops-*"],
+    "textField": "body", "sourceField": "file", "filter": "dept = 'sales'" } ]
+```
+
+- `provider`: `meilisearch`, `qdrant`, `opensearch` (also Elasticsearch). `textField`/`sourceField` accept dotted paths; `filter` is sent with every query in the provider's syntax.
+- `allow`: who may query — `*`, an exact name, or a prefix ending in `*`, matched against whoever started the run (`studio:<user>`, token id, `local`). Empty allows nobody. Access is per collection, not per document.
+- Auth: `connection` (OAuth; its `allowedHosts` must include the service) or `apiKeyEnv` (Bearer by default; `api-key` for Qdrant; `apiKeyHeader` overrides).
+- **Qdrant needs `embeddings`** (`url`, `model`, optional `connection`/`apiKeyEnv`): any OpenAI-compatible endpoint; it must be the model the documents were indexed with.
+- Same protections as the HTTP node (no redirects, private addresses refused unless `allowPrivateNetwork`), 20 s timeout, 4 MiB answer limit. The result goes to `{{rag_context}}`.
+
+Verified against real Meilisearch, Qdrant and OpenSearch containers. Not covered: ingestion into the service (use its tooling), per-document permissions, pgvector, PII filtering of retrieved passages.

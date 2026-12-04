@@ -900,6 +900,7 @@ pub fn estimate_cost_microusd(model_id: &str, prompt_tokens: u64, completion_tok
 pub(crate) fn record_inference_usage(model_id: &str, prompt_tokens: u64, completion_tokens: u64) {
     use std::sync::atomic::Ordering;
     let cost = estimate_cost_microusd(model_id, prompt_tokens, completion_tokens);
+    crate::runstore::record_usage(model_id, prompt_tokens, completion_tokens, cost);
     INFERENCE_CALLS_TOTAL.fetch_add(1, Ordering::Relaxed);
     INFERENCE_PROMPT_TOKENS_TOTAL.fetch_add(prompt_tokens, Ordering::Relaxed);
     INFERENCE_COMPLETION_TOKENS_TOTAL.fetch_add(completion_tokens, Ordering::Relaxed);

@@ -6,6 +6,76 @@ import { useGraphStore } from "../store/useGraphStore";
 import { useI18n } from "../i18n";
 import { AgentDiff } from "./AgentDiff";
 
+type FormProperty = { type?: string; title?: string; description?: string; enum?: unknown[]; maxLength?: number; format?: string };
+
+/** Renders the flat fields of a JSON Schema object; the server validates the result. */
+export function GateForm({
+  schema,
+  data,
+  onChange,
+}: {
+  schema: Record<string, unknown>;
+  data: Record<string, unknown>;
+  onChange: (next: Record<string, unknown>) => void;
+}) {
+  const properties = (schema.properties ?? {}) as Record<string, FormProperty>;
+  const required = new Set(Array.isArray(schema.required) ? (schema.required as string[]) : []);
+  const set = (key: string, value: unknown) => onChange({ ...data, [key]: value });
+  return (
+    <div className="gate-form">
+      {Object.entries(properties).map(([key, prop]) => {
+        const label = `${prop.title ?? key}${required.has(key) ? " *" : ""}`;
+        const value = data[key];
+        if (Array.isArray(prop.enum)) {
+          return (
+            <label className="field" key={key}>
+              <span>{label}</span>
+              <select value={String(value ?? "")} onChange={(e) => set(key, prop.enum!.find((o) => String(o) === e.target.value) ?? e.target.value)}>
+                <option value="" />
+                {prop.enum.map((o) => (
+                  <option key={String(o)} value={String(o)}>{String(o)}</option>
+                ))}
+              </select>
+            </label>
+          );
+        }
+        if (prop.type === "boolean") {
+          return (
+            <label className="field field-check" key={key} style={{ flexDirection: "row", justifyContent: "flex-start", alignItems: "center", gap: 8 }}>
+              <input type="checkbox" style={{ width: "auto", margin: 0 }} checked={value === true} onChange={(e) => set(key, e.target.checked)} />
+              <span>{label}</span>
+            </label>
+          );
+        }
+        if (prop.type === "number" || prop.type === "integer") {
+          return (
+            <label className="field" key={key}>
+              <span>{label}</span>
+              <input
+                type="number"
+                step={prop.type === "integer" ? 1 : "any"}
+                value={value === undefined || value === null ? "" : String(value)}
+                onChange={(e) => set(key, e.target.value === "" ? undefined : Number(e.target.value))}
+              />
+            </label>
+          );
+        }
+        const long = (prop.maxLength ?? 0) > 200 || prop.format === "textarea";
+        return (
+          <label className="field" key={key}>
+            <span>{label}</span>
+            {long ? (
+              <textarea rows={3} value={String(value ?? "")} onChange={(e) => set(key, e.target.value)} />
+            ) : (
+              <input type="text" value={String(value ?? "")} onChange={(e) => set(key, e.target.value)} />
+            )}
+          </label>
+        );
+      })}
+    </div>
+  );
+}
+
 export function HumanGateModal() {
   const pendingGate = useGraphStore((s) => s.pendingGate);
   const activeHarnessTabId = useGraphStore((s) => s.activeHarnessTabId);
@@ -14,11 +84,22 @@ export function HumanGateModal() {
   const L = (en: string, es: string) => (locale === "es" ? es : en);
   const [feedback, setFeedback] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [formData, setFormData] = useState<Record<string, unknown>>({});
+  const [formFor, setFormFor] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   if (!pendingGate) return null;
+  // Start each gate's form from the values the harness pre-filled.
+  if (formFor !== pendingGate.requestId) {
+    setFormFor(pendingGate.requestId);
+    setFormData({ ...(pendingGate.formInitial ?? {}) });
+    setError(null);
+  }
+  const hasForm = !!pendingGate.formSchema;
 
   const submit = async (approved: boolean) => {
     setSubmitting(true);
+    setError(null);
     try {
       await invoke("resolve_human_gate", {
         tabId: activeHarnessTabId,
@@ -26,10 +107,24 @@ export function HumanGateModal() {
           request_id: pendingGate.requestId,
           approved,
           feedback: approved ? null : feedback.trim() || null,
+          data: approved && hasForm ? formData : null,
         },
       });
       setFeedback("");
       clearPendingGate();
+    } catch (err) {
+      // The server checks the form and the four-eyes rule; show why it refused.
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const stop = async () => {
+    setSubmitting(true);
+    try {
+      await invoke("stop_workflow", { tabId: activeHarnessTabId });
+      setFeedback("");
     } finally {
       setSubmitting(false);
     }
@@ -72,6 +167,23 @@ export function HumanGateModal() {
               </pre>
             )}
           </div>
+
+          {hasForm && (
+            <GateForm schema={pendingGate.formSchema!} data={formData} onChange={setFormData} />
+          )}
+          {pendingGate.slaStage && (
+            <div className="hw-error">
+              {pendingGate.slaStage === "escalated"
+                ? L("This gate has been escalated: it has waited past its service level.", "Este gate se ha escalado: lleva esperando más de lo previsto.")
+                : L("Reminder: this gate is waiting for a decision.", "Recordatorio: este gate espera una decisión.")}
+            </div>
+          )}
+          {pendingGate.fourEyes && (
+            <div className="hw-note">
+              {L("Four eyes: the person who started this run cannot decide it.", "Cuatro ojos: quien lanzó este run no puede decidirlo.")}
+            </div>
+          )}
+          {error && <div className="hw-error">{error}</div>}
 
           <label className="field">
             <span>{L("Feedback for the agent (if you reject or ask for another iteration)", "Comentarios para el agente (si rechazas o pides otra iteración)")}</span>
