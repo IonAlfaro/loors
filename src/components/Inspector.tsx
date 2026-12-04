@@ -2541,8 +2541,21 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 <option value="hybrid">{L("Hybrid — Knowledge Tree + BM25 / Vector RRF", "Híbrido — Árbol + RAG BM25 / Vectorial RRF")}</option>
                 <option value="tree">{L("Knowledge Tree only (compact Repo Map)", "Solo Árbol de Conocimiento (Repo Map compacto)")}</option>
                 <option value="rag">{L("Relevant excerpts only (optional embeddings)", "Solo fragmentos relevantes (embeddings opcionales)")}</option>
+                <option value="external">{L("Company search service (Meilisearch, Qdrant, OpenSearch)", "Servicio de búsqueda de la empresa (Meilisearch, Qdrant, OpenSearch)")}</option>
               </select>
             </label>
+            {cfg.mode === "external" && (
+              <label className="field">
+                <span>{L("Collection (declared by the administrator)", "Colección (la declara el administrador)")}</span>
+                <input
+                  type="text"
+                  placeholder="policies"
+                  value={String(cfg.collection ?? "")}
+                  onChange={(e) => updateNodeConfig(node.id, { collection: e.target.value })}
+                />
+                <small>{L("Defined in rag-collections.json in the data folder; only people it lists can query it. The query template, top results and max characters below apply; the local settings do not.", "Se define en rag-collections.json de la carpeta de datos; solo la consultan las personas que figuran en ella. Valen la plantilla de consulta, los resultados y los caracteres máximos de abajo; los ajustes locales no.")}</small>
+              </label>
+            )}
             <label className="field">
               <span>{L("Embedding model (optional, for dense vector RRF)", "Modelo de Embeddings (opcional, para vectores densos)")}</span>
               <select

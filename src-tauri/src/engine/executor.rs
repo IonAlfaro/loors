@@ -2781,6 +2781,32 @@ async fn run_node_live(
             }
         }
 
+        "knowledge_rag" if config_str(node, "mode", "") == "external" => {
+            // The company's own search service, declared by the administrator in rag-collections.json.
+            let iter = ctx.iteration;
+            let name = config_str(node, "collection", "");
+            let query = ctx.render_template(&config_str(node, "queryTemplate", "{{current_prompt}}"));
+            let principal = crate::runstore::with_current(|store| store.run_starter(run_id))
+                .and_then(Result::ok)
+                .flatten()
+                .unwrap_or_else(|| "local".to_string());
+            let found = match crate::knowledge::external::load_collection(name.trim()) {
+                Ok(collection) => crate::knowledge::external::search(&collection, &principal, &query, config_u64(node, "topK", 5) as usize, config_u64(node, "maxChars", 6000) as usize).await,
+                Err(err) => Err(err),
+            };
+            match found {
+                Ok(content) => {
+                    log(iter, LogStreamKind::System, format!("Knowledge / RAG (external '{}'): {} chars available in {{{{rag_context}}}}.", name.trim(), content.len()));
+                    ctx.last_rag_context = content;
+                    NodeStepOutcome::Continue("exec".to_string())
+                }
+                Err(err) => {
+                    log(iter, LogStreamKind::Stderr, err.clone());
+                    NodeStepOutcome::Finish(RunOutcomeKind::Failed, err)
+                }
+            }
+        }
+
         "knowledge_rag" => {
             let mode = config_str(node, "mode", "hybrid");
             let subpath = config_str(node, "subpath", "");
@@ -4928,6 +4954,10 @@ pub fn evaluate_condition(expr: &str, ctx: &ExecutionContext) -> bool {
     }
 
     code == 0
+}
+
+pub(crate) fn env_http_allow_private_pub() -> bool {
+    env_http_allow_private()
 }
 
 fn env_http_allow_private() -> bool {

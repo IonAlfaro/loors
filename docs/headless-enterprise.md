@@ -643,3 +643,30 @@ Paths are relative to the suite file; nodes are named by id or title. **Fixtures
 **Dry run.** `dry-run` walks the workflow with those nodes answering empty results and prints each call it *would* make (address, query, command...) with the variables filled in, so a new workflow can be read before it is let loose. The case mode `dryrun` does the same inside a suite.
 
 Not covered: nodes inside sub-workflows or parallel branches run on other tasks and are not intercepted (test the sub-workflow on its own); `memory_file`, `knowledge_rag` and `read_document` run for real, so give them a throw-away workspace (`workspace` in the suite); there is no `eval` yet (model matrix, repetitions, judge-based assertions, cost and latency report).
+
+## External knowledge (Meilisearch, Qdrant, OpenSearch)
+
+`knowledge_rag` can search the company's own service instead of indexing local files: set the node's mode to **Company search service** (`"mode": "external"`) and name a `collection`. The result goes to `{{rag_context}}` like the local modes do (`queryTemplate`, `topK` and `maxChars` apply).
+
+Collections are declared by the administrator in `<data dir>/rag-collections.json`, so a workflow author cannot point the server at an arbitrary address or read a collection that was not opened to them:
+
+```json
+[
+  { "name": "policies", "provider": "meilisearch", "url": "https://search.corp.local:7700", "index": "policies",
+    "apiKeyEnv": "MEILI_KEY", "allow": ["studio:*", "token:ops-*"],
+    "textField": "body", "sourceField": "file", "filter": "dept = 'sales'" },
+  { "name": "contracts", "provider": "qdrant", "url": "https://qdrant.corp.local:6333", "index": "contracts",
+    "apiKeyEnv": "QDRANT_KEY", "allow": ["*"], "textField": "text", "sourceField": "source",
+    "embeddings": { "url": "https://llm.corp.local/v1/embeddings", "model": "text-embedding-3-small", "connection": "llm" } },
+  { "name": "tickets", "provider": "opensearch", "url": "https://os.corp.local:9200", "index": "tickets",
+    "connection": "opensearch-oauth", "allow": ["*"], "fields": ["title", "body"] }
+]
+```
+
+- `provider`: `meilisearch`, `qdrant` or `opensearch` (also Elasticsearch). `url` and `index` (the collection for Qdrant) name the service; `textField` and `sourceField` (dotted paths allowed) say where the passage and its origin are in each hit; `filter` is sent with every query in the provider's own syntax (use it to confine a collection to a department).
+- **Who may ask.** `allow` lists the people or tokens that may query it: `*`, an exact name, or a prefix ending in `*`. It is matched against whoever started the run (`studio:<user>` in the desktop app, the token id for API starts, `local` for the CLI); an empty list allows nobody, and a refused request never reaches the service. This is access per collection; permissions per document are not synchronised.
+- **Authentication.** `connection` uses a named OAuth connection (see OAuth connections; its `allowedHosts` must include the service), or `apiKeyEnv` reads the key from an environment variable (`Authorization: Bearer` by default; `api-key` for Qdrant; `apiKeyHeader` overrides). Keys never live in the file.
+- **Qdrant needs `embeddings`:** the question is turned into a vector by any OpenAI-compatible embeddings endpoint (`POST {model, input}`) before searching. It must be the model the documents were indexed with, or the vectors are not comparable; if the model changes, the collection has to be re-indexed with the service's own tools.
+- Calls use the same protections as the HTTP node (no redirects, private and loopback addresses refused unless the collection sets `allowPrivateNetwork`), a 20-second timeout and a 4 MiB answer limit. In `loors-cli test` such a node is answered by a fixture (`output` becomes `{{rag_context}}`).
+
+Not covered: indexing documents into the service (use its own tooling), per-document permissions, pgvector, and the PII filter on retrieved passages.
