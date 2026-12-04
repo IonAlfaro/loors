@@ -2321,22 +2321,6 @@ async fn run_node(
                 }
             };
 
-            let request_id = crate::headless::generate_random_token();
-            let (tx, mut rx) = oneshot::channel::<HumanDecision>();
-            if let Ok(mut slot) = gate_slot.lock() {
-                if slot.is_some() {
-                    return NodeStepOutcome::Finish(RunOutcomeKind::Failed, "Another Human Gate is already pending".into());
-                }
-                *slot = Some((request_id.clone(), tx));
-            }
-
-            emit(EngineEvent::NodeStatus {
-                run_id: run_id.to_string(),
-                node_id: node.id.clone(),
-                status: NodeStatusKind::Paused,
-                iteration: iter,
-                message: Some(prompt_msg.clone()),
-            });
             let telegram_cfg = super::gate_channels::TelegramGateConfig::from_values(
                 &expand_env_vars(&config_str(node, "telegramBotToken", "")),
                 &expand_env_vars(&config_str(node, "telegramChatId", "")),
@@ -2354,6 +2338,67 @@ async fn run_node(
             if email_cfg.is_some() {
                 external_channels.push("email".to_string());
             }
+            // The gate is stored before anybody is told about it. After a restart the same node of
+            // the same run finds its gate again: same request id, same absolute deadline, and the
+            // decision if one was made while the process was down.
+            let now_ms = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+            let fresh_request_id = crate::headless::generate_random_token();
+            let stored_gate = crate::runstore::gate_open(&crate::runstore::NewGate {
+                request_id: fresh_request_id.clone(),
+                run_id: run_id.to_string(),
+                node_id: node.id.clone(),
+                node_title: node.data.title.clone(),
+                iteration: iter,
+                message: prompt_msg.clone(),
+                preview: preview_content.clone(),
+                channels: external_channels.clone(),
+                timeout_ms: (timeout_mins > 0).then(|| timeout_mins.saturating_mul(60_000)),
+            })
+            .and_then(|res| match res {
+                Ok(gate) => Some(gate),
+                Err(err) => {
+                    eprintln!("Human Gate could not be stored durably: {err}");
+                    None
+                }
+            });
+            let request_id = stored_gate.as_ref().map(|g| g.request_id.clone()).unwrap_or(fresh_request_id);
+            let deadline_ms: Option<u64> = match &stored_gate {
+                Some(gate) => gate.deadline_ms,
+                None => (timeout_mins > 0).then(|| now_ms().saturating_add(timeout_mins.saturating_mul(60_000))),
+            };
+            // Waiting itself uses the runtime clock; only the stored deadline is wall-clock time.
+            let wait_deadline = deadline_ms.map(|d| {
+                tokio::time::Instant::now() + std::time::Duration::from_millis(d.saturating_sub(now_ms()))
+            });
+            let predecided: Option<HumanDecision> = stored_gate
+                .as_ref()
+                .filter(|g| g.status == "decided")
+                .and_then(|g| {
+                    Some(HumanDecision {
+                        request_id: g.request_id.clone(),
+                        approved: g.approved?,
+                        feedback: g.feedback.clone(),
+                        channel: g.channel.clone(),
+                        decided_by: g.decided_by.clone(),
+                    })
+                });
+            let (tx, mut rx) = oneshot::channel::<HumanDecision>();
+            if predecided.is_none() {
+                if let Ok(mut slot) = gate_slot.lock() {
+                    if slot.is_some() {
+                        return NodeStepOutcome::Finish(RunOutcomeKind::Failed, "Another Human Gate is already pending".into());
+                    }
+                    *slot = Some((request_id.clone(), tx));
+                }
+            }
+
+            emit(EngineEvent::NodeStatus {
+                run_id: run_id.to_string(),
+                node_id: node.id.clone(),
+                status: NodeStatusKind::Paused,
+                iteration: iter,
+                message: Some(prompt_msg.clone()),
+            });
             // Variables for the nodes that follow ({{gate_code}}, {{gate_decided_by}}...): a
             // database node can log what was sent, to whom, with which code and the outcome.
             ctx.last_gate_code = super::gate_channels::short_code(&request_id);
@@ -2375,6 +2420,7 @@ async fn run_node(
             ctx.last_gate_channel.clear();
             ctx.last_gate_decided_by.clear();
             ctx.last_gate_feedback.clear();
+            if predecided.is_none() {
             emit(EngineEvent::HumanGateWaiting {
                 request_id: request_id.clone(),
                 run_id: run_id.to_string(),
@@ -2385,12 +2431,13 @@ async fn run_node(
                 git_diff: preview_content.clone(),
                 external_channels,
             });
+            }
             log(
                 iter,
                 LogStreamKind::System,
                 format!("Human Gate en pausa: {prompt_msg}"),
             );
-            if let Some(cfg) = email_cfg {
+            if let Some(cfg) = email_cfg.filter(|_| predecided.is_none()) {
                 match super::gate_channels::notify_email(
                     &cfg,
                     gate_slot.clone(),
@@ -2414,7 +2461,7 @@ async fn run_node(
                     ),
                 }
             }
-            if let Some(cfg) = telegram_cfg {
+            if let Some(cfg) = telegram_cfg.filter(|_| predecided.is_none()) {
                 match super::gate_channels::notify_telegram(
                     &cfg,
                     gate_slot.clone(),
@@ -2439,9 +2486,10 @@ async fn run_node(
                 }
             }
 
-            let response = if timeout_mins > 0 {
-                let deadline = tokio::time::Instant::now()
-                    + std::time::Duration::from_secs(timeout_mins.saturating_mul(60));
+            let response = if let Some(decision) = predecided.clone() {
+                Ok(Ok(decision))
+            } else {
+                let mut ticks: u32 = 0;
                 loop {
                     tokio::select! {
                         res = &mut rx => break Ok(res),
@@ -2449,19 +2497,24 @@ async fn run_node(
                             if cancel.load(Ordering::SeqCst) {
                                 break Err("cancelled");
                             }
-                            if tokio::time::Instant::now() >= deadline {
+                            if wait_deadline.is_some_and(|d| tokio::time::Instant::now() >= d) {
                                 break Err("expired");
                             }
-                        }
-                    }
-                }
-            } else {
-                loop {
-                    tokio::select! {
-                        res = &mut rx => break Ok(res),
-                        _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {
-                            if cancel.load(Ordering::SeqCst) {
-                                break Err("cancelled");
+                            // An answer can also arrive through the history (another process, or the
+                            // API while this run was not the one holding the gate).
+                            ticks = ticks.wrapping_add(1);
+                            if ticks % 8 == 0 {
+                                if let Some(Ok(Some(gate))) = crate::runstore::with_current(|store| store.get_gate(&request_id)) {
+                                    if let (true, Some(approved)) = (gate.status == "decided", gate.approved) {
+                                        break Ok(Ok(HumanDecision {
+                                            request_id: gate.request_id.clone(),
+                                            approved,
+                                            feedback: gate.feedback.clone(),
+                                            channel: gate.channel.clone(),
+                                            decided_by: gate.decided_by.clone(),
+                                        }));
+                                    }
+                                }
                             }
                         }
                     }
@@ -2470,10 +2523,12 @@ async fn run_node(
             if let Ok(mut slot) = gate_slot.lock() {
                 if slot.as_ref().map(|(id, _)| id.as_str()) == Some(request_id.as_str()) { slot.take(); }
             }
-            emit(EngineEvent::HumanGateResolved {
-                request_id: request_id.clone(),
-                run_id: run_id.to_string(),
-            });
+            if predecided.is_none() {
+                emit(EngineEvent::HumanGateResolved {
+                    request_id: request_id.clone(),
+                    run_id: run_id.to_string(),
+                });
+            }
             let audit = |outcome: &str, d: Option<&HumanDecision>| {
                 super::gate_audit::record(&super::gate_audit::GateAuditEntry {
                     run_id,
@@ -2495,6 +2550,10 @@ async fn run_node(
                 Ok(Ok(d)) if d.approved => "approved".to_string(),
                 Ok(Ok(_)) => "rejected".to_string(),
             };
+            if let Ok(Ok(d)) = &response {
+                crate::runstore::gate_decide(&request_id, d.approved, d.feedback.as_deref(), d.channel.as_deref(), d.decided_by.as_deref());
+            }
+            crate::runstore::gate_close(&request_id, &ctx.last_gate_outcome);
             if let Ok(Ok(d)) = &response {
                 ctx.last_gate_channel = d.channel.clone().unwrap_or_default();
                 ctx.last_gate_decided_by = d.decided_by.clone().unwrap_or_default();

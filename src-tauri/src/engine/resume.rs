@@ -461,4 +461,90 @@ mod tests {
         let kinds: Vec<String> = store.run_events("run-resume", 0, 100).unwrap().iter().map(|e| e["kind"].as_str().unwrap().to_string()).collect();
         assert!(kinds.contains(&"run_started".to_string()) && kinds.contains(&"run_resumed".to_string()), "{kinds:?}");
     }
+
+    fn new_gate(run_id: &str, request_id: &str) -> crate::runstore::NewGate {
+        crate::runstore::NewGate {
+            request_id: request_id.into(),
+            run_id: run_id.into(),
+            node_id: "next".into(),
+            node_title: "Gate".into(),
+            iteration: 0,
+            message: "Approve?".into(),
+            preview: String::new(),
+            channels: vec![],
+            timeout_ms: Some(600_000),
+        }
+    }
+
+    async fn wait_for_status(store: &RunStore, run_id: &str, status: &str) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            store.flush();
+            if store.get_run(run_id).unwrap().unwrap().status == status {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the run did not reach {status}: {:?}", store.get_run(run_id));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_gate_answered_while_the_process_was_down_is_applied_without_asking_again() {
+        let (_db, store) = store();
+        let ws = tempfile::tempdir().unwrap();
+        store_interrupted(&store, "run-decided", &graph("human_gate", ws.path()), None);
+        store.open_gate(&new_gate("run-decided", "req-1")).unwrap();
+        assert!(store.decide_gate("req-1", true, Some("looks fine"), Some("api"), Some("ana")).unwrap());
+
+        let engine = EngineManager::default();
+        let events: Arc<Mutex<Vec<EngineEvent>>> = Arc::default();
+        let sink: ResumeSink = {
+            let events = events.clone();
+            Arc::new(move |_tab, ev| events.lock().unwrap().push(ev))
+        };
+        let reports = crate::runstore::with_store(store.clone(), async {
+            resume_interrupted(&engine, RuntimeBackendKind::Cpu, ResumePolicy::Safe, &sink)
+        })
+        .await;
+        assert_eq!(reports, [ResumeReport::Started { run_id: "run-decided".into() }]);
+        wait_for_status(&store, "run-decided", "completed").await;
+
+        assert!(
+            !events.lock().unwrap().iter().any(|e| matches!(e, EngineEvent::HumanGateWaiting { .. })),
+            "an answered gate must not ask again"
+        );
+        let gate = store.get_gate("req-1").unwrap().unwrap();
+        assert_eq!((gate.status.as_str(), gate.outcome.as_deref(), gate.decided_by.as_deref()), ("closed", Some("approved"), Some("ana")));
+    }
+
+    #[tokio::test]
+    async fn a_pending_gate_keeps_its_request_id_and_deadline_after_a_restart() {
+        let (_db, store) = store();
+        let ws = tempfile::tempdir().unwrap();
+        store_interrupted(&store, "run-pending", &graph("human_gate", ws.path()), None);
+        let before = store.open_gate(&new_gate("run-pending", "req-old")).unwrap();
+
+        let engine = EngineManager::default();
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sink: ResumeSink = {
+            let (engine, asked) = (engine.clone(), asked.clone());
+            Arc::new(move |tab, ev| {
+                if let EngineEvent::HumanGateWaiting { request_id, .. } = &ev {
+                    asked.lock().unwrap().push(request_id.clone());
+                    let decision = HumanDecision { request_id: request_id.clone(), approved: false, feedback: Some("no".into()), ..Default::default() };
+                    let _ = engine.resolve_human_gate_for(Some(tab), decision);
+                }
+            })
+        };
+        crate::runstore::with_store(store.clone(), async {
+            resume_interrupted(&engine, RuntimeBackendKind::Cpu, ResumePolicy::Safe, &sink)
+        })
+        .await;
+        wait_for_status(&store, "run-pending", "completed").await;
+
+        assert_eq!(*asked.lock().unwrap(), ["req-old"], "the earlier notification's code must stay valid");
+        let after = store.get_gate("req-old").unwrap().unwrap();
+        assert_eq!(after.deadline_ms, before.deadline_ms, "the deadline is absolute, a restart does not extend it");
+        assert_eq!((after.status.as_str(), after.outcome.as_deref(), after.approved), ("closed", Some("rejected"), Some(false)));
+    }
 }
