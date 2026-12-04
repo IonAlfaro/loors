@@ -51,6 +51,16 @@ interface SettingsModalProps {
   onNotice: (msg: string) => void;
 }
 
+interface NotificationPrefs {
+  enabled: boolean;
+  onlyWhenUnfocused: boolean;
+  gates: boolean;
+  agentRequests: boolean;
+  runs: boolean;
+  agentTurns: boolean;
+  language: string;
+}
+
 export function SettingsModal({
   open,
   initialTab = "general",
@@ -67,6 +77,19 @@ export function SettingsModal({
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [shell, setShell] = useState<ShellIsolationState | null>(null);
   const [transferBusy, setTransferBusy] = useState(false);
+  const [notif, setNotif] = useState<NotificationPrefs | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    invoke<NotificationPrefs>("get_notification_prefs").then(setNotif).catch(() => setNotif(null));
+  }, [open]);
+
+  const updateNotif = (patch: Partial<NotificationPrefs>) => {
+    if (!notif) return;
+    const next = { ...notif, ...patch, language: locale };
+    setNotif(next);
+    invoke("set_notification_prefs", { prefs: next }).catch((err) => onNotice?.(String(err)));
+  };
 
   useEffect(() => {
     if (open) {
@@ -330,6 +353,32 @@ export function SettingsModal({
                       onChange={(event) => setAutoSaveHarnesses(event.target.checked)} />
                   </label>
                 </div>
+
+                {notif && (
+                  <div className="settings-group">
+                    <div className="settings-group-title settings-section-label">
+                      {locale === "es" ? "Notificaciones del sistema" : "System notifications"}
+                    </div>
+                    {([
+                      ["enabled", "Show notifications", "Mostrar notificaciones", "Tells you when something needs you while you are in another window.", "Te avisa cuando algo te necesita mientras estás en otra ventana."],
+                      ["onlyWhenUnfocused", "Only when Loors is in the background", "Solo si Loors está en segundo plano", "No interrupts you while you are looking at the app.", "No te interrumpe mientras miras la aplicación."],
+                      ["gates", "Human gates", "Decisiones humanas", "A gate is waiting or has escalated.", "Una gate espera o se ha escalado."],
+                      ["agentRequests", "Agent permissions and questions", "Permisos y preguntas del agente", "The agent asks to run a tool or needs an answer.", "El agente pide ejecutar una herramienta o necesita una respuesta."],
+                      ["runs", "Run finished or failed", "Ejecución terminada o fallida", "A harness run ends.", "Termina una ejecución de arnés."],
+                      ["agentTurns", "Agent turn finished", "Turno del agente terminado", "Every time the agent finishes answering.", "Cada vez que el agente termina de responder."],
+                    ] as const).map(([key, en, es, descEn, descEs]) => (
+                      <label key={key} className="settings-toggle-row">
+                        <span>
+                          <strong>{locale === "es" ? es : en}</strong>
+                          <small>{locale === "es" ? descEs : descEn}</small>
+                        </span>
+                        <input type="checkbox" role="switch" checked={notif[key]}
+                          disabled={key !== "enabled" && !notif.enabled}
+                          onChange={(event) => updateNotif({ [key]: event.target.checked })} />
+                      </label>
+                    ))}
+                  </div>
+                )}
 
                 <div className="settings-group settings-preference-row">
                   <div id="settings-history-label" className="settings-group-title">
