@@ -502,12 +502,22 @@ async fn spawn_browser_with_profile(
         "about:blank",
     ])
     .stdout(Stdio::null())
-    .stderr(Stdio::null())
+    .stderr(if cfg!(target_os = "linux") { Stdio::piped() } else { Stdio::null() })
     .kill_on_drop(true);
 
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to start browser ({}): {e}", browser_bin.display()))?;
+
+    #[cfg(target_os = "linux")]
+    let stderr = child.stderr.take().map(|mut stream| tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let mut prefix = Vec::new();
+        let _ = (&mut stream).take(8192).read_to_end(&mut prefix).await;
+        // Continue draining while Chrome runs so a full pipe cannot block it.
+        let _ = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await;
+        prefix
+    }));
 
     let (target_id, ws_url) = match wait_for_page_target_checked(port, Some(&mut child)).await {
         Ok(res) => res,
@@ -515,6 +525,14 @@ async fn spawn_browser_with_profile(
             let _ = child.kill().await;
             if !persistent_profile {
                 let _ = fs::remove_dir_all(&profile_dir);
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(stderr) = stderr {
+                if let Ok(Ok(output)) = tokio::time::timeout(std::time::Duration::from_millis(250), stderr).await {
+                    if let Some(hint) = linux_browser_dependency_hint(&String::from_utf8_lossy(&output)) {
+                        return Err(format!("{err} {hint}"));
+                    }
+                }
             }
             return Err(err);
         }
@@ -538,6 +556,37 @@ async fn spawn_browser_with_profile(
         session_tabs: HashMap::new(),
         session_active_tab: HashMap::new(),
     })
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_browser_dependency_hint(stderr: &str) -> Option<String> {
+    let library = stderr.lines().find_map(|line| {
+        let (_, diagnostic) = line.split_once("error while loading shared libraries: ")?;
+        let (library, _) = diagnostic.split_once(": cannot open shared object file")?;
+        (!library.is_empty() && library.len() <= 128
+            && library.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._+-".contains(&byte)))
+            .then_some(library)
+    })?;
+    let package = match library {
+        "libasound.so.2" => "libasound2t64 (libasound2 on older Ubuntu/Debian)",
+        "libnspr4.so" => "libnspr4",
+        "libnss3.so" | "libnssutil3.so" => "libnss3",
+        _ => return Some(format!("Missing shared library {library}. Install the package that provides it, or use the Loors distribution package.")),
+    };
+    Some(format!("Missing shared library {library}. On Ubuntu/Debian, install {package} and retry. The Loors .deb declares this dependency."))
+}
+
+#[cfg(test)]
+#[test]
+fn linux_browser_dependency_hint_maps_loader_errors() {
+    let diagnostic = |library| format!(
+        "chrome: error while loading shared libraries: {library}: cannot open shared object file: No such file or directory"
+    );
+    assert!(linux_browser_dependency_hint(&diagnostic("libasound.so.2")).unwrap().contains("libasound2t64"));
+    assert!(linux_browser_dependency_hint(&diagnostic("libnssutil3.so")).unwrap().contains("libnss3"));
+    assert!(linux_browser_dependency_hint(&diagnostic("libother.so")).unwrap().contains("libother.so"));
+    assert!(linux_browser_dependency_hint("No usable sandbox").is_none());
+    assert!(linux_browser_dependency_hint(&diagnostic("/private/file")).is_none());
 }
 
 async fn start_persistent_browser(width: u32, height: u32) -> Result<PersistentBrowser, String> {
