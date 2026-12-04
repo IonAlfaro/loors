@@ -68,11 +68,12 @@ export function DownloadsDock({ onNotice }: DownloadsDockProps) {
   const activeModelPath = useGraphStore((s) => s.activeModelPath);
   const setActiveModelPath = useGraphStore((s) => s.setActiveModelPath);
 
+  // Active first, then finished. Within each group keep the start order: sorting by the last
+  // update would reshuffle the rows on every progress event and make them flicker.
   const items = Object.values(modelDownloads).sort((a, b) => {
     const aActive = isDownloadInFlight(a.stage) ? 0 : 1;
     const bActive = isDownloadInFlight(b.stage) ? 0 : 1;
-    if (aActive !== bActive) return aActive - bActive;
-    return b.updatedAt - a.updatedAt;
+    return aActive - bActive;
   });
 
   if (items.length === 0) return null;
