@@ -230,8 +230,13 @@ export interface ModelDownloadEvent {
   percent: number | null;
   speed_bps?: number | null;
   saved_path?: string | null;
-  stage: "starting" | "downloading" | "done" | "error" | "cancelled" | string;
+  stage: "starting" | "downloading" | "paused" | "done" | "error" | "cancelled" | string;
   message: string;
+}
+
+/** A download that still owns its partial file and can be paused, resumed or cancelled. */
+export function isDownloadInFlight(stage: string): boolean {
+  return stage === "starting" || stage === "downloading" || stage === "paused";
 }
 
 export interface ModelDownloadItem extends ModelDownloadEvent {
