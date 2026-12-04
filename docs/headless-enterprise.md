@@ -584,6 +584,7 @@ A language model can read a document wrongly and sound sure, so what must be rig
 |---|---|
 | `required` | the field is present and not empty |
 | `spanish_id`, `nif`, `nie`, `cif` | the control letter or digit is right (`spanish_id` accepts any of the three) |
+| `ssn`, `ein`, `us_routing`, `us_zip`, `us_phone`, `us_state` | US Social Security Number, EIN, ABA routing number (checksum), ZIP/ZIP+4, North American phone, USPS state code |
 | `iban` | 15–34 characters and the mod-97 check |
 | `luhn` | card-style digits (8 or more) pass Luhn |
 | `date` | a real calendar date in `format` `iso` (default), `dmy` or `mdy`; optional `min`/`max` as `YYYY-MM-DD` |
