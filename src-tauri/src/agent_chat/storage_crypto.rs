@@ -390,6 +390,27 @@ mod anchor_tests {
     }
 }
 
+/// Every anchor the tests write lives in the real Credential Manager, which has a
+/// quota; tests remove the ones under their temp directory when they finish.
+#[cfg(all(windows, test))]
+fn test_anchor_registry() -> &'static std::sync::Mutex<Vec<std::path::PathBuf>> {
+    static REGISTRY: std::sync::OnceLock<std::sync::Mutex<Vec<std::path::PathBuf>>> = std::sync::OnceLock::new();
+    REGISTRY.get_or_init(Default::default)
+}
+
+#[cfg(all(windows, test))]
+pub(super) fn forget_test_anchors_under(root: &std::path::Path) {
+    let mut registry = test_anchor_registry().lock().unwrap();
+    registry.retain(|path| {
+        if path.starts_with(root) {
+            let _ = crate::native_credentials::windows::remove(&windows_anchor_target(path));
+            false
+        } else {
+            true
+        }
+    });
+}
+
 #[cfg(windows)]
 fn windows_anchor_target(path: &std::path::Path) -> String {
     format!("Loors/session-revisions/v1/{}", anchor_account(path))
@@ -406,6 +427,8 @@ pub(super) fn write_anchor(path: &std::path::Path, anchor: &RevisionAnchor) -> R
     if let Some(previous) = read_anchor(path)? {
         previous.validate_successor(anchor)?;
     }
+    #[cfg(test)]
+    test_anchor_registry().lock().unwrap().push(path.to_path_buf());
     crate::native_credentials::windows::write(&windows_anchor_target(path), &anchor.encode())?;
     if read_anchor(path)?.as_ref() != Some(anchor) {
         return Err("Cannot verify native session revision anchor".into());
