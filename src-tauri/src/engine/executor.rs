@@ -5364,6 +5364,10 @@ fn config_str_list(node: &GraphNode, key: &str) -> Vec<String> {
 }
 
 pub async fn capture_git_diff(workspace: &str) -> String {
+    // Outside a repository git prints its usage text; that is noise, not a diff.
+    if run_git(workspace, &["rev-parse", "--is-inside-work-tree"]).await.trim() != "true" {
+        return String::new();
+    }
     let diff = run_git(workspace, &["diff", "--no-color"]).await;
     if diff.trim().is_empty() {
         run_git(workspace, &["status", "--short"]).await

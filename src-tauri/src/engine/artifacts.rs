@@ -25,7 +25,7 @@ pub fn base() -> PathBuf {
 }
 
 fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 fn dir_for(base: &Path, run_id: &str) -> Option<PathBuf> {
@@ -170,5 +170,14 @@ mod tests {
         // Files that were already there before the run started are not claimed by it.
         let later = SystemTime::now() + Duration::from_secs(3600);
         assert!(collect(base, "run-3", ws.path().to_str().unwrap(), &patterns, later).unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn the_ids_the_engine_really_generates_are_accepted() {
+        // "run-" + 13 digits + "-" + 64 hex characters = 82 characters.
+        let id = format!("run-1796413271370-{}", "ab".repeat(32));
+        assert_eq!(id.len(), 82);
+        assert!(valid_id(&id));
+        assert!(!valid_id(&"a".repeat(129)));
     }
 }

@@ -102,6 +102,8 @@ fn stage_table(
     let parent = path
         .parent()
         .ok_or("La ruta necesita un directorio padre.")?;
+    std::fs::create_dir_all(parent)
+        .map_err(|error| format!("No se pudo crear la carpeta de destino: {error}"))?;
     let mut staged = tempfile::NamedTempFile::new_in(parent)
         .map_err(|error| format!("No se pudo preparar el archivo: {error}"))?;
     match format {
