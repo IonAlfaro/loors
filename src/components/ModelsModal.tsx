@@ -14,6 +14,8 @@ import {
   HardDrive,
   Heart,
   KeyRound,
+  Pause,
+  Play,
   Plus,
   RefreshCw,
   Save,
@@ -28,6 +30,7 @@ import { useGraphStore } from "../store/useGraphStore";
 import { useI18n } from "../i18n";
 import {
   detectModelModalities,
+  isDownloadInFlight,
   parseGgufMetadata,
   type CloudProviderConfig,
   type DxgiMemoryBudget,
@@ -305,6 +308,8 @@ export function ModelsModal({
   const activeDownloads = useGraphStore((s) => s.modelDownloads);
   const startModelDownload = useGraphStore((s) => s.startModelDownload);
   const cancelModelDownload = useGraphStore((s) => s.cancelModelDownload);
+  const pauseModelDownload = useGraphStore((s) => s.pauseModelDownload);
+  const resumeModelDownload = useGraphStore((s) => s.resumeModelDownload);
 
   const [hubTab, setHubTab] = useState<"local" | "discover" | "cloud">(
     initialTab ?? "local"
@@ -1629,8 +1634,8 @@ export function ModelsModal({
                         const localMatch = findLocalMatch(selectedRepo, f);
                         const dlKey = `${selectedRepo}::${f.filename}`;
                         const dlItem = activeDownloads[dlKey];
-                        const isThisDownloading =
-                          dlItem?.stage === "starting" || dlItem?.stage === "downloading";
+                        const isThisDownloading = dlItem ? isDownloadInFlight(dlItem.stage) : false;
+                        const isThisPaused = dlItem?.stage === "paused";
                         const thisPct = dlItem?.percent;
                         const thisSpeed =
                           dlItem?.speed_bps && dlItem.speed_bps > 0
@@ -1669,7 +1674,9 @@ export function ModelsModal({
                                     </div>
                                     <span className="tabular-nums">
                                       {thisPct != null ? `${thisPct.toFixed(1)}%` : "…"}
-                                      {thisSpeed ? ` · ${thisSpeed}` : ""}
+                                      {isThisPaused
+                                        ? ` · ${locale === "es" ? "En pausa" : "Paused"}`
+                                        : thisSpeed ? ` · ${thisSpeed}` : ""}
                                     </span>
                                   </div>
                                 )}
@@ -1704,19 +1711,43 @@ export function ModelsModal({
                                   </span>
                                 </button>
                               ) : isThisDownloading ? (
-                                <button
-                                  type="button"
-                                  className="btn-secondary"
-                                  title={locale === "es" ? "Cancelar descarga" : "Cancel download"}
-                                  onClick={() =>
-                                    void cancelModelDownload(selectedRepo, f.filename)
-                                  }
-                                >
-                                  <X size={14} />
-                                  <span>
-                                    {locale === "es" ? "Cancelar" : "Cancel"}
-                                  </span>
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    title={
+                                      isThisPaused
+                                        ? locale === "es" ? "Reanudar descarga" : "Resume download"
+                                        : locale === "es" ? "Pausar descarga" : "Pause download"
+                                    }
+                                    onClick={() =>
+                                      void (isThisPaused ? resumeModelDownload : pauseModelDownload)(
+                                        selectedRepo,
+                                        f.filename
+                                      )
+                                    }
+                                  >
+                                    {isThisPaused ? <Play size={14} /> : <Pause size={14} />}
+                                    <span>
+                                      {isThisPaused
+                                        ? locale === "es" ? "Reanudar" : "Resume"
+                                        : locale === "es" ? "Pausar" : "Pause"}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    title={locale === "es" ? "Cancelar descarga" : "Cancel download"}
+                                    onClick={() =>
+                                      void cancelModelDownload(selectedRepo, f.filename)
+                                    }
+                                  >
+                                    <X size={14} />
+                                    <span>
+                                      {locale === "es" ? "Cancelar" : "Cancel"}
+                                    </span>
+                                  </button>
+                                </>
                               ) : (
                                 <button
                                   type="button"

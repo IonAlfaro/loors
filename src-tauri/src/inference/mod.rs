@@ -550,7 +550,7 @@ pub fn save_model_profile_to(
 ) -> Result<(), String> {
     let key = model_key(model_path);
     if key.is_empty() {
-        return Err("Ruta de modelo vacía al guardar perfil.".to_string());
+        return Err("Empty model path when saving profile.".to_string());
     }
     if !cloud::is_cloud_model(model_path) {
         llama_cpp::validated_extra_args(&profile.extra_args)?;
@@ -900,6 +900,7 @@ pub fn estimate_cost_microusd(model_id: &str, prompt_tokens: u64, completion_tok
 pub(crate) fn record_inference_usage(model_id: &str, prompt_tokens: u64, completion_tokens: u64) {
     use std::sync::atomic::Ordering;
     let cost = estimate_cost_microusd(model_id, prompt_tokens, completion_tokens);
+    crate::runstore::record_usage(model_id, prompt_tokens, completion_tokens, cost);
     INFERENCE_CALLS_TOTAL.fetch_add(1, Ordering::Relaxed);
     INFERENCE_PROMPT_TOKENS_TOTAL.fetch_add(prompt_tokens, Ordering::Relaxed);
     INFERENCE_COMPLETION_TOKENS_TOTAL.fetch_add(completion_tokens, Ordering::Relaxed);

@@ -38,7 +38,7 @@ pub(super) async fn prepare(
         || plan.summary.trim().is_empty()
         || plan.summary.chars().any(char::is_control)
     {
-        return Err("El diagnóstico no produjo un tipo, nombre de rama y resumen válidos.".into());
+        return Err("The diagnosis did not produce a valid type, branch name and summary.".into());
     }
     git(workspace, &["remote", "get-url", "--push", "--", remote]).await?;
     let base = git(workspace, &["rev-parse", "--verify", "HEAD"]).await?;
@@ -67,7 +67,7 @@ pub(super) async fn publish(delivery: &DeliveryBranch) -> Result<String, String>
     let branch = git(workspace, &["symbolic-ref", "--short", "HEAD"]).await?;
     let head = git(workspace, &["rev-parse", "--verify", "HEAD"]).await?;
     if branch != delivery.branch || head != delivery.base {
-        return Err("La rama de entrega o su commit base cambiaron durante la ejecución.".into());
+        return Err("The delivery branch or its base commit changed during the run.".into());
     }
 
     git(workspace, &["add", "--all"]).await?;
@@ -109,13 +109,13 @@ async fn git(workspace: &Path, args: &[&str]) -> Result<String, String> {
     command.creation_flags(0x0800_0000);
     let output = tokio::time::timeout(Duration::from_secs(120), command.output())
         .await
-        .map_err(|_| format!("git {action} agotó su tiempo de espera."))?
+        .map_err(|_| format!("git {action} timed out."))?
         .map_err(|err| format!("No se pudo ejecutar git {action}: {err}"))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     } else {
         Err(format!(
-            "git {action} falló ({}): {}",
+            "git {action} failed ({}): {}",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
         ))

@@ -123,6 +123,18 @@ export type EngineEvent =
       iteration: number;
       message: string;
       git_diff: string;
+      form_schema?: Record<string, unknown> | null;
+      form_initial?: Record<string, unknown> | null;
+      four_eyes?: boolean;
+    }
+  | {
+      type: "human_gate_sla";
+      request_id: string;
+      run_id: string;
+      node_id: string;
+      node_title: string;
+      stage: "reminder" | "escalated";
+      message: string;
     }
   | {
       type: "swarm_agent_status";
@@ -160,6 +172,12 @@ export interface HumanGatePrompt {
   iteration: number;
   message: string;
   gitDiff: string;
+  /** JSON Schema of the form the reviewer must fill in to approve. */
+  formSchema?: Record<string, unknown> | null;
+  formInitial?: Record<string, unknown> | null;
+  fourEyes?: boolean;
+  /** Set once the gate has waited past its service level. */
+  slaStage?: "reminder" | "escalated" | null;
 }
 
 export interface SwarmWorkerSpec {
@@ -212,8 +230,13 @@ export interface ModelDownloadEvent {
   percent: number | null;
   speed_bps?: number | null;
   saved_path?: string | null;
-  stage: "starting" | "downloading" | "done" | "error" | "cancelled" | string;
+  stage: "starting" | "downloading" | "paused" | "done" | "error" | "cancelled" | string;
   message: string;
+}
+
+/** A download that still owns its partial file and can be paused, resumed or cancelled. */
+export function isDownloadInFlight(stage: string): boolean {
+  return stage === "starting" || stage === "downloading" || stage === "paused";
 }
 
 export interface ModelDownloadItem extends ModelDownloadEvent {
@@ -568,6 +591,8 @@ export interface GraphValidationIssue {
   field?:
     | "botToken"
     | "allowedChatId"
+    | "slackAppToken"
+    | "slackAllowedChannels"
     | "webhookToken"
     | "cronExpr"
     | "emailAuthToken"
@@ -1397,7 +1422,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     label: "Base de datos (SQL)",
     category: "Sistema",
     accent: "#a78bfa",
-    description: "Consulta o escribe en SQLite, PostgreSQL, MySQL u Oracle con parámetros seguros ({{db_result}}).",
+    description: "Consulta o escribe en SQLite, PostgreSQL, MySQL, SQL Server u Oracle con parámetros seguros ({{db_result}}).",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [
       { id: "ok", label: "ok", kind: "true" },
@@ -1702,6 +1727,29 @@ export function validateGraphBeforeRun(
             "Introduce una expresión cron UTC de 5 campos (ej. 0 * * * *) o @hourly / @daily."
           ),
           field: "cronExpr",
+        });
+      }
+    } else if (tType === "slack") {
+      if (!String(triggerNode.data.config.slackAppToken ?? "").trim()) {
+        issues.push({
+          nodeId: triggerNode.id,
+          title: triggerNode.data.title,
+          message: L(
+            "Enter the Slack app-level token (xapp-…) or ${SLACK_APP_TOKEN}.",
+            "Introduce el token de aplicación de Slack (xapp-…) o ${SLACK_APP_TOKEN}."
+          ),
+          field: "slackAppToken",
+        });
+      }
+      if (!String(triggerNode.data.config.slackAllowedChannels ?? "").trim() && !String(triggerNode.data.config.slackAllowedUsers ?? "").trim()) {
+        issues.push({
+          nodeId: triggerNode.id,
+          title: triggerNode.data.title,
+          message: L(
+            "Enter at least one allowed Slack channel or user ID.",
+            "Introduce al menos un canal o usuario de Slack permitido."
+          ),
+          field: "slackAllowedChannels",
         });
       }
     } else if (tType === "telegram") {

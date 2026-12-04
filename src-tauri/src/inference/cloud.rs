@@ -57,10 +57,10 @@ pub struct CloudProviderConfig {
     pub kind: String,
     pub base_url: String,
     pub api_key: String,
-    /// Indica si la API key es una referencia a un almacén seguro (env, keyring, etc.)
+    /// Whether the API key is a reference to a secure store (env, keyring, etc.)
     #[serde(default)]
     pub api_key_is_ref: bool,
-    /// Identificador del almacén de credenciales (ej. "env:MY_API_KEY", "keyring:openai")
+    /// Credential store identifier (e.g. "env:MY_API_KEY", "keyring:openai")
     #[serde(default)]
     pub api_key_store: String,
     pub models: Vec<String>,
@@ -998,7 +998,7 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
     ids.sort();
     if ids.is_empty() {
         return Err(format!(
-            "La API de '{}' respondió correctamente pero no devolvió modelos disponibles.",
+            "The '{}' API responded correctly but returned no available models.",
             provider.name
         ));
     }
@@ -1010,14 +1010,14 @@ pub async fn embed_texts_cloud(model_spec: &str, inputs: &[String]) -> Result<Ve
         return Ok(Vec::new());
     }
     let (provider_id, model_id) = parse_cloud_model(model_spec)
-        .ok_or_else(|| format!("Identificador de modelo de embeddings inválido: '{model_spec}'"))?;
+        .ok_or_else(|| format!("Invalid embeddings model identifier: '{model_spec}'"))?;
 
     let providers = load_cloud_providers();
     let provider = providers
         .into_iter()
         .find(|p| p.id == provider_id)
         .ok_or_else(|| {
-            format!("Proveedor '{provider_id}' no encontrado. Configúralo en Modelos -> APIs / Cloud.")
+            format!("Provider '{provider_id}' not found. Configure it in Models -> APIs / Cloud.")
         })?;
 
     if provider.kind == "anthropic" {
@@ -1032,7 +1032,7 @@ pub async fn embed_texts_cloud(model_spec: &str, inputs: &[String]) -> Result<Ve
     let api_key = provider_api_key(&provider).await?;
     let is_local_url = is_loopback_provider(&parsed_base);
     if api_key.is_empty() && !is_local_url {
-        return Err(format!("Falta la API Key para '{}'. Configúrala en Modelos -> APIs / Cloud.", provider.name));
+        return Err(format!("Missing API key for '{}'. Configure it in Models -> APIs / Cloud.", provider.name));
     }
 
     let url = if base_url.ends_with("/embeddings") {
@@ -1060,7 +1060,7 @@ pub async fn embed_texts_cloud(model_spec: &str, inputs: &[String]) -> Result<Ve
             .map_err(|e| format!("Error conectando con embeddings de '{}': {e}", provider.name))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            return Err(format!("Proveedor '{}' devolvió HTTP {status} en /embeddings.", provider.name));
+            return Err(format!("Provider '{}' returned HTTP {status} on /embeddings.", provider.name));
         }
         let val = bounded_provider_json(resp, 32 * 1024 * 1024).await?;
         out.extend(super::embeddings::parse_embedding_response(&val, batch.len())?);
@@ -1069,7 +1069,115 @@ pub async fn embed_texts_cloud(model_spec: &str, inputs: &[String]) -> Result<Ve
     Ok(out)
 }
 
+/// Seconds the provider asked us to wait, carried in the error text as `[retry-after=N]`.
+fn retry_after_note(headers: &reqwest::header::HeaderMap) -> String {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|secs| format!(" [retry-after={secs}]"))
+        .unwrap_or_default()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Failure {
+    /// Rate limited: wait and try the same model again.
+    RateLimited(Option<u64>),
+    /// The provider is failing or unreachable: another model may answer.
+    Unavailable,
+    /// Anything else (bad request, auth, cancel, policy): do not hide it behind another model.
+    Fatal,
+}
+
+fn classify_failure(err: &str) -> Failure {
+    if err == "__CANCELLED__" {
+        return Failure::Fatal;
+    }
+    if err.contains("error 429") {
+        let wait = err
+            .split("[retry-after=")
+            .nth(1)
+            .and_then(|rest| rest.split(']').next())
+            .and_then(|n| n.parse().ok());
+        return Failure::RateLimited(wait);
+    }
+    let server_error = ["error 500", "error 502", "error 503", "error 504", "error 529"].iter().any(|code| err.contains(code));
+    if server_error || err.starts_with("Error conectando") || err.contains("timed out") {
+        return Failure::Unavailable;
+    }
+    Failure::Fatal
+}
+
+/// `LOORS_MODEL_FALLBACKS="cloud::a::big>cloud::b::backup>cloud::c::last;other>..."`: for each
+/// model, the ones to try in order when it is rate limited or down.
+fn fallback_chain(spec: &str, model_path: &str) -> Vec<String> {
+    spec.split(';')
+        .map(|rule| rule.split('>').map(str::trim).filter(|m| !m.is_empty()).collect::<Vec<_>>())
+        .find(|chain| chain.first().is_some_and(|primary| *primary == model_path.trim()))
+        .map(|chain| chain.iter().skip(1).map(|m| m.to_string()).collect())
+        .unwrap_or_default()
+}
+
+const MAX_RATE_LIMIT_RETRIES: u32 = 2;
+const MAX_RATE_LIMIT_WAIT_SECS: u64 = 30;
+
+/// Calls a cloud model. When it is rate limited the call waits (honouring `Retry-After`) and
+/// tries again; when it is down, the models in `LOORS_MODEL_FALLBACKS` are tried in turn.
+/// Nothing is retried once the first token has been delivered, so a caller never sees two answers.
 pub async fn chat_stream_cloud<F>(
+    model_path: &str,
+    request: ChatRequest,
+    cancel: Option<&Arc<AtomicBool>>,
+    mut on_token: F,
+) -> Result<ChatResponse, String>
+where
+    F: FnMut(bool, &str),
+{
+    let fallbacks = fallback_chain(&std::env::var("LOORS_MODEL_FALLBACKS").unwrap_or_default(), model_path);
+    let mut models = vec![model_path.to_string()];
+    models.extend(fallbacks);
+    let mut last_err = String::new();
+    for (position, model) in models.iter().enumerate() {
+        let mut rate_limit_retries = 0;
+        loop {
+            let mut emitted = false;
+            let result = {
+                let mut tracking = |reasoning: bool, tok: &str| {
+                    emitted = true;
+                    on_token(reasoning, tok);
+                };
+                chat_stream_cloud_once(model, request.clone(), cancel, &mut tracking).await
+            };
+            let err = match result {
+                Ok(response) => {
+                    if position > 0 {
+                        eprintln!("Model fallback: '{model_path}' failed, answered by '{model}'.");
+                    }
+                    return Ok(response);
+                }
+                Err(err) => err,
+            };
+            if emitted {
+                return Err(err);
+            }
+            match classify_failure(&err) {
+                Failure::Fatal => return Err(err),
+                Failure::RateLimited(wait) if rate_limit_retries < MAX_RATE_LIMIT_RETRIES => {
+                    rate_limit_retries += 1;
+                    let secs = wait.unwrap_or(1u64 << rate_limit_retries).clamp(1, MAX_RATE_LIMIT_WAIT_SECS);
+                    cloud_wait(tokio::time::sleep(Duration::from_secs(secs)), cancel).await?;
+                }
+                Failure::RateLimited(_) | Failure::Unavailable => {
+                    last_err = err;
+                    break;
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
+async fn chat_stream_cloud_once<F>(
     model_path: &str,
     request: ChatRequest,
     cancel: Option<&Arc<AtomicBool>>,
@@ -1079,7 +1187,7 @@ where
     F: FnMut(bool, &str),
 {
     let (provider_id, model_id) = parse_cloud_model(model_path)
-        .ok_or_else(|| format!("Identificador de modelo cloud inválido: '{model_path}'"))?;
+        .ok_or_else(|| format!("Invalid cloud model identifier: '{model_path}'"))?;
 
     let providers = load_cloud_providers();
     let provider = providers
@@ -1087,7 +1195,7 @@ where
         .find(|p| p.id == provider_id)
         .ok_or_else(|| {
             format!(
-                "Proveedor '{provider_id}' no encontrado. Configúralo en Modelos -> APIs / Cloud."
+                "Provider '{provider_id}' not found. Configure it in Models -> APIs / Cloud."
             )
         })?;
 
@@ -1104,19 +1212,80 @@ where
     let is_local_url = is_loopback_provider(&parsed_base);
     if api_key.is_empty() && !is_local_url {
         return Err(format!(
-            "Falta la API Key para '{}'. Configúrala en Modelos -> APIs / Cloud.",
+            "Missing API key for '{}'. Configure it in Models -> APIs / Cloud.",
             provider.name
         ));
     }
 
     let offered = request.tools.clone();
-    let response = if provider.kind == "anthropic" {
-        stream_anthropic(&base_url, &api_key, &model_id, request, cancel, on_token).await?
-    } else {
-        stream_openai_compat(&base_url, &api_key, &model_id, request, cancel, on_token).await?
+    let mut request = request;
+    let policy = crate::pii::PiiPolicy::from_env();
+    let mut pii_map = crate::pii::TokenMap::default();
+    let protect = policy.applies_to(&provider.id, is_local_url);
+    if protect {
+        apply_pii_policy(&policy, &provider.name, &mut request.messages, &mut pii_map)?;
+    }
+
+    let mut on_token = on_token;
+    let mut restorers = [crate::pii::StreamRestorer::default(), crate::pii::StreamRestorer::default()];
+    let mut response = {
+        let mut restoring = |reasoning: bool, tok: &str| {
+            if pii_map.is_empty() {
+                on_token(reasoning, tok);
+            } else {
+                let text = restorers[usize::from(reasoning)].push(&pii_map, tok);
+                if !text.is_empty() {
+                    on_token(reasoning, &text);
+                }
+            }
+        };
+        if provider.kind == "anthropic" {
+            stream_anthropic(&base_url, &api_key, &model_id, request, cancel, &mut restoring).await?
+        } else {
+            stream_openai_compat(&base_url, &api_key, &model_id, request, cancel, &mut restoring).await?
+        }
     };
+    if !pii_map.is_empty() {
+        for (idx, restorer) in restorers.iter_mut().enumerate() {
+            let rest = restorer.finish(&pii_map);
+            if !rest.is_empty() {
+                on_token(idx == 1, &rest);
+            }
+        }
+        response.content = pii_map.restore(&response.content);
+        for call in &mut response.tool_calls {
+            call.function.arguments = pii_map.restore(&call.function.arguments);
+        }
+    }
     super::validate_response_tools(&response.tool_calls, &offered)?;
     Ok(response)
+}
+
+/// Applies the personal-data policy to what is about to leave for a cloud provider.
+fn apply_pii_policy(
+    policy: &crate::pii::PiiPolicy,
+    provider_name: &str,
+    messages: &mut [ChatMessage],
+    map: &mut crate::pii::TokenMap,
+) -> Result<(), String> {
+    use crate::pii::Mode;
+    for message in messages.iter_mut() {
+        let Some(content) = message.content.as_mut() else { continue };
+        match policy.mode {
+            Mode::Off => {}
+            Mode::Block => {
+                if let Some(finding) = crate::pii::detect(content, policy.categories()).first() {
+                    return Err(format!(
+                        "Blocked: the request contains personal data ({}) and the policy does not allow sending it to '{provider_name}'.",
+                        finding.category.name()
+                    ));
+                }
+            }
+            Mode::Mask => *content = crate::pii::redact(content, policy.categories(), None).0,
+            Mode::Tokenize => *content = crate::pii::redact(content, policy.categories(), Some(map)).0,
+        }
+    }
+    Ok(())
 }
 
 async fn stream_openai_compat<F>(
@@ -1200,7 +1369,7 @@ where
 
     if !resp.status().is_success() {
         let status = resp.status();
-        return Err(format!("API error {status} ({model_id})"));
+        return Err(format!("API error {status} ({model_id}){}", retry_after_note(resp.headers())));
     }
 
     let mut stream = resp.bytes_stream();
@@ -1541,7 +1710,7 @@ where
 
     if !resp.status().is_success() {
         let status = resp.status();
-        return Err(format!("Anthropic API error {status} ({model_id})"));
+        return Err(format!("Anthropic API error {status} ({model_id}){}", retry_after_note(resp.headers())));
     }
 
     let mut stream = resp.bytes_stream();
@@ -2181,5 +2350,65 @@ mod provider_file_security_tests {
         let result = tokio::time::timeout(Duration::from_secs(2),
             cloud_wait(std::future::pending::<()>(), Some(&flag))).await.unwrap();
         assert_eq!(result.unwrap_err(), "__CANCELLED__");
+    }
+}
+
+#[cfg(test)]
+mod pii_policy_tests {
+    use super::*;
+    use crate::pii::{PiiPolicy, TokenMap};
+
+    fn msg(text: &str) -> ChatMessage {
+        ChatMessage { role: "user".into(), content: Some(text.into()), tool_calls: None, tool_call_id: None, image_paths: vec![] }
+    }
+
+    #[test]
+    fn tokenize_replaces_and_restores_and_block_refuses() {
+        let text = "Escribe a ana@example.com sobre ES91 2100 0418 4502 0005 1332";
+        let policy = PiiPolicy::parse("tokenize", "", "").unwrap();
+        let mut messages = vec![msg(text)];
+        let mut map = TokenMap::default();
+        apply_pii_policy(&policy, "p", &mut messages, &mut map).unwrap();
+        let sent = messages[0].content.clone().unwrap();
+        assert!(!sent.contains("ana@example.com") && !sent.contains("2100"));
+        assert_eq!(map.restore(&sent), text);
+
+        let block = PiiPolicy::parse("block", "", "").unwrap();
+        let err = apply_pii_policy(&block, "p", &mut [msg(text)], &mut TokenMap::default()).unwrap_err();
+        assert!(err.contains("personal data"));
+        assert!(apply_pii_policy(&block, "p", &mut [msg("hola")], &mut TokenMap::default()).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+
+    #[test]
+    fn failures_are_told_apart() {
+        assert_eq!(classify_failure("API error 429 Too Many Requests (m) [retry-after=7]"), Failure::RateLimited(Some(7)));
+        assert_eq!(classify_failure("Anthropic API error 429 Too Many Requests (m)"), Failure::RateLimited(None));
+        assert_eq!(classify_failure("API error 503 Service Unavailable (m)"), Failure::Unavailable);
+        assert_eq!(classify_failure("Error conectando con API (http://x): timeout"), Failure::Unavailable);
+        assert_eq!(classify_failure("API error 401 Unauthorized (m)"), Failure::Fatal);
+        assert_eq!(classify_failure("API error 400 Bad Request (m)"), Failure::Fatal);
+        assert_eq!(classify_failure("__CANCELLED__"), Failure::Fatal);
+    }
+
+    #[test]
+    fn the_fallback_chain_belongs_to_one_model() {
+        let spec = "cloud::a::big>cloud::b::backup>cloud::c::last; cloud::x::y>cloud::z::w";
+        assert_eq!(fallback_chain(spec, "cloud::a::big"), vec!["cloud::b::backup", "cloud::c::last"]);
+        assert_eq!(fallback_chain(spec, "cloud::x::y"), vec!["cloud::z::w"]);
+        assert!(fallback_chain(spec, "cloud::b::backup").is_empty());
+        assert!(fallback_chain("", "cloud::a::big").is_empty());
+    }
+
+    #[test]
+    fn retry_after_is_carried_in_the_error_text() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::RETRY_AFTER, "12".parse().unwrap());
+        assert_eq!(retry_after_note(&headers), " [retry-after=12]");
+        assert_eq!(retry_after_note(&reqwest::header::HeaderMap::new()), "");
     }
 }
