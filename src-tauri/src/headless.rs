@@ -2718,6 +2718,7 @@ pub struct HeadlessServerConfig {
 
 pub async fn run_headless_server(cfg: HeadlessServerConfig) -> Result<(), String> {
     let rpc_access = RpcAccess::from_env()?;
+    GroupRoleMap::from_env()?;
     let effective_tokens = if !cfg.tokens.is_empty() {
         for entry in &cfg.tokens {
             if !validate_token(&entry.secret) {
@@ -3104,6 +3105,64 @@ fn constant_time_token_eq(expected: &str, candidate: &str) -> bool {
         .is_ok()
 }
 
+/// Maps the groups an authenticating reverse proxy reports for the signed-in user to a role.
+///
+/// `LOORS_TRUSTED_PROXY_GROUPS_HEADER` names the header that carries the groups (comma or
+/// semicolon separated, e.g. `X-Forwarded-Groups`) and `LOORS_GROUP_ROLES` maps group names to
+/// roles: `loors-ops=execute,loors-admins=full`. A user gets the highest role of their groups, but
+/// never more than the Bearer token the proxy authenticates with. With the header configured, a
+/// request without it, or with no known group, is read-only. Only use this behind a proxy that
+/// removes the header from incoming requests and holds the only Bearer token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupRoleMap {
+    header: String,
+    roles: Vec<(String, RpcAccess)>,
+}
+
+impl GroupRoleMap {
+    pub fn parse(header: &str, mapping: &str) -> Result<Option<Self>, String> {
+        let header = header.trim().to_ascii_lowercase();
+        if header.is_empty() {
+            return Ok(None);
+        }
+        let mut roles = Vec::new();
+        for pair in mapping.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            let (group, role) = pair
+                .split_once('=')
+                .ok_or_else(|| format!("Invalid LOORS_GROUP_ROLES entry '{pair}' (expected group=role)"))?;
+            let group = group.trim();
+            if group.is_empty() {
+                return Err(format!("Invalid LOORS_GROUP_ROLES entry '{pair}': empty group name"));
+            }
+            roles.push((group.to_string(), RpcAccess::parse(role)?));
+        }
+        if roles.is_empty() {
+            return Err("LOORS_TRUSTED_PROXY_GROUPS_HEADER needs LOORS_GROUP_ROLES (group=role,...)".into());
+        }
+        Ok(Some(Self { header, roles }))
+    }
+
+    pub fn from_env() -> Result<Option<Self>, String> {
+        Self::parse(
+            &std::env::var("LOORS_TRUSTED_PROXY_GROUPS_HEADER").unwrap_or_default(),
+            &std::env::var("LOORS_GROUP_ROLES").unwrap_or_default(),
+        )
+    }
+
+    /// Highest role granted by the groups in `header_value`; read-only when none matches.
+    pub fn role_for(&self, header_value: Option<&str>) -> RpcAccess {
+        let mut best = RpcAccess::ReadOnly;
+        for group in header_value.unwrap_or("").split([',', ';']).map(str::trim).filter(|g| !g.is_empty()) {
+            for (name, role) in &self.roles {
+                if name.eq_ignore_ascii_case(group) && role.rank() > best.rank() {
+                    best = *role;
+                }
+            }
+        }
+        best
+    }
+}
+
 fn sanitize_proxy_user(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
@@ -3145,9 +3204,13 @@ fn authenticate_request(
     {
         principal = format!("{}({})", entry.id, proxy_user);
     }
+    let mut role = entry.role;
+    if let Ok(Some(map)) = GroupRoleMap::from_env() {
+        role = role.cap(map.role_for(req.headers.get(&map.header).map(String::as_str)));
+    }
     Some(AuthenticatedClient {
         principal,
-        role: entry.role,
+        role,
     })
 }
 
@@ -4436,5 +4499,28 @@ mod tests {
         assert!(resp2.contains("Connection: close"));
 
         srv.abort();
+    }
+
+    #[test]
+    fn proxy_groups_map_to_the_highest_matching_role() {
+        let map = GroupRoleMap::parse("X-Forwarded-Groups", "loors-ops=execute, loors-admins=full,loors-approvers=approver").unwrap().unwrap();
+        assert_eq!(map.role_for(Some("staff, LOORS-OPS")), RpcAccess::Execute);
+        assert_eq!(map.role_for(Some("loors-approvers;loors-admins")), RpcAccess::Full);
+        assert_eq!(map.role_for(Some("staff,visitors")), RpcAccess::ReadOnly);
+        assert_eq!(map.role_for(None), RpcAccess::ReadOnly);
+        assert!(GroupRoleMap::parse("", "a=full").unwrap().is_none());
+        assert!(GroupRoleMap::parse("X-Groups", "").is_err());
+        assert!(GroupRoleMap::parse("X-Groups", "ops").is_err());
+        assert!(GroupRoleMap::parse("X-Groups", "ops=superuser").is_err());
+    }
+
+    #[test]
+    fn a_users_role_is_capped_by_the_token_the_proxy_uses() {
+        let map = GroupRoleMap::parse("x-forwarded-groups", "loors-admins=full,loors-ops=execute").unwrap().unwrap();
+        // A token limited to `execute` cannot be raised by an admin group...
+        assert_eq!(RpcAccess::Execute.cap(map.role_for(Some("loors-admins"))), RpcAccess::Execute);
+        // ...and a full-access proxy token is lowered to what the user's groups allow.
+        assert_eq!(RpcAccess::Full.cap(map.role_for(Some("loors-ops"))), RpcAccess::Execute);
+        assert_eq!(RpcAccess::Full.cap(map.role_for(None)), RpcAccess::ReadOnly);
     }
 }

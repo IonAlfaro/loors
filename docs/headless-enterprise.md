@@ -208,7 +208,7 @@ For multi-user or multi-service environments, configure named tokens with least-
 
 - All tokens are verified in constant time (HMAC-SHA256 evaluated across the full token list without short-circuiting).
 - `LOORS_HEADLESS_RPC_ACCESS` (`readonly`, `execute`, `full`) acts as a global ceiling: effective permissions are `min(token.role, LOORS_HEADLESS_RPC_ACCESS)`.
-- Behind an authenticating reverse proxy (e.g. OAuth2 Proxy / Envoy / Pomerium), set `LOORS_TRUSTED_PROXY_USER_HEADER=X-Forwarded-User` to record the upstream user identity in audit logs alongside the token ID (`token_id(user)`). Valid Bearer auth is always still required.
+- Behind an authenticating reverse proxy (e.g. OAuth2 Proxy / Envoy / Pomerium), set `LOORS_TRUSTED_PROXY_USER_HEADER=X-Forwarded-User` to record the upstream user identity in audit logs alongside the token ID (`token_id(user)`). Valid Bearer auth is always still required. **Roles from SSO groups:** set `LOORS_TRUSTED_PROXY_GROUPS_HEADER` (for example `X-Forwarded-Groups`, comma or semicolon separated) and `LOORS_GROUP_ROLES` (`loors-ops=execute,loors-admins=full,loors-approvers=approver`) so the proxy's groups decide the role per user: the highest role among their groups, never above the proxy's own Bearer token (give the proxy a `full` token and users get what their groups allow). A request without the header, or with no mapped group, is `readonly`. Only use this when the proxy deletes the header from incoming requests and is the only holder of the token.
 
 ---
 
@@ -354,6 +354,7 @@ WantedBy=multi-user.target
 | `LOORS_TOKENS_FILE` | Path to multi-token RBAC JSON file for `loors-cli serve` |
 | `LOORS_HEADLESS_RPC_ACCESS` | Global RPC ceiling: `readonly`, `execute`, or `full` (default: `full`) |
 | `LOORS_TRUSTED_PROXY_USER_HEADER` | Reverse-proxy header name recorded in audit logs after Bearer auth |
+| `LOORS_TRUSTED_PROXY_GROUPS_HEADER` / `LOORS_GROUP_ROLES` | Map the reverse proxy's group header to roles, capped by the proxy token's role |
 | `LOORS_AUDIT_LOG` | Audit log file path (default: `<data-dir>/audit.jsonl`; set `off` to disable) |
 | `LOORS_RUN_STORE` | Set `off` to disable the run history database |
 | `LOORS_RUN_RETENTION_DAYS` | Days to keep finished runs in the history (default `30`, `0` = forever) |
