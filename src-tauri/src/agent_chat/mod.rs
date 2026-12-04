@@ -1016,6 +1016,11 @@ pub fn list_sessions_checked(dir: &Path) -> Result<Vec<AgentSessionSummary>, Str
         Err(_) => return Err("Cannot inspect session directory".into()),
         Ok(_) => validate_session_directory(dir)?,
     }
+    #[cfg(all(windows, not(test)))]
+    {
+        static SWEPT: std::sync::Once = std::sync::Once::new();
+        SWEPT.call_once(|| { let _ = storage_crypto::expire_deletion_markers(now_epoch_secs()); });
+    }
     let entries = fs::read_dir(dir).map_err(|_| "Cannot list sessions")?;
     let mut list = Vec::new();
     let mut seen = HashSet::new();
@@ -1357,7 +1362,7 @@ pub fn delete_session_in(dir: &Path, id: &str) -> Result<(), String> {
             }
         }
         if exists || storage_crypto::read_anchor(&p)?.is_some() {
-            storage_crypto::write_anchor(&p, &storage_crypto::RevisionAnchor::deleted())?;
+            storage_crypto::write_anchor(&p, &storage_crypto::RevisionAnchor::deleted_at(now_epoch_secs()))?;
         }
     }
     let cleanup = (|| -> Result<(), String> {
@@ -1365,6 +1370,9 @@ pub fn delete_session_in(dir: &Path, id: &str) -> Result<(), String> {
         remove_session_storage_file(&p)?;
         sync_session_directory(dir)
     })();
+    // Housekeeping only: a failure here must not fail the deletion.
+    #[cfg(all(windows, not(test)))]
+    let _ = storage_crypto::expire_deletion_markers(now_epoch_secs());
     cleanup.map_err(|error| format!("Session deletion cleanup incomplete; retry deletion: {error}"))
 }
 
@@ -1413,7 +1421,7 @@ mod session_transfer_tests {
 
     #[test]
     fn export_then_import_on_another_machine_creates_safe_new_conversations() {
-        let source = tempfile::tempdir().unwrap();
+        let source = TestRoot::new();
         let source_dir = source.path().join("sessions");
         for (id, title) in [("sess-a", "Primera"), ("sess-b", "Segunda")] {
             save_session_in(&source_dir, &mut session(id, title)).unwrap();
@@ -1425,7 +1433,7 @@ mod session_transfer_tests {
         let raw = fs::read_to_string(&file).unwrap();
         assert!(raw.contains("\"loors-agent-sessions\"") && raw.contains("Primera"));
 
-        let target = tempfile::tempdir().unwrap();
+        let target = TestRoot::new();
         let target_dir = target.path().join("sessions");
         let imported = import_sessions_in(&target_dir, &file).unwrap();
         assert_eq!(imported, SessionTransferSummary { transferred: 2, skipped: 0, failed: 0 });
@@ -1443,7 +1451,7 @@ mod session_transfer_tests {
 
     #[test]
     fn reimporting_on_the_same_machine_skips_unchanged_sessions() {
-        let root = tempfile::tempdir().unwrap();
+        let root = TestRoot::new();
         let dir = root.path().join("sessions");
         save_session_in(&dir, &mut session("sess-a", "Primera")).unwrap();
         let file = root.path().join("export.json");
@@ -1455,7 +1463,7 @@ mod session_transfer_tests {
 
     #[test]
     fn rejects_files_that_are_not_exports() {
-        let root = tempfile::tempdir().unwrap();
+        let root = TestRoot::new();
         let file = root.path().join("other.json");
         fs::write(&file, r#"{"format":"something-else","version":1,"exportedAt":0,"sessions":[]}"#).unwrap();
         assert!(import_sessions_in(&root.path().join("sessions"), &file).is_err());
@@ -1521,7 +1529,7 @@ mod session_storage_security_tests {
 
     #[test]
     fn backup_retains_only_the_previous_revision() {
-        let root = tempfile::tempdir().unwrap();
+        let root = TestRoot::new();
         let mut session: AgentSession = serde_json::from_value(serde_json::json!({
             "id": "session-123", "title": "first", "workspace": ".", "modelPath": ""
         })).unwrap();
@@ -1544,7 +1552,7 @@ mod session_storage_security_tests {
 
     #[test]
     fn recovery_preserves_damaged_original_and_uses_new_identity() {
-        let root = tempfile::tempdir().unwrap();
+        let root = TestRoot::new();
         let mut session: AgentSession = serde_json::from_value(serde_json::json!({
             "id": "session-123", "title": "first", "workspace": ".", "modelPath": ""
         })).unwrap();
@@ -1572,7 +1580,7 @@ mod session_storage_security_tests {
     #[test]
     fn rejects_redirected_session_directory_and_storage_files() {
         use std::os::unix::fs::symlink;
-        let root = tempfile::tempdir().unwrap();
+        let root = TestRoot::new();
         let actual = root.path().join("actual");
         ensure_session_directory(&actual).unwrap();
         let alias = root.path().join("alias");
@@ -1592,7 +1600,7 @@ mod session_storage_security_tests {
     #[test]
     fn restricts_existing_session_directory_permissions() {
         use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir().unwrap();
+        let root = TestRoot::new();
         let dir = root.path().join("sessions");
         fs::create_dir(&dir).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1719,7 +1727,23 @@ fn isolated_agent_tool_allowed(name: &str, desktop_broker: bool) -> bool {
 fn isolated_subagent_tool_allowed(name: &str) -> bool {
     (READONLY_TOOLS.contains(&name) && crate::tools::isolated_dispatch_allowed(name))
         || (cfg!(target_os = "linux") && matches!(name, "search_knowledge" | "knowledge_tree"))
+}/// A temp directory that also removes the native revision anchors its sessions created.
+#[cfg(test)]
+struct TestRoot(tempfile::TempDir);
+#[cfg(test)]
+impl TestRoot {
+    fn new() -> Self { Self(tempfile::tempdir().unwrap()) }
+    fn path(&self) -> &Path { self.0.path() }
 }
+#[cfg(test)]
+impl Drop for TestRoot {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        storage_crypto::forget_test_anchors_under(self.0.path());
+    }
+}
+
+
 
 #[cfg(test)]
 #[test]
@@ -2938,7 +2962,7 @@ where
             .await
             .map_err(|e| {
                 if e == "__CANCELLED__" {
-                    "Generación detenida por el usuario.".to_string()
+                    "Generation stopped by the user.".to_string()
                 } else {
                     e
                 }
@@ -4050,7 +4074,7 @@ where
                     continue;
                 }
                 execution.finish(TurnOutcome::Incomplete);
-                final_summary = "El modelo devolvió un resumen interno en lugar de responder.".into();
+                final_summary = "The model returned an internal summary instead of answering.".into();
                 break;
             }
             let truncated = output_truncated
@@ -4363,7 +4387,7 @@ where
                         denied = true;
                         record.status = "denied".to_string();
                         tool_output = format!(
-                            "Permiso denegado: la sesión está en modo Solo Lectura; '{}' no está permitida.",
+                            "Permission denied: the session is in Read-only mode; '{}' is not allowed.",
                             tc.function.name
                         );
                     } else if isolated_command_selected && tool_name != "run_isolated_cmd"
@@ -4524,10 +4548,10 @@ where
                                 tool_output = if permission_timed_out && record.status == "timeout" {
                                     "Permission request timed out; tool was not executed.".into()
                                 } else if cancel.load(Ordering::SeqCst) {
-                                    "Cancelado por el usuario mientras esperaba aprobación.".to_string()
+                                    "Cancelled by the user while waiting for approval.".to_string()
                                 } else {
                                     format!(
-                                        "Permiso no concedido para ejecutar '{}' ({}). Busca una alternativa o pregunta cómo proceder.",
+                                        "Permission not granted to run '{}' ({}). Look for an alternative or ask how to proceed.",
                                         tc.function.name,
                                         truncate_chars(&tc.function.arguments, 120)
                                     )
@@ -6256,7 +6280,7 @@ pub fn undo_tool_call_in_dir(
     let rel = call
         .file_path
         .as_deref()
-        .ok_or_else(|| "Esta herramienta no modificó ningún archivo.".to_string())?;
+        .ok_or_else(|| "This tool did not modify any file.".to_string())?;
     if call.status != "success" || !matches!(call.name.as_str(), "edit_file" | "write_file" | "delete_file") {
         return Err("Only successful, verified text-file mutations can be undone".into());
     }
@@ -6432,6 +6456,15 @@ mod tests {
             .unwrap()
             .as_nanos();
         let base_dir = std::env::temp_dir().join(format!("loors-agent-undo-{stamp}"));
+        struct Forget(PathBuf);
+        impl Drop for Forget {
+            fn drop(&mut self) {
+                #[cfg(windows)]
+                storage_crypto::forget_test_anchors_under(&self.0);
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _forget = Forget(base_dir.clone());
         let sess_dir = base_dir.join("sessions");
         let ws_dir = base_dir.join("repo");
         fs::create_dir_all(&ws_dir).unwrap();
@@ -6577,7 +6610,7 @@ fn parse_safety_verdict(raw: &str) -> (bool, String) {
             .to_string();
         return (safe, reason);
     }
-    (false, "No se pudo verificar seguridad automáticamente".to_string())
+    (false, "Could not verify security automatically".to_string())
 }
 
 async fn llm_check_tool_safety(
@@ -6633,7 +6666,7 @@ async fn llm_check_tool_safety(
 
     match res {
         Ok(resp) => parse_safety_verdict(&resp.content),
-        Err(_) => (false, "Error consultando verificación de seguridad IA".to_string()),
+        Err(_) => (false, "Error querying the AI security check".to_string()),
     }
 }
 

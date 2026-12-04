@@ -31,7 +31,7 @@ pub(crate) mod macos {
 pub(crate) mod windows {
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_NOT_FOUND};
     use windows_sys::Win32::Security::Credentials::{
-        CredReadW, CredWriteW, CredDeleteW, CredFree, CREDENTIALW, CRED_TYPE_GENERIC,
+        CredReadW, CredWriteW, CredDeleteW, CredEnumerateW, CredFree, CREDENTIALW, CRED_TYPE_GENERIC,
         CRED_PERSIST_LOCAL_MACHINE, CRED_MAX_CREDENTIAL_BLOB_SIZE,
     };
 
@@ -80,9 +80,36 @@ pub(crate) mod windows {
         credential.CredentialBlob = blob.as_mut_ptr();
         credential.Persist = CRED_PERSIST_LOCAL_MACHINE;
         let ok = unsafe { CredWriteW(&credential, 0) };
+        let code = if ok == 0 { unsafe { GetLastError() } } else { 0 };
         for byte in &mut blob { unsafe { std::ptr::write_volatile(byte, 0) }; }
-        if ok == 0 { return Err("Windows Credential Manager rejected credential storage".into()); }
+        if ok == 0 { return Err(format!("Windows Credential Manager rejected credential storage (error {code})")); }
         Ok(())
+    }
+
+    /// Targets of every generic credential whose name starts with `prefix`.
+    pub(crate) fn list_targets(prefix: &str) -> Result<Vec<String>, String> {
+        let filter = wide(&format!("{prefix}*"))?;
+        let mut count: u32 = 0;
+        let mut items: *mut *mut CREDENTIALW = std::ptr::null_mut();
+        if unsafe { CredEnumerateW(filter.as_ptr(), 0, &mut count, &mut items) } == 0 {
+            return if unsafe { GetLastError() } == ERROR_NOT_FOUND { Ok(Vec::new()) }
+                else { Err("Windows Credential Manager enumeration failed".into()) };
+        }
+        struct Guard(*mut *mut CREDENTIALW);
+        impl Drop for Guard {
+            fn drop(&mut self) { unsafe { CredFree(self.0.cast()) }; }
+        }
+        let guard = Guard(items);
+        let mut targets = Vec::with_capacity(count as usize);
+        for index in 0..count as usize {
+            let credential = unsafe { &**guard.0.add(index) };
+            if credential.Type != CRED_TYPE_GENERIC || credential.TargetName.is_null() { continue; }
+            let mut len = 0;
+            while unsafe { *credential.TargetName.add(len) } != 0 { len += 1; }
+            let name = unsafe { std::slice::from_raw_parts(credential.TargetName, len) };
+            targets.push(String::from_utf16_lossy(name));
+        }
+        Ok(targets)
     }
 
     pub(crate) fn remove(target: &str) -> Result<(), String> {
@@ -91,5 +118,20 @@ pub(crate) mod windows {
             || unsafe { GetLastError() } == ERROR_NOT_FOUND {
             Ok(())
         } else { Err("Windows credential removal failed".into()) }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::windows;
+
+    #[test]
+    fn enumeration_finds_a_credential_by_prefix_and_is_empty_otherwise() {
+        let target = format!("Loors/test-enum/{}/item", std::process::id());
+        windows::write(&target, b"x").unwrap();
+        let found = windows::list_targets(&format!("Loors/test-enum/{}/", std::process::id())).unwrap();
+        windows::remove(&target).unwrap();
+        assert_eq!(found, [target]);
+        assert!(windows::list_targets("Loors/test-enum-none/").unwrap().is_empty());
     }
 }

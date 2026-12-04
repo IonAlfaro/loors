@@ -2,6 +2,7 @@
 
 mod agent_chat;
 mod architect;
+mod manual;
 mod custom_nodes;
 mod db;
 #[cfg(feature = "desktop")]
@@ -19,6 +20,14 @@ mod mcp;
 #[cfg(any(windows, target_os = "macos"))]
 mod native_credentials;
 mod models;
+mod otlp;
+mod connections;
+mod gateway;
+mod work_calendar;
+mod operator;
+mod pii;
+mod schema_check;
+mod runstore;
 mod runtime;
 mod skills;
 mod tools;
@@ -197,7 +206,8 @@ pub(crate) fn workflows_dir() -> PathBuf {
     loors_data_dir().join("workflows")
 }
 
-// Downloads may run concurrently, but deletion requires exclusive access.
+// Downloads and deletions take this shared, so they run alongside each other (each model is
+// protected by its own use lock). Clearing partial downloads takes it exclusively.
 pub(crate) static MODEL_FILE_OPERATIONS: tokio::sync::RwLock<()> =
     tokio::sync::RwLock::const_new(());
 
@@ -271,7 +281,7 @@ fn write_library_workflow(
             .open(path)
             .map_err(|e| {
                 if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    format!("Ya existe un arnés guardado en «{}».", path.display())
+                    format!("A harness is already saved at «{}».", path.display())
                 } else {
                     format!("Error guardando flujo: {e}")
                 }
@@ -294,7 +304,7 @@ fn new_library_workflow_preserves_existing_file_on_collision() {
     let path = dir.path().join("harness.loors.json");
     write_library_workflow(&path, "original", true).unwrap();
     let error = write_library_workflow(&path, "replacement", true).unwrap_err();
-    assert!(error.contains("Ya existe"));
+    assert!(error.contains("already saved"));
     assert_eq!(fs::read_to_string(&path).unwrap(), "original");
     write_library_workflow(&path, "update", false).unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), "update");
@@ -661,7 +671,7 @@ pub(crate) async fn read_generated_document(
                     "create_excel" | "create_csv" | "create_word" | "create_pdf"
                 )
         })
-        .ok_or("El documento generado no está disponible.")?;
+        .ok_or("The generated document is not available.")?;
     let rel_path = call
         .file_path
         .as_deref()

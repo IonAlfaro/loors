@@ -248,7 +248,7 @@ where
         total_bytes: None,
         percent: None,
         message: if spanish { format!(
-            "Consultando última release oficial de llama.cpp para {}...",
+            "Checking the latest official llama.cpp release for {}...",
             backend_key(&backend)
         ) } else { format!(
             "Checking the latest official llama.cpp release for {}...",
@@ -260,7 +260,7 @@ where
     let releases = fetch_releases(&client, spanish).await?;
     let (release, assets_to_download) = compatible_release(&releases, &backend).ok_or_else(|| {
         if spanish { format!(
-            "No se encontró un paquete compatible en las últimas 10 releases de llama.cpp para {} ({}-{}).",
+            "No compatible package found in the last 10 llama.cpp releases for {} ({}-{}).",
             backend_key(&backend),
             std::env::consts::OS,
             std::env::consts::ARCH

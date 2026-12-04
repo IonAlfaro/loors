@@ -37,7 +37,7 @@ reqwest = { version = "0.12", features = ["json", "stream"] }
 futures-util = "0.3"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 dirs = "6"
-tokio-tungstenite = "0.24"
+tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
 base64 = "0.22"
 native-tls = "0.2"
 tokio-native-tls = "0.3"
@@ -57,8 +57,17 @@ rusqlite = { version = "0.43", features = ["bundled", "hooks"] }
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
 postgres-native-tls = "0.5"
 mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "native-tls-tls"] }
+# IANA time zones for cron schedules. The database is bundled so containers without tzdata work.
+jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 # Oracle through ODPI-C: the Oracle client libraries are loaded at run time, so nothing extra is linked or required to start.
 oracle = "0.6"
+tiberius = { version = "0.13", default-features = false, features = ["tds73", "native-tls", "chrono", "rust_decimal"] }
+tokio-util = { version = "0.7.20", features = ["compat"] }
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+hyper = { version = "1", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

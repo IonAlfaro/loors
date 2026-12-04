@@ -9374,6 +9374,14 @@ dialog.loors-dialog::backdrop {
   border-color: color-mix(in srgb, var(--success) 28%, transparent);
 }
 
+.dl-item.is-paused {
+  border-color: color-mix(in srgb, var(--warning, var(--info)) 32%, transparent);
+}
+
+.dl-item.is-paused .dl-progress-fill {
+  opacity: 0.5;
+}
+
 .dl-item.is-error {
   border-color: color-mix(in srgb, var(--danger) 32%, transparent);
 }
@@ -11729,7 +11737,7 @@ button.log-node-link {
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.hf-file-actions { display: flex; justify-content: flex-end; }
+.hf-file-actions { display: flex; justify-content: flex-end; gap: 6px; }
 .hf-file-actions button { min-width: 81px; flex-shrink: 0; justify-content: center; }
 
 @media (max-width: 880px) {
@@ -13957,3 +13965,13 @@ button.log-node-link {
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
+
+.inbox-modal .inbox-card { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.inbox-modal .inbox-actions { display: flex; gap: 8px; }
+.inbox-modal .inbox-run { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; padding: 4px 0; font-size: var(--fs-md); color: var(--muted); }
+.inbox-modal h4 { margin: 14px 0 6px; }
+.inbox-modal .inbox-run { flex-wrap: wrap; }
+.inbox-modal .inbox-files { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+.inbox-page { min-height: 100vh; display: flex; justify-content: center; padding: 24px 12px; box-sizing: border-box; background: var(--bg, #0b0c0d); color: var(--text); }
+.inbox-page .inbox-modal { width: 100%; max-width: 760px; height: fit-content; }

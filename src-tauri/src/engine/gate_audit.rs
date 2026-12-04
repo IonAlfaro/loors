@@ -31,6 +31,9 @@ pub struct GateAuditEntry<'a> {
     pub message: &'a str,
     /// Exactly what the reviewer was shown, as a SHA-256 of the preview content.
     pub preview: &'a str,
+    /// What the reviewer submitted in the gate's form, and what they changed (JSON text).
+    pub data: Option<&'a str>,
+    pub diff: Option<&'a str>,
 }
 
 fn log_path() -> Option<PathBuf> {
@@ -143,6 +146,8 @@ pub fn record_to(path: &Path, entry: &GateAuditEntry<'_>) {
         "feedback": entry.feedback.map(|f| clean(f, MAX_FEEDBACK_CHARS)),
         "message": clean(entry.message, 1000),
         "previewSha256": hex::encode(Sha256::digest(entry.preview.as_bytes())),
+        "data": entry.data.and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok()),
+        "diff": entry.diff.and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok()),
     });
     if let Ok(text) = serde_json::to_string(&line) {
         let _ = writeln!(file, "{text}");
@@ -171,6 +176,8 @@ mod tests {
                 feedback: Some("falta cubrir el array vacío"),
                 message: "¿Todo bien?",
                 preview: "diff --git a b",
+                data: None,
+                diff: None,
             },
         );
         record_to(
@@ -187,6 +194,7 @@ mod tests {
                 feedback: None,
                 message: "",
                 preview: "",
+                data: None, diff: None,
             },
         );
         let text = fs::read_to_string(&path).unwrap();
@@ -222,6 +230,7 @@ mod tests {
                 feedback: None,
                 message: "",
                 preview: "",
+                data: None, diff: None,
             },
         );
         assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 1);

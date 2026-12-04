@@ -46,7 +46,7 @@ pub(super) fn parse_embedding_response(
         .get("data")
         .and_then(|v| v.as_array())
         .or_else(|| val.as_array())
-        .ok_or_else(|| "Respuesta de embeddings inválida (sin campo 'data').".to_string())?;
+        .ok_or_else(|| "Invalid embeddings response (missing 'data' field).".to_string())?;
     let mut indexed: Vec<(usize, Vec<f32>)> = Vec::with_capacity(arr.len());
     for (fallback_idx, item) in arr.iter().enumerate() {
         let idx = item
@@ -57,14 +57,14 @@ pub(super) fn parse_embedding_response(
         let vec_raw = item
             .get("embedding")
             .and_then(|v| v.as_array())
-            .ok_or_else(|| "Elemento de embedding sin vector numérico.".to_string())?;
+            .ok_or_else(|| "Embedding item without a numeric vector.".to_string())?;
         let vec: Vec<f32> = vec_raw
             .iter()
             .map(|n| n.as_f64().map(|f| f as f32).filter(|f| f.is_finite()))
             .collect::<Option<_>>()
-            .ok_or("El embedding contiene un valor no numérico o fuera de rango.")?;
+            .ok_or("The embedding contains a non-numeric or out-of-range value.")?;
         if vec.is_empty() {
-            return Err("El proveedor devolvió un vector de embedding vacío.".into());
+            return Err("The provider returned an empty embedding vector.".into());
         }
         indexed.push((idx, normalize_l2(vec)));
     }
@@ -74,12 +74,12 @@ pub(super) fn parse_embedding_response(
         .enumerate()
         .any(|(i, (idx, v))| i != *idx || v.len() != indexed[0].1.len())
     {
-        return Err("Índices o dimensiones inconsistentes en el lote de embeddings.".into());
+        return Err("Inconsistent indices or dimensions in the embeddings batch.".into());
     }
     let vectors: Vec<Vec<f32>> = indexed.into_iter().map(|(_, v)| v).collect();
     if vectors.len() != expected {
         return Err(format!(
-            "Número de embeddings devuelto ({}) no coincide con el lote enviado ({expected}).",
+            "Number of embeddings returned ({}) does not match the batch sent ({expected}).",
             vectors.len()
         ));
     }
@@ -151,7 +151,7 @@ async fn embed_texts_local_gguf(
     for _ in 0..100 {
         if let Ok(Some(status)) = child.try_wait() {
             return Err(format!(
-                "llama-server --embeddings terminó inesperadamente ({status})."
+                "llama-server --embeddings exited unexpectedly ({status})."
             ));
         }
         if let Ok(resp) = client.get(&health_url).send().await {
@@ -180,13 +180,13 @@ async fn embed_texts_local_gguf(
             let status = resp.status();
             let _ = child.kill().await;
             return Err(format!(
-                "llama-server /v1/embeddings devolvió HTTP {status}."
+                "llama-server /v1/embeddings returned HTTP {status}."
             ));
         }
         let val: serde_json::Value = resp
             .json()
             .await
-            .map_err(|e| format!("JSON inválido de embeddings local: {e}"))?;
+            .map_err(|e| format!("Invalid JSON from local embeddings: {e}"))?;
         all_vecs.extend(parse_embedding_response(&val, batch.len())?);
     }
 

@@ -53,7 +53,7 @@ pub async fn run(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
     let sql = strip_statement(&req.query)?;
     let max_rows = req.max_rows.clamp(1, MAX_ROWS_HARD);
     let opts = mysql_async::Opts::from_url(url.as_str())
-        .map_err(|_| "La URL de MySQL no es válida.".to_string())?;
+        .map_err(|_| "The MySQL URL is not valid.".to_string())?;
     let mut conn = tokio::time::timeout(Duration::from_secs(10), mysql_async::Conn::new(opts))
         .await
         .map_err(|_| "Tiempo agotado conectando a MySQL.".to_string())?
@@ -88,10 +88,10 @@ async fn run_on(
         "START TRANSACTION READ ONLY"
     })
     .await
-    .map_err(|e| err("No se pudo abrir la transacción", e))?;
+    .map_err(|e| err("Could not open the transaction", e))?;
 
     let params: Vec<mysql_async::Value> = req.params.iter().map(to_value).collect();
-    let plain = conn.prep(sql).await.map_err(|e| err("SQL no válido", e))?;
+    let plain = conn.prep(sql).await.map_err(|e| err("Invalid SQL", e))?;
     if plain.columns().is_empty() {
         if !req.write {
             return Err("En modo lectura solo se permiten consultas que devuelven filas.".into());
@@ -115,7 +115,7 @@ async fn run_on(
     let wrapped = conn
         .prep(&wrapped_sql)
         .await
-        .map_err(|e| err("SQL no válido (¿columnas con el mismo nombre? usa alias)", e))?;
+        .map_err(|e| err("Invalid SQL (columns with the same name? use aliases)", e))?;
     check_param_count(wrapped.num_params() as usize, params.len())?;
     let rows: Vec<String> = conn
         .exec(&wrapped, params)
@@ -135,7 +135,7 @@ async fn run_on(
             truncated = true;
             break;
         }
-        out.push(serde_json::from_str(&text).map_err(|e| format!("Fila no válida: {e}"))?);
+        out.push(serde_json::from_str(&text).map_err(|e| format!("Invalid row: {e}"))?);
     }
     if req.write {
         conn.query_drop("COMMIT")
@@ -157,7 +157,7 @@ fn check_param_count(expected: usize, got: usize) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "La consulta espera {expected} parámetro(s) y paramsTemplate trae {got}."
+            "The query expects {expected} parameter(s) and paramsTemplate provides {got}."
         ))
     }
 }

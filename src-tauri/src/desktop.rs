@@ -181,6 +181,24 @@ fn cancel_model_download(
 }
 
 #[tauri::command]
+fn pause_model_download(
+    downloads: State<'_, ModelDownloadManager>,
+    repo_id: String,
+    filename: String,
+) -> bool {
+    downloads.set_paused(&repo_id, &filename, true)
+}
+
+#[tauri::command]
+fn resume_model_download(
+    downloads: State<'_, ModelDownloadManager>,
+    repo_id: String,
+    filename: String,
+) -> bool {
+    downloads.set_paused(&repo_id, &filename, false)
+}
+
+#[tauri::command]
 fn list_active_model_downloads(
     downloads: State<'_, ModelDownloadManager>,
 ) -> Vec<ModelDownloadEvent> {
@@ -350,7 +368,7 @@ async fn start_workflow(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "default".to_string());
     let emit_tid = tid.clone();
-    engine.start_run_in_tab(
+    let run_id = engine.start_run_in_tab(
         Some(tid),
         graph,
         backend.unwrap_or(RuntimeBackendKind::Auto),
@@ -364,7 +382,9 @@ async fn start_workflow(
                 },
             );
         },
-    )
+    )?;
+    crate::runstore::run_started_by(&run_id, &format!("studio:{}", engine::gate_audit::local_os_user()));
+    Ok(run_id)
 }
 
 /// Native dialog for a JSON file to save (`save == true`) or open. The path
@@ -717,11 +737,11 @@ async fn install_app_update(app: AppHandle, expected_version: String) -> Result<
     static INSTALL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let guard = INSTALL_LOCK
         .try_lock()
-        .map_err(|_| "Ya hay una actualización en curso.".to_string())?;
+        .map_err(|_| "An update is already in progress.".to_string())?;
 
     let release = updater::check_for_updates(None).await?;
     if !release.update_available || release.latest_version != expected_version {
-        return Err("La versión disponible ha cambiado. Vuelve a buscar actualizaciones.".into());
+        return Err("The available version has changed. Check for updates again.".into());
     }
     let installer = updater::download_update_installer(&release, |ev| {
         let _ = app.emit("loors://update-progress", ev);
@@ -802,7 +822,7 @@ async fn architect_chat(
     let is_cloud = inference::cloud::is_cloud_model(&model_path);
     if !is_cloud && (model_path.trim().is_empty() || !Path::new(&model_path).exists()) {
         return Err(
-            "Selecciona un modelo GGUF válido o un modelo Cloud/API para usar el Chat Arquitecto."
+            "Select a valid GGUF model or a Cloud/API model to use the Architect Chat."
                 .to_string(),
         );
     }
@@ -825,7 +845,7 @@ async fn architect_chat(
     } else {
         let rt = runtime::find_installed_binary(backend.unwrap_or(RuntimeBackendKind::Auto))
             .ok_or_else(|| {
-                "No hay runtime llama.cpp instalado. Descárgalo primero en Runtime.".to_string()
+                "No llama.cpp runtime is installed. Download it first in Runtime.".to_string()
             })?;
 
         let model_short = Path::new(&model_path)
@@ -933,7 +953,7 @@ async fn reload_model_with_profile(
     profile: inference::ModelTuningProfile,
 ) -> Result<(), String> {
     if model_path.trim().is_empty() || !Path::new(&model_path).exists() {
-        return Err("Selecciona un archivo GGUF válido en disco.".to_string());
+        return Err("Select a valid GGUF file on disk.".to_string());
     }
     let rt = runtime::find_installed_binary(backend.unwrap_or(RuntimeBackendKind::Auto))
         .ok_or_else(|| "No hay runtime llama.cpp instalado.".to_string())?;
@@ -975,14 +995,15 @@ async fn unload_model(app: AppHandle, engine: State<'_, EngineManager>) -> Resul
 
 #[tauri::command]
 async fn delete_local_model(path: String) -> Result<(), String> {
-    let _operation = MODEL_FILE_OPERATIONS.try_write().map_err(|_| {
-        "No se puede eliminar un modelo mientras hay descargas u otras eliminaciones activas."
-            .to_string()
+    // Shared: only clearing partial downloads is exclusive. What protects this
+    // model is its own use lock below, so other downloads and deletions don't block it.
+    let _operation = MODEL_FILE_OPERATIONS.try_read().map_err(|_| {
+        "Cannot delete a model while partial downloads are being cleared.".to_string()
     })?;
-    let _filesystem_operations = models::lock_model_operations(true)?;
+    let _filesystem_operations = models::lock_model_operations(false)?;
     let targets = crate::local_model_delete_targets(&path)?;
-    let _model_use =
-        models::lock_model_use(targets.first().ok_or("No GGUF files to delete")?, true)?;
+    let _model_use = models::lock_model_use(targets.first().ok_or("No GGUF files to delete")?, true)
+        .map_err(|e| format!("This model is being downloaded or used; cancel the download or unload it first. ({e})"))?;
     for shard in targets {
         fs::remove_file(&shard)
             .map_err(|e| format!("No se pudo eliminar {}: {e}", shard.display()))?;
@@ -999,7 +1020,7 @@ fn stop_workflow(engine: State<'_, EngineManager>, tab_id: Option<String>) -> Re
 fn send_agent_instruction(instruction: String) -> Result<(), String> {
     let trimmed = instruction.trim();
     if trimmed.is_empty() {
-        return Err("La instrucción está vacía.".to_string());
+        return Err("The instruction is empty.".to_string());
     }
     engine::executor::push_live_instruction(trimmed.to_string())
 }
@@ -1267,7 +1288,7 @@ async fn run_agent_turn(
         && (session.model_path.trim().is_empty() || !Path::new(&session.model_path).exists())
     {
         return Err(
-            "Selecciona un modelo GGUF válido o configura un proveedor Cloud/API para chatear en Modo Agente."
+            "Select a valid GGUF model or configure a Cloud/API provider to chat in Agent Mode."
                 .to_string(),
         );
     }
@@ -2230,6 +2251,8 @@ pub(crate) fn run() {
             list_hf_gguf_files,
             download_hf_model,
             cancel_model_download,
+            pause_model_download,
+            resume_model_download,
             list_active_model_downloads,
             model_partial_stats,
             clear_model_partials,

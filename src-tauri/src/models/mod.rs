@@ -43,7 +43,15 @@ pub struct ModelDownloadEvent {
 
 struct ActiveModelDownload {
     cancel: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
     latest: ModelDownloadEvent,
+}
+
+/// Flags a running download polls: `cancel` aborts it, `pause` parks it until cleared.
+#[derive(Clone)]
+pub struct DownloadControl {
+    pub cancel: Arc<AtomicBool>,
+    pub pause: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -62,20 +70,24 @@ impl ModelDownloadManager {
         key.to_ascii_lowercase()
     }
 
-    pub fn register(&self, repo_id: &str, filename: &str) -> Result<Arc<AtomicBool>, String> {
+    pub fn register(&self, repo_id: &str, filename: &str) -> Result<DownloadControl, String> {
         let key = Self::key(repo_id, filename);
         let mut guard = self
             .active
             .lock()
             .map_err(|_| "Error interno accediendo al gestor de descargas.".to_string())?;
         if guard.contains_key(&key) {
-            return Err(format!("'{filename}' ya se está descargando."));
+            return Err(format!("'{filename}' is already downloading."));
         }
-        let cancel = Arc::new(AtomicBool::new(false));
+        let control = DownloadControl {
+            cancel: Arc::new(AtomicBool::new(false)),
+            pause: Arc::new(AtomicBool::new(false)),
+        };
         guard.insert(
             key,
             ActiveModelDownload {
-                cancel: cancel.clone(),
+                cancel: control.cancel.clone(),
+                pause: control.pause.clone(),
                 latest: ModelDownloadEvent {
                     repo_id: repo_id.to_string(),
                     filename: filename.to_string(),
@@ -89,7 +101,19 @@ impl ModelDownloadManager {
                 },
             },
         );
-        Ok(cancel)
+        Ok(control)
+    }
+
+    /// Ask a running download to pause or resume. False when it is not active.
+    pub fn set_paused(&self, repo_id: &str, filename: &str, paused: bool) -> bool {
+        let key = Self::key(repo_id, filename);
+        if let Ok(guard) = self.active.lock() {
+            if let Some(entry) = guard.get(&key) {
+                entry.pause.store(paused, Ordering::SeqCst);
+                return true;
+            }
+        }
+        false
     }
 
     pub fn update(&self, ev: &ModelDownloadEvent) {
@@ -180,9 +204,9 @@ pub async fn run_managed_download<F>(
 where
     F: Fn(ModelDownloadEvent) + Send + Sync,
 {
-    let cancel = manager.register(repo_id, filename)?;
+    let DownloadControl { cancel, pause } = manager.register(repo_id, filename)?;
     let _registration = DownloadRegistration { manager, repo_id, filename };
-    let result = download_hf_model_at_revision(repo_id, filename, revision, cancel.clone(), |event| {
+    let result = download_hf_model_at_revision(repo_id, filename, revision, cancel.clone(), pause, |event| {
         manager.update(&event);
         on_progress(event);
     }).await;
@@ -484,7 +508,7 @@ async fn list_hf_raw_gguf_files(repo_id: &str, revision: &str) -> Result<Vec<HfG
                 target.strip_prefix('<').map(str::to_owned)
             });
         let page: Vec<HfTreeEntry> = response.json().await
-            .map_err(|e| format!("Error parseando árbol de archivos: {e}"))?;
+            .map_err(|e| format!("Error parsing file tree: {e}"))?;
         entries.extend(page);
         let Some(next) = next else { break; };
         let candidate = url.join(&next).map_err(|e| format!("Invalid pagination URL: {e}"))?;
@@ -627,13 +651,15 @@ pub async fn download_hf_model_at_revision<F>(
     filename: &str,
     requested_revision: Option<&str>,
     cancel: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
     on_progress: F,
 ) -> Result<String, String>
 where
     F: Fn(ModelDownloadEvent) + Send + Sync,
 {
+    // Shared with deletions of other models; only clearing partial downloads is exclusive.
     let _operation = crate::MODEL_FILE_OPERATIONS.try_read()
-        .map_err(|_| "Cannot download a model while deletion is in progress".to_string())?;
+        .map_err(|_| "Cannot download a model while partial downloads are being cleared".to_string())?;
     hf_destination(repo_id, filename)?;
     if has_numeric_shard_suffix(filename) && split_gguf_name(filename).is_none() {
         return Err("Invalid numeric GGUF shard suffix".into());
@@ -675,6 +701,10 @@ where
         let total: u64 = group.iter().map(|f| f.size_bytes).sum();
         let mut completed = 0u64;
         let mut first_path = None;
+        // Hold this model's use lock across every shard so it cannot be deleted
+        // between shards and left half-downloaded. Other models stay unaffected.
+        let first_shard = prepare_model_destination(repo_id, &revision, &group[0].filename)?;
+        let _group_model_use = lock_model_use(&first_shard, true)?;
         // Download the first shard last so local scanners cannot discover it prematurely.
         for part in group.iter().skip(1).chain(group.iter().take(1)) {
             if cancel.load(Ordering::SeqCst) {
@@ -686,7 +716,7 @@ where
                 });
                 return Err("Descarga cancelada por el usuario.".into());
             }
-            let path = download_single_gguf(repo_id, &revision, &part.filename, Some(part.size_bytes), part.sha256.as_deref(), cancel.clone(), |mut ev| {
+            let path = download_single_gguf(repo_id, &revision, &part.filename, Some(part.size_bytes), part.sha256.as_deref(), cancel.clone(), pause.clone(), true, |mut ev| {
                 ev.filename = filename.to_owned();
                 ev.downloaded_bytes = completed.saturating_add(ev.downloaded_bytes.min(part.size_bytes));
                 ev.total_bytes = Some(total);
@@ -715,7 +745,7 @@ where
     }
     let file = files.iter().find(|f| f.filename == filename && f.size_bytes > 0)
         .ok_or_else(|| "Non-empty GGUF file not found in pinned revision".to_string())?;
-    download_single_gguf(repo_id, &revision, filename, Some(file.size_bytes), file.sha256.as_deref(), cancel, on_progress).await
+    download_single_gguf(repo_id, &revision, filename, Some(file.size_bytes), file.sha256.as_deref(), cancel, pause, false, on_progress).await
 }
 
 // Reuse only files whose size and cryptographic digest match the pinned revision.
@@ -752,6 +782,12 @@ async fn verify_cached_gguf(
 
 async fn wait_for_download_cancel(cancel: &AtomicBool) {
     while !cancel.load(Ordering::SeqCst) {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+async fn wait_for_download_pause(pause: &AtomicBool) {
+    while !pause.load(Ordering::SeqCst) {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 }
@@ -994,18 +1030,8 @@ async fn hash_partial(file: &mut fs::File, cancel: &AtomicBool) -> Result<(Sha25
     Ok((hasher, count))
 }
 
-async fn download_single_gguf<F>(
-    repo_id: &str,
-    revision: &str,
-    filename: &str,
-    expected_size: Option<u64>,
-    expected_hash: Option<&str>,
-    cancel: Arc<AtomicBool>,
-    on_progress: F,
-) -> Result<String, String>
-where
-    F: Fn(ModelDownloadEvent) + Send + Sync,
-{
+// Create (and validate) the destination directory for one GGUF file and return its final path.
+fn prepare_model_destination(repo_id: &str, revision: &str, filename: &str) -> Result<PathBuf, String> {
     // Keep immutable revisions separate even when filenames and sizes match.
     if revision.len() != 40 || !revision.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Invalid Hugging Face revision".into());
@@ -1039,7 +1065,62 @@ where
             return Err("Refusing non-regular GGUF destination".into());
         }
     }
+    Ok(final_path)
+}
 
+// `model_lock_held`: the caller already holds this model's exclusive use lock
+// (a sharded download holds it across all shards), so do not take it again.
+#[allow(clippy::too_many_arguments)]
+async fn download_single_gguf<F>(
+    repo_id: &str,
+    revision: &str,
+    filename: &str,
+    expected_size: Option<u64>,
+    expected_hash: Option<&str>,
+    cancel: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
+    model_lock_held: bool,
+    on_progress: F,
+) -> Result<String, String>
+where
+    F: Fn(ModelDownloadEvent) + Send + Sync,
+{
+    let result = download_single_gguf_inner(
+        repo_id, revision, filename, expected_size, expected_hash,
+        cancel.clone(), pause, model_lock_held, on_progress,
+    ).await;
+    // Cancelling discards the partial file; pausing (or a failure) keeps it for resumption.
+    if result.is_err() && cancel.load(Ordering::SeqCst) {
+        if let Some(hash) = expected_hash.filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())) {
+            if hf_destination(repo_id, filename).is_ok() {
+                let final_path = models_dir().join(repo_id).join(revision).join(filename);
+                let partial = persistent_partial_path(&final_path, hash);
+                if fs::symlink_metadata(&partial).is_ok_and(|m| m.is_file()) {
+                    let _ = fs::remove_file(partial);
+                }
+            }
+        }
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn download_single_gguf_inner<F>(
+    repo_id: &str,
+    revision: &str,
+    filename: &str,
+    expected_size: Option<u64>,
+    expected_hash: Option<&str>,
+    cancel: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
+    model_lock_held: bool,
+    on_progress: F,
+) -> Result<String, String>
+where
+    F: Fn(ModelDownloadEvent) + Send + Sync,
+{
+    let final_path = prepare_model_destination(repo_id, revision, filename)?;
+    let dest_dir = final_path.parent().ok_or("Invalid GGUF destination")?;
 
     let url = hf_download_url(repo_id, revision, filename)?;
     on_progress(ModelDownloadEvent {
@@ -1084,7 +1165,7 @@ where
 
     // Verified cache hits above are read-only. Any replacement must exclude
     // active inference, even when another process is using a sibling shard.
-    let _model_use = lock_model_use(&final_path, true)?;
+    let _model_use = if model_lock_held { None } else { Some(lock_model_use(&final_path, true)?) };
     let identity = expected_size.zip(expected_hash)
         .filter(|(size, hash)| *size > 0 && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
     let mut staging = GgufStaging::open(&final_path, identity)?;
@@ -1214,7 +1295,7 @@ where
         Ok(r) => match r.error_for_status() {
             Ok(ok) => ok,
             Err(e) => {
-                let msg = format!("Hugging Face devolvió error HTTP: {e}");
+                let msg = format!("Hugging Face returned an HTTP error: {e}");
                 on_progress(ModelDownloadEvent {
                     repo_id: repo_id.to_string(),
                     filename: filename.to_string(),
@@ -1254,17 +1335,66 @@ where
     }
     resp
     };
-    let initial_downloaded = downloaded;
+    let mut initial_downloaded = downloaded;
     let total = expected_size.or(resp.content_length());
-    let mut stream = resp.bytes_stream();
+    // `None` only while paused with the connection released (see the pause block below).
+    let mut stream = Some(resp.bytes_stream());
     let mut last_reported_bytes = downloaded;
     let mut last_reported_at = Instant::now();
-    let started_at = Instant::now();
+    let mut started_at = Instant::now();
     let mut resume_attempts = 0u32;
+    let percent_of = |bytes: u64| total.map(|t| if t > 0 { (bytes as f64 / t as f64 * 100.0) as f32 } else { 0.0 });
 
     loop {
+        if pause.load(Ordering::SeqCst) {
+            // The partial file is the checkpoint; flush it so a pause survives an app exit.
+            let _ = staging.file.sync_data();
+            // A verified, immutable object can be re-requested with Range, so release the
+            // connection instead of leaving a socket idle for minutes. Otherwise keep it.
+            let reopen = matches!((expected_size, expected_hash),
+                (Some(size), Some(_)) if downloaded > 0 && downloaded < size);
+            if reopen { stream = None; }
+            on_progress(ModelDownloadEvent {
+                repo_id: repo_id.to_owned(), filename: filename.to_owned(),
+                downloaded_bytes: downloaded, total_bytes: total, percent: percent_of(downloaded),
+                speed_bps: None, saved_path: None, stage: "paused".into(),
+                message: format!("Download paused: {filename}"),
+            });
+            while pause.load(Ordering::SeqCst) && !cancel.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            if cancel.load(Ordering::SeqCst) {
+                on_progress(ModelDownloadEvent {
+                    repo_id: repo_id.to_owned(), filename: filename.to_owned(),
+                    downloaded_bytes: downloaded, total_bytes: total, percent: None,
+                    speed_bps: None, saved_path: None, stage: "cancelled".into(),
+                    message: "Descarga cancelada por el usuario.".into(),
+                });
+                return Err("Descarga cancelada por el usuario.".into());
+            }
+            if stream.is_none() {
+                let size = expected_size.ok_or("Missing GGUF size to resume")?;
+                let (response, _) = resume_gguf_response(&client, &url, downloaded, size, &cancel, false).await?;
+                stream = Some(response.bytes_stream());
+            }
+            // Speed must not average in the time spent paused.
+            initial_downloaded = downloaded;
+            started_at = Instant::now();
+            last_reported_bytes = downloaded;
+            last_reported_at = Instant::now();
+            on_progress(ModelDownloadEvent {
+                repo_id: repo_id.to_owned(), filename: filename.to_owned(),
+                downloaded_bytes: downloaded, total_bytes: total, percent: percent_of(downloaded),
+                speed_bps: None, saved_path: None, stage: "downloading".into(),
+                message: format!("Resuming download: {filename}"),
+            });
+            continue;
+        }
+        let Some(active) = stream.as_mut() else {
+            return Err("Download stream is unavailable".into());
+        };
         let chunk = tokio::select! {
-            chunk = stream.next() => chunk,
+            chunk = active.next() => chunk,
             _ = wait_for_download_cancel(&cancel) => {
                 on_progress(ModelDownloadEvent {
                     repo_id: repo_id.to_owned(), filename: filename.to_owned(),
@@ -1274,6 +1404,8 @@ where
                 });
                 return Err("Descarga cancelada por el usuario.".into());
             }
+            // Pause requested while waiting for data: handled at the top of the loop.
+            _ = wait_for_download_pause(&pause) => continue,
         };
         if cancel.load(Ordering::SeqCst) {
             on_progress(ModelDownloadEvent {
@@ -1307,7 +1439,7 @@ where
                         _ = wait_for_download_cancel(&cancel) => return Err("Descarga cancelada por el usuario.".into()),
                     }
                     let (response, _) = resume_gguf_response(&client, &url, downloaded, size, &cancel, false).await?;
-                    stream = response.bytes_stream();
+                    stream = Some(response.bytes_stream());
                     continue;
                 }
             }
@@ -1621,6 +1753,19 @@ mod split_gguf_tests {
         drop(first);
         assert!(TransferReservation::acquire("test-owner/reservation-test", "Q4/model-00002-of-00002.gguf").is_ok());
         drop(other);
+    }
+
+    #[test]
+    fn pause_flag_is_per_download_and_reports_missing_downloads() {
+        let manager = ModelDownloadManager::default();
+        let a = manager.register("test-owner/pause-a", "a.gguf").unwrap();
+        let b = manager.register("test-owner/pause-b", "b.gguf").unwrap();
+        assert!(manager.set_paused("test-owner/pause-a", "a.gguf", true));
+        assert!(a.pause.load(Ordering::SeqCst));
+        assert!(!b.pause.load(Ordering::SeqCst));
+        assert!(manager.set_paused("test-owner/pause-a", "a.gguf", false));
+        assert!(!a.pause.load(Ordering::SeqCst));
+        assert!(!manager.set_paused("test-owner/missing", "x.gguf", true));
     }
 
     #[test]

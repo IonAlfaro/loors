@@ -46,7 +46,6 @@ use std::sync::{
     Arc,
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 
@@ -142,7 +141,8 @@ impl RuntimeMetrics {
     ) -> String {
         let uptime = self.started_at.elapsed().as_secs();
         let usage = inference::inference_usage_snapshot();
-        format!(
+        let history_metrics = history_metrics();
+        let mut text = format!(
             concat!(
                 "# HELP loors_build_info Loors version metadata.\n",
                 "# TYPE loors_build_info gauge\n",
@@ -213,8 +213,34 @@ impl RuntimeMetrics {
             llm_prompt = usage.prompt_tokens,
             llm_comp = usage.completion_tokens,
             llm_cost = usage.estimated_cost_usd(),
-        )
+        );
+        text.push_str(&history_metrics);
+        text
     }
+}
+
+/// Metrics that come from the run history: budgets and the trigger dead-letter queue.
+fn history_metrics() -> String {
+    let mut out = String::new();
+    if let Some(Ok(budgets)) = crate::runstore::with_current(|store| store.list_budgets()) {
+        if !budgets.is_empty() {
+            out.push_str("# HELP loors_budget_spent_ratio Estimated spend as a fraction of the budget limit.\n# TYPE loors_budget_spent_ratio gauge\n");
+            for b in &budgets {
+                let ratio = b.spent_microusd as f64 / b.limit_microusd.max(1) as f64;
+                let scope = b.scope.replace(['\\', '"', '\n'], "_");
+                out.push_str(&format!("loors_budget_spent_ratio{{scope=\"{scope}\",period=\"{}\"}} {ratio:.4}\n", b.period));
+            }
+        }
+    }
+    if let Some(Ok(counts)) = crate::runstore::with_current(|store| store.trigger_event_counts()) {
+        if !counts.is_empty() {
+            out.push_str("# HELP loors_trigger_events Stored trigger events by status (dead = dead-letter queue).\n# TYPE loors_trigger_events gauge\n");
+            for (status, n) in counts {
+                out.push_str(&format!("loors_trigger_events{{status=\"{status}\"}} {n}\n"));
+            }
+        }
+    }
+    out
 }
 
 static AUDIT_LOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -316,7 +342,7 @@ pub struct HeadlessState {
     pub downloads: ModelDownloadManager,
     pub events_tx: broadcast::Sender<(String, Value)>,
     pub metrics: Arc<RuntimeMetrics>,
-    event_connections: tokio::sync::Semaphore,
+    event_connections: Arc<tokio::sync::Semaphore>,
     auth_failures: std::sync::Mutex<AuthFailures>,
     /// Human Gates currently waiting for a decision, keyed by `request_id`.
     /// Lets clients that connect after the event was broadcast still find them.
@@ -352,7 +378,7 @@ impl HeadlessState {
             downloads: ModelDownloadManager::default(),
             events_tx,
             metrics: Arc::new(RuntimeMetrics::default()),
-            event_connections: tokio::sync::Semaphore::new(8),
+            event_connections: Arc::new(tokio::sync::Semaphore::new(8)),
             auth_failures: std::sync::Mutex::new(AuthFailures::default()),
             pending_gates: std::sync::Mutex::new(HashMap::new()),
             rpc_access,
@@ -446,6 +472,14 @@ impl HeadlessState {
                     gates.insert(request_id.to_string(), entry);
                 }
             }
+            Some("human_gate_sla") => {
+                let (Some(request_id), Some(stage)) = (event.get("request_id").and_then(Value::as_str), event.get("stage")) else {
+                    return;
+                };
+                if let Some(entry) = gates.get_mut(request_id).and_then(Value::as_object_mut) {
+                    entry.insert("sla_stage".to_string(), stage.clone());
+                }
+            }
             Some("human_gate_resolved") => {
                 if let Some(request_id) = event.get("request_id").and_then(Value::as_str) {
                     gates.remove(request_id);
@@ -466,6 +500,35 @@ impl HeadlessState {
             .lock()
             .map(|g| g.values().cloned().collect())
             .unwrap_or_default();
+        // Gates kept in the history whose run is not waiting in this process (it was interrupted,
+        // or belongs to another process sharing the data directory) can still be answered.
+        if let Some(Ok(stored)) = crate::runstore::with_current(|store| store.pending_gates()) {
+            for gate in stored {
+                let known = list.iter().any(|g| g.get("request_id").and_then(Value::as_str) == Some(gate.request_id.as_str()));
+                if known {
+                    continue;
+                }
+                list.push(json!({
+                    "request_id": gate.request_id,
+                    "run_id": gate.run_id,
+                    "node_id": gate.node_id,
+                    "node_title": gate.node_title,
+                    "iteration": gate.iteration,
+                    "message": gate.message,
+                    "git_diff": gate.preview,
+                    "external_channels": gate.channels,
+                    "created_at": gate.created_ms / 1000,
+                    "deadline_ms": gate.deadline_ms,
+                    "form_schema": gate.form_schema,
+                    "form_initial": gate.form_initial,
+                    "four_eyes": gate.four_eyes,
+                    "reminded_ms": gate.reminded_ms,
+                    "escalated_ms": gate.escalated_ms,
+                    "sla_stage": if gate.escalated_ms.is_some() { json!("escalated") } else if gate.reminded_ms.is_some() { json!("reminder") } else { Value::Null },
+                    "stored": true,
+                }));
+            }
+        }
         list.sort_by_key(|g| g.get("created_at").and_then(Value::as_u64).unwrap_or(0));
         list
     }
@@ -899,6 +962,84 @@ pub fn validate_workflow_headless(
 
 /// Runs a single Loors harness headless from CLI and returns a standard process exit code:
 /// 0 = Completed, 1 = Failed/Error, 2 = Budget/Timeout exhausted, 130 = Interrupted (SIGINT/SIGTERM).
+/// Waits until the run history writer has committed everything queued so far.
+/// Call it before the process exits so the last events of a run are not lost.
+pub fn flush_run_history() {
+    if let Some(store) = crate::runstore::global() {
+        store.flush();
+    }
+}
+
+/// `loors-cli test`: runs every case of a suite with effects answered by fixtures and prints the
+/// verdicts. Returns 0 when all pass, 1 otherwise. `only` keeps the cases whose name contains it.
+pub async fn run_test_suite(suite_path: &str, junit_path: Option<&str>, only: Option<&str>) -> i32 {
+    use crate::engine::suite;
+    let path = std::path::Path::new(suite_path);
+    let parsed = std::fs::read_to_string(path).map_err(|e| format!("cannot read {suite_path}: {e}")).and_then(|raw| suite::parse_suite(&raw));
+    let parsed = match parsed {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return 1;
+        }
+    };
+    let base = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    let load = |reference: &str| load_workflow_graph(reference);
+    let prepare = |graph: &mut WorkflowGraph, workspace: Option<&str>, prompt: Option<&str>| {
+        apply_workflow_overrides(graph, workspace, prompt, None, None, None);
+    };
+    let mut results = Vec::new();
+    for case in parsed.cases.iter().filter(|c| only.map_or(true, |o| c.name.contains(o))) {
+        let result = suite::run_case(&parsed, case, &base, &load, &prepare).await;
+        if result.failures.is_empty() {
+            println!("PASS  {} ({} ms)", result.name, result.millis);
+        } else {
+            println!("FAIL  {} ({} ms)", result.name, result.millis);
+            for failure in &result.failures {
+                println!("      - {failure}");
+            }
+        }
+        results.push(result);
+    }
+    if results.is_empty() {
+        eprintln!("error: no case matches the filter");
+        return 1;
+    }
+    let failed = results.iter().filter(|r| !r.failures.is_empty()).count();
+    println!("{} case(s), {} passed, {failed} failed", results.len(), results.len() - failed);
+    if let Some(out) = junit_path {
+        let name = if parsed.name.is_empty() { suite_path } else { parsed.name.as_str() };
+        if let Err(err) = std::fs::write(out, suite::junit(name, &results)) {
+            eprintln!("error: cannot write {out}: {err}");
+            return 1;
+        }
+    }
+    i32::from(failed > 0)
+}
+
+/// `loors-cli dry-run`: walks a workflow with nothing executed (every effectful node answers with
+/// an empty result or the given mocks) and prints what it would have done.
+pub async fn run_dry_run(workflow_ref: &str, prompt: Option<&str>, workspace: Option<&str>) -> i32 {
+    use crate::engine::{effects, suite};
+    let mut graph = match load_workflow_graph(workflow_ref) {
+        Ok(g) => g,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return 1;
+        }
+    };
+    apply_workflow_overrides(&mut graph, workspace, prompt, None, None, None);
+    if let Err(err) = validate_workflow_graph(&graph) {
+        eprintln!("error: {err}");
+        return 1;
+    }
+    let policy = effects::EffectPolicy::new(effects::Mode::DryRun, &serde_json::Map::new());
+    let seen = suite::observe(graph, &policy, std::time::Duration::from_secs(60)).await;
+    println!("{}", suite::describe_calls(&seen.calls));
+    println!("-- dry run: {} call(s) rehearsed, nothing was executed; ended: {}", seen.calls.len(), seen.summary);
+    0
+}
+
 pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
     let mut graph = match load_workflow_graph(&opts.workflow_ref) {
         Ok(g) => g,
@@ -1015,6 +1156,7 @@ pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
                         feedback: None,
                         channel: Some("policy".to_string()),
                         decided_by: Some("--on-human-gate=approve".to_string()),
+                        data: None,
                     });
                 }
                 HumanGatePolicy::Reject => {
@@ -1027,6 +1169,7 @@ pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
                         feedback: Some("Rejected automatically by CLI policy".to_string()),
                         channel: Some("policy".to_string()),
                         decided_by: Some("--on-human-gate=reject".to_string()),
+                        data: None,
                     });
                 }
             },
@@ -1276,19 +1419,27 @@ fn endpoints_conflict(a: &(String, u16), b: &(String, u16)) -> bool {
 }
 
 async fn handle_service_health_connection(
-    mut stream: TcpStream,
+    stream: TcpStream,
     triggers: TriggerManager,
     metrics: Arc<RuntimeMetrics>,
 ) -> std::io::Result<()> {
-    let Ok(Some(req)) = tokio::time::timeout(Duration::from_secs(5), read_http_request(&mut stream)).await else {
-        return Ok(());
-    };
+    crate::gateway::serve_connection(stream, move |req, _info| {
+        let triggers = triggers.clone();
+        let metrics = metrics.clone();
+        async move { service_health_reply(&req, &triggers, &metrics) }
+    })
+    .await
+}
+
+fn service_health_reply(req: &ParsedRequest, triggers: &TriggerManager, metrics: &RuntimeMetrics) -> Reply {
+    let opts = ResponseOptions { keep_alive: false, hsts: false };
+    let mut out = Reply::default();
     metrics.http_requests_total.fetch_add(1, Ordering::Relaxed);
     if req.method == "GET" && matches!(req.path.as_str(), "/health" | "/api/health") {
         let status = triggers.status();
         let usage = inference::inference_usage_snapshot();
-        return write_json(
-            &mut stream,
+        let _ = write_json_opts(
+            &mut out,
             200,
             "OK",
             &json!({
@@ -1304,34 +1455,23 @@ async fn handle_service_health_connection(
                     "estimatedCostUsd": usage.estimated_cost_usd(),
                 },
             }),
-        )
-        .await;
-    }
-    if req.method == "GET" && matches!(req.path.as_str(), "/metrics" | "/api/metrics") {
+            opts,
+        );
+    } else if req.method == "GET" && matches!(req.path.as_str(), "/metrics" | "/api/metrics") {
         let status = triggers.status();
         let active_runs = triggers.active_run_count();
-        let body = metrics.render_prometheus(
-            active_runs > 0,
-            false,
-            status.services.len(),
-            active_runs,
+        let body = metrics.render_prometheus(active_runs > 0, false, status.services.len(), active_runs);
+        let _ = write_response_opts(&mut out, 200, "OK", "text/plain; version=0.0.4; charset=utf-8", body.as_bytes(), opts);
+    } else {
+        let _ = write_json_opts(
+            &mut out,
+            404,
+            "Not Found",
+            &json!({ "ok": false, "error": "Use GET /health or GET /metrics" }),
+            opts,
         );
-        return write_response(
-            &mut stream,
-            200,
-            "OK",
-            "text/plain; version=0.0.4; charset=utf-8",
-            body.as_bytes(),
-        )
-        .await;
     }
-    write_json(
-        &mut stream,
-        404,
-        "Not Found",
-        &json!({ "ok": false, "error": "Use GET /health or GET /metrics" }),
-    )
-    .await
+    out
 }
 
 /// Runs one or more self-contained Loors harnesses as independent background services
@@ -1496,6 +1636,7 @@ pub async fn run_workflow_services(opts: HeadlessServiceOptions) -> i32 {
                             feedback: None,
                             channel: Some("policy".to_string()),
                             decided_by: Some("service policy: approve".to_string()),
+                            data: None,
                         },
                     );
                 }
@@ -1508,6 +1649,7 @@ pub async fn run_workflow_services(opts: HeadlessServiceOptions) -> i32 {
                             feedback: Some("Rejected automatically by service policy".to_string()),
                             channel: Some("policy".to_string()),
                             decided_by: Some("service policy: reject".to_string()),
+                            data: None,
                         },
                     );
                 }
@@ -1579,6 +1721,11 @@ pub async fn run_workflow_services(opts: HeadlessServiceOptions) -> i32 {
             }
         }
     }
+
+    resume_interrupted_runs(&engine, opts.backend.clone(), {
+        let sink = sink.clone();
+        Arc::new(move |tab: &str, ev| sink(tab.to_string(), ev))
+    });
 
     if jsonl {
         println!(
@@ -1665,6 +1812,8 @@ pub enum RpcAccess {
     ReadOnly,
     /// Read-only plus the ability to list and resolve pending Human Gates.
     Approver,
+    /// Approver plus launching the workflows published for operators.
+    Operator,
     Execute,
     Full,
 }
@@ -1674,10 +1823,11 @@ impl RpcAccess {
         match raw.trim().to_ascii_lowercase().as_str() {
             "readonly" | "read_only" | "read-only" => Ok(Self::ReadOnly),
             "approver" => Ok(Self::Approver),
-            "execute" | "operator" => Ok(Self::Execute),
+            "operator" => Ok(Self::Operator),
+            "execute" => Ok(Self::Execute),
             "full" | "admin" => Ok(Self::Full),
             other => Err(format!(
-                "Invalid RPC access role '{other}' (expected readonly, approver, execute, or full)"
+                "Invalid RPC access role '{other}' (expected readonly, approver, operator, execute, or full)"
             )),
         }
     }
@@ -1686,6 +1836,7 @@ impl RpcAccess {
         match self {
             Self::ReadOnly => "readonly",
             Self::Approver => "approver",
+            Self::Operator => "operator",
             Self::Execute => "execute",
             Self::Full => "full",
         }
@@ -1695,8 +1846,9 @@ impl RpcAccess {
         match self {
             Self::ReadOnly => 0,
             Self::Approver => 1,
-            Self::Execute => 2,
-            Self::Full => 3,
+            Self::Operator => 2,
+            Self::Execute => 3,
+            Self::Full => 4,
         }
     }
 
@@ -1713,9 +1865,10 @@ impl RpcAccess {
             Ok(v) => match v.as_str() {
                 "readonly" => Ok(Self::ReadOnly),
                 "approver" => Ok(Self::Approver),
+                "operator" => Ok(Self::Operator),
                 "execute" => Ok(Self::Execute),
                 "full" => Ok(Self::Full),
-                _ => Err("Invalid LOORS_HEADLESS_RPC_ACCESS (readonly, approver, execute, full)".into()),
+                _ => Err("Invalid LOORS_HEADLESS_RPC_ACCESS (readonly, approver, operator, execute, full)".into()),
             },
             Err(std::env::VarError::NotPresent) => Ok(Self::Full),
             Err(_) => Err("Invalid RPC access configuration".into()),
@@ -1727,11 +1880,16 @@ impl RpcAccess {
         if matches!(cmd, "ping_engine" | "get_app_version" | "detect_hardware" |
             "get_runtime_status" | "scan_local_models" | "get_engine_busy_state" |
             "list_saved_workflows" | "list_agent_sessions" | "get_trigger_status" |
-            "get_update_repo" | "list_custom_nodes" | "get_shell_isolation") { return true; }
-        // Approvers (and anything above them) may review and decide pending Human Gates.
+            "get_update_repo" | "list_custom_nodes" | "get_shell_isolation" | "whoami") { return true; }
+        // Approvers (and anything above them) may review and decide pending Human Gates,
+        // and read the run history (it holds node outputs, so read-only metrics tokens cannot).
         if self.rank() >= Self::Approver.rank()
-            && matches!(cmd, "list_pending_gates" | "resolve_human_gate")
+            && matches!(cmd, "list_pending_gates" | "resolve_human_gate" | "list_runs" | "get_run" | "get_run_events" | "list_trigger_events" | "get_run_usage" | "get_usage_summary" | "list_budgets" | "list_connections" | "list_run_artifacts")
         {
+            return true;
+        }
+        // Operators launch what a builder published, never a graph of their own.
+        if self.rank() >= Self::Operator.rank() && matches!(cmd, "list_published_workflows" | "launch_published_workflow") {
             return true;
         }
         // Until execution is sandboxed, arbitrary graphs and agent turns are
@@ -1747,6 +1905,28 @@ impl RpcAccess {
                 | "stop_telegram_trigger"
                 | "stop_email_trigger"
         )
+    }
+}
+
+/// Continue the runs a previous process left unfinished (see `LOORS_RESUME_RUNS`).
+fn resume_interrupted_runs(
+    engine: &EngineManager,
+    backend: RuntimeBackendKind,
+    sink: crate::engine::resume::ResumeSink,
+) {
+    use crate::engine::resume::{resume_interrupted, ResumePolicy, ResumeReport};
+    let policy = ResumePolicy::from_env();
+    for report in resume_interrupted(engine, backend, policy, &sink) {
+        match report {
+            ResumeReport::Started { run_id } => eprintln!("[resume] Run {run_id} resumed from its checkpoint"),
+            ResumeReport::Skipped { run_id, reason } => eprintln!("[resume] Run {run_id} not resumed: {reason}"),
+        }
+    }
+    // Now that every run that could continue has, settle the trigger events left behind.
+    if let Some(Ok((requeued, dead))) = crate::runstore::with_current(|store| store.recover_trigger_events()) {
+        if requeued + dead > 0 {
+            eprintln!("[resume] Trigger events: {requeued} put back in the queue, {dead} sent to the dead-letter queue");
+        }
     }
 }
 
@@ -1769,6 +1949,119 @@ pub async fn dispatch_rpc(
     dispatch_rpc_as(state, access, cmd, args).await
 }
 
+fn percent_decode(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let (mut out, mut i) = (Vec::with_capacity(bytes.len()), 0);
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok().filter(|t| !t.chars().any(char::is_control))
+}
+
+/// `/api/runs/<run id>/artifacts/<file>` split into its run id and (decoded) file name.
+fn artifact_path(path: &str) -> Option<(String, String)> {
+    let rest = path.strip_prefix("/api/runs/")?;
+    let (run_id, file) = rest.split_once("/artifacts/")?;
+    Some((run_id.to_string(), percent_decode(file)?))
+}
+
+async fn artifact_download_reply(run_id: &str, name: &str) -> Reply {
+    let missing = || Reply::json(404, &json!({"ok": false, "error": "No such file"}));
+    let Some(path) = crate::engine::artifacts::open(&crate::engine::artifacts::base(), run_id, name) else { return missing() };
+    let Ok(bytes) = tokio::fs::read(&path).await else { return missing() };
+    // The name is the only thing taken from the user: keep it to safe characters in the header.
+    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') { c } else { '_' }).collect();
+    Reply {
+        status: 200,
+        headers: vec![
+            ("content-type".into(), "application/octet-stream".into()),
+            ("content-disposition".into(), format!("attachment; filename=\"{safe}\"")),
+            ("cache-control".into(), "no-store".into()),
+            ("x-content-type-options".into(), "nosniff".into()),
+            ("referrer-policy".into(), "no-referrer".into()),
+            ("content-security-policy".into(), "default-src 'none'; sandbox".into()),
+        ],
+        body: crate::gateway::ReplyBody::Full(bytes),
+        close: false,
+    }
+}
+
+fn html_reply(status: u16, html: String) -> Reply {
+    Reply {
+        status,
+        headers: vec![
+            ("content-type".into(), "text/html; charset=utf-8".into()),
+            ("cache-control".into(), "no-store".into()),
+            ("referrer-policy".into(), "no-referrer".into()),
+            ("x-frame-options".into(), "DENY".into()),
+            ("x-content-type-options".into(), "nosniff".into()),
+            (
+                "content-security-policy".into(),
+                "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'".into(),
+            ),
+        ],
+        body: crate::gateway::ReplyBody::Full(html.into_bytes()),
+        close: true,
+    }
+}
+
+/// `GET /approve/<token>` shows what is being decided; `POST` records the decision. Returns the
+/// reply and the identity to audit. A link that is unknown, forged, expired or off is a plain 404.
+async fn approval_link_reply(state: &Arc<HeadlessState>, req: &ParsedRequest, token: &str) -> (Reply, String) {
+    use crate::engine::approval_links as links;
+    let invalid = || html_reply(404, links::notice_page("Link not valid", "This link is not valid or has expired."));
+    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    let Some(secret) = links::secret() else { return (invalid(), "link:unknown".into()) };
+    let Ok(claims) = links::verify(&secret, token, now_ms) else { return (invalid(), "link:unknown".into()) };
+    let principal = format!("link:{}", claims.u);
+    let gate = crate::runstore::with_current(|store| store.get_gate(&claims.r)).and_then(Result::ok).flatten();
+    let Some(gate) = gate else { return (invalid(), principal) };
+    if gate.status != "pending" {
+        return (html_reply(200, links::notice_page("Already decided", "This request has already been decided.")), principal);
+    }
+    if claims.approves() && gate.form_schema.is_some() {
+        return (html_reply(200, links::notice_page("Open the panel", "This request needs a form to be filled in, so it can only be approved in the panel.")), principal);
+    }
+    match req.method.as_str() {
+        "GET" => (html_reply(200, links::confirm_page(&gate.node_title, &gate.message, gate.iteration, claims.approves())), principal),
+        "POST" => {
+            let decision = crate::engine::HumanDecision {
+                request_id: claims.r.clone(),
+                approved: claims.approves(),
+                feedback: if claims.approves() { None } else { links::form_feedback(&req.body) },
+                channel: Some("link".to_string()),
+                decided_by: Some(principal.clone()),
+                data: None,
+            };
+            // Refuse before spending the link (four eyes, form), then let it through once.
+            if let Err(error) = crate::engine::gate_form::authorize_decision(&decision) {
+                return (html_reply(403, links::notice_page("Not allowed", &error)), principal);
+            }
+            let first_use = crate::runstore::with_current(|store| store.consume_gate_link(&claims.n, &claims.r)).and_then(Result::ok).unwrap_or(false);
+            if !first_use {
+                return (html_reply(410, links::notice_page("Link already used", "This link has already been used.")), principal);
+            }
+            let args = json!({
+                "decision": {"request_id": decision.request_id, "approved": decision.approved, "feedback": decision.feedback},
+                "__principal": principal,
+                "__channel": "link",
+            });
+            match dispatch_rpc_as(state.clone(), RpcAccess::Approver, "resolve_human_gate", args).await {
+                Ok(_) => (html_reply(200, links::notice_page("Done", if claims.approves() { "Approved. Thank you." } else { "Rejected. Thank you." })), principal),
+                Err(error) => (html_reply(409, links::notice_page("Could not record the decision", &error)), principal),
+            }
+        }
+        _ => (html_reply(405, links::notice_page("Method not allowed", "Use the button on the page.")), principal),
+    }
+}
+
 pub async fn dispatch_rpc_as(
     state: Arc<HeadlessState>,
     access: RpcAccess,
@@ -1781,6 +2074,8 @@ pub async fn dispatch_rpc_as(
     match cmd {
         "ping_engine" => Ok(json!("loors-core ready (headless)")),
         "get_app_version" => Ok(json!(env!("CARGO_PKG_VERSION"))),
+        // The role this token really has (after the server ceiling): the panel picks its layout from it.
+        "whoami" => Ok(json!({"role": access.cap(state.rpc_access).as_str()})),
         "detect_hardware" => {
             let profile = tokio::task::spawn_blocking(detect_hardware_profile).await
                 .map_err(|e| format!("Hardware probe failed: {e}"))?;
@@ -1839,6 +2134,11 @@ pub async fn dispatch_rpc_as(
             let filename = get_str(&args, &["filename"]);
             Ok(json!(state.downloads.cancel(&repo_id, &filename)))
         }
+        "pause_model_download" | "resume_model_download" => {
+            let repo_id = get_str(&args, &["repoId", "repo_id"]);
+            let filename = get_str(&args, &["filename"]);
+            Ok(json!(state.downloads.set_paused(&repo_id, &filename, cmd == "pause_model_download")))
+        }
         "list_active_model_downloads" => Ok(json!(state.downloads.list_active())),
         "model_partial_stats" => {
             let stats = tokio::task::spawn_blocking(|| crate::models::manage_model_partials(None))
@@ -1855,12 +2155,14 @@ pub async fn dispatch_rpc_as(
         }
         "delete_local_model" => {
             let model_path = get_str(&args, &["path", "modelPath", "model_path"]);
-            let _operation = crate::MODEL_FILE_OPERATIONS.try_write()
-                .map_err(|_| "Cannot delete a model while downloads or deletions are in progress".to_string())?;
-            let _filesystem_operations = crate::models::lock_model_operations(true)?;
+            // Shared: only clearing partial downloads is exclusive; this model's own use lock protects it.
+            let _operation = crate::MODEL_FILE_OPERATIONS.try_read()
+                .map_err(|_| "Cannot delete a model while partial downloads are being cleared".to_string())?;
+            let _filesystem_operations = crate::models::lock_model_operations(false)?;
             let targets = crate::local_model_delete_targets(&model_path)?;
             let _model_use = crate::models::lock_model_use(
-                targets.first().ok_or("No GGUF files to delete")?, true)?;
+                targets.first().ok_or("No GGUF files to delete")?, true)
+                .map_err(|e| format!("This model is being downloaded or used; cancel the download or unload it first. ({e})"))?;
             for target in targets {
                 fs::remove_file(&target)
                     .map_err(|e| format!("Failed to delete {}: {e}", target.display()))?;
@@ -2008,6 +2310,26 @@ pub async fn dispatch_rpc_as(
             let workspace = get_str(&args, &["workspace"]);
             Ok(json!(capture_git_diff(&workspace).await))
         }
+        "list_published_workflows" => Ok(json!(crate::operator::list_published())),
+        "list_run_artifacts" => {
+            let run_id = get_str(&args, &["runId", "run_id"]);
+            Ok(json!(crate::engine::artifacts::list(&crate::engine::artifacts::base(), &run_id)))
+        }
+        "launch_published_workflow" => {
+            let name = get_str(&args, &["name"]);
+            let graph = crate::operator::launch_graph(&name, args.get("inputs").unwrap_or(&Value::Null))?;
+            // Each launch has a tab of its own: starting a run cancels the previous one on the same tab.
+            let tab = format!("operator-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos());
+            let started = json!({
+                "graph": graph,
+                "tabId": tab,
+                "backend": args.get("backend").cloned().unwrap_or(Value::Null),
+                "__principal": args.get("__principal").cloned().unwrap_or(Value::Null),
+            });
+            // The graph comes from the server's library, so it may be started with the engine's own rights.
+            let run_id = Box::pin(dispatch_rpc_as(state.clone(), RpcAccess::Full, "start_workflow", started)).await?;
+            Ok(json!({ "runId": run_id, "workflow": name }))
+        }
         "start_workflow" => {
             let graph: WorkflowGraph =
                 serde_json::from_value(args.get("graph").cloned().unwrap_or(Value::Null))
@@ -2034,6 +2356,10 @@ pub async fn dispatch_rpc_as(
                     st.emit_event("loors://engine-event", val);
                 },
             )?;
+            crate::runstore::run_started_by(
+                &run_id,
+                args.get("__principal").and_then(Value::as_str).unwrap_or("local"),
+            );
             Ok(json!(run_id))
         }
         "stop_workflow" => {
@@ -2053,7 +2379,7 @@ pub async fn dispatch_rpc_as(
                 serde_json::from_value(args.get("decision").cloned().unwrap_or(Value::Null))
                     .map_err(|e| format!("Invalid decision: {e}"))?;
             // Set by the HTTP layer from the verified token; clients cannot supply it.
-            decision.channel = Some("api".to_string());
+            decision.channel = Some(args.get("__channel").and_then(Value::as_str).unwrap_or("api").to_string());
             decision.decided_by = Some(
                 args.get("__principal")
                     .and_then(Value::as_str)
@@ -2062,9 +2388,38 @@ pub async fn dispatch_rpc_as(
             );
             let tab_id = get_opt_str(&args, &["tabId", "tab_id"]);
             let request_id = decision.request_id.clone();
-            state
-                .engine
-                .resolve_human_gate_for(tab_id.as_deref(), decision)?;
+            if !decision.approved {
+                decision.data = None;
+            }
+            crate::engine::gate_form::authorize_decision(&decision)?;
+            // The decision is stored first, so it survives a restart and the first answer wins. A run
+            // that is waiting in this process is woken up right away; any other picks it up from the history.
+            let stored = crate::runstore::with_current(|store| -> Result<Option<bool>, String> {
+                match store.get_gate(&request_id)? {
+                    None => Ok(None),
+                    Some(_) => store
+                        .decide_gate_with_data(
+                            &request_id,
+                            decision.approved,
+                            decision.feedback.as_deref(),
+                            decision.channel.as_deref(),
+                            decision.decided_by.as_deref(),
+                            decision.data.as_ref(),
+                        )
+                        .map(Some),
+                }
+            })
+            .transpose()?
+            .flatten();
+            match stored {
+                Some(false) => return Err("This Human Gate was already decided or is closed.".into()),
+                Some(true) => {
+                    let _ = state.engine.resolve_human_gate_for(tab_id.as_deref(), decision);
+                }
+                None => state
+                    .engine
+                    .resolve_human_gate_for(tab_id.as_deref(), decision)?,
+            }
             state.forget_pending_gate(&request_id);
             Ok(json!(null))
         }
@@ -2317,7 +2672,129 @@ pub async fn dispatch_rpc_as(
             crate::tools::commands::save_shell_isolation(mode)?;
             Ok(json!(null))
         }
+        "get_run_usage" => {
+            let run_id = get_str(&args, &["runId", "run_id"]);
+            crate::runstore::with_current(|store| store.run_usage(&run_id))
+                .ok_or_else(|| "Run history is disabled (LOORS_RUN_STORE=off).".to_string())?
+        }
+        "get_usage_summary" => {
+            let since = args.get("sinceMs").and_then(Value::as_u64).unwrap_or(0);
+            let until = args.get("untilMs").and_then(Value::as_u64).unwrap_or(u64::MAX);
+            let group = get_str(&args, &["groupBy", "group_by"]);
+            crate::runstore::with_current(|store| store.usage_summary(since, until, &group))
+                .ok_or_else(|| "Run history is disabled (LOORS_RUN_STORE=off).".to_string())?
+                .map(|rows| json!(rows))
+        }
+        "list_budgets" => crate::runstore::with_current(|store| store.list_budgets())
+            .ok_or_else(|| "Run history is disabled (LOORS_RUN_STORE=off).".to_string())?
+            .map(|rows| json!(rows)),
+        "set_budget" => {
+            let scope = get_str(&args, &["scope"]);
+            let period = get_str(&args, &["period"]);
+            let limit_usd = args.get("limitUsd").and_then(Value::as_f64).unwrap_or(0.0);
+            if !limit_usd.is_finite() || limit_usd <= 0.0 {
+                return Err("limitUsd must be a number greater than 0".into());
+            }
+            let alert_pct = args.get("alertPct").and_then(Value::as_u64).unwrap_or(80).min(100) as u32;
+            let limit_microusd = (limit_usd * 1_000_000.0).round() as u64;
+            let id = crate::runstore::with_current(|store| store.set_budget(&scope, &period, limit_microusd, alert_pct))
+                .ok_or_else(|| "Run history is disabled (LOORS_RUN_STORE=off).".to_string())??;
+            Ok(json!({ "id": id }))
+        }
+        "list_connections" => crate::connections::list_status().await.map(|rows| json!(rows)),
+        "save_connection" => {
+            let connection: crate::connections::Connection = serde_json::from_value(args.get("connection").cloned().ok_or("save_connection needs a connection")?)
+                .map_err(|e| format!("Invalid connection: {e}"))?;
+            crate::connections::save_connection(connection).map(|saved| json!(saved))
+        }
+        "delete_connection" => {
+            let id = get_str(&args, &["id"]);
+            if crate::connections::delete_connection(&id)? { Ok(json!({ "id": id })) } else { Err("No such connection.".into()) }
+        }
+        "authorize_connection_start" => crate::connections::authorize_start(&get_str(&args, &["id"])).await.map(|d| json!(d)),
+        "authorize_connection_poll" => crate::connections::authorize_poll(&get_str(&args, &["id"])).await.map(|p| json!(p)),
+        "delete_budget" => {
+            let id = args.get("id").and_then(Value::as_i64).ok_or("delete_budget needs a numeric id")?;
+            let removed = crate::runstore::with_current(|store| store.delete_budget(id))
+                .ok_or_else(|| "Run history is disabled (LOORS_RUN_STORE=off).".to_string())??;
+            if removed { Ok(json!({ "id": id })) } else { Err("No such budget.".into()) }
+        }
+        "list_trigger_events" => {
+            let num = |key: &str, default: u64| args.get(key).and_then(Value::as_u64).unwrap_or(default) as usize;
+            let service = get_opt_str(&args, &["serviceId", "service_id"]);
+            let status = get_opt_str(&args, &["status"]);
+            let (limit, offset) = (num("limit", 50), num("offset", 0));
+            crate::runstore::with_current(|store| store.list_trigger_events(service.as_deref(), status.as_deref(), limit, offset))
+                .ok_or_else(|| "Run history is disabled (LOORS_RUN_STORE=off).".to_string())?
+                .map(|rows| json!(rows))
+        }
+        "retry_trigger_event" | "discard_trigger_event" => {
+            let id = get_str(&args, &["eventId", "event_id"]);
+            if id.is_empty() {
+                return Err(format!("{cmd} needs an eventId"));
+            }
+            let changed = crate::runstore::with_current(|store| {
+                if cmd == "retry_trigger_event" { store.retry_trigger_event(&id) } else { store.discard_trigger_event(&id) }
+            })
+            .ok_or_else(|| "Run history is disabled (LOORS_RUN_STORE=off).".to_string())??;
+            if changed {
+                Ok(json!({ "eventId": id }))
+            } else {
+                Err("The event does not exist or is not in a state that allows this.".into())
+            }
+        }
+        "resume_run" | "replay_run" => {
+            use crate::engine::resume::{resume_run, ResumePolicy, ResumeReport};
+            let run_id = get_str(&args, &["runId", "run_id"]);
+            if run_id.is_empty() {
+                return Err("resume_run needs a runId".into());
+            }
+            let policy = if args.get("force").and_then(Value::as_bool).unwrap_or(false) {
+                ResumePolicy::All
+            } else {
+                ResumePolicy::Safe
+            };
+            let backend = parse_backend(&args);
+            let st = state.clone();
+            let sink_state = state.clone();
+            let sink: crate::engine::resume::ResumeSink = Arc::new(move |tab: &str, ev| {
+                let mut val = serde_json::to_value(&ev).unwrap_or_else(|_| json!({}));
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("tabId".to_string(), json!(tab));
+                }
+                sink_state.emit_event("loors://engine-event", val);
+            });
+            let report = tokio::task::spawn_blocking(move || {
+                crate::runstore::with_current(|store| resume_run(store, &st.engine, backend, &run_id, policy, &sink, true))
+            })
+            .await
+            .map_err(|e| format!("Resume failed: {e}"))?
+            .ok_or_else(|| "Run history is disabled (LOORS_RUN_STORE=off).".to_string())?;
+            match report {
+                ResumeReport::Started { run_id } => Ok(json!({ "resumed": true, "runId": run_id })),
+                ResumeReport::Skipped { reason, .. } => Err(reason),
+            }
+        }
         "get_trigger_status" => Ok(json!(state.triggers.status())),
+        "list_runs" | "get_run" | "get_run_events" => {
+            let Some(store) = crate::runstore::global() else {
+                return Err("Run history is disabled (LOORS_RUN_STORE=off).".into());
+            };
+            let num = |key: &str, default: u64| args.get(key).and_then(Value::as_u64).unwrap_or(default);
+            let cmd = cmd.to_string();
+            let run_id = get_str(&args, &["runId", "run_id"]);
+            let status = get_str(&args, &["status"]);
+            let (limit, offset, after_seq) = (num("limit", 50) as usize, num("offset", 0) as usize, num("afterSeq", 0));
+            tokio::task::spawn_blocking(move || -> Result<Value, String> {
+                match cmd.as_str() {
+                    "list_runs" => Ok(json!(store.list_runs(limit, offset, Some(status.as_str()))?)),
+                    "get_run" => Ok(json!(store.get_run(&run_id)?)),
+                    _ => Ok(json!(store.run_events(&run_id, after_seq, limit.max(1))?)),
+                }
+            })
+            .await
+            .map_err(|e| format!("Run history query failed: {e}"))?
+        }
         "start_webhook_trigger" => {
             let port_u64 = args.get("port").and_then(Value::as_u64).unwrap_or(14290);
             let port = u16::try_from(port_u64)
@@ -2498,6 +2975,7 @@ pub struct HeadlessServerConfig {
 
 pub async fn run_headless_server(cfg: HeadlessServerConfig) -> Result<(), String> {
     let rpc_access = RpcAccess::from_env()?;
+    GroupRoleMap::from_env()?;
     let effective_tokens = if !cfg.tokens.is_empty() {
         for entry in &cfg.tokens {
             if !validate_token(&entry.secret) {
@@ -2571,6 +3049,17 @@ pub async fn run_headless_server(cfg: HeadlessServerConfig) -> Result<(), String
     }
     println!("  Press Ctrl+C or send SIGTERM to stop.");
 
+    resume_interrupted_runs(&state.engine, RuntimeBackendKind::Auto, {
+        let st = state.clone();
+        Arc::new(move |tab: &str, ev| {
+            let mut val = serde_json::to_value(&ev).unwrap_or_else(|_| json!({}));
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("tabId".to_string(), json!(tab));
+            }
+            st.emit_event("loors://engine-event", val);
+        })
+    });
+
     let shutdown_state = state.clone();
     loop {
         tokio::select! {
@@ -2605,258 +3094,7 @@ pub async fn run_headless_server(cfg: HeadlessServerConfig) -> Result<(), String
     Ok(())
 }
 
-struct ParsedRequest {
-    method: String,
-    path: String,
-    headers: HashMap<String, String>,
-    body: Vec<u8>,
-    keep_alive: bool,
-}
-
-const MAX_HTTP_BODY_BYTES: usize = 32 * 1024 * 1024;
-
-fn is_singleton_security_header(name: &str) -> bool {
-    matches!(
-        name,
-        "host"
-            | "content-length"
-            | "authorization"
-            | "transfer-encoding"
-            | "origin"
-            | "sec-fetch-site"
-    )
-}
-
-async fn read_chunked_body(
-    stream: &mut TcpStream,
-    mut pending: Vec<u8>,
-    max_body: usize,
-) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut tmp = [0u8; 4096];
-    let mut total_wire = pending.len();
-    let max_wire = max_body.saturating_add(256 * 1024);
-
-    loop {
-        let line_end = loop {
-            if let Some(pos) = pending.windows(2).position(|w| w == b"\r\n") {
-                break pos;
-            }
-            if pending.len() > 1024 {
-                return None;
-            }
-            let n = stream.read(&mut tmp).await.ok()?;
-            if n == 0 {
-                return None;
-            }
-            total_wire = total_wire.checked_add(n)?;
-            if total_wire > max_wire {
-                return None;
-            }
-            pending.extend_from_slice(&tmp[..n]);
-        };
-
-        let size_line = std::str::from_utf8(&pending[..line_end]).ok()?;
-        let hex_part = size_line.split(';').next()?.trim();
-        if hex_part.is_empty() || hex_part.len() > 16 {
-            return None;
-        }
-        let chunk_size = usize::from_str_radix(hex_part, 16).ok()?;
-        pending.drain(..line_end + 2);
-
-        if chunk_size == 0 {
-            loop {
-                if pending.starts_with(b"\r\n") {
-                    pending.drain(..2);
-                    break;
-                }
-                if let Some(pos) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
-                    pending.drain(..pos + 4);
-                    break;
-                }
-                if pending.len() > 8192 {
-                    return None;
-                }
-                let n = stream.read(&mut tmp).await.ok()?;
-                if n == 0 {
-                    return None;
-                }
-                total_wire = total_wire.checked_add(n)?;
-                if total_wire > max_wire {
-                    return None;
-                }
-                pending.extend_from_slice(&tmp[..n]);
-            }
-            if !pending.is_empty() {
-                return None;
-            }
-            return Some(out);
-        }
-
-        if out.len().checked_add(chunk_size)? > max_body {
-            return None;
-        }
-        let need = chunk_size.checked_add(2)?;
-        while pending.len() < need {
-            let n = stream.read(&mut tmp).await.ok()?;
-            if n == 0 {
-                return None;
-            }
-            total_wire = total_wire.checked_add(n)?;
-            if total_wire > max_wire {
-                return None;
-            }
-            pending.extend_from_slice(&tmp[..n]);
-        }
-        if &pending[chunk_size..need] != b"\r\n" {
-            return None;
-        }
-        out.extend_from_slice(&pending[..chunk_size]);
-        pending.drain(..need);
-    }
-}
-
-async fn read_http_request(stream: &mut TcpStream) -> Option<ParsedRequest> {
-    let mut buf = Vec::with_capacity(4096);
-    let mut tmp = [0u8; 4096];
-    let header_end;
-
-    loop {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            header_end = pos + 4;
-            break;
-        }
-        if buf.len() > 64 * 1024 {
-            return None;
-        }
-    }
-
-    if header_end > 64 * 1024 { return None; }
-    let head_str = std::str::from_utf8(&buf[..header_end - 4]).ok()?;
-    let mut lines = head_str.lines();
-    let req_line = lines.next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let raw_target = parts.next()?.to_string();
-    let http_version = parts.next()?;
-    if !matches!(http_version, "HTTP/1.1" | "HTTP/1.0") || parts.next().is_some() || !raw_target.starts_with('/') { return None; }
-
-    let mut headers: HashMap<String, String> = HashMap::new();
-    for line in lines {
-        let (k, v) = line.split_once(':')?;
-        if k.is_empty() || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-            return None;
-        }
-        let key = k.to_ascii_lowercase();
-        let val = v.trim();
-        if let Some(existing) = headers.get_mut(&key) {
-            if is_singleton_security_header(&key) {
-                return None;
-            }
-            if existing.len().saturating_add(val.len()).saturating_add(2) > 16 * 1024 {
-                return None;
-            }
-            existing.push_str(", ");
-            existing.push_str(val);
-        } else {
-            headers.insert(key, val.to_string());
-        }
-    }
-
-    let pending = buf[header_end..].to_vec();
-    let body = if let Some(te) = headers.get("transfer-encoding") {
-        // Reject ambiguous requests with both Transfer-Encoding and Content-Length (smuggling defense).
-        if headers.contains_key("content-length") {
-            return None;
-        }
-        if !te.eq_ignore_ascii_case("chunked") {
-            return None;
-        }
-        read_chunked_body(stream, pending, MAX_HTTP_BODY_BYTES).await?
-    } else {
-        let content_length: usize = match headers.get("content-length") {
-            Some(v) => v.parse().ok()?,
-            None => 0,
-        };
-        if content_length > MAX_HTTP_BODY_BYTES {
-            return None;
-        }
-        let mut body = pending;
-        while body.len() < content_length {
-            let n = stream.read(&mut tmp).await.ok()?;
-            if n == 0 {
-                return None;
-            }
-            body.extend_from_slice(&tmp[..n]);
-            if body.len() > content_length {
-                return None;
-            }
-        }
-        if body.len() != content_length {
-            return None;
-        }
-        body
-    };
-
-    let (path, query_str) = match raw_target.split_once('?') {
-        Some((p, q)) => (p.to_string(), q),
-        None => (raw_target, ""),
-    };
-
-    let mut query = HashMap::new();
-    for pair in query_str.split('&') {
-        if let Some((k, v)) = pair.split_once('=') {
-            if query.insert(k.to_string(), url_decode(v)).is_some() { return None; }
-        }
-    }
-
-    let conn_header = headers.get("connection").map(|s| s.to_ascii_lowercase());
-    let keep_alive = match http_version {
-        "HTTP/1.1" => !conn_header
-            .as_deref()
-            .is_some_and(|v| v.split(',').any(|part| part.trim() == "close")),
-        _ => conn_header
-            .as_deref()
-            .is_some_and(|v| v.split(',').any(|part| part.trim() == "keep-alive")),
-    };
-
-    Some(ParsedRequest {
-        method,
-        path,
-        headers,
-        body,
-        keep_alive,
-    })
-}
-
-fn url_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(val) = u8::from_str_radix(hex, 16) {
-                    out.push(val);
-                    i += 3;
-                    continue;
-                }
-            }
-        } else if bytes[i] == b'+' {
-            out.push(b' ');
-            i += 1;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).to_string()
-}
+use crate::gateway::{ConnInfo, ParsedRequest, Reply, ReplyBody};
 
 fn constant_time_token_eq(expected: &str, candidate: &str) -> bool {
     use hmac::{Hmac, Mac};
@@ -2871,6 +3109,64 @@ fn constant_time_token_eq(expected: &str, candidate: &str) -> bool {
     expected_mac
         .verify_slice(&candidate_mac.finalize().into_bytes())
         .is_ok()
+}
+
+/// Maps the groups an authenticating reverse proxy reports for the signed-in user to a role.
+///
+/// `LOORS_TRUSTED_PROXY_GROUPS_HEADER` names the header that carries the groups (comma or
+/// semicolon separated, e.g. `X-Forwarded-Groups`) and `LOORS_GROUP_ROLES` maps group names to
+/// roles: `loors-ops=execute,loors-admins=full`. A user gets the highest role of their groups, but
+/// never more than the Bearer token the proxy authenticates with. With the header configured, a
+/// request without it, or with no known group, is read-only. Only use this behind a proxy that
+/// removes the header from incoming requests and holds the only Bearer token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupRoleMap {
+    header: String,
+    roles: Vec<(String, RpcAccess)>,
+}
+
+impl GroupRoleMap {
+    pub fn parse(header: &str, mapping: &str) -> Result<Option<Self>, String> {
+        let header = header.trim().to_ascii_lowercase();
+        if header.is_empty() {
+            return Ok(None);
+        }
+        let mut roles = Vec::new();
+        for pair in mapping.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            let (group, role) = pair
+                .split_once('=')
+                .ok_or_else(|| format!("Invalid LOORS_GROUP_ROLES entry '{pair}' (expected group=role)"))?;
+            let group = group.trim();
+            if group.is_empty() {
+                return Err(format!("Invalid LOORS_GROUP_ROLES entry '{pair}': empty group name"));
+            }
+            roles.push((group.to_string(), RpcAccess::parse(role)?));
+        }
+        if roles.is_empty() {
+            return Err("LOORS_TRUSTED_PROXY_GROUPS_HEADER needs LOORS_GROUP_ROLES (group=role,...)".into());
+        }
+        Ok(Some(Self { header, roles }))
+    }
+
+    pub fn from_env() -> Result<Option<Self>, String> {
+        Self::parse(
+            &std::env::var("LOORS_TRUSTED_PROXY_GROUPS_HEADER").unwrap_or_default(),
+            &std::env::var("LOORS_GROUP_ROLES").unwrap_or_default(),
+        )
+    }
+
+    /// Highest role granted by the groups in `header_value`; read-only when none matches.
+    pub fn role_for(&self, header_value: Option<&str>) -> RpcAccess {
+        let mut best = RpcAccess::ReadOnly;
+        for group in header_value.unwrap_or("").split([',', ';']).map(str::trim).filter(|g| !g.is_empty()) {
+            for (name, role) in &self.roles {
+                if name.eq_ignore_ascii_case(group) && role.rank() > best.rank() {
+                    best = *role;
+                }
+            }
+        }
+        best
+    }
 }
 
 fn sanitize_proxy_user(raw: &str) -> Option<String> {
@@ -2914,15 +3210,14 @@ fn authenticate_request(
     {
         principal = format!("{}({})", entry.id, proxy_user);
     }
+    let mut role = entry.role;
+    if let Ok(Some(map)) = GroupRoleMap::from_env() {
+        role = role.cap(map.role_for(req.headers.get(&map.header).map(String::as_str)));
+    }
     Some(AuthenticatedClient {
         principal,
-        role: entry.role,
+        role,
     })
-}
-
-async fn write_with_deadline(stream: &mut TcpStream, bytes: &[u8]) -> std::io::Result<()> {
-    tokio::time::timeout(Duration::from_secs(10), stream.write_all(bytes)).await
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "HTTP write timeout"))?
 }
 
 #[derive(Clone, Copy)]
@@ -2931,85 +3226,42 @@ struct ResponseOptions {
     hsts: bool,
 }
 
-async fn write_response_opts(
-    stream: &mut TcpStream,
+type Written = std::future::Ready<std::io::Result<()>>;
+
+/// Fills `out` with a response carrying the security headers every answer shares.
+fn write_response_opts(
+    out: &mut Reply,
     status: u16,
-    reason: &str,
+    _reason: &str,
     content_type: &str,
     body: &[u8],
     opts: ResponseOptions,
-) -> std::io::Result<()> {
-    let hsts_line = if opts.hsts {
-        "Strict-Transport-Security: max-age=31536000; includeSubDomains\r\n"
-    } else {
-        ""
-    };
-    let conn_lines = if opts.keep_alive {
-        "Connection: keep-alive\r\nKeep-Alive: timeout=15, max=64\r\n"
-    } else {
-        "Connection: close\r\n"
-    };
-    let head = format!(
-        "HTTP/1.1 {status} {reason}\r\n\
-         Content-Type: {content_type}\r\n\
-         Content-Length: {}\r\n\
-         Cache-Control: no-store\r\n\
-         Referrer-Policy: no-referrer\r\n\
-         X-Content-Type-Options: nosniff\r\n\
-         X-Frame-Options: DENY\r\n\
-         Content-Security-Policy: default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'\r\n\
-         {hsts_line}{conn_lines}\r\n",
-        body.len()
-    );
-    write_with_deadline(stream, head.as_bytes()).await?;
-    write_with_deadline(stream, body).await?;
-    stream.flush().await
+) -> Written {
+    let mut headers = vec![
+        ("content-type".to_string(), content_type.to_string()),
+        ("cache-control".to_string(), "no-store".to_string()),
+        ("referrer-policy".to_string(), "no-referrer".to_string()),
+        ("x-content-type-options".to_string(), "nosniff".to_string()),
+        ("x-frame-options".to_string(), "DENY".to_string()),
+        (
+            "content-security-policy".to_string(),
+            "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'".to_string(),
+        ),
+    ];
+    if opts.hsts {
+        headers.push(("strict-transport-security".to_string(), "max-age=31536000; includeSubDomains".to_string()));
+    }
+    if opts.keep_alive {
+        headers.push(("connection".to_string(), "keep-alive".to_string()));
+        headers.push(("keep-alive".to_string(), "timeout=15, max=64".to_string()));
+    }
+    *out = Reply { status, headers, body: ReplyBody::Full(body.to_vec()), close: !opts.keep_alive };
+    std::future::ready(Ok(()))
 }
 
-async fn write_response(
-    stream: &mut TcpStream,
-    status: u16,
-    reason: &str,
-    content_type: &str,
-    body: &[u8],
-) -> std::io::Result<()> {
-    write_response_opts(
-        stream,
-        status,
-        reason,
-        content_type,
-        body,
-        ResponseOptions {
-            keep_alive: false,
-            hsts: false,
-        },
-    )
-    .await
-}
-
-async fn write_json_opts(
-    stream: &mut TcpStream,
-    status: u16,
-    reason: &str,
-    val: &Value,
-    opts: ResponseOptions,
-) -> std::io::Result<()> {
+fn write_json_opts(out: &mut Reply, status: u16, reason: &str, val: &Value, opts: ResponseOptions) -> Written {
     let bytes = serde_json::to_vec(val).unwrap_or_else(|_| b"{}".to_vec());
-    write_response_opts(stream, status, reason, "application/json; charset=utf-8", &bytes, opts).await
-}
-
-async fn write_json(stream: &mut TcpStream, status: u16, reason: &str, val: &Value) -> std::io::Result<()> {
-    write_json_opts(
-        stream,
-        status,
-        reason,
-        val,
-        ResponseOptions {
-            keep_alive: false,
-            hsts: false,
-        },
-    )
-    .await
+    write_response_opts(out, status, reason, "application/json; charset=utf-8", &bytes, opts)
 }
 
 fn mime_for_path(p: &Path) -> &'static str {
@@ -3050,18 +3302,34 @@ fn request_origin_allowed(req: &ParsedRequest, local: std::net::SocketAddr, auth
     true
 }
 
-async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>) -> std::io::Result<()> {
-    const MAX_KEEP_ALIVE_REQUESTS: usize = 64;
-    let local_addr = stream.local_addr()?;
-    let peer_ip = stream.peer_addr().ok().map(|a| a.ip());
+/// Serves one accepted connection through the gateway.
+async fn handle_http_connection(stream: TcpStream, state: Arc<HeadlessState>) -> std::io::Result<()> {
+    crate::gateway::serve_connection(stream, move |req, info| {
+        let state = state.clone();
+        async move {
+            let mut out = Reply::default();
+            let _ = handle_request(req, info, state, &mut out).await;
+            out
+        }
+    })
+    .await
+}
+
+/// Routes one request. The answer is left in `out`; the gateway sends it.
+async fn handle_request(
+    req: ParsedRequest,
+    info: ConnInfo,
+    state: Arc<HeadlessState>,
+    out: &mut Reply,
+) -> std::io::Result<()> {
+    let local_addr = info.local;
+    let peer_ip = info.peer.map(|a| a.ip());
     let peer_str = peer_ip
         .map(|ip| ip.to_string())
         .unwrap_or_else(|| "unknown".to_string());
 
-    for req_idx in 0..MAX_KEEP_ALIVE_REQUESTS {
-        let Ok(Some(req)) = tokio::time::timeout(Duration::from_secs(15), read_http_request(&mut stream)).await else {
-            return Ok(());
-        };
+    // One pass: the `continue`/`break` below end the request, the gateway owns the connection.
+    for _ in 0..1 {
         let started = std::time::Instant::now();
         state.metrics.http_requests_total.fetch_add(1, Ordering::Relaxed);
 
@@ -3070,7 +3338,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                 .next()
                 .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"))
         });
-        let can_keep_alive = req.keep_alive && req_idx + 1 < MAX_KEEP_ALIVE_REQUESTS;
+        let can_keep_alive = info.can_keep_alive;
         let resp_opts = ResponseOptions {
             keep_alive: can_keep_alive,
             hsts,
@@ -3082,7 +3350,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
 
         if !request_origin_allowed(&req, local_addr, state.auth_enabled()) {
             write_json_opts(
-                &mut stream,
+                out,
                 403,
                 "Forbidden",
                 &json!({"ok":false,"error":"Untrusted request origin"}),
@@ -3093,7 +3361,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
         }
 
         if req.method == "OPTIONS" {
-            write_response_opts(&mut stream, 204, "No Content", "text/plain", b"", resp_opts).await?;
+            write_response_opts(out, 204, "No Content", "text/plain", b"", resp_opts).await?;
             if !can_keep_alive {
                 break;
             }
@@ -3103,7 +3371,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
         // Public healthcheck
         if req.method == "GET" && req.path == "/api/health" {
             write_json_opts(
-                &mut stream,
+                out,
                 200,
                 "OK",
                 &json!({
@@ -3121,6 +3389,50 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                 break;
             }
             continue;
+        }
+
+        // Webhook senders (GitHub, Stripe, a CRM...) cannot carry the panel token: each service
+        // checks its own bearer token or HMAC signature.
+        if let Some(service_id) = req.path.strip_prefix("/webhooks/") {
+            let answer = if service_id.is_empty() || service_id.contains('/') {
+                None
+            } else {
+                state.triggers.handle_http(service_id, &req).await
+            };
+            let reply = answer.unwrap_or_else(|| {
+                Reply::json(404, &json!({"ok": false, "error": "No webhook service with that id"}))
+            });
+            append_audit_event(&AuditRecord {
+                principal: "webhook",
+                role: "none",
+                peer: &peer_str,
+                method: &req.method,
+                path: &req.path,
+                cmd: Some("webhook"),
+                status: reply.status,
+                duration_ms: started.elapsed().as_millis() as u64,
+                ok: reply.status < 400,
+            });
+            *out = reply;
+            return Ok(());
+        }
+
+        // Approval links in e-mails carry their own signed, single-use token instead of the panel token.
+        if let Some(token) = req.path.strip_prefix("/approve/") {
+            let (reply, principal) = approval_link_reply(&state, &req, token).await;
+            append_audit_event(&AuditRecord {
+                principal: &principal,
+                role: "approver",
+                peer: &peer_str,
+                method: &req.method,
+                path: "/approve/<token>",
+                cmd: Some("approval_link"),
+                status: reply.status,
+                duration_ms: started.elapsed().as_millis() as u64,
+                ok: reply.status < 400,
+            });
+            *out = reply;
+            return Ok(());
         }
 
         // All protected endpoints share the same failed-authentication budget and audit log.
@@ -3149,15 +3461,12 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                 });
                 if !allowed {
                     let body = b"{\"ok\":false,\"error\":\"Too many authentication failures\"}";
-                    let head = format!(
-                        "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: {}\r\nRetry-After: 60\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    );
-                    write_with_deadline(&mut stream, head.as_bytes()).await?;
-                    return write_with_deadline(&mut stream, body).await;
+                    let _ = write_response_opts(out, 429, "Too Many Requests", "application/json", body, close_opts);
+                    out.headers.push(("retry-after".to_string(), "60".to_string()));
+                    return Ok(());
                 }
                 write_json_opts(
-                    &mut stream,
+                    out,
                     401,
                     "Unauthorized",
                     &json!({"ok":false,"error":"Authentication required"}),
@@ -3189,7 +3498,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                     ok: true,
                 });
                 write_response_opts(
-                    &mut stream,
+                    out,
                     200,
                     "OK",
                     "text/plain; version=0.0.4; charset=utf-8",
@@ -3216,7 +3525,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                     ok: true,
                 });
                 write_json_opts(
-                    &mut stream,
+                    out,
                     200,
                     "OK",
                     &json!({
@@ -3248,7 +3557,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                         ok: false,
                     });
                     write_json_opts(
-                        &mut stream,
+                        out,
                         403,
                         "Forbidden",
                         &json!({"ok":false,"error":"Event stream disabled by server policy"}),
@@ -3257,9 +3566,9 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                     .await?;
                     return Ok(());
                 }
-                let Ok(_event_permit) = state.event_connections.try_acquire() else {
+                let Ok(_event_permit) = state.event_connections.clone().try_acquire_owned() else {
                     write_json_opts(
-                        &mut stream,
+                        out,
                         503,
                         "Service Unavailable",
                         &json!({"ok":false,"error":"Event stream limit reached"}),
@@ -3279,45 +3588,52 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                     duration_ms: started.elapsed().as_millis() as u64,
                     ok: true,
                 });
-                let lifetime = tokio::time::sleep(Duration::from_secs(3600));
-                tokio::pin!(lifetime);
-                let head = "HTTP/1.1 200 OK\r\n\
-                            Content-Type: text/event-stream\r\n\
-                            Cache-Control: no-cache\r\n\
-                            Connection: keep-alive\r\n\
-                            Referrer-Policy: no-referrer\r\n\r\n\
-                            : connected\n\n";
-                write_with_deadline(&mut stream, head.as_bytes()).await?;
-                stream.flush().await?;
-
-                let mut rx = state.events_tx.subscribe();
-                let mut ping = tokio::time::interval(Duration::from_secs(15));
-                loop {
-                    tokio::select! {
-                        _ = &mut lifetime => break,
-                        ev = rx.recv() => {
-                            match ev {
-                                Ok((name, payload)) => {
-                                    let msg = json!({ "event": name, "payload": payload });
-                                    let frame = format!("data: {}\n\n", msg);
-                                    if frame.len() > 4 * 1024 * 1024 { continue; }
-                                    if write_with_deadline(&mut stream, frame.as_bytes()).await.is_err() {
-                                        break;
+                let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
+                let mut events = state.events_tx.subscribe();
+                tokio::spawn(async move {
+                    let _event_permit = _event_permit;
+                    let write_timeout = crate::gateway::STREAM_WRITE_TIMEOUT;
+                    let send = |chunk: Vec<u8>| {
+                        let tx = tx.clone();
+                        async move { tokio::time::timeout(write_timeout, tx.send(chunk)).await.is_ok_and(|r| r.is_ok()) }
+                    };
+                    if !send(b": connected\n\n".to_vec()).await {
+                        return;
+                    }
+                    let lifetime = tokio::time::sleep(Duration::from_secs(3600));
+                    tokio::pin!(lifetime);
+                    let mut ping = tokio::time::interval(Duration::from_secs(15));
+                    loop {
+                        tokio::select! {
+                            _ = &mut lifetime => break,
+                            ev = events.recv() => {
+                                match ev {
+                                    Ok((name, payload)) => {
+                                        let msg = json!({ "event": name, "payload": payload });
+                                        let frame = format!("data: {}\n\n", msg);
+                                        if frame.len() > 4 * 1024 * 1024 { continue; }
+                                        if !send(frame.into_bytes()).await { break; }
                                     }
-                                    let _ = stream.flush().await;
+                                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                                    Err(broadcast::error::RecvError::Closed) => break,
                                 }
-                                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                                Err(broadcast::error::RecvError::Closed) => break,
                             }
-                        }
-                        _ = ping.tick() => {
-                            if write_with_deadline(&mut stream, b": ping\n\n").await.is_err() {
-                                break;
+                            _ = ping.tick() => {
+                                if !send(b": ping\n\n".to_vec()).await { break; }
                             }
-                            let _ = stream.flush().await;
                         }
                     }
-                }
+                });
+                *out = Reply {
+                    status: 200,
+                    headers: vec![
+                        ("content-type".to_string(), "text/event-stream".to_string()),
+                        ("cache-control".to_string(), "no-cache".to_string()),
+                        ("referrer-policy".to_string(), "no-referrer".to_string()),
+                    ],
+                    body: ReplyBody::Stream(rx),
+                    close: false,
+                };
                 return Ok(());
             }
 
@@ -3337,7 +3653,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                         ok: false,
                     });
                     write_json_opts(
-                        &mut stream,
+                        out,
                         403,
                         "Forbidden",
                         &json!({"ok":false,"error":"RPC method disabled by server policy"}),
@@ -3367,7 +3683,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                                 ok: false,
                             });
                             write_json_opts(
-                                &mut stream,
+                                out,
                                 400,
                                 "Bad Request",
                                 &json!({"ok":false,"error":"Invalid JSON object"}),
@@ -3384,6 +3700,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                 if let Some(obj) = args.as_object_mut() {
                     // Always overwrite: a client-sent value must never pass as identity.
                     obj.insert("__principal".to_string(), json!(client.principal));
+                    obj.remove("__channel");
                 }
                 state.metrics.rpc_calls_total.fetch_add(1, Ordering::Relaxed);
                 // Record *what* was decided on a Human Gate, not only who called the RPC.
@@ -3429,7 +3746,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                             ok: true,
                         });
                         write_json_opts(
-                            &mut stream,
+                            out,
                             200,
                             "OK",
                             &json!({ "ok": true, "data": data }),
@@ -3451,7 +3768,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                             ok: false,
                         });
                         write_json_opts(
-                            &mut stream,
+                            out,
                             400,
                             "Bad Request",
                             &json!({ "ok": false, "error": err }),
@@ -3479,7 +3796,32 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                     duration_ms: started.elapsed().as_millis() as u64,
                     ok: true,
                 });
-                write_json_opts(&mut stream, 200, "OK", &list_workflows_json(), resp_opts).await?;
+                write_json_opts(out, 200, "OK", &list_workflows_json(), resp_opts).await?;
+                if !can_keep_alive {
+                    break;
+                }
+                continue;
+            }
+
+            // GET /api/runs/<run id>/artifacts/<file>: a file the run kept.
+            if let (true, Some((run_id, name))) = (req.method == "GET", artifact_path(&req.path)) {
+                let reply = if effective_role.allows("list_run_artifacts") {
+                    artifact_download_reply(&run_id, &name).await
+                } else {
+                    Reply::json(403, &json!({"ok": false, "error": "This role cannot download run files"}))
+                };
+                append_audit_event(&AuditRecord {
+                    principal: &client.principal,
+                    role: effective_role.as_str(),
+                    peer: &peer_str,
+                    method: &req.method,
+                    path: "/api/runs/<id>/artifacts/<file>",
+                    cmd: Some("download_run_artifact"),
+                    status: reply.status,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    ok: reply.status < 400,
+                });
+                *out = reply;
                 if !can_keep_alive {
                     break;
                 }
@@ -3500,7 +3842,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                         ok: false,
                     });
                     write_json_opts(
-                        &mut stream,
+                        out,
                         403,
                         "Forbidden",
                         &json!({"ok":false,"error":"Workflow execution disabled by server policy"}),
@@ -3516,7 +3858,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                     Ok(v) if v.is_object() => v,
                     _ => {
                         write_json_opts(
-                            &mut stream,
+                            out,
                             400,
                             "Bad Request",
                             &json!({"ok":false,"error":"Invalid JSON object"}),
@@ -3544,7 +3886,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                             ok: true,
                         });
                         write_json_opts(
-                            &mut stream,
+                            out,
                             200,
                             "OK",
                             &json!({ "ok": true, "runId": run_id }),
@@ -3566,7 +3908,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                             ok: false,
                         });
                         write_json_opts(
-                            &mut stream,
+                            out,
                             400,
                             "Bad Request",
                             &json!({ "ok": false, "error": err }),
@@ -3582,7 +3924,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
             }
 
             write_json_opts(
-                &mut stream,
+                out,
                 404,
                 "Not Found",
                 &json!({ "ok": false, "error": "API route not found" }),
@@ -3598,7 +3940,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
         // Serve static Web UI bundle (dist/)
         let Some(dist_root) = &state.dist_dir else {
             let msg = b"Loors Headless API is running.\nNo frontend dist/ bundle found. Run `npm run build` or pass `--dist <path>` to enable the Web Panel.\n";
-            write_response_opts(&mut stream, 200, "OK", "text/plain; charset=utf-8", msg, resp_opts).await?;
+            write_response_opts(out, 200, "OK", "text/plain; charset=utf-8", msg, resp_opts).await?;
             if !can_keep_alive {
                 break;
             }
@@ -3609,7 +3951,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
         let rel_clean = if rel_raw.is_empty() { "index.html" } else { rel_raw };
         if req.method != "GET" {
             write_response_opts(
-                &mut stream,
+                out,
                 405,
                 "Method Not Allowed",
                 "text/plain",
@@ -3625,7 +3967,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
         let root = match dist_root.canonicalize() {
             Ok(p) => p,
             Err(_) => {
-                write_response_opts(&mut stream, 404, "Not Found", "text/plain", b"Not Found", resp_opts)
+                write_response_opts(out, 404, "Not Found", "text/plain", b"Not Found", resp_opts)
                     .await?;
                 if !can_keep_alive {
                     break;
@@ -3645,7 +3987,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
             }
         }
         if invalid_comp {
-            write_response_opts(&mut stream, 404, "Not Found", "text/plain", b"Not Found", resp_opts)
+            write_response_opts(out, 404, "Not Found", "text/plain", b"Not Found", resp_opts)
                 .await?;
             if !can_keep_alive {
                 break;
@@ -3680,11 +4022,11 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
         })();
         match bytes {
             Ok((target, bytes)) => {
-                write_response_opts(&mut stream, 200, "OK", mime_for_path(&target), &bytes, resp_opts)
+                write_response_opts(out, 200, "OK", mime_for_path(&target), &bytes, resp_opts)
                     .await?;
             }
             Err(_) => {
-                write_response_opts(&mut stream, 404, "Not Found", "text/plain", b"Not Found", resp_opts)
+                write_response_opts(out, 404, "Not Found", "text/plain", b"Not Found", resp_opts)
                     .await?;
             }
         }
@@ -3698,6 +4040,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
     fn rpc_policy_rejects_unlisted_and_mutating_methods() {
@@ -3713,23 +4056,222 @@ mod tests {
             assert!(!RpcAccess::ReadOnly.allows(cmd));
         }
         assert!(RpcAccess::Full.allows("install_runtime"));
+        assert!(!RpcAccess::Execute.allows("resume_run"));
     }
 
     #[test]
     fn approver_role_can_only_review_and_decide_gates() {
         assert_eq!(RpcAccess::parse("approver"), Ok(RpcAccess::Approver));
-        for cmd in ["list_pending_gates", "resolve_human_gate", "ping_engine"] {
+        for cmd in ["list_pending_gates", "resolve_human_gate", "ping_engine", "list_runs", "get_run", "get_run_events"] {
             assert!(RpcAccess::Approver.allows(cmd), "{cmd}");
         }
-        for cmd in ["start_workflow", "stop_workflow", "run_agent_turn", "install_runtime"] {
+        for cmd in ["start_workflow", "stop_workflow", "run_agent_turn", "install_runtime", "resume_run"] {
             assert!(!RpcAccess::Approver.allows(cmd), "{cmd}");
         }
         // Read-only tokens must not be able to decide gates.
         assert!(!RpcAccess::ReadOnly.allows("resolve_human_gate"));
         assert!(!RpcAccess::ReadOnly.allows("list_pending_gates"));
+        assert!(!RpcAccess::ReadOnly.allows("list_runs"));
         // A global ceiling of `approver` caps higher roles down to it.
         assert_eq!(RpcAccess::Full.cap(RpcAccess::Approver), RpcAccess::Approver);
         assert!(!RpcAccess::Full.cap(RpcAccess::Approver).allows("start_workflow"));
+    }
+
+    #[test]
+    fn artifact_urls_are_split_decoded_and_limited_to_readers_of_the_history() {
+        assert_eq!(artifact_path("/api/runs/run-1/artifacts/a%20b.csv"), Some(("run-1".into(), "a b.csv".into())));
+        assert_eq!(artifact_path("/api/runs/run-1/artifacts/..%2Fsecret"), Some(("run-1".into(), "../secret".into())));
+        assert_eq!(artifact_path("/api/runs/run-1/artifacts/bad%0Aname"), None);
+        assert_eq!(artifact_path("/api/runs/run-1/artifacts/%zz"), None);
+        assert_eq!(artifact_path("/api/runs/run-1"), None);
+        // The decoded traversal is still refused where the file is opened.
+        assert!(crate::engine::artifacts::open(&crate::engine::artifacts::base(), "run-1", "../secret").is_none());
+        assert!(RpcAccess::Approver.allows("list_run_artifacts") && RpcAccess::Operator.allows("list_run_artifacts"));
+        assert!(!RpcAccess::ReadOnly.allows("list_run_artifacts"));
+    }
+
+    #[test]
+    fn operator_role_launches_only_published_workflows_and_decides_gates() {
+        assert_eq!(RpcAccess::parse("operator"), Ok(RpcAccess::Operator));
+        for cmd in ["list_published_workflows", "launch_published_workflow", "list_pending_gates", "resolve_human_gate", "list_runs", "get_run"] {
+            assert!(RpcAccess::Operator.allows(cmd), "{cmd}");
+        }
+        for cmd in ["start_workflow", "stop_workflow", "save_workflow_to_library", "load_workflow_from_library", "run_agent_turn", "resume_run"] {
+            assert!(!RpcAccess::Operator.allows(cmd), "{cmd}");
+        }
+        // Lower roles cannot launch; higher ones keep what they had.
+        assert!(!RpcAccess::Approver.allows("launch_published_workflow"));
+        assert!(!RpcAccess::ReadOnly.allows("list_published_workflows"));
+        assert!(RpcAccess::ReadOnly.allows("whoami") && RpcAccess::Operator.allows("whoami"), "every role may ask who it is");
+        assert!(RpcAccess::Execute.allows("launch_published_workflow") && RpcAccess::Full.allows("launch_published_workflow"));
+        assert_eq!(RpcAccess::Full.cap(RpcAccess::Operator), RpcAccess::Operator);
+        assert_eq!(RpcAccess::Execute.cap(RpcAccess::Approver), RpcAccess::Approver);
+    }
+
+    #[tokio::test]
+    async fn a_stored_gate_can_be_listed_and_answered_without_its_run_being_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        store.record(&EngineEvent::RunStarted { run_id: "run-1".into(), workflow_name: "wf".into() });
+        store
+            .open_gate(&crate::runstore::NewGate {
+                request_id: "req-db".into(),
+                run_id: "run-1".into(),
+                node_id: "n1".into(),
+                node_title: "Review".into(),
+                iteration: 1,
+                message: "ok?".into(),
+                preview: "diff".into(),
+                channels: vec![],
+                timeout_ms: None,
+                form_schema: None,
+                form_initial: None,
+                four_eyes: false,
+                deadline_ms: None,
+            })
+            .unwrap();
+        let state = HeadlessState::new_local();
+        crate::runstore::with_store(store.clone(), async {
+            let listed = dispatch_rpc(state.clone(), "list_pending_gates", json!({})).await.unwrap();
+            assert_eq!(listed[0]["request_id"], json!("req-db"));
+            assert_eq!(listed[0]["stored"], json!(true));
+
+            let args = json!({ "decision": { "request_id": "req-db", "approved": true, "feedback": "fine" }, "__principal": "ana" });
+            dispatch_rpc(state.clone(), "resolve_human_gate", args.clone()).await.unwrap();
+            let gate = store.get_gate("req-db").unwrap().unwrap();
+            assert_eq!((gate.status.as_str(), gate.approved, gate.decided_by.as_deref(), gate.channel.as_deref()), ("decided", Some(true), Some("ana"), Some("api")));
+            assert!(dispatch_rpc(state.clone(), "resolve_human_gate", args).await.is_err(), "a second answer is refused");
+            assert!(dispatch_rpc(state, "list_pending_gates", json!({})).await.unwrap().as_array().unwrap().is_empty());
+        })
+        .await;
+    }
+
+    /// The signing secret is a process-wide environment variable.
+    static LINK_ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    fn reply_text(reply: &Reply) -> String {
+        match &reply.body {
+            crate::gateway::ReplyBody::Full(bytes) => String::from_utf8_lossy(bytes).to_string(),
+            _ => String::new(),
+        }
+    }
+
+    fn link_request(method: &str, body: &str) -> ParsedRequest {
+        ParsedRequest { method: method.into(), path: "/approve/x".into(), headers: HashMap::new(), body: body.as_bytes().to_vec(), keep_alive: false }
+    }
+
+    fn link_token(url: &str) -> String {
+        url.rsplit('/').next().unwrap().to_string()
+    }
+
+    fn open_link_gate(store: &crate::runstore::RunStore, id: &str, four_eyes: bool, form: Option<Value>) {
+        store.record(&EngineEvent::RunStarted { run_id: format!("run-{id}"), workflow_name: "wf".into() });
+        store
+            .open_gate(&crate::runstore::NewGate {
+                request_id: id.into(), run_id: format!("run-{id}"), node_id: "n1".into(), node_title: "Review".into(),
+                iteration: 1, message: "ok?".into(), preview: String::new(), channels: vec![], timeout_ms: None,
+                form_schema: form, form_initial: None, four_eyes, deadline_ms: None,
+            })
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn approval_links_decide_once_and_only_after_confirmation() {
+        let _env = LINK_ENV.lock().await;
+        std::env::set_var("LOORS_APPROVAL_LINK_SECRET", "approval-link-test-secret-0123456789abcdef");
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        open_link_gate(&store, "req-link", false, None);
+        let state = HeadlessState::new_local();
+        let far = u64::MAX / 4;
+        let (approve, reject) = crate::engine::approval_links::links_for("https://loors.example.com", "req-link", "ana@acme.com", far).unwrap();
+        crate::runstore::with_store(store.clone(), async {
+            // Opening the link (what a mail scanner does) changes nothing.
+            let (page, who) = approval_link_reply(&state, &link_request("GET", ""), &link_token(&approve)).await;
+            assert_eq!((page.status, who.as_str()), (200, "link:ana@acme.com"));
+            assert!(reply_text(&page).contains("<form"));
+            assert_eq!(store.get_gate("req-link").unwrap().unwrap().status, "pending");
+            // Confirming decides, as that person, through the link channel.
+            let (done, _) = approval_link_reply(&state, &link_request("POST", ""), &link_token(&approve)).await;
+            assert_eq!(done.status, 200);
+            let gate = store.get_gate("req-link").unwrap().unwrap();
+            assert_eq!((gate.status.as_str(), gate.approved, gate.decided_by.as_deref(), gate.channel.as_deref()), ("decided", Some(true), Some("link:ana@acme.com"), Some("link")));
+            // The same link, and the sibling link, are now spent.
+            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), &link_token(&approve)).await.0.status, 200);
+            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), &link_token(&reject)).await.0.status, 200);
+            assert!(reply_text(&approval_link_reply(&state, &link_request("GET", ""), &link_token(&reject)).await.0).contains("already been decided"));
+        })
+        .await;
+        std::env::remove_var("LOORS_APPROVAL_LINK_SECRET");
+    }
+
+    #[tokio::test]
+    async fn a_link_cannot_be_replayed_and_forged_or_expired_links_are_refused() {
+        let _env = LINK_ENV.lock().await;
+        std::env::set_var("LOORS_APPROVAL_LINK_SECRET", "approval-link-test-secret-0123456789abcdef");
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        open_link_gate(&store, "req-a", false, None);
+        let state = HeadlessState::new_local();
+        let far = u64::MAX / 4;
+        let (approve, _) = crate::engine::approval_links::links_for("https://loors.example.com", "req-a", "ana@acme.com", far).unwrap();
+        let token = link_token(&approve);
+        crate::runstore::with_store(store.clone(), async {
+            // Forged, tampered and expired links all look the same from outside.
+            let tampered = format!("{}x", token);
+            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), &tampered).await.0.status, 404);
+            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), "garbage").await.0.status, 404);
+            let secret = crate::engine::approval_links::secret().unwrap();
+            let old = crate::engine::approval_links::issue(&secret, "req-a", "ana@acme.com", true, 1);
+            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), &old).await.0.status, 404);
+            assert_eq!(store.get_gate("req-a").unwrap().unwrap().status, "pending");
+            // A link for a gate that does not exist is refused too.
+            let other = crate::engine::approval_links::issue(&secret, "nope", "ana@acme.com", true, far);
+            assert_eq!(approval_link_reply(&state, &link_request("GET", ""), &other).await.0.status, 404);
+            // Spent nonce: consume it directly, then the (still pending) gate refuses the replay.
+            assert!(store.consume_gate_link(&crate::engine::approval_links::verify(&secret, &token, 0).unwrap().n, "req-a").unwrap());
+            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), &token).await.0.status, 410);
+            assert_eq!(store.get_gate("req-a").unwrap().unwrap().status, "pending");
+        })
+        .await;
+        std::env::remove_var("LOORS_APPROVAL_LINK_SECRET");
+    }
+
+    #[tokio::test]
+    async fn link_decisions_respect_four_eyes_and_forms() {
+        let _env = LINK_ENV.lock().await;
+        std::env::set_var("LOORS_APPROVAL_LINK_SECRET", "approval-link-test-secret-0123456789abcdef");
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        open_link_gate(&store, "req-4", true, None);
+        store.set_run_starter("run-req-4", "ana@acme.com").unwrap();
+        open_link_gate(&store, "req-form", false, Some(json!({"type": "object", "properties": {"x": {"type": "string"}}})));
+        let state = HeadlessState::new_local();
+        let far = u64::MAX / 4;
+        crate::runstore::with_store(store.clone(), async {
+            // The person who started the run cannot approve their own gate from an e-mail link.
+            let (own, own_reject) = crate::engine::approval_links::links_for("https://loors.example.com", "req-4", "ana@acme.com", far).unwrap();
+            let (denied, _) = approval_link_reply(&state, &link_request("POST", ""), &link_token(&own)).await;
+            assert_eq!(denied.status, 403);
+            assert_eq!(store.get_gate("req-4").unwrap().unwrap().status, "pending");
+            // The refusal did not spend the link, and someone else can decide.
+            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), &link_token(&own_reject)).await.0.status, 403);
+            let (other, _) = crate::engine::approval_links::links_for("https://loors.example.com", "req-4", "bea@acme.com", far).unwrap();
+            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), &link_token(&other)).await.0.status, 200);
+            assert_eq!(store.get_gate("req-4").unwrap().unwrap().decided_by.as_deref(), Some("link:bea@acme.com"));
+            // A gate with a form is never approved from a link.
+            let (form_approve, form_reject) = crate::engine::approval_links::links_for("https://loors.example.com", "req-form", "bea@acme.com", far).unwrap();
+            let (page, _) = approval_link_reply(&state, &link_request("POST", ""), &link_token(&form_approve)).await;
+            assert!(reply_text(&page).contains("only be approved in the panel"));
+            assert_eq!(store.get_gate("req-form").unwrap().unwrap().status, "pending");
+            // Rejecting is fine, with the reason the person typed.
+            let (done, _) = approval_link_reply(&state, &link_request("POST", "feedback=too+risky"), &link_token(&form_reject)).await;
+            assert_eq!(done.status, 200);
+            let gate = store.get_gate("req-form").unwrap().unwrap();
+            assert_eq!((gate.status.as_str(), gate.approved), ("decided", Some(false)));
+        })
+        .await;
+        std::env::remove_var("LOORS_APPROVAL_LINK_SECRET");
     }
 
     #[test]
@@ -3856,33 +4398,130 @@ mod tests {
         srv.abort();
     }
 
-    #[tokio::test]
-    async fn read_http_request_handles_chunked_body_and_duplicate_proxy_headers() {
+    /// Sends raw bytes to a gateway-served connection and returns everything it answers.
+    async fn raw_exchange(state: Arc<HeadlessState>, raw: &[u8]) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-
-        let client = tokio::spawn(async move {
-            let mut stream = TcpStream::connect(addr).await.unwrap();
-            let raw = concat!(
-                "POST /api/rpc/ping_engine HTTP/1.1\r\n",
-                "Host: 127.0.0.1\r\n",
-                "X-Forwarded-For: 10.0.0.1\r\n",
-                "X-Forwarded-For: 10.0.0.2\r\n",
-                "Transfer-Encoding: chunked\r\n",
-                "\r\n",
-                "2\r\n{}\r\n",
-                "0\r\n\r\n"
-            );
-            stream.write_all(raw.as_bytes()).await.unwrap();
-            stream.shutdown().await.unwrap();
+        tokio::spawn(async move {
+            if let Ok((s, _)) = listener.accept().await {
+                let _ = handle_http_connection(s, state).await;
+            }
         });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let raw = String::from_utf8_lossy(raw).replace("{HOST}", &addr.to_string());
+        client.write_all(raw.as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut out)).await;
+        String::from_utf8_lossy(&out).into_owned()
+    }
 
-        let (mut server_stream, _) = listener.accept().await.unwrap();
-        let parsed = read_http_request(&mut server_stream).await.unwrap();
-        assert_eq!(parsed.method, "POST");
-        assert_eq!(parsed.headers.get("x-forwarded-for").map(String::as_str), Some("10.0.0.1, 10.0.0.2"));
-        assert_eq!(parsed.body, b"{}");
-        client.await.unwrap();
+    #[tokio::test]
+    async fn the_gateway_accepts_chunked_bodies() {
+        let state = HeadlessState::new(None, None);
+        let raw = "POST /api/rpc/ping_engine HTTP/1.1@Host: {HOST}@Transfer-Encoding: chunked@Connection: close@@2@{}@0@@";
+        let answer = raw_exchange(state, raw.replace('@', "\r\n").as_bytes()).await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert!(answer.contains("loors-core ready"), "{answer}");
+        assert!(answer.to_ascii_lowercase().contains("x-content-type-options: nosniff"), "{answer}");
+    }
+
+    #[test]
+    fn duplicate_security_headers_merge_only_for_proxy_headers() {
+        let request = |headers: &[(&str, &str)]| {
+            let mut builder = hyper::Request::builder().uri("/api/health");
+            for (k, v) in headers {
+                builder = builder.header(*k, *v);
+            }
+            builder.body(()).unwrap().into_parts().0
+        };
+        let (_, _, merged) = crate::gateway::parse_head(&request(&[("x-forwarded-for", "10.0.0.1"), ("x-forwarded-for", "10.0.0.2")])).unwrap();
+        assert_eq!(merged.get("x-forwarded-for").map(String::as_str), Some("10.0.0.1, 10.0.0.2"));
+        assert!(crate::gateway::parse_head(&request(&[("authorization", "Bearer a"), ("authorization", "Bearer b")])).is_err());
+        assert!(crate::gateway::parse_head(&request(&[("host", "a"), ("host", "b")])).is_err());
+        let absolute = hyper::Request::builder().uri("http://evil.example/api/health").body(()).unwrap().into_parts().0;
+        assert!(crate::gateway::parse_head(&absolute).is_err());
+        let repeated = hyper::Request::builder().uri("/x?a=1&a=2").body(()).unwrap().into_parts().0;
+        assert!(crate::gateway::parse_head(&repeated).is_err());
+    }
+
+    #[tokio::test]
+    async fn ambiguous_or_oversized_requests_are_refused() {
+        let state = HeadlessState::new(None, None);
+        let smuggled = "POST /api/rpc/ping_engine HTTP/1.1@Host: {HOST}@Content-Length: 2@Transfer-Encoding: chunked@@0@@";
+        let answer = raw_exchange(state.clone(), smuggled.replace('@', "\r\n").as_bytes()).await;
+        // hyper lets Transfer-Encoding win over Content-Length (RFC 9112) and closes the connection.
+        let lowered = answer.to_ascii_lowercase();
+        assert!(lowered.lines().any(|l| l.starts_with("connection:") && l.contains("close")), "{answer}");
+        let huge = format!(
+            "POST /api/rpc/ping_engine HTTP/1.1@Host: {{HOST}}@Content-Length: {}@Connection: close@@",
+            crate::gateway::MAX_BODY_BYTES + 1
+        );
+        let answer = raw_exchange(state, huge.replace('@', "\r\n").as_bytes()).await;
+        assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn a_connection_is_closed_after_the_keep_alive_limit() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = HeadlessState::new(None, None);
+        tokio::spawn(async move {
+            if let Ok((s, _)) = listener.accept().await {
+                let _ = handle_http_connection(s, state).await;
+            }
+        });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let one = format!("GET /api/health HTTP/1.1@Host: {addr}@@").replace('@', "\r\n");
+        for _ in 0..crate::gateway::MAX_KEEP_ALIVE_REQUESTS {
+            client.write_all(one.as_bytes()).await.unwrap();
+        }
+        let mut out = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut out)).await;
+        let text = String::from_utf8_lossy(&out);
+        assert_eq!(text.matches("HTTP/1.1 200").count(), crate::gateway::MAX_KEEP_ALIVE_REQUESTS, "{text}");
+        assert!(text.to_ascii_lowercase().contains("connection: close"));
+    }
+
+    #[tokio::test]
+    async fn the_event_stream_is_delivered_as_it_happens() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = HeadlessState::new(None, None);
+        let emitter = state.clone();
+        tokio::spawn(async move {
+            if let Ok((s, _)) = listener.accept().await {
+                let _ = handle_http_connection(s, state).await;
+            }
+        });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let request = format!("GET /api/events HTTP/1.1@Host: {addr}@@").replace('@', "\r\n");
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut seen = String::new();
+        let mut buf = [0u8; 2048];
+        let mut sent = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !seen.contains("ping-from-test") && tokio::time::Instant::now() < deadline {
+            let n = tokio::time::timeout(Duration::from_millis(500), client.read(&mut buf)).await;
+            if let Ok(Ok(n)) = n {
+                seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+            if !sent && seen.contains(": connected") {
+                emitter.emit_event("loors://test", json!("ping-from-test"));
+                sent = true;
+            }
+        }
+        assert!(seen.to_ascii_lowercase().contains("content-type: text/event-stream"), "{seen}");
+        assert!(seen.contains("data: {"), "{seen}");
+        assert!(seen.contains("ping-from-test"), "{seen}");
+    }
+
+    #[tokio::test]
+    async fn the_webhook_route_answers_404_for_an_unknown_service_without_the_panel_token() {
+        let state = HeadlessState::new(Some("secret-token-123456789012345678901234".to_string()), None);
+        let raw = "POST /webhooks/missing HTTP/1.1@Host: {HOST}@Content-Length: 2@Connection: close@@{}";
+        let answer = raw_exchange(state, raw.replace('@', "\r\n").as_bytes()).await;
+        assert!(answer.starts_with("HTTP/1.1 404"), "{answer}");
+        assert!(answer.contains("No webhook service"), "{answer}");
     }
 
     #[test]
@@ -4158,7 +4797,7 @@ mod tests {
         raw_stream.write_all(req1.as_bytes()).await.unwrap();
         let resp1 = read_one_http_response(&mut raw_stream).await;
         assert!(resp1.contains("HTTP/1.1 200 OK"));
-        assert!(resp1.contains("Connection: keep-alive"));
+        assert!(resp1.to_ascii_lowercase().contains("connection: keep-alive"));
 
         let req2 = format!(
             "GET /api/health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
@@ -4166,8 +4805,31 @@ mod tests {
         raw_stream.write_all(req2.as_bytes()).await.unwrap();
         let resp2 = read_one_http_response(&mut raw_stream).await;
         assert!(resp2.contains("HTTP/1.1 200 OK"));
-        assert!(resp2.contains("Connection: close"));
+        assert!(resp2.to_ascii_lowercase().contains("connection: close"));
 
         srv.abort();
+    }
+
+    #[test]
+    fn proxy_groups_map_to_the_highest_matching_role() {
+        let map = GroupRoleMap::parse("X-Forwarded-Groups", "loors-ops=execute, loors-admins=full,loors-approvers=approver").unwrap().unwrap();
+        assert_eq!(map.role_for(Some("staff, LOORS-OPS")), RpcAccess::Execute);
+        assert_eq!(map.role_for(Some("loors-approvers;loors-admins")), RpcAccess::Full);
+        assert_eq!(map.role_for(Some("staff,visitors")), RpcAccess::ReadOnly);
+        assert_eq!(map.role_for(None), RpcAccess::ReadOnly);
+        assert!(GroupRoleMap::parse("", "a=full").unwrap().is_none());
+        assert!(GroupRoleMap::parse("X-Groups", "").is_err());
+        assert!(GroupRoleMap::parse("X-Groups", "ops").is_err());
+        assert!(GroupRoleMap::parse("X-Groups", "ops=superuser").is_err());
+    }
+
+    #[test]
+    fn a_users_role_is_capped_by_the_token_the_proxy_uses() {
+        let map = GroupRoleMap::parse("x-forwarded-groups", "loors-admins=full,loors-ops=execute").unwrap().unwrap();
+        // A token limited to `execute` cannot be raised by an admin group...
+        assert_eq!(RpcAccess::Execute.cap(map.role_for(Some("loors-admins"))), RpcAccess::Execute);
+        // ...and a full-access proxy token is lowered to what the user's groups allow.
+        assert_eq!(RpcAccess::Full.cap(map.role_for(Some("loors-ops"))), RpcAccess::Execute);
+        assert_eq!(RpcAccess::Full.cap(map.role_for(None)), RpcAccess::ReadOnly);
     }
 }

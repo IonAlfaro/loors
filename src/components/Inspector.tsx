@@ -457,6 +457,12 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
       } catch {
         throw new Error(L("The Env JSON field is not valid JSON.", "El campo Env JSON no es un JSON válido."));
       }
+      let headersObj: Record<string, string> = {};
+      try {
+        headersObj = JSON.parse(String(cfg.headersJson ?? "{}"));
+      } catch {
+        throw new Error(L("The Headers JSON field is not valid JSON.", "El campo Headers JSON no es un JSON válido."));
+      }
       const args = String(cfg.args ?? "")
         .trim()
         .split(/\s+/)
@@ -473,6 +479,10 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
           args,
           env: envObj,
           allowedTools,
+          url: String(cfg.url ?? "").trim(),
+          connection: String(cfg.connection ?? "").trim(),
+          headers: headersObj,
+          allowPrivateNetwork: cfg.allowPrivateNetwork === true,
         },
         workspace: workspacePath,
       });
@@ -1005,6 +1015,45 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 }
               />
             </label>
+            <label className="field">
+              <span>{L("Files to keep from this run", "Archivos a conservar de este run")}</span>
+              <textarea
+                rows={2}
+                placeholder="report.pdf, out/*.csv"
+                value={String(cfg.artifacts ?? "")}
+                onChange={(e) => updateNodeConfig(node.id, { artifacts: e.target.value })}
+              />
+              <small>{L("Paths inside the project folder; * works in the file name. Files the run creates or changes can be downloaded from the Inbox.", "Rutas dentro de la carpeta del proyecto; * vale en el nombre. Los archivos que el run cree o cambie se descargan desde la Bandeja.")}</small>
+            </label>
+            <details className="inspector-disclosure">
+              <summary>{L("Publish for operators", "Publicar para operadores")}</summary>
+              <label className="field">
+                <span>{L("Operators can launch this workflow from the Inbox", "Los operadores pueden lanzar este flujo desde la Bandeja")}</span>
+                <input
+                  type="checkbox"
+                  checked={cfg.publishedForOperators === true}
+                  onChange={(e) => updateNodeConfig(node.id, { publishedForOperators: e.target.checked })}
+                />
+              </label>
+              <label className="field">
+                <span>{L("Description", "Descripción")}</span>
+                <input
+                  type="text"
+                  value={String(cfg.description ?? "")}
+                  onChange={(e) => updateNodeConfig(node.id, { description: e.target.value })}
+                />
+              </label>
+              <label className="field">
+                <span>{L("Inputs (JSON Schema)", "Entradas (JSON Schema)")}</span>
+                <textarea
+                  rows={5}
+                  placeholder={'{"type":"object","required":["month"],"properties":{"month":{"type":"string","title":"Month"}}}'}
+                  value={String(cfg.inputSchema ?? "")}
+                  onChange={(e) => updateNodeConfig(node.id, { inputSchema: e.target.value })}
+                />
+                <small>{L("Use {{input.name}} in the instructions above to place a value; otherwise the inputs are appended.", "Usa {{input.nombre}} en las instrucciones de arriba para colocar un valor; si no, se añaden al final.")}</small>
+              </label>
+            </details>
             {modelNode && (
               <button type="button" className="btn-secondary harness-next-step" onClick={() => jumpToNode(modelNode)}>
                 {L("Next: choose a model", "Siguiente: elegir un modelo")} <ArrowUpRight size={14} />
@@ -1070,6 +1119,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   <option value="cron">{L("Cron Schedule (e.g. 0 * * * * UTC)", "Cron embebido (ej. 0 * * * * UTC)")}</option>
                   <option value="interval">{L("Periodic Interval (every N minutes)", "Intervalo periódico (cada N minutos)")}</option>
                   <option value="telegram">{L("Telegram Bot (receive messages)", "Telegram Bot (recibir mensajes)")}</option>
+                  <option value="slack">{L("Slack (Socket Mode: mentions, DMs, slash commands)", "Slack (Socket Mode: menciones, mensajes directos, comandos)")}</option>
                   <option value="email">{L("Email Inbound (IMAP, webhook or mailbox API)", "Email entrante (IMAP, webhook o API de buzón)")}</option>
                 </select>
               </label>
@@ -1184,6 +1234,53 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                     )}
                   </div>
                 </>
+              ) : tType === "slack" ? (
+                <>
+                  <label className="field">
+                    <span>{L("App-level token (xapp-…, scope connections:write)", "Token de aplicación (xapp-…, scope connections:write)")}</span>
+                    <input
+                      type="password"
+                      placeholder="${SLACK_APP_TOKEN}"
+                      value={String(cfg.slackAppToken ?? "")}
+                      onChange={(e) => updateNodeConfig(node.id, { slackAppToken: e.target.value })}
+                    />
+                    {fieldWarning("slackAppToken", "Enter a Slack app-level token (xapp-…) or reference a variable.")}
+                  </label>
+                  <label className="field">
+                    <span>{L("Bot token (xoxb-…, lets Slack notify nodes answer)", "Token del bot (xoxb-…, permite responder con nodos Notify de Slack)")}</span>
+                    <input
+                      type="password"
+                      placeholder="${SLACK_BOT_TOKEN}"
+                      value={String(cfg.slackBotToken ?? "")}
+                      onChange={(e) => updateNodeConfig(node.id, { slackBotToken: e.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>{L("Allowed channel ID(s)", "ID(s) de canal permitidos")}</span>
+                    <input
+                      type="text"
+                      placeholder="C0123456789, D0123456789"
+                      value={String(cfg.slackAllowedChannels ?? "")}
+                      onChange={(e) => updateNodeConfig(node.id, { slackAllowedChannels: e.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>{L("Allowed user ID(s)", "ID(s) de usuario permitidos")}</span>
+                    <input
+                      type="text"
+                      placeholder="U0123456789"
+                      value={String(cfg.slackAllowedUsers ?? "")}
+                      onChange={(e) => updateNodeConfig(node.id, { slackAllowedUsers: e.target.value })}
+                    />
+                    {fieldWarning("slackAllowedChannels", "Enter at least one allowed channel or user.")}
+                  </label>
+                  <div className="hw-note">
+                    {L(
+                      "The app connects out to Slack (Socket Mode): no public URL or open port. At least one allowed channel or user is required; when both are set, both must match.",
+                      "La aplicación se conecta hacia Slack (Socket Mode): no necesita URL pública ni puertos abiertos. Hace falta al menos un canal o usuario permitido; si das ambos, deben coincidir los dos.",
+                    )}
+                  </div>
+                </>
               ) : tType === "telegram" ? (
                 <>
                   <label className="field">
@@ -1293,6 +1390,15 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                           onChange={(e) => updateNodeConfig(node.id, { imapPassword: e.target.value })}
                         />
                         {fieldWarning("imapPassword", "Enter the IMAP password or ${ENV_VAR}.")}
+                      </label>
+                      <label className="field">
+                        <span>{L("OAuth connection (replaces the password)", "Conexión OAuth (sustituye a la contraseña)")}</span>
+                        <input
+                          type="text"
+                          placeholder="ms365-mail"
+                          value={String(cfg.connection ?? "")}
+                          onChange={(e) => updateNodeConfig(node.id, { connection: e.target.value })}
+                        />
                       </label>
                       <div className="u-grid-2">
                         <label className="field">
@@ -1656,6 +1762,43 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 }
               />
             </label>
+            <label className="field">
+              <span>{L("HTTP URL (Streamable HTTP; replaces the command)", "URL HTTP (Streamable HTTP; sustituye al comando)")}</span>
+              <input
+                type="text"
+                placeholder="https://mcp.company.internal/mcp"
+                value={String(cfg.url ?? "")}
+                onChange={(e) => updateNodeConfig(node.id, { url: e.target.value })}
+              />
+            </label>
+            {String(cfg.url ?? "").trim() !== "" && (
+              <>
+                <label className="field">
+                  <span>{L("OAuth connection (optional)", "Conexión OAuth (opcional)")}</span>
+                  <input
+                    type="text"
+                    value={String(cfg.connection ?? "")}
+                    onChange={(e) => updateNodeConfig(node.id, { connection: e.target.value })}
+                  />
+                </label>
+                <label className="field">
+                  <span>{L("Headers JSON (use ${VAR} for credentials)", "Headers JSON (usa ${VAR} para credenciales)")}</span>
+                  <textarea
+                    rows={3}
+                    value={String(cfg.headersJson ?? "{}")}
+                    onChange={(e) => updateNodeConfig(node.id, { headersJson: e.target.value })}
+                  />
+                </label>
+                <label className="field">
+                  <span>{L("This server is on a private network", "Este servidor está en una red privada")}</span>
+                  <input
+                    type="checkbox"
+                    checked={cfg.allowPrivateNetwork === true}
+                    onChange={(e) => updateNodeConfig(node.id, { allowPrivateNetwork: e.target.checked })}
+                  />
+                </label>
+              </>
+            )}
             <label className="field">
               <span>{L("Tool allowlist (optional, comma-separated)", "Allowlist de tools (opcional, separadas por coma)")}</span>
               <input
@@ -2135,6 +2278,95 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 }
               />
             </label>
+            <div className="u-grid-2">
+              <label className="field">
+                <span>{L("Remind after (minutes, 0 = never)", "Recordar tras (minutos, 0 = nunca)")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  step="any"
+                  value={Number(cfg.remindAfterMinutes ?? 0)}
+                  onChange={(e) => updateNodeConfig(node.id, { remindAfterMinutes: Math.max(0, Number(e.target.value)) })}
+                />
+              </label>
+              <label className="field">
+                <span>{L("Escalate after (minutes, 0 = never)", "Escalar tras (minutos, 0 = nunca)")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  step="any"
+                  value={Number(cfg.escalateAfterMinutes ?? 0)}
+                  onChange={(e) => updateNodeConfig(node.id, { escalateAfterMinutes: Math.max(0, Number(e.target.value)) })}
+                />
+              </label>
+            </div>
+            <label className="field">
+              <span>{L("Escalation e-mail recipients (comma-separated)", "Destinatarios del escalado por correo (separados por coma)")}</span>
+              <input
+                type="text"
+                placeholder="boss@company.com, deputy@company.com"
+                value={String(cfg.escalateEmailTo ?? "")}
+                onChange={(e) => updateNodeConfig(node.id, { escalateEmailTo: e.target.value })}
+              />
+            </label>
+            <label className="field">
+              <span>{L("Working hours for these times (optional, e.g. Mon-Fri 09:00-18:00)", "Horario laboral para estos plazos (opcional, ej. Mon-Fri 09:00-18:00)")}</span>
+              <input
+                type="text"
+                placeholder="Mon-Fri 09:00-18:00"
+                value={String(cfg.businessHours ?? "")}
+                onChange={(e) => updateNodeConfig(node.id, { businessHours: e.target.value })}
+              />
+            </label>
+            {String(cfg.businessHours ?? "").trim() !== "" && (
+              <div className="u-grid-2">
+                <label className="field">
+                  <span>{L("Time zone (IANA)", "Zona horaria (IANA)")}</span>
+                  <input
+                    type="text"
+                    placeholder="Europe/Madrid"
+                    value={String(cfg.timeZone ?? "")}
+                    onChange={(e) => updateNodeConfig(node.id, { timeZone: e.target.value })}
+                  />
+                </label>
+                <label className="field">
+                  <span>{L("Holidays (YYYY-MM-DD, comma-separated)", "Festivos (AAAA-MM-DD, separados por coma)")}</span>
+                  <input
+                    type="text"
+                    value={String(cfg.holidays ?? "")}
+                    onChange={(e) => updateNodeConfig(node.id, { holidays: e.target.value })}
+                  />
+                </label>
+              </div>
+            )}
+            <label className="field">
+              <span>{L("Form (JSON Schema, optional): the reviewer fills it in to approve", "Formulario (JSON Schema, opcional): el revisor lo rellena para aprobar")}</span>
+              <textarea
+                rows={5}
+                placeholder={'{"type":"object","required":["total"],"properties":{"total":{"type":"number"}}}'}
+                value={String(cfg.formSchema ?? "")}
+                onChange={(e) => updateNodeConfig(node.id, { formSchema: e.target.value })}
+              />
+            </label>
+            {String(cfg.formSchema ?? "").trim() !== "" && (
+              <label className="field">
+                <span>{L("Pre-filled values (JSON, supports {{vars}})", "Valores precargados (JSON, admite {{vars}})")}</span>
+                <textarea
+                  rows={3}
+                  placeholder={'{"total": 0}'}
+                  value={String(cfg.formDefaults ?? "")}
+                  onChange={(e) => updateNodeConfig(node.id, { formDefaults: e.target.value })}
+                />
+              </label>
+            )}
+            <label className="field">
+              <span>{L("Four eyes: whoever started the run cannot decide", "Cuatro ojos: quien lanzó el run no puede decidir")}</span>
+              <input
+                type="checkbox"
+                checked={cfg.fourEyes === true}
+                onChange={(e) => updateNodeConfig(node.id, { fourEyes: e.target.checked })}
+              />
+            </label>
             <div className="hw-note">
               {L(
                 "Optional: also ask on Telegram. The reviewer replies “aprobar CODE” or “rechazar CODE: reason” (approve / reject also work). Use a dedicated bot: it cannot be the same one used by a Telegram trigger.",
@@ -2309,8 +2541,21 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 <option value="hybrid">{L("Hybrid — Knowledge Tree + BM25 / Vector RRF", "Híbrido — Árbol + RAG BM25 / Vectorial RRF")}</option>
                 <option value="tree">{L("Knowledge Tree only (compact Repo Map)", "Solo Árbol de Conocimiento (Repo Map compacto)")}</option>
                 <option value="rag">{L("Relevant excerpts only (optional embeddings)", "Solo fragmentos relevantes (embeddings opcionales)")}</option>
+                <option value="external">{L("Company search service (Meilisearch, Qdrant, OpenSearch)", "Servicio de búsqueda de la empresa (Meilisearch, Qdrant, OpenSearch)")}</option>
               </select>
             </label>
+            {cfg.mode === "external" && (
+              <label className="field">
+                <span>{L("Collection (declared by the administrator)", "Colección (la declara el administrador)")}</span>
+                <input
+                  type="text"
+                  placeholder="policies"
+                  value={String(cfg.collection ?? "")}
+                  onChange={(e) => updateNodeConfig(node.id, { collection: e.target.value })}
+                />
+                <small>{L("Defined in rag-collections.json in the data folder; only people it lists can query it. The query template, top results and max characters below apply; the local settings do not.", "Se define en rag-collections.json de la carpeta de datos; solo la consultan las personas que figuran en ella. Valen la plantilla de consulta, los resultados y los caracteres máximos de abajo; los ajustes locales no.")}</small>
+              </label>
+            )}
             <label className="field">
               <span>{L("Embedding model (optional, for dense vector RRF)", "Modelo de Embeddings (opcional, para vectores densos)")}</span>
               <select
@@ -2751,6 +2996,15 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                         onChange={(e) => updateNodeConfig(node.id, { imapPassword: e.target.value })}
                       />
                     </label>
+                    <label className="field">
+                      <span>{L("OAuth connection (replaces the password)", "Conexión OAuth (sustituye a la contraseña)")}</span>
+                      <input
+                        type="text"
+                        placeholder="ms365-mail"
+                        value={String(cfg.connection ?? "")}
+                        onChange={(e) => updateNodeConfig(node.id, { connection: e.target.value })}
+                      />
+                    </label>
                   </div>
                   <label className="check-inline">
                     <input
@@ -2989,6 +3243,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 <option value="sqlite">SQLite ({L("file in the workspace", "archivo en el workspace")})</option>
                 <option value="postgres">PostgreSQL</option>
                 <option value="mysql">MySQL / MariaDB</option>
+                <option value="mssql">SQL Server</option>
                 <option value="oracle">Oracle ({L("needs Oracle Instant Client", "requiere Oracle Instant Client")})</option>
               </select>
             </label>
@@ -3012,7 +3267,9 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                       ? "${DB_URL}  →  mysql://user:pass@host:3306/db"
                       : String(cfg.engine) === "oracle"
                         ? "${DB_URL}  →  oracle://user:pass@host:1521/SERVICE"
-                        : "${DB_URL}  →  postgres://user:pass@host:5432/db"
+                        : String(cfg.engine) === "mssql"
+                          ? "${DB_URL}  →  mssql://user:pass@host:1433/db"
+                          : "${DB_URL}  →  postgres://user:pass@host:5432/db"
                   }
                   value={String(cfg.connectionUrl ?? "")}
                   onChange={(e) => updateNodeConfig(node.id, { connectionUrl: e.target.value })}
@@ -3056,7 +3313,9 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   ? L("SQL (one statement, use $1, $2… for values)", "SQL (una sentencia, usa $1, $2… para los valores)")
                   : String(cfg.engine ?? "sqlite") === "oracle"
                     ? L("SQL (one statement, use :1, :2… once each, in order)", "SQL (una sentencia, usa :1, :2… una vez cada uno y en orden)")
-                    : L("SQL (one statement, use ? for values)", "SQL (una sentencia, usa ? para los valores)")}
+                    : String(cfg.engine ?? "sqlite") === "mssql"
+                      ? L("SQL (one statement, use @P1, @P2… for values)", "SQL (una sentencia, usa @P1, @P2… para los valores)")
+                      : L("SQL (one statement, use ? for values)", "SQL (una sentencia, usa ? para los valores)")}
               </span>
               <textarea
                 rows={4}
@@ -3124,6 +3383,16 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 value={String(cfg.url ?? "")}
                 onChange={(e) =>
                   updateNodeConfig(node.id, { url: e.target.value })
+                }
+              />
+            </label>
+            <label className="field">
+              <span>{L("OAuth connection (id from connections.json, optional)", "Conexión OAuth (id de connections.json, opcional)")}</span>
+              <input
+                type="text"
+                value={String(cfg.connection ?? "")}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { connection: e.target.value })
                 }
               />
             </label>
@@ -3711,12 +3980,43 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   }
                 >
                   <option value="telegram">Telegram Bot</option>
+                  <option value="slack">Slack</option>
                   <option value="discord">Discord Webhook</option>
                   <option value="webhook">Webhook HTTP (JSON POST)</option>
                 </select>
               </label>
 
-              {channel === "telegram" ? (
+              {channel === "slack" ? (
+                <>
+                  <label className="field">
+                    <span>{L("Bot token (xoxb-…)", "Token del bot (xoxb-…)")}</span>
+                    <input
+                      type="password"
+                      placeholder={L("Empty = inherit from the Slack Trigger or ${SLACK_BOT_TOKEN}", "Vacío = heredar del Trigger de Slack o ${SLACK_BOT_TOKEN}")}
+                      value={String(cfg.botToken ?? "")}
+                      onChange={(e) => updateNodeConfig(node.id, { botToken: e.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>{L("Channel ID", "ID del canal")}</span>
+                    <input
+                      type="text"
+                      placeholder={L("Empty = reply in the Trigger's channel and thread", "Vacío = responder en el canal e hilo del Trigger")}
+                      value={String(cfg.chatId ?? "")}
+                      onChange={(e) => updateNodeConfig(node.id, { chatId: e.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>{L("Or incoming webhook URL", "O URL de webhook entrante")}</span>
+                    <input
+                      type="text"
+                      placeholder="https://hooks.slack.com/services/..."
+                      value={String(cfg.webhookUrl ?? "")}
+                      onChange={(e) => updateNodeConfig(node.id, { webhookUrl: e.target.value })}
+                    />
+                  </label>
+                </>
+              ) : channel === "telegram" ? (
                 <>
                   <label className="field">
                     <span>Bot Token</span>
@@ -3868,6 +4168,38 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                     />
                   </label>
                 </div>
+                <label className="field">
+                  <span>{L("Render pages as images (PDF, for vision models)", "Renderizar páginas como imágenes (PDF, para modelos de visión)")}</span>
+                  <input
+                    type="checkbox"
+                    checked={cfg.renderPages === true}
+                    onChange={(e) => updateNodeConfig(node.id, { renderPages: e.target.checked })}
+                  />
+                  <small>{L("The output is a JSON list of image paths. Feed it to a For Each node and use {{item}} as the image of the next model node. Needs pdftoppm (poppler-utils).", "La salida es una lista JSON de rutas de imagen. Pásala a un nodo For Each y usa {{item}} como imagen del siguiente nodo de modelo. Necesita pdftoppm (poppler-utils).")}</small>
+                </label>
+                {cfg.renderPages === true && (
+                  <div className="u-grid-2">
+                    <label className="field">
+                      <span>{L("Resolution (dpi, 50–300)", "Resolución (dpi, 50–300)")}</span>
+                      <input
+                        type="number"
+                        min={50}
+                        max={300}
+                        value={Number(cfg.dpi ?? 150)}
+                        onChange={(e) => updateNodeConfig(node.id, { dpi: Math.min(300, Math.max(50, Number(e.target.value))) })}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>{L("Pages folder", "Carpeta de páginas")}</span>
+                      <input
+                        type="text"
+                        placeholder=".loors/pages/{{run_id}}"
+                        value={String(cfg.pagesDir ?? "")}
+                        onChange={(e) => updateNodeConfig(node.id, { pagesDir: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                )}
               </>
             )}
             {createsDocument && (
@@ -3903,6 +4235,28 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   onChange={(e) => updateNodeConfig(node.id, { columnKeys: e.target.value })}
                 />
               </label>
+            )}
+            {(node.data.kind === "create_word" || node.data.kind === "create_excel") && (
+              <>
+                <label className="field">
+                  <span>{L("Template (.docx / .xlsx in the project folder)", "Plantilla (.docx / .xlsx en la carpeta del proyecto)")}</span>
+                  <input
+                    type="text"
+                    placeholder="plantillas/factura.docx"
+                    value={String(cfg.templatePath ?? "")}
+                    onChange={(e) => updateNodeConfig(node.id, { templatePath: e.target.value })}
+                  />
+                  <small>{L("With a template, the JSON source must be an object whose values fill {{name}} placeholders. In Word, a table row with {{#each lines}} repeats per item ({{item.field}}, {{index}}). In Excel, {{total|number}} makes a number cell.", "Con plantilla, la fuente JSON debe ser un objeto cuyos valores rellenan los marcadores {{nombre}}. En Word, una fila con {{#each lineas}} se repite por elemento ({{item.campo}}, {{index}}). En Excel, {{total|number}} crea una celda numérica.")}</small>
+                </label>
+                <label className="field">
+                  <span>{L("Allow missing values (leave them blank)", "Permitir valores que faltan (dejarlos en blanco)")}</span>
+                  <input
+                    type="checkbox"
+                    checked={cfg.allowMissing === true}
+                    onChange={(e) => updateNodeConfig(node.id, { allowMissing: e.target.checked })}
+                  />
+                </label>
+              </>
             )}
           </>
         )}
@@ -4050,6 +4404,16 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   updateNodeConfig(node.id, { requiredKeys: e.target.value })
                 }
               />
+            </label>
+            <label className="field">
+              <span>{L("Value checks (JSON array)", "Comprobaciones de valores (array JSON)")}</span>
+              <textarea
+                rows={5}
+                placeholder={'[{"field":"supplier.nif","check":"spanish_id"},{"check":"sum","fields":["base","iva"],"equals":"total"}]'}
+                value={String(cfg.rules ?? "")}
+                onChange={(e) => updateNodeConfig(node.id, { rules: e.target.value })}
+              />
+              <small>{L("Checks: required, spanish_id, nif, nie, cif, iban, luhn, date, number, range, regex, enum, email, sum. A failed check takes the invalid port; {{judge_reason}} lists what failed.", "Comprobaciones: required, spanish_id, nif, nie, cif, iban, luhn, date, number, range, regex, enum, email, sum. Si falla alguna, sale por «invalid» y {{judge_reason}} dice cuál.")}</small>
             </label>
           </>
         )}
