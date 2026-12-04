@@ -1519,6 +1519,10 @@ function LoorsStudioInner() {
                         ? locale === "es"
                           ? `Liberando ${parseGgufMetadata(modelLoadProgress.model_name).baseName}…`
                           : `Unloading ${parseGgufMetadata(modelLoadProgress.model_name).baseName}…`
+                        : modelLoadProgress.message.startsWith("Restoring previous model")
+                          ? locale === "es"
+                            ? `No se pudo cargar el nuevo modelo; restaurando ${parseGgufMetadata(modelLoadProgress.model_name).baseName}`
+                            : `The new model failed to load; restoring ${parseGgufMetadata(modelLoadProgress.model_name).baseName}`
                         : locale === "es"
                           ? `Cargando ${parseGgufMetadata(modelLoadProgress.model_name).baseName}`
                           : `Loading ${parseGgufMetadata(modelLoadProgress.model_name).baseName}`}
