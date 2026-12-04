@@ -37,7 +37,9 @@ use crate::{LocalModelFile, SavedWorkflowEntry, MODEL_FILE_OPERATIONS};
 use serde::Serialize;
 use std::fs;
 use std::path::Path;
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tauri::{AppHandle, Emitter, Listener, Manager, RunEvent, State};
+use tauri_plugin_notification::NotificationExt;
+use crate::notifications;
 
 #[tauri::command]
 async fn list_saved_workflows() -> Result<Vec<SavedWorkflowEntry>, String> {
@@ -1034,6 +1036,43 @@ fn resolve_human_gate(
     decision.channel = Some("studio".to_string());
     decision.decided_by = Some(format!("studio:{}", engine::gate_audit::local_os_user()));
     engine.resolve_human_gate_for(tab_id.as_deref(), decision)
+}
+
+static NOTIFICATION_PREFS: std::sync::OnceLock<std::sync::Mutex<notifications::Prefs>> = std::sync::OnceLock::new();
+
+fn notification_prefs() -> &'static std::sync::Mutex<notifications::Prefs> {
+    NOTIFICATION_PREFS.get_or_init(|| std::sync::Mutex::new(notifications::load()))
+}
+
+/// Shows a system toast for an event, unless notifications are off or the person is looking at the window.
+fn show_notification(app: &AppHandle, payload: &str, toast: fn(&serde_json::Value, &notifications::Prefs) -> Option<notifications::Toast>) {
+    let prefs = notification_prefs().lock().map(|p| p.clone()).unwrap_or_default();
+    if !prefs.enabled {
+        return;
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else { return };
+    let Some(toast) = toast(&value, &prefs) else { return };
+    if prefs.only_when_unfocused {
+        let looking = app.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false) && !w.is_minimized().unwrap_or(false));
+        if looking {
+            return;
+        }
+    }
+    let _ = app.notification().builder().title(toast.title).body(toast.body).show();
+}
+
+#[tauri::command]
+fn get_notification_prefs() -> notifications::Prefs {
+    notification_prefs().lock().map(|p| p.clone()).unwrap_or_default()
+}
+
+#[tauri::command]
+fn set_notification_prefs(prefs: notifications::Prefs) -> Result<(), String> {
+    notifications::save(&prefs)?;
+    if let Ok(mut current) = notification_prefs().lock() {
+        *current = prefs;
+    }
+    Ok(())
 }
 
 fn make_tauri_trigger_sink(app: AppHandle) -> triggers::TriggerEventSink {
@@ -2184,7 +2223,20 @@ pub(crate) fn run() {
         .manage(ArchitectState::default())
         .manage(TriggerManager::default())
         .manage(ModelDownloadManager::default())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
+            // System notifications: one listener per event stream instead of a hook at every emit site.
+            {
+                let _ = app.notification().request_permission();
+                let handle = app.handle().clone();
+                app.listen("loors://engine-event", move |event| {
+                    show_notification(&handle, event.payload(), notifications::engine_toast);
+                });
+                let handle = app.handle().clone();
+                app.listen("loors://agent-chat-event", move |event| {
+                    show_notification(&handle, event.payload(), notifications::agent_toast);
+                });
+            }
             #[cfg(windows)]
             {
                 // Retry only owned, demonstrably idle profiles. No registry
@@ -2228,6 +2280,8 @@ pub(crate) fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            get_notification_prefs,
+            set_notification_prefs,
             get_appcontainer_recovery_inventory,
             list_appcontainer_recovery_records,
             inspect_appcontainer_recovery,
