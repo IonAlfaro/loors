@@ -86,7 +86,10 @@ pub enum TriggerSpec {
     Webhook {
         host: String,
         port: u16,
+        /// Bearer token; empty when the webhook is authorized by signature only.
         auth_token: String,
+        /// Shared secret of an HMAC-SHA256 request signature (see `verify_signature`).
+        signing_secret: Option<String>,
     },
     Interval {
         minutes: u64,
@@ -355,11 +358,23 @@ pub fn parse_trigger_config(graph: &WorkflowGraph) -> Result<ParsedTriggerConfig
                 .filter(|&p| p > 0)
                 .ok_or("Invalid webhookPort (expected 1..=65535)")?;
             let raw_token = cfg_str(cfg, &["webhookToken", "authToken"]);
-            let auth_token = validate_trigger_token(&raw_token, "Webhook trigger")?;
+            let raw_secret = expand_env_vars(&cfg_str(cfg, &["webhookSigningSecret"]));
+            let signing_secret = match raw_secret.trim() {
+                "" => None,
+                secret if secret.len() >= 16 && secret.bytes().all(|b| b.is_ascii_graphic()) => Some(secret.to_string()),
+                _ => return Err("Webhook trigger: webhookSigningSecret must be at least 16 printable ASCII characters".into()),
+            };
+            // A signing secret can stand in for the Bearer token (senders such as GitHub cannot send one).
+            let auth_token = if signing_secret.is_some() && raw_token.trim().is_empty() {
+                String::new()
+            } else {
+                validate_trigger_token(&raw_token, "Webhook trigger")?
+            };
             TriggerSpec::Webhook {
                 host,
                 port,
                 auth_token,
+                signing_secret,
             }
         }
         "interval" => {
@@ -823,6 +838,33 @@ fn dispatch_event(
     }
 }
 
+/// Largest clock difference accepted when a request carries a signed timestamp.
+const SIGNATURE_MAX_SKEW_SECS: u64 = 300;
+
+/// Checks an HMAC-SHA256 request signature, in the form most senders use (`sha256=<hex>` in
+/// `X-Loors-Signature`, or `X-Hub-Signature-256` as GitHub sends it). The signature covers the
+/// raw body. If the request also has an `X-Loors-Timestamp` (Unix seconds), the signature must
+/// cover `<timestamp>.<body>` and the timestamp must be within 5 minutes of now, which stops a
+/// captured request from being replayed later.
+fn verify_signature(secret: &str, req: &TriggerHttpRequest) -> bool {
+    use hmac::{Hmac, Mac};
+    let Some(signature) = req.signature.as_deref() else { return false };
+    let Ok(expected) = hex::decode(signature.trim().strip_prefix("sha256=").unwrap_or(signature.trim())) else {
+        return false;
+    };
+    let Ok(mut mac) = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()) else { return false };
+    if let Some(raw_timestamp) = req.timestamp.as_deref() {
+        let Ok(timestamp) = raw_timestamp.trim().parse::<u64>() else { return false };
+        if now_epoch_secs().abs_diff(timestamp) > SIGNATURE_MAX_SKEW_SECS {
+            return false;
+        }
+        mac.update(timestamp.to_string().as_bytes());
+        mac.update(b".");
+    }
+    mac.update(&req.body);
+    mac.verify_slice(&expected).is_ok()
+}
+
 fn verify_bearer_hmac(expected_token: &str, authorization_header: Option<&str>) -> bool {
     use hmac::{Hmac, Mac};
     let Some(candidate) = authorization_header.and_then(|v| {
@@ -849,6 +891,8 @@ struct TriggerHttpRequest {
     path: String,
     authorization: Option<String>,
     idempotency_key: Option<String>,
+    signature: Option<String>,
+    timestamp: Option<String>,
     body: Vec<u8>,
 }
 
@@ -901,12 +945,22 @@ async fn read_trigger_http_request(socket: &mut TcpStream) -> Option<TriggerHttp
 
     let mut authorization: Option<String> = None;
     let mut idempotency_key: Option<String> = None;
+    let mut signature: Option<String> = None;
+    let mut timestamp: Option<String> = None;
     let mut content_length: Option<usize> = None;
     for line in lines {
         let (name, value) = line.split_once(':')?;
         let trimmed = value.trim();
         if name.eq_ignore_ascii_case("authorization") {
             if authorization.replace(trimmed.to_string()).is_some() {
+                return None;
+            }
+        } else if name.eq_ignore_ascii_case("x-loors-signature") || name.eq_ignore_ascii_case("x-hub-signature-256") {
+            if signature.replace(trimmed.to_string()).is_some() {
+                return None;
+            }
+        } else if name.eq_ignore_ascii_case("x-loors-timestamp") {
+            if timestamp.replace(trimmed.to_string()).is_some() {
                 return None;
             }
         } else if name.eq_ignore_ascii_case("idempotency-key") {
@@ -954,6 +1008,8 @@ async fn read_trigger_http_request(socket: &mut TcpStream) -> Option<TriggerHttp
         path,
         authorization,
         idempotency_key,
+        signature,
+        timestamp,
         body,
     })
 }
@@ -1501,11 +1557,11 @@ impl TriggerManager {
         }
 
         match spec {
-            TriggerSpec::Webhook { auth_token, .. } => {
+            TriggerSpec::Webhook { auth_token, signing_secret, .. } => {
                 let listener = listener_opt.expect("webhook listener bound");
                 let rt = runtime.clone();
                 spawn_async(async move {
-                    run_webhook_loop(listener, auth_token, rt, graph, backend, engine, emit).await;
+                    run_webhook_loop(listener, auth_token, signing_secret, rt, graph, backend, engine, emit).await;
                 });
             }
             TriggerSpec::Interval {
@@ -1685,6 +1741,7 @@ impl TriggerManager {
                 host: "127.0.0.1".to_string(),
                 port,
                 auth_token: token,
+                signing_secret: None,
             },
             policy,
             limit,
@@ -1821,9 +1878,11 @@ impl TriggerManager {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_webhook_loop(
     listener: TcpListener,
     auth_token: String,
+    signing_secret: Option<String>,
     runtime: Arc<ServiceRuntime>,
     graph: WorkflowGraph,
     backend: RuntimeBackendKind,
@@ -1846,7 +1905,9 @@ async fn run_webhook_loop(
             write_trigger_json(&mut socket, 405, "Method Not Allowed", &json!({"ok": false, "error": "Use POST /trigger"})).await;
             continue;
         }
-        if !verify_bearer_hmac(&auth_token, req.authorization.as_deref()) {
+        let bearer_ok = !auth_token.is_empty() && verify_bearer_hmac(&auth_token, req.authorization.as_deref());
+        let signature_ok = signing_secret.as_deref().is_some_and(|secret| verify_signature(secret, &req));
+        if !(bearer_ok || signature_ok) {
             write_trigger_json(&mut socket, 401, "Unauthorized", &json!({"ok": false, "error": "Unauthorized"})).await;
             continue;
         }
@@ -2609,6 +2670,108 @@ mod tests {
             wait_for_event(&store, "svc-hook", "done").await;
             store.flush();
             assert_eq!(store.list_trigger_events(Some("svc-hook"), None, 10, 0).unwrap().len(), 2);
+            manager.stop_all();
+        })
+        .await;
+    }
+
+    fn signed(secret: &str, timestamp: Option<u64>, body: &[u8]) -> TriggerHttpRequest {
+        use hmac::{Hmac, Mac};
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+        if let Some(ts) = timestamp {
+            mac.update(format!("{ts}.").as_bytes());
+        }
+        mac.update(body);
+        TriggerHttpRequest {
+            method: "POST".into(),
+            path: "/trigger".into(),
+            authorization: None,
+            idempotency_key: None,
+            signature: Some(format!("sha256={}", hex::encode(mac.finalize().into_bytes()))),
+            timestamp: timestamp.map(|t| t.to_string()),
+            body: body.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_body_signature_is_accepted_only_with_the_right_secret_and_body() {
+        let secret = "0123456789abcdef-secret";
+        let ok = signed(secret, None, b"{\"order\":1}");
+        assert!(verify_signature(secret, &ok));
+        assert!(!verify_signature("another-secret-value", &ok));
+        let mut tampered = ok;
+        tampered.body = b"{\"order\":2}".to_vec();
+        assert!(!verify_signature(secret, &tampered));
+        let mut unsigned = signed(secret, None, b"x");
+        unsigned.signature = None;
+        assert!(!verify_signature(secret, &unsigned));
+        let mut garbage = signed(secret, None, b"x");
+        garbage.signature = Some("sha256=zz".into());
+        assert!(!verify_signature(secret, &garbage));
+    }
+
+    #[test]
+    fn a_signed_timestamp_must_be_recent_and_be_part_of_the_signature() {
+        let secret = "0123456789abcdef-secret";
+        let now = now_epoch_secs();
+        assert!(verify_signature(secret, &signed(secret, Some(now), b"hi")));
+        assert!(verify_signature(secret, &signed(secret, Some(now - 120), b"hi")));
+        assert!(!verify_signature(secret, &signed(secret, Some(now - 3_600), b"hi")), "an old capture cannot be replayed");
+        // Moving the timestamp without re-signing, or dropping it from a timestamped signature, fails.
+        let mut moved = signed(secret, Some(now - 3_600), b"hi");
+        moved.timestamp = Some(now.to_string());
+        assert!(!verify_signature(secret, &moved));
+        let mut stripped = signed(secret, Some(now), b"hi");
+        stripped.timestamp = None;
+        assert!(!verify_signature(secret, &stripped));
+    }
+
+    #[test]
+    fn a_webhook_can_be_configured_with_a_signing_secret_instead_of_a_token() {
+        let mut config = HashMap::from([("triggerType".into(), json!("webhook")), ("webhookSigningSecret".into(), json!("0123456789abcdef-secret"))]);
+        match parse_trigger_config(&graph_with_trigger(config.clone())).unwrap().spec {
+            TriggerSpec::Webhook { auth_token, signing_secret, .. } => assert_eq!((auth_token.as_str(), signing_secret.as_deref()), ("", Some("0123456789abcdef-secret"))),
+            other => panic!("{other:?}"),
+        }
+        config.insert("webhookSigningSecret".into(), json!("short"));
+        assert!(parse_trigger_config(&graph_with_trigger(config.clone())).is_err());
+        config.remove("webhookSigningSecret");
+        assert!(parse_trigger_config(&graph_with_trigger(config)).is_err(), "some credential is still required");
+    }
+
+    #[tokio::test]
+    async fn a_signed_webhook_call_runs_and_an_unsigned_one_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let secret = "0123456789abcdef-secret";
+        crate::runstore::with_store(store.clone(), async {
+            let manager = TriggerManager::default();
+            let graph = graph_with_trigger(HashMap::from([
+                ("triggerType".into(), json!("webhook")),
+                ("webhookHost".into(), json!("127.0.0.1")),
+                ("webhookPort".into(), json!(port)),
+                ("webhookSigningSecret".into(), json!(secret)),
+            ]));
+            manager
+                .start_workflow_service("svc-signed".into(), graph, RuntimeBackendKind::Cpu, EngineManager::default(), quiet_sink(), ServiceOverrides::default())
+                .await
+                .unwrap();
+            let body = "{}";
+            let request = signed(secret, None, body.as_bytes());
+            let send = |signature: Option<String>| async move {
+                let mut socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                let header = signature.map(|s| format!("X-Hub-Signature-256: {s}\r\n")).unwrap_or_default();
+                let raw = format!("POST /trigger HTTP/1.1\r\nHost: x\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                socket.write_all(raw.as_bytes()).await.unwrap();
+                let mut response = String::new();
+                socket.read_to_string(&mut response).await.unwrap();
+                response
+            };
+            assert!(send(None).await.starts_with("HTTP/1.1 401"));
+            assert!(send(Some("sha256=00".into())).await.starts_with("HTTP/1.1 401"));
+            let accepted = send(request.signature.clone()).await;
+            assert!(accepted.starts_with("HTTP/1.1 200") || accepted.starts_with("HTTP/1.1 202"), "{accepted}");
             manager.stop_all();
         })
         .await;
