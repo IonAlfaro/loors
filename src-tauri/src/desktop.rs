@@ -1122,6 +1122,18 @@ fn set_notification_prefs(prefs: notifications::Prefs) -> Result<(), String> {
 
 fn make_tauri_trigger_sink(app: AppHandle) -> triggers::TriggerEventSink {
     std::sync::Arc::new(move |tab_id, event| {
+        use crate::engine::types::{EngineEvent, NodeStatusKind, RunOutcomeKind};
+        let entry = match &event {
+            EngineEvent::RunStarted { .. } => Some(("INFO", "Workflow started")),
+            EngineEvent::RunFinished { outcome: RunOutcomeKind::Failed, .. } => Some(("ERROR", "Workflow failed")),
+            EngineEvent::RunFinished { outcome: RunOutcomeKind::Exhausted, .. } => Some(("WARN", "Workflow exhausted its iteration budget")),
+            EngineEvent::RunFinished { .. } => Some(("INFO", "Workflow ended")),
+            EngineEvent::NodeStatus { status: NodeStatusKind::Error, .. } => Some(("ERROR", "Workflow node reported an error")),
+            _ => None,
+        };
+        if let Some((level, message)) = entry {
+            let _ = crate::diagnostics::record(level, "workflow", message);
+        }
         let _ = app.emit("loors://engine-event", EngineTabEvent { tab_id, event });
     })
 }
@@ -1430,6 +1442,14 @@ async fn run_agent_turn(
         retry_message_id,
         locale.as_deref() == Some("es"),
         move |ev| {
+            if let crate::agent_chat::AgentChatEvent::TurnFinished { status, .. } = &ev {
+                let (level, message) = match status.as_str() {
+                    "error" | "failed" => ("ERROR", "Agent turn failed"),
+                    "cancelled" => ("WARN", "Agent turn cancelled"),
+                    _ => ("INFO", "Agent turn ended"),
+                };
+                let _ = crate::diagnostics::record(level, "agent", message);
+            }
             if let Ok(mut payload) = serde_json::to_value(ev) {
                 if let Some(object) = payload.as_object_mut() {
                     object.insert("turn_id".into(), serde_json::json!(turn_id));
@@ -2262,6 +2282,16 @@ async fn export_appcontainer_recovery(
 }
 
 pub(crate) fn run() {
+    use crate::diagnostics::record;
+
+    let _ = record("INFO", "desktop", "Loors starting");
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(location) = info.location() {
+            let _ = record("ERROR", "panic", &format!("{}:{}", location.file(), location.line()));
+        }
+        previous_hook(info);
+    }));
     let app = tauri::Builder::default()
         .manage(EngineManager::default())
         .manage(AgentChatState::desktop())
@@ -2293,10 +2323,10 @@ pub(crate) fn run() {
                     .await
                     {
                         Ok(Ok(count)) if count > 0 => {
-                            eprintln!("Loors: cleaned {count} idle AppContainer profile records")
+                            let _ = record("INFO", "appcontainer", &format!("Cleaned {count} idle AppContainer profile records"));
                         }
                         Ok(Ok(_)) => (),
-                        _ => eprintln!("Loors: AppContainer profile cleanup could not be completed"),
+                        _ => { let _ = record("WARN", "appcontainer", "Idle profile cleanup could not be completed"); }
                     }
                 });
                 let recovery_handle = app.handle().clone();
@@ -2320,6 +2350,15 @@ pub(crate) fn run() {
                 let _ = handle_cast.emit("loors://browser-screencast", ev);
             });
             inference::llama_cpp::set_model_load_listener(move |ev| {
+                let level = match ev.stage.as_str() {
+                    "error" | "crashed" => Some("ERROR"),
+                    "cancelled" | "unloaded" | "ready" => Some("INFO"),
+                    _ if crate::diagnostics::debug_enabled() => Some("DEBUG"),
+                    _ => None,
+                };
+                if let Some(level) = level {
+                    let _ = record(level, "inference", &format!("Model stage: {}", ev.stage));
+                }
                 let _ = handle_load.emit("loors://model-load-progress", ev);
             });
             Ok(())
@@ -2327,6 +2366,9 @@ pub(crate) fn run() {
         .invoke_handler(tauri::generate_handler![
             get_notification_prefs,
             set_notification_prefs,
+            crate::diagnostics::record_webview_diagnostic,
+            crate::diagnostics::read_diagnostics,
+            crate::diagnostics::set_diagnostic_debug,
             get_appcontainer_recovery_inventory,
             list_appcontainer_recovery_records,
             inspect_appcontainer_recovery,
