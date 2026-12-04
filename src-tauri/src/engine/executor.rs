@@ -220,6 +220,15 @@ pub(super) fn reserve_run_llm_call() -> Result<(), String> {
     }).unwrap_or(Ok(())).map_err(str::to_string)
 }
 
+/// Calls left in the run-wide model call budget; `None` when the run has no such limit
+/// (or when called outside a run). Stored in checkpoints so a resumed run keeps its budget.
+pub(super) fn run_llm_budget_remaining() -> Option<u64> {
+    RUN_LLM_BUDGET
+        .try_with(|budget| (budget.limit > 0).then(|| budget.remaining.lock().map(|r| *r as u64).ok()).flatten())
+        .ok()
+        .flatten()
+}
+
 fn reserve_llm_call(ctx: &mut ExecutionContext) -> Result<(), NodeStepOutcome> {
     if ctx.max_llm_calls > 0 && ctx.llm_call_count >= ctx.max_llm_calls {
         return Err(NodeStepOutcome::Finish(
@@ -6179,6 +6188,20 @@ mod tests {
             RUN_LLM_BUDGET.scope(budget, async { reserve_run_llm_call() }),
         );
         assert_eq!([first, second].iter().filter(|result| result.is_ok()).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_remaining_call_budget_can_be_read_for_checkpoints() {
+        assert_eq!(run_llm_budget_remaining(), None, "outside a run there is no budget");
+        let limited = Arc::new(RunLlmBudget { limit: 5, remaining: Mutex::new(5) });
+        let left = RUN_LLM_BUDGET.scope(limited, async {
+            reserve_run_llm_call().unwrap();
+            reserve_run_llm_call().unwrap();
+            run_llm_budget_remaining()
+        }).await;
+        assert_eq!(left, Some(3));
+        let unlimited = Arc::new(RunLlmBudget { limit: 0, remaining: Mutex::new(0) });
+        assert_eq!(RUN_LLM_BUDGET.scope(unlimited, async { run_llm_budget_remaining() }).await, None);
     }
 
     #[test]
