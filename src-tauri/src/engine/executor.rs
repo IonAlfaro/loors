@@ -3536,6 +3536,9 @@ async fn run_node(
                     None
                 };
 
+            // A connection supplies the Authorization header (OAuth token kept server-side).
+            let connection = opt_config_str(node, "connection").map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
+            let mut token_retried = false;
             let mut current_url = initial_url;
             let mut current_method = req_method;
             let mut current_body = rendered_body;
@@ -3546,10 +3549,23 @@ async fn run_node(
             let outcome = loop {
                 let mut req = client.request(current_method.clone(), current_url.clone());
                 for (k, v) in &parsed_headers {
-                    if hops > 0 && k.eq_ignore_ascii_case("authorization") {
+                    if (hops > 0 || connection.is_some()) && k.eq_ignore_ascii_case("authorization") {
                         continue;
                     }
                     req = req.header(k.as_str(), v.as_str());
+                }
+                if let Some(id) = &connection {
+                    match crate::connections::authorization_for(id, &current_url).await {
+                        Ok(Some(value)) => {
+                            req = req.header("Authorization", value);
+                        }
+                        // After a redirect to another host the token stays home.
+                        Ok(None) if hops > 0 => {}
+                        Ok(None) => {
+                            break Err(format!("Connection '{id}' is not allowed to send its token to {}", current_url.host_str().unwrap_or("this host")));
+                        }
+                        Err(err) => break Err(err),
+                    }
                 }
                 if let Some(ref b) = current_body {
                     req = req.header("Content-Type", "application/json").body(b.clone());
@@ -3587,6 +3603,14 @@ async fn run_node(
                             current_url = next_url;
                             hops += 1;
                             continue;
+                        }
+                        if status == 401 && !token_retried {
+                            if let Some(id) = &connection {
+                                // The provider rejected the token: get a fresh one and try once more.
+                                token_retried = true;
+                                crate::connections::invalidate(id).await;
+                                continue;
+                            }
                         }
                         let ok = resp.status().is_success();
                         let mut bytes = Vec::new();
