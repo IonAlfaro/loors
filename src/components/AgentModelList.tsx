@@ -68,7 +68,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                               <div className="model-pop-group">
                                 <div className="model-pop-group-head">
                                   <span className="truncate-text" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                                    <Pin size={11} style={{ color: "var(--accent-fg)" }} />
+                                    <Pin size={12} className="u-accent-fg" />
                                     {locale === "es" ? "Fijados" : "Pinned"}
                                   </span>
                                   <span className="composer-model-quant">
@@ -86,7 +86,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                         onSelect(item.key);
                                       }}
                                     >
-                                      <Cloud size={11} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
+                                      <Cloud size={12} className="u-accent-fg u-shrink-0" />
                                       <span className="model-pop-quality truncate-text" style={{ flex: 1, color: "var(--text)" }}>
                                         {item.label}
                                       </span>
@@ -101,7 +101,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                             togglePinModel(item.key);
                                           }}
                                         >
-                                          <PinOff size={11} />
+                                          <PinOff size={12} />
                                         </button>
                                         <button
                                           type="button"
@@ -120,10 +120,10 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                             toggleHideModel(item.key);
                                           }}
                                         >
-                                          {isHidden ? <Eye size={11} /> : <EyeOff size={11} />}
+                                          {isHidden ? <Eye size={12} /> : <EyeOff size={12} />}
                                         </button>
                                       </div>
-                                      {isActive && <Check size={13} style={{ flexShrink: 0 }} />}
+                                      {isActive && <Check size={14} className="u-shrink-0" />}
                                     </div>
                                   );
                                 })}
@@ -156,7 +156,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                             togglePinModel(file.path);
                                           }}
                                         >
-                                          <PinOff size={11} />
+                                          <PinOff size={12} />
                                         </button>
                                         <button
                                           type="button"
@@ -175,10 +175,10 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                             toggleHideModel(file.path);
                                           }}
                                         >
-                                          {isHidden ? <Eye size={11} /> : <EyeOff size={11} />}
+                                          {isHidden ? <Eye size={12} /> : <EyeOff size={12} />}
                                         </button>
                                       </div>
-                                      {isActive && <Check size={13} style={{ flexShrink: 0 }} />}
+                                      {isActive && <Check size={14} className="u-shrink-0" />}
                                     </div>
                                   );
                                 })}
@@ -211,12 +211,12 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                     }
                                   >
                                     {isCollapsed ? (
-                                      <ChevronRight size={12} style={{ color: "var(--muted)", flexShrink: 0 }} />
+                                      <ChevronRight size={12} className="u-muted u-shrink-0" />
                                     ) : (
-                                      <ChevronDown size={12} style={{ color: "var(--muted)", flexShrink: 0 }} />
+                                      <ChevronDown size={12} className="u-muted u-shrink-0" />
                                     )}
                                     <span className="truncate-text" style={{ display: "inline-flex", alignItems: "center", gap: 5, flex: 1 }}>
-                                      <Cloud size={11} style={{ color: "var(--accent-fg)" }} />
+                                      <Cloud size={12} className="u-accent-fg" />
                                       {prov.name}
                                     </span>
                                     <span className="composer-model-quant">{matchingModels.length}</span>
@@ -257,7 +257,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                                 togglePinModel(uri);
                                               }}
                                             >
-                                              {isPinned ? <PinOff size={11} /> : <Pin size={11} />}
+                                              {isPinned ? <PinOff size={12} /> : <Pin size={12} />}
                                             </button>
                                             <button
                                               type="button"
@@ -276,11 +276,11 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                                 toggleHideModel(uri);
                                               }}
                                             >
-                                              {isHidden ? <Eye size={11} /> : <EyeOff size={11} />}
+                                              {isHidden ? <Eye size={12} /> : <EyeOff size={12} />}
                                             </button>
                                           </div>
                                           {isActive && (
-                                            <Check size={13} style={{ flexShrink: 0 }} />
+                                            <Check size={14} className="u-shrink-0" />
                                           )}
                                         </div>
                                       );
@@ -318,11 +318,11 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                     }
                                   >
                                     {isCollapsed ? (
-                                      <ChevronRight size={12} style={{ color: "var(--muted)", flexShrink: 0 }} />
+                                      <ChevronRight size={12} className="u-muted u-shrink-0" />
                                     ) : (
-                                      <ChevronDown size={12} style={{ color: "var(--muted)", flexShrink: 0 }} />
+                                      <ChevronDown size={12} className="u-muted u-shrink-0" />
                                     )}
-                                    <span className="truncate-text" style={{ flex: 1 }}>{grp.baseName}</span>
+                                    <span className="truncate-text u-flex-1">{grp.baseName}</span>
                                     {grp.params && (
                                       <span className="composer-model-quant">{grp.params}</span>
                                     )}
@@ -368,7 +368,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                                 togglePinModel(file.path);
                                               }}
                                             >
-                                              {isPinned ? <PinOff size={11} /> : <Pin size={11} />}
+                                              {isPinned ? <PinOff size={12} /> : <Pin size={12} />}
                                             </button>
                                             <button
                                               type="button"
@@ -387,11 +387,11 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                                 toggleHideModel(file.path);
                                               }}
                                             >
-                                              {isHidden ? <Eye size={11} /> : <EyeOff size={11} />}
+                                              {isHidden ? <Eye size={12} /> : <EyeOff size={12} />}
                                             </button>
                                           </div>
                                           {isActive && (
-                                            <Check size={13} style={{ flexShrink: 0 }} />
+                                            <Check size={14} className="u-shrink-0" />
                                           )}
                                         </div>
                                       );

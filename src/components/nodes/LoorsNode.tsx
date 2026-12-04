@@ -270,7 +270,7 @@ export function LoorsNode({ id, data, selected }: NodeProps<LoorsFlowNode>) {
             }));
           }}
         >
-          <Plus size={13} strokeWidth={2.4} />
+          <Plus size={14} strokeWidth={2.4} />
         </button>
       )}
     </div>

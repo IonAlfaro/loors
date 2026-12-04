@@ -560,7 +560,7 @@ export function InteractiveBrowserPane({
                     }
                   }}
                 >
-                  <X size={11} />
+                  <X size={12} />
                 </button>
               </div>
             ))
@@ -582,7 +582,7 @@ export function InteractiveBrowserPane({
               window.setTimeout(() => omniboxInputRef.current?.focus(), 60);
             }}
           >
-            <Plus size={13} />
+            <Plus size={14} />
           </button>
         </div>
         <div className="embedded-browser-tabbar-actions">
@@ -592,7 +592,7 @@ export function InteractiveBrowserPane({
             title={expanded ? L("Restore width", "Restaurar ancho") : L("Expand browser pane", "Expandir panel del navegador")}
             onClick={onToggleExpand}
           >
-            {expanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+            {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
           </button>
           <button
             type="button"
@@ -600,7 +600,7 @@ export function InteractiveBrowserPane({
             title={L("Close panel", "Cerrar panel")}
             onClick={onClosePane}
           >
-            <X size={13} />
+            <X size={14} />
           </button>
         </div>
       </div>
@@ -633,7 +633,7 @@ export function InteractiveBrowserPane({
             title={L("Reload", "Recargar")}
             onClick={() => void callBrowser({ action: "reload" }, { showSpinner: true })}
           >
-            <RotateCw size={13} className={loading ? "spin" : ""} />
+            <RotateCw size={14} className={loading ? "spin" : ""} />
           </button>
         </div>
 
@@ -672,7 +672,7 @@ export function InteractiveBrowserPane({
             title={copiedUrl ? L("Copied!", "¡Copiado!") : L("Copy URL", "Copiar URL")}
             onClick={handleCopyUrl}
           >
-            {copiedUrl ? <Check size={13} /> : <Copy size={13} />}
+            {copiedUrl ? <Check size={14} /> : <Copy size={14} />}
           </button>
           <button
             type="button"
@@ -681,7 +681,7 @@ export function InteractiveBrowserPane({
             title={L("Open in external browser", "Abrir en navegador externo")}
             onClick={() => void callBrowser({ action: "open_external", url }, { silent: true })}
           >
-            <ExternalLink size={13} />
+            <ExternalLink size={14} />
           </button>
         </div>
       </div>

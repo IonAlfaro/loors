@@ -805,7 +805,7 @@ export function ModelsModal({
         <div className="modal-header hub-header">
           <div className="hub-title-wrap">
             <div className="modal-title">
-              <Boxes size={19} style={{ color: "var(--accent-fg)" }} />
+              <Boxes size={18} className="u-accent-fg" />
               <span>{t("models.title")}</span>
             </div>
             {(gpuLabel || ramLabel) && (
@@ -978,7 +978,7 @@ export function ModelsModal({
                         <span className="cloud-provider-status-dot" aria-hidden="true" />
                         {statusLabel}
                       </span>
-                      <ChevronDown size={15} className="cloud-row-chevron" aria-hidden="true" />
+                      <ChevronDown size={16} className="cloud-row-chevron" aria-hidden="true" />
                     </button>
                     {isCustom && (
                       <button
@@ -1051,12 +1051,12 @@ export function ModelsModal({
                             {brand.keyUrl && (
                               <a href={brand.keyUrl} target="_blank" rel="noreferrer" className="cloud-key-link">
                                 <span>{es ? "Obtener clave" : "Get API key"}</span>
-                                <ExternalLink size={11} />
+                                <ExternalLink size={12} />
                               </a>
                             )}
                           </div>
                           <div className="cloud-key-input-wrap">
-                            <KeyRound size={13} className="cloud-key-icon" />
+                            <KeyRound size={14} className="cloud-key-icon" />
                             <input
                               type={showKeyIds[prov.id] ? "text" : "password"}
                               value={prov.apiKey === STORED_API_KEY ? "" : prov.apiKey}
@@ -1078,7 +1078,7 @@ export function ModelsModal({
                               title={showKeyIds[prov.id] ? (es ? "Ocultar" : "Hide") : (es ? "Mostrar" : "Show")}
                               onClick={() => setShowKeyIds((prev) => ({ ...prev, [prov.id]: !prev[prov.id] }))}
                             >
-                              {showKeyIds[prov.id] ? <EyeOff size={13} /> : <Eye size={13} />}
+                              {showKeyIds[prov.id] ? <EyeOff size={14} /> : <Eye size={14} />}
                             </button>
                           </div>
                           {prov.apiKey === STORED_API_KEY && (
@@ -1174,7 +1174,7 @@ export function ModelsModal({
                                   title={mid}
                                   onClick={() => void useCloudModel(prov, mid)}
                                 >
-                                  {isActive && <Check size={11} style={{ marginRight: 4, verticalAlign: -1 }} />}
+                                  {isActive && <Check size={12} style={{ marginRight: 4, verticalAlign: -1 }} />}
                                   <span>{mid}</span>
                                 </button>
                               );
@@ -1238,7 +1238,7 @@ export function ModelsModal({
                     disabled={savingCloud || !isDirty}
                     onClick={() => void saveCloudProviders(false)}
                   >
-                    <Save size={13} />
+                    <Save size={14} />
                     <span>{savingCloud ? t("models.saving") : t("models.save")}</span>
                   </button>
                 </div>
@@ -1247,7 +1247,7 @@ export function ModelsModal({
               <div className="cloud-scroll">
                 <section className="cloud-section">
                   <h4 className="cloud-section-title">
-                    <Cloud size={13} />
+                    <Cloud size={14} />
                     <span>{es ? "Proveedores cloud" : "Cloud providers"}</span>
                   </h4>
                   <div className="cloud-provider-list">{cloudList.map(renderProviderRow)}</div>
@@ -1255,7 +1255,7 @@ export function ModelsModal({
 
                 <section className="cloud-section">
                   <h4 className="cloud-section-title">
-                    <HardDrive size={13} />
+                    <HardDrive size={14} />
                     <span>{es ? "Servidores locales" : "Local servers"}</span>
                   </h4>
                   <div className="cloud-provider-list">{localList.map(renderProviderRow)}</div>
@@ -1263,7 +1263,7 @@ export function ModelsModal({
 
                 <section className="cloud-section">
                   <h4 className="cloud-section-title">
-                    <Settings size={13} />
+                    <Settings size={14} />
                     <span>{es ? "Personalizados" : "Custom"}</span>
                     {customList.length > 0 && <span className="cloud-section-count">{customList.length}</span>}
                   </h4>
@@ -1282,10 +1282,6 @@ export function ModelsModal({
           })() : hubTab === "local" ? (
             <div className="hub-local-view">
               <div className="hub-toolbar local-model-toolbar">
-                <button type="button" className="btn-secondary" disabled={clearingPartials} onClick={() => void handleClearPartials()}>
-                  <Trash2 size={14} />
-                  <span>{locale === "es" ? "Limpiar parciales" : "Clear partials"}</span>
-                </button>
                 <div className="hub-search-box">
                   <Search size={14} className="hub-search-icon" />
                   <input
@@ -1327,12 +1323,22 @@ export function ModelsModal({
                   aria-busy={scanningLocal}
                   onClick={refreshLocal}
                 >
-                  <RefreshCw size={13} className={scanningLocal ? "spin" : ""} />
+                  <RefreshCw size={14} className={scanningLocal ? "spin" : ""} />
                   <span>
                     {scanningLocal
                       ? locale === "es" ? "Escaneando…" : "Scanning…"
                       : locale === "es" ? "Reescanear" : "Rescan"}
                   </span>
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary btn-quiet"
+                  title={locale === "es" ? "Eliminar descargas incompletas (.part)" : "Delete incomplete downloads (.part)"}
+                  disabled={clearingPartials}
+                  onClick={() => void handleClearPartials()}
+                >
+                  <Trash2 size={14} />
+                  <span>{locale === "es" ? "Limpiar parciales" : "Clear partials"}</span>
                 </button>
               </div>
 
@@ -1428,12 +1434,12 @@ export function ModelsModal({
                                     aria-label={locale === "es" ? "Ajustes de inferencia" : "Inference settings"}
                                     title={locale === "es" ? "Ajustes de inferencia" : "Inference settings"}
                                     onClick={() => openTuningModal(file.path)}>
-                                    <Settings size={15} />
+                                    <Settings size={16} />
                                   </button>
                                 )}
                                 <button type="button" className="btn-secondary local-model-select" aria-pressed={active}
                                   onClick={() => { if (!active) selectModel(file.path); }}>
-                                  {active && <Check size={13} />}
+                                  {active && <Check size={14} />}
                                   {active ? (locale === "es" ? "Activo" : "Active") : (locale === "es" ? "Seleccionar" : "Select")}
                                 </button>
                                 {index === 0 ? (
@@ -1441,7 +1447,7 @@ export function ModelsModal({
                                     aria-label={locale === "es" ? "Detalles del modelo" : "Model details"}
                                     title={locale === "es" ? "Detalles del modelo" : "Model details"}
                                     onClick={() => setExpandedLocalGroup(expanded ? null : groupKey)}>
-                                    <ChevronDown size={15} />
+                                    <ChevronDown size={16} />
                                   </button>
                                 ) : <span className="local-model-expand-space" />}
                               </div>
@@ -1562,8 +1568,8 @@ export function ModelsModal({
                           <span className="hf-repo-name truncate-text">{name}</span>
                           <span className="hf-repo-stats tabular-nums">
                             <span className="hf-author truncate-text">{author}</span>
-                            <span><Download size={11} /> {formatCount(repo.downloads)}</span>
-                            <span><Heart size={11} /> {formatCount(repo.likes)}</span>
+                            <span><Download size={12} /> {formatCount(repo.downloads)}</span>
+                            <span><Heart size={12} /> {formatCount(repo.likes)}</span>
                           </span>
                         </button>
                       );
@@ -1675,7 +1681,7 @@ export function ModelsModal({
                             </div>
                             <div className="hf-file-actions">
                               {localMatch && meta.isMmproj ? (
-                                <span className="local-model-fit"><Check size={13} /> {locale === "es" ? "Instalado" : "Installed"}</span>
+                                <span className="local-model-fit"><Check size={14} /> {locale === "es" ? "Instalado" : "Installed"}</span>
                               ) : localMatch ? (
                                 <button
                                   type="button"
@@ -1686,7 +1692,7 @@ export function ModelsModal({
                                   }
                                   onClick={() => selectModel(localMatch.path)}
                                 >
-                                  <Check size={13} />
+                                  <Check size={14} />
                                   <span>
                                     {effectiveActivePath === localMatch.path
                                       ? locale === "es"
@@ -1706,7 +1712,7 @@ export function ModelsModal({
                                     void cancelModelDownload(selectedRepo, f.filename)
                                   }
                                 >
-                                  <X size={13} />
+                                  <X size={14} />
                                   <span>
                                     {locale === "es" ? "Cancelar" : "Cancel"}
                                   </span>
@@ -1719,7 +1725,7 @@ export function ModelsModal({
                                     handleDownload(selectedRepo, f)
                                   }
                                 >
-                                  <Download size={13} />
+                                  <Download size={14} />
                                   <span>
                                     {locale === "es" ? "Descargar" : "Download"}
                                   </span>

@@ -127,12 +127,23 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
     );
   }, [customNodes, q]);
 
+  const kindMatches = (kind: (typeof NODE_SECTIONS)[number]["kinds"][number]) => {
+    if (!q) return true;
+    const bp = NODE_BLUEPRINTS[kind];
+    return normalizeNodeSearch([
+      getNodeLabel(kind, locale), getNodeDescription(kind, locale),
+      bp.label, NODE_SEARCH_TERMS[kind],
+    ].join(" ")).includes(q);
+  };
+  const noResults = Boolean(q) && filteredCustom.length === 0
+    && !NODE_SECTIONS.some((sec) => sec.kinds.some(kindMatches));
+
   return (
     <>
       {!collapsed && (
         <aside className="loors-sidebar">
           <div className="sidebar-search">
-            <Search size={13} className="sidebar-search-icon" />
+            <Search size={14} className="sidebar-search-icon" />
             <input
               type="text"
               placeholder={t("sidebar.searchNode")}
@@ -142,14 +153,7 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
           </div>
 
       {NODE_SECTIONS.map((sec) => {
-        const matched = sec.kinds.filter((kind) => {
-          if (!q) return true;
-          const bp = NODE_BLUEPRINTS[kind];
-          return normalizeNodeSearch([
-            getNodeLabel(kind, locale), getNodeDescription(kind, locale),
-            bp.label, NODE_SEARCH_TERMS[kind],
-          ].join(" ")).includes(q);
-        });
+        const matched = sec.kinds.filter(kindMatches);
         if (matched.length === 0) return null;
         const isCollapsed = !q && Boolean(collapsedSections[sec.id]);
         return (
@@ -200,6 +204,12 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
         );
       })}
 
+      {noResults && (
+        <p className="palette-empty" role="status">
+          {locale === "es" ? `Ningún nodo coincide con “${filter.trim()}”.` : `No nodes match “${filter.trim()}”.`}
+        </p>
+      )}
+
       <div className="palette-section">
         <div className="section-head">
           <button
@@ -225,10 +235,16 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
               setCreateOpen(true);
             }}
           >
-            <Wrench size={11} />
+            <Wrench size={12} />
             <span>{t("sidebar.create")}</span>
           </button>
         </div>
+
+        {!q && !collapsedSections["custom"] && customNodes.length === 0 && (
+          <p className="palette-empty">
+            {locale === "es" ? "Aún no hay nodos personalizados." : "No custom nodes yet."}
+          </p>
+        )}
 
         {!(!q && collapsedSections["custom"]) && filteredCustom.length > 0 && (
           <div className="palette-list">
@@ -248,7 +264,7 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
                   className="palette-dot"
                   style={{ background: def.accent || "#f472b6" }}
                 />
-                <span className="palette-name" style={{ flex: 1 }}>
+                <span className="palette-name u-flex-1">
                   {def.label}
                 </span>
                 <button
