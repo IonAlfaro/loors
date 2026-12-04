@@ -1790,7 +1790,7 @@ impl RpcAccess {
         // Approvers (and anything above them) may review and decide pending Human Gates,
         // and read the run history (it holds node outputs, so read-only metrics tokens cannot).
         if self.rank() >= Self::Approver.rank()
-            && matches!(cmd, "list_pending_gates" | "resolve_human_gate" | "list_runs" | "get_run" | "get_run_events" | "list_trigger_events" | "get_run_usage" | "get_usage_summary" | "list_budgets")
+            && matches!(cmd, "list_pending_gates" | "resolve_human_gate" | "list_runs" | "get_run" | "get_run_events" | "list_trigger_events" | "get_run_usage" | "get_usage_summary" | "list_budgets" | "list_connections")
         {
             return true;
         }
@@ -2452,6 +2452,18 @@ pub async fn dispatch_rpc_as(
                 .ok_or_else(|| "Run history is disabled (LOORS_RUN_STORE=off).".to_string())??;
             Ok(json!({ "id": id }))
         }
+        "list_connections" => crate::connections::list_status().await.map(|rows| json!(rows)),
+        "save_connection" => {
+            let connection: crate::connections::Connection = serde_json::from_value(args.get("connection").cloned().ok_or("save_connection needs a connection")?)
+                .map_err(|e| format!("Invalid connection: {e}"))?;
+            crate::connections::save_connection(connection).map(|saved| json!(saved))
+        }
+        "delete_connection" => {
+            let id = get_str(&args, &["id"]);
+            if crate::connections::delete_connection(&id)? { Ok(json!({ "id": id })) } else { Err("No such connection.".into()) }
+        }
+        "authorize_connection_start" => crate::connections::authorize_start(&get_str(&args, &["id"])).await.map(|d| json!(d)),
+        "authorize_connection_poll" => crate::connections::authorize_poll(&get_str(&args, &["id"])).await.map(|p| json!(p)),
         "delete_budget" => {
             let id = args.get("id").and_then(Value::as_i64).ok_or("delete_budget needs a numeric id")?;
             let removed = crate::runstore::with_current(|store| store.delete_budget(id))

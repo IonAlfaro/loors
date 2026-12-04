@@ -417,3 +417,26 @@ A `trigger` node with `triggerType: slack` connects out to Slack over a WebSocke
 The service reacts to `@app` mentions, direct messages and slash commands; bot messages, edits and ordinary channel chatter are ignored. The text (without the mention) goes into the trigger's `payloadTemplate`. Every envelope is acknowledged, and the Slack event id is the idempotency key, so a message Slack redelivers starts one run only. The connection is renewed when Slack asks and retried with backoff (1 s up to 60 s) after errors.
 
 A `notify` node with `channel: slack` answers: with `botToken` and `chatId` it posts through `chat.postMessage`; with only `webhookUrl` it uses an incoming webhook. Inside a Slack-triggered run, empty `chatId`, `botToken` and `threadTs` are filled from the message, so the reply lands in the same channel and thread.
+
+## OAuth connections
+
+An HTTP Connector node can call an API as a registered application instead of carrying a hand-pasted token. Set `connection` on the node to the id of a connection; Loors fetches, caches and renews the access token and sets the `Authorization` header itself.
+
+Connections live in `connections.json` in the data directory (`LOORS_DATA_DIR`, or the user data folder) and hold no secrets: `clientSecret` must be a `${ENV_VAR}` reference.
+
+| Key | Meaning |
+|---|---|
+| `id` | Lowercase letters, digits, `-` and `_` |
+| `preset` | `ms365` (needs `tenant`) or `google`; fills token URL, device URL, scope and allowed hosts |
+| `grant` | `client_credentials` (service account) or `device_code` (a person authorizes once) |
+| `tokenUrl`, `deviceUrl`, `clientId`, `clientSecret`, `scope` | Provider settings; plain `http` is accepted for loopback only |
+| `allowedHosts` | Hosts that may receive the token: exact names or `*.suffix`. Required; a bare `*` is refused |
+
+Management RPCs: `list_connections` (Approver and Full), `save_connection`, `delete_connection`, `authorize_connection_start` and `authorize_connection_poll` (Full only). For `device_code`, `authorize_connection_start` returns a code and a URL for the person to open; `authorize_connection_poll` completes the exchange.
+
+Security notes:
+- The token is sent only to `allowedHosts`, and never after a redirect to another host.
+- Refreshes are single-flight per connection (providers that rotate refresh tokens would otherwise invalidate each other) and happen 60 s before expiry. A `401` invalidates the cached token and retries once.
+- Refresh tokens are kept only in the operating system credential store (Windows and macOS). Where none exists they stay in memory and the connection must be authorized again after a restart.
+
+Not covered yet: the authorization-code + PKCE flow, a management UI, email (SMTP/IMAP XOAUTH2) and MCP over HTTP.

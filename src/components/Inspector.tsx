@@ -3181,6 +3181,16 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
               />
             </label>
             <label className="field">
+              <span>{L("OAuth connection (id from connections.json, optional)", "Conexión OAuth (id de connections.json, opcional)")}</span>
+              <input
+                type="text"
+                value={String(cfg.connection ?? "")}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { connection: e.target.value })
+                }
+              />
+            </label>
+            <label className="field">
               <span>{L('Headers JSON (use "${TOKEN}" for secrets)', 'Headers JSON (usa "${TOKEN}" para secretos)')}</span>
               <textarea
                 rows={4}
