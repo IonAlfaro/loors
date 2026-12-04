@@ -14,11 +14,39 @@ pub fn parse_schema(raw: &str) -> Result<Option<Value>, String> {
     if raw.len() > MAX_FORM_BYTES {
         return Err("formSchema is too large".into());
     }
-    let schema: Value = serde_json::from_str(raw).map_err(|e| format!("formSchema is not valid JSON: {e}"))?;
+    let mut schema: Value = serde_json::from_str(raw).map_err(|e| format!("formSchema is not valid JSON: {e}"))?;
+    // JSON maps are sorted when parsed; remember the order the author wrote the fields in.
+    if let (Some(order), Some(obj)) = (property_order(raw), schema.as_object_mut()) {
+        obj.insert("x-order".into(), Value::from(order));
+    }
     if !schema.is_object() || schema.get("type").and_then(Value::as_str).is_some_and(|t| t != "object") {
         return Err("formSchema must describe an object".into());
     }
     Ok(Some(schema))
+}
+
+/// Names of `properties` in the order they appear in the text.
+fn property_order(raw: &str) -> Option<Vec<String>> {
+    use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
+    struct Keys(Vec<String>);
+    impl<'de> serde::Deserialize<'de> for Keys {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                type Value = Keys;
+                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("an object") }
+                fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<Keys, A::Error> {
+                    let mut keys = Vec::new();
+                    while let Some((k, _)) = m.next_entry::<String, IgnoredAny>()? { keys.push(k); }
+                    Ok(Keys(keys))
+                }
+            }
+            d.deserialize_map(V)
+        }
+    }
+    #[derive(serde::Deserialize)]
+    struct Top { properties: Option<Keys> }
+    serde_json::from_str::<Top>(raw).ok()?.properties.map(|k| k.0)
 }
 
 /// Parses the pre-filled values; they must be a JSON object too.
@@ -134,5 +162,11 @@ mod tests {
         }));
         assert_eq!(diff(Some(&data), &data), json!({}));
         assert_eq!(diff(None, &json!({"a": 1})), json!({"a": {"from": null, "to": 1}}));
+    }
+
+    #[test]
+    fn fields_keep_the_order_the_author_wrote() {
+        let schema = parse_schema(r#"{"type":"object","properties":{"zeta":{"type":"string"},"alpha":{"type":"number"},"mid":{"type":"string"}}}"#).unwrap().unwrap();
+        assert_eq!(schema["x-order"], serde_json::json!(["zeta", "alpha", "mid"]));
     }
 }
