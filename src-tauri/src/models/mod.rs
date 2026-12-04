@@ -1009,7 +1009,7 @@ impl GgufStaging {
     }
 }
 
-async fn hash_partial(file: &mut fs::File, cancel: &AtomicBool) -> Result<(Sha256, u64), String> {
+async fn hash_partial(file: &mut fs::File, cancel: &AtomicBool, progress: &(dyn Fn(u64) + Send + Sync)) -> Result<(Sha256, u64), String> {
     use std::io::{Seek, SeekFrom};
     use tokio::io::AsyncReadExt;
     file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
@@ -1023,6 +1023,7 @@ async fn hash_partial(file: &mut fs::File, cancel: &AtomicBool) -> Result<(Sha25
         if len == 0 { break; }
         count = count.checked_add(len as u64).ok_or("Invalid GGUF partial length")?;
         hasher.update(&buf[..len]);
+        if count / (64 * 1024 * 1024) != (count - len as u64) / (64 * 1024 * 1024) { progress(count); }
     }
     drop(reader);
     let end = file.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
@@ -1169,7 +1170,16 @@ where
     let identity = expected_size.zip(expected_hash)
         .filter(|(size, hash)| *size > 0 && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
     let mut staging = GgufStaging::open(&final_path, identity)?;
-    let (mut hasher, mut downloaded) = hash_partial(&mut staging.file, &cancel).await?;
+    let (mut hasher, mut downloaded) = hash_partial(&mut staging.file, &cancel, &|checked| {
+        // Checking a large partial takes minutes: say so, or the bar looks stuck.
+        on_progress(ModelDownloadEvent {
+            repo_id: repo_id.to_owned(), filename: filename.to_owned(),
+            downloaded_bytes: checked, total_bytes: expected_size,
+            percent: expected_size.map(|size| (checked as f64 / size as f64 * 100.0) as f32),
+            speed_bps: None, saved_path: None, stage: "starting".into(),
+            message: format!("Checking the partial download from a previous session: {} MB", checked / (1024 * 1024)),
+        });
+    }).await?;
     if let Some((size, hash)) = identity {
         if downloaded >= size {
             if downloaded == size && format!("{:x}", hasher.clone().finalize()).eq_ignore_ascii_case(hash) {
@@ -1700,7 +1710,7 @@ mod split_gguf_tests {
         staging.file.write_all(b"abc").unwrap();
         drop(staging);
         let mut staging = GgufStaging::open(&dest, Some((6, &hash))).unwrap();
-        let (mut hasher, count) = hash_partial(&mut staging.file, &AtomicBool::new(false)).await.unwrap();
+        let (mut hasher, count) = hash_partial(&mut staging.file, &AtomicBool::new(false), &|_| {}).await.unwrap();
         assert_eq!(count, 3);
         staging.file.write_all(b"def").unwrap();
         hasher.update(b"def");
