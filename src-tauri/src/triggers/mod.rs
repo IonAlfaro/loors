@@ -11,13 +11,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::{mpsc, Notify, Semaphore};
 
 pub type TriggerEventSink = Arc<dyn Fn(String, EngineEvent) + Send + Sync>;
 
-const MAX_WEBHOOK_HEADER_BYTES: usize = 32 * 1024;
 const MAX_WEBHOOK_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SEEN_EMAIL_IDS: usize = 1000;
 const SERVICE_QUEUE_CAPACITY: usize = 64;
@@ -567,9 +565,17 @@ struct ServiceRuntime {
     /// How many times a failed run is tried before its event goes to the dead-letter queue.
     max_attempts: u32,
     parallel_sem: Option<Arc<Semaphore>>,
+    /// HTTP entry point of webhook-style services (also reachable as `/webhooks/<id>` on `serve`).
+    endpoint: Mutex<Option<Endpoint>>,
 }
 
 impl ServiceRuntime {
+    fn set_endpoint(&self, endpoint: Endpoint) {
+        if let Ok(mut slot) = self.endpoint.lock() {
+            *slot = Some(endpoint);
+        }
+    }
+
     fn snapshot(&self) -> TriggerServiceStatus {
         TriggerServiceStatus {
             id: self.id.clone(),
@@ -590,6 +596,10 @@ impl ServiceRuntime {
         self.stop_notify.notify_waiters();
         if let Ok(mut tx) = self.queue_tx.lock() {
             tx.take();
+        }
+        // The endpoint holds this runtime; letting go of it breaks the cycle.
+        if let Ok(mut endpoint) = self.endpoint.lock() {
+            endpoint.take();
         }
     }
 }
@@ -896,140 +906,49 @@ struct TriggerHttpRequest {
     body: Vec<u8>,
 }
 
-async fn read_trigger_http_request(socket: &mut TcpStream) -> Option<TriggerHttpRequest> {
-    let mut buf = Vec::with_capacity(4096);
-    let mut tmp = [0u8; 4096];
-    let header_end;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-
-    loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            return None;
-        }
-        let n = tokio::time::timeout(remaining, socket.read(&mut tmp))
-            .await
-            .ok()?
-            .ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            header_end = pos + 4;
-            break;
-        }
-        if buf.len() > MAX_WEBHOOK_HEADER_BYTES {
-            return None;
+impl TriggerHttpRequest {
+    fn from_parsed(req: &crate::gateway::ParsedRequest, path: &str) -> Self {
+        let header = |name: &str| req.headers.get(name).cloned();
+        Self {
+            method: req.method.clone(),
+            path: path.to_string(),
+            authorization: header("authorization"),
+            idempotency_key: header("idempotency-key"),
+            signature: header("x-loors-signature").or_else(|| header("x-hub-signature-256")),
+            timestamp: header("x-loors-timestamp"),
+            body: req.body.clone(),
         }
     }
-
-    let head = std::str::from_utf8(&buf[..header_end - 4]).ok()?;
-    let mut lines = head.split("\r\n");
-    let req_line = lines.next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let raw_target = parts.next()?;
-    let version = parts.next()?;
-    if !matches!(version, "HTTP/1.1" | "HTTP/1.0")
-        || parts.next().is_some()
-        || !raw_target.starts_with('/')
-    {
-        return None;
-    }
-    let path = raw_target
-        .split_once('?')
-        .map(|(p, _)| p)
-        .unwrap_or(raw_target)
-        .to_string();
-
-    let mut authorization: Option<String> = None;
-    let mut idempotency_key: Option<String> = None;
-    let mut signature: Option<String> = None;
-    let mut timestamp: Option<String> = None;
-    let mut content_length: Option<usize> = None;
-    for line in lines {
-        let (name, value) = line.split_once(':')?;
-        let trimmed = value.trim();
-        if name.eq_ignore_ascii_case("authorization") {
-            if authorization.replace(trimmed.to_string()).is_some() {
-                return None;
-            }
-        } else if name.eq_ignore_ascii_case("x-loors-signature") || name.eq_ignore_ascii_case("x-hub-signature-256") {
-            if signature.replace(trimmed.to_string()).is_some() {
-                return None;
-            }
-        } else if name.eq_ignore_ascii_case("x-loors-timestamp") {
-            if timestamp.replace(trimmed.to_string()).is_some() {
-                return None;
-            }
-        } else if name.eq_ignore_ascii_case("idempotency-key") {
-            if idempotency_key.replace(trimmed.to_string()).is_some() {
-                return None;
-            }
-        } else if name.eq_ignore_ascii_case("content-length") {
-            if content_length.is_some() {
-                return None;
-            }
-            content_length = Some(trimmed.parse::<usize>().ok()?);
-        } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            return None;
-        }
-    }
-
-    let expected_len = content_length.unwrap_or(0);
-    if expected_len > MAX_WEBHOOK_BODY_BYTES {
-        return None;
-    }
-    let mut body = buf[header_end..].to_vec();
-    while body.len() < expected_len {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            return None;
-        }
-        let n = tokio::time::timeout(remaining, socket.read(&mut tmp))
-            .await
-            .ok()?
-            .ok()?;
-        if n == 0 {
-            return None;
-        }
-        body.extend_from_slice(&tmp[..n]);
-        if body.len() > expected_len {
-            return None;
-        }
-    }
-    if body.len() != expected_len {
-        return None;
-    }
-
-    Some(TriggerHttpRequest {
-        method,
-        path,
-        authorization,
-        idempotency_key,
-        signature,
-        timestamp,
-        body,
-    })
 }
 
-async fn write_trigger_json(socket: &mut TcpStream, status: u16, reason: &str, payload: &Value) {
-    let body = serde_json::to_vec(payload).unwrap_or_else(|_| b"{}".to_vec());
-    let head = format!(
-        "HTTP/1.1 {status} {reason}\r\n\
-         Content-Type: application/json; charset=utf-8\r\n\
-         Content-Length: {}\r\n\
-         Cache-Control: no-store\r\n\
-         Connection: close\r\n\r\n",
-        body.len()
-    );
-    let _ = tokio::time::timeout(Duration::from_secs(5), async {
-        socket.write_all(head.as_bytes()).await?;
-        socket.write_all(&body).await?;
-        socket.flush().await
-    })
-    .await;
+type EndpointFuture = std::pin::Pin<Box<dyn std::future::Future<Output = (u16, Value)> + Send>>;
+/// What a webhook-style service does with an HTTP request: an HTTP status and a JSON answer.
+type Endpoint = Arc<dyn Fn(TriggerHttpRequest) -> EndpointFuture + Send + Sync>;
+
+/// Accepts connections for a service on its own port and serves them through the gateway.
+async fn run_endpoint_listener(listener: TcpListener, runtime: Arc<ServiceRuntime>, endpoint: Endpoint) {
+    let limit = Arc::new(Semaphore::new(32));
+    while !runtime.stop_flag.load(Ordering::SeqCst) {
+        let accepted = tokio::select! {
+            res = listener.accept() => res,
+            _ = runtime.stop_notify.notified() => break,
+        };
+        let Ok((socket, _)) = accepted else { continue };
+        let Ok(permit) = limit.clone().try_acquire_owned() else { continue };
+        let endpoint = endpoint.clone();
+        spawn_async(async move {
+            let _permit = permit;
+            let _ = crate::gateway::serve_connection_limited(socket, MAX_WEBHOOK_BODY_BYTES, move |req, _| {
+                let endpoint = endpoint.clone();
+                async move {
+                    let path = req.path.clone();
+                    let (status, body) = endpoint(TriggerHttpRequest::from_parsed(&req, &path)).await;
+                    crate::gateway::Reply::json(status, &body)
+                }
+            })
+            .await;
+        });
+    }
 }
 
 fn merge_trigger_template(existing: &str, header: &str, payload: &str) -> String {
@@ -1371,6 +1290,26 @@ impl TriggerManager {
             .unwrap_or(0)
     }
 
+    /// Hands an HTTP request to a webhook-style service (`POST /webhooks/<id>` on `serve`).
+    /// `None` when no running service has an HTTP endpoint under that id.
+    pub async fn handle_http(&self, service_id: &str, req: &crate::gateway::ParsedRequest) -> Option<crate::gateway::Reply> {
+        let endpoint = {
+            let guard = self.services.lock().ok()?;
+            let runtime = guard.get(service_id)?;
+            let slot = runtime.endpoint.lock().ok()?;
+            let endpoint = slot.clone()?;
+            endpoint
+        };
+        // Both services accept their classic path; the router always uses the first.
+        let path = if self.trigger_type_of(service_id).as_deref() == Some("email_webhook") { "/email" } else { "/trigger" };
+        let (status, body) = endpoint(TriggerHttpRequest::from_parsed(req, path)).await;
+        Some(crate::gateway::Reply::json(status, &body))
+    }
+
+    fn trigger_type_of(&self, service_id: &str) -> Option<String> {
+        self.services.lock().ok()?.get(service_id).map(|s| s.trigger_type.clone())
+    }
+
     pub fn stop_service(&self, service_id: &str) -> bool {
         if let Ok(mut guard) = self.services.lock() {
             if let Some(svc) = guard.remove(service_id) {
@@ -1501,6 +1440,7 @@ impl TriggerManager {
             queue_tx: Mutex::new(queue_tx),
             max_attempts: trigger_max_attempts(&graph),
             parallel_sem,
+            endpoint: Mutex::new(None),
         });
 
         // Pre-bind TCP listener before registering service so bind errors fail fast cleanly.
@@ -1560,9 +1500,9 @@ impl TriggerManager {
             TriggerSpec::Webhook { auth_token, signing_secret, .. } => {
                 let listener = listener_opt.expect("webhook listener bound");
                 let rt = runtime.clone();
-                spawn_async(async move {
-                    run_webhook_loop(listener, auth_token, signing_secret, rt, graph, backend, engine, emit).await;
-                });
+                let endpoint = webhook_endpoint(auth_token, signing_secret, rt.clone(), graph, backend, engine, emit);
+                rt.set_endpoint(endpoint.clone());
+                spawn_async(run_endpoint_listener(listener, rt, endpoint));
             }
             TriggerSpec::Interval {
                 minutes,
@@ -1654,19 +1594,9 @@ impl TriggerManager {
             } => {
                 let listener = listener_opt.expect("email webhook listener bound");
                 let rt = runtime.clone();
-                spawn_async(async move {
-                    run_email_webhook_loop(
-                        listener,
-                        auth_token,
-                        allowed_senders,
-                        rt,
-                        graph,
-                        backend,
-                        engine,
-                        emit,
-                    )
-                    .await;
-                });
+                let endpoint = email_webhook_endpoint(auth_token, allowed_senders, rt.clone(), graph, backend, engine, emit);
+                rt.set_endpoint(endpoint.clone());
+                spawn_async(run_endpoint_listener(listener, rt, endpoint));
             }
             TriggerSpec::EmailPollApi {
                 url,
@@ -1879,8 +1809,7 @@ impl TriggerManager {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_webhook_loop(
-    listener: TcpListener,
+fn webhook_endpoint(
     auth_token: String,
     signing_secret: Option<String>,
     runtime: Arc<ServiceRuntime>,
@@ -1888,81 +1817,38 @@ async fn run_webhook_loop(
     backend: RuntimeBackendKind,
     engine: EngineManager,
     emit: TriggerEventSink,
-) {
-    while !runtime.stop_flag.load(Ordering::SeqCst) {
-        let accepted = tokio::select! {
-            res = listener.accept() => res,
-            _ = runtime.stop_notify.notified() => break,
-        };
-        let Ok((mut socket, _)) = accepted else {
-            continue;
-        };
-        let Some(req) = read_trigger_http_request(&mut socket).await else {
-            write_trigger_json(&mut socket, 400, "Bad Request", &json!({"ok": false, "error": "Invalid HTTP request"})).await;
-            continue;
-        };
-        if req.method != "POST" || req.path != "/trigger" {
-            write_trigger_json(&mut socket, 405, "Method Not Allowed", &json!({"ok": false, "error": "Use POST /trigger"})).await;
-            continue;
-        }
-        let bearer_ok = !auth_token.is_empty() && verify_bearer_hmac(&auth_token, req.authorization.as_deref());
-        let signature_ok = signing_secret.as_deref().is_some_and(|secret| verify_signature(secret, &req));
-        if !(bearer_ok || signature_ok) {
-            write_trigger_json(&mut socket, 401, "Unauthorized", &json!({"ok": false, "error": "Unauthorized"})).await;
-            continue;
-        }
-        let body_text = String::from_utf8_lossy(&req.body).to_string();
-        let mut run_graph = graph.clone();
-        inject_payload(&mut run_graph, "Webhook Payload", &body_text);
-
-        match dispatch_keyed(&runtime, run_graph, backend.clone(), &engine, &emit, req.idempotency_key.as_deref()) {
-            Ok(DispatchResult::Duplicate(event_id)) => {
-                write_trigger_json(
-                    &mut socket,
-                    200,
-                    "OK",
-                    &json!({"status": "duplicate", "service_id": runtime.id, "event_id": event_id}),
-                )
-                .await;
+) -> Endpoint {
+    Arc::new(move |req: TriggerHttpRequest| {
+        let (auth_token, signing_secret) = (auth_token.clone(), signing_secret.clone());
+        let (runtime, graph, backend, engine, emit) =
+            (runtime.clone(), graph.clone(), backend.clone(), engine.clone(), emit.clone());
+        Box::pin(async move {
+            if req.method != "POST" || req.path != "/trigger" {
+                return (405u16, json!({"ok": false, "error": "Use POST /trigger"}));
             }
-            Ok(DispatchResult::Started(run_id)) => {
-                write_trigger_json(
-                    &mut socket,
-                    200,
-                    "OK",
-                    &json!({"status": "triggered", "service_id": runtime.id, "run_id": run_id}),
-                )
-                .await;
+            let bearer_ok = !auth_token.is_empty() && verify_bearer_hmac(&auth_token, req.authorization.as_deref());
+            let signature_ok = signing_secret.as_deref().is_some_and(|secret| verify_signature(secret, &req));
+            if !(bearer_ok || signature_ok) {
+                return (401, json!({"ok": false, "error": "Unauthorized"}));
             }
-            Ok(DispatchResult::Queued) => {
-                write_trigger_json(
-                    &mut socket,
-                    202,
-                    "Accepted",
-                    &json!({"status": "queued", "service_id": runtime.id}),
-                )
-                .await;
+            let body_text = String::from_utf8_lossy(&req.body).to_string();
+            let mut run_graph = graph;
+            inject_payload(&mut run_graph, "Webhook Payload", &body_text);
+            match dispatch_keyed(&runtime, run_graph, backend, &engine, &emit, req.idempotency_key.as_deref()) {
+                Ok(DispatchResult::Duplicate(event_id)) => {
+                    (200, json!({"status": "duplicate", "service_id": runtime.id, "event_id": event_id}))
+                }
+                Ok(DispatchResult::Started(run_id)) => {
+                    (200, json!({"status": "triggered", "service_id": runtime.id, "run_id": run_id}))
+                }
+                Ok(DispatchResult::Queued) => (202, json!({"status": "queued", "service_id": runtime.id})),
+                Ok(DispatchResult::Skipped) => {
+                    (409, json!({"status": "skipped", "service_id": runtime.id, "reason": "service busy"}))
+                }
+                Err(err) => (503, json!({"status": "error", "error": err})),
             }
-            Ok(DispatchResult::Skipped) => {
-                write_trigger_json(
-                    &mut socket,
-                    409,
-                    "Conflict",
-                    &json!({"status": "skipped", "service_id": runtime.id, "reason": "service busy"}),
-                )
-                .await;
-            }
-            Err(err) => {
-                write_trigger_json(
-                    &mut socket,
-                    503,
-                    "Service Unavailable",
-                    &json!({"status": "error", "error": err}),
-                )
-                .await;
-            }
-        }
-    }
+        }) as EndpointFuture
+    })
 }
 
 async fn run_telegram_loop(
@@ -2126,8 +2012,7 @@ async fn run_telegram_loop(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_email_webhook_loop(
-    listener: TcpListener,
+fn email_webhook_endpoint(
     auth_token: String,
     allowed_senders: Vec<String>,
     runtime: Arc<ServiceRuntime>,
@@ -2135,93 +2020,59 @@ async fn run_email_webhook_loop(
     backend: RuntimeBackendKind,
     engine: EngineManager,
     emit: TriggerEventSink,
-) {
-    let mut cp = load_checkpoint(&runtime.id);
-    while !runtime.stop_flag.load(Ordering::SeqCst) {
-        let accepted = tokio::select! {
-            res = listener.accept() => res,
-            _ = runtime.stop_notify.notified() => break,
-        };
-        let Ok((mut socket, _)) = accepted else {
-            continue;
-        };
-        let Some(req) = read_trigger_http_request(&mut socket).await else {
-            write_trigger_json(&mut socket, 400, "Bad Request", &json!({"ok": false, "error": "Invalid HTTP request"})).await;
-            continue;
-        };
-        if req.method != "POST" || !matches!(req.path.as_str(), "/email" | "/trigger") {
-            write_trigger_json(&mut socket, 405, "Method Not Allowed", &json!({"ok": false, "error": "Use POST /email"})).await;
-            continue;
-        }
-        if !verify_bearer_hmac(&auth_token, req.authorization.as_deref()) {
-            write_trigger_json(&mut socket, 401, "Unauthorized", &json!({"ok": false, "error": "Unauthorized"})).await;
-            continue;
-        }
-        let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-            write_trigger_json(&mut socket, 400, "Bad Request", &json!({"ok": false, "error": "Expected JSON email payload"})).await;
-            continue;
-        };
-        let ws = resolve_trigger_workspace(&graph);
-        let Some(mut email) = parse_email_json(&val) else {
-            write_trigger_json(&mut socket, 400, "Bad Request", &json!({"ok": false, "error": "Missing email fields (from/subject/body)"})).await;
-            continue;
-        };
-        if !sender_allowed(&email.from, &allowed_senders) {
-            write_trigger_json(&mut socket, 403, "Forbidden", &json!({"ok": false, "error": "Sender not in allowed list"})).await;
-            continue;
-        }
-        if !record_seen_email(&mut cp, &email.message_id) {
-            write_trigger_json(&mut socket, 200, "OK", &json!({"status": "duplicate", "message_id": email.message_id})).await;
-            continue;
-        }
-        email.attachments = save_json_email_attachments(&val, &email.message_id, &ws);
-        save_checkpoint(&runtime.id, &cp);
-
-        let mut run_graph = graph.clone();
-        inject_email(&mut run_graph, &email);
-
-        match dispatch_service_event(&runtime, run_graph, backend.clone(), &engine, &emit) {
-            Ok(DispatchResult::Duplicate(_)) => {
-                write_trigger_json(&mut socket, 200, "OK", &json!({"status": "duplicate", "message_id": email.message_id})).await;
+) -> Endpoint {
+    let checkpoint = Arc::new(Mutex::new(load_checkpoint(&runtime.id)));
+    Arc::new(move |req: TriggerHttpRequest| {
+        let (auth_token, allowed_senders) = (auth_token.clone(), allowed_senders.clone());
+        let (runtime, graph, backend, engine, emit) =
+            (runtime.clone(), graph.clone(), backend.clone(), engine.clone(), emit.clone());
+        let checkpoint = checkpoint.clone();
+        Box::pin(async move {
+            if req.method != "POST" || !matches!(req.path.as_str(), "/email" | "/trigger") {
+                return (405u16, json!({"ok": false, "error": "Use POST /email"}));
             }
-            Ok(DispatchResult::Started(run_id)) => {
-                write_trigger_json(
-                    &mut socket,
+            if !verify_bearer_hmac(&auth_token, req.authorization.as_deref()) {
+                return (401, json!({"ok": false, "error": "Unauthorized"}));
+            }
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({"ok": false, "error": "Expected JSON email payload"}));
+            };
+            let ws = resolve_trigger_workspace(&graph);
+            let Some(mut email) = parse_email_json(&val) else {
+                return (400, json!({"ok": false, "error": "Missing email fields (from/subject/body)"}));
+            };
+            if !sender_allowed(&email.from, &allowed_senders) {
+                return (403, json!({"ok": false, "error": "Sender not in allowed list"}));
+            }
+            {
+                let Ok(mut cp) = checkpoint.lock() else {
+                    return (503, json!({"status": "error", "error": "checkpoint unavailable"}));
+                };
+                if !record_seen_email(&mut cp, &email.message_id) {
+                    return (200, json!({"status": "duplicate", "message_id": email.message_id}));
+                }
+                email.attachments = save_json_email_attachments(&val, &email.message_id, &ws);
+                save_checkpoint(&runtime.id, &cp);
+            }
+            let mut run_graph = graph;
+            inject_email(&mut run_graph, &email);
+            match dispatch_service_event(&runtime, run_graph, backend, &engine, &emit) {
+                Ok(DispatchResult::Duplicate(_)) => (200, json!({"status": "duplicate", "message_id": email.message_id})),
+                Ok(DispatchResult::Started(run_id)) => (
                     200,
-                    "OK",
-                    &json!({"status": "triggered", "service_id": runtime.id, "run_id": run_id, "message_id": email.message_id}),
-                )
-                .await;
-            }
-            Ok(DispatchResult::Queued) => {
-                write_trigger_json(
-                    &mut socket,
+                    json!({"status": "triggered", "service_id": runtime.id, "run_id": run_id, "message_id": email.message_id}),
+                ),
+                Ok(DispatchResult::Queued) => (
                     202,
-                    "Accepted",
-                    &json!({"status": "queued", "service_id": runtime.id, "message_id": email.message_id}),
-                )
-                .await;
+                    json!({"status": "queued", "service_id": runtime.id, "message_id": email.message_id}),
+                ),
+                Ok(DispatchResult::Skipped) => {
+                    (409, json!({"status": "skipped", "service_id": runtime.id, "reason": "service busy"}))
+                }
+                Err(err) => (503, json!({"status": "error", "error": err})),
             }
-            Ok(DispatchResult::Skipped) => {
-                write_trigger_json(
-                    &mut socket,
-                    409,
-                    "Conflict",
-                    &json!({"status": "skipped", "service_id": runtime.id, "reason": "service busy"}),
-                )
-                .await;
-            }
-            Err(err) => {
-                write_trigger_json(
-                    &mut socket,
-                    503,
-                    "Service Unavailable",
-                    &json!({"status": "error", "error": err}),
-                )
-                .await;
-            }
-        }
-    }
+        }) as EndpointFuture
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2382,6 +2233,8 @@ async fn run_email_imap_loop(
 mod tests {
     use super::*;
     use crate::engine::types::{GraphEdge, GraphNode, GraphNodeData};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
 
     fn graph_with_trigger(config: HashMap<String, Value>) -> WorkflowGraph {
         WorkflowGraph {
@@ -2641,6 +2494,44 @@ mod tests {
         let mut response = String::new();
         socket.read_to_string(&mut response).await.unwrap();
         response
+    }
+
+    #[tokio::test]
+    async fn a_webhook_service_also_answers_through_the_shared_router() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let token = "r".repeat(40);
+        crate::runstore::with_store(store.clone(), async {
+            let manager = TriggerManager::default();
+            let graph = graph_with_trigger(HashMap::from([
+                ("triggerType".into(), json!("webhook")),
+                ("webhookHost".into(), json!("127.0.0.1")),
+                ("webhookPort".into(), json!(port)),
+                ("webhookToken".into(), json!(token)),
+            ]));
+            manager
+                .start_workflow_service("svc-routed".into(), graph, RuntimeBackendKind::Cpu, EngineManager::default(), quiet_sink(), ServiceOverrides::default())
+                .await
+                .unwrap();
+            let request = |auth: Option<&str>| crate::gateway::ParsedRequest {
+                method: "POST".into(),
+                path: "/webhooks/svc-routed".into(),
+                headers: auth.map(|a| HashMap::from([("authorization".to_string(), format!("Bearer {a}"))])).unwrap_or_default(),
+                body: b"{}".to_vec(),
+                keep_alive: false,
+            };
+            let refused = manager.handle_http("svc-routed", &request(None)).await.unwrap();
+            assert_eq!(refused.status, 401);
+            let accepted = manager.handle_http("svc-routed", &request(Some(&token))).await.unwrap();
+            assert!(accepted.status == 200 || accepted.status == 202, "{}", accepted.status);
+            assert!(manager.handle_http("nope", &request(Some(&token))).await.is_none());
+            wait_for_event(&store, "svc-routed", "done").await;
+            manager.stop_service("svc-routed");
+            assert!(manager.handle_http("svc-routed", &request(Some(&token))).await.is_none());
+            store.flush();
+        })
+        .await;
     }
 
     #[tokio::test]
