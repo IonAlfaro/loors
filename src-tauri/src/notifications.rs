@@ -66,9 +66,10 @@ fn tr(es: bool, en: &str, spanish: &str) -> String {
     if es { spanish } else { en }.to_string()
 }
 
-/// `payload` is what the Studio emits as `loors://engine-event`: `{tabId, event:{type, …}}`.
+/// `payload` is what the Studio emits as `loors://engine-event`: the event's own fields next to
+/// `tabId` (`{tabId, type: "human_gate_waiting", …}`, flattened by `EngineTabEvent`).
 pub fn engine_toast(payload: &Value, prefs: &Prefs) -> Option<Toast> {
-    let ev = payload.get("event")?;
+    let ev = payload;
     let es = prefs.language == "es";
     match ev.get("type")?.as_str()? {
         "human_gate_waiting" if prefs.gates => {
@@ -126,7 +127,7 @@ mod tests {
 
     #[test]
     fn a_waiting_gate_names_the_step_and_the_question() {
-        let p = json!({"tabId":"t","event":{"type":"human_gate_waiting","node_title":"Review invoice","message":"Check\nthe total","run_id":"r"}});
+        let p = json!({"tabId":"t","type":"human_gate_waiting","node_title":"Review invoice","message":"Check\nthe total","run_id":"r"});
         let t = engine_toast(&p, &Prefs::default()).unwrap();
         assert_eq!(t.title, "A decision is waiting for you");
         assert_eq!(t.body, "Review invoice: Check the total");
@@ -146,19 +147,19 @@ mod tests {
 
     #[test]
     fn runs_notify_by_outcome_and_each_kind_can_be_switched_off() {
-        let done = json!({"event":{"type":"run_finished","outcome":"completed","summary":"ok"}});
-        let cancelled = json!({"event":{"type":"run_finished","outcome":"cancelled","summary":"x"}});
+        let done = json!({"tabId":"t","type":"run_finished","outcome":"completed","summary":"ok"});
+        let cancelled = json!({"tabId":"t","type":"run_finished","outcome":"cancelled","summary":"x"});
         assert_eq!(engine_toast(&done, &Prefs::default()).unwrap().title, "Run finished");
         assert!(engine_toast(&cancelled, &Prefs::default()).is_none(), "a person who stopped it knows");
         assert!(engine_toast(&done, &Prefs { runs: false, ..Prefs::default() }).is_none());
-        let gate = json!({"event":{"type":"human_gate_waiting","node_title":"a","message":"b"}});
+        let gate = json!({"tabId":"t","type":"human_gate_waiting","node_title":"a","message":"b"});
         assert!(engine_toast(&gate, &Prefs { gates: false, ..Prefs::default() }).is_none());
     }
 
     #[test]
     fn long_text_is_cut_to_one_short_line() {
         let long = "word ".repeat(100);
-        let p = json!({"event":{"type":"run_finished","outcome":"failed","summary": long}});
+        let p = json!({"tabId":"t","type":"run_finished","outcome":"failed","summary": long});
         let body = engine_toast(&p, &Prefs::default()).unwrap().body;
         assert!(body.chars().count() <= 161 && body.ends_with('…') && !body.contains('\n'));
     }
