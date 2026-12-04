@@ -1588,6 +1588,11 @@ pub async fn run_workflow_services(opts: HeadlessServiceOptions) -> i32 {
         }
     }
 
+    resume_interrupted_runs(&engine, opts.backend.clone(), {
+        let sink = sink.clone();
+        Arc::new(move |tab: &str, ev| sink(tab.to_string(), ev))
+    });
+
     if jsonl {
         println!(
             "{}",
@@ -1756,6 +1761,22 @@ impl RpcAccess {
                 | "stop_telegram_trigger"
                 | "stop_email_trigger"
         )
+    }
+}
+
+/// Continue the runs a previous process left unfinished (see `LOORS_RESUME_RUNS`).
+fn resume_interrupted_runs(
+    engine: &EngineManager,
+    backend: RuntimeBackendKind,
+    sink: crate::engine::resume::ResumeSink,
+) {
+    use crate::engine::resume::{resume_interrupted, ResumePolicy, ResumeReport};
+    let policy = ResumePolicy::from_env();
+    for report in resume_interrupted(engine, backend, policy, &sink) {
+        match report {
+            ResumeReport::Started { run_id } => eprintln!("[resume] Run {run_id} resumed from its checkpoint"),
+            ResumeReport::Skipped { run_id, reason } => eprintln!("[resume] Run {run_id} not resumed: {reason}"),
+        }
     }
 }
 
@@ -2326,6 +2347,38 @@ pub async fn dispatch_rpc_as(
             crate::tools::commands::save_shell_isolation(mode)?;
             Ok(json!(null))
         }
+        "resume_run" => {
+            use crate::engine::resume::{resume_run, ResumePolicy, ResumeReport};
+            let run_id = get_str(&args, &["runId", "run_id"]);
+            if run_id.is_empty() {
+                return Err("resume_run needs a runId".into());
+            }
+            let policy = if args.get("force").and_then(Value::as_bool).unwrap_or(false) {
+                ResumePolicy::All
+            } else {
+                ResumePolicy::Safe
+            };
+            let backend = parse_backend(&args);
+            let st = state.clone();
+            let sink_state = state.clone();
+            let sink: crate::engine::resume::ResumeSink = Arc::new(move |tab: &str, ev| {
+                let mut val = serde_json::to_value(&ev).unwrap_or_else(|_| json!({}));
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("tabId".to_string(), json!(tab));
+                }
+                sink_state.emit_event("loors://engine-event", val);
+            });
+            let report = tokio::task::spawn_blocking(move || {
+                crate::runstore::with_current(|store| resume_run(store, &st.engine, backend, &run_id, policy, &sink))
+            })
+            .await
+            .map_err(|e| format!("Resume failed: {e}"))?
+            .ok_or_else(|| "Run history is disabled (LOORS_RUN_STORE=off).".to_string())?;
+            match report {
+                ResumeReport::Started { run_id } => Ok(json!({ "resumed": true, "runId": run_id })),
+                ResumeReport::Skipped { reason, .. } => Err(reason),
+            }
+        }
         "get_trigger_status" => Ok(json!(state.triggers.status())),
         "list_runs" | "get_run" | "get_run_events" => {
             let Some(store) = crate::runstore::global() else {
@@ -2598,6 +2651,17 @@ pub async fn run_headless_server(cfg: HeadlessServerConfig) -> Result<(), String
         println!("  UI Bundle : Not found (API-only mode; run `npm run build` or pass --dist <dir>)");
     }
     println!("  Press Ctrl+C or send SIGTERM to stop.");
+
+    resume_interrupted_runs(&state.engine, RuntimeBackendKind::Auto, {
+        let st = state.clone();
+        Arc::new(move |tab: &str, ev| {
+            let mut val = serde_json::to_value(&ev).unwrap_or_else(|_| json!({}));
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("tabId".to_string(), json!(tab));
+            }
+            st.emit_event("loors://engine-event", val);
+        })
+    });
 
     let shutdown_state = state.clone();
     loop {
@@ -3741,6 +3805,7 @@ mod tests {
             assert!(!RpcAccess::ReadOnly.allows(cmd));
         }
         assert!(RpcAccess::Full.allows("install_runtime"));
+        assert!(!RpcAccess::Execute.allows("resume_run"));
     }
 
     #[test]
@@ -3749,7 +3814,7 @@ mod tests {
         for cmd in ["list_pending_gates", "resolve_human_gate", "ping_engine", "list_runs", "get_run", "get_run_events"] {
             assert!(RpcAccess::Approver.allows(cmd), "{cmd}");
         }
-        for cmd in ["start_workflow", "stop_workflow", "run_agent_turn", "install_runtime"] {
+        for cmd in ["start_workflow", "stop_workflow", "run_agent_turn", "install_runtime", "resume_run"] {
             assert!(!RpcAccess::Approver.allows(cmd), "{cmd}");
         }
         // Read-only tokens must not be able to decide gates.

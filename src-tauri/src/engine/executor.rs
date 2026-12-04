@@ -1,6 +1,6 @@
 use crate::engine::types::{
     EngineEvent, ExecutionContext, GraphEdge, GraphNode, HumanDecision, LogStreamKind,
-    NodeStatusKind, RunOutcomeKind, WorkflowGraph,
+    NodeStatusKind, RunCheckpoint, RunOutcomeKind, WorkflowGraph,
 };
 use crate::hardware::RuntimeBackendKind;
 use crate::inference::llama_cpp::LlamaCppManager;
@@ -328,6 +328,38 @@ impl EngineManager {
     where
         F: Fn(EngineEvent) + Send + Sync + 'static,
     {
+        self.start_run_inner(tab_id, graph, backend, start_node_id, None, emit)
+    }
+
+    /// Continues an interrupted run from its checkpoint in its own tab slot, keeping `run_id`.
+    /// The caller has already checked that repeating the checkpoint's next node is acceptable.
+    pub fn resume_run_in_tab<F>(
+        &self,
+        tab_id: Option<String>,
+        run_id: String,
+        graph: WorkflowGraph,
+        backend: RuntimeBackendKind,
+        checkpoint: RunCheckpoint,
+        emit: F,
+    ) -> Result<String, String>
+    where
+        F: Fn(EngineEvent) + Send + Sync + 'static,
+    {
+        self.start_run_inner(tab_id, graph, backend, None, Some((run_id, checkpoint)), emit)
+    }
+
+    fn start_run_inner<F>(
+        &self,
+        tab_id: Option<String>,
+        graph: WorkflowGraph,
+        backend: RuntimeBackendKind,
+        start_node_id: Option<String>,
+        resume: Option<(String, RunCheckpoint)>,
+        emit: F,
+    ) -> Result<String, String>
+    where
+        F: Fn(EngineEvent) + Send + Sync + 'static,
+    {
         let tab_key = tab_id
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
@@ -385,14 +417,17 @@ impl EngineManager {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
-        let run_id = format!("run-{now_ms}-{}", crate::headless::generate_random_token());
+        let (run_id, checkpoint) = match resume {
+            Some((run_id, checkpoint)) => (run_id, Some(checkpoint)),
+            None => (format!("run-{now_ms}-{}", crate::headless::generate_random_token()), None),
+        };
         let run_id_clone = run_id.clone();
         let llama = self.llama.clone();
         let runs_map = self.runs.clone();
         let cancel_for_cleanup = cancel_flag.clone();
 
         // Prepare live log file in %LOCALAPPDATA%/loors/logs/latest.log
-        let log_file = open_run_log_file(&run_id);
+        let log_file = open_run_log_file(&run_id, checkpoint.is_some());
 
         let task = async move {
             struct CleanupRun {
@@ -424,7 +459,7 @@ impl EngineManager {
                 crate::runstore::record_event(&ev);
                 emit(ev);
             });
-            execute_graph_with_depth(
+            execute_graph_inner(
                 run_id_clone,
                 graph,
                 backend,
@@ -435,8 +470,20 @@ impl EngineManager {
                 0,
                 start_node_id,
                 Some(resume_slot),
+                checkpoint,
             )
             .await;
+        };
+        // Work spawned by a test keeps using the run history that test installed.
+        #[cfg(test)]
+        let task = {
+            let store = crate::runstore::current_override();
+            async move {
+                match store {
+                    Some(store) => crate::runstore::with_store(store, task).await,
+                    None => task.await,
+                }
+            }
         };
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(task);
@@ -545,6 +592,23 @@ pub async fn execute_graph(
     execute_graph_with_depth(run_id, graph, backend, llama, gate_slot, cancel, emit, 0, None, None).await
 }
 
+/// Continues an interrupted run from `checkpoint`, keeping its `run_id`. The caller must pass the
+/// graph the run started with (its hash is in the checkpoint) and decide whether repeating the
+/// checkpoint's next node is acceptable (see `engine::resume`).
+#[allow(clippy::too_many_arguments)]
+pub fn resume_graph(
+    run_id: String,
+    graph: WorkflowGraph,
+    backend: RuntimeBackendKind,
+    llama: LlamaCppManager,
+    gate_slot: GateSlot,
+    cancel: Arc<AtomicBool>,
+    emit: EventEmitter,
+    checkpoint: RunCheckpoint,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKind> + Send>> {
+    execute_graph_inner(run_id, graph, backend, llama, gate_slot, cancel, emit, 0, None, None, Some(checkpoint))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute_graph_with_depth(
     run_id: String,
@@ -558,11 +622,33 @@ fn execute_graph_with_depth(
     start_node_id: Option<String>,
     resume_slot: Option<ResumeSlot>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKind> + Send>> {
+    execute_graph_inner(run_id, graph, backend, llama, gate_slot, cancel, emit, depth, start_node_id, resume_slot, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_graph_inner(
+    run_id: String,
+    graph: WorkflowGraph,
+    backend: RuntimeBackendKind,
+    llama: LlamaCppManager,
+    gate_slot: GateSlot,
+    cancel: Arc<AtomicBool>,
+    emit: EventEmitter,
+    depth: u8,
+    start_node_id: Option<String>,
+    resume_slot: Option<ResumeSlot>,
+    checkpoint: Option<RunCheckpoint>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKind> + Send>> {
     let root_budget = (depth == 0).then(|| {
         let limit = graph.nodes.iter()
             .find(|node| matches!(node.data.kind.as_str(), "task_input" | "trigger"))
             .map_or(0, |node| config_u64(node, "maxLlmCalls", 0) as usize);
-        Arc::new(RunLlmBudget { limit, remaining: Mutex::new(limit) })
+        // A resumed run keeps the calls it had left, so a restart cannot be used to reset the budget.
+        let remaining = checkpoint
+            .as_ref()
+            .and_then(|cp| cp.llm_budget_remaining)
+            .map_or(limit, |left| (left as usize).min(limit));
+        Arc::new(RunLlmBudget { limit, remaining: Mutex::new(remaining) })
     });
     let run = async move {
     let _live_guard = if depth == 0 {
@@ -571,10 +657,18 @@ fn execute_graph_with_depth(
         }
         Some(LiveQueueGuard(run_id.clone()))
     } else { None };
-    emit(EngineEvent::RunStarted {
-        run_id: run_id.clone(),
-        workflow_name: graph.name.clone(),
-    });
+    match &checkpoint {
+        Some(cp) => emit(EngineEvent::RunResumed {
+            run_id: run_id.clone(),
+            workflow_name: graph.name.clone(),
+            from_node: cp.next_node.clone(),
+            step: cp.steps,
+        }),
+        None => emit(EngineEvent::RunStarted {
+            run_id: run_id.clone(),
+            workflow_name: graph.name.clone(),
+        }),
+    }
 
     let node_map: HashMap<String, &GraphNode> =
         graph.nodes.iter().map(|n| (n.id.clone(), n)).collect();
@@ -598,31 +692,48 @@ fn execute_graph_with_depth(
         emit(EngineEvent::RunFinished { run_id, outcome: RunOutcomeKind::Failed, total_iterations: 0, summary: "Requested start node does not exist".into() });
         return RunOutcomeKind::Failed;
     }
-    let start_node = requested_start
-        .or_else(|| graph.nodes.iter().find(|n| n.data.kind == "trigger"))
-        .or_else(|| graph.nodes.iter().find(|n| n.data.kind == "task_input"))
-        .or_else(|| graph.nodes.first());
+    let start_node = if let Some(cp) = &checkpoint {
+        cp.next_node.as_deref().and_then(|id| node_map.get(id).copied())
+    } else {
+        requested_start
+            .or_else(|| graph.nodes.iter().find(|n| n.data.kind == "trigger"))
+            .or_else(|| graph.nodes.iter().find(|n| n.data.kind == "task_input"))
+            .or_else(|| graph.nodes.first())
+    };
 
     let Some(start) = start_node else {
         emit(EngineEvent::RunFinished {
             run_id,
             outcome: RunOutcomeKind::Failed,
             total_iterations: 0,
-            summary: "El grafo no contiene nodos.".to_string(),
+            summary: if checkpoint.is_some() {
+                "The checkpoint points at a node that does not exist in the graph.".to_string()
+            } else {
+                "The graph has no nodes.".to_string()
+            },
         });
         return RunOutcomeKind::Failed;
     };
 
-    let mut ctx = ExecutionContext {
-        iteration: 1,
-        ..Default::default()
+    let mut ctx = match &checkpoint {
+        Some(cp) => cp.ctx.clone(),
+        None => ExecutionContext { iteration: 1, ..Default::default() },
     };
+    if checkpoint.is_some() && !ctx.workspace.is_empty() && !Path::new(&ctx.workspace).is_dir() {
+        emit(EngineEvent::RunFinished {
+            run_id,
+            outcome: RunOutcomeKind::Failed,
+            total_iterations: ctx.iteration,
+            summary: "The working folder of the interrupted run is no longer available.".into(),
+        });
+        return RunOutcomeKind::Failed;
+    }
 
-    // Read global run budget from task_input or trigger node
+    // Read global run budget from task_input or trigger node (a resumed run already carries it)
     if let Some(entry_node) = graph
         .nodes
         .iter()
-        .find(|n| n.data.kind == "task_input" || n.data.kind == "trigger")
+        .find(|n| (n.data.kind == "task_input" || n.data.kind == "trigger") && checkpoint.is_none())
     {
         ctx.max_llm_calls = config_u64(entry_node, "maxLlmCalls", 0) as usize;
         let explicit_secs = config_u64(entry_node, "maxRunSeconds", 0);
@@ -660,12 +771,19 @@ fn execute_graph_with_depth(
         }
     }
 
-    let run_started = tokio::time::Instant::now();
+    // A resumed run keeps counting the time it had already used, so a restart does not reset `maxRunSeconds`.
+    let run_started = {
+        let now = tokio::time::Instant::now();
+        checkpoint
+            .as_ref()
+            .and_then(|cp| now.checked_sub(std::time::Duration::from_millis(cp.elapsed_ms)))
+            .unwrap_or(now)
+    };
     let run_deadline = (ctx.max_run_secs > 0)
         .then(|| run_started.checked_add(std::time::Duration::from_secs(ctx.max_run_secs)))
         .flatten();
     let mut current_id: Option<String> = Some(start.id.clone());
-    let mut safety_steps: u32 = 0;
+    let mut safety_steps: u32 = checkpoint.as_ref().map_or(0, |cp| cp.steps);
 
     // Only top-level runs are checkpointed: a sub-harness or a worker re-runs with its parent.
     let checkpoint_hash: Option<String> = if depth == 0 && crate::runstore::enabled() {
@@ -673,7 +791,7 @@ fn execute_graph_with_depth(
             (Ok(hash), Ok(json)) => {
                 let hash = hex::encode(hash);
                 crate::runstore::record_graph(&run_id, &hash, json);
-                write_checkpoint(&run_id, &hash, &ctx, Some(&start.id), 0, run_started);
+                write_checkpoint(&run_id, &hash, &ctx, Some(&start.id), safety_steps, run_started);
                 Some(hash)
             }
             _ => None,
@@ -5152,7 +5270,8 @@ fn prune_old_run_logs(dir: &Path, keep: usize) {
     }
 }
 
-fn open_run_log_file(run_id: &str) -> Option<(std::fs::File, std::fs::File)> {
+/// Opens the live log (`latest.log`) and the per-run log. A resumed run appends to its own log.
+fn open_run_log_file(run_id: &str, append: bool) -> Option<(std::fs::File, std::fs::File)> {
     let dir = crate::loors_data_dir().join("logs");
     std::fs::create_dir_all(&dir).ok()?;
     prune_old_run_logs(&dir, 200);
@@ -5165,7 +5284,8 @@ fn open_run_log_file(run_id: &str) -> Option<(std::fs::File, std::fs::File)> {
     let per_run = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
-        .truncate(true)
+        .append(append)
+        .truncate(!append)
         .open(dir.join(format!("{run_id}.log")))
         .ok()?;
     Some((latest, per_run))
@@ -5177,6 +5297,10 @@ fn write_event_to_log(
 ) {
     use std::io::Write;
     let line = match ev {
+        EngineEvent::RunResumed { run_id, from_node, step, .. } => {
+            format!("[RESUME] run={run_id} from={} step={step}
+", from_node.as_deref().unwrap_or("-"))
+        }
         EngineEvent::RunStarted { run_id, workflow_name } => {
             format!("[START] run={run_id} workflow={workflow_name}\n")
         }
@@ -6718,7 +6842,7 @@ mod tests {
         };
 
         let llama = LlamaCppManager::new();
-        let log_file = open_run_log_file("audit-qwen38");
+        let log_file = open_run_log_file("audit-qwen38", false);
         let log_arc = Arc::new(Mutex::new(log_file));
         let log_arc_clone = log_arc.clone();
 

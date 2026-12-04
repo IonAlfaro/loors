@@ -70,6 +70,16 @@ pub enum EngineEvent {
         run_id: String,
         workflow_name: String,
     },
+    /// A run that was interrupted (restart, crash) continues from its last checkpoint.
+    /// It keeps its `run_id`; this event replaces `RunStarted` for it.
+    RunResumed {
+        run_id: String,
+        workflow_name: String,
+        /// Node the run continues from.
+        from_node: Option<String>,
+        /// Steps the run had already executed.
+        step: u32,
+    },
     NodeStatus {
         run_id: String,
         node_id: String,
