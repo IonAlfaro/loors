@@ -508,3 +508,26 @@ Each notice is recorded once in the run history (`reminded_ms`, `escalated_ms`; 
 
 Not covered: delegation and absences, a directory of substitutes (the escalation list is static configuration), and chat (Telegram/Slack) reminders.
 
+
+## Human Gate approval links
+
+A gate's notification e-mail can carry two single-use links, **Approve** and **Reject**, so people decide with a click instead of replying with a code. The reply flow keeps working.
+
+Enable with two settings on the server:
+
+| Setting | Meaning |
+|---|---|
+| `LOORS_APPROVAL_LINK_SECRET` | Signing secret, at least 32 characters. Without it no link is issued and every link is refused |
+| `LOORS_PUBLIC_URL` | Address people reach this server at (`https://…`, or `http://` on loopback only). The gate node can override it with `approvalLinkBaseUrl` |
+
+How it behaves:
+
+- Every recipient gets their own e-mail with their own links. The decision is recorded as `link:<address>`, channel `link`, so the audit log and the four-eyes rule (the person who started the run cannot decide) apply to link decisions too.
+- Opening a link (`GET`) only shows a confirmation page, so mail scanners that prefetch URLs cannot decide anything. Pressing the button (`POST`) decides.
+- A link works once. The first use is recorded in the run history (`gate_links`); the Approve and Reject links of the same message are independent, and once the gate is decided both show "already decided". A refusal (four eyes) does not spend the link.
+- Links expire with the gate (the timeout, in working time if business hours are set), or after 24 hours if the gate never expires. Forged, tampered, expired or unknown links all answer the same 404 page.
+- A gate with a form is never approved from a link (the form is filled in in the panel); it can still be rejected. Form gates send no e-mail anyway.
+- SLA reminders and escalations carry links for whoever they are sent to.
+- The `/approve/<token>` route needs no API token (the token is the credential), sits behind the gateway's request limits, and is written to the audit log (`approval_link`).
+
+Not covered: revoking the links of one gate before it ends, links in Telegram/Slack, and rate limiting of the route beyond the gateway's own limits.

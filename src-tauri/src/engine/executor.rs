@@ -2409,6 +2409,17 @@ async fn run_node(
                 None => (timeout_mins > 0).then(|| now_ms().saturating_add(timeout_mins.saturating_mul(60_000))),
             };
             // Waiting itself uses the runtime clock; only the stored deadline is wall-clock time.
+            // Approval links need this server's public address and a signing secret, and a gate
+            // without a form (a form can only be filled in in the panel).
+            let link_base = {
+                let configured = expand_env_vars(&config_str(node, "approvalLinkBaseUrl", ""));
+                if configured.trim().is_empty() { std::env::var("LOORS_PUBLIC_URL").unwrap_or_default() } else { configured }
+            };
+            let link_plan = (form_schema.is_none() && !link_base.trim().is_empty() && super::approval_links::secret().is_some())
+                .then(|| super::gate_channels::LinkPlan {
+                    base_url: link_base.trim().to_string(),
+                    expires_ms: deadline_ms.unwrap_or_else(|| now_ms().saturating_add(24 * 3_600_000)),
+                });
             let wait_deadline = deadline_ms.map(|d| {
                 tokio::time::Instant::now() + std::time::Duration::from_millis(d.saturating_sub(now_ms()))
             });
@@ -2494,6 +2505,7 @@ async fn run_node(
                     iter,
                     &prompt_msg,
                     &preview_content,
+                    link_plan.as_ref(),
                 )
                 .await
                 {
@@ -2594,7 +2606,7 @@ async fn run_node(
                                         let to = if is_escalation && !sla.escalate_to.is_empty() { sla.escalate_to.clone() } else { cfg.to.clone() };
                                         if let Err(err) = super::gate_channels::notify_sla_email(
                                             cfg, to, &request_id, &node.data.title, is_escalation, &prompt_msg,
-                                            now_ms().saturating_sub(created_ms) / 60_000,
+                                            now_ms().saturating_sub(created_ms) / 60_000, link_plan.as_ref(),
                                         ).await {
                                             log(iter, LogStreamKind::Stderr, format!("No se pudo enviar el aviso de SLA por correo: {err}"));
                                         }

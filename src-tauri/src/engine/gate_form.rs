@@ -73,7 +73,9 @@ pub fn authorize_decision(decision: &HumanDecision) -> Result<(), String> {
     }
     if gate.four_eyes {
         let starter = crate::runstore::with_current(|store| store.run_starter(&gate.run_id)).and_then(Result::ok).flatten();
-        match (starter.as_deref(), decision.decided_by.as_deref()) {
+        // A person deciding from an e-mail link is `link:<address>`; it is still that person.
+        let deciding = decision.decided_by.as_deref().map(|d| d.strip_prefix("link:").unwrap_or(d));
+        match (starter.as_deref(), deciding) {
             (Some(started), Some(deciding)) if started == deciding => {
                 return Err("Four-eyes rule: the person who started this run cannot decide its gate".into());
             }

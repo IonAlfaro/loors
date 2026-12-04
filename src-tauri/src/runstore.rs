@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 
 use crate::engine::types::{EngineEvent, RunCheckpoint};
 
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 /// A run is not resumed automatically more often than this (guards against a run that crashes the process).
 pub const MAX_RESUME_ATTEMPTS: u32 = 3;
 /// A checkpoint larger than this is skipped (the run keeps going, it just cannot resume from it).
@@ -635,6 +635,15 @@ impl RunStore {
             _ => return Err("Unknown SLA stage".into()),
         }
         .map_err(db_err)?;
+        Ok(changed == 1)
+    }
+
+    /// Lets an approval link through once: `Ok(true)` for the first use of `nonce`, `Ok(false)` after.
+    pub fn consume_gate_link(&self, nonce: &str, request_id: &str) -> Result<bool, String> {
+        let conn = open_rw(&self.path)?;
+        let changed = conn
+            .execute("INSERT OR IGNORE INTO gate_links (nonce, request_id, used_ms) VALUES (?1, ?2, ?3)", params![nonce, request_id, now_ms() as i64])
+            .map_err(db_err)?;
         Ok(changed == 1)
     }
 
@@ -1517,6 +1526,19 @@ fn migrate(conn: &Connection) -> Result<(), String> {
              ALTER TABLE gates ADD COLUMN reminded_ms INTEGER;
              ALTER TABLE gates ADD COLUMN escalated_ms INTEGER;
              PRAGMA user_version = 8;
+             COMMIT;",
+        )
+        .map_err(db_err)?;
+    }
+    if version < 9 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE gate_links (
+                 nonce TEXT PRIMARY KEY,
+                 request_id TEXT NOT NULL,
+                 used_ms INTEGER NOT NULL
+             );
+             PRAGMA user_version = 9;
              COMMIT;",
         )
         .map_err(db_err)?;

@@ -1869,6 +1869,75 @@ pub async fn dispatch_rpc(
     dispatch_rpc_as(state, access, cmd, args).await
 }
 
+fn html_reply(status: u16, html: String) -> Reply {
+    Reply {
+        status,
+        headers: vec![
+            ("content-type".into(), "text/html; charset=utf-8".into()),
+            ("cache-control".into(), "no-store".into()),
+            ("referrer-policy".into(), "no-referrer".into()),
+            ("x-frame-options".into(), "DENY".into()),
+            ("x-content-type-options".into(), "nosniff".into()),
+            (
+                "content-security-policy".into(),
+                "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'".into(),
+            ),
+        ],
+        body: crate::gateway::ReplyBody::Full(html.into_bytes()),
+        close: true,
+    }
+}
+
+/// `GET /approve/<token>` shows what is being decided; `POST` records the decision. Returns the
+/// reply and the identity to audit. A link that is unknown, forged, expired or off is a plain 404.
+async fn approval_link_reply(state: &Arc<HeadlessState>, req: &ParsedRequest, token: &str) -> (Reply, String) {
+    use crate::engine::approval_links as links;
+    let invalid = || html_reply(404, links::notice_page("Link not valid", "This link is not valid or has expired."));
+    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    let Some(secret) = links::secret() else { return (invalid(), "link:unknown".into()) };
+    let Ok(claims) = links::verify(&secret, token, now_ms) else { return (invalid(), "link:unknown".into()) };
+    let principal = format!("link:{}", claims.u);
+    let gate = crate::runstore::with_current(|store| store.get_gate(&claims.r)).and_then(Result::ok).flatten();
+    let Some(gate) = gate else { return (invalid(), principal) };
+    if gate.status != "pending" {
+        return (html_reply(200, links::notice_page("Already decided", "This request has already been decided.")), principal);
+    }
+    if claims.approves() && gate.form_schema.is_some() {
+        return (html_reply(200, links::notice_page("Open the panel", "This request needs a form to be filled in, so it can only be approved in the panel.")), principal);
+    }
+    match req.method.as_str() {
+        "GET" => (html_reply(200, links::confirm_page(&gate.node_title, &gate.message, gate.iteration, claims.approves())), principal),
+        "POST" => {
+            let decision = crate::engine::HumanDecision {
+                request_id: claims.r.clone(),
+                approved: claims.approves(),
+                feedback: if claims.approves() { None } else { links::form_feedback(&req.body) },
+                channel: Some("link".to_string()),
+                decided_by: Some(principal.clone()),
+                data: None,
+            };
+            // Refuse before spending the link (four eyes, form), then let it through once.
+            if let Err(error) = crate::engine::gate_form::authorize_decision(&decision) {
+                return (html_reply(403, links::notice_page("Not allowed", &error)), principal);
+            }
+            let first_use = crate::runstore::with_current(|store| store.consume_gate_link(&claims.n, &claims.r)).and_then(Result::ok).unwrap_or(false);
+            if !first_use {
+                return (html_reply(410, links::notice_page("Link already used", "This link has already been used.")), principal);
+            }
+            let args = json!({
+                "decision": {"request_id": decision.request_id, "approved": decision.approved, "feedback": decision.feedback},
+                "__principal": principal,
+                "__channel": "link",
+            });
+            match dispatch_rpc_as(state.clone(), RpcAccess::Approver, "resolve_human_gate", args).await {
+                Ok(_) => (html_reply(200, links::notice_page("Done", if claims.approves() { "Approved. Thank you." } else { "Rejected. Thank you." })), principal),
+                Err(error) => (html_reply(409, links::notice_page("Could not record the decision", &error)), principal),
+            }
+        }
+        _ => (html_reply(405, links::notice_page("Method not allowed", "Use the button on the page.")), principal),
+    }
+}
+
 pub async fn dispatch_rpc_as(
     state: Arc<HeadlessState>,
     access: RpcAccess,
@@ -2157,7 +2226,7 @@ pub async fn dispatch_rpc_as(
                 serde_json::from_value(args.get("decision").cloned().unwrap_or(Value::Null))
                     .map_err(|e| format!("Invalid decision: {e}"))?;
             // Set by the HTTP layer from the verified token; clients cannot supply it.
-            decision.channel = Some("api".to_string());
+            decision.channel = Some(args.get("__channel").and_then(Value::as_str).unwrap_or("api").to_string());
             decision.decided_by = Some(
                 args.get("__principal")
                     .and_then(Value::as_str)
@@ -3195,6 +3264,24 @@ async fn handle_request(
             return Ok(());
         }
 
+        // Approval links in e-mails carry their own signed, single-use token instead of the panel token.
+        if let Some(token) = req.path.strip_prefix("/approve/") {
+            let (reply, principal) = approval_link_reply(&state, &req, token).await;
+            append_audit_event(&AuditRecord {
+                principal: &principal,
+                role: "approver",
+                peer: &peer_str,
+                method: &req.method,
+                path: "/approve/<token>",
+                cmd: Some("approval_link"),
+                status: reply.status,
+                duration_ms: started.elapsed().as_millis() as u64,
+                ok: reply.status < 400,
+            });
+            *out = reply;
+            return Ok(());
+        }
+
         // All protected endpoints share the same failed-authentication budget and audit log.
         if req.path.starts_with("/api/") || req.path == "/metrics" {
             let Some(client) = authenticate_request(&req, &state.auth_tokens, state.rpc_access) else {
@@ -3460,6 +3547,7 @@ async fn handle_request(
                 if let Some(obj) = args.as_object_mut() {
                     // Always overwrite: a client-sent value must never pass as identity.
                     obj.insert("__principal".to_string(), json!(client.principal));
+                    obj.remove("__channel");
                 }
                 state.metrics.rpc_calls_total.fetch_add(1, Ordering::Relaxed);
                 // Record *what* was decided on a Human Gate, not only who called the RPC.
@@ -3847,6 +3935,134 @@ mod tests {
             assert!(dispatch_rpc(state, "list_pending_gates", json!({})).await.unwrap().as_array().unwrap().is_empty());
         })
         .await;
+    }
+
+    /// The signing secret is a process-wide environment variable.
+    static LINK_ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    fn reply_text(reply: &Reply) -> String {
+        match &reply.body {
+            crate::gateway::ReplyBody::Full(bytes) => String::from_utf8_lossy(bytes).to_string(),
+            _ => String::new(),
+        }
+    }
+
+    fn link_request(method: &str, body: &str) -> ParsedRequest {
+        ParsedRequest { method: method.into(), path: "/approve/x".into(), headers: HashMap::new(), body: body.as_bytes().to_vec(), keep_alive: false }
+    }
+
+    fn link_token(url: &str) -> String {
+        url.rsplit('/').next().unwrap().to_string()
+    }
+
+    fn open_link_gate(store: &crate::runstore::RunStore, id: &str, four_eyes: bool, form: Option<Value>) {
+        store.record(&EngineEvent::RunStarted { run_id: format!("run-{id}"), workflow_name: "wf".into() });
+        store
+            .open_gate(&crate::runstore::NewGate {
+                request_id: id.into(), run_id: format!("run-{id}"), node_id: "n1".into(), node_title: "Review".into(),
+                iteration: 1, message: "ok?".into(), preview: String::new(), channels: vec![], timeout_ms: None,
+                form_schema: form, form_initial: None, four_eyes, deadline_ms: None,
+            })
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn approval_links_decide_once_and_only_after_confirmation() {
+        let _env = LINK_ENV.lock().await;
+        std::env::set_var("LOORS_APPROVAL_LINK_SECRET", "approval-link-test-secret-0123456789abcdef");
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        open_link_gate(&store, "req-link", false, None);
+        let state = HeadlessState::new_local();
+        let far = u64::MAX / 4;
+        let (approve, reject) = crate::engine::approval_links::links_for("https://loors.example.com", "req-link", "ana@acme.com", far).unwrap();
+        crate::runstore::with_store(store.clone(), async {
+            // Opening the link (what a mail scanner does) changes nothing.
+            let (page, who) = approval_link_reply(&state, &link_request("GET", ""), &link_token(&approve)).await;
+            assert_eq!((page.status, who.as_str()), (200, "link:ana@acme.com"));
+            assert!(reply_text(&page).contains("<form"));
+            assert_eq!(store.get_gate("req-link").unwrap().unwrap().status, "pending");
+            // Confirming decides, as that person, through the link channel.
+            let (done, _) = approval_link_reply(&state, &link_request("POST", ""), &link_token(&approve)).await;
+            assert_eq!(done.status, 200);
+            let gate = store.get_gate("req-link").unwrap().unwrap();
+            assert_eq!((gate.status.as_str(), gate.approved, gate.decided_by.as_deref(), gate.channel.as_deref()), ("decided", Some(true), Some("link:ana@acme.com"), Some("link")));
+            // The same link, and the sibling link, are now spent.
+            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), &link_token(&approve)).await.0.status, 200);
+            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), &link_token(&reject)).await.0.status, 200);
+            assert!(reply_text(&approval_link_reply(&state, &link_request("GET", ""), &link_token(&reject)).await.0).contains("already been decided"));
+        })
+        .await;
+        std::env::remove_var("LOORS_APPROVAL_LINK_SECRET");
+    }
+
+    #[tokio::test]
+    async fn a_link_cannot_be_replayed_and_forged_or_expired_links_are_refused() {
+        let _env = LINK_ENV.lock().await;
+        std::env::set_var("LOORS_APPROVAL_LINK_SECRET", "approval-link-test-secret-0123456789abcdef");
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        open_link_gate(&store, "req-a", false, None);
+        let state = HeadlessState::new_local();
+        let far = u64::MAX / 4;
+        let (approve, _) = crate::engine::approval_links::links_for("https://loors.example.com", "req-a", "ana@acme.com", far).unwrap();
+        let token = link_token(&approve);
+        crate::runstore::with_store(store.clone(), async {
+            // Forged, tampered and expired links all look the same from outside.
+            let tampered = format!("{}x", token);
+            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), &tampered).await.0.status, 404);
+            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), "garbage").await.0.status, 404);
+            let secret = crate::engine::approval_links::secret().unwrap();
+            let old = crate::engine::approval_links::issue(&secret, "req-a", "ana@acme.com", true, 1);
+            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), &old).await.0.status, 404);
+            assert_eq!(store.get_gate("req-a").unwrap().unwrap().status, "pending");
+            // A link for a gate that does not exist is refused too.
+            let other = crate::engine::approval_links::issue(&secret, "nope", "ana@acme.com", true, far);
+            assert_eq!(approval_link_reply(&state, &link_request("GET", ""), &other).await.0.status, 404);
+            // Spent nonce: consume it directly, then the (still pending) gate refuses the replay.
+            assert!(store.consume_gate_link(&crate::engine::approval_links::verify(&secret, &token, 0).unwrap().n, "req-a").unwrap());
+            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), &token).await.0.status, 410);
+            assert_eq!(store.get_gate("req-a").unwrap().unwrap().status, "pending");
+        })
+        .await;
+        std::env::remove_var("LOORS_APPROVAL_LINK_SECRET");
+    }
+
+    #[tokio::test]
+    async fn link_decisions_respect_four_eyes_and_forms() {
+        let _env = LINK_ENV.lock().await;
+        std::env::set_var("LOORS_APPROVAL_LINK_SECRET", "approval-link-test-secret-0123456789abcdef");
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        open_link_gate(&store, "req-4", true, None);
+        store.set_run_starter("run-req-4", "ana@acme.com").unwrap();
+        open_link_gate(&store, "req-form", false, Some(json!({"type": "object", "properties": {"x": {"type": "string"}}})));
+        let state = HeadlessState::new_local();
+        let far = u64::MAX / 4;
+        crate::runstore::with_store(store.clone(), async {
+            // The person who started the run cannot approve their own gate from an e-mail link.
+            let (own, own_reject) = crate::engine::approval_links::links_for("https://loors.example.com", "req-4", "ana@acme.com", far).unwrap();
+            let (denied, _) = approval_link_reply(&state, &link_request("POST", ""), &link_token(&own)).await;
+            assert_eq!(denied.status, 403);
+            assert_eq!(store.get_gate("req-4").unwrap().unwrap().status, "pending");
+            // The refusal did not spend the link, and someone else can decide.
+            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), &link_token(&own_reject)).await.0.status, 403);
+            let (other, _) = crate::engine::approval_links::links_for("https://loors.example.com", "req-4", "bea@acme.com", far).unwrap();
+            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), &link_token(&other)).await.0.status, 200);
+            assert_eq!(store.get_gate("req-4").unwrap().unwrap().decided_by.as_deref(), Some("link:bea@acme.com"));
+            // A gate with a form is never approved from a link.
+            let (form_approve, form_reject) = crate::engine::approval_links::links_for("https://loors.example.com", "req-form", "bea@acme.com", far).unwrap();
+            let (page, _) = approval_link_reply(&state, &link_request("POST", ""), &link_token(&form_approve)).await;
+            assert!(reply_text(&page).contains("only be approved in the panel"));
+            assert_eq!(store.get_gate("req-form").unwrap().unwrap().status, "pending");
+            // Rejecting is fine, with the reason the person typed.
+            let (done, _) = approval_link_reply(&state, &link_request("POST", "feedback=too+risky"), &link_token(&form_reject)).await;
+            assert_eq!(done.status, 200);
+            let gate = store.get_gate("req-form").unwrap().unwrap();
+            assert_eq!((gate.status.as_str(), gate.approved), ("decided", Some(false)));
+        })
+        .await;
+        std::env::remove_var("LOORS_APPROVAL_LINK_SECRET");
     }
 
     #[test]
