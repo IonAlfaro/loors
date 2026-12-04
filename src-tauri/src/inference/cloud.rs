@@ -1169,9 +1169,8 @@ where
         body["tools"] = json!(request.tools);
         body["tool_choice"] = json!("auto");
     }
-    if let Some(ref effort) = request.reasoning_effort {
-        let trimmed = effort.trim().to_ascii_lowercase();
-        if matches!(trimmed.as_str(), "low" | "medium" | "high") && is_openai_reasoning {
+    if let Some(trimmed) = super::normalize_reasoning_effort(request.reasoning_effort.as_deref()) {
+        if matches!(trimmed, "low" | "medium" | "high") && is_openai_reasoning {
             body["reasoning_effort"] = json!(trimmed);
         } else if trimmed == "off" && lower_model.starts_with("deepseek-v4")
             && (base_url.starts_with("https://opencode.ai/") || base_url.starts_with("https://api.deepseek.com/")) {
@@ -1487,8 +1486,8 @@ where
     let explicit_limit = request.max_tokens.filter(|&v| v > 0);
     let mut max_tokens = explicit_limit.unwrap_or(8192);
 
-    let thinking_budget = request.reasoning_effort.as_deref().and_then(|eff| {
-        match eff.trim().to_ascii_lowercase().as_str() {
+    let thinking_budget = super::normalize_reasoning_effort(request.reasoning_effort.as_deref()).and_then(|eff| {
+        match eff {
             "low" => Some(1024u32),
             "medium" => Some(4096u32),
             "high" => Some(10240u32),
