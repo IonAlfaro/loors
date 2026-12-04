@@ -590,3 +590,19 @@ A language model can read a document wrongly and sound sure, so what must be rig
 | `sum` | `fields` add up to the field named in `equals`, within `tolerance` (default 0.01) |
 
 `field` is a dotted path (`customer.nif`, `lines.0.amount`). A missing or empty value fails, unless the rule has `"optional": true`. `message` replaces the default text. These are format and arithmetic checks: a valid NIF or IBAN only means it is well formed, not that it exists or belongs to the supplier.
+
+## Word and Excel templates
+
+`create_word` and `create_excel` can fill a document someone designed instead of generating one. Set `templatePath` (a `.docx` or `.xlsx` inside the project folder); the JSON source must then be an **object**, and the output path must have the template's extension. Only the text of the document's XML is rewritten: styles, headers and footers, formulas, charts, images and every other part are copied byte for byte.
+
+| Placeholder | Meaning |
+|---|---|
+| `{{name}}`, `{{customer.address.city}}`, `{{lines.0.amount}}` | A value from the JSON (dotted path) |
+| `{{name\|upper}}`, `{{name\|lower}}`, `{{total\|number}}` | Filters; `number` reads `1.234,56` or `1,234.56` and writes two decimals |
+| `{{#each lines}}` in a Word table row | The row is repeated once per item of `lines`; inside it use `{{item.field}}`, `{{item}}` and `{{index}}` (from 1) |
+
+Word splits text into runs for its own reasons (`{{cus` `tomer}}`); the placeholder is put back together and takes the formatting of its first run. Placeholders also work in headers, footers and footnotes. Line breaks in a value become Word line breaks. In Excel a cell that holds only `{{total|number}}` (or whose value is a JSON number) becomes a number cell; any other cell becomes text. Cells with formulas are never touched, and the workbook is marked to recalculate when opened (`fullCalcOnLoad`).
+
+If the data lacks a value the template asks for, **nothing is written** and the error lists the missing names (up to 20), unless `allowMissing` is on. An existing output file is never overwritten.
+
+Not supported yet: images and logos, `{{#if}}`, loops in nested tables, and row loops in Excel (the rows below would shift and formulas would no longer point at the right cells; fill a fixed number of rows with `{{lines.0.x}}`, `{{lines.1.x}}`... meanwhile). Open one real template in Word / Excel / LibreOffice before relying on it: the tests use hand-made files.
