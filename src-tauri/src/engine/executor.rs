@@ -3411,7 +3411,7 @@ async fn run_node(
                                         min_p: Some(model_profile.min_p),
                                         repeat_penalty: Some(model_profile.repeat_penalty),
                                         seed: Some(model_profile.seed),
-                                        reasoning_effort: None,
+                                        reasoning_effort: opt_config_str(node, "reasoningEffort"),
                                     };
                                     if let Err(outcome) = reserve_llm_call(ctx) { return outcome; }
                                     let custom_res = if let Some(lease) = port_opt.as_ref() {
@@ -3906,6 +3906,7 @@ async fn run_node(
                     top_p: Some(config_f32(m, "topP", 0.95)),
                     max_tokens: if max_tok > 0 { Some(max_tok) } else { None },
                     repeat_penalty: Some(1.05),
+                    reasoning_effort: opt_config_str(node, "reasoningEffort"),
                 }
             } else {
                 let fallback_model = swarm_cfg
@@ -3922,6 +3923,7 @@ async fn run_node(
                     top_p: Some(0.95),
                     max_tokens: None,
                     repeat_penalty: Some(1.05),
+                    reasoning_effort: opt_config_str(node, "reasoningEffort"),
                 }
             };
 
