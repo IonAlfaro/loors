@@ -242,6 +242,7 @@ Every run started by the desktop app, `serve`, `up` and `daemon` is recorded in 
 
 - A run still marked `running` or `waiting_human` by a process that no longer exists is reported as `interrupted` the next time the database is opened.
 - Runs older than `LOORS_RUN_RETENTION_DAYS` (default `30`, `0` keeps everything) are deleted at startup, together with their events. Active runs are never deleted.
+- After every node the engine also stores a **checkpoint** (the full run state: variables, loop and `for_each` positions, remaining model call budget) and, once per run, the exact graph the run started with. A run that stops without completing (`failed`, `exhausted`, `cancelled`, `interrupted`) keeps its last checkpoint, which names the node to resume from; a completed run drops it. Checkpoints are replaced in place, so only the latest one per run is kept, and one larger than 64 MiB is skipped. Resuming from a checkpoint is not available yet. The stored graph is the workflow as written, so keep secrets in `${ENV_VAR}` references rather than literal values.
 - Set `LOORS_RUN_STORE=off` to disable the history entirely. Node outputs and logs can contain business data: protect the data directory like the audit logs.
 - Read it through the RPC API (roles `approver`, `execute` and `full`; `readonly` tokens cannot): `POST /api/rpc/list_runs` (`limit`, `offset`, `status`), `get_run` (`runId`) and `get_run_events` (`runId`, `afterSeq`, `limit`).
 

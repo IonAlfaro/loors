@@ -244,6 +244,27 @@ pub struct RunCheckpoint {
     pub ctx: ExecutionContext,
 }
 
+/// Borrowing twin of [`RunCheckpoint`] with the same JSON shape, so a checkpoint can be written
+/// after every node without first cloning a context that may hold megabytes of output.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunCheckpointRef<'a> {
+    pub schema_version: u32,
+    pub run_id: &'a str,
+    pub graph_hash: &'a str,
+    pub next_node: Option<&'a str>,
+    pub steps: u32,
+    pub elapsed_ms: u64,
+    pub llm_budget_remaining: Option<u64>,
+    pub ctx: &'a ExecutionContext,
+}
+
+impl RunCheckpointRef<'_> {
+    pub fn to_json(&self) -> Result<String, String> {
+        serde_json::to_string(self).map_err(|e| format!("Could not serialize the checkpoint: {e}"))
+    }
+}
+
 impl RunCheckpoint {
     pub fn to_json(&self) -> Result<String, String> {
         serde_json::to_string(self).map_err(|e| format!("Could not serialize the checkpoint: {e}"))
@@ -532,6 +553,22 @@ mod checkpoint_tests {
         value["schemaVersion"] = serde_json::json!(CHECKPOINT_SCHEMA_VERSION + 1);
         let err = RunCheckpoint::from_json(&value.to_string()).unwrap_err();
         assert!(err.contains("Update Loors"), "{err}");
+    }
+
+    #[test]
+    fn the_borrowed_form_writes_the_same_json_as_the_owned_one() {
+        let owned = checkpoint();
+        let borrowed = RunCheckpointRef {
+            schema_version: owned.schema_version,
+            run_id: &owned.run_id,
+            graph_hash: &owned.graph_hash,
+            next_node: owned.next_node.as_deref(),
+            steps: owned.steps,
+            elapsed_ms: owned.elapsed_ms,
+            llm_budget_remaining: owned.llm_budget_remaining,
+            ctx: &owned.ctx,
+        };
+        assert_eq!(RunCheckpoint::from_json(&borrowed.to_json().unwrap()).unwrap(), owned);
     }
 
     #[test]
