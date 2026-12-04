@@ -3364,6 +3364,19 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                       />
                     </label>
                   </div>
+                  <label className="field">
+                    <span>{L("Thinking / Reasoning Effort", "Thinking / Esfuerzo")}</span>
+                    <select
+                      value={String(cfg.reasoningEffort ?? "")}
+                      onChange={(e) => updateNodeConfig(node.id, { reasoningEffort: e.target.value })}
+                    >
+                      <option value="">{L("Auto (model default)", "Auto (por defecto del modelo)")}</option>
+                      <option value="off">{L("Off (no thinking, fast)", "Off (sin thinking, rápido)")}</option>
+                      <option value="low">{L("Low", "Bajo (Low)")}</option>
+                      <option value="medium">{L("Medium", "Medio (Medium)")}</option>
+                      <option value="high">{L("High", "Alto (High)")}</option>
+                    </select>
+                  </label>
 
                   <label className="field">
                     <span>{L("Git Worktree Isolation", "Aislamiento con Git Worktrees")}</span>
@@ -3653,6 +3666,19 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                     })
                   }
                 />
+              </label>
+              <label className="field">
+                <span>{L("Thinking / Reasoning Effort", "Thinking / Esfuerzo")}</span>
+                <select
+                  value={String(cfg.reasoningEffort ?? "")}
+                  onChange={(e) => updateNodeConfig(node.id, { reasoningEffort: e.target.value })}
+                >
+                  <option value="">{L("Auto (model default)", "Auto (por defecto del modelo)")}</option>
+                  <option value="off">{L("Off (no thinking, fast)", "Off (sin thinking, rápido)")}</option>
+                  <option value="low">{L("Low", "Bajo (Low)")}</option>
+                  <option value="medium">{L("Medium", "Medio (Medium)")}</option>
+                  <option value="high">{L("High", "Alto (High)")}</option>
+                </select>
               </label>
             )}
             {cfg.runner === "http" && (

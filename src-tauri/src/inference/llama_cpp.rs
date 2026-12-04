@@ -2176,7 +2176,7 @@ fn required_context_permits(capacity: u32, prompt: Option<u32>, output: Option<u
 }
 
 fn apply_reasoning_options(body: &mut Value, effort: Option<&str>) {
-    if let Some(effort) = effort {
+    if let Some(effort) = super::normalize_reasoning_effort(effort) {
         match effort {
             "off" => {
                 body["chat_template_kwargs"] = json!({ "enable_thinking": false });
@@ -3372,5 +3372,24 @@ mod tests {
         assert_eq!(agent.port, workflow.port);
         drop((agent, workflow));
         manager.shutdown().await;
+    }
+
+    #[test]
+    fn reasoning_effort_aliases_and_auto_are_handled() {
+        for off in ["off", "none", "None", " disabled ", "false", "0"] {
+            let mut body = json!({});
+            apply_reasoning_options(&mut body, Some(off));
+            assert_eq!(body["chat_template_kwargs"]["enable_thinking"], json!(false), "{off}");
+            assert_eq!(body["reasoning_budget"], json!(0), "{off}");
+        }
+        let mut body = json!({});
+        apply_reasoning_options(&mut body, Some("HIGH"));
+        assert_eq!(body["chat_template_kwargs"]["enable_thinking"], json!(true));
+        assert_eq!(body["reasoning_effort"], json!("high"));
+        for auto in [None, Some(""), Some("auto"), Some("whatever")] {
+            let mut body = json!({});
+            apply_reasoning_options(&mut body, auto);
+            assert!(body.get("chat_template_kwargs").is_none(), "{auto:?}");
+        }
     }
 }
