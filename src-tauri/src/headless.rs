@@ -3130,6 +3130,32 @@ async fn handle_request(
             continue;
         }
 
+        // Webhook senders (GitHub, Stripe, a CRM...) cannot carry the panel token: each service
+        // checks its own bearer token or HMAC signature.
+        if let Some(service_id) = req.path.strip_prefix("/webhooks/") {
+            let answer = if service_id.is_empty() || service_id.contains('/') {
+                None
+            } else {
+                state.triggers.handle_http(service_id, &req).await
+            };
+            let reply = answer.unwrap_or_else(|| {
+                Reply::json(404, &json!({"ok": false, "error": "No webhook service with that id"}))
+            });
+            append_audit_event(&AuditRecord {
+                principal: "webhook",
+                role: "none",
+                peer: &peer_str,
+                method: &req.method,
+                path: &req.path,
+                cmd: Some("webhook"),
+                status: reply.status,
+                duration_ms: started.elapsed().as_millis() as u64,
+                ok: reply.status < 400,
+            });
+            *out = reply;
+            return Ok(());
+        }
+
         // All protected endpoints share the same failed-authentication budget and audit log.
         if req.path.starts_with("/api/") || req.path == "/metrics" {
             let Some(client) = authenticate_request(&req, &state.auth_tokens, state.rpc_access) else {
@@ -4019,6 +4045,15 @@ mod tests {
         assert!(seen.to_ascii_lowercase().contains("content-type: text/event-stream"), "{seen}");
         assert!(seen.contains("data: {"), "{seen}");
         assert!(seen.contains("ping-from-test"), "{seen}");
+    }
+
+    #[tokio::test]
+    async fn the_webhook_route_answers_404_for_an_unknown_service_without_the_panel_token() {
+        let state = HeadlessState::new(Some("secret-token-123456789012345678901234".to_string()), None);
+        let raw = "POST /webhooks/missing HTTP/1.1@Host: {HOST}@Content-Length: 2@Connection: close@@{}";
+        let answer = raw_exchange(state, raw.replace('@', "\r\n").as_bytes()).await;
+        assert!(answer.starts_with("HTTP/1.1 404"), "{answer}");
+        assert!(answer.contains("No webhook service"), "{answer}");
     }
 
     #[test]

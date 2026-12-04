@@ -61,6 +61,21 @@ pub struct Reply {
     pub close: bool,
 }
 
+impl Reply {
+    /// A JSON answer that closes the connection (used by webhook listeners).
+    pub fn json(status: u16, value: &serde_json::Value) -> Self {
+        Self {
+            status,
+            headers: vec![
+                ("content-type".into(), "application/json; charset=utf-8".into()),
+                ("cache-control".into(), "no-store".into()),
+            ],
+            body: ReplyBody::Full(serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec())),
+            close: true,
+        }
+    }
+}
+
 impl Default for Reply {
     fn default() -> Self {
         Self { status: 500, headers: Vec::new(), body: ReplyBody::Full(Vec::new()), close: true }
@@ -178,6 +193,15 @@ where
     H: Fn(ParsedRequest, ConnInfo) -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = Reply> + Send + 'static,
 {
+    serve_connection_limited(stream, MAX_BODY_BYTES, handler).await
+}
+
+/// Like [`serve_connection`] with a smaller request body limit (413 beyond it).
+pub async fn serve_connection_limited<H, Fut>(stream: TcpStream, max_body: usize, handler: H) -> std::io::Result<()>
+where
+    H: Fn(ParsedRequest, ConnInfo) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = Reply> + Send + 'static,
+{
     let local = stream.local_addr()?;
     let peer = stream.peer_addr().ok();
     let served = Arc::new(AtomicUsize::new(0));
@@ -192,10 +216,10 @@ where
                 Err((status, message)) => return Ok::<_, Infallible>(into_response(plain_reply(status, message))),
             };
             let declared: Option<usize> = headers.get("content-length").and_then(|v| v.parse().ok());
-            if declared.is_some_and(|n| n > MAX_BODY_BYTES) {
+            if declared.is_some_and(|n| n > max_body) {
                 return Ok(into_response(plain_reply(413, "Request body too large")));
             }
-            let collected = tokio::time::timeout(BODY_READ_TIMEOUT, Limited::new(body, MAX_BODY_BYTES).collect()).await;
+            let collected = tokio::time::timeout(BODY_READ_TIMEOUT, Limited::new(body, max_body).collect()).await;
             let body = match collected {
                 Ok(Ok(collected)) => collected.to_bytes().to_vec(),
                 Ok(Err(_)) => return Ok(into_response(plain_reply(413, "Request body rejected"))),
