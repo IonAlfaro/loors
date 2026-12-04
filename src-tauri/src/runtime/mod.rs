@@ -274,7 +274,12 @@ where
 
     let target_dir = runtimes_base_dir().join(backend_key(&backend));
     if target_dir.exists() {
-        let _ = fs::remove_dir_all(&target_dir);
+        // Failing here (a file still in use) would leave old and new files mixed.
+        fs::remove_dir_all(&target_dir).map_err(|e| if spanish {
+            format!("No se pudo reemplazar el runtime instalado (¿lo usa otro proceso?): {e}")
+        } else {
+            format!("Could not replace the installed runtime (is another process using it?): {e}")
+        })?;
     }
     fs::create_dir_all(&target_dir)
         .map_err(|e| if spanish { format!("No se pudo crear el directorio de runtime: {e}") } else { format!("Could not create the runtime directory: {e}") })?;

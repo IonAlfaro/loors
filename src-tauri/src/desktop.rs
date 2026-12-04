@@ -103,20 +103,35 @@ async fn check_runtime_updates(
 #[tauri::command]
 async fn install_runtime(
     app: AppHandle,
+    engine: State<'_, EngineManager>,
     backend: RuntimeBackendKind,
     locale: Option<String>,
 ) -> Result<RuntimeInstallInfo, String> {
+    // A running llama-server keeps its files open and Windows refuses to replace them
+    // (os error 32), so stop it first. The model has to be loaded again afterwards.
+    release_running_runtime(&app, &engine).await;
     do_install_runtime(backend, locale.as_deref() == Some("es"), move |progress| {
         let _ = app.emit("loors://runtime-download", progress);
     })
     .await
 }
 
+async fn release_running_runtime(app: &AppHandle, engine: &EngineManager) {
+    engine.llama.shutdown().await;
+    let _ = app.emit(
+        "loors://engine-event",
+        engine::types::EngineEvent::ModelState { loaded: false, model_name: None, context_size: None },
+    );
+}
+
 #[tauri::command]
 async fn uninstall_runtime(
+    app: AppHandle,
+    engine: State<'_, EngineManager>,
     backend: RuntimeBackendKind,
     locale: Option<String>,
 ) -> Result<(), String> {
+    release_running_runtime(&app, &engine).await;
     tokio::task::spawn_blocking(move || uninstall_runtime_blocking(backend, locale))
         .await
         .map_err(|e| format!("uninstall_runtime worker failed: {e}"))?
