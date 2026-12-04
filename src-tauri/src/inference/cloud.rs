@@ -57,10 +57,10 @@ pub struct CloudProviderConfig {
     pub kind: String,
     pub base_url: String,
     pub api_key: String,
-    /// Indica si la API key es una referencia a un almacén seguro (env, keyring, etc.)
+    /// Whether the API key is a reference to a secure store (env, keyring, etc.)
     #[serde(default)]
     pub api_key_is_ref: bool,
-    /// Identificador del almacén de credenciales (ej. "env:MY_API_KEY", "keyring:openai")
+    /// Credential store identifier (e.g. "env:MY_API_KEY", "keyring:openai")
     #[serde(default)]
     pub api_key_store: String,
     pub models: Vec<String>,
@@ -998,7 +998,7 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
     ids.sort();
     if ids.is_empty() {
         return Err(format!(
-            "La API de '{}' respondió correctamente pero no devolvió modelos disponibles.",
+            "The '{}' API responded correctly but returned no available models.",
             provider.name
         ));
     }
@@ -1010,14 +1010,14 @@ pub async fn embed_texts_cloud(model_spec: &str, inputs: &[String]) -> Result<Ve
         return Ok(Vec::new());
     }
     let (provider_id, model_id) = parse_cloud_model(model_spec)
-        .ok_or_else(|| format!("Identificador de modelo de embeddings inválido: '{model_spec}'"))?;
+        .ok_or_else(|| format!("Invalid embeddings model identifier: '{model_spec}'"))?;
 
     let providers = load_cloud_providers();
     let provider = providers
         .into_iter()
         .find(|p| p.id == provider_id)
         .ok_or_else(|| {
-            format!("Proveedor '{provider_id}' no encontrado. Configúralo en Modelos -> APIs / Cloud.")
+            format!("Provider '{provider_id}' not found. Configure it in Models -> APIs / Cloud.")
         })?;
 
     if provider.kind == "anthropic" {
@@ -1032,7 +1032,7 @@ pub async fn embed_texts_cloud(model_spec: &str, inputs: &[String]) -> Result<Ve
     let api_key = provider_api_key(&provider).await?;
     let is_local_url = is_loopback_provider(&parsed_base);
     if api_key.is_empty() && !is_local_url {
-        return Err(format!("Falta la API Key para '{}'. Configúrala en Modelos -> APIs / Cloud.", provider.name));
+        return Err(format!("Missing API key for '{}'. Configure it in Models -> APIs / Cloud.", provider.name));
     }
 
     let url = if base_url.ends_with("/embeddings") {
@@ -1060,7 +1060,7 @@ pub async fn embed_texts_cloud(model_spec: &str, inputs: &[String]) -> Result<Ve
             .map_err(|e| format!("Error conectando con embeddings de '{}': {e}", provider.name))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            return Err(format!("Proveedor '{}' devolvió HTTP {status} en /embeddings.", provider.name));
+            return Err(format!("Provider '{}' returned HTTP {status} on /embeddings.", provider.name));
         }
         let val = bounded_provider_json(resp, 32 * 1024 * 1024).await?;
         out.extend(super::embeddings::parse_embedding_response(&val, batch.len())?);
@@ -1079,7 +1079,7 @@ where
     F: FnMut(bool, &str),
 {
     let (provider_id, model_id) = parse_cloud_model(model_path)
-        .ok_or_else(|| format!("Identificador de modelo cloud inválido: '{model_path}'"))?;
+        .ok_or_else(|| format!("Invalid cloud model identifier: '{model_path}'"))?;
 
     let providers = load_cloud_providers();
     let provider = providers
@@ -1087,7 +1087,7 @@ where
         .find(|p| p.id == provider_id)
         .ok_or_else(|| {
             format!(
-                "Proveedor '{provider_id}' no encontrado. Configúralo en Modelos -> APIs / Cloud."
+                "Provider '{provider_id}' not found. Configure it in Models -> APIs / Cloud."
             )
         })?;
 
@@ -1104,7 +1104,7 @@ where
     let is_local_url = is_loopback_provider(&parsed_base);
     if api_key.is_empty() && !is_local_url {
         return Err(format!(
-            "Falta la API Key para '{}'. Configúrala en Modelos -> APIs / Cloud.",
+            "Missing API key for '{}'. Configure it in Models -> APIs / Cloud.",
             provider.name
         ));
     }

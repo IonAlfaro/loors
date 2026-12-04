@@ -5,9 +5,9 @@ use std::io::{Read, Write};
 use std::path::Path;
 use zip::ZipArchive;
 
-/// Tamaño máximo de archivo de texto plano para lectura en memoria (2MB).
+/// Maximum plain-text file size read into memory (2MB).
 pub const MAX_FILE_SIZE: u64 = 2 * 1024 * 1024;
-/// Tamaño máximo para documentos binarios/contenedores e imágenes OCR (32MB).
+/// Maximum size for binary/container documents and OCR images (32MB).
 pub const MAX_DOCUMENT_FILE_SIZE: u64 = 32 * 1024 * 1024;
 const MAX_ARCHIVE_EXPANDED: u64 = 64 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES: usize = 4096;
@@ -64,7 +64,7 @@ pub fn read_document_or_text_sync(path: &Path) -> Result<String, String> {
     };
     if metadata.len() > max_len {
         return Err(format!(
-            "Archivo demasiado grande ({} bytes, máximo {} MiB): {}",
+            "File too large ({} bytes, maximum {} MiB): {}",
             metadata.len(),
             max_len / (1024 * 1024),
             path.display()
@@ -159,7 +159,7 @@ pub fn slice_document_pages(content: &str, start_page: Option<usize>, end_page: 
     }
     if out.is_empty() {
         format!(
-            "No se encontraron páginas en el rango {}..{}.",
+            "No pages found in range {}..{}.",
             min_p,
             if max_p == usize::MAX { "fin".to_string() } else { max_p.to_string() }
         )
@@ -636,7 +636,7 @@ pub fn ocr_image_file(image_path: &Path) -> Result<String, String> {
         .canonicalize()
         .map_err(|e| format!("No se pudo acceder a la imagen para OCR: {e}"))?;
     if !canon.is_file() {
-        return Err("La ruta de imagen para OCR no es un archivo válido.".into());
+        return Err("The image path for OCR is not a valid file.".into());
     }
 
     // 1. Try tesseract CLI if installed on PATH
@@ -739,7 +739,7 @@ fn extract_pdf_sync(path: &Path) -> Result<String, String> {
         .map_err(|error| format!("No se pudo procesar el PDF: {error}"))?;
     let pages = document.get_pages();
     if pages.is_empty() {
-        return Err("El PDF no contiene páginas.".into());
+        return Err("The PDF contains no pages.".into());
     }
 
     let isolated = crate::tools::commands::isolated_tools_required();
@@ -772,7 +772,7 @@ fn extract_pdf_sync(path: &Path) -> Result<String, String> {
 
     let trimmed = out.trim();
     if trimmed.is_empty() {
-        return Err("El PDF no contiene texto extraíble ni se pudo reconocer texto por OCR.".into());
+        return Err("The PDF contains no extractable text and no text could be recognized by OCR.".into());
     }
     Ok(trimmed.to_owned())
 }
@@ -939,7 +939,7 @@ pub fn compute_document_redline_diff(
 
     if lines_a == lines_b {
         return format!(
-            "Sin diferencias entre '{label_a}' y '{label_b}' ({} líneas idénticas).",
+            "No differences between '{label_a}' and '{label_b}' ({} identical lines).",
             lines_a.len()
         );
     }
@@ -1025,7 +1025,7 @@ pub fn compute_document_redline_diff(
     }
 
     format!(
-        "# Comparación de documentos (Redline)\n- Base (A): {label_a}\n- Revisión (B): {label_b}\n- Resumen: +{added} líneas añadidas, -{removed} líneas eliminadas en {} bloque(s) de cambio\n\n```diff\n{}\n```",
+        "# Document comparison (Redline)\n- Base (A): {label_a}\n- Revision (B): {label_b}\n- Summary: +{added} lines added, -{removed} lines removed in {} change block(s)\n\n```diff\n{}\n```",
         ranges.len(),
         diff_body.trim_end()
     )
@@ -1421,7 +1421,7 @@ mod tests {
         .await
         .unwrap();
 
-        assert!(diff.contains("+2 líneas añadidas, -2 líneas eliminadas en 2 bloque(s)"), "got: {diff}");
+        assert!(diff.contains("+2 lines added, -2 lines removed in 2 change block(s)"), "got: {diff}");
         assert!(diff.contains("- Plazo de entrega: 30 dias."), "got: {diff}");
         assert!(diff.contains("+ Plazo de entrega: 15 dias."), "got: {diff}");
         assert!(diff.contains("Clausula 12"), "got: {diff}");

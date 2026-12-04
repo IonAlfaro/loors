@@ -93,7 +93,7 @@ pub fn build_message(
     diff: Option<&str>,
 ) -> String {
     let mut out = format!(
-        "🛑 Human Gate: {title} (iteración {iteration})\n\n{}\n\nPara decidir, responde:\n  aprobar {code}\n  rechazar {code}: motivo",
+        "🛑 Human Gate: {title} (iteration {iteration})\n\n{}\n\nTo decide, reply:\n  approve {code}\n  reject {code}: reason",
         message.trim()
     );
     if let Some(d) = diff.map(str::trim).filter(|d| !d.is_empty()) {
@@ -422,7 +422,7 @@ pub fn email_subject(code: &str, title: &str) -> String {
 
 fn email_body(title: &str, iteration: u32, message: &str, code: &str, diff: Option<&str>) -> String {
     let mut out = format!(
-        "Human Gate: {title} (iteración {iteration})\n\n{}\n\nPara decidir, responde a este correo. La PRIMERA línea de tu respuesta debe ser:\n  aprobar {code}\n  rechazar {code}: motivo\n(Las líneas siguientes se envían como comentarios si rechazas. No cambies el asunto.)",
+        "Human Gate: {title} (iteration {iteration})\n\n{}\n\nTo decide, reply to this email. The FIRST line of your reply must be:\n  approve {code}\n  reject {code}: reason\n(Following lines are sent as comments if you reject. Do not change the subject.)",
         message.trim()
     );
     if let Some(d) = diff.map(str::trim).filter(|d| !d.is_empty()) {
@@ -593,8 +593,8 @@ mod tests {
         let diff = "x".repeat(10_000);
         let msg = build_message("Review", 2, "¿Todo bien?", "ABC123", Some(&diff));
         assert!(msg.chars().count() <= TELEGRAM_MAX_CHARS);
-        assert!(msg.contains("aprobar ABC123"));
-        assert!(msg.contains("rechazar ABC123"));
+        assert!(msg.contains("approve ABC123"));
+        assert!(msg.contains("reject ABC123"));
         let no_diff = build_message("Review", 1, "m", "ABC123", None);
         assert!(!no_diff.contains("Vista previa"));
     }
