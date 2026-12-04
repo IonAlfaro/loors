@@ -72,9 +72,6 @@ bytes = "1"
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 
-[dev-dependencies]
-tokio = { version = "1", features = ["test-util"] }
-
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9.12"
 libloading = "0.7.4"
