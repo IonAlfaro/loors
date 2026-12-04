@@ -49,6 +49,8 @@ A model can misread a document and sound sure, so what must be right is checked 
 | :--- | :--- |
 | `required` | present and not empty |
 | `spanish_id`, `nif`, `nie`, `cif` | the control letter or digit is right (`spanish_id` accepts any) |
+| `tax_id` | A company/person tax id for `country` (ISO code): `ES` (NIF/NIE/CIF), `US` (SSN or EIN), `FR` (SIREN/SIRET with Luhn, or VAT), `DE` (USt-IdNr format), `GB` (VAT format), `MX` (RFC format), `BR` (CPF/CNPJ with both check digits). Another country is refused when the rules are read |
+| `pack` | A format defined by the administrator in `rule-packs.json` (below) |
 | `ssn` | US Social Security Number (`123-45-6789`; no 000, 666, 9xx area, 00 group or 0000 serial) |
 | `ein` | US Employer Identification Number (`12-3456789`, assigned prefix) |
 | `us_routing` | ABA routing number (nine digits, 3-7-1 checksum) |
@@ -61,6 +63,18 @@ A model can misread a document and sound sure, so what must be right is checked 
 | `sum` | `fields` add up to the field named in `equals` within `tolerance` (default 0.01) |
 
 `field` is a dotted path; a missing value fails unless `"optional": true`; `message` overrides the text. A valid NIF, SSN, EIN or IBAN is well formed, not proof it exists. For US documents use `"format": "mdy"` on dates; numbers such as `1,234.56` and `$ 12.5` are read as written.
+
+### Rule packs: any country
+
+For a country or identifier Loors does not know, the administrator describes it in `<data dir>/rule-packs.json`, so no new release is needed. Use it with `{"field": "supplier.rfc", "check": "pack", "name": "mx_rfc"}`.
+
+```json
+{ "mx_rfc":  { "regex": "^[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}$", "message": "Not a valid RFC" },
+  "us_aba":  { "regex": "^\d{9}$", "checksum": "weighted", "weights": [1, 7, 3], "modulus": 10 },
+  "card16":  { "regex": "^\d{16}$", "checksum": "luhn", "strip": " -" } }
+```
+
+`strip` lists characters removed first (default space, `-`, `.`, `/`); the text is upper-cased; `regex` must match what is left; `checksum` is `none`, `luhn` or `weighted` (each digit times `weights`, counted from the right and repeated, summed; must be divisible by `modulus`, default 10). A rule naming a pack that does not exist stops the run before it starts, so a typo never lets bad data through. Dates (`format` `iso`, `dmy`, `mdy`), numbers (`1.234,56` and `1,234.56`) and IBAN work for any country.
 
 ## Knowledge: local and external
 

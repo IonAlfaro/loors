@@ -13,6 +13,7 @@ All paths are inside the data directory (`--data-dir`, `LOORS_DATA_DIR`, or the 
 | `runs/<run id>/artifacts/` | Result files kept from runs | Engine |
 | `connections.json` | OAuth connections (no secrets) | Administrator / RPC |
 | `rag-collections.json` | External search collections | Administrator |
+| `rule-packs.json` | Country-specific identifier formats for `json_validator` ([chapter 10](10-documents-and-data.md#rule-packs-any-country)) | Administrator |
 | `mcp_servers.json` | Global MCP servers | Settings → MCP |
 | `providers.json` | Cloud provider settings | Settings → APIs / Cloud |
 | `agent_sessions/` | Agent Mode sessions | Agent |
