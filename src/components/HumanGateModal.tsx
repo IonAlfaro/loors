@@ -9,6 +9,13 @@ import { AgentDiff } from "./AgentDiff";
 type FormProperty = { type?: string; title?: string; description?: string; enum?: unknown[]; maxLength?: number; format?: string };
 
 /** Renders the flat fields of a JSON Schema object; the server validates the result. */
+/** Field names in the order the author wrote them (the server sends it as `x-order`). */
+function fieldOrder(schema: Record<string, unknown>, properties: Record<string, unknown>): string[] {
+  const keys = Object.keys(properties);
+  const order = Array.isArray(schema["x-order"]) ? (schema["x-order"] as string[]) : [];
+  return [...order.filter((k) => k in properties), ...keys.filter((k) => !order.includes(k))];
+}
+
 export function GateForm({
   schema,
   data,
@@ -23,7 +30,8 @@ export function GateForm({
   const set = (key: string, value: unknown) => onChange({ ...data, [key]: value });
   return (
     <div className="gate-form">
-      {Object.entries(properties).map(([key, prop]) => {
+      {fieldOrder(schema, properties).map((key) => {
+        const prop = properties[key];
         const label = `${prop.title ?? key}${required.has(key) ? " *" : ""}`;
         const value = data[key];
         if (Array.isArray(prop.enum)) {

@@ -67,7 +67,7 @@ function GateCard({ gate, onDone }: { gate: PendingGate; onDone: () => void }) {
         <ShieldAlert size={14} /> {gate.node_title} · #{gate.iteration}
         {gate.sla_stage === "escalated" ? ` · ${L("escalated", "escalado")}` : ""}
       </strong>
-      <p>{gate.message}</p>
+      <p style={{ whiteSpace: "pre-wrap" }}>{gate.message}</p>
       {gate.git_diff?.trim() && <pre className="diff-viewer">{gate.git_diff}</pre>}
       {hasForm && <GateForm schema={gate.form_schema!} data={data} onChange={setData} />}
       {gate.four_eyes && <small>{L("Four eyes: whoever started this run cannot decide it.", "Cuatro ojos: quien lanzó este run no puede decidirlo.")}</small>}

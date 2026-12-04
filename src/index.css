@@ -737,6 +737,7 @@ dialog.loors-dialog::backdrop {
 }
 
 .hw-note {
+  white-space: pre-wrap;
   font-size: var(--fs-md);
   color: var(--muted);
   background: var(--panel-2);

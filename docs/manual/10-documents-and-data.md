@@ -49,6 +49,10 @@ A model can misread a document and sound sure, so what must be right is checked 
 | :--- | :--- |
 | `required` | present and not empty |
 | `spanish_id`, `nif`, `nie`, `cif` | the control letter or digit is right (`spanish_id` accepts any) |
+| `ssn` | US Social Security Number (`123-45-6789`; no 000, 666, 9xx area, 00 group or 0000 serial) |
+| `ein` | US Employer Identification Number (`12-3456789`, assigned prefix) |
+| `us_routing` | ABA routing number (nine digits, 3-7-1 checksum) |
+| `us_zip`, `us_phone`, `us_state` | ZIP or ZIP+4; North American phone number; two-letter USPS state/DC/territory code |
 | `iban` | 15–34 characters and mod-97 |
 | `luhn` | card-style digits (8+) pass Luhn |
 | `date` | real date in `format` `iso` (default), `dmy`, `mdy`; optional `min`/`max` |
@@ -56,7 +60,7 @@ A model can misread a document and sound sure, so what must be right is checked 
 | `regex`, `enum`, `email` | pattern, one of `values` (case-insensitive), looks like an address |
 | `sum` | `fields` add up to the field named in `equals` within `tolerance` (default 0.01) |
 
-`field` is a dotted path; a missing value fails unless `"optional": true`; `message` overrides the text. A valid NIF or IBAN is well formed, not proof it exists.
+`field` is a dotted path; a missing value fails unless `"optional": true`; `message` overrides the text. A valid NIF, SSN, EIN or IBAN is well formed, not proof it exists. For US documents use `"format": "mdy"` on dates; numbers such as `1,234.56` and `$ 12.5` are read as written.
 
 ## Knowledge: local and external
 

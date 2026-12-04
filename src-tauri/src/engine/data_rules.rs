@@ -40,7 +40,7 @@ pub fn parse_rules(raw: &str) -> Result<Vec<Value>, String> {
 }
 
 const KNOWN: &[&str] = &[
-    "required", "spanish_id", "nif", "nie", "cif", "iban", "luhn", "date", "number", "range", "regex", "enum", "email", "sum",
+    "required", "spanish_id", "nif", "nie", "cif", "ssn", "ein", "us_routing", "us_zip", "us_phone", "us_state", "iban", "luhn", "date", "number", "range", "regex", "enum", "email", "sum",
 ];
 
 /// Value at a dotted path (`customer.nif`, `lines.0.amount`).
@@ -139,6 +139,67 @@ pub fn valid_iban(raw: &str) -> bool {
     rem == 1
 }
 
+fn digits_only(raw: &str, separators: &[char]) -> Option<Vec<u32>> {
+    raw.trim().chars().filter(|c| !separators.contains(c)).map(|c| c.to_digit(10)).collect()
+}
+
+/// US Social Security Number: `123-45-6789` or nine digits; no 000, 666 or 9xx area, no 00 group, no 0000 serial.
+pub fn valid_ssn(raw: &str) -> bool {
+    let t = raw.trim();
+    let shaped = t.len() == 9 || (t.len() == 11 && t.as_bytes()[3] == b'-' && t.as_bytes()[6] == b'-');
+    let Some(d) = digits_only(t, &['-']).filter(|d| shaped && d.len() == 9) else { return false };
+    let area = d[0] * 100 + d[1] * 10 + d[2];
+    let group = d[3] * 10 + d[4];
+    let serial = d[5] * 1000 + d[6] * 100 + d[7] * 10 + d[8];
+    area != 0 && area != 666 && area < 900 && group != 0 && serial != 0
+}
+
+/// US Employer Identification Number: `12-3456789` or nine digits with an assigned prefix.
+pub fn valid_ein(raw: &str) -> bool {
+    let t = raw.trim();
+    let shaped = t.len() == 9 || (t.len() == 10 && t.as_bytes()[2] == b'-');
+    let Some(d) = digits_only(t, &['-']).filter(|d| shaped && d.len() == 9) else { return false };
+    let prefix = d[0] * 10 + d[1];
+    !matches!(prefix, 0 | 7 | 8 | 9 | 17 | 18 | 19 | 28 | 29 | 49 | 69 | 70 | 78 | 79 | 89 | 96 | 97)
+}
+
+/// ABA routing number: nine digits whose weighted sum (3,7,1) is a multiple of 10.
+pub fn valid_us_routing(raw: &str) -> bool {
+    let Some(d) = digits_only(raw, &[' ', '-']).filter(|d| d.len() == 9) else { return false };
+    (3 * (d[0] + d[3] + d[6]) + 7 * (d[1] + d[4] + d[7]) + (d[2] + d[5] + d[8])) % 10 == 0
+}
+
+/// ZIP code: `12345` or ZIP+4 `12345-6789`.
+pub fn valid_us_zip(raw: &str) -> bool {
+    let t = raw.trim();
+    match t.len() {
+        5 => t.bytes().all(|b| b.is_ascii_digit()),
+        10 => t.as_bytes()[5] == b'-' && t.bytes().enumerate().all(|(i, b)| i == 5 || b.is_ascii_digit()),
+        _ => false,
+    }
+}
+
+/// North American number: ten digits (optional leading `+1`/`1`), area code and exchange not starting with 0 or 1.
+pub fn valid_us_phone(raw: &str) -> bool {
+    let t = raw.trim();
+    if !t.chars().all(|c| c.is_ascii_digit() || matches!(c, ' ' | '-' | '.' | '(' | ')' | '+')) {
+        return false;
+    }
+    let mut d: Vec<u32> = t.chars().filter_map(|c| c.to_digit(10)).collect();
+    if d.len() == 11 && d[0] == 1 { d.remove(0); }
+    d.len() == 10 && d[0] >= 2 && d[3] >= 2
+}
+
+/// Two-letter USPS code of a state, DC or a territory (case-insensitive).
+pub fn valid_us_state(raw: &str) -> bool {
+    const CODES: &[&str] = &[
+        "AL","AK","AZ","AR","CA","CO","CT","DE","FL","GA","HI","ID","IL","IN","IA","KS","KY","LA","ME","MD","MA","MI","MN","MS","MO",
+        "MT","NE","NV","NH","NJ","NM","NY","NC","ND","OH","OK","OR","PA","RI","SC","SD","TN","TX","UT","VT","VA","WA","WV","WI","WY",
+        "DC","PR","GU","VI","AS","MP",
+    ];
+    CODES.contains(&raw.trim().to_ascii_uppercase().as_str())
+}
+
 pub fn valid_luhn(raw: &str) -> bool {
     let digits: Vec<u32> = raw.chars().filter(|c| !matches!(c, ' ' | '-')).map(|c| c.to_digit(10)).collect::<Option<_>>().unwrap_or_default();
     digits.len() >= 8
@@ -211,6 +272,12 @@ fn check_one(data: &Value, rule: &Value) -> Option<Failure> {
         "nif" => (!valid_nif(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid NIF"))),
         "nie" => (!valid_nie(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid NIE"))),
         "cif" => (!valid_cif(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid CIF"))),
+        "ssn" => (!valid_ssn(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid SSN"))),
+        "ein" => (!valid_ein(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid EIN"))),
+        "us_routing" => (!valid_us_routing(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid ABA routing number"))),
+        "us_zip" => (!valid_us_zip(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid ZIP code"))),
+        "us_phone" => (!valid_us_phone(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid US phone number"))),
+        "us_state" => (!valid_us_state(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a US state code"))),
         "iban" => (!valid_iban(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid IBAN"))),
         "luhn" => (!valid_luhn(&text)).then(|| ()).and_then(|_| fail(format!("{field} does not pass the Luhn check"))),
         "number" => parse_number(value).is_none().then(|| ()).and_then(|_| fail(format!("{field} is not a number"))),
@@ -330,5 +397,23 @@ mod tests {
         let nested = json!({"lines":[{"amount":"5"},{"amount":"x"}]});
         let rule = parse_rules(r#"[{"field":"lines.1.amount","check":"number"},{"field":"lines.0.amount","check":"number"}]"#).unwrap();
         assert_eq!(evaluate(&nested, &rule).len(), 1);
+    }
+
+    #[test]
+    fn us_identifiers_follow_their_published_rules() {
+        assert!(valid_ssn("123-45-6789") && valid_ssn("123456789"));
+        assert!(!valid_ssn("000-12-3456") && !valid_ssn("666-12-3456") && !valid_ssn("900-12-3456") && !valid_ssn("123-00-6789") && !valid_ssn("123-45-0000") && !valid_ssn("12-345-6789"));
+        assert!(valid_ein("12-3456789") && !valid_ein("00-1234567") && !valid_ein("07-1234567") && !valid_ein("123456-789"));
+        assert!(valid_us_routing("021000021") && valid_us_routing("011401533") && !valid_us_routing("021000022"));
+        assert!(valid_us_zip("90210") && valid_us_zip("90210-1234") && !valid_us_zip("9021") && !valid_us_zip("90210-12"));
+        assert!(valid_us_phone("(415) 555-2671") && valid_us_phone("+1 415-555-2671") && !valid_us_phone("(015) 555-2671") && !valid_us_phone("555-2671"));
+        assert!(valid_us_state("ca") && valid_us_state("DC") && !valid_us_state("ZZ"));
+    }
+
+    #[test]
+    fn a_us_invoice_is_checked_with_us_rules() {
+        let rules = parse_rules(r#"[{"field":"ein","check":"ein"},{"field":"routing","check":"us_routing"},{"field":"state","check":"us_state"},{"field":"zip","check":"us_zip"},{"field":"date","check":"date","format":"mdy"}]"#).unwrap();
+        assert!(evaluate(&json!({"ein":"12-3456789","routing":"021000021","state":"NY","zip":"10001","date":"11/30/2026"}), &rules).is_empty());
+        assert_eq!(evaluate(&json!({"ein":"00-3456789","routing":"021000022","state":"ZZ","zip":"1","date":"30/11/2026"}), &rules).len(), 5);
     }
 }
