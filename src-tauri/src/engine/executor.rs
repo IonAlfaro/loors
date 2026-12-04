@@ -3632,34 +3632,94 @@ async fn run_node(
                             let temperature = config_f32(model_node, "temperature", model_profile.temperature);
                             match port_res {
                                 Ok(port_opt) => {
-                                    let req = ChatRequest {
-                                        messages: vec![ChatMessage {
-                                            role: "user".into(),
-                                            content: Some(rendered),
+                                    let output_schema = match opt_config_str(node, "outputSchema").filter(|s| !s.trim().is_empty()) {
+                                        None => None,
+                                        Some(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
+                                            Ok(schema) => Some(schema),
+                                            Err(err) => {
+                                                log(iter, LogStreamKind::Stderr, format!("outputSchema is not valid JSON: {err}"));
+                                                return NodeStepOutcome::Continue("error".to_string());
+                                            }
+                                        },
+                                    };
+                                    let max_repairs = config_u64(node, "schemaRepairAttempts", 2).min(5) as usize;
+                                    let first_prompt = match &output_schema {
+                                        Some(schema) => format!(
+                                            "{rendered}\n\nAnswer with only a JSON value that satisfies this JSON Schema, with no text around it:\n{schema}"
+                                        ),
+                                        None => rendered.clone(),
+                                    };
+                                    let user_message = |text: String| ChatMessage {
+                                        role: "user".into(),
+                                        content: Some(text),
+                                        tool_calls: None,
+                                        tool_call_id: None,
+                                        image_paths: Vec::new(),
+                                    };
+                                    let mut conversation = vec![user_message(first_prompt)];
+                                    let mut repairs = 0usize;
+                                    let custom_res = loop {
+                                        let req = ChatRequest {
+                                            messages: conversation.clone(),
+                                            tools: Vec::new(),
+                                            temperature,
+                                            top_p: Some(config_f32(model_node, "topP", model_profile.top_p)),
+                                            max_tokens: None,
+                                            min_p: Some(model_profile.min_p),
+                                            repeat_penalty: Some(model_profile.repeat_penalty),
+                                            seed: Some(model_profile.seed),
+                                            reasoning_effort: opt_config_str(node, "reasoningEffort"),
+                                        };
+                                        if let Err(outcome) = reserve_llm_call(ctx) { return outcome; }
+                                        let answer = if let Some(lease) = port_opt.as_ref() {
+                                            llama.chat_stream(lease.port, req, Some(cancel), |_, _| {}).await
+                                        } else {
+                                            crate::inference::cloud::chat_stream_cloud(
+                                                &model_path,
+                                                req,
+                                                Some(cancel),
+                                                |_, _| {},
+                                            )
+                                            .await
+                                        };
+                                        let Some(schema) = output_schema.as_ref() else { break answer };
+                                        let Ok(mut resp) = answer else { break answer };
+                                        let problems = match crate::schema_check::extract_json(&resp.content) {
+                                            None => vec!["the answer is not valid JSON".to_string()],
+                                            Some(value) => {
+                                                let problems = crate::schema_check::validate(schema, &value);
+                                                if problems.is_empty() {
+                                                    resp.content = value.to_string();
+                                                    break Ok(resp);
+                                                }
+                                                problems
+                                            }
+                                        };
+                                        if repairs >= max_repairs {
+                                            log(
+                                                iter,
+                                                LogStreamKind::Stderr,
+                                                format!("Structured output still invalid after {repairs} repair attempt(s): {}", problems.join("; ")),
+                                            );
+                                            return NodeStepOutcome::Continue("error".to_string());
+                                        }
+                                        repairs += 1;
+                                        log(
+                                            iter,
+                                            LogStreamKind::System,
+                                            format!("Structured output invalid ({}); asking the model to repair it ({repairs}/{max_repairs}).", problems.join("; ")),
+                                        );
+                                        conversation.push(ChatMessage {
+                                            role: "assistant".into(),
+                                            content: Some(resp.content),
                                             tool_calls: None,
                                             tool_call_id: None,
                                             image_paths: Vec::new(),
-                                        }],
-                                        tools: Vec::new(),
-                                        temperature,
-                                        top_p: Some(config_f32(model_node, "topP", model_profile.top_p)),
-                                        max_tokens: None,
-                                        min_p: Some(model_profile.min_p),
-                                        repeat_penalty: Some(model_profile.repeat_penalty),
-                                        seed: Some(model_profile.seed),
-                                        reasoning_effort: opt_config_str(node, "reasoningEffort"),
-                                    };
-                                    if let Err(outcome) = reserve_llm_call(ctx) { return outcome; }
-                                    let custom_res = if let Some(lease) = port_opt.as_ref() {
-                                        llama.chat_stream(lease.port, req, Some(cancel), |_, _| {}).await
-                                    } else {
-                                        crate::inference::cloud::chat_stream_cloud(
-                                            &model_path,
-                                            req,
-                                            Some(cancel),
-                                            |_, _| {},
-                                        )
-                                        .await
+                                        });
+                                        conversation.push(user_message(format!(
+                                            "That answer does not satisfy the JSON Schema:\n- {}\nReturn only the corrected JSON value.",
+                                            problems.join("\n- ")
+                                        )));
                                     };
                                     match custom_res {
                                         Ok(resp) => {

@@ -21,6 +21,7 @@ mod native_credentials;
 mod models;
 mod otlp;
 mod pii;
+mod schema_check;
 mod runstore;
 mod runtime;
 mod skills;

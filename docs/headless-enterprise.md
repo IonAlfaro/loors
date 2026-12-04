@@ -392,3 +392,9 @@ Detection is deterministic and checksum-validated (IBAN mod-97, Luhn cards, Span
 A cloud call that gets HTTP 429 waits (the provider's `Retry-After`, otherwise 2 s then 4 s, at most 30 s) and retries up to twice. If the provider keeps limiting, returns 5xx or cannot be reached, the models listed in `LOORS_MODEL_FALLBACKS` are tried in order: `LOORS_MODEL_FALLBACKS="cloud::openai::gpt-x>cloud::anthropic::claude-y>cloud::groq::llama-z"` (separate several chains with `;`; the first model of a chain is the one it protects).
 
 Nothing is retried once the first token has been delivered, and authentication, bad-request and policy errors are never hidden behind another model. Each fallback model goes through the personal-data policy of its own provider, and token usage and budgets are recorded against the model that actually answered.
+
+## Structured output (JSON Schema)
+
+A custom prompt node accepts `outputSchema`, a JSON Schema as text. Loors appends the schema to the prompt, extracts the JSON from the answer (bare, fenced or surrounded by prose) and validates it. If it does not fit, the model is shown the exact problems (`$.lines[1]: missing required property 'qty'`) and asked to correct it, up to `schemaRepairAttempts` times (default 2, maximum 5; each attempt counts against the run's LLM call limit and budgets). A valid answer leaves the node as compact JSON in `{{custom_output}}`; one that never fits takes the `error` branch with the problems in the log.
+
+Supported keywords: `type` (also lists), `enum`, `const`, `properties`, `required`, `additionalProperties: false`, `items`, `minItems`, `maxItems`, `minLength`, `maxLength`, `minimum`, `maximum`, `anyOf`, `oneOf`. Other keywords are ignored rather than rejected. It works the same on local and cloud models; provider-native constrained decoding is not used yet.
