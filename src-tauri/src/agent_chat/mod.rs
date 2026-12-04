@@ -1792,6 +1792,13 @@ fn requires_explicit_approval(name: &str) -> bool {
         "cancel_scheduled_task" | "kill_bg_task" | "delete_file" | "browser_action")
 }
 
+/// Terminal commands still need approval in Ask mode, but Auto lets the safety reviewer decide
+/// them: a command it judges safe runs, a doubtful one is asked. Everything else on the explicit
+/// list (deletes, MCP, SQL, containers, browser, scheduling) is always asked.
+fn auto_review_may_decide(name: &str) -> bool {
+    matches!(name, "run_cmd" | "run_bg_cmd")
+}
+
 fn now_epoch_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -4453,7 +4460,7 @@ where
                         };
 
                         if !reapproval && session.permission_mode == PermissionMode::AutoReview
-                            && !requires_explicit_approval(&tc.function.name)
+                            && (!requires_explicit_approval(&tc.function.name) || auto_review_may_decide(&tc.function.name))
                             && !cancel.load(Ordering::SeqCst) && state.reserve_inference() {
                             let (is_safe, reason) = llm_check_tool_safety(
                                 llama,
@@ -6903,5 +6910,15 @@ mod tool_result_bounds_tests {
         assert_eq!(tool_result_limit(8_192), 6_000);
         assert_eq!(tool_result_limit(72_270), 18_067);
         assert_eq!(tool_result_limit(128_000), 32_000);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn auto_review_decides_terminal_commands_but_never_destructive_or_external_tools() {
+    assert!(auto_review_may_decide("run_cmd") && auto_review_may_decide("run_bg_cmd"));
+    for name in ["delete_file", "sql_query", "docker_exec", "browser_action", "mcp__x__y", "run_isolated_cmd", "schedule_task", "kill_bg_task"] {
+        assert!(!auto_review_may_decide(name), "{name}");
+        assert!(requires_explicit_approval(name));
     }
 }
