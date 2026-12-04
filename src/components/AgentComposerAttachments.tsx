@@ -29,14 +29,14 @@ export function AgentComposerAttachments({ pendingAttachments, pinnedFiles, stag
                             onRemove(att)
                           }
                         >
-                          <X size={11} />
+                          <X size={12} />
                         </button>
                       </span>
                     );
                   })}
                   {pinnedFiles.map((rel) => (
                     <span key={`pin-${rel}`} className="pinned-chip" title={`${locale === "es" ? "Fijado del proyecto" : "Pinned project file"}: ${rel}`}>
-                      <Pin size={10} />
+                      <Pin size={12} />
                       <span className="truncate-text" style={{ maxWidth: 150 }}>
                         {rel.split("/").pop()}
                       </span>
@@ -45,13 +45,13 @@ export function AgentComposerAttachments({ pendingAttachments, pinnedFiles, stag
                         title={locale === "es" ? "Desfijar archivo del proyecto" : "Unpin project file"}
                         onClick={() => onUnpin(rel)}
                       >
-                        <X size={10} />
+                        <X size={12} />
                       </button>
                     </span>
                   ))}
                   {stagingFiles && (
                     <span className="attachment-chip">
-                      <RefreshCw size={11} className="spin" />
+                      <RefreshCw size={12} className="spin" />
                       <span>{locale === "es" ? "Procesando archivo…" : "Processing file…"}</span>
                     </span>
                   )}

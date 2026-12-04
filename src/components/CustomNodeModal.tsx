@@ -324,7 +324,7 @@ export function CustomNodeModal({
                 {L("Editable Inspector fields", "Campos editables en el Inspector")}
               </div>
               <button type="button" className="btn-secondary" onClick={addField}>
-                <Plus size={13} />
+                <Plus size={14} />
                 <span>{L("Add field", "Añadir campo")}</span>
               </button>
             </div>

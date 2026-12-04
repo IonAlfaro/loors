@@ -61,7 +61,7 @@ export function WebAuthGate({ onAuthenticated }: WebAuthGateProps) {
               justifyContent: "center",
             }}
           >
-            <Lock size={17} />
+            <Lock size={16} />
           </div>
           <div>
             <div style={{ fontSize: 15, fontWeight: 600, color: "var(--text)" }}>
@@ -74,7 +74,7 @@ export function WebAuthGate({ onAuthenticated }: WebAuthGateProps) {
         </div>
 
         <div className="cloud-key-input-wrap">
-          <KeyRound size={13} className="cloud-key-icon" />
+          <KeyRound size={14} className="cloud-key-icon" />
           <input
             type="password"
             autoFocus
@@ -93,7 +93,7 @@ export function WebAuthGate({ onAuthenticated }: WebAuthGateProps) {
           disabled={checking || !token.trim()}
           style={{ justifyContent: "center", padding: "8px 14px" }}
         >
-          {checking && <RefreshCw size={13} className="spin" />}
+          {checking && <RefreshCw size={14} className="spin" />}
           <span>{L("Connect to Loors", "Conectar a Loors")}</span>
         </button>
       </form>

@@ -20,9 +20,9 @@ export function AgentPermissionPicker({ mode, permMenuOpen, onToggle, onSelect }
                     ) : mode === "ask" ? (
                       <Lock size={12} />
                     ) : mode === "auto_review" ? (
-                      <Shield size={12} style={{ color: "var(--accent-fg)" }} />
+                      <Shield size={12} className="u-accent-fg" />
                     ) : (
-                      <Zap size={12} style={{ color: "var(--warning)" }} />
+                      <Zap size={12} className="u-warning" />
                     )}
                     <span>
                       {mode === "read_only"
@@ -33,14 +33,14 @@ export function AgentPermissionPicker({ mode, permMenuOpen, onToggle, onSelect }
                             ? t("agent.permAuto")
                             : t("agent.permTurbo")}
                     </span>
-                    <ChevronUp size={11} className="effort-pill-chev" />
+                    <ChevronUp size={12} className="effort-pill-chev" />
                   </button>
 
                   {permMenuOpen && (
                     <div
                       className="effort-popover"
                       role="menu"
-                      style={{ left: 0, right: "auto", minWidth: 268 }}
+                      style={{ left: "auto", right: 0, minWidth: 268, maxWidth: "calc(100vw - 24px)" }}
                     >
                       <div className="effort-popover-title">{t("agent.localPermissions")}</div>
                       {(
@@ -61,13 +61,13 @@ export function AgentPermissionPicker({ mode, permMenuOpen, onToggle, onSelect }
                             id: "auto_review" as PermissionMode,
                             label: t("agent.permAuto"),
                             desc: t("agent.permAutoDesc"),
-                            icon: <Shield size={14} style={{ color: "var(--accent-fg)" }} />,
+                            icon: <Shield size={14} className="u-accent-fg" />,
                           },
                           {
                             id: "full_auto" as PermissionMode,
                             label: t("agent.permTurbo"),
                             desc: t("agent.permTurboDesc"),
-                            icon: <Zap size={14} style={{ color: "var(--warning)" }} />,
+                            icon: <Zap size={14} className="u-warning" />,
                           },
                         ]
                       ).map((opt) => {
@@ -92,7 +92,7 @@ export function AgentPermissionPicker({ mode, permMenuOpen, onToggle, onSelect }
                               </div>
                             </div>
                             {active && (
-                              <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
+                              <Check size={12} className="u-accent-fg u-shrink-0" />
                             )}
                           </button>
                         );
