@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 
 use crate::engine::types::{EngineEvent, RunCheckpoint};
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 /// A run is not resumed automatically more often than this (guards against a run that crashes the process).
 pub const MAX_RESUME_ATTEMPTS: u32 = 3;
 /// A checkpoint larger than this is skipped (the run keeps going, it just cannot resume from it).
@@ -48,10 +48,42 @@ enum Msg {
     Event(StoredEvent),
     /// The exact graph a run started with (needed to resume it later).
     Graph { run_id: String, hash: String, json: String },
+    /// One model call with its tokens and estimated cost.
+    Usage(UsageRecord),
     /// A checkpoint is waiting in the shared `pending` map.
     Wake,
     /// Replies once everything queued before it has been committed (tests, shutdown).
     Barrier(mpsc::Sender<()>),
+}
+
+/// One model call made by a run.
+#[derive(Debug, Clone)]
+pub struct UsageRecord {
+    pub run_id: String,
+    pub node_id: String,
+    pub model: String,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub cost_microusd: u64,
+    pub ts_ms: u64,
+}
+
+/// A spending limit. `scope` is `global` or `workflow:<name>`; `period` is `day`, `month` (both UTC)
+/// or `total`. Costs are estimates from the built-in price list; local models cost 0.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BudgetRow {
+    pub id: i64,
+    pub scope: String,
+    pub period: String,
+    pub limit_microusd: u64,
+    pub alert_pct: u32,
+    pub spent_microusd: u64,
+    pub period_start_ms: u64,
+    /// Spending reached `alert_pct` of the limit.
+    pub alerting: bool,
+    /// Spending reached the limit: new model calls in this scope are refused.
+    pub exceeded: bool,
 }
 
 struct StoredEvent {
@@ -242,6 +274,55 @@ pub(crate) fn with_current<R>(f: impl FnOnce(&RunStore) -> R) -> Option<R> {
     }
     #[cfg(not(test))]
     global().map(f)
+}
+
+/// The run a piece of work belongs to, so model calls can be attributed to it.
+pub(crate) struct RunScope {
+    run_id: String,
+    node: Mutex<String>,
+}
+
+tokio::task_local! {
+    static RUN_SCOPE: Arc<RunScope>;
+}
+
+/// Runs `fut` as part of run `run_id` (work spawned onto other tasks is not attributed).
+pub(crate) async fn with_run_scope<F: std::future::Future>(run_id: String, fut: F) -> F::Output {
+    RUN_SCOPE.scope(Arc::new(RunScope { run_id, node: Mutex::new(String::new()) }), fut).await
+}
+
+/// Tells the scope which node is running now.
+pub(crate) fn set_current_node(node_id: &str) {
+    let _ = RUN_SCOPE.try_with(|scope| {
+        if let Ok(mut node) = scope.node.lock() {
+            node.clear();
+            node.push_str(node_id);
+        }
+    });
+}
+
+fn current_run() -> Option<(String, String)> {
+    RUN_SCOPE
+        .try_with(|scope| (scope.run_id.clone(), scope.node.lock().map(|n| n.clone()).unwrap_or_default()))
+        .ok()
+}
+
+/// Attributes one model call to the run that is executing (if any).
+pub fn record_usage(model: &str, prompt_tokens: u64, completion_tokens: u64, cost_microusd: u64) {
+    let Some((run_id, node_id)) = current_run() else { return };
+    with_current(|store| {
+        store.record_usage(UsageRecord { run_id, node_id, model: model.to_string(), prompt_tokens, completion_tokens, cost_microusd, ts_ms: now_ms() })
+    });
+}
+
+/// `Err` with the reason when a budget that applies to the current run is used up. Also raises
+/// the 80 % style alert once per period. Always `Ok` outside a run or with the history disabled.
+pub fn check_budgets() -> Result<(), String> {
+    let Some((run_id, _)) = current_run() else { return Ok(()) };
+    match with_current(|store| store.check_budgets(&run_id)) {
+        Some(Err(reason)) => Err(reason),
+        _ => Ok(()),
+    }
 }
 
 /// Whether run history (and therefore checkpointing) is active.
@@ -700,11 +781,190 @@ impl RunStore {
         Ok(rows)
     }
 
+    /// Number of trigger events per status (for metrics).
+    pub fn trigger_event_counts(&self) -> Result<Vec<(String, u64)>, String> {
+        let conn = open_ro(&self.path)?;
+        let mut stmt = conn.prepare("SELECT status, COUNT(*) FROM trigger_events GROUP BY status ORDER BY status").map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        Ok(rows)
+    }
+
     pub fn get_trigger_event(&self, id: &str) -> Result<Option<TriggerEventRow>, String> {
         let conn = open_ro(&self.path)?;
         conn.query_row(&format!("{TRIGGER_SELECT} WHERE id = ?1"), params![id], |row| trigger_row(row))
             .optional()
             .map_err(db_err)
+    }
+
+    pub fn record_usage(&self, usage: UsageRecord) {
+        if self.tx.try_send(Msg::Usage(usage)).is_err() {
+            DROPPED_EVENTS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Creates or replaces the budget for `(scope, period)`.
+    pub fn set_budget(&self, scope: &str, period: &str, limit_microusd: u64, alert_pct: u32) -> Result<i64, String> {
+        let scope = scope.trim();
+        if scope != "global" && !scope.strip_prefix("workflow:").is_some_and(|name| !name.trim().is_empty()) {
+            return Err("scope must be 'global' or 'workflow:<name>'".into());
+        }
+        if !matches!(period, "day" | "month" | "total") {
+            return Err("period must be 'day', 'month' or 'total'".into());
+        }
+        if limit_microusd == 0 {
+            return Err("the limit must be greater than 0".into());
+        }
+        let conn = open_rw(&self.path)?;
+        conn.execute(
+            "INSERT INTO budgets (scope, period, limit_microusd, alert_pct, alerted_ms, created_ms) VALUES (?1, ?2, ?3, ?4, 0, ?5)
+             ON CONFLICT(scope, period) DO UPDATE SET limit_microusd = excluded.limit_microusd, alert_pct = excluded.alert_pct, alerted_ms = 0",
+            params![scope, period, limit_microusd as i64, alert_pct.clamp(1, 100) as i64, now_ms() as i64],
+        )
+        .map_err(db_err)?;
+        conn.query_row("SELECT id FROM budgets WHERE scope = ?1 AND period = ?2", params![scope, period], |r| r.get(0)).map_err(db_err)
+    }
+
+    pub fn delete_budget(&self, id: i64) -> Result<bool, String> {
+        let conn = open_rw(&self.path)?;
+        Ok(conn.execute("DELETE FROM budgets WHERE id = ?1", params![id]).map_err(db_err)? == 1)
+    }
+
+    pub fn list_budgets(&self) -> Result<Vec<BudgetRow>, String> {
+        self.flush();
+        let conn = open_ro(&self.path)?;
+        let mut stmt = conn
+            .prepare("SELECT id, scope, period, limit_microusd, alert_pct FROM budgets ORDER BY scope, period")
+            .map_err(db_err)?;
+        let base: Vec<(i64, String, String, i64, i64)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        let now = now_ms();
+        Ok(base
+            .into_iter()
+            .map(|(id, scope, period, limit, alert_pct)| {
+                let start = period_start_ms(&period, now);
+                let spent = spent_since(&conn, scope.strip_prefix("workflow:"), start);
+                BudgetRow {
+                    id,
+                    scope,
+                    period,
+                    limit_microusd: limit as u64,
+                    alert_pct: alert_pct as u32,
+                    spent_microusd: spent as u64,
+                    period_start_ms: start,
+                    alerting: spent.saturating_mul(100) >= limit.saturating_mul(alert_pct),
+                    exceeded: spent >= limit,
+                }
+            })
+            .collect())
+    }
+
+    /// Refuses a new model call when a budget that covers `run_id` (the global one, or the one of
+    /// its workflow) is used up. Spending is measured from the usage table, so concurrent runs
+    /// share the budget; calls already in flight can still overshoot it a little.
+    pub fn check_budgets(&self, run_id: &str) -> Result<(), String> {
+        let conn = open_rw(&self.path)?;
+        let workflow: Option<String> = conn
+            .query_row("SELECT workflow_name FROM runs WHERE run_id = ?1", params![run_id], |r| r.get(0))
+            .optional()
+            .map_err(db_err)?;
+        let workflow_scope = workflow.as_deref().map(|name| format!("workflow:{name}"));
+        let mut stmt = conn
+            .prepare("SELECT id, scope, period, limit_microusd, alert_pct, alerted_ms FROM budgets WHERE scope = 'global' OR scope = ?1")
+            .map_err(db_err)?;
+        let rows: Vec<(i64, String, String, i64, i64, i64)> = stmt
+            .query_map(params![workflow_scope.unwrap_or_default()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        drop(stmt);
+        let now = now_ms();
+        for (id, scope, period, limit, alert_pct, alerted_ms) in rows {
+            let start = period_start_ms(&period, now);
+            let spent = spent_since(&conn, scope.strip_prefix("workflow:"), start);
+            if spent >= limit {
+                return Err(format!(
+                    "Budget reached ({scope}, {period}): ${:.2} of ${:.2} estimated spend.",
+                    spent as f64 / 1e6,
+                    limit as f64 / 1e6
+                ));
+            }
+            if spent.saturating_mul(100) >= limit.saturating_mul(alert_pct) && (alerted_ms as u64) < start.max(1) {
+                let _ = conn.execute("UPDATE budgets SET alerted_ms = ?2 WHERE id = ?1", params![id, now as i64]);
+                eprintln!(
+                    "[budget] {scope} ({period}) is at {}% of its limit: ${:.2} of ${:.2} estimated spend.",
+                    spent.saturating_mul(100) / limit.max(1),
+                    spent as f64 / 1e6,
+                    limit as f64 / 1e6
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Tokens and estimated cost of one run: totals plus a row per node and model.
+    pub fn run_usage(&self, run_id: &str) -> Result<Value, String> {
+        self.flush();
+        let conn = open_ro(&self.path)?;
+        let mut stmt = conn
+            .prepare("SELECT node_id, model, COUNT(*), SUM(prompt_tokens), SUM(completion_tokens), SUM(cost_microusd) FROM usage WHERE run_id = ?1 GROUP BY node_id, model ORDER BY MIN(id)")
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![run_id], |r| {
+                Ok(json!({
+                    "nodeId": r.get::<_, String>(0)?, "model": r.get::<_, String>(1)?, "calls": r.get::<_, i64>(2)?,
+                    "promptTokens": r.get::<_, i64>(3)?, "completionTokens": r.get::<_, i64>(4)?, "costMicrousd": r.get::<_, i64>(5)?,
+                }))
+            })
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        let (calls, prompt, completion, cost): (i64, i64, i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(SUM(cost_microusd),0) FROM usage WHERE run_id = ?1",
+                params![run_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .map_err(db_err)?;
+        Ok(json!({
+            "runId": run_id, "calls": calls, "promptTokens": prompt, "completionTokens": completion,
+            "costMicrousd": cost, "costUsd": cost as f64 / 1e6, "breakdown": rows,
+        }))
+    }
+
+    /// Usage between two instants, grouped by `model`, `workflow` or `day`.
+    pub fn usage_summary(&self, since_ms: u64, until_ms: u64, group_by: &str) -> Result<Vec<Value>, String> {
+        self.flush();
+        let key = match group_by {
+            "workflow" => "COALESCE(r.workflow_name, '')",
+            "day" => "strftime('%Y-%m-%d', u.ts_ms / 1000, 'unixepoch')",
+            "model" | "" => "u.model",
+            _ => return Err("groupBy must be 'model', 'workflow' or 'day'".into()),
+        };
+        let conn = open_ro(&self.path)?;
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {key} AS k, COUNT(*), COUNT(DISTINCT u.run_id), SUM(u.prompt_tokens), SUM(u.completion_tokens), SUM(u.cost_microusd)
+                 FROM usage u LEFT JOIN runs r ON r.run_id = u.run_id WHERE u.ts_ms >= ?1 AND u.ts_ms < ?2 GROUP BY k ORDER BY k"
+            ))
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![since_ms as i64, until_ms.min(i64::MAX as u64) as i64], |r| {
+                Ok(json!({
+                    "key": r.get::<_, String>(0)?, "calls": r.get::<_, i64>(1)?, "runs": r.get::<_, i64>(2)?,
+                    "promptTokens": r.get::<_, i64>(3)?, "completionTokens": r.get::<_, i64>(4)?, "costMicrousd": r.get::<_, i64>(5)?,
+                }))
+            })
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        Ok(rows)
     }
 
     /// Blocks until everything queued so far is on disk.
@@ -783,6 +1043,35 @@ fn run_row(row: &rusqlite::Row) -> rusqlite::Result<RunRow> {
         total_iterations: row.get::<_, i64>(6)? as u32,
         resume_attempts: row.get::<_, i64>(7)? as u32,
     })
+}
+
+/// Estimated spend, in micro-USD, since `since_ms`, for one workflow or (with `None`) everything.
+fn spent_since(conn: &Connection, workflow: Option<&str>, since_ms: u64) -> i64 {
+    let sql = match workflow {
+        Some(_) => "SELECT COALESCE(SUM(u.cost_microusd), 0) FROM usage u JOIN runs r ON r.run_id = u.run_id WHERE u.ts_ms >= ?1 AND r.workflow_name = ?2",
+        None => "SELECT COALESCE(SUM(cost_microusd), 0) FROM usage WHERE ts_ms >= ?1 AND ?2 IS NULL",
+    };
+    conn.query_row(sql, params![since_ms as i64, workflow], |r| r.get(0)).unwrap_or(0)
+}
+
+/// Start (UTC, in ms since the epoch) of the budget period that contains `now`.
+fn period_start_ms(period: &str, now: u64) -> u64 {
+    const DAY: u64 = 86_400_000;
+    match period {
+        "day" => now - now % DAY,
+        "month" => {
+            // Days since 1970-01-01 to civil date, then back for the first of that month.
+            let z = (now / DAY) as i64 + 719_468;
+            let doe = z.rem_euclid(146_097);
+            let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+            let mp = (5 * doy + 2) / 153;
+            let day = doy - (153 * mp + 2) / 5 + 1;
+            let first_of_month = (now / DAY) as i64 - (day - 1);
+            first_of_month as u64 * DAY
+        }
+        _ => 0,
+    }
 }
 
 const TRIGGER_SELECT: &str = "SELECT id, service_id, source, idempotency_key, status, attempts, max_attempts, created_ms, next_attempt_ms, run_id, last_error, finished_ms, length(graph) FROM trigger_events";
@@ -1006,6 +1295,36 @@ fn migrate(conn: &Connection) -> Result<(), String> {
         )
         .map_err(db_err)?;
     }
+    if version < 6 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE usage (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+                 node_id TEXT NOT NULL DEFAULT '',
+                 model TEXT NOT NULL,
+                 prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                 completion_tokens INTEGER NOT NULL DEFAULT 0,
+                 cost_microusd INTEGER NOT NULL DEFAULT 0,
+                 ts_ms INTEGER NOT NULL
+             );
+             CREATE INDEX usage_run ON usage(run_id);
+             CREATE INDEX usage_ts ON usage(ts_ms);
+             CREATE TABLE budgets (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 scope TEXT NOT NULL,
+                 period TEXT NOT NULL,
+                 limit_microusd INTEGER NOT NULL,
+                 alert_pct INTEGER NOT NULL DEFAULT 80,
+                 alerted_ms INTEGER NOT NULL DEFAULT 0,
+                 created_ms INTEGER NOT NULL,
+                 UNIQUE (scope, period)
+             );
+             PRAGMA user_version = 6;
+             COMMIT;",
+        )
+        .map_err(db_err)?;
+    }
     Ok(())
 }
 
@@ -1099,6 +1418,12 @@ fn writer_loop(mut conn: Connection, rx: Receiver<Msg>, pending: Arc<Mutex<HashM
                         let _ = tx.execute(
                             "INSERT OR REPLACE INTO run_graphs (run_id, graph_hash, graph) VALUES (?1, ?2, ?3)",
                             params![run_id, hash, json],
+                        );
+                    }
+                    Msg::Usage(u) => {
+                        let _ = tx.execute(
+                            "INSERT INTO usage (run_id, node_id, model, prompt_tokens, completion_tokens, cost_microusd, ts_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                            params![u.run_id, u.node_id, u.model, u.prompt_tokens as i64, u.completion_tokens as i64, u.cost_microusd as i64, u.ts_ms as i64],
                         );
                     }
                     Msg::Wake => {}
@@ -1590,6 +1915,110 @@ mod tests {
         let parked = store.get_trigger_event(&interrupted).unwrap().unwrap();
         assert_eq!(parked.status, "dead");
         assert!(parked.last_error.unwrap().contains("interrupted"));
+    }
+
+    fn named_run(store: &RunStore, run_id: &str, workflow: &str) {
+        store.record(&EngineEvent::RunStarted { run_id: run_id.into(), workflow_name: workflow.into() });
+        store.flush();
+    }
+
+    fn spend(store: &RunStore, run_id: &str, node: &str, cost_microusd: u64) {
+        store.record_usage(UsageRecord {
+            run_id: run_id.into(),
+            node_id: node.into(),
+            model: "gpt-4o-mini".into(),
+            prompt_tokens: 1000,
+            completion_tokens: 200,
+            cost_microusd,
+            ts_ms: now_ms(),
+        });
+        store.flush();
+    }
+
+    #[test]
+    fn periods_start_at_utc_midnight_and_the_first_of_the_month() {
+        // 2024-03-15 12:00:00 UTC
+        let now = 1_710_504_000_000;
+        assert_eq!(period_start_ms("day", now), 1_710_460_800_000);
+        assert_eq!(period_start_ms("month", now), 1_709_251_200_000);
+        assert_eq!(period_start_ms("total", now), 0);
+        // The first of the month is its own start, and a leap day belongs to February.
+        assert_eq!(period_start_ms("month", 1_709_251_200_000), 1_709_251_200_000);
+        assert_eq!(period_start_ms("month", 1_709_164_800_000), 1_706_745_600_000);
+    }
+
+    #[test]
+    fn usage_is_summed_per_run_node_and_group() {
+        let (_dir, store) = store();
+        named_run(&store, "r1", "invoices");
+        named_run(&store, "r2", "reports");
+        spend(&store, "r1", "a", 1_000);
+        spend(&store, "r1", "a", 2_000);
+        spend(&store, "r1", "b", 500);
+        spend(&store, "r2", "a", 700);
+        let usage = store.run_usage("r1").unwrap();
+        assert_eq!((usage["calls"].as_i64(), usage["costMicrousd"].as_i64(), usage["promptTokens"].as_i64()), (Some(3), Some(3_500), Some(3_000)));
+        assert_eq!(usage["breakdown"].as_array().unwrap().len(), 2);
+        let by_workflow = store.usage_summary(0, u64::MAX, "workflow").unwrap();
+        assert_eq!(by_workflow.iter().map(|g| (g["key"].as_str().unwrap(), g["costMicrousd"].as_i64().unwrap())).collect::<Vec<_>>(), [("invoices", 3_500), ("reports", 700)]);
+        assert_eq!(store.usage_summary(0, u64::MAX, "model").unwrap()[0]["calls"], json!(4));
+        assert!(store.usage_summary(0, u64::MAX, "nonsense").is_err());
+    }
+
+    #[test]
+    fn a_budget_refuses_new_calls_once_its_limit_is_spent_and_only_for_its_scope() {
+        let (_dir, store) = store();
+        named_run(&store, "r1", "invoices");
+        named_run(&store, "r2", "reports");
+        store.set_budget("workflow:invoices", "day", 5_000, 80).unwrap();
+        assert!(store.check_budgets("r1").is_ok());
+        spend(&store, "r1", "a", 4_000);
+        assert!(store.check_budgets("r1").is_ok(), "80% alerts but does not stop the run");
+        let listed = store.list_budgets().unwrap();
+        assert_eq!((listed[0].spent_microusd, listed[0].alerting, listed[0].exceeded), (4_000, true, false));
+        spend(&store, "r1", "a", 1_000);
+        let refused = store.check_budgets("r1").unwrap_err();
+        assert!(refused.contains("workflow:invoices"), "{refused}");
+        assert!(store.check_budgets("r2").is_ok(), "another workflow is not covered");
+
+        // A global budget covers every workflow, and removing a budget lifts the limit.
+        let global = store.set_budget("global", "month", 1_000, 50).unwrap();
+        assert!(store.check_budgets("r2").is_err(), "spend of the other workflow counts towards the global budget");
+        assert!(store.delete_budget(global).unwrap());
+        assert!(store.check_budgets("r2").is_ok());
+    }
+
+    #[test]
+    fn budget_definitions_are_validated_and_replaced_per_scope_and_period() {
+        let (_dir, store) = store();
+        assert!(store.set_budget("team", "day", 1, 80).is_err());
+        assert!(store.set_budget("global", "week", 1, 80).is_err());
+        assert!(store.set_budget("global", "day", 0, 80).is_err());
+        let first = store.set_budget("global", "day", 1_000, 80).unwrap();
+        assert_eq!(store.set_budget("global", "day", 9_000, 90).unwrap(), first);
+        let rows = store.list_budgets().unwrap();
+        assert_eq!((rows.len(), rows[0].limit_microusd, rows[0].alert_pct), (1, 9_000, 90));
+    }
+
+    #[tokio::test]
+    async fn model_calls_inside_a_run_scope_are_attributed_to_that_run_and_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(RunStore::open(&dir.path().join("loors.db")).unwrap());
+        named_run(&store, "run-x", "wf");
+        with_store(store.clone(), async {
+            with_run_scope("run-x".into(), async {
+                set_current_node("node-7");
+                crate::inference::record_inference_usage("gpt-4o-mini", 10_000, 2_000);
+            })
+            .await;
+            // Outside a run nothing is attributed.
+            crate::inference::record_inference_usage("gpt-4o-mini", 10_000, 2_000);
+        })
+        .await;
+        let usage = store.run_usage("run-x").unwrap();
+        assert_eq!(usage["calls"], json!(1));
+        assert_eq!(usage["breakdown"][0]["nodeId"], json!("node-7"));
+        assert!(usage["costMicrousd"].as_i64().unwrap() >= 2_700);
     }
 
     #[test]

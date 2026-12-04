@@ -269,6 +269,7 @@ fn reserve_llm_call(ctx: &mut ExecutionContext) -> Result<(), NodeStepOutcome> {
         ));
     }
     reserve_run_llm_call().map_err(|message| NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, message))?;
+    crate::runstore::check_budgets().map_err(|message| NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, message))?;
     ctx.llm_call_count += 1;
     Ok(())
 }
@@ -650,6 +651,7 @@ fn execute_graph_inner(
             .map_or(limit, |left| (left as usize).min(limit));
         Arc::new(RunLlmBudget { limit, remaining: Mutex::new(remaining) })
     });
+    let usage_run_id = run_id.clone();
     let run = async move {
     let _live_guard = if depth == 0 {
         if let Ok(mut queues) = live_instructions_queue().lock() {
@@ -854,6 +856,7 @@ fn execute_graph_inner(
             message: None,
         });
 
+        crate::runstore::set_current_node(&node.id);
         let step_iteration = ctx.iteration;
         let node_started = std::time::Instant::now();
         let step = run_node(
@@ -1004,7 +1007,7 @@ fn execute_graph_inner(
     RunOutcomeKind::Completed
     };
     match root_budget {
-        Some(budget) => Box::pin(RUN_LLM_BUDGET.scope(budget, run)),
+        Some(budget) => Box::pin(RUN_LLM_BUDGET.scope(budget, crate::runstore::with_run_scope(usage_run_id, run))),
         None => Box::pin(run),
     }
 }
@@ -6417,6 +6420,30 @@ mod tests {
             RUN_LLM_BUDGET.scope(budget, async { reserve_run_llm_call() }),
         );
         assert_eq!([first, second].iter().filter(|result| result.is_ok()).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_spent_budget_stops_the_run_before_its_next_model_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        store.record(&EngineEvent::RunStarted { run_id: "run-b".into(), workflow_name: "wf".into() });
+        store.set_budget("global", "day", 1_000, 80).unwrap();
+        crate::runstore::with_store(store.clone(), async {
+            crate::runstore::with_run_scope("run-b".into(), async {
+                let mut ctx = ExecutionContext::default();
+                assert!(reserve_llm_call(&mut ctx).is_ok());
+                // The first call costs the whole budget.
+                crate::runstore::record_usage("gpt-4o-mini", 1, 1, 1_000);
+                store.flush();
+                match reserve_llm_call(&mut ctx) {
+                    Err(NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, message)) => assert!(message.contains("Budget reached"), "{message}"),
+                    other => panic!("expected the budget to stop the run, got {}", other.is_ok()),
+                }
+                assert_eq!(ctx.llm_call_count, 1, "a refused call is not counted");
+            })
+            .await;
+        })
+        .await;
     }
 
     #[tokio::test]
