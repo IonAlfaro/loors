@@ -31,6 +31,7 @@ RUN apt-get update \
         curl \
         git \
         bubblewrap \
+        poppler-utils \
         libdbus-1-3 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --create-home --home-dir /home/loors --shell /bin/bash loors \
