@@ -4191,6 +4191,28 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 />
               </label>
             )}
+            {(node.data.kind === "create_word" || node.data.kind === "create_excel") && (
+              <>
+                <label className="field">
+                  <span>{L("Template (.docx / .xlsx in the project folder)", "Plantilla (.docx / .xlsx en la carpeta del proyecto)")}</span>
+                  <input
+                    type="text"
+                    placeholder="plantillas/factura.docx"
+                    value={String(cfg.templatePath ?? "")}
+                    onChange={(e) => updateNodeConfig(node.id, { templatePath: e.target.value })}
+                  />
+                  <small>{L("With a template, the JSON source must be an object whose values fill {{name}} placeholders. In Word, a table row with {{#each lines}} repeats per item ({{item.field}}, {{index}}). In Excel, {{total|number}} makes a number cell.", "Con plantilla, la fuente JSON debe ser un objeto cuyos valores rellenan los marcadores {{nombre}}. En Word, una fila con {{#each lineas}} se repite por elemento ({{item.campo}}, {{index}}). En Excel, {{total|number}} crea una celda numérica.")}</small>
+                </label>
+                <label className="field">
+                  <span>{L("Allow missing values (leave them blank)", "Permitir valores que faltan (dejarlos en blanco)")}</span>
+                  <input
+                    type="checkbox"
+                    checked={cfg.allowMissing === true}
+                    onChange={(e) => updateNodeConfig(node.id, { allowMissing: e.target.checked })}
+                  />
+                </label>
+              </>
+            )}
           </>
         )}
 

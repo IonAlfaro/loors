@@ -4594,6 +4594,13 @@ async fn run_node(
                     ));
                 }
                 let source = ctx.render_template(&config_str(node, "sourceTemplate", "{{agent_output}}"));
+                // With a template, the document is the designer's own file with the values filled in.
+                let template = ctx.render_template(&config_str(node, "templatePath", "").replace("{{run_id}}", run_id));
+                if matches!(kind, "create_word" | "create_excel") && !template.trim().is_empty() {
+                    let data = parse_json_output(&source, "object")?;
+                    let allow_missing = node.data.config.get("allowMissing").and_then(Value::as_bool) == Some(true);
+                    return crate::tools::templates::fill_template(&workspace, template.trim(), &path, data, allow_missing).await;
+                }
                 if matches!(kind, "create_excel" | "create_csv") {
                     let rows = parse_json_output(&source, "array")?;
                     let columns: Vec<&str> = node.data.config.get("columnKeys")
