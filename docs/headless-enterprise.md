@@ -203,11 +203,13 @@ For multi-user or multi-service environments, configure named tokens with least-
 | Role | Permitted Surface |
 | :--- | :--- |
 | `readonly` *(default if omitted)* | `GET /metrics`, `POST /api/auth/verify`, `GET /api/workflows`, read-only RPCs (`ping_engine`, `status`, `list_*`, `get_trigger_status`, etc.) |
-| `execute` (`operator`) | Everything in `readonly` plus stopping active runs and trigger services (`stop_workflow`, `stop_agent_turn`, `stop_*_trigger`) |
+| `approver` | Everything in `readonly` plus listing and deciding Human Gates and reading the run history |
+| `operator` | Everything in `approver` plus listing and launching the workflows published for operators (`list_published_workflows`, `launch_published_workflow`); no arbitrary graphs, no library access |
+| `execute` | Everything in `readonly` plus stopping active runs and trigger services (`stop_workflow`, `stop_agent_turn`, `stop_*_trigger`) |
 | `full` (`admin`) | Full RPC surface, `POST /api/runs`, and `GET /api/events` SSE stream |
 
 - All tokens are verified in constant time (HMAC-SHA256 evaluated across the full token list without short-circuiting).
-- `LOORS_HEADLESS_RPC_ACCESS` (`readonly`, `execute`, `full`) acts as a global ceiling: effective permissions are `min(token.role, LOORS_HEADLESS_RPC_ACCESS)`.
+- `LOORS_HEADLESS_RPC_ACCESS` (`readonly`, `approver`, `operator`, `execute`, `full`) acts as a global ceiling: effective permissions are `min(token.role, LOORS_HEADLESS_RPC_ACCESS)`.
 - Behind an authenticating reverse proxy (e.g. OAuth2 Proxy / Envoy / Pomerium), set `LOORS_TRUSTED_PROXY_USER_HEADER=X-Forwarded-User` to record the upstream user identity in audit logs alongside the token ID (`token_id(user)`). Valid Bearer auth is always still required. **Roles from SSO groups:** set `LOORS_TRUSTED_PROXY_GROUPS_HEADER` (for example `X-Forwarded-Groups`, comma or semicolon separated) and `LOORS_GROUP_ROLES` (`loors-ops=execute,loors-admins=full,loors-approvers=approver`) so the proxy's groups decide the role per user: the highest role among their groups, never above the proxy's own Bearer token (give the proxy a `full` token and users get what their groups allow). A request without the header, or with no mapped group, is `readonly`. Only use this when the proxy deletes the header from incoming requests and is the only holder of the token.
 
 ---
@@ -353,7 +355,7 @@ WantedBy=multi-user.target
 | `LOORS_DATA_DIR` | Override root state directory (equivalent to `--data-dir`) |
 | `LOORS_TOKEN` | Single Bearer token for `loors-cli serve` (min 32 printable ASCII chars) |
 | `LOORS_TOKENS_FILE` | Path to multi-token RBAC JSON file for `loors-cli serve` |
-| `LOORS_HEADLESS_RPC_ACCESS` | Global RPC ceiling: `readonly`, `execute`, or `full` (default: `full`) |
+| `LOORS_HEADLESS_RPC_ACCESS` | Global RPC ceiling: `readonly`, `approver`, `operator`, `execute`, or `full` (default: `full`) |
 | `LOORS_TRUSTED_PROXY_USER_HEADER` | Reverse-proxy header name recorded in audit logs after Bearer auth |
 | `LOORS_TRUSTED_PROXY_GROUPS_HEADER` / `LOORS_GROUP_ROLES` | Map the reverse proxy's group header to roles, capped by the proxy token's role |
 | `LOORS_MODEL_FALLBACKS` | Models to try when a cloud model is down, e.g. `cloud::a::big>cloud::b::backup;...` (see Provider fallback) |
@@ -531,3 +533,19 @@ How it behaves:
 - The `/approve/<token>` route needs no API token (the token is the credential), sits behind the gateway's request limits, and is written to the audit log (`approval_link`).
 
 Not covered: revoking the links of one gate before it ends, links in Telegram/Slack, and rate limiting of the route beyond the gateway's own limits.
+
+## Operator Inbox and published workflows
+
+The **Inbox** (rail button) is one place for a non-technical person: the gates waiting for them (with forms, four-eyes notes and SLA state), the workflows published for them with a form for their inputs, and the latest runs. It works in the desktop app and in the web panel, and refreshes every 10 seconds. Each list is independent, so a role without access to one still sees the others.
+
+A builder publishes a workflow on its entry node (**Publish for operators** in the Inspector):
+
+| Key (entry node `task_input` or `trigger`) | Meaning |
+|---|---|
+| `publishedForOperators` | `true` to list it for operators |
+| `description` | One line shown in the Inbox |
+| `inputSchema` | JSON Schema object; its flat fields (text, number, boolean, `enum`) become the form |
+
+The `operator` role (see the roles table) may call `list_published_workflows` and `launch_published_workflow` (`name`, `inputs`) and nothing else that starts work. The server checks `inputs` against the schema, then writes them into the entry node's text (`prompt`, or `payloadTemplate` on a trigger): `{{input.name}}` is replaced where it appears, and otherwise an `Inputs:` list is appended. `{{` inside a value is broken up so typed text can never act as one of the run's own variables. Every launch gets its own tab, so launches never cancel each other, and the run is recorded as started by the caller (this is who the four-eyes rule excludes). A workflow that is missing and one that is not published answer the same way.
+
+What the published workflow can do (shell, HTTP, e-mail...) is what its builder gave it; publish only what an operator should be able to trigger. **Change:** `operator` used to be an alias of `execute`; it is now its own role, so tokens that relied on the alias should say `execute`.

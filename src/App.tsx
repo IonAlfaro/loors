@@ -22,6 +22,7 @@ import {
   AlertTriangle,
   CircleAlert,
   Boxes,
+  Inbox,
   Check,
   Crosshair,
   Eye,
@@ -55,6 +56,7 @@ import { Inspector } from "./components/Inspector";
 import { ConsolePanel } from "./components/ConsolePanel";
 import { ModalBackdrop } from "./components/ModalBackdrop";
 import { HumanGateModal } from "./components/HumanGateModal";
+import { OperatorInbox } from "./components/OperatorInbox";
 import { WorkflowIoModal } from "./components/WorkflowIoModal";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { type UpdateCheckResult } from "./components/UpdateModal";
@@ -688,6 +690,7 @@ function LoorsStudioInner() {
   const setConsoleOpen = useGraphStore((s) => s.setConsoleOpen);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [inboxOpen, setInboxOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [ioOpen, setIoOpen] = useState(false);
@@ -1621,6 +1624,15 @@ function LoorsStudioInner() {
         <button
           type="button"
           className="app-rail-btn"
+          aria-label={locale === "es" ? "Bandeja" : "Inbox"}
+          title={locale === "es" ? "Bandeja: aprobaciones y flujos publicados" : "Inbox: approvals and published workflows"}
+          onClick={() => setInboxOpen(true)}
+        >
+          <Inbox size={18} />
+        </button>
+        <button
+          type="button"
+          className="app-rail-btn"
           aria-label={t("models.title")}
           title={t("nav.modelsTooltip")}
           onClick={() => {
@@ -2139,6 +2151,7 @@ function LoorsStudioInner() {
 
       </div>
 
+      {inboxOpen && <OperatorInbox onClose={() => setInboxOpen(false)} />}
       <SettingsModal
         open={settingsOpen}
         initialTab={settingsTab}

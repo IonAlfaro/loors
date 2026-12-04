@@ -9,7 +9,7 @@ import { AgentDiff } from "./AgentDiff";
 type FormProperty = { type?: string; title?: string; description?: string; enum?: unknown[]; maxLength?: number; format?: string };
 
 /** Renders the flat fields of a JSON Schema object; the server validates the result. */
-function GateForm({
+export function GateForm({
   schema,
   data,
   onChange,
