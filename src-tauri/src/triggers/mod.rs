@@ -468,8 +468,8 @@ pub fn parse_trigger_config(graph: &WorkflowGraph) -> Result<ParsedTriggerConfig
                 }
                 let username = expand_env_vars(&cfg_str(cfg, &["imapUser"])).trim().to_string();
                 let password = expand_env_vars(&cfg_str(cfg, &["imapPassword"]));
-                if username.is_empty() || password.is_empty() {
-                    return Err("IMAP email trigger requires 'imapUser' and 'imapPassword'".into());
+                if username.is_empty() || (password.is_empty() && cfg_str(cfg, &["connection"]).is_empty()) {
+                    return Err("IMAP email trigger requires 'imapUser' and 'imapPassword' (or an OAuth 'connection')".into());
                 }
                 let mailbox = {
                     let m = cfg_str(cfg, &["imapMailbox"]);
@@ -488,6 +488,7 @@ pub fn parse_trigger_config(graph: &WorkflowGraph) -> Result<ParsedTriggerConfig
                         tls,
                         username,
                         password,
+                        connection: cfg_str(cfg, &["connection"]),
                     },
                     mailbox,
                     search_query,

@@ -1342,6 +1342,15 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                         />
                         {fieldWarning("imapPassword", "Enter the IMAP password or ${ENV_VAR}.")}
                       </label>
+                      <label className="field">
+                        <span>{L("OAuth connection (replaces the password)", "Conexión OAuth (sustituye a la contraseña)")}</span>
+                        <input
+                          type="text"
+                          placeholder="ms365-mail"
+                          value={String(cfg.connection ?? "")}
+                          onChange={(e) => updateNodeConfig(node.id, { connection: e.target.value })}
+                        />
+                      </label>
                       <div className="u-grid-2">
                         <label className="field">
                           <span>{L("Mailbox", "Carpeta")}</span>
@@ -2797,6 +2806,15 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                         placeholder="${IMAP_PASSWORD}"
                         value={String(cfg.imapPassword ?? "")}
                         onChange={(e) => updateNodeConfig(node.id, { imapPassword: e.target.value })}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>{L("OAuth connection (replaces the password)", "Conexión OAuth (sustituye a la contraseña)")}</span>
+                      <input
+                        type="text"
+                        placeholder="ms365-mail"
+                        value={String(cfg.connection ?? "")}
+                        onChange={(e) => updateNodeConfig(node.id, { connection: e.target.value })}
                       />
                     </label>
                   </div>

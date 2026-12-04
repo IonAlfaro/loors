@@ -343,13 +343,28 @@ pub async fn authorization_for(id: &str, url: &Url) -> Result<Option<String>, St
     if !connection.allows(url) {
         return Ok(None);
     }
-    let slot = slot(id);
+    Ok(Some(format!("Bearer {}", access_token(&connection).await?)))
+}
+
+/// A valid access token for a mail server (XOAUTH2). The connection must list `host`
+/// in `allowedHosts`, exactly like it must for an HTTP host.
+pub async fn access_token_for_host(id: &str, host: &str) -> Result<String, String> {
+    let connection = load_connections()?.into_iter().find(|c| c.id == id).ok_or_else(|| format!("No connection named '{id}'"))?;
+    let url = Url::parse(&format!("https://{host}/")).map_err(|_| format!("Invalid host '{host}'"))?;
+    if !connection.allows(&url) {
+        return Err(format!("Connection '{id}' is not allowed to send its token to {host}; add it to allowedHosts"));
+    }
+    access_token(&connection).await
+}
+
+async fn access_token(connection: &Connection) -> Result<String, String> {
+    let slot = slot(&connection.id);
     // One caller at a time per connection: the others wait and then find a fresh token.
     let mut state = slot.state.lock().await;
     if state.access_token.is_empty() || state.expires_at <= now_secs() + REFRESH_MARGIN_SECS {
-        obtain(&connection, &mut state).await?;
+        obtain(connection, &mut state).await?;
     }
-    Ok(Some(format!("Bearer {}", state.access_token)))
+    Ok(state.access_token.clone())
 }
 
 /// Drops the cached access token (the provider answered 401), keeping the refresh token.
@@ -739,6 +754,105 @@ mod tests {
             let before = seen.lock().unwrap().len();
             assert_eq!(run_http_node(&api.replace("127.0.0.1", "localhost")).await, "error");
             assert_eq!(seen.lock().unwrap().len(), before, "nothing was sent to a host the connection does not allow");
+        })
+        .await;
+    }
+
+    /// A scripted mail server: every line the client sends is passed to `reply`,
+    /// which returns what to write back (empty = nothing). Lines seen are recorded.
+    async fn mail_server(greeting: &'static str, reply: fn(&str) -> String) -> (u16, Arc<Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(socket);
+                    reader.get_mut().write_all(greeting.as_bytes()).await.unwrap();
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                            break;
+                        }
+                        let trimmed = line.trim_end().to_string();
+                        log.lock().unwrap().push(trimmed.clone());
+                        let out = reply(&trimmed);
+                        if !out.is_empty() {
+                            reader.get_mut().write_all(out.as_bytes()).await.unwrap();
+                        }
+                    }
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    fn decode_xoauth2(b64: &str) -> String {
+        use base64::Engine;
+        String::from_utf8(base64::engine::general_purpose::STANDARD.decode(b64).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn imap_authenticates_with_xoauth2_and_reports_a_refused_token() {
+        let (idp, _count, _seen) = token_server(Arc::new(|_p, _b, _n| (200, json!({"access_token": "token-1", "expires_in": 3600})))).await;
+        let imap = |port: u16| crate::email::ImapConfig {
+            host: "127.0.0.1".into(), port, tls: false, username: "ana@example.com".into(), password: String::new(), connection: "test-conn".into(),
+        };
+        with_connection(connection(&idp, "client_credentials"), || async {
+            let (port, seen) = mail_server("* OK ready\r\n", |line| {
+                let tag = line.split_whitespace().next().unwrap_or("A");
+                if line.contains("AUTHENTICATE XOAUTH2") {
+                    format!("{tag} OK authenticated\r\n")
+                } else {
+                    format!("{tag} OK done\r\n")
+                }
+            })
+            .await;
+            let dir = tempfile::tempdir().unwrap();
+            let got = crate::email::fetch_imap_messages(&imap(port), "INBOX", "UNSEEN", 5, false, dir.path(), dir.path(), None, |_, _| true).await.unwrap();
+            assert!(got.is_empty());
+            let auth = seen.lock().unwrap().iter().find(|l| l.contains("AUTHENTICATE")).cloned().unwrap();
+            assert!(!auth.contains("LOGIN"));
+            assert_eq!(decode_xoauth2(auth.rsplit(' ').next().unwrap()), "user=ana@example.com\u{1}auth=Bearer token-1\u{1}\u{1}");
+
+            // A refused token: the server sends a challenge, the client answers with an empty line.
+            let (port, seen) = mail_server("* OK ready\r\n", |line| {
+                if line.contains("AUTHENTICATE") { "+ eyJzdGF0dXMiOiI0MDEifQ==\r\n".into() } else if line.is_empty() { "A0001 NO AUTHENTICATE failed\r\n".into() } else { String::new() }
+            })
+            .await;
+            let err = crate::email::fetch_imap_messages(&imap(port), "INBOX", "UNSEEN", 5, false, dir.path(), dir.path(), None, |_, _| true).await.unwrap_err();
+            assert!(err.contains("XOAUTH2 failed"), "{err}");
+            assert!(seen.lock().unwrap().iter().any(|l| l.is_empty()), "the client must answer the challenge");
+
+            // A host the connection may not talk to never gets the token.
+            let err = access_token_for_host("test-conn", "mail.other.test").await.unwrap_err();
+            assert!(err.contains("not allowed"), "{err}");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn smtp_authenticates_with_xoauth2() {
+        let (idp, _count, _seen) = token_server(Arc::new(|_p, _b, _n| (200, json!({"access_token": "token-1", "expires_in": 3600})))).await;
+        with_connection(connection(&idp, "client_credentials"), || async {
+            let (port, seen) = mail_server("220 ready\r\n", |line| {
+                if line.starts_with("EHLO") { "250 ok\r\n".into() }
+                else if line.starts_with("AUTH XOAUTH2") { "235 authenticated\r\n".into() }
+                else if line.starts_with("MAIL FROM") { "550 stop here\r\n".into() }
+                else { String::new() }
+            })
+            .await;
+            let cfg = crate::email::SmtpConfig { host: "127.0.0.1".into(), port, tls_mode: "none".into(), username: "ana@example.com".into(), password: String::new(), connection: "test-conn".into() };
+            let outbound = crate::email::OutboundEmail { from: "ana@example.com".into(), to: vec!["b@example.com".into()], cc: vec![], subject: "s".into(), body: "b".into(), html: false, in_reply_to: None, attachment_paths: vec![] };
+            let raw = crate::email::build_rfc5322_email(&outbound).unwrap();
+            let err = crate::email::send_smtp_email(&cfg, &outbound, &raw).await.unwrap_err();
+            assert!(err.contains("550"), "authentication passed and the mock refuses the sender: {err}");
+            let auth = seen.lock().unwrap().iter().find(|l| l.starts_with("AUTH")).cloned().unwrap();
+            assert_eq!(decode_xoauth2(auth.rsplit(' ').next().unwrap()), "user=ana@example.com\u{1}auth=Bearer token-1\u{1}\u{1}");
         })
         .await;
     }
