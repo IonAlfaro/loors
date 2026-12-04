@@ -24,7 +24,7 @@ The right panel shows a **setup checklist** (project folder, task, model). **Run
 
 ## Ports and edges
 
-Control flow uses `exec` ports; branching nodes expose named outputs (`pass`/`fail`, `true`/`false`, `approved`/`rejected`, `valid`/`invalid`, `retry`/`exhausted`, `ok`/`error`). Resource ports (`model_ref`, `skill_ref`, `mcp_ref`, `knowledge_ref`, `workspace_ref`) attach a model, skill, MCP server, knowledge source or workspace to a node. Every `agent` and `llm_judge` needs a `model_ref` edge from a model node. A node failure follows its `error` edge if there is one; otherwise it fails the run. The [Node reference](05-node-reference.md) lists each node's ports.
+Control flow uses `exec` ports; branching nodes expose named outputs (`pass`/`fail`, `true`/`false`, `approved`/`rejected`, `valid`/`invalid`, `retry`/`exhausted`, `each`/`done`, `branch_a`/`branch_b`/`merged`, `ok`/`error`). Resource ports (`model_ref`, `skill_ref`, `mcp_ref`, `knowledge_ref`, `workspace_ref`) attach a model, skill, MCP server, knowledge source or workspace to a node. Every `agent` and `llm_judge` needs a `model_ref` edge from a model node. A node failure follows its `error` edge if there is one; otherwise it fails the run. The [Node reference](05-node-reference.md) lists each node's ports.
 
 ## Variables
 
@@ -37,16 +37,17 @@ Templates inside settings use `{{name}}`:
 | `{{agent_output}}` | Last agent node's final answer |
 | `{{node:<id or title>}}` | Output of a specific earlier node |
 | `{{loop_ledger}}`, `{{iteration}}` | Log of earlier loop cycles; current iteration |
+| `{{item}}`, `{{item_index}}`, `{{item_total}}` | Current `For Each` element, its position (from 1) and the total |
 | `{{git_diff}}`, `{{memory}}`, `{{rag_context}}`, `{{judge_reason}}` | Git checkpoint diff, memory file, retrieved passages, judge's reason |
 | `{{dispatch_route}}`, `{{dispatch_reason}}` | LLM Dispatcher's choice |
 | `{{email_output}}`, `{{email_from}}`, `{{email_subject}}`, `{{email_message_id}}`, `{{email_attachments}}` | Last e-mail |
 | `{{http_response}}`, `{{http_status}}`, `{{db_result}}`, `{{db_row_count}}` | Last HTTP / database node |
 | `{{gate_code}}`, `{{gate_outcome}}`, `{{gate_decided_by}}`, `{{gate_feedback}}`, `{{gate_data}}`, `{{gate_diff}}`… | Last human gate ([chapter 8](08-human-gates.md)) |
 | `{{custom_output}}`, `{{swarm_output}}`, `{{swarm_board}}` | Custom node; swarm result and transcript |
-| `{{run_id}}` | The run's id (use in paths so each run keeps its own file) |
+| `{{run_id}}` | The run's id. Only replaced in document-node paths (`path`, `templatePath`, `pagesDir`, `pathA`/`pathB`) and `emlPath`, so each run keeps its own file |
 | `{{input.<name>}}` | An input from an Inbox launch ([chapter 9](09-operators.md)) |
 
-Conditions (`condition.expression`) accept `exit_code == 0`, `exit_code != 0`, `iteration <= 5` (also `<`, `>=`), and `stdout|stderr|agent_output contains "TEXT"`.
+Conditions (`condition.expression`) accept `exit_code == 0`, `exit_code != 0`, `iteration <= 5` (also `<` and `>=`; there is no `>`), and `stdout|stderr|agent_output contains "TEXT"`. An expression that is not recognised behaves like `exit_code == 0`, so check the spelling.
 
 ## Running
 

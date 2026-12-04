@@ -9,7 +9,7 @@ The Inbox lets a non-technical person do their part of a process without seeing 
 | `readonly` *(default if omitted)* | `GET /metrics`, `POST /api/auth/verify`, `GET /api/workflows`, read-only RPCs (`ping_engine`, `list_*`, `get_trigger_status`…) |
 | `approver` | `readonly` plus listing and deciding human gates and reading run history and result files |
 | `operator` | `approver` plus listing and launching published workflows; no arbitrary graphs, no library access |
-| `execute` | `readonly` plus stopping runs and trigger services |
+| `execute` | Everything `operator` can do, plus stopping runs and trigger services |
 | `full` (`admin`) | The full RPC surface, `POST /api/runs`, the `/api/events` stream |
 
 Effective rights are `min(token role, LOORS_HEADLESS_RPC_ACCESS)`. Behind an authenticating proxy, `LOORS_TRUSTED_PROXY_USER_HEADER` records the upstream user in the audit log, and `LOORS_TRUSTED_PROXY_GROUPS_HEADER` + `LOORS_GROUP_ROLES` (`loors-ops=execute,loors-admins=full,loors-approvers=approver`) map SSO groups to roles, never above the proxy token's own role; a request with no mapped group is `readonly`. Use this only when the proxy strips the header from incoming requests and is the sole holder of the token.

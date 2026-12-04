@@ -83,14 +83,14 @@ Usa **exactamente** estos `kind` y nombres de puertos (`sourceHandle` / `targetH
 - `memory_file`: in `[exec]` out `[exec]` | config: `{ mode ("read"|"append"|"write"), filePath, template, workspace (opcional) }`
 - `condition`: in `[exec]` out `[true, false]` | config: `{ expression }`
 - `loop_guard`: in `[exec, feedback]` out `[retry, exhausted]` | config: `{ maxIterations (0=Continuo infinito), feedbackTemplate }`
-- `for_each`: in `[exec]` out `[item, done]` | config: `{ sourceTemplate, itemTemplate, maxItems }`
-- `json_validator`: in `[exec]` out `[valid, invalid]` | config: `{ sourceTemplate, requiredKeys, schemaJson }`
+- `for_each`: in `[exec]` out `[each, done]` (OJO: la salida por elemento se llama `each`, no `item`) | config: `{ itemsSource ("{{agent_output}}"), splitMode ("auto"|"lines"|"json_array"), maxItems (0=todos) }` — Recorre una lista JSON (o líneas); en cada vuelta publica `{{item}}`, `{{item_index}}` (desde 1) e `{{item_total}}` y el prompt activo pasa a ser el elemento; al acabar sale por `done`.
+- `json_validator`: in `[exec]` out `[valid, invalid]` | config: `{ sourceTemplate ("{{agent_output}}"), expectType ("object"|"array", por defecto object), requiredKeys (claves separadas por comas), rules (opcional, reglas de valores en JSON: NIF/IBAN/fechas/sumas…) }`. Los datos válidos quedan en `{{custom_output}}`; los motivos del fallo, en `{{judge_reason}}` y `{{stderr}}`.
 - `data_transform`: in `[exec]` out `[exec]` | config: `{ sourceTemplate, rootPointer, fields: [{ pointer, name }] }`. Use JSON Pointer paths (e.g. `/results`). Field rules apply to each element of the selected array or to the selected value. An empty field list preserves the selection. Reference the result with `{{node:<id>}}`.
 - `create_excel` / `create_csv`: in `[exec]` out `[exec]` | config: `{ path, sourceTemplate, columnKeys }`. Use a new workspace-relative .xlsx / .csv path, a JSON array of objects as source, and optional newline-separated column keys. Returns the file path.
 - `create_word` / `create_pdf`: in `[exec]` out `[exec]` | config: `{ path, sourceTemplate }`. Use a new workspace-relative .docx / .pdf path and a JSON report `{ title, sections: [{ heading, paragraphs: [string], table: { headers: [string], rows: [[string]] } }] }`. The creation nodes return their path via `{{node:<id>}}`.
 - `read_document`: in `[exec]` out `[exec]` | config: `{ path, startPage (0=todas), endPage (0=todas) }`. Reads a workspace-relative .pdf (with page markers & automatic OCR fallback), .docx, .odt, .xlsx, .pptx, .epub, .csv, .txt, .md, or image (.png/.jpg via OCR). Returns text.
 - `compare_documents`: in `[exec, workspace_ref]` out `[exec]` | config: `{ pathA, pathB, contextLines (3) }`. Compares two documents (.pdf, .docx, .odt, .xlsx, .txt) and outputs a structured multi-hunk redline diff with page/section headers to `{{node:<id>}}`.
-- `git_checkpoint`: in `[exec]` out `[exec]` | config: `{ mode ("diff"|"snapshot"|"rollback"), workspace (opcional) }`
+- `git_checkpoint`: in `[exec]` out `[exec]` | config: `{ mode ("diff"|"snapshot"|"rollback"|"delivery_branch"|"delivery_publish"), workspace (opcional) }`
 - `context_compactor`: in `[exec]` out `[exec]` | config: `{ maxChars, template }`
 - `human_gate`: in `[exec]` out `[approved, rejected]` | config: `{ message, previewTemplate, timeoutMinutes (0 = sin caducidad), telegramBotToken?, telegramChatId?, emailTo?, emailSmtpHost?, emailImapHost?, includeDiffInMessage? }` (con token y chat de Telegram, o con emailTo + SMTP + IMAP, la decisión también se da respondiendo «aprobar CÓDIGO» o «rechazar CÓDIGO: motivo»)
 - `parallel_fanout`: in `[exec]` out `[branch_a, branch_b, merged]` | config: `{ useWorktrees }`
@@ -122,9 +122,12 @@ Soportadas en `agent.systemPrompt`, `shell.command`, `memory_file.template`, `lo
 - `{{custom_output}}`: salida del último nodo `custom`
 - `{{swarm_output}}`, `{{swarm_board}}`: síntesis final y transcripción de la pizarra del último nodo `swarm`
 - `{{iteration}}`: número de iteración actual
+- `{{item}}`, `{{item_index}}`, `{{item_total}}`: elemento actual de `for_each`, su posición (desde 1) y el total
+- `{{run_id}}`: solo se sustituye en rutas de nodos de documentos (`path`, `templatePath`, `pagesDir`, `pathA`/`pathB`) y en `emlPath`
 
 ## 4. Sintaxis exacta de `condition.expression`
 - `exit_code == 0` / `exit_code != 0`
+- (cualquier expresión no reconocida equivale a `exit_code == 0`; no existe `iteration >`)
 - `iteration <= 5` / `iteration < 5` / `iteration >= 3`
 - `stdout contains "TEXTO"`
 - `stderr contains "TEXTO"`
