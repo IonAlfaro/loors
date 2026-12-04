@@ -142,7 +142,8 @@ impl RuntimeMetrics {
     ) -> String {
         let uptime = self.started_at.elapsed().as_secs();
         let usage = inference::inference_usage_snapshot();
-        format!(
+        let history_metrics = history_metrics();
+        let mut text = format!(
             concat!(
                 "# HELP loors_build_info Loors version metadata.\n",
                 "# TYPE loors_build_info gauge\n",
@@ -213,8 +214,34 @@ impl RuntimeMetrics {
             llm_prompt = usage.prompt_tokens,
             llm_comp = usage.completion_tokens,
             llm_cost = usage.estimated_cost_usd(),
-        )
+        );
+        text.push_str(&history_metrics);
+        text
     }
+}
+
+/// Metrics that come from the run history: budgets and the trigger dead-letter queue.
+fn history_metrics() -> String {
+    let mut out = String::new();
+    if let Some(Ok(budgets)) = crate::runstore::with_current(|store| store.list_budgets()) {
+        if !budgets.is_empty() {
+            out.push_str("# HELP loors_budget_spent_ratio Estimated spend as a fraction of the budget limit.\n# TYPE loors_budget_spent_ratio gauge\n");
+            for b in &budgets {
+                let ratio = b.spent_microusd as f64 / b.limit_microusd.max(1) as f64;
+                let scope = b.scope.replace(['\\', '"', '\n'], "_");
+                out.push_str(&format!("loors_budget_spent_ratio{{scope=\"{scope}\",period=\"{}\"}} {ratio:.4}\n", b.period));
+            }
+        }
+    }
+    if let Some(Ok(counts)) = crate::runstore::with_current(|store| store.trigger_event_counts()) {
+        if !counts.is_empty() {
+            out.push_str("# HELP loors_trigger_events Stored trigger events by status (dead = dead-letter queue).\n# TYPE loors_trigger_events gauge\n");
+            for (status, n) in counts {
+                out.push_str(&format!("loors_trigger_events{{status=\"{status}\"}} {n}\n"));
+            }
+        }
+    }
+    out
 }
 
 static AUDIT_LOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1767,7 +1794,7 @@ impl RpcAccess {
         // Approvers (and anything above them) may review and decide pending Human Gates,
         // and read the run history (it holds node outputs, so read-only metrics tokens cannot).
         if self.rank() >= Self::Approver.rank()
-            && matches!(cmd, "list_pending_gates" | "resolve_human_gate" | "list_runs" | "get_run" | "get_run_events" | "list_trigger_events")
+            && matches!(cmd, "list_pending_gates" | "resolve_human_gate" | "list_runs" | "get_run" | "get_run_events" | "list_trigger_events" | "get_run_usage" | "get_usage_summary" | "list_budgets")
         {
             return true;
         }
@@ -2399,6 +2426,41 @@ pub async fn dispatch_rpc_as(
                     .map_err(|e| format!("Invalid shell isolation mode: {e}"))?;
             crate::tools::commands::save_shell_isolation(mode)?;
             Ok(json!(null))
+        }
+        "get_run_usage" => {
+            let run_id = get_str(&args, &["runId", "run_id"]);
+            crate::runstore::with_current(|store| store.run_usage(&run_id))
+                .ok_or_else(|| "Run history is disabled (LOORS_RUN_STORE=off).".to_string())?
+        }
+        "get_usage_summary" => {
+            let since = args.get("sinceMs").and_then(Value::as_u64).unwrap_or(0);
+            let until = args.get("untilMs").and_then(Value::as_u64).unwrap_or(u64::MAX);
+            let group = get_str(&args, &["groupBy", "group_by"]);
+            crate::runstore::with_current(|store| store.usage_summary(since, until, &group))
+                .ok_or_else(|| "Run history is disabled (LOORS_RUN_STORE=off).".to_string())?
+                .map(|rows| json!(rows))
+        }
+        "list_budgets" => crate::runstore::with_current(|store| store.list_budgets())
+            .ok_or_else(|| "Run history is disabled (LOORS_RUN_STORE=off).".to_string())?
+            .map(|rows| json!(rows)),
+        "set_budget" => {
+            let scope = get_str(&args, &["scope"]);
+            let period = get_str(&args, &["period"]);
+            let limit_usd = args.get("limitUsd").and_then(Value::as_f64).unwrap_or(0.0);
+            if !limit_usd.is_finite() || limit_usd <= 0.0 {
+                return Err("limitUsd must be a number greater than 0".into());
+            }
+            let alert_pct = args.get("alertPct").and_then(Value::as_u64).unwrap_or(80).min(100) as u32;
+            let limit_microusd = (limit_usd * 1_000_000.0).round() as u64;
+            let id = crate::runstore::with_current(|store| store.set_budget(&scope, &period, limit_microusd, alert_pct))
+                .ok_or_else(|| "Run history is disabled (LOORS_RUN_STORE=off).".to_string())??;
+            Ok(json!({ "id": id }))
+        }
+        "delete_budget" => {
+            let id = args.get("id").and_then(Value::as_i64).ok_or("delete_budget needs a numeric id")?;
+            let removed = crate::runstore::with_current(|store| store.delete_budget(id))
+                .ok_or_else(|| "Run history is disabled (LOORS_RUN_STORE=off).".to_string())??;
+            if removed { Ok(json!({ "id": id })) } else { Err("No such budget.".into()) }
         }
         "list_trigger_events" => {
             let num = |key: &str, default: u64| args.get(key).and_then(Value::as_u64).unwrap_or(default) as usize;
