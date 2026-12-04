@@ -1,5 +1,6 @@
 pub mod approval_links;
 pub mod artifacts;
+pub mod data_rules;
 mod delivery;
 pub mod executor;
 pub mod gate_audit;

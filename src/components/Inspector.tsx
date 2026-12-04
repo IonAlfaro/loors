@@ -4338,6 +4338,16 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 }
               />
             </label>
+            <label className="field">
+              <span>{L("Value checks (JSON array)", "Comprobaciones de valores (array JSON)")}</span>
+              <textarea
+                rows={5}
+                placeholder={'[{"field":"supplier.nif","check":"spanish_id"},{"check":"sum","fields":["base","iva"],"equals":"total"}]'}
+                value={String(cfg.rules ?? "")}
+                onChange={(e) => updateNodeConfig(node.id, { rules: e.target.value })}
+              />
+              <small>{L("Checks: required, spanish_id, nif, nie, cif, iban, luhn, date, number, range, regex, enum, email, sum. A failed check takes the invalid port; {{judge_reason}} lists what failed.", "Comprobaciones: required, spanish_id, nif, nie, cif, iban, luhn, date, number, range, regex, enum, email, sum. Si falla alguna, sale por «invalid» y {{judge_reason}} dice cuál.")}</small>
+            </label>
           </>
         )}
 
