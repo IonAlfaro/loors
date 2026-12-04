@@ -229,6 +229,38 @@ pub(super) fn run_llm_budget_remaining() -> Option<u64> {
         .flatten()
 }
 
+/// SHA-256 of the graph's canonical JSON. Identifies the exact workflow a run started with.
+pub(super) fn graph_fingerprint(graph: &WorkflowGraph) -> Result<[u8; 32], String> {
+    use sha2::{Digest, Sha256};
+    let value = serde_json::to_value(graph).map_err(|_| "Cannot fingerprint workflow".to_string())?;
+    Ok(Sha256::digest(serde_json::to_vec(&value).map_err(|_| "Cannot fingerprint workflow".to_string())?).into())
+}
+
+/// Hands the run's state to the history store so the run can be resumed from this point.
+/// Does nothing unless the store is active (see `runstore`).
+fn write_checkpoint(
+    run_id: &str,
+    graph_hash: &str,
+    ctx: &ExecutionContext,
+    next_node: Option<&str>,
+    steps: u32,
+    started: tokio::time::Instant,
+) {
+    let checkpoint = super::types::RunCheckpointRef {
+        schema_version: super::types::CHECKPOINT_SCHEMA_VERSION,
+        run_id,
+        graph_hash,
+        next_node,
+        steps,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        llm_budget_remaining: run_llm_budget_remaining(),
+        ctx,
+    };
+    if let Ok(json) = checkpoint.to_json() {
+        crate::runstore::record_checkpoint(run_id, steps, next_node, json);
+    }
+}
+
 fn reserve_llm_call(ctx: &mut ExecutionContext) -> Result<(), NodeStepOutcome> {
     if ctx.max_llm_calls > 0 && ctx.llm_call_count >= ctx.max_llm_calls {
         return Err(NodeStepOutcome::Finish(
@@ -306,11 +338,7 @@ impl EngineManager {
         if start_node_id.as_deref().is_some_and(|id| !id.trim().is_empty() && !nodes.contains_key(id.trim())) {
             return Err("Requested start node does not exist".into());
         }
-        let fingerprint: [u8; 32] = {
-            use sha2::{Digest, Sha256};
-            let value = serde_json::to_value(&graph).map_err(|_| "Cannot fingerprint workflow")?;
-            Sha256::digest(serde_json::to_vec(&value).map_err(|_| "Cannot fingerprint workflow")?).into()
-        };
+        let fingerprint = graph_fingerprint(&graph)?;
         let resume_slot = Arc::new(Mutex::new(None));
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let gate_slot: GateSlot = Arc::new(Mutex::new(None));
@@ -639,6 +667,21 @@ fn execute_graph_with_depth(
     let mut current_id: Option<String> = Some(start.id.clone());
     let mut safety_steps: u32 = 0;
 
+    // Only top-level runs are checkpointed: a sub-harness or a worker re-runs with its parent.
+    let checkpoint_hash: Option<String> = if depth == 0 && crate::runstore::enabled() {
+        match (graph_fingerprint(&graph), serde_json::to_string(&graph)) {
+            (Ok(hash), Ok(json)) => {
+                let hash = hex::encode(hash);
+                crate::runstore::record_graph(&run_id, &hash, json);
+                write_checkpoint(&run_id, &hash, &ctx, Some(&start.id), 0, run_started);
+                Some(hash)
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+
     while let Some(node_id) = current_id {
         if cancel.load(Ordering::SeqCst) {
             emit(EngineEvent::RunFinished {
@@ -795,6 +838,9 @@ fn execute_graph_with_depth(
                     }
                 }
                 current_id = find_next_node(&graph.edges, &node.id, &out_port);
+                if let Some(hash) = &checkpoint_hash {
+                    write_checkpoint(&run_id, hash, &ctx, current_id.as_deref(), safety_steps, run_started);
+                }
             }
             NodeStepOutcome::Finish(outcome, summary) => {
                 let node_status = match outcome {
@@ -6202,6 +6248,90 @@ mod tests {
         assert_eq!(left, Some(3));
         let unlimited = Arc::new(RunLlmBudget { limit: 0, remaining: Mutex::new(0) });
         assert_eq!(RUN_LLM_BUDGET.scope(unlimited, async { run_llm_budget_remaining() }).await, None);
+    }
+
+    fn checkpoint_graph(ws: &std::path::Path, tail: Value) -> WorkflowGraph {
+        let mut graph = json!({
+            "name": "Checkpointed",
+            "nodes": [
+                {"id":"input","data":{"kind":"task_input","title":"Input","config":{
+                    "workspace":ws,"prompt":"batch","maxLlmCalls":7
+                }}},
+                tail
+            ],
+            "edges":[{"id":"e1","source":"input","sourceHandle":"exec","target":"next"}]
+        });
+        graph["nodes"][1]["id"] = json!("next");
+        serde_json::from_value(graph).unwrap()
+    }
+
+    async fn run_with_store(store: &Arc<crate::runstore::RunStore>, run_id: &str, graph: WorkflowGraph) -> RunOutcomeKind {
+        let emitter: EventEmitter = Arc::new(|event| crate::runstore::record_event(&event));
+        let outcome = crate::runstore::with_store(
+            store.clone(),
+            execute_graph(
+                run_id.into(), graph, RuntimeBackendKind::Cpu, LlamaCppManager::new(),
+                Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(false)), emitter,
+            ),
+        )
+        .await;
+        store.flush();
+        outcome
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_that_stops_keeps_a_checkpoint_pointing_at_the_node_that_stopped_it() {
+        let db = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::runstore::RunStore::open(&db.path().join("loors.db")).unwrap());
+        // The gate expires, which ends the run as cancelled while it waits at `next`.
+        let graph = checkpoint_graph(ws.path(), json!({"data":{"kind":"human_gate","title":"Review","config":{
+            "message":"ok?","previewTemplate":"x","timeoutMinutes":1
+        }}}));
+        let hash = hex::encode(graph_fingerprint(&graph).unwrap());
+
+        let outcome = run_with_store(&store, "run-stopped", graph.clone()).await;
+        assert!(matches!(outcome, RunOutcomeKind::Cancelled), "{outcome:?}");
+
+        let cp = store.latest_checkpoint("run-stopped").unwrap().expect("a stopped run keeps its checkpoint");
+        assert_eq!(cp.next_node.as_deref(), Some("next"), "resume at the node that was about to run");
+        assert_eq!(cp.steps, 1, "the task_input node had completed");
+        assert_eq!(cp.graph_hash, hash);
+        assert_eq!(cp.llm_budget_remaining, Some(7));
+        assert_eq!(cp.ctx.max_llm_calls, 7);
+        assert!(!cp.ctx.workspace.is_empty());
+
+        let (stored_hash, stored_graph) = store.run_graph("run-stopped").unwrap().unwrap();
+        assert_eq!(stored_hash, hash);
+        let stored: WorkflowGraph = serde_json::from_str(&stored_graph).unwrap();
+        assert_eq!(hex::encode(graph_fingerprint(&stored).unwrap()), hash, "the stored graph is the one that ran");
+    }
+
+    #[tokio::test]
+    async fn a_completed_run_leaves_no_checkpoint_but_keeps_its_graph() {
+        let db = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::runstore::RunStore::open(&db.path().join("loors.db")).unwrap());
+        let graph = checkpoint_graph(ws.path(), json!({"data":{"kind":"output","title":"Done","config":{"label":"ok"}}}));
+
+        let outcome = run_with_store(&store, "run-done", graph).await;
+        assert!(matches!(outcome, RunOutcomeKind::Completed), "{outcome:?}");
+        assert!(store.latest_checkpoint("run-done").unwrap().is_none());
+        assert!(store.run_graph("run-done").unwrap().is_some());
+        assert_eq!(store.get_run("run-done").unwrap().unwrap().status, "completed");
+    }
+
+    #[tokio::test]
+    async fn without_a_store_the_engine_writes_nothing_and_still_runs() {
+        let ws = tempfile::tempdir().unwrap();
+        let graph = checkpoint_graph(ws.path(), json!({"data":{"kind":"output","title":"Done","config":{"label":"ok"}}}));
+        let emitter: EventEmitter = Arc::new(|_| {});
+        let outcome = execute_graph(
+            "run-nostore".into(), graph, RuntimeBackendKind::Cpu, LlamaCppManager::new(),
+            Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(false)), emitter,
+        )
+        .await;
+        assert!(matches!(outcome, RunOutcomeKind::Completed), "{outcome:?}");
     }
 
     #[test]

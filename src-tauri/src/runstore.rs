@@ -13,6 +13,7 @@
 //! - `LOORS_RUN_RETENTION_DAYS` (default 30, `0` keeps everything) prunes old runs at startup.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
@@ -23,9 +24,11 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::engine::types::EngineEvent;
+use crate::engine::types::{EngineEvent, RunCheckpoint};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
+/// A checkpoint larger than this is skipped (the run keeps going, it just cannot resume from it).
+const MAX_CHECKPOINT_BYTES: usize = 64 * 1024 * 1024;
 const QUEUE_CAPACITY: usize = 8192;
 const BATCH_MAX: usize = 256;
 /// Longest string kept in a single event field.
@@ -40,6 +43,10 @@ static DROPPED_EVENTS: AtomicU64 = AtomicU64::new(0);
 
 enum Msg {
     Event(StoredEvent),
+    /// The exact graph a run started with (needed to resume it later).
+    Graph { run_id: String, hash: String, json: String },
+    /// A checkpoint is waiting in the shared `pending` map.
+    Wake,
     /// Replies once everything queued before it has been committed (tests, shutdown).
     Barrier(mpsc::Sender<()>),
 }
@@ -69,6 +76,16 @@ pub struct RunRow {
 pub struct RunStore {
     tx: SyncSender<Msg>,
     path: PathBuf,
+    /// Latest checkpoint per run, not yet on disk. A newer checkpoint replaces an older one
+    /// that has not been written, so slow disks never build up a backlog of large snapshots.
+    pending: Arc<Mutex<HashMap<String, PendingCheckpoint>>>,
+}
+
+#[derive(Debug)]
+struct PendingCheckpoint {
+    step: u32,
+    next_node: Option<String>,
+    payload: String,
 }
 
 fn now_ms() -> u64 {
@@ -95,11 +112,48 @@ pub fn global() -> Option<&'static RunStore> {
         .as_ref()
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    static STORE_OVERRIDE: Arc<RunStore>;
+}
+
+/// Runs `fut` with `store` as the history target instead of the process-wide one (tests only).
+#[cfg(test)]
+pub(crate) async fn with_store<F: std::future::Future>(store: Arc<RunStore>, fut: F) -> F::Output {
+    STORE_OVERRIDE.scope(store, fut).await
+}
+
+fn with_current<R>(f: impl FnOnce(&RunStore) -> R) -> Option<R> {
+    #[cfg(test)]
+    {
+        let mut f = Some(f);
+        if let Ok(result) = STORE_OVERRIDE.try_with(|store| (f.take().expect("called once"))(store)) {
+            return Some(result);
+        }
+        return global().map(f.take().expect("not consumed by the override"));
+    }
+    #[cfg(not(test))]
+    global().map(f)
+}
+
+/// Whether run history (and therefore checkpointing) is active.
+pub fn enabled() -> bool {
+    with_current(|_| ()).is_some()
+}
+
 /// Mirrors one engine event into the history. Cheap and non-blocking; a no-op when disabled.
 pub fn record_event(ev: &EngineEvent) {
-    if let Some(store) = global() {
-        store.record(ev);
-    }
+    with_current(|store| store.record(ev));
+}
+
+/// Stores the graph a run started with, so it can be resumed against exactly that graph.
+pub fn record_graph(run_id: &str, hash: &str, json: String) {
+    with_current(|store| store.record_graph(run_id, hash, json));
+}
+
+/// Stores the latest checkpoint of a run (see [`RunStore::record_checkpoint`]).
+pub fn record_checkpoint(run_id: &str, step: u32, next_node: Option<&str>, payload: String) {
+    with_current(|store| store.record_checkpoint(run_id, step, next_node, payload));
 }
 
 /// Number of events dropped because the writer queue was full.
@@ -127,11 +181,13 @@ impl RunStore {
         prune(&conn, retention_days);
 
         let (tx, rx) = mpsc::sync_channel::<Msg>(QUEUE_CAPACITY);
+        let pending: Arc<Mutex<HashMap<String, PendingCheckpoint>>> = Arc::default();
+        let writer_pending = pending.clone();
         std::thread::Builder::new()
             .name("loors-run-store".into())
-            .spawn(move || writer_loop(conn, rx))
+            .spawn(move || writer_loop(conn, rx, writer_pending))
             .map_err(|e| format!("Could not start the run history writer: {e}"))?;
-        Ok(Self { tx, path: path.to_path_buf() })
+        Ok(Self { tx, path: path.to_path_buf(), pending })
     }
 
     pub fn record(&self, ev: &EngineEvent) {
@@ -142,6 +198,45 @@ impl RunStore {
                 DROPPED_EVENTS.fetch_add(1, Ordering::Relaxed);
             }
         }
+    }
+
+    pub fn record_graph(&self, run_id: &str, hash: &str, json: String) {
+        let msg = Msg::Graph { run_id: run_id.to_string(), hash: hash.to_string(), json };
+        if self.tx.try_send(msg).is_err() {
+            DROPPED_EVENTS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Keeps `payload` (a serialized `RunCheckpoint`) as the latest checkpoint of the run.
+    /// It replaces any checkpoint of that run that has not been written yet.
+    pub fn record_checkpoint(&self, run_id: &str, step: u32, next_node: Option<&str>, payload: String) {
+        if payload.len() > MAX_CHECKPOINT_BYTES {
+            DROPPED_EVENTS.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.insert(run_id.to_string(), PendingCheckpoint { step, next_node: next_node.map(str::to_string), payload });
+        }
+        // If the queue is full the writer is busy and drains `pending` after its batch anyway.
+        let _ = self.tx.try_send(Msg::Wake);
+    }
+
+    /// The latest stored checkpoint of a run, if it has one.
+    pub fn latest_checkpoint(&self, run_id: &str) -> Result<Option<RunCheckpoint>, String> {
+        let conn = open_ro(&self.path)?;
+        let payload: Option<String> = conn
+            .query_row("SELECT payload FROM checkpoints WHERE run_id = ?1", params![run_id], |r| r.get(0))
+            .optional()
+            .map_err(db_err)?;
+        payload.map(|text| RunCheckpoint::from_json(&text)).transpose()
+    }
+
+    /// The graph a run started with: `(sha256 hex, graph JSON)`.
+    pub fn run_graph(&self, run_id: &str) -> Result<Option<(String, String)>, String> {
+        let conn = open_ro(&self.path)?;
+        conn.query_row("SELECT graph_hash, graph FROM run_graphs WHERE run_id = ?1", params![run_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(db_err)
     }
 
     /// Blocks until everything queued so far is on disk.
@@ -279,6 +374,26 @@ fn migrate(conn: &Connection) -> Result<(), String> {
         )
         .map_err(db_err)?;
     }
+    if version < 2 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE run_graphs (
+                 run_id TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE,
+                 graph_hash TEXT NOT NULL,
+                 graph TEXT NOT NULL
+             );
+             CREATE TABLE checkpoints (
+                 run_id TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE,
+                 step INTEGER NOT NULL,
+                 next_node TEXT,
+                 created_ms INTEGER NOT NULL,
+                 payload TEXT NOT NULL
+             );
+             PRAGMA user_version = 2;
+             COMMIT;",
+        )
+        .map_err(db_err)?;
+    }
     Ok(())
 }
 
@@ -348,7 +463,7 @@ struct RunCounters {
     next_seq: u64,
 }
 
-fn writer_loop(mut conn: Connection, rx: Receiver<Msg>) {
+fn writer_loop(mut conn: Connection, rx: Receiver<Msg>, pending: Arc<Mutex<HashMap<String, PendingCheckpoint>>>) {
     let mut counters: HashMap<String, RunCounters> = HashMap::new();
     let pid = std::process::id() as i64;
     while let Ok(first) = rx.recv() {
@@ -363,10 +478,18 @@ fn writer_loop(mut conn: Connection, rx: Receiver<Msg>) {
         if let Ok(tx) = conn.transaction() {
             for msg in batch {
                 match msg {
-                    Msg::Event(event) => write_event(&tx, &mut counters, pid, event),
+                    Msg::Event(event) => write_event(&tx, &mut counters, &pending, pid, event),
+                    Msg::Graph { run_id, hash, json } => {
+                        let _ = tx.execute(
+                            "INSERT OR REPLACE INTO run_graphs (run_id, graph_hash, graph) VALUES (?1, ?2, ?3)",
+                            params![run_id, hash, json],
+                        );
+                    }
+                    Msg::Wake => {}
                     Msg::Barrier(done) => barriers.push(done),
                 }
             }
+            flush_pending(&tx, &pending, None);
             let _ = tx.commit();
         }
         for done in barriers {
@@ -375,7 +498,28 @@ fn writer_loop(mut conn: Connection, rx: Receiver<Msg>) {
     }
 }
 
-fn write_event(tx: &rusqlite::Transaction, counters: &mut HashMap<String, RunCounters>, pid: i64, event: StoredEvent) {
+/// Writes the waiting checkpoints (all of them, or just `only`). A checkpoint whose run row is
+/// not on disk yet stays pending and is retried on the next batch.
+fn flush_pending(tx: &rusqlite::Transaction, pending: &Mutex<HashMap<String, PendingCheckpoint>>, only: Option<&str>) {
+    let Ok(mut map) = pending.lock() else { return };
+    let ids: Vec<String> = match only {
+        Some(id) => map.keys().filter(|k| k.as_str() == id).cloned().collect(),
+        None => map.keys().cloned().collect(),
+    };
+    for id in ids {
+        let Some(cp) = map.get(&id) else { continue };
+        let written = tx.execute(
+            "INSERT OR REPLACE INTO checkpoints (run_id, step, next_node, created_ms, payload)
+             SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM runs WHERE run_id = ?1)",
+            params![id, cp.step as i64, cp.next_node, now_ms() as i64, cp.payload],
+        );
+        if matches!(written, Ok(n) if n > 0) {
+            map.remove(&id);
+        }
+    }
+}
+
+fn write_event(tx: &rusqlite::Transaction, counters: &mut HashMap<String, RunCounters>, pending: &Mutex<HashMap<String, PendingCheckpoint>>, pid: i64, event: StoredEvent) {
     let StoredEvent { run_id, ts_ms, kind, node_id, payload } = event;
     if kind == "run_started" {
         let name = payload.get("workflow_name").and_then(Value::as_str).unwrap_or("").to_string();
@@ -428,6 +572,15 @@ fn write_event(tx: &rusqlite::Transaction, counters: &mut HashMap<String, RunCou
                 params![run_id, outcome, ts_ms as i64, summary, iterations],
             );
             counters.remove(&run_id);
+            // A run that did not complete keeps its last checkpoint (it is where it can be resumed
+            // from); a completed one has nothing left to resume.
+            flush_pending(tx, pending, Some(&run_id));
+            if let Ok(mut map) = pending.lock() {
+                map.remove(&run_id);
+            }
+            if outcome == "completed" {
+                let _ = tx.execute("DELETE FROM checkpoints WHERE run_id = ?1", params![run_id]);
+            }
         }
         _ => {}
     }
@@ -570,6 +723,98 @@ mod tests {
         assert_eq!(ids, ["old-active"]);
         let events: i64 = conn.query_row("SELECT COUNT(*) FROM run_events", [], |r| r.get(0)).unwrap();
         assert_eq!(events, 1, "events of pruned runs go with them");
+    }
+
+    fn checkpoint_json(run_id: &str, step: u32, next: &str) -> String {
+        RunCheckpoint {
+            schema_version: crate::engine::types::CHECKPOINT_SCHEMA_VERSION,
+            run_id: run_id.into(),
+            graph_hash: "h".into(),
+            next_node: Some(next.into()),
+            steps: step,
+            elapsed_ms: 10,
+            llm_budget_remaining: None,
+            ctx: Default::default(),
+        }
+        .to_json()
+        .unwrap()
+    }
+
+    #[test]
+    fn a_failed_run_keeps_its_latest_checkpoint_and_a_completed_one_drops_it() {
+        let (_dir, store) = store();
+        for (id, outcome) in [("bad", RunOutcomeKind::Failed), ("good", RunOutcomeKind::Completed)] {
+            store.record(&started(id));
+            store.record_graph(id, "hash", "{\"nodes\":[]}".into());
+            store.record_checkpoint(id, 1, Some("a"), checkpoint_json(id, 1, "a"));
+            store.record_checkpoint(id, 2, Some("b"), checkpoint_json(id, 2, "b"));
+            store.record(&finished(id, outcome));
+        }
+        store.flush();
+        let kept = store.latest_checkpoint("bad").unwrap().unwrap();
+        assert_eq!((kept.steps, kept.next_node.as_deref()), (2, Some("b")), "resume from the node that failed");
+        assert!(store.latest_checkpoint("good").unwrap().is_none());
+        assert_eq!(store.run_graph("bad").unwrap().unwrap().0, "hash");
+    }
+
+    #[test]
+    fn a_newer_checkpoint_replaces_the_previous_one() {
+        let (_dir, store) = store();
+        store.record(&started("run-c"));
+        store.flush();
+        store.record_checkpoint("run-c", 1, Some("a"), checkpoint_json("run-c", 1, "a"));
+        store.flush();
+        assert_eq!(store.latest_checkpoint("run-c").unwrap().unwrap().steps, 1);
+        store.record_checkpoint("run-c", 5, Some("e"), checkpoint_json("run-c", 5, "e"));
+        store.flush();
+        let cp = store.latest_checkpoint("run-c").unwrap().unwrap();
+        assert_eq!((cp.steps, cp.next_node.as_deref()), (5, Some("e")));
+    }
+
+    #[test]
+    fn a_checkpoint_that_arrives_before_its_run_row_is_written_later() {
+        let (_dir, store) = store();
+        // The pending map is filled directly, as when the writer lags behind the engine.
+        store.pending.lock().unwrap().insert(
+            "late".into(),
+            PendingCheckpoint { step: 3, next_node: Some("n".into()), payload: checkpoint_json("late", 3, "n") },
+        );
+        store.flush();
+        assert!(store.latest_checkpoint("late").unwrap().is_none());
+        store.record(&started("late"));
+        store.flush();
+        assert_eq!(store.latest_checkpoint("late").unwrap().unwrap().steps, 3);
+    }
+
+    #[test]
+    fn oversized_checkpoints_are_skipped_without_failing() {
+        let (_dir, store) = store();
+        store.record(&started("run-big"));
+        store.record_checkpoint("run-big", 1, None, "x".repeat(MAX_CHECKPOINT_BYTES + 1));
+        store.flush();
+        assert!(store.latest_checkpoint("run-big").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_v1_database_is_upgraded_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("loors.db");
+        {
+            let conn = open_rw(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE runs (run_id TEXT PRIMARY KEY, workflow_name TEXT NOT NULL, status TEXT NOT NULL, started_at_ms INTEGER NOT NULL, finished_at_ms INTEGER, summary TEXT NOT NULL DEFAULT '', total_iterations INTEGER NOT NULL DEFAULT 0, owner_pid INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE run_events (run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE, seq INTEGER NOT NULL, ts_ms INTEGER NOT NULL, kind TEXT NOT NULL, node_id TEXT, payload TEXT NOT NULL, PRIMARY KEY (run_id, seq)) WITHOUT ROWID;
+                 INSERT INTO runs (run_id, workflow_name, status, started_at_ms, finished_at_ms) VALUES ('old', 'W', 'completed', strftime('%s','now') * 1000, strftime('%s','now') * 1000);
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+        let store = RunStore::open(&path).unwrap();
+        assert_eq!(store.get_run("old").unwrap().unwrap().status, "completed");
+        store.record(&started("new"));
+        store.record_checkpoint("new", 1, None, checkpoint_json("new", 1, "a"));
+        store.flush();
+        assert!(store.latest_checkpoint("new").unwrap().is_some());
     }
 
     #[test]
