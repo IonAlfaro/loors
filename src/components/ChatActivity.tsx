@@ -1,6 +1,5 @@
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
-import "highlight.js/styles/github-dark.css";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -313,13 +312,13 @@ export function ToolCallGroup({
           {groupOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
         </span>
         {running > 0 ? (
-          <RefreshCw size={11} className="spin" />
+          <RefreshCw size={12} className="spin" />
         ) : failed > 0 ? (
-          <AlertCircle size={11} />
+          <AlertCircle size={12} />
         ) : pending ? (
-          <Clock size={11} />
+          <Clock size={12} />
         ) : (
-          <Check size={11} />
+          <Check size={12} />
         )}
         <span className="codex-tool-group-title">
           {running > 0 ? (isEs ? "Trabajando" : "Working") : isEs ? "Actividad" : "Activity"}
@@ -363,7 +362,7 @@ export function ToolCallGroup({
           className="codex-tool-group-more is-collapse"
           onClick={() => setGroupOpen(false)}
         >
-          <ChevronUp size={11} />
+          <ChevronUp size={12} />
           <span>
             {isEs
               ? `Contraer a las ${GROUP_VISIBLE_TAIL} últimas`
@@ -404,7 +403,7 @@ export function ThinkingDisclosure({
     <div className={`codex-think ${isStreaming ? "is-live" : ""}`}>
       <button type="button" className="codex-think-head" aria-expanded={open} onClick={onToggle}>
         <span className="codex-think-chevron">
-          {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </span>
         {isStreaming && <span className="codex-think-dot" />}
         <span className="codex-think-label">
@@ -517,7 +516,7 @@ export function ToolActivityRow({
       >
         <span className="codex-tool-status" title={call.exitCode == null ? statusLabel : `${statusLabel} · exit ${call.exitCode}`} aria-label={statusLabel}>
           {isRunning ? (
-            <RefreshCw size={11} className="spin" />
+            <RefreshCw size={12} className="spin" />
           ) : isPending || call.status === "timeout" ? (
             <Clock size={12} />
           ) : isError ? (
@@ -562,7 +561,7 @@ export function ToolActivityRow({
                 }
               }}
             >
-              <Download size={11} />
+              <Download size={12} />
               <span>{locale === "es" ? "Descargar" : "Download"}</span>
             </button>
           )}
@@ -575,7 +574,7 @@ export function ToolActivityRow({
                 onUndo();
               }}
             >
-              <Undo2 size={11} />
+              <Undo2 size={12} />
               <span>{locale === "es" ? "Deshacer" : "Undo"}</span>
             </button>
           )}
@@ -659,7 +658,7 @@ export function ToolActivityRow({
                       color: "var(--text-secondary)",
                     }}
                   >
-                    {err && <div style={{ color: "var(--danger)" }}>{err}</div>}
+                    {err && <div className="u-danger">{err}</div>}
                     {url && (
                       <div className="truncate-text">
                         <strong style={{ color: "var(--text-primary)" }}>URL:</strong> {url}
@@ -700,7 +699,7 @@ export function MessageQueueTray({
     <div className="composer-queue-tray">
       <div className="composer-queue-head">
         <span className="composer-queue-title">
-          <Clock size={11} />
+          <Clock size={12} />
           <span>
             {locale === "es"
               ? `En cola (${items.length})`
@@ -723,7 +722,7 @@ export function MessageQueueTray({
             <span className="composer-queue-idx">{idx + 1}</span>
             {item.attachments && item.attachments.length > 0 && (
               <span className="composer-queue-clip" title={locale === "es" ? `${item.attachments.length} archivo(s) adjunto(s)` : `${item.attachments.length} attached file(s)}`}>
-                <Paperclip size={11} />
+                <Paperclip size={12} />
               </span>
             )}
             <span className="composer-queue-text truncate-text" title={item.text}>
@@ -738,7 +737,7 @@ export function MessageQueueTray({
               title={locale === "es" ? "Quitar de la cola" : "Remove from queue"}
               onClick={() => onRemove(item.id)}
             >
-              <X size={11} />
+              <X size={12} />
             </button>
           </div>
         ))}
@@ -787,7 +786,7 @@ function CodeBlock({ lang, code, highlighted }: { lang: string; code: string; hi
     <div className="md-code-wrap">
       <div className="md-code-head">
         <span className="md-code-lang">{lang || "code"}</span>
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <div className="u-row-6 u-items-center">
         <button type="button" className="md-code-copy" aria-pressed={wrap} onClick={() => setWrap((v) => !v)}>
           {locale === "es" ? "Ajustar líneas" : "Wrap lines"}
         </button>
@@ -802,7 +801,7 @@ function CodeBlock({ lang, code, highlighted }: { lang: string; code: string; hi
             } catch { setCopied(false); }
           }}
         >
-          {copied ? <Check size={11} /> : <Copy size={11} />}
+          {copied ? <Check size={12} /> : <Copy size={12} />}
           <span>{copied ? (locale === "es" ? "Copiado" : "Copied") : (locale === "es" ? "Copiar" : "Copy")}</span>
         </button>
         </div>
@@ -970,7 +969,7 @@ export function ReasoningEffortSelect({
       >
         <Brain size={12} />
         <span>{showLabel ? `${locale === "es" ? "Razonamiento" : "Reasoning"} · ${current.short}` : current.short}</span>
-        <ChevronUp size={11} className="effort-pill-chev" />
+        <ChevronUp size={12} className="effort-pill-chev" />
       </button>
 
       {open && (
@@ -993,7 +992,7 @@ export function ReasoningEffortSelect({
                   <span className="effort-pop-item-label">{opt.label}</span>
                   <span className="effort-pop-item-desc">{opt.desc}</span>
                 </div>
-                {active && <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />}
+                {active && <Check size={12} className="u-accent-fg u-shrink-0" />}
               </button>
             );
           })}
@@ -1095,7 +1094,7 @@ export function WorkspaceFileTree({
               {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
             </span>
             <span className="vsc-tree-folder-icon">
-              {isOpen ? <FolderOpen size={13} /> : <Folder size={13} />}
+              {isOpen ? <FolderOpen size={14} /> : <Folder size={14} />}
             </span>
             <span className="vsc-tree-name truncate-text">{node.name}</span>
           </div>
@@ -1138,7 +1137,7 @@ export function WorkspaceFileTree({
             onTogglePin(node.path);
           }}
         >
-          <Pin size={11} />
+          <Pin size={12} />
         </button>
       </div>
     );

@@ -138,33 +138,33 @@ export function SettingsModal({
     {
       id: "general",
       label: locale === "es" ? "General e Idioma" : "General & Language",
-      icon: <Globe size={15} />,
+      icon: <Globe size={16} />,
     },
     {
       id: "models",
       label: t("models.title"),
-      icon: <Boxes size={15} />,
+      icon: <Boxes size={16} />,
     },
     {
       id: "cloud",
       label: t("models.tabCloud"),
-      icon: <Cloud size={15} />,
+      icon: <Cloud size={16} />,
     },
     {
       id: "mcp",
       label: locale === "es" ? "Servidores MCP" : "MCP Servers",
-      icon: <PlugZap size={15} />,
+      icon: <PlugZap size={16} />,
     },
     {
       id: "runtime",
       label: t("runtime.title"),
       menuLabel: locale === "es" ? "Runtime local" : "Local runtime",
-      icon: <Cpu size={15} />,
+      icon: <Cpu size={16} />,
     },
     {
       id: "updates",
       label: locale === "es" ? "Actualizaciones" : "Updates",
-      icon: <ArrowDownToLine size={15} />,
+      icon: <ArrowDownToLine size={16} />,
       badge: updateInfo?.updateAvailable ? `v${updateInfo.latestVersion}` : undefined,
     },
   ];
@@ -219,7 +219,7 @@ export function SettingsModal({
       >
         <header className="settings-window-head">
           <div className="settings-window-title">
-            <Settings size={19} aria-hidden="true" />
+            <Settings size={18} aria-hidden="true" />
             <h2>{settingsLabel}</h2>
           </div>
           <button type="button" className="icon-btn" aria-label={t("models.close")} onClick={onClose}>
@@ -253,7 +253,7 @@ export function SettingsModal({
                   onClick={() => setTab(item.id)}
                 >
                   <span className="settings-nav-icon">{item.icon}</span>
-                  <span className="truncate-text" style={{ flex: 1, textAlign: "left" }}>
+                  <span className="truncate-text settings-nav-label">
                     {item.menuLabel ?? item.label}
                   </span>
                   {item.badge && (
@@ -316,7 +316,7 @@ export function SettingsModal({
                 </div>
 
                 <div className="settings-group">
-                  <div className="settings-group-title">
+                  <div className="settings-group-title settings-section-label">
                     {locale === "es" ? "Guardado de arneses" : "Harness saving"}
                   </div>
                   <label className="settings-toggle-row">
@@ -345,7 +345,7 @@ export function SettingsModal({
                       {locale === "es" ? "Importar" : "Import"}
                     </button>
                   </div>
-                  <small style={{ display: "block", marginTop: 8, opacity: 0.75 }}>
+                  <small className="settings-pref-note">
                     {locale === "es"
                       ? "El historial guardado está cifrado con el llavero de este equipo. Exporta una copia para conservarlo o llevarlo a otro equipo; el archivo exportado no está cifrado, guárdalo en un lugar seguro. Las conversaciones importadas se añaden como nuevas y sin permisos concedidos."
                       : "Saved history is encrypted with this machine's keyring. Export a copy to keep it or move it to another machine; the exported file is not encrypted, so store it safely. Imported conversations are added as new ones without previously granted permissions."}
@@ -376,7 +376,7 @@ export function SettingsModal({
                         );
                       })}
                     </div>
-                    <small style={{ display: "block", marginTop: 8, opacity: 0.75 }}>
+                    <small className="settings-pref-note">
                       {shell.overridden
                         ? (locale === "es"
                           ? "Este modo lo fija la configuración del sistema (LOORS_SHELL_ISOLATION o aislamiento obligatorio)."

@@ -968,7 +968,7 @@ export function ModelTuningModal() {
             disabled={saving || !activePath}
             onClick={() => void handleDeleteModel()}
           >
-            <Trash2 size={13} />
+            <Trash2 size={14} />
             <span>{L("Delete model", "Eliminar modelo")}</span>
           </button>
 

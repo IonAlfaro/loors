@@ -1,7 +1,6 @@
 import { useMemo, useRef } from "react";
 import { ChevronRight, ChevronsUpDown, FileCode2, GitCompareArrows } from "lucide-react";
 import hljs from "highlight.js/lib/common";
-import "highlight.js/styles/github-dark.css";
 import "./AgentDiff.css";
 
 const EXTENSION_LANGUAGES: Record<string, string> = {
@@ -146,7 +145,7 @@ export function AgentDiff({ diff, locale, preview = false }: { diff: string; loc
                 <div key={rowIndex} className={`agent-diff-row agent-diff-row--${row.kind}`}>
                   {row.kind === "gap" ? (
                     <div className="agent-diff-gap">
-                      <ChevronsUpDown size={13} aria-hidden="true" />
+                      <ChevronsUpDown size={14} aria-hidden="true" />
                       <span>
                         {(row.count ?? 0).toLocaleString(spanish ? "es-ES" : "en-US")}{" "}
                         {spanish ? (row.count === 1 ? "línea sin modificar" : "líneas sin modificar") : (row.count === 1 ? "unmodified line" : "unmodified lines")}
@@ -180,8 +179,8 @@ export function AgentDiff({ diff, locale, preview = false }: { diff: string; loc
         return (
           <details className="agent-diff-file" key={`${file.path}:${index}`} open>
             <summary className="agent-diff-file-head" title={file.path}>
-              <ChevronRight className="agent-diff-chevron" size={13} aria-hidden="true" />
-              <FileCode2 size={15} aria-hidden="true" />
+              <ChevronRight className="agent-diff-chevron" size={14} aria-hidden="true" />
+              <FileCode2 size={16} aria-hidden="true" />
               <span className="agent-diff-path">
                 {separator >= 0 && <span>{file.path.slice(0, separator + 1)}</span>}
                 <strong>{file.path.slice(separator + 1)}</strong>

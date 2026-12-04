@@ -11,7 +11,7 @@ export function AgentModelPickerTrigger({ modelPath, cloudProviders, activeModel
 }) {
   return (<button
                       type="button"
-                      className="composer-model-btn"
+                      className={`composer-model-btn${modelPath ? "" : " is-empty"}`}
                       title={modelPath || chooseLabel}
                       aria-expanded={modelPickerOpen}
                       onClick={() => onToggle()}
@@ -24,7 +24,7 @@ export function AgentModelPickerTrigger({ modelPath, cloudProviders, activeModel
                           );
                           return (
                             <>
-                              <Cloud size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
+                              <Cloud size={12} className="u-accent-fg u-shrink-0" />
                               <span className="composer-model-title truncate-text">
                                 {parsed?.modelId ?? modelPath}
                               </span>
@@ -43,6 +43,6 @@ export function AgentModelPickerTrigger({ modelPath, cloudProviders, activeModel
                       ) : (
                         <span className="composer-model-title">{chooseLabel}</span>
                       )}
-                      <ChevronUp size={12} style={{ color: "var(--muted)", flexShrink: 0 }} />
+                      <ChevronUp size={12} className="u-muted u-shrink-0" />
                     </button>);
 }

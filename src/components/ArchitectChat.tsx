@@ -641,7 +641,7 @@ ${reference}`;
               title={locale === "es" ? "Limpiar conversación" : "Clear conversation"}
               onClick={() => setMessages((prev) => prev.filter((m) => m.tabId !== activeTabId))}
             >
-              <Trash2 size={13} />
+              <Trash2 size={14} />
             </button>
           )}
         </div>
@@ -672,19 +672,19 @@ ${reference}`;
             <div className="architect-quick">
               {[
                 {
-                  icon: <Wand2 size={15} />,
+                  icon: <Wand2 size={16} />,
                   label: L("Create a harness", "Crear un arnés"),
                   hint: L("From a goal, step by step", "A partir de un objetivo, paso a paso"),
                   prompt: t("architect.p2"),
                 },
                 {
-                  icon: <ListChecks size={15} />,
+                  icon: <ListChecks size={16} />,
                   label: L("Review this workflow", "Revisar este flujo"),
                   hint: L("Find gaps, loops and risks", "Detecta huecos, bucles y riesgos"),
                   prompt: t("architect.p4"),
                 },
                 {
-                  icon: <PencilLine size={15} />,
+                  icon: <PencilLine size={16} />,
                   label: L("Improve a node", "Mejorar un nodo"),
                   hint: L("Prompts, limits and wiring", "Prompts, límites y conexiones"),
                   prompt: L(
@@ -720,7 +720,7 @@ ${reference}`;
             <div key={m.id} className={`chat-bubble role-${m.role}`}>
               {m.role !== "user" && (
                 <div className="chat-role">
-                  <span className="architect-avatar" aria-hidden="true"><Sparkles size={11} /></span>
+                  <span className="architect-avatar" aria-hidden="true"><Sparkles size={12} /></span>
                   {L("Architect", "Arquitecto")}
                 </div>
               )}
@@ -773,7 +773,7 @@ ${reference}`;
               {m.patch && (
                 <div className="architect-patch-card">
                   <div className="architect-patch-head">
-                    <Wand2 size={13} aria-hidden="true" />
+                    <Wand2 size={14} aria-hidden="true" />
                     {L("Proposed changes", "Cambios propuestos")}
                   </div>
                   {m.patch.summary && (
@@ -863,7 +863,7 @@ ${reference}`;
                         title={locale === "es" ? "Deshacer este parche" : "Undo this patch"}
                         onClick={() => applyProposal(m, true)}
                       >
-                        <Undo2 size={13} />
+                        <Undo2 size={14} />
                         <span>{locale === "es" ? "Deshacer" : "Undo"}</span>
                       </button>
                     )}
@@ -882,7 +882,7 @@ ${reference}`;
               {m.workflow && (
                 <div className="architect-patch-card">
                   <div className="architect-patch-head">
-                    <Wand2 size={13} aria-hidden="true" />
+                    <Wand2 size={14} aria-hidden="true" />
                     {L("Proposed harness", "Arnés propuesto")}
                   </div>
                   <div className="architect-patch-summary">
@@ -907,7 +907,7 @@ ${reference}`;
                         title={locale === "es" ? "Restaurar arnés anterior" : "Restore previous harness"}
                         onClick={() => applyProposal(m, true)}
                       >
-                        <Undo2 size={13} />
+                        <Undo2 size={14} />
                         <span>{locale === "es" ? "Deshacer" : "Undo"}</span>
                       </button>
                     )}
@@ -929,7 +929,7 @@ ${reference}`;
         {sending && sendingTabId.current === activeTabId && (
           <div className="chat-bubble role-assistant">
             <div className="chat-role">
-              <span className="architect-avatar" aria-hidden="true"><Sparkles size={11} /></span>
+              <span className="architect-avatar" aria-hidden="true"><Sparkles size={12} /></span>
               {L("Architect", "Arquitecto")}
             </div>
             {streamThinking && (
@@ -979,7 +979,7 @@ ${reference}`;
 
         {error && (
           <div className="architect-error" role="alert">
-            <CircleAlert size={15} aria-hidden="true" />
+            <CircleAlert size={16} aria-hidden="true" />
             <span>{error}</span>
           </div>
         )}
@@ -1016,14 +1016,14 @@ ${reference}`;
                     setPendingAttachments((prev) => prev.filter((x) => x !== att))
                   }
                 >
-                  <X size={11} />
+                  <X size={12} />
                 </button>
               </span>
             );
           })}
           {stagingFiles && (
             <span className="attachment-chip">
-              <RefreshCw size={11} className="spin" />
+              <RefreshCw size={12} className="spin" />
               <span>{L("Processing…", "Procesando…")}</span>
             </span>
           )}
@@ -1063,7 +1063,7 @@ ${reference}`;
               aria-label={L("Attach files or images", "Adjuntar archivos o imágenes")}
               onClick={() => void handlePickFiles()}
             >
-              <Paperclip size={13} />
+              <Paperclip size={14} />
             </button>
             <button
               type="button"
@@ -1078,13 +1078,13 @@ ${reference}`;
             <div className="composer-model-wrap" ref={modelMenuRef} style={{ minWidth: 0 }}>
               <button
                 type="button"
-                className="effort-pill-btn"
+                className={`effort-pill-btn${activeModelPath ? "" : " is-empty"}`}
                 title={activeModelPath || L("Choose model", "Elegir modelo")}
                 onClick={() => setModelMenuOpen((v) => !v)}
                 style={{ maxWidth: 175 }}
               >
                 {activeModelPath.startsWith("cloud::") && (
-                  <Cloud size={11} style={{ color: "var(--info)", flexShrink: 0 }} />
+                  <Cloud size={12} className="u-info u-shrink-0" />
                 )}
                 <span className="truncate-text">
                   {activeModelPath
@@ -1093,7 +1093,7 @@ ${reference}`;
                       : (activeModelPath.split(/[\\/]/).pop() ?? activeModelPath).replace(/\.gguf$/i, "")
                     : t("agent.chooseModel")}
                 </span>
-                <ChevronUp size={11} style={{ color: "var(--subtle)", flexShrink: 0 }} />
+                <ChevronUp size={12} className="u-subtle u-shrink-0" />
               </button>
 
               {modelMenuOpen && (
@@ -1125,7 +1125,7 @@ ${reference}`;
                               <div className="effort-pop-item-text">
                                 <span className="effort-pop-item-label truncate-text">{mid}</span>
                               </div>
-                              {active && <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />}
+                              {active && <Check size={12} className="u-accent-fg u-shrink-0" />}
                             </button>
                           );
                         })}
@@ -1157,7 +1157,7 @@ ${reference}`;
                                 {(m.size_mb / 1024).toFixed(1)} GB
                               </span>
                             </div>
-                            {active && <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />}
+                            {active && <Check size={12} className="u-accent-fg u-shrink-0" />}
                           </button>
                         );
                       })}
@@ -1185,7 +1185,7 @@ ${reference}`;
                     }}
                   >
                     <div className="effort-pop-item-text">
-                      <span className="effort-pop-item-label" style={{ color: "var(--info)" }}>
+                      <span className="effort-pop-item-label u-info">
                         {L("Set up models or APIs…", "Configurar modelos o APIs…")}
                       </span>
                     </div>
@@ -1228,7 +1228,7 @@ ${reference}`;
                 disabled={!input.trim() && pendingAttachments.length === 0}
                 onClick={() => void sendPrompt(input)}
               >
-                <ArrowUp size={15} strokeWidth={2.3} />
+                <ArrowUp size={16} strokeWidth={2.3} />
               </button>
             )}
           </div>
