@@ -2,6 +2,7 @@
 
 mod agent_chat;
 mod architect;
+mod manual;
 mod custom_nodes;
 mod db;
 #[cfg(feature = "desktop")]

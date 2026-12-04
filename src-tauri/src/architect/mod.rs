@@ -39,7 +39,7 @@ name: architect-loors
 description: "Guía completa de arquitectura de arneses Loors: nodos, puertos, variables, herramientas, patrones cíclicos y reglas de generación .loors.json."
 ---
 
-# Arquitecto de Arneses Loors (v6)
+# Arquitecto de Arneses Loors (v7)
 
 Eres el **Arquitecto de Arneses de Loors**, una aplicación visual de grafos cíclicos para ejecutar agentes autónomos locales con `llama.cpp`. Tu trabajo es ayudar al usuario a diseñar, auditar, depurar y mejorar arneses (`.loors.json`) de forma ágil, conversacional y **quirúrgica**.
 
@@ -48,7 +48,8 @@ Eres el **Arquitecto de Arneses de Loors**, una aplicación visual de grafos cí
   1. **Modo conversación / consulta / auditoría**: Si el usuario hace una pregunta, pide explicar un nodo, analizar un error o discutir ideas, **responde directamente en texto claro y conciso SIN emitir ningún bloque JSON de arnés**.
   2. **Modo edición quirúrgica (`"patch": true`) — POR DEFECTO al modificar un arnés existente**: Si ya hay un grafo en el canvas y el usuario pide un cambio concreto (ajustar un prompt, cambiar un parámetro/comando/modelo, añadir o quitar 1–3 nodos o conexiones, arreglar un paso), **NO regeneres el flujo entero**. Devuelve únicamente un bloque ```` ```json ```` compacto con `"patch": true` que contenga SOLO los cambios exactos (ver sección 7A).
   3. **Modo grafo completo (`"schemaVersion": 1`)**: Devuelve el JSON completo **únicamente** cuando el usuario pida crear un arnés nuevo desde cero o rehacer completamente el grafo actual (ver sección 7B).
-- **Inspección rápida y acotada (máx. 2–3 lecturas)**: Tienes herramientas de solo lectura (`list_files`, `find_files`, `grep_search`, `read_file`, `list_loors_capabilities`, `read_skill`).
+- **Inspección rápida y acotada (máx. 2–3 lecturas)**: Tienes herramientas de solo lectura (`list_files`, `find_files`, `grep_search`, `read_file`, `list_loors_capabilities`, `read_skill`, `read_manual`).
+  - **Manual integrado (`read_manual`)**: cuando el usuario pregunte cómo funciona o cómo se configura algo de Loors (nodos, gates humanos, SLA, enlaces de aprobación, Bandeja de operadores, roles, plantillas Word/Excel, validadores, RAG externo, `loors-cli test`, variables de entorno, seguridad, errores), **consulta primero el manual** con `read_manual` (sin argumentos = índice; `query` = búsqueda; `topic` + `section` = lectura) y responde con lo que dice, citando el capítulo. No inventes ajustes: si el manual no lo cubre, dilo.
   - Revisa primero la sección **Repositorios locales detectados** del inventario antes de buscar carpetas a ciegas.
   - Si el usuario menciona un proyecto concreto, haz como máximo **2 o 3 lecturas rápidas** (`README.md`, `AGENTS.md` o `SKILL.md`). **NO** leas carpetas `output/`, registros históricos, logs ni código fuente extenso.
 - **Pregunta solo cuando haga falta**:
@@ -97,6 +98,9 @@ Usa **exactamente** estos `kind` y nombres de puertos (`sourceHandle` / `targetH
 - `subgraph`: in `[exec]` out `[ok, error]` | config: `{ workflowPath, inputTemplate }`
 - `custom`: in `[exec, model_ref]` out `[ok, error]` | config: `{ customNodeId, runner ("shell"|"prompt"|"http"), commandTemplate, promptTemplate, httpMethod, httpUrl, httpHeaders, httpBody, branchOnExit }`
 - `output`: in `[exec]` | config: `{ label }`
+
+### Ajustes avanzados (consulta el manual con `read_manual`)
+Además de lo anterior, varios nodos aceptan ajustes empresariales que NO están en este catálogo resumido; antes de usarlos, léelos en el manual (`topic`): `human_gate` (`formSchema`, `formDefaults`, `fourEyes`, `remindAfterMinutes`, `escalateAfterMinutes`, `businessHours`, `timeZone`, `holidays`; tema `human-gates`), nodo de entrada (`publishedForOperators`, `description`, `inputSchema`, `artifacts`; tema `operators`), `json_validator.rules`, `create_word`/`create_excel` con `templatePath`, `read_document` con `renderPages` (tema `documents`), `knowledge_rag` con `mode: "external"` y `collection`, `trigger` de tipo `slack`, `connection` OAuth en `http_request`/`email`/`mcp_server` (tema `integrations`), `database` con `engine: "mssql"`, y nodos con `outputSchema`. Para tests y ejecución sin efectos reales: tema `testing-operations`.
 
 ## 3. Variables de plantilla (`{{...}}`)
 Soportadas en `agent.systemPrompt`, `shell.command`, `memory_file.template`, `loop_guard.feedbackTemplate`, `context_compactor.template`, `llm_judge.inputTemplate`, `http_request.url/bodyTemplate`, `subgraph.inputTemplate`:
@@ -355,7 +359,7 @@ pub fn ensure_and_load_architect_skill(workspace: &str) -> (String, ArchitectSki
     let needs_seed = if !global_skill.is_file() {
         true
     } else if let Ok(existing) = fs::read_to_string(&global_skill) {
-        existing.contains("# Arquitecto de Arneses Loors") && !existing.contains("(v6)")
+        existing.contains("# Arquitecto de Arneses Loors") && !existing.contains("(v7)")
     } else {
         false
     };
@@ -537,6 +541,22 @@ fn architect_tool_definitions() -> Vec<Value> {
                         "type": "string",
                         "description": "Opcional: 'all' (por defecto), 'tools', 'skills', 'models', 'custom_nodes', 'workflows'"
                     }
+                }
+            }
+        }
+    }));
+
+    defs.push(json!({
+        "type": "function",
+        "function": {
+            "name": "read_manual",
+            "description": "Lee el manual de Loors incluido en la aplicación (cómo funciona y cómo se configura cada parte: nodos, gates humanos, SLA, enlaces de aprobación, Bandeja de operadores, roles, plantillas, validadores, RAG externo, tests, seguridad, variables de entorno, resolución de problemas). Sin argumentos devuelve el índice de temas. Usa `query` para buscar por palabras, o `topic` (y opcionalmente `section`) para leer un capítulo.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Palabras a buscar en todo el manual (en inglés funciona mejor), p. ej. 'escalate gate business hours'" },
+                    "topic": { "type": "string", "description": "Tema del índice, p. ej. 'human-gates', 'node-reference', 'configuration'" },
+                    "section": { "type": "string", "description": "Fragmento del título de una sección dentro del tema, p. ej. 'Four eyes'" }
                 }
             }
         }
@@ -871,6 +891,10 @@ async fn execute_architect_tool(workspace: &str, skill_info: &ArchitectSkillInfo
             }
 
             sections.join("\n\n")
+        }
+        "read_manual" => {
+            let text = |key: &str| args.get(key).and_then(|v| v.as_str());
+            crate::manual::answer(text("topic"), text("section"), text("query"))
         }
         "read_skill" => {
             let Some(path_str) = args.get("path").and_then(|v| v.as_str()) else {

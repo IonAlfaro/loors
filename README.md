@@ -22,6 +22,7 @@
     <a href="#harness-studio">Harness Studio</a> ·
     <a href="#models">Models</a> ·
     <a href="#headless-cli-and-web-server">CLI &amp; server</a> ·
+    <a href="docs/manual/README.md">Manual</a> ·
     <a href="#build-from-source">Build from source</a> ·
     <a href="#support-loors">Support</a>
   </p>
@@ -42,6 +43,10 @@
 | **Headless** | `loors-cli` runs agents, one-shot CI harnesses and background services triggered by cron, intervals, webhooks, Telegram or email. The self-hosted web panel includes per-token roles, JSONL audit logs and Prometheus metrics. |
 
 With a local model, inference happens on your machine. Cloud inference and tools that access external services can send data to those services.
+
+## Documentation
+
+The **[Loors Manual](docs/manual/README.md)** explains how every part works and how to configure it: architecture, Agent Mode, Harness Studio, the node reference, models, integrations, human gates, the operator Inbox, documents and data, testing and operations, security, the full configuration reference, troubleshooting and a feature map. The AI Architect has the same manual built in, so you can ask it how something works.
 
 ## Get started
 
@@ -328,6 +333,7 @@ loors/
 │   │   ├── headless.rs           HTTP/1.1 keep-alive/SSE server, RBAC, audit, Prometheus & runner
 │   │   └── bin/loors-cli.rs      Headless CLI entry point
 │   └── tests/cli_e2e.rs          Subprocess E2E tests for `loors-cli`
+├── docs/manual/                  The Loors Manual (also built into the AI Architect)
 ├── docs/headless-enterprise.md   Enterprise CLI, RBAC, metrics & container guide
 ├── Dockerfile                    Multi-stage pure headless container build
 ├── docker-compose.yml            Reference headless server + daemon stack
@@ -336,6 +342,7 @@ loors/
 
 ## Contributing and security
 
+- Read the [Manual](docs/manual/README.md) for how everything works.
 - Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md).
 - Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 - See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.

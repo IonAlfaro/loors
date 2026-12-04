@@ -2,6 +2,28 @@
 
 All notable changes to **Loors** are documented in this file.
 
+## [Unreleased] — Enterprise readiness
+
+Full documentation: the new [Loors Manual](docs/manual/README.md) (also built into the AI Architect through a `read_manual` tool).
+
+### Added
+- **Reliability**: run history, checkpoints, resume and replay from the failed node, durable human gates, a durable trigger queue with a dead-letter queue, per-run usage and cost, spending budgets, OpenTelemetry trace export.
+- **Models**: retry on rate limits with fallback models, redaction of personal data before cloud calls, structured output validated and repaired against a JSON Schema.
+- **Access**: `approver` and `operator` roles, SSO group to role mapping, HMAC-signed and provider-signed webhooks, webhook listeners on the panel port, a `hyper`-based HTTP gateway, an Inbox-only web panel for roles that cannot build.
+- **Connectors**: OAuth connections (client credentials, device code; Microsoft 365 and Google presets), e-mail over XOAUTH2, MCP over Streamable HTTP, Slack Socket Mode trigger and notify channel, SQL Server engine for the database node, cron in an IANA time zone.
+- **People in the loop**: human-gate forms with pre-filled values and a diff of corrections, the four-eyes rule, SLA with reminder, escalation, working hours and holidays, single-use approval links in e-mail, the Operator Inbox with published workflows, typed launch forms and downloadable result files.
+- **Documents and knowledge**: deterministic value checks in `json_validator` (NIF/NIE/CIF, IBAN, Luhn, dates, sums, ranges), Word and Excel template filling, PDF pages rendered as images for vision models, external search over Meilisearch, Qdrant and OpenSearch with administrator-declared collections.
+- **Testing**: `loors-cli test` (fixtures, cassettes, JUnit) and `loors-cli dry-run`.
+- **Documentation**: the Loors Manual and a feature map; the AI Architect can read it.
+
+### Changed
+- `operator` is now its own role; it used to be an alias of `execute`.
+- Windows deleted-session markers expire after 7 days (`LOORS_DELETION_MARKER_DAYS`).
+- The container image includes `poppler-utils` for PDF page rendering.
+
+### Fixed
+- Operators are no longer sent back to the login page when the event stream answers 403.
+
 ## [0.1.17] — Workflow approvals, database nodes and swarm worker contracts
 
 - Added human approval channels with an audit trail and a database workflow node.

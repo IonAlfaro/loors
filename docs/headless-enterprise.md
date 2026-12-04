@@ -1,5 +1,7 @@
 # Loors Headless CLI & Enterprise Deployment Guide
 
+> This is the long-form operations reference. For an overview of the whole product start with the [Loors Manual](manual/README.md); its [feature map](manual/15-feature-map.md) tells you which chapter covers each capability.
+
 `loors-cli` runs Loors agents, single-shot harnesses, self-contained background harness services, and the headless HTTP/SSE Web Panel without requiring a desktop GUI.
 
 Build with `--no-default-features` for a **headless binary** that runs without the Tauri desktop runtime, Wry, WebKitGTK, or GTK.
