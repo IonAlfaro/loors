@@ -1,6 +1,6 @@
 use crate::engine::types::{
     EngineEvent, ExecutionContext, GraphEdge, GraphNode, HumanDecision, LogStreamKind,
-    NodeStatusKind, RunOutcomeKind, WorkflowGraph,
+    NodeStatusKind, RunCheckpoint, RunOutcomeKind, WorkflowGraph,
 };
 use crate::hardware::RuntimeBackendKind;
 use crate::inference::llama_cpp::LlamaCppManager;
@@ -107,6 +107,8 @@ struct LastRunSnapshot {
     last_gate_channel: String,
     last_gate_decided_by: String,
     last_gate_feedback: String,
+    last_gate_data: String,
+    last_gate_diff: String,
     last_memory: String,
     last_rag_context: String,
     last_git_diff: String,
@@ -144,6 +146,8 @@ impl LastRunSnapshot {
             last_gate_channel: ctx.last_gate_channel.clone(),
             last_gate_decided_by: ctx.last_gate_decided_by.clone(),
             last_gate_feedback: ctx.last_gate_feedback.clone(),
+            last_gate_data: ctx.last_gate_data.clone(),
+            last_gate_diff: ctx.last_gate_diff.clone(),
             last_memory: ctx.last_memory.clone(),
             last_rag_context: ctx.last_rag_context.clone(),
             last_git_diff: ctx.last_git_diff.clone(),
@@ -180,6 +184,8 @@ impl LastRunSnapshot {
         ctx.last_gate_channel = self.last_gate_channel.clone();
         ctx.last_gate_decided_by = self.last_gate_decided_by.clone();
         ctx.last_gate_feedback = self.last_gate_feedback.clone();
+        ctx.last_gate_data = self.last_gate_data.clone();
+        ctx.last_gate_diff = self.last_gate_diff.clone();
         ctx.last_memory = self.last_memory.clone();
         ctx.last_rag_context = self.last_rag_context.clone();
         ctx.last_git_diff = self.last_git_diff.clone();
@@ -220,6 +226,47 @@ pub(super) fn reserve_run_llm_call() -> Result<(), String> {
     }).unwrap_or(Ok(())).map_err(str::to_string)
 }
 
+/// Calls left in the run-wide model call budget; `None` when the run has no such limit
+/// (or when called outside a run). Stored in checkpoints so a resumed run keeps its budget.
+pub(super) fn run_llm_budget_remaining() -> Option<u64> {
+    RUN_LLM_BUDGET
+        .try_with(|budget| (budget.limit > 0).then(|| budget.remaining.lock().map(|r| *r as u64).ok()).flatten())
+        .ok()
+        .flatten()
+}
+
+/// SHA-256 of the graph's canonical JSON. Identifies the exact workflow a run started with.
+pub(super) fn graph_fingerprint(graph: &WorkflowGraph) -> Result<[u8; 32], String> {
+    use sha2::{Digest, Sha256};
+    let value = serde_json::to_value(graph).map_err(|_| "Cannot fingerprint workflow".to_string())?;
+    Ok(Sha256::digest(serde_json::to_vec(&value).map_err(|_| "Cannot fingerprint workflow".to_string())?).into())
+}
+
+/// Hands the run's state to the history store so the run can be resumed from this point.
+/// Does nothing unless the store is active (see `runstore`).
+fn write_checkpoint(
+    run_id: &str,
+    graph_hash: &str,
+    ctx: &ExecutionContext,
+    next_node: Option<&str>,
+    steps: u32,
+    started: tokio::time::Instant,
+) {
+    let checkpoint = super::types::RunCheckpointRef {
+        schema_version: super::types::CHECKPOINT_SCHEMA_VERSION,
+        run_id,
+        graph_hash,
+        next_node,
+        steps,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        llm_budget_remaining: run_llm_budget_remaining(),
+        ctx,
+    };
+    if let Ok(json) = checkpoint.to_json() {
+        crate::runstore::record_checkpoint(run_id, steps, next_node, json);
+    }
+}
+
 fn reserve_llm_call(ctx: &mut ExecutionContext) -> Result<(), NodeStepOutcome> {
     if ctx.max_llm_calls > 0 && ctx.llm_call_count >= ctx.max_llm_calls {
         return Err(NodeStepOutcome::Finish(
@@ -228,6 +275,7 @@ fn reserve_llm_call(ctx: &mut ExecutionContext) -> Result<(), NodeStepOutcome> {
         ));
     }
     reserve_run_llm_call().map_err(|message| NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, message))?;
+    crate::runstore::check_budgets().map_err(|message| NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, message))?;
     ctx.llm_call_count += 1;
     Ok(())
 }
@@ -287,6 +335,38 @@ impl EngineManager {
     where
         F: Fn(EngineEvent) + Send + Sync + 'static,
     {
+        self.start_run_inner(tab_id, graph, backend, start_node_id, None, emit)
+    }
+
+    /// Continues an interrupted run from its checkpoint in its own tab slot, keeping `run_id`.
+    /// The caller has already checked that repeating the checkpoint's next node is acceptable.
+    pub fn resume_run_in_tab<F>(
+        &self,
+        tab_id: Option<String>,
+        run_id: String,
+        graph: WorkflowGraph,
+        backend: RuntimeBackendKind,
+        checkpoint: RunCheckpoint,
+        emit: F,
+    ) -> Result<String, String>
+    where
+        F: Fn(EngineEvent) + Send + Sync + 'static,
+    {
+        self.start_run_inner(tab_id, graph, backend, None, Some((run_id, checkpoint)), emit)
+    }
+
+    fn start_run_inner<F>(
+        &self,
+        tab_id: Option<String>,
+        graph: WorkflowGraph,
+        backend: RuntimeBackendKind,
+        start_node_id: Option<String>,
+        resume: Option<(String, RunCheckpoint)>,
+        emit: F,
+    ) -> Result<String, String>
+    where
+        F: Fn(EngineEvent) + Send + Sync + 'static,
+    {
         let tab_key = tab_id
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
@@ -297,11 +377,7 @@ impl EngineManager {
         if start_node_id.as_deref().is_some_and(|id| !id.trim().is_empty() && !nodes.contains_key(id.trim())) {
             return Err("Requested start node does not exist".into());
         }
-        let fingerprint: [u8; 32] = {
-            use sha2::{Digest, Sha256};
-            let value = serde_json::to_value(&graph).map_err(|_| "Cannot fingerprint workflow")?;
-            Sha256::digest(serde_json::to_vec(&value).map_err(|_| "Cannot fingerprint workflow")?).into()
-        };
+        let fingerprint = graph_fingerprint(&graph)?;
         let resume_slot = Arc::new(Mutex::new(None));
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let gate_slot: GateSlot = Arc::new(Mutex::new(None));
@@ -348,14 +424,17 @@ impl EngineManager {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
-        let run_id = format!("run-{now_ms}-{}", crate::headless::generate_random_token());
+        let (run_id, checkpoint) = match resume {
+            Some((run_id, checkpoint)) => (run_id, Some(checkpoint)),
+            None => (format!("run-{now_ms}-{}", crate::headless::generate_random_token()), None),
+        };
         let run_id_clone = run_id.clone();
         let llama = self.llama.clone();
         let runs_map = self.runs.clone();
         let cancel_for_cleanup = cancel_flag.clone();
 
         // Prepare live log file in %LOCALAPPDATA%/loors/logs/latest.log
-        let log_file = open_run_log_file(&run_id);
+        let log_file = open_run_log_file(&run_id, checkpoint.is_some());
 
         let task = async move {
             struct CleanupRun {
@@ -384,9 +463,10 @@ impl EngineManager {
             let log_file_arc = Arc::new(Mutex::new(log_file));
             let emitter: EventEmitter = Arc::new(move |ev| {
                 write_event_to_log(&log_file_arc, &ev);
+                crate::runstore::record_event(&ev);
                 emit(ev);
             });
-            execute_graph_with_depth(
+            execute_graph_inner(
                 run_id_clone,
                 graph,
                 backend,
@@ -397,8 +477,20 @@ impl EngineManager {
                 0,
                 start_node_id,
                 Some(resume_slot),
+                checkpoint,
             )
             .await;
+        };
+        // Work spawned by a test keeps using the run history that test installed.
+        #[cfg(test)]
+        let task = {
+            let store = crate::runstore::current_override();
+            async move {
+                match store {
+                    Some(store) => crate::runstore::with_store(store, task).await,
+                    None => task.await,
+                }
+            }
         };
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(task);
@@ -457,8 +549,12 @@ impl EngineManager {
     pub fn resolve_human_gate_for(
         &self,
         tab_id: Option<&str>,
-        decision: HumanDecision,
+        mut decision: HumanDecision,
     ) -> Result<(), String> {
+        if !decision.approved {
+            decision.data = None;
+        }
+        super::gate_form::authorize_decision(&decision)?;
         let guard = self
             .runs
             .lock()
@@ -507,6 +603,23 @@ pub async fn execute_graph(
     execute_graph_with_depth(run_id, graph, backend, llama, gate_slot, cancel, emit, 0, None, None).await
 }
 
+/// Continues an interrupted run from `checkpoint`, keeping its `run_id`. The caller must pass the
+/// graph the run started with (its hash is in the checkpoint) and decide whether repeating the
+/// checkpoint's next node is acceptable (see `engine::resume`).
+#[allow(clippy::too_many_arguments)]
+pub fn resume_graph(
+    run_id: String,
+    graph: WorkflowGraph,
+    backend: RuntimeBackendKind,
+    llama: LlamaCppManager,
+    gate_slot: GateSlot,
+    cancel: Arc<AtomicBool>,
+    emit: EventEmitter,
+    checkpoint: RunCheckpoint,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKind> + Send>> {
+    execute_graph_inner(run_id, graph, backend, llama, gate_slot, cancel, emit, 0, None, None, Some(checkpoint))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute_graph_with_depth(
     run_id: String,
@@ -520,23 +633,62 @@ fn execute_graph_with_depth(
     start_node_id: Option<String>,
     resume_slot: Option<ResumeSlot>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKind> + Send>> {
+    execute_graph_inner(run_id, graph, backend, llama, gate_slot, cancel, emit, depth, start_node_id, resume_slot, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_graph_inner(
+    run_id: String,
+    graph: WorkflowGraph,
+    backend: RuntimeBackendKind,
+    llama: LlamaCppManager,
+    gate_slot: GateSlot,
+    cancel: Arc<AtomicBool>,
+    emit: EventEmitter,
+    depth: u8,
+    start_node_id: Option<String>,
+    resume_slot: Option<ResumeSlot>,
+    checkpoint: Option<RunCheckpoint>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKind> + Send>> {
     let root_budget = (depth == 0).then(|| {
         let limit = graph.nodes.iter()
             .find(|node| matches!(node.data.kind.as_str(), "task_input" | "trigger"))
             .map_or(0, |node| config_u64(node, "maxLlmCalls", 0) as usize);
-        Arc::new(RunLlmBudget { limit, remaining: Mutex::new(limit) })
+        // A resumed run keeps the calls it had left, so a restart cannot be used to reset the budget.
+        let remaining = checkpoint
+            .as_ref()
+            .and_then(|cp| cp.llm_budget_remaining)
+            .map_or(limit, |left| (left as usize).min(limit));
+        Arc::new(RunLlmBudget { limit, remaining: Mutex::new(remaining) })
     });
-    let run = async move {
+    let usage_run_id = run_id.clone();
+    // Files the run should keep (entry node `artifacts`), collected once it ends.
+    let keep_files = (depth == 0)
+        .then(|| {
+            let entry = graph.nodes.iter().find(|n| matches!(n.data.kind.as_str(), "task_input" | "trigger"))?;
+            let patterns = super::artifacts::parse_patterns(&config_str(entry, "artifacts", ""));
+            (!patterns.is_empty()).then(|| (patterns, config_str(entry, "workspace", "."), run_id.clone(), std::time::SystemTime::now()))
+        })
+        .flatten();
+    let run_inner = async move {
     let _live_guard = if depth == 0 {
         if let Ok(mut queues) = live_instructions_queue().lock() {
             queues.insert(run_id.clone(), Arc::new(Mutex::new(Vec::new())));
         }
         Some(LiveQueueGuard(run_id.clone()))
     } else { None };
-    emit(EngineEvent::RunStarted {
-        run_id: run_id.clone(),
-        workflow_name: graph.name.clone(),
-    });
+    match &checkpoint {
+        Some(cp) => emit(EngineEvent::RunResumed {
+            run_id: run_id.clone(),
+            workflow_name: graph.name.clone(),
+            from_node: cp.next_node.clone(),
+            step: cp.steps,
+        }),
+        None => emit(EngineEvent::RunStarted {
+            run_id: run_id.clone(),
+            workflow_name: graph.name.clone(),
+        }),
+    }
 
     let node_map: HashMap<String, &GraphNode> =
         graph.nodes.iter().map(|n| (n.id.clone(), n)).collect();
@@ -560,31 +712,48 @@ fn execute_graph_with_depth(
         emit(EngineEvent::RunFinished { run_id, outcome: RunOutcomeKind::Failed, total_iterations: 0, summary: "Requested start node does not exist".into() });
         return RunOutcomeKind::Failed;
     }
-    let start_node = requested_start
-        .or_else(|| graph.nodes.iter().find(|n| n.data.kind == "trigger"))
-        .or_else(|| graph.nodes.iter().find(|n| n.data.kind == "task_input"))
-        .or_else(|| graph.nodes.first());
+    let start_node = if let Some(cp) = &checkpoint {
+        cp.next_node.as_deref().and_then(|id| node_map.get(id).copied())
+    } else {
+        requested_start
+            .or_else(|| graph.nodes.iter().find(|n| n.data.kind == "trigger"))
+            .or_else(|| graph.nodes.iter().find(|n| n.data.kind == "task_input"))
+            .or_else(|| graph.nodes.first())
+    };
 
     let Some(start) = start_node else {
         emit(EngineEvent::RunFinished {
             run_id,
             outcome: RunOutcomeKind::Failed,
             total_iterations: 0,
-            summary: "El grafo no contiene nodos.".to_string(),
+            summary: if checkpoint.is_some() {
+                "The checkpoint points at a node that does not exist in the graph.".to_string()
+            } else {
+                "The graph has no nodes.".to_string()
+            },
         });
         return RunOutcomeKind::Failed;
     };
 
-    let mut ctx = ExecutionContext {
-        iteration: 1,
-        ..Default::default()
+    let mut ctx = match &checkpoint {
+        Some(cp) => cp.ctx.clone(),
+        None => ExecutionContext { iteration: 1, ..Default::default() },
     };
+    if checkpoint.is_some() && !ctx.workspace.is_empty() && !Path::new(&ctx.workspace).is_dir() {
+        emit(EngineEvent::RunFinished {
+            run_id,
+            outcome: RunOutcomeKind::Failed,
+            total_iterations: ctx.iteration,
+            summary: "The working folder of the interrupted run is no longer available.".into(),
+        });
+        return RunOutcomeKind::Failed;
+    }
 
-    // Read global run budget from task_input or trigger node
+    // Read global run budget from task_input or trigger node (a resumed run already carries it)
     if let Some(entry_node) = graph
         .nodes
         .iter()
-        .find(|n| n.data.kind == "task_input" || n.data.kind == "trigger")
+        .find(|n| (n.data.kind == "task_input" || n.data.kind == "trigger") && checkpoint.is_none())
     {
         ctx.max_llm_calls = config_u64(entry_node, "maxLlmCalls", 0) as usize;
         let explicit_secs = config_u64(entry_node, "maxRunSeconds", 0);
@@ -622,12 +791,34 @@ fn execute_graph_with_depth(
         }
     }
 
-    let run_started = tokio::time::Instant::now();
+    // A resumed run keeps counting the time it had already used, so a restart does not reset `maxRunSeconds`.
+    let run_started = {
+        let now = tokio::time::Instant::now();
+        checkpoint
+            .as_ref()
+            .and_then(|cp| now.checked_sub(std::time::Duration::from_millis(cp.elapsed_ms)))
+            .unwrap_or(now)
+    };
     let run_deadline = (ctx.max_run_secs > 0)
         .then(|| run_started.checked_add(std::time::Duration::from_secs(ctx.max_run_secs)))
         .flatten();
     let mut current_id: Option<String> = Some(start.id.clone());
-    let mut safety_steps: u32 = 0;
+    let mut safety_steps: u32 = checkpoint.as_ref().map_or(0, |cp| cp.steps);
+
+    // Only top-level runs are checkpointed: a sub-harness or a worker re-runs with its parent.
+    let checkpoint_hash: Option<String> = if depth == 0 && crate::runstore::enabled() {
+        match (graph_fingerprint(&graph), serde_json::to_string(&graph)) {
+            (Ok(hash), Ok(json)) => {
+                let hash = hex::encode(hash);
+                crate::runstore::record_graph(&run_id, &hash, json);
+                write_checkpoint(&run_id, &hash, &ctx, Some(&start.id), safety_steps, run_started);
+                Some(hash)
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
 
     while let Some(node_id) = current_id {
         if cancel.load(Ordering::SeqCst) {
@@ -683,6 +874,7 @@ fn execute_graph_with_depth(
             message: None,
         });
 
+        crate::runstore::set_current_node(&node.id);
         let step_iteration = ctx.iteration;
         let node_started = std::time::Instant::now();
         let step = run_node(
@@ -785,6 +977,9 @@ fn execute_graph_with_depth(
                     }
                 }
                 current_id = find_next_node(&graph.edges, &node.id, &out_port);
+                if let Some(hash) = &checkpoint_hash {
+                    write_checkpoint(&run_id, hash, &ctx, current_id.as_deref(), safety_steps, run_started);
+                }
             }
             NodeStepOutcome::Finish(outcome, summary) => {
                 let node_status = match outcome {
@@ -829,8 +1024,19 @@ fn execute_graph_with_depth(
     });
     RunOutcomeKind::Completed
     };
+    let run = async move {
+        let outcome = run_inner.await;
+        if let Some((patterns, workspace, id, since)) = keep_files {
+            let base = super::artifacts::base();
+            let kept = tokio::task::spawn_blocking(move || super::artifacts::collect(&base, &id, &workspace, &patterns, since)).await;
+            if let Ok(Err(err)) = kept {
+                eprintln!("[artifacts] {err}");
+            }
+        }
+        outcome
+    };
     match root_budget {
-        Some(budget) => Box::pin(RUN_LLM_BUDGET.scope(budget, run)),
+        Some(budget) => Box::pin(RUN_LLM_BUDGET.scope(budget, crate::runstore::with_run_scope(usage_run_id, run))),
         None => Box::pin(run),
     }
 }
@@ -841,7 +1047,45 @@ enum NodeStepOutcome {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Runs one node, unless a test or rehearsal policy (see `engine::effects`) answers for it.
+#[allow(clippy::too_many_arguments)]
 async fn run_node(
+    run_id: &str,
+    node: &GraphNode,
+    graph: &WorkflowGraph,
+    node_map: &HashMap<String, &GraphNode>,
+    backend: &RuntimeBackendKind,
+    llama: &LlamaCppManager,
+    gate_slot: &GateSlot,
+    depth: u8,
+    ctx: &mut ExecutionContext,
+    cancel: &Arc<AtomicBool>,
+    emit: &EventEmitter,
+) -> NodeStepOutcome {
+    match super::effects::before(node, ctx) {
+        Some(super::effects::Intercept::Port(port)) => {
+            emit(EngineEvent::NodeLog {
+                run_id: run_id.to_string(),
+                node_id: node.id.clone(),
+                node_title: node.data.title.clone(),
+                iteration: ctx.iteration,
+                stream: LogStreamKind::System,
+                text: format!("[test] '{}' answered by a fixture ({port}).", node.data.title),
+            });
+            return NodeStepOutcome::Continue(port);
+        }
+        Some(super::effects::Intercept::Fail(reason)) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, reason),
+        None => {}
+    }
+    let outcome = run_node_live(run_id, node, graph, node_map, backend, llama, gate_slot, depth, ctx, cancel, emit).await;
+    if let NodeStepOutcome::Continue(port) = &outcome {
+        super::effects::after(node, ctx, Some(port));
+    }
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_node_live(
     run_id: &str,
     node: &GraphNode,
     graph: &WorkflowGraph,
@@ -2147,22 +2391,22 @@ async fn run_node(
                 }
             };
 
-            let request_id = crate::headless::generate_random_token();
-            let (tx, mut rx) = oneshot::channel::<HumanDecision>();
-            if let Ok(mut slot) = gate_slot.lock() {
-                if slot.is_some() {
-                    return NodeStepOutcome::Finish(RunOutcomeKind::Failed, "Another Human Gate is already pending".into());
-                }
-                *slot = Some((request_id.clone(), tx));
-            }
+            let form_schema = match super::gate_form::parse_schema(&config_str(node, "formSchema", "")) {
+                Ok(schema) => schema,
+                Err(err) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, format!("Human Gate: {err}")),
+            };
+            let form_initial = form_schema
+                .as_ref()
+                .and_then(|_| super::gate_form::parse_initial(&ctx.render_template(&config_str(node, "formDefaults", ""))));
+            let four_eyes = node.data.config.get("fourEyes").and_then(Value::as_bool).unwrap_or(false);
+            let sla = match super::gate_sla::GateSla::from_config(
+                |key| node.data.config.get(key).and_then(Value::as_f64),
+                |key| expand_env_vars(&config_str(node, key, "")),
+            ) {
+                Ok(sla) => sla,
+                Err(err) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, format!("Human Gate: {err}")),
+            };
 
-            emit(EngineEvent::NodeStatus {
-                run_id: run_id.to_string(),
-                node_id: node.id.clone(),
-                status: NodeStatusKind::Paused,
-                iteration: iter,
-                message: Some(prompt_msg.clone()),
-            });
             let telegram_cfg = super::gate_channels::TelegramGateConfig::from_values(
                 &expand_env_vars(&config_str(node, "telegramBotToken", "")),
                 &expand_env_vars(&config_str(node, "telegramChatId", "")),
@@ -2173,6 +2417,14 @@ async fn run_node(
                     .unwrap_or(false),
             );
             let email_cfg = gate_email_config(node);
+            let sla_mail = email_cfg.clone();
+            // Chat and email replies carry no form data, so a gate with a form is answered in the panel.
+            let (telegram_cfg, email_cfg) = if form_schema.is_some() && (telegram_cfg.is_some() || email_cfg.is_some()) {
+                log(iter, LogStreamKind::System, "Human Gate con formulario: se responde en el panel; Telegram y correo no se usan.".to_string());
+                (None, None)
+            } else {
+                (telegram_cfg, email_cfg)
+            };
             let mut external_channels: Vec<String> = Vec::new();
             if telegram_cfg.is_some() {
                 external_channels.push("telegram".to_string());
@@ -2180,6 +2432,84 @@ async fn run_node(
             if email_cfg.is_some() {
                 external_channels.push("email".to_string());
             }
+            // The gate is stored before anybody is told about it. After a restart the same node of
+            // the same run finds its gate again: same request id, same absolute deadline, and the
+            // decision if one was made while the process was down.
+            let now_ms = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+            let fresh_request_id = crate::headless::generate_random_token();
+            let stored_gate = crate::runstore::gate_open(&crate::runstore::NewGate {
+                request_id: fresh_request_id.clone(),
+                run_id: run_id.to_string(),
+                node_id: node.id.clone(),
+                node_title: node.data.title.clone(),
+                iteration: iter,
+                message: prompt_msg.clone(),
+                preview: preview_content.clone(),
+                channels: external_channels.clone(),
+                timeout_ms: (timeout_mins > 0).then(|| timeout_mins.saturating_mul(60_000)),
+                form_schema: form_schema.clone(),
+                form_initial: form_initial.clone(),
+                four_eyes,
+                // With a working calendar the expiry is counted in working time too.
+                deadline_ms: sla.calendar.as_ref().filter(|_| timeout_mins > 0).map(|c| c.add_working_seconds(now_ms(), timeout_mins.saturating_mul(60))),
+            })
+            .and_then(|res| match res {
+                Ok(gate) => Some(gate),
+                Err(err) => {
+                    eprintln!("Human Gate could not be stored durably: {err}");
+                    None
+                }
+            });
+            let request_id = stored_gate.as_ref().map(|g| g.request_id.clone()).unwrap_or(fresh_request_id);
+            let deadline_ms: Option<u64> = match &stored_gate {
+                Some(gate) => gate.deadline_ms,
+                None => (timeout_mins > 0).then(|| now_ms().saturating_add(timeout_mins.saturating_mul(60_000))),
+            };
+            // Waiting itself uses the runtime clock; only the stored deadline is wall-clock time.
+            // Approval links need this server's public address and a signing secret, and a gate
+            // without a form (a form can only be filled in in the panel).
+            let link_base = {
+                let configured = expand_env_vars(&config_str(node, "approvalLinkBaseUrl", ""));
+                if configured.trim().is_empty() { std::env::var("LOORS_PUBLIC_URL").unwrap_or_default() } else { configured }
+            };
+            let link_plan = (form_schema.is_none() && !link_base.trim().is_empty() && super::approval_links::secret().is_some())
+                .then(|| super::gate_channels::LinkPlan {
+                    base_url: link_base.trim().to_string(),
+                    expires_ms: deadline_ms.unwrap_or_else(|| now_ms().saturating_add(24 * 3_600_000)),
+                });
+            let wait_deadline = deadline_ms.map(|d| {
+                tokio::time::Instant::now() + std::time::Duration::from_millis(d.saturating_sub(now_ms()))
+            });
+            let predecided: Option<HumanDecision> = stored_gate
+                .as_ref()
+                .filter(|g| g.status == "decided")
+                .and_then(|g| {
+                    Some(HumanDecision {
+                        request_id: g.request_id.clone(),
+                        approved: g.approved?,
+                        feedback: g.feedback.clone(),
+                        channel: g.channel.clone(),
+                        decided_by: g.decided_by.clone(),
+                        data: g.form_data.clone(),
+                    })
+                });
+            let (tx, mut rx) = oneshot::channel::<HumanDecision>();
+            if predecided.is_none() {
+                if let Ok(mut slot) = gate_slot.lock() {
+                    if slot.is_some() {
+                        return NodeStepOutcome::Finish(RunOutcomeKind::Failed, "Another Human Gate is already pending".into());
+                    }
+                    *slot = Some((request_id.clone(), tx));
+                }
+            }
+
+            emit(EngineEvent::NodeStatus {
+                run_id: run_id.to_string(),
+                node_id: node.id.clone(),
+                status: NodeStatusKind::Paused,
+                iteration: iter,
+                message: Some(prompt_msg.clone()),
+            });
             // Variables for the nodes that follow ({{gate_code}}, {{gate_decided_by}}...): a
             // database node can log what was sent, to whom, with which code and the outcome.
             ctx.last_gate_code = super::gate_channels::short_code(&request_id);
@@ -2201,6 +2531,9 @@ async fn run_node(
             ctx.last_gate_channel.clear();
             ctx.last_gate_decided_by.clear();
             ctx.last_gate_feedback.clear();
+            ctx.last_gate_data.clear();
+            ctx.last_gate_diff.clear();
+            if predecided.is_none() {
             emit(EngineEvent::HumanGateWaiting {
                 request_id: request_id.clone(),
                 run_id: run_id.to_string(),
@@ -2210,13 +2543,17 @@ async fn run_node(
                 message: prompt_msg.clone(),
                 git_diff: preview_content.clone(),
                 external_channels,
+                form_schema: stored_gate.as_ref().and_then(|g| g.form_schema.clone()).or_else(|| form_schema.clone()),
+                form_initial: stored_gate.as_ref().and_then(|g| g.form_initial.clone()).or_else(|| form_initial.clone()),
+                four_eyes,
             });
+            }
             log(
                 iter,
                 LogStreamKind::System,
                 format!("Human Gate en pausa: {prompt_msg}"),
             );
-            if let Some(cfg) = email_cfg {
+            if let Some(cfg) = email_cfg.filter(|_| predecided.is_none()) {
                 match super::gate_channels::notify_email(
                     &cfg,
                     gate_slot.clone(),
@@ -2225,6 +2562,7 @@ async fn run_node(
                     iter,
                     &prompt_msg,
                     &preview_content,
+                    link_plan.as_ref(),
                 )
                 .await
                 {
@@ -2240,7 +2578,7 @@ async fn run_node(
                     ),
                 }
             }
-            if let Some(cfg) = telegram_cfg {
+            if let Some(cfg) = telegram_cfg.filter(|_| predecided.is_none()) {
                 match super::gate_channels::notify_telegram(
                     &cfg,
                     gate_slot.clone(),
@@ -2265,9 +2603,16 @@ async fn run_node(
                 }
             }
 
-            let response = if timeout_mins > 0 {
-                let deadline = tokio::time::Instant::now()
-                    + std::time::Duration::from_secs(timeout_mins.saturating_mul(60));
+            let response = if let Some(decision) = predecided.clone() {
+                Ok(Ok(decision))
+            } else {
+                let mut ticks: u32 = 0;
+                // Service levels are measured from when the gate was first opened, so a restart
+                // neither repeats a notice that went out nor forgets one that is overdue.
+                let created_ms = stored_gate.as_ref().map(|g| g.created_ms).unwrap_or_else(now_ms);
+                let (remind_at, escalate_at) = (sla.remind_at(created_ms), sla.escalate_at(created_ms));
+                let mut reminded = stored_gate.as_ref().is_some_and(|g| g.reminded_ms.is_some());
+                let mut escalated = stored_gate.as_ref().is_some_and(|g| g.escalated_ms.is_some());
                 loop {
                     tokio::select! {
                         res = &mut rx => break Ok(res),
@@ -2275,19 +2620,72 @@ async fn run_node(
                             if cancel.load(Ordering::SeqCst) {
                                 break Err("cancelled");
                             }
-                            if tokio::time::Instant::now() >= deadline {
+                            if wait_deadline.is_some_and(|d| tokio::time::Instant::now() >= d) {
                                 break Err("expired");
                             }
-                        }
-                    }
-                }
-            } else {
-                loop {
-                    tokio::select! {
-                        res = &mut rx => break Ok(res),
-                        _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {
-                            if cancel.load(Ordering::SeqCst) {
-                                break Err("cancelled");
+                            if let Some(stage) = super::gate_sla::due_stage(now_ms(), remind_at, escalate_at, reminded, escalated) {
+                                match stage {
+                                    super::gate_sla::SlaStage::Reminder => reminded = true,
+                                    super::gate_sla::SlaStage::Escalated => { reminded = true; escalated = true; }
+                                }
+                                // Only the process that records the stage sends the notice.
+                                if crate::runstore::gate_sla_mark(&request_id, stage.name()) {
+                                    let is_escalation = stage == super::gate_sla::SlaStage::Escalated;
+                                    emit(EngineEvent::HumanGateSla {
+                                        request_id: request_id.clone(),
+                                        run_id: run_id.to_string(),
+                                        node_id: node.id.clone(),
+                                        node_title: node.data.title.clone(),
+                                        stage: stage.name().to_string(),
+                                        message: prompt_msg.clone(),
+                                    });
+                                    log(iter, LogStreamKind::System, format!(
+                                        "Human Gate {}: lleva {} min esperando una decisión.",
+                                        if is_escalation { "ESCALADO" } else { "recordatorio" },
+                                        now_ms().saturating_sub(created_ms) / 60_000,
+                                    ));
+                                    super::gate_audit::record(&super::gate_audit::GateAuditEntry {
+                                        run_id,
+                                        node_id: &node.id,
+                                        node_title: &node.data.title,
+                                        iteration: iter,
+                                        request_id: &request_id,
+                                        outcome: stage.name(),
+                                        channel: None,
+                                        decided_by: None,
+                                        feedback: None,
+                                        message: &prompt_msg,
+                                        preview: &preview_content,
+                                        data: None,
+                                        diff: None,
+                                    });
+                                    if let Some(cfg) = &sla_mail {
+                                        let to = if is_escalation && !sla.escalate_to.is_empty() { sla.escalate_to.clone() } else { cfg.to.clone() };
+                                        if let Err(err) = super::gate_channels::notify_sla_email(
+                                            cfg, to, &request_id, &node.data.title, is_escalation, &prompt_msg,
+                                            now_ms().saturating_sub(created_ms) / 60_000, link_plan.as_ref(),
+                                        ).await {
+                                            log(iter, LogStreamKind::Stderr, format!("No se pudo enviar el aviso de SLA por correo: {err}"));
+                                        }
+                                    }
+                                }
+                            }
+                            // An answer can also arrive through the history (another process, or the
+                            // API while this run was not the one holding the gate).
+                            ticks = ticks.wrapping_add(1);
+                            if ticks % 8 == 0 {
+                                if let Some(Ok(Some(gate))) = crate::runstore::with_current(|store| store.get_gate(&request_id)) {
+                                    if let (true, Some(approved)) = (gate.status == "decided", gate.approved) {
+                                        break Ok(Ok(HumanDecision {
+                                            request_id: gate.request_id.clone(),
+                                            approved,
+                                            feedback: gate.feedback.clone(),
+                                            channel: gate.channel.clone(),
+                                            decided_by: gate.decided_by.clone(),
+                                            data: gate.form_data.clone(),
+                                        }));
+                                    }
+                                }
                             }
                         }
                     }
@@ -2296,10 +2694,21 @@ async fn run_node(
             if let Ok(mut slot) = gate_slot.lock() {
                 if slot.as_ref().map(|(id, _)| id.as_str()) == Some(request_id.as_str()) { slot.take(); }
             }
-            emit(EngineEvent::HumanGateResolved {
-                request_id: request_id.clone(),
-                run_id: run_id.to_string(),
-            });
+            if predecided.is_none() {
+                emit(EngineEvent::HumanGateResolved {
+                    request_id: request_id.clone(),
+                    run_id: run_id.to_string(),
+                });
+            }
+            // What the reviewer submitted and how it differs from the pre-filled values (approvals only).
+            let (gate_data_text, gate_diff_text) = match &response {
+                Ok(Ok(d)) if d.approved && d.data.is_some() => {
+                    let data = d.data.clone().unwrap_or(Value::Null);
+                    let initial = stored_gate.as_ref().and_then(|g| g.form_initial.clone()).or_else(|| form_initial.clone());
+                    (Some(data.to_string()), Some(super::gate_form::diff(initial.as_ref(), &data).to_string()))
+                }
+                _ => (None, None),
+            };
             let audit = |outcome: &str, d: Option<&HumanDecision>| {
                 super::gate_audit::record(&super::gate_audit::GateAuditEntry {
                     run_id,
@@ -2313,6 +2722,8 @@ async fn run_node(
                     feedback: d.and_then(|d| d.feedback.as_deref()),
                     message: &prompt_msg,
                     preview: &preview_content,
+                    data: gate_data_text.as_deref(),
+                    diff: gate_diff_text.as_deref(),
                 });
             };
             ctx.last_gate_outcome = match &response {
@@ -2322,9 +2733,15 @@ async fn run_node(
                 Ok(Ok(_)) => "rejected".to_string(),
             };
             if let Ok(Ok(d)) = &response {
+                crate::runstore::gate_decide(&request_id, d.approved, d.feedback.as_deref(), d.channel.as_deref(), d.decided_by.as_deref(), d.data.as_ref());
+            }
+            crate::runstore::gate_close(&request_id, &ctx.last_gate_outcome);
+            if let Ok(Ok(d)) = &response {
                 ctx.last_gate_channel = d.channel.clone().unwrap_or_default();
                 ctx.last_gate_decided_by = d.decided_by.clone().unwrap_or_default();
                 ctx.last_gate_feedback = d.feedback.clone().unwrap_or_default();
+                ctx.last_gate_data = gate_data_text.clone().unwrap_or_default();
+                ctx.last_gate_diff = gate_diff_text.clone().unwrap_or_default();
             }
             match response {
                 Err("expired") => {
@@ -2361,6 +2778,32 @@ async fn run_node(
                     RunOutcomeKind::Cancelled,
                     "Human Gate cancelado.".to_string(),
                 ),
+            }
+        }
+
+        "knowledge_rag" if config_str(node, "mode", "") == "external" => {
+            // The company's own search service, declared by the administrator in rag-collections.json.
+            let iter = ctx.iteration;
+            let name = config_str(node, "collection", "");
+            let query = ctx.render_template(&config_str(node, "queryTemplate", "{{current_prompt}}"));
+            let principal = crate::runstore::with_current(|store| store.run_starter(run_id))
+                .and_then(Result::ok)
+                .flatten()
+                .unwrap_or_else(|| "local".to_string());
+            let found = match crate::knowledge::external::load_collection(name.trim()) {
+                Ok(collection) => crate::knowledge::external::search(&collection, &principal, &query, config_u64(node, "topK", 5) as usize, config_u64(node, "maxChars", 6000) as usize).await,
+                Err(err) => Err(err),
+            };
+            match found {
+                Ok(content) => {
+                    log(iter, LogStreamKind::System, format!("Knowledge / RAG (external '{}'): {} chars available in {{{{rag_context}}}}.", name.trim(), content.len()));
+                    ctx.last_rag_context = content;
+                    NodeStepOutcome::Continue("exec".to_string())
+                }
+                Err(err) => {
+                    log(iter, LogStreamKind::Stderr, err.clone());
+                    NodeStepOutcome::Finish(RunOutcomeKind::Failed, err)
+                }
             }
         }
 
@@ -2810,6 +3253,7 @@ async fn run_node(
                             tls: node.data.config.get("imapTls").and_then(Value::as_bool).unwrap_or(true),
                             username: expand_env_vars(&config_str(node, "imapUser", "")).trim().to_string(),
                             password: expand_env_vars(&config_str(node, "imapPassword", "")),
+                            connection: config_str(node, "connection", "").trim().to_string(),
                         };
                         let mailbox = config_str(node, "mailbox", "INBOX");
                         let search_query = ctx.render_template(&config_str(node, "searchQuery", "UNSEEN"));
@@ -2887,6 +3331,7 @@ async fn run_node(
                                 tls_mode: config_str(node, "smtpTlsMode", "starttls"),
                                 username: expand_env_vars(&config_str(node, "smtpUser", "")).trim().to_string(),
                                 password: expand_env_vars(&config_str(node, "smtpPassword", "")),
+                                connection: config_str(node, "connection", "").trim().to_string(),
                             };
                             let smtp_resp = crate::email::send_smtp_email(&smtp, &outbound, &raw_rfc5322).await?;
                             let out = serde_json::json!({
@@ -2926,6 +3371,7 @@ async fn run_node(
                                     tls: node.data.config.get("imapTls").and_then(Value::as_bool).unwrap_or(true),
                                     username: expand_env_vars(&config_str(node, "imapUser", "")).trim().to_string(),
                                     password: expand_env_vars(&config_str(node, "imapPassword", "")),
+                                    connection: config_str(node, "connection", "").trim().to_string(),
                                 };
                                 crate::email::append_imap_draft(&imap, &drafts_mailbox, &raw_rfc5322).await?;
                             }
@@ -3042,6 +3488,42 @@ async fn run_node(
                             LogStreamKind::System,
                             format!("Mensaje enviado a Telegram (chat_id={}).", chat_id.trim()),
                         );
+                    }
+                }
+                "slack" => {
+                    // Bot token + channel posts into a channel or thread; a webhook URL is the simple fallback.
+                    let thread_ts = config_str(node, "threadTs", "");
+                    if !bot_token.trim().is_empty() && !chat_id.trim().is_empty() {
+                        let mut body = serde_json::json!({ "channel": chat_id.trim(), "text": truncate(&message, 39_000) });
+                        if !thread_ts.trim().is_empty() {
+                            body["thread_ts"] = serde_json::json!(thread_ts.trim());
+                        }
+                        let url = format!("{}/chat.postMessage", crate::triggers::slack_api_base());
+                        match client.post(&url).bearer_auth(bot_token.trim()).json(&body).send().await {
+                            Ok(r) => match r.json::<serde_json::Value>().await {
+                                Ok(v) if v.get("ok").and_then(|o| o.as_bool()) == Some(true) => {
+                                    log(iter, LogStreamKind::System, format!("Mensaje enviado a Slack ({}).", chat_id.trim()));
+                                }
+                                Ok(v) => {
+                                    let reason = v.get("error").and_then(|e| e.as_str()).unwrap_or("error desconocido");
+                                    log(iter, LogStreamKind::Stderr, format!("Slack rechazó el mensaje: {reason}"));
+                                }
+                                Err(e) => log(iter, LogStreamKind::Stderr, format!("Respuesta de Slack no válida: {e}")),
+                            },
+                            Err(e) => log(iter, LogStreamKind::Stderr, format!("Error enviando a Slack: {e}")),
+                        }
+                    } else if webhook_url.trim().is_empty() {
+                        log(iter, LogStreamKind::Stderr, "Notify Slack omitido: falta botToken + chatId o webhookUrl.".to_string());
+                    } else if let Err(err) = validate_outbound_http_url(webhook_url.trim(), env_http_allow_private()).await {
+                        log(iter, LogStreamKind::Stderr, format!("Notify Slack bloqueado por política SSRF: {err}"));
+                    } else {
+                        match client.post(webhook_url.trim()).json(&serde_json::json!({ "text": truncate(&message, 39_000) })).send().await {
+                            Ok(r) if r.status().is_success() => {
+                                log(iter, LogStreamKind::System, "Notificación enviada a Slack Webhook.".to_string());
+                            }
+                            Ok(r) => log(iter, LogStreamKind::Stderr, format!("Slack Webhook devolvió HTTP {}.", r.status())),
+                            Err(e) => log(iter, LogStreamKind::Stderr, format!("Error enviando a Slack: {e}")),
+                        }
                     }
                 }
                 "discord" => {
@@ -3264,6 +3746,9 @@ async fn run_node(
                     None
                 };
 
+            // A connection supplies the Authorization header (OAuth token kept server-side).
+            let connection = opt_config_str(node, "connection").map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
+            let mut token_retried = false;
             let mut current_url = initial_url;
             let mut current_method = req_method;
             let mut current_body = rendered_body;
@@ -3274,10 +3759,23 @@ async fn run_node(
             let outcome = loop {
                 let mut req = client.request(current_method.clone(), current_url.clone());
                 for (k, v) in &parsed_headers {
-                    if hops > 0 && k.eq_ignore_ascii_case("authorization") {
+                    if (hops > 0 || connection.is_some()) && k.eq_ignore_ascii_case("authorization") {
                         continue;
                     }
                     req = req.header(k.as_str(), v.as_str());
+                }
+                if let Some(id) = &connection {
+                    match crate::connections::authorization_for(id, &current_url).await {
+                        Ok(Some(value)) => {
+                            req = req.header("Authorization", value);
+                        }
+                        // After a redirect to another host the token stays home.
+                        Ok(None) if hops > 0 => {}
+                        Ok(None) => {
+                            break Err(format!("Connection '{id}' is not allowed to send its token to {}", current_url.host_str().unwrap_or("this host")));
+                        }
+                        Err(err) => break Err(err),
+                    }
                 }
                 if let Some(ref b) = current_body {
                     req = req.header("Content-Type", "application/json").body(b.clone());
@@ -3315,6 +3813,14 @@ async fn run_node(
                             current_url = next_url;
                             hops += 1;
                             continue;
+                        }
+                        if status == 401 && !token_retried {
+                            if let Some(id) = &connection {
+                                // The provider rejected the token: get a fresh one and try once more.
+                                token_retried = true;
+                                crate::connections::invalidate(id).await;
+                                continue;
+                            }
                         }
                         let ok = resp.status().is_success();
                         let mut bytes = Vec::new();
@@ -3396,34 +3902,94 @@ async fn run_node(
                             let temperature = config_f32(model_node, "temperature", model_profile.temperature);
                             match port_res {
                                 Ok(port_opt) => {
-                                    let req = ChatRequest {
-                                        messages: vec![ChatMessage {
-                                            role: "user".into(),
-                                            content: Some(rendered),
+                                    let output_schema = match opt_config_str(node, "outputSchema").filter(|s| !s.trim().is_empty()) {
+                                        None => None,
+                                        Some(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
+                                            Ok(schema) => Some(schema),
+                                            Err(err) => {
+                                                log(iter, LogStreamKind::Stderr, format!("outputSchema is not valid JSON: {err}"));
+                                                return NodeStepOutcome::Continue("error".to_string());
+                                            }
+                                        },
+                                    };
+                                    let max_repairs = config_u64(node, "schemaRepairAttempts", 2).min(5) as usize;
+                                    let first_prompt = match &output_schema {
+                                        Some(schema) => format!(
+                                            "{rendered}\n\nAnswer with only a JSON value that satisfies this JSON Schema, with no text around it:\n{schema}"
+                                        ),
+                                        None => rendered.clone(),
+                                    };
+                                    let user_message = |text: String| ChatMessage {
+                                        role: "user".into(),
+                                        content: Some(text),
+                                        tool_calls: None,
+                                        tool_call_id: None,
+                                        image_paths: Vec::new(),
+                                    };
+                                    let mut conversation = vec![user_message(first_prompt)];
+                                    let mut repairs = 0usize;
+                                    let custom_res = loop {
+                                        let req = ChatRequest {
+                                            messages: conversation.clone(),
+                                            tools: Vec::new(),
+                                            temperature,
+                                            top_p: Some(config_f32(model_node, "topP", model_profile.top_p)),
+                                            max_tokens: None,
+                                            min_p: Some(model_profile.min_p),
+                                            repeat_penalty: Some(model_profile.repeat_penalty),
+                                            seed: Some(model_profile.seed),
+                                            reasoning_effort: opt_config_str(node, "reasoningEffort"),
+                                        };
+                                        if let Err(outcome) = reserve_llm_call(ctx) { return outcome; }
+                                        let answer = if let Some(lease) = port_opt.as_ref() {
+                                            llama.chat_stream(lease.port, req, Some(cancel), |_, _| {}).await
+                                        } else {
+                                            crate::inference::cloud::chat_stream_cloud(
+                                                &model_path,
+                                                req,
+                                                Some(cancel),
+                                                |_, _| {},
+                                            )
+                                            .await
+                                        };
+                                        let Some(schema) = output_schema.as_ref() else { break answer };
+                                        let Ok(mut resp) = answer else { break answer };
+                                        let problems = match crate::schema_check::extract_json(&resp.content) {
+                                            None => vec!["the answer is not valid JSON".to_string()],
+                                            Some(value) => {
+                                                let problems = crate::schema_check::validate(schema, &value);
+                                                if problems.is_empty() {
+                                                    resp.content = value.to_string();
+                                                    break Ok(resp);
+                                                }
+                                                problems
+                                            }
+                                        };
+                                        if repairs >= max_repairs {
+                                            log(
+                                                iter,
+                                                LogStreamKind::Stderr,
+                                                format!("Structured output still invalid after {repairs} repair attempt(s): {}", problems.join("; ")),
+                                            );
+                                            return NodeStepOutcome::Continue("error".to_string());
+                                        }
+                                        repairs += 1;
+                                        log(
+                                            iter,
+                                            LogStreamKind::System,
+                                            format!("Structured output invalid ({}); asking the model to repair it ({repairs}/{max_repairs}).", problems.join("; ")),
+                                        );
+                                        conversation.push(ChatMessage {
+                                            role: "assistant".into(),
+                                            content: Some(resp.content),
                                             tool_calls: None,
                                             tool_call_id: None,
                                             image_paths: Vec::new(),
-                                        }],
-                                        tools: Vec::new(),
-                                        temperature,
-                                        top_p: Some(config_f32(model_node, "topP", model_profile.top_p)),
-                                        max_tokens: None,
-                                        min_p: Some(model_profile.min_p),
-                                        repeat_penalty: Some(model_profile.repeat_penalty),
-                                        seed: Some(model_profile.seed),
-                                        reasoning_effort: opt_config_str(node, "reasoningEffort"),
-                                    };
-                                    if let Err(outcome) = reserve_llm_call(ctx) { return outcome; }
-                                    let custom_res = if let Some(lease) = port_opt.as_ref() {
-                                        llama.chat_stream(lease.port, req, Some(cancel), |_, _| {}).await
-                                    } else {
-                                        crate::inference::cloud::chat_stream_cloud(
-                                            &model_path,
-                                            req,
-                                            Some(cancel),
-                                            |_, _| {},
-                                        )
-                                        .await
+                                        });
+                                        conversation.push(user_message(format!(
+                                            "That answer does not satisfy the JSON Schema:\n- {}\nReturn only the corrected JSON value.",
+                                            problems.join("\n- ")
+                                        )));
                                     };
                                     match custom_res {
                                         Ok(resp) => {
@@ -4081,6 +4647,16 @@ async fn run_node(
                     if !supported {
                         return Err("Formato no soportado en Leer Documento (usa .pdf, .docx, .odt, .xlsx, .pptx, .epub, .csv, .txt, .md o imagen).".into());
                     }
+                    // Page images for a vision model: the output is a JSON list of image paths, which
+                    // a For Each node can walk, passing `{{item}}` as the next node's image.
+                    if node.data.config.get("renderPages").and_then(Value::as_bool) == Some(true) {
+                        let out_dir = ctx.render_template(&config_str(node, "pagesDir", ".loors/pages/{{run_id}}").replace("{{run_id}}", run_id));
+                        let pages = crate::tools::pdf_pages::render_pdf_pages(
+                            &workspace, &path, out_dir.trim(), config_u64(node, "dpi", 150) as u32,
+                            config_u64(node, "startPage", 0) as usize, config_u64(node, "endPage", 0) as usize,
+                        ).await?;
+                        return Ok(serde_json::json!(pages).to_string());
+                    }
                     let input = crate::tools::resolve_safe_path(&workspace, &path)?;
                     let full_text = crate::tools::docs::read_document_or_text(&input).await?;
                     let sp = config_u64(node, "startPage", 0);
@@ -4092,6 +4668,13 @@ async fn run_node(
                     ));
                 }
                 let source = ctx.render_template(&config_str(node, "sourceTemplate", "{{agent_output}}"));
+                // With a template, the document is the designer's own file with the values filled in.
+                let template = ctx.render_template(&config_str(node, "templatePath", "").replace("{{run_id}}", run_id));
+                if matches!(kind, "create_word" | "create_excel") && !template.trim().is_empty() {
+                    let data = parse_json_output(&source, "object")?;
+                    let allow_missing = node.data.config.get("allowMissing").and_then(Value::as_bool) == Some(true);
+                    return crate::tools::templates::fill_template(&workspace, template.trim(), &path, data, allow_missing).await;
+                }
                 if matches!(kind, "create_excel" | "create_csv") {
                     let rows = parse_json_output(&source, "array")?;
                     let columns: Vec<&str> = node.data.config.get("columnKeys")
@@ -4194,7 +4777,28 @@ async fn run_node(
                 .filter(|s| !s.is_empty())
                 .collect();
 
-            match validate_json_output(&rendered, &expect_type, &required_keys) {
+            // Deterministic checks on the values (tax ids, IBANs, totals...) run after the shape check.
+            let rules = match super::data_rules::parse_rules(&config_str(node, "rules", "")) {
+                Ok(rules) => rules,
+                Err(err) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, format!("Invalid validation rules: {err}")),
+            };
+            let checked = validate_json_output(&rendered, &expect_type, &required_keys).and_then(|clean| {
+                if rules.is_empty() {
+                    return Ok(clean);
+                }
+                let data: serde_json::Value = serde_json::from_str(&clean).unwrap_or(serde_json::Value::Null);
+                let failures = super::data_rules::evaluate(&data, &rules);
+                if failures.is_empty() {
+                    Ok(clean)
+                } else {
+                    // The data stays available ({{custom_output}}) so a reviewer can see and fix it.
+                    ctx.last_custom_output = clean.clone();
+                    ctx.node_outputs.insert(node.id.clone(), clean);
+                    Err(format!("{} check(s) failed:
+{}", failures.len(), super::data_rules::describe(&failures)))
+                }
+            });
+            match checked {
                 Ok(clean_json) => {
                     ctx.last_custom_output = clean_json.clone();
                     ctx.node_outputs.insert(node.id.clone(), clean_json.clone());
@@ -4350,6 +4954,10 @@ pub fn evaluate_condition(expr: &str, ctx: &ExecutionContext) -> bool {
     }
 
     code == 0
+}
+
+pub(crate) fn env_http_allow_private_pub() -> bool {
+    env_http_allow_private()
 }
 
 fn env_http_allow_private() -> bool {
@@ -4675,6 +5283,10 @@ fn mcp_config_from_node(node: &GraphNode) -> McpServerConfig {
         args,
         env,
         allowed_tools,
+        url: config_str(node, "url", "").trim().to_string(),
+        connection: config_str(node, "connection", "").trim().to_string(),
+        headers: serde_json::from_str::<HashMap<String, String>>(&config_str(node, "headersJson", "{}")).unwrap_or_default(),
+        allow_private_network: node.data.config.get("allowPrivateNetwork").and_then(Value::as_bool).unwrap_or(false),
     }
 }
 
@@ -4925,6 +5537,7 @@ fn gate_email_config(node: &GraphNode) -> Option<super::gate_channels::EmailGate
                 .unwrap_or_else(|| "starttls".to_string()),
             username: smtp_user,
             password: smtp_password,
+            connection: String::new(),
         },
         imap: crate::email::ImapConfig {
             host: imap_host,
@@ -4932,6 +5545,7 @@ fn gate_email_config(node: &GraphNode) -> Option<super::gate_channels::EmailGate
             tls: node.data.config.get("emailImapTls").and_then(Value::as_bool).unwrap_or(true),
             username: imap_user,
             password: imap_password,
+            connection: String::new(),
         },
         from,
         to,
@@ -5096,7 +5710,8 @@ fn prune_old_run_logs(dir: &Path, keep: usize) {
     }
 }
 
-fn open_run_log_file(run_id: &str) -> Option<(std::fs::File, std::fs::File)> {
+/// Opens the live log (`latest.log`) and the per-run log. A resumed run appends to its own log.
+fn open_run_log_file(run_id: &str, append: bool) -> Option<(std::fs::File, std::fs::File)> {
     let dir = crate::loors_data_dir().join("logs");
     std::fs::create_dir_all(&dir).ok()?;
     prune_old_run_logs(&dir, 200);
@@ -5109,7 +5724,8 @@ fn open_run_log_file(run_id: &str) -> Option<(std::fs::File, std::fs::File)> {
     let per_run = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
-        .truncate(true)
+        .append(append)
+        .truncate(!append)
         .open(dir.join(format!("{run_id}.log")))
         .ok()?;
     Some((latest, per_run))
@@ -5121,6 +5737,10 @@ fn write_event_to_log(
 ) {
     use std::io::Write;
     let line = match ev {
+        EngineEvent::RunResumed { run_id, from_node, step, .. } => {
+            format!("[RESUME] run={run_id} from={} step={step}
+", from_node.as_deref().unwrap_or("-"))
+        }
         EngineEvent::RunStarted { run_id, workflow_name } => {
             format!("[START] run={run_id} workflow={workflow_name}\n")
         }
@@ -5145,6 +5765,10 @@ fn write_event_to_log(
             format!("[HUMAN_GATE #{iteration}] {node_title}: {message}\n")
         }
         EngineEvent::HumanGateResolved { .. } => return,
+        EngineEvent::HumanGateSla { node_title, stage, .. } => {
+            format!("[HUMAN_GATE_SLA] {node_title}: {stage}
+")
+        }
         EngineEvent::SwarmAgentStatus { agent_id, status, summary, .. } => {
             format!("[SWARM_STATUS @{agent_id}] {status} — {summary}\n")
         }
@@ -5544,6 +6168,7 @@ mod tests {
                             reply.send(HumanDecision {
                                 request_id: id, approved, feedback: Some("review feedback".into()),
                                 channel: Some("desktop".into()), decided_by: Some("fixture".into()),
+                                data: None,
                             }).map_err(|_| "approval receiver dropped").unwrap();
                         } else if !expires {
                             cancel.store(true, Ordering::SeqCst);
@@ -5734,6 +6359,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn json_validator_rules_route_bad_values_to_invalid_and_keep_the_data() {
+        let llama = LlamaCppManager::new();
+        let gate = Arc::new(Mutex::new(None));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let emit: EventEmitter = Arc::new(|_| {});
+        let rules = r#"[{"field":"nif","check":"spanish_id"},{"check":"sum","fields":["base","iva"],"equals":"total"}]"#;
+        for (source, expected) in [
+            (r#"{"nif":"12345678Z","base":100,"iva":21,"total":121}"#, "valid"),
+            (r#"{"nif":"12345678A","base":100,"iva":21,"total":130}"#, "invalid"),
+        ] {
+            let node = GraphNode {
+                id: "v".into(),
+                data: GraphNodeData {
+                    kind: "json_validator".into(),
+                    title: "v".into(),
+                    config: serde_json::from_value(json!({"sourceTemplate": source, "rules": rules})).unwrap(),
+                },
+            };
+            let graph = WorkflowGraph {
+                name: "v".into(),
+                nodes: vec![node],
+                edges: vec![GraphEdge { id: "e".into(), source: "v".into(), source_handle: Some("invalid".into()), target: "sink".into(), target_handle: None }],
+            };
+            let node = &graph.nodes[0];
+            let nodes = HashMap::from([(node.id.clone(), node)]);
+            let mut ctx = ExecutionContext::default();
+            let result = run_node("rules", node, &graph, &nodes, &RuntimeBackendKind::Cpu, &llama, &gate, 0, &mut ctx, &cancel, &emit).await;
+            let NodeStepOutcome::Continue(port) = result else { panic!("finished instead of routing") };
+            assert_eq!(port, expected);
+            assert!(ctx.last_custom_output.contains("\"nif\""), "the data stays available to a reviewer");
+            if expected == "invalid" {
+                assert!(ctx.last_stderr.contains("2 check(s) failed") && ctx.last_stderr.contains("NIF") && ctx.last_stderr.contains("130.00"), "{}", ctx.last_stderr);
+            }
+        }
+        // Rules that cannot be read stop the run instead of silently checking nothing.
+        let node = GraphNode { id: "v".into(), data: GraphNodeData { kind: "json_validator".into(), title: "v".into(), config: serde_json::from_value(json!({"sourceTemplate": "{}", "rules": "[{\"check\":\"nope\"}]"})).unwrap() } };
+        let graph = WorkflowGraph { name: "v".into(), nodes: vec![node], edges: vec![] };
+        let node = &graph.nodes[0];
+        let nodes = HashMap::from([(node.id.clone(), node)]);
+        let mut ctx = ExecutionContext::default();
+        let result = run_node("rules", node, &graph, &nodes, &RuntimeBackendKind::Cpu, &llama, &gate, 0, &mut ctx, &cancel, &emit).await;
+        assert!(matches!(result, NodeStepOutcome::Finish(RunOutcomeKind::Failed, ref m) if m.contains("unknown check")));
     }
 
     #[tokio::test]
@@ -6180,6 +6850,128 @@ mod tests {
         assert_eq!([first, second].iter().filter(|result| result.is_ok()).count(), 1);
     }
 
+    #[tokio::test]
+    async fn a_spent_budget_stops_the_run_before_its_next_model_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        store.record(&EngineEvent::RunStarted { run_id: "run-b".into(), workflow_name: "wf".into() });
+        store.set_budget("global", "day", 1_000, 80).unwrap();
+        crate::runstore::with_store(store.clone(), async {
+            crate::runstore::with_run_scope("run-b".into(), async {
+                let mut ctx = ExecutionContext::default();
+                assert!(reserve_llm_call(&mut ctx).is_ok());
+                // The first call costs the whole budget.
+                crate::runstore::record_usage("gpt-4o-mini", 1, 1, 1_000);
+                store.flush();
+                match reserve_llm_call(&mut ctx) {
+                    Err(NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, message)) => assert!(message.contains("Budget reached"), "{message}"),
+                    other => panic!("expected the budget to stop the run, got {}", other.is_ok()),
+                }
+                assert_eq!(ctx.llm_call_count, 1, "a refused call is not counted");
+            })
+            .await;
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_remaining_call_budget_can_be_read_for_checkpoints() {
+        assert_eq!(run_llm_budget_remaining(), None, "outside a run there is no budget");
+        let limited = Arc::new(RunLlmBudget { limit: 5, remaining: Mutex::new(5) });
+        let left = RUN_LLM_BUDGET.scope(limited, async {
+            reserve_run_llm_call().unwrap();
+            reserve_run_llm_call().unwrap();
+            run_llm_budget_remaining()
+        }).await;
+        assert_eq!(left, Some(3));
+        let unlimited = Arc::new(RunLlmBudget { limit: 0, remaining: Mutex::new(0) });
+        assert_eq!(RUN_LLM_BUDGET.scope(unlimited, async { run_llm_budget_remaining() }).await, None);
+    }
+
+    fn checkpoint_graph(ws: &std::path::Path, tail: Value) -> WorkflowGraph {
+        let mut graph = json!({
+            "name": "Checkpointed",
+            "nodes": [
+                {"id":"input","data":{"kind":"task_input","title":"Input","config":{
+                    "workspace":ws,"prompt":"batch","maxLlmCalls":7
+                }}},
+                tail
+            ],
+            "edges":[{"id":"e1","source":"input","sourceHandle":"exec","target":"next"}]
+        });
+        graph["nodes"][1]["id"] = json!("next");
+        serde_json::from_value(graph).unwrap()
+    }
+
+    async fn run_with_store(store: &Arc<crate::runstore::RunStore>, run_id: &str, graph: WorkflowGraph) -> RunOutcomeKind {
+        let emitter: EventEmitter = Arc::new(|event| crate::runstore::record_event(&event));
+        let outcome = crate::runstore::with_store(
+            store.clone(),
+            execute_graph(
+                run_id.into(), graph, RuntimeBackendKind::Cpu, LlamaCppManager::new(),
+                Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(false)), emitter,
+            ),
+        )
+        .await;
+        store.flush();
+        outcome
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_that_stops_keeps_a_checkpoint_pointing_at_the_node_that_stopped_it() {
+        let db = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::runstore::RunStore::open(&db.path().join("loors.db")).unwrap());
+        // The gate expires, which ends the run as cancelled while it waits at `next`.
+        let graph = checkpoint_graph(ws.path(), json!({"data":{"kind":"human_gate","title":"Review","config":{
+            "message":"ok?","previewTemplate":"x","timeoutMinutes":1
+        }}}));
+        let hash = hex::encode(graph_fingerprint(&graph).unwrap());
+
+        let outcome = run_with_store(&store, "run-stopped", graph.clone()).await;
+        assert!(matches!(outcome, RunOutcomeKind::Cancelled), "{outcome:?}");
+
+        let cp = store.latest_checkpoint("run-stopped").unwrap().expect("a stopped run keeps its checkpoint");
+        assert_eq!(cp.next_node.as_deref(), Some("next"), "resume at the node that was about to run");
+        assert_eq!(cp.steps, 1, "the task_input node had completed");
+        assert_eq!(cp.graph_hash, hash);
+        assert_eq!(cp.llm_budget_remaining, Some(7));
+        assert_eq!(cp.ctx.max_llm_calls, 7);
+        assert!(!cp.ctx.workspace.is_empty());
+
+        let (stored_hash, stored_graph) = store.run_graph("run-stopped").unwrap().unwrap();
+        assert_eq!(stored_hash, hash);
+        let stored: WorkflowGraph = serde_json::from_str(&stored_graph).unwrap();
+        assert_eq!(hex::encode(graph_fingerprint(&stored).unwrap()), hash, "the stored graph is the one that ran");
+    }
+
+    #[tokio::test]
+    async fn a_completed_run_leaves_no_checkpoint_but_keeps_its_graph() {
+        let db = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::runstore::RunStore::open(&db.path().join("loors.db")).unwrap());
+        let graph = checkpoint_graph(ws.path(), json!({"data":{"kind":"output","title":"Done","config":{"label":"ok"}}}));
+
+        let outcome = run_with_store(&store, "run-done", graph).await;
+        assert!(matches!(outcome, RunOutcomeKind::Completed), "{outcome:?}");
+        assert!(store.latest_checkpoint("run-done").unwrap().is_none());
+        assert!(store.run_graph("run-done").unwrap().is_some());
+        assert_eq!(store.get_run("run-done").unwrap().unwrap().status, "completed");
+    }
+
+    #[tokio::test]
+    async fn without_a_store_the_engine_writes_nothing_and_still_runs() {
+        let ws = tempfile::tempdir().unwrap();
+        let graph = checkpoint_graph(ws.path(), json!({"data":{"kind":"output","title":"Done","config":{"label":"ok"}}}));
+        let emitter: EventEmitter = Arc::new(|_| {});
+        let outcome = execute_graph(
+            "run-nostore".into(), graph, RuntimeBackendKind::Cpu, LlamaCppManager::new(),
+            Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(false)), emitter,
+        )
+        .await;
+        assert!(matches!(outcome, RunOutcomeKind::Completed), "{outcome:?}");
+    }
+
     #[test]
     fn judge_json_parser_extracts_decision_and_reason() {
         let (ok, reason) = parse_judge_json(
@@ -6564,7 +7356,7 @@ mod tests {
         };
 
         let llama = LlamaCppManager::new();
-        let log_file = open_run_log_file("audit-qwen38");
+        let log_file = open_run_log_file("audit-qwen38", false);
         let log_arc = Arc::new(Mutex::new(log_file));
         let log_arc_clone = log_arc.clone();
 
@@ -7143,6 +7935,7 @@ mod tests {
                         feedback: Some("todo correcto".into()),
                         channel: Some("email".into()),
                         decided_by: Some("email:ana@corp.com".into()),
+                        data: None,
                     });
                     break;
                 }

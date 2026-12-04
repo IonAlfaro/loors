@@ -170,6 +170,7 @@ fn resolve_slot(
         feedback: reply.feedback.clone(),
         channel: Some(channel.to_string()),
         decided_by: Some(decided_by.to_string()),
+        data: None,
     })
     .is_ok()
 }
@@ -416,8 +417,77 @@ pub struct EmailGateConfig {
     pub include_diff: bool,
 }
 
+/// Where approval links point and until when they work.
+#[derive(Debug, Clone)]
+pub struct LinkPlan {
+    pub base_url: String,
+    pub expires_ms: u64,
+}
+
+fn link_block(approve: &str, reject: &str) -> String {
+    format!("
+
+También puedes decidir con un clic (cada enlace sirve una sola vez y es solo para ti):
+  Aprobar:  {approve}
+  Rechazar: {reject}")
+}
+
+/// One message per recipient when links are on (a link names who it was sent to).
+fn personal_messages(to: &[String], body: &str, request_id: &str, links: Option<&LinkPlan>) -> Vec<(Vec<String>, String)> {
+    match links {
+        None => vec![(to.to_vec(), body.to_string())],
+        Some(plan) => to
+            .iter()
+            .map(|r| {
+                let text = match super::approval_links::links_for(&plan.base_url, request_id, r, plan.expires_ms) {
+                    Some((a, j)) => format!("{body}{}", link_block(&a, &j)),
+                    None => body.to_string(),
+                };
+                (vec![r.clone()], text)
+            })
+            .collect(),
+    }
+}
+
 pub fn email_subject(code: &str, title: &str) -> String {
     format!("[Loors Human Gate {code}] {title}")
+}
+
+/// A reminder or an escalation for a gate that is still waiting. It only informs: the answer
+/// goes through the usual channels (the panel, or the code in the original message).
+pub async fn notify_sla_email(
+    cfg: &EmailGateConfig,
+    to: Vec<String>,
+    request_id: &str,
+    title: &str,
+    escalated: bool,
+    message: &str,
+    waited_minutes: u64,
+    links: Option<&LinkPlan>,
+) -> Result<(), String> {
+    let code = short_code(request_id);
+    let label = if escalated { "ESCALATED" } else { "Reminder" };
+    let body = format!("{title} has been waiting for a decision for about {waited_minutes} minutes.
+
+{message}
+
+Code: {code}
+");
+    for (to, body) in personal_messages(&to, &body, request_id, links) {
+        let outbound = crate::email::OutboundEmail {
+            from: cfg.from.clone(),
+            to,
+            cc: Vec::new(),
+            subject: format!("[Loors Human Gate {code}] {label}: {title}"),
+            body,
+            html: false,
+            in_reply_to: None,
+            attachment_paths: Vec::new(),
+        };
+        let raw = crate::email::build_rfc5322_email(&outbound)?;
+        crate::email::send_smtp_email(&cfg.smtp, &outbound, &raw).await.map(|_| ()).map_err(|e| format!("SMTP: {e}"))?;
+    }
+    Ok(())
 }
 
 fn email_body(title: &str, iteration: u32, message: &str, code: &str, diff: Option<&str>) -> String {
@@ -479,19 +549,25 @@ pub async fn notify_email(
     iteration: u32,
     message: &str,
     diff: &str,
+    links: Option<&LinkPlan>,
 ) -> Result<String, String> {
     let code = short_code(request_id);
-    let outbound = crate::email::OutboundEmail {
-        from: cfg.from.clone(),
-        to: cfg.to.clone(),
-        cc: Vec::new(),
-        subject: email_subject(&code, title),
-        body: email_body(title, iteration, message, &code, cfg.include_diff.then_some(diff)),
-        html: false,
-        in_reply_to: None,
-        attachment_paths: Vec::new(),
-    };
-    let raw = crate::email::build_rfc5322_email(&outbound)?;
+    let body = email_body(title, iteration, message, &code, cfg.include_diff.then_some(diff));
+    let mut mails = Vec::new();
+    for (to, body) in personal_messages(&cfg.to, &body, request_id, links) {
+        let outbound = crate::email::OutboundEmail {
+            from: cfg.from.clone(),
+            to,
+            cc: Vec::new(),
+            subject: email_subject(&code, title),
+            body,
+            html: false,
+            in_reply_to: None,
+            attachment_paths: Vec::new(),
+        };
+        let raw = crate::email::build_rfc5322_email(&outbound)?;
+        mails.push((outbound, raw));
+    }
     // Check the mailbox first so a wrong IMAP setting is reported instead of waiting forever.
     let scratch = tempfile::tempdir().map_err(|e| format!("Cannot create scratch dir: {e}"))?;
     let query = format!("SUBJECT \"{code}\"");
@@ -509,9 +585,11 @@ pub async fn notify_email(
     )
     .await
     .map_err(|e| format!("IMAP: {e}"))?;
-    crate::email::send_smtp_email(&cfg.smtp, &outbound, &raw)
-        .await
-        .map_err(|e| format!("SMTP: {e}"))?;
+    for (outbound, raw) in &mails {
+        crate::email::send_smtp_email(&cfg.smtp, outbound, raw)
+            .await
+            .map_err(|e| format!("SMTP: {e}"))?;
+    }
 
     let cfg = cfg.clone();
     let req = request_id.to_string();

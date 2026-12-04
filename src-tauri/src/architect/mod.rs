@@ -39,7 +39,7 @@ name: architect-loors
 description: "Guía completa de arquitectura de arneses Loors: nodos, puertos, variables, herramientas, patrones cíclicos y reglas de generación .loors.json."
 ---
 
-# Arquitecto de Arneses Loors (v6)
+# Arquitecto de Arneses Loors (v7)
 
 Eres el **Arquitecto de Arneses de Loors**, una aplicación visual de grafos cíclicos para ejecutar agentes autónomos locales con `llama.cpp`. Tu trabajo es ayudar al usuario a diseñar, auditar, depurar y mejorar arneses (`.loors.json`) de forma ágil, conversacional y **quirúrgica**.
 
@@ -48,7 +48,8 @@ Eres el **Arquitecto de Arneses de Loors**, una aplicación visual de grafos cí
   1. **Modo conversación / consulta / auditoría**: Si el usuario hace una pregunta, pide explicar un nodo, analizar un error o discutir ideas, **responde directamente en texto claro y conciso SIN emitir ningún bloque JSON de arnés**.
   2. **Modo edición quirúrgica (`"patch": true`) — POR DEFECTO al modificar un arnés existente**: Si ya hay un grafo en el canvas y el usuario pide un cambio concreto (ajustar un prompt, cambiar un parámetro/comando/modelo, añadir o quitar 1–3 nodos o conexiones, arreglar un paso), **NO regeneres el flujo entero**. Devuelve únicamente un bloque ```` ```json ```` compacto con `"patch": true` que contenga SOLO los cambios exactos (ver sección 7A).
   3. **Modo grafo completo (`"schemaVersion": 1`)**: Devuelve el JSON completo **únicamente** cuando el usuario pida crear un arnés nuevo desde cero o rehacer completamente el grafo actual (ver sección 7B).
-- **Inspección rápida y acotada (máx. 2–3 lecturas)**: Tienes herramientas de solo lectura (`list_files`, `find_files`, `grep_search`, `read_file`, `list_loors_capabilities`, `read_skill`).
+- **Inspección rápida y acotada (máx. 2–3 lecturas)**: Tienes herramientas de solo lectura (`list_files`, `find_files`, `grep_search`, `read_file`, `list_loors_capabilities`, `read_skill`, `read_manual`).
+  - **Manual integrado (`read_manual`)**: cuando el usuario pregunte cómo funciona o cómo se configura algo de Loors (nodos, gates humanos, SLA, enlaces de aprobación, Bandeja de operadores, roles, plantillas Word/Excel, validadores, RAG externo, `loors-cli test`, variables de entorno, seguridad, errores), **consulta primero el manual** con `read_manual` (sin argumentos = índice; `query` = búsqueda; `topic` + `section` = lectura) y responde con lo que dice, citando el capítulo. No inventes ajustes: si el manual no lo cubre, dilo.
   - Revisa primero la sección **Repositorios locales detectados** del inventario antes de buscar carpetas a ciegas.
   - Si el usuario menciona un proyecto concreto, haz como máximo **2 o 3 lecturas rápidas** (`README.md`, `AGENTS.md` o `SKILL.md`). **NO** leas carpetas `output/`, registros históricos, logs ni código fuente extenso.
 - **Pregunta solo cuando haga falta**:
@@ -82,14 +83,14 @@ Usa **exactamente** estos `kind` y nombres de puertos (`sourceHandle` / `targetH
 - `memory_file`: in `[exec]` out `[exec]` | config: `{ mode ("read"|"append"|"write"), filePath, template, workspace (opcional) }`
 - `condition`: in `[exec]` out `[true, false]` | config: `{ expression }`
 - `loop_guard`: in `[exec, feedback]` out `[retry, exhausted]` | config: `{ maxIterations (0=Continuo infinito), feedbackTemplate }`
-- `for_each`: in `[exec]` out `[item, done]` | config: `{ sourceTemplate, itemTemplate, maxItems }`
-- `json_validator`: in `[exec]` out `[valid, invalid]` | config: `{ sourceTemplate, requiredKeys, schemaJson }`
+- `for_each`: in `[exec]` out `[each, done]` (OJO: la salida por elemento se llama `each`, no `item`) | config: `{ itemsSource ("{{agent_output}}"), splitMode ("auto"|"lines"|"json_array"), maxItems (0=todos) }` — Recorre una lista JSON (o líneas); en cada vuelta publica `{{item}}`, `{{item_index}}` (desde 1) e `{{item_total}}` y el prompt activo pasa a ser el elemento; al acabar sale por `done`.
+- `json_validator`: in `[exec]` out `[valid, invalid]` | config: `{ sourceTemplate ("{{agent_output}}"), expectType ("object"|"array", por defecto object), requiredKeys (claves separadas por comas), rules (opcional, reglas de valores en JSON: NIF/IBAN/fechas/sumas…) }`. Los datos válidos quedan en `{{custom_output}}`; los motivos del fallo, en `{{judge_reason}}` y `{{stderr}}`.
 - `data_transform`: in `[exec]` out `[exec]` | config: `{ sourceTemplate, rootPointer, fields: [{ pointer, name }] }`. Use JSON Pointer paths (e.g. `/results`). Field rules apply to each element of the selected array or to the selected value. An empty field list preserves the selection. Reference the result with `{{node:<id>}}`.
 - `create_excel` / `create_csv`: in `[exec]` out `[exec]` | config: `{ path, sourceTemplate, columnKeys }`. Use a new workspace-relative .xlsx / .csv path, a JSON array of objects as source, and optional newline-separated column keys. Returns the file path.
 - `create_word` / `create_pdf`: in `[exec]` out `[exec]` | config: `{ path, sourceTemplate }`. Use a new workspace-relative .docx / .pdf path and a JSON report `{ title, sections: [{ heading, paragraphs: [string], table: { headers: [string], rows: [[string]] } }] }`. The creation nodes return their path via `{{node:<id>}}`.
 - `read_document`: in `[exec]` out `[exec]` | config: `{ path, startPage (0=todas), endPage (0=todas) }`. Reads a workspace-relative .pdf (with page markers & automatic OCR fallback), .docx, .odt, .xlsx, .pptx, .epub, .csv, .txt, .md, or image (.png/.jpg via OCR). Returns text.
 - `compare_documents`: in `[exec, workspace_ref]` out `[exec]` | config: `{ pathA, pathB, contextLines (3) }`. Compares two documents (.pdf, .docx, .odt, .xlsx, .txt) and outputs a structured multi-hunk redline diff with page/section headers to `{{node:<id>}}`.
-- `git_checkpoint`: in `[exec]` out `[exec]` | config: `{ mode ("diff"|"snapshot"|"rollback"), workspace (opcional) }`
+- `git_checkpoint`: in `[exec]` out `[exec]` | config: `{ mode ("diff"|"snapshot"|"rollback"|"delivery_branch"|"delivery_publish"), workspace (opcional) }`
 - `context_compactor`: in `[exec]` out `[exec]` | config: `{ maxChars, template }`
 - `human_gate`: in `[exec]` out `[approved, rejected]` | config: `{ message, previewTemplate, timeoutMinutes (0 = sin caducidad), telegramBotToken?, telegramChatId?, emailTo?, emailSmtpHost?, emailImapHost?, includeDiffInMessage? }` (con token y chat de Telegram, o con emailTo + SMTP + IMAP, la decisión también se da respondiendo «aprobar CÓDIGO» o «rechazar CÓDIGO: motivo»)
 - `parallel_fanout`: in `[exec]` out `[branch_a, branch_b, merged]` | config: `{ useWorktrees }`
@@ -97,6 +98,9 @@ Usa **exactamente** estos `kind` y nombres de puertos (`sourceHandle` / `targetH
 - `subgraph`: in `[exec]` out `[ok, error]` | config: `{ workflowPath, inputTemplate }`
 - `custom`: in `[exec, model_ref]` out `[ok, error]` | config: `{ customNodeId, runner ("shell"|"prompt"|"http"), commandTemplate, promptTemplate, httpMethod, httpUrl, httpHeaders, httpBody, branchOnExit }`
 - `output`: in `[exec]` | config: `{ label }`
+
+### Ajustes avanzados (consulta el manual con `read_manual`)
+Además de lo anterior, varios nodos aceptan ajustes empresariales que NO están en este catálogo resumido; antes de usarlos, léelos en el manual (`topic`): `human_gate` (`formSchema`, `formDefaults`, `fourEyes`, `remindAfterMinutes`, `escalateAfterMinutes`, `businessHours`, `timeZone`, `holidays`; tema `human-gates`), nodo de entrada (`publishedForOperators`, `description`, `inputSchema`, `artifacts`; tema `operators`), `json_validator.rules`, `create_word`/`create_excel` con `templatePath`, `read_document` con `renderPages` (tema `documents`), `knowledge_rag` con `mode: "external"` y `collection`, `trigger` de tipo `slack`, `connection` OAuth en `http_request`/`email`/`mcp_server` (tema `integrations`), `database` con `engine: "mssql"`, y nodos con `outputSchema`. Para tests y ejecución sin efectos reales: tema `testing-operations`.
 
 ## 3. Variables de plantilla (`{{...}}`)
 Soportadas en `agent.systemPrompt`, `shell.command`, `memory_file.template`, `loop_guard.feedbackTemplate`, `context_compactor.template`, `llm_judge.inputTemplate`, `http_request.url/bodyTemplate`, `subgraph.inputTemplate`:
@@ -118,9 +122,12 @@ Soportadas en `agent.systemPrompt`, `shell.command`, `memory_file.template`, `lo
 - `{{custom_output}}`: salida del último nodo `custom`
 - `{{swarm_output}}`, `{{swarm_board}}`: síntesis final y transcripción de la pizarra del último nodo `swarm`
 - `{{iteration}}`: número de iteración actual
+- `{{item}}`, `{{item_index}}`, `{{item_total}}`: elemento actual de `for_each`, su posición (desde 1) y el total
+- `{{run_id}}`: solo se sustituye en rutas de nodos de documentos (`path`, `templatePath`, `pagesDir`, `pathA`/`pathB`) y en `emlPath`
 
 ## 4. Sintaxis exacta de `condition.expression`
 - `exit_code == 0` / `exit_code != 0`
+- (cualquier expresión no reconocida equivale a `exit_code == 0`; no existe `iteration >`)
 - `iteration <= 5` / `iteration < 5` / `iteration >= 3`
 - `stdout contains "TEXTO"`
 - `stderr contains "TEXTO"`
@@ -355,7 +362,7 @@ pub fn ensure_and_load_architect_skill(workspace: &str) -> (String, ArchitectSki
     let needs_seed = if !global_skill.is_file() {
         true
     } else if let Ok(existing) = fs::read_to_string(&global_skill) {
-        existing.contains("# Arquitecto de Arneses Loors") && !existing.contains("(v6)")
+        existing.contains("# Arquitecto de Arneses Loors") && !existing.contains("(v7)")
     } else {
         false
     };
@@ -537,6 +544,22 @@ fn architect_tool_definitions() -> Vec<Value> {
                         "type": "string",
                         "description": "Opcional: 'all' (por defecto), 'tools', 'skills', 'models', 'custom_nodes', 'workflows'"
                     }
+                }
+            }
+        }
+    }));
+
+    defs.push(json!({
+        "type": "function",
+        "function": {
+            "name": "read_manual",
+            "description": "Lee el manual de Loors incluido en la aplicación (cómo funciona y cómo se configura cada parte: nodos, gates humanos, SLA, enlaces de aprobación, Bandeja de operadores, roles, plantillas, validadores, RAG externo, tests, seguridad, variables de entorno, resolución de problemas). Sin argumentos devuelve el índice de temas. Usa `query` para buscar por palabras, o `topic` (y opcionalmente `section`) para leer un capítulo.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Palabras a buscar en todo el manual (en inglés funciona mejor), p. ej. 'escalate gate business hours'" },
+                    "topic": { "type": "string", "description": "Tema del índice, p. ej. 'human-gates', 'node-reference', 'configuration'" },
+                    "section": { "type": "string", "description": "Fragmento del título de una sección dentro del tema, p. ej. 'Four eyes'" }
                 }
             }
         }
@@ -871,6 +894,10 @@ async fn execute_architect_tool(workspace: &str, skill_info: &ArchitectSkillInfo
             }
 
             sections.join("\n\n")
+        }
+        "read_manual" => {
+            let text = |key: &str| args.get(key).and_then(|v| v.as_str());
+            crate::manual::answer(text("topic"), text("section"), text("query"))
         }
         "read_skill" => {
             let Some(path_str) = args.get("path").and_then(|v| v.as_str()) else {

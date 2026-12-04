@@ -9,6 +9,7 @@ use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 use std::time::Duration;
 
+mod mssql;
 mod mysql;
 mod oracle;
 mod policy;
@@ -23,7 +24,7 @@ const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 #[derive(Debug, Clone, Default)]
 pub struct DbRequest {
     pub engine: Engine,
-    /// PostgreSQL / MySQL connection URL (already `${ENV}`-expanded). Never logged.
+    /// Connection URL for PostgreSQL / MySQL / Oracle / SQL Server (already `${ENV}`-expanded). Never logged.
     pub url: String,
     /// SQLite only: absolute path already resolved inside the workspace by the caller.
     pub path: PathBuf,
@@ -85,6 +86,13 @@ pub async fn execute(req: DbRequest) -> Result<DbResult, String> {
                 .await
                 .map_err(|_| "La base de datos no respondió a tiempo.".to_string())?
                 .map_err(|e| format!("Database worker failed: {e}"))?
+        }
+        Engine::Mssql => {
+            let url = policy::validate_connection(req.engine, &req.url)?;
+            let overall = req.timeout + Duration::from_secs(30);
+            tokio::time::timeout(overall, mssql::run(&req, &url))
+                .await
+                .map_err(|_| "La base de datos no respondió a tiempo.".to_string())?
         }
         Engine::Postgres | Engine::Mysql => {
             let url = policy::validate_connection(req.engine, &req.url)?;
@@ -571,6 +579,42 @@ mod tests {
         let started = std::time::Instant::now();
         let _ = execute(slow).await;
         assert!(started.elapsed() < Duration::from_secs(20));
+        run(true, "DROP TABLE loors_t", vec![]).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn mssql_end_to_end_when_a_server_is_available() {
+        // LOORS_TEST_MSSQL_URL=mssql://sa:pass@127.0.0.1:1433/master?trust_server_certificate=true
+        let Ok(url) = std::env::var("LOORS_TEST_MSSQL_URL") else {
+            eprintln!("skipped: LOORS_TEST_MSSQL_URL not set");
+            return;
+        };
+        let run = |write: bool, q: &str, p: Vec<Value>| execute(net_req(Engine::Mssql, &url, write, q, p));
+
+        run(true, "DROP TABLE IF EXISTS loors_t", vec![]).await.unwrap();
+        run(true, "CREATE TABLE loors_t (id INT PRIMARY KEY, name NVARCHAR(50), price DECIMAL(10,2), at DATETIME2)", vec![])
+            .await
+            .unwrap();
+        let ins = run(
+            true,
+            "INSERT INTO loors_t (id, name, price, at) VALUES (@P1, @P2, 12.50, '2026-01-02T03:04:05')",
+            vec![json!(7), json!("ana")],
+        )
+        .await
+        .unwrap();
+        assert_eq!(ins.affected_rows, Some(1));
+        let r = run(false, "SELECT id, name, price, at FROM loors_t WHERE id = @P1;", vec![json!(7)])
+            .await
+            .unwrap();
+        assert_eq!(r.rows[0]["id"], json!(7));
+        assert_eq!(r.rows[0]["name"], json!("ana"));
+        assert_eq!(r.rows[0]["price"], json!("12.50"));
+        assert!(r.rows[0]["at"].as_str().unwrap().starts_with("2026-01-02T03:04:05"));
+        assert!(run(false, "DELETE FROM loors_t", vec![]).await.is_err());
+        let evil = run(false, "SELECT * FROM loors_t WHERE name = @P1", vec![json!("x'; DROP TABLE loors_t; --")])
+            .await
+            .unwrap();
+        assert!(evil.rows.is_empty());
         run(true, "DROP TABLE loors_t", vec![]).await.unwrap();
     }
 

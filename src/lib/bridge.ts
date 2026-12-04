@@ -124,9 +124,14 @@ function ensureSseConnected() {
       const headers: Record<string, string> = { Accept: "text/event-stream" };
       if (tok) headers.Authorization = `Bearer ${tok}`;
       const response = await fetch("/api/events", { headers, signal: controller.signal, cache: "no-store", redirect: "error" });
-      if (response.status === 401 || response.status === 403) {
+      if (response.status === 401) {
         retry = false;
         window.dispatchEvent(new CustomEvent("loors:auth-required"));
+        return;
+      }
+      // 403: the token is valid but its role has no live events (e.g. operator). Not a login problem.
+      if (response.status === 403) {
+        retry = false;
         return;
       }
       if (!response.ok || !response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) throw new Error("Invalid event stream");

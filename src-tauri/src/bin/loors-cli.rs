@@ -1,6 +1,6 @@
 use loors_lib::headless::{
     generate_random_token, list_models_json, list_workflows_json, load_tokens_file,
-    resolve_dist_dir, run_headless_server, run_workflow_headless, run_workflow_services,
+    resolve_dist_dir, run_dry_run, run_headless_server, run_test_suite, run_workflow_headless, run_workflow_services,
     status_json, validate_workflow_headless, ConcurrencyPolicy, HeadlessRunOptions,
     HeadlessServerConfig, HeadlessServiceOptions, HeadlessServiceTarget, HumanGatePolicy,
     RuntimeBackendKind,
@@ -21,6 +21,9 @@ USAGE:
 COMMANDS:
   agent [OPTIONS] <prompt>         Run an interactive or automated agent turn
       --help                       Show agent options
+
+  test <suite.json>                Test a workflow against fixtures (JUnit with --junit)
+  dry-run <workflow|name>          Rehearse a workflow: nothing executed, calls listed
 
   run <workflow.loors.json|name>   Run a harness once headlessly (CI/CD, SSH)
       -w, --workspace <dir>        Override workspace folder
@@ -357,6 +360,7 @@ fn main() {
         .build()
         .expect("Failed to initialize Tokio runtime");
     let code = runtime.block_on(async_main(args));
+    loors_lib::headless::flush_run_history();
     if code != 0 {
         std::process::exit(code);
     }
@@ -563,6 +567,68 @@ async fn async_main(args: Vec<String>) -> i32 {
                 1
             }
         },
+        "test" => {
+            let (mut suite, mut junit, mut only): (Option<String>, Option<String>, Option<String>) = (None, None, None);
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-h" | "--help" => {
+                        println!("Usage: loors-cli test <suite.json> [--junit <file.xml>] [--only <text>]\n\nRuns each case of the suite with every model call, command, request, database, e-mail and gate answered by a fixture (nothing real is touched), checks the expectations and exits 1 if any case fails.");
+                        return 0;
+                    }
+                    "--junit" | "--only" if i + 1 < args.len() => {
+                        if args[i] == "--junit" { junit = Some(args[i + 1].clone()) } else { only = Some(args[i + 1].clone()) }
+                        i += 1;
+                    }
+                    option if option.starts_with('-') => {
+                        eprintln!("error: unknown option '{option}'");
+                        return 1;
+                    }
+                    path if suite.is_none() => suite = Some(path.to_string()),
+                    extra => {
+                        eprintln!("error: unexpected argument '{extra}'");
+                        return 1;
+                    }
+                }
+                i += 1;
+            }
+            let Some(suite) = suite else {
+                eprintln!("error: missing suite file.\nUsage: loors-cli test <suite.json> [--junit <file.xml>] [--only <text>]");
+                return 1;
+            };
+            run_test_suite(&suite, junit.as_deref(), only.as_deref()).await
+        }
+        "dry-run" => {
+            let (mut workflow, mut prompt, mut workspace): (Option<String>, Option<String>, Option<String>) = (None, None, None);
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-h" | "--help" => {
+                        println!("Usage: loors-cli dry-run <workflow.loors.json|name> [-p <prompt>] [-w <dir>]\n\nWalks the workflow without executing anything and prints what each model, command, request, database, e-mail and gate node would have done.");
+                        return 0;
+                    }
+                    "--prompt" | "-p" | "--workspace" | "-w" if i + 1 < args.len() => {
+                        if matches!(args[i].as_str(), "--prompt" | "-p") { prompt = Some(args[i + 1].clone()) } else { workspace = Some(args[i + 1].clone()) }
+                        i += 1;
+                    }
+                    option if option.starts_with('-') => {
+                        eprintln!("error: unknown option '{option}'");
+                        return 1;
+                    }
+                    wf if workflow.is_none() => workflow = Some(wf.to_string()),
+                    extra => {
+                        eprintln!("error: unexpected argument '{extra}'");
+                        return 1;
+                    }
+                }
+                i += 1;
+            }
+            let Some(workflow) = workflow else {
+                eprintln!("error: missing workflow path or library name.\nUsage: loors-cli dry-run <workflow.loors.json|name> [-p <prompt>] [-w <dir>]");
+                return 1;
+            };
+            run_dry_run(&workflow, prompt.as_deref(), workspace.as_deref()).await
+        }
         "validate" => {
             let mut workflow_ref: Option<String> = None;
             let mut require_trigger = false;
