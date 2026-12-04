@@ -42,7 +42,7 @@ pub(crate) async fn create_report(
         return Err(format!("La ruta de salida debe terminar en .{format}."));
     }
     let report: Report = serde_json::from_value(content)
-        .map_err(|error| format!("Informe JSON inválido: {error}"))?;
+        .map_err(|error| format!("Invalid report JSON: {error}"))?;
     for table in report
         .sections
         .iter()
@@ -239,7 +239,7 @@ async fn write_pdf(staged: &mut NamedTempFile, report: &Report) -> Result<(), St
         .await
         .map_err(|error| error.to_string())?;
     let html_url =
-        reqwest::Url::from_file_path(&html).map_err(|_| "Ruta temporal HTML inválida.")?;
+        reqwest::Url::from_file_path(&html).map_err(|_| "Invalid temporary HTML path.")?;
 
     let mut command = tokio::process::Command::new(&browser);
     command
@@ -275,7 +275,7 @@ async fn write_pdf(staged: &mut NamedTempFile, report: &Report) -> Result<(), St
             })
             .or_else(|| stderr.lines().rev().find(|line| !line.trim().is_empty()));
         let detail: String = message
-            .unwrap_or("sin diagnóstico en stderr")
+            .unwrap_or("no diagnostics in stderr")
             .chars()
             .take(500)
             .collect();
@@ -283,7 +283,7 @@ async fn write_pdf(staged: &mut NamedTempFile, report: &Report) -> Result<(), St
     };
     let status = tokio::time::timeout(Duration::from_secs(45), child.wait())
         .await
-        .map_err(|_| format!("Se agotó el tiempo al generar el PDF. {}", diagnostic()))?
+        .map_err(|_| format!("Timed out generating the PDF. {}", diagnostic()))?
         .map_err(|error| format!("No se pudo esperar al navegador para exportar PDF: {error}"))?;
     if !status.success() {
         return Err(format!(
@@ -295,7 +295,7 @@ async fn write_pdf(staged: &mut NamedTempFile, report: &Report) -> Result<(), St
         .await
         .map_err(|error| format!("El navegador no produjo el PDF ({status}): {error}. {}", diagnostic()))?;
     if !bytes.starts_with(b"%PDF-") {
-        return Err("El navegador no produjo un PDF válido.".into());
+        return Err("The browser did not produce a valid PDF.".into());
     }
     staged.write_all(&bytes).map_err(|error| error.to_string())
 }

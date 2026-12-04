@@ -1,4 +1,4 @@
-//! Módulo para la ejecución de comandos y herramientas relacionadas.
+//! Module for command execution and related tools.
 //! Extrae las funciones de run_cmd, debug_crash, differential_test, sql_query y docker_exec
 //! del módulo principal tools/mod.rs para reducir su tamaño.
 
@@ -887,7 +887,7 @@ async fn host_powershell_reports_native_exit_codes_and_utf8_output() {
     assert_eq!(stdout.trim(), "línea acción");
 }
 
-/// Ejecuta un comando de depuración con detección de crashes.
+/// Runs a debug command with crash detection.
 pub async fn run_debug_crash(workspace: &str, cmd_str: &str, timeout_sec: u64) -> super::ToolResult {
     use super::ToolResult;
     let root = match workspace_root(workspace).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {

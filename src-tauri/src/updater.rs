@@ -55,7 +55,7 @@ pub fn save_update_repo(repo: &str) -> Result<(), String> {
     let path = updater_config_path();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
-            .map_err(|e| format!("No se pudo crear carpeta de configuración: {e}"))?;
+            .map_err(|e| format!("Could not create configuration directory: {e}"))?;
     }
     let json = serde_json::to_string_pretty(&UpdaterConfig {
         repo: repo.trim().to_string(),
@@ -92,7 +92,7 @@ pub fn current_app_version() -> String {
 
 fn parse_semver(raw: &str) -> Result<semver::Version, String> {
     semver::Version::parse(raw.trim().trim_start_matches(['v', 'V']))
-        .map_err(|_| format!("Versión de actualización inválida: {raw}"))
+        .map_err(|_| format!("Invalid update version: {raw}"))
 }
 
 fn is_newer_version(current: &str, latest: &str) -> Result<bool, String> {
@@ -175,7 +175,7 @@ pub async fn check_for_updates(repo_override: Option<String>) -> Result<UpdateCh
         .filter(|r| !r.is_empty())
         .or_else(configured_update_repo)
         .ok_or_else(|| {
-            "Repositorio de actualizaciones no configurado todavía (ej. tu-usuario/loors)."
+            "Update repository not configured yet (e.g. your-user/loors)."
                 .to_string()
         })?;
 
@@ -191,7 +191,7 @@ pub async fn check_for_updates(repo_override: Option<String>) -> Result<UpdateCh
         .is_some_and(|(owner, name)| valid_segment(owner) && valid_segment(name))
     {
         return Err(
-            "Formato de repositorio inválido. Usa 'usuario/repositorio' (ej. tu-usuario/loors)."
+            "Invalid repository format. Use 'user/repository' (e.g. your-user/loors)."
                 .to_string(),
         );
     }
@@ -212,7 +212,7 @@ pub async fn check_for_updates(repo_override: Option<String>) -> Result<UpdateCh
 
     if resp.status().as_u16() == 404 {
         return Err(format!(
-            "No hay ninguna release publicada todavía en github.com/{repo}."
+            "No release has been published yet at github.com/{repo}."
         ));
     }
     if !resp.status().is_success() {
@@ -225,12 +225,12 @@ pub async fn check_for_updates(repo_override: Option<String>) -> Result<UpdateCh
     let payload: Value = resp
         .json()
         .await
-        .map_err(|e| format!("Respuesta JSON inválida de GitHub: {e}"))?;
+        .map_err(|e| format!("Invalid JSON response from GitHub: {e}"))?;
 
     let tag = payload
         .get("tag_name")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| "GitHub no devolvió la versión de la publicación.".to_string())?;
+        .ok_or_else(|| "GitHub did not return the release version.".to_string())?;
     let release_url = payload
         .get("html_url")
         .and_then(|v| v.as_str())
@@ -347,7 +347,7 @@ where
         })
         .collect();
     if safe_name.is_empty() || matches!(safe_name.as_str(), "." | "..") {
-        return Err("Nombre de instalador inválido.".to_string());
+        return Err("Invalid installer name.".to_string());
     }
 
     let directory = tempfile::Builder::new()
@@ -374,9 +374,9 @@ where
         .get(asset_url)
         .send()
         .await
-        .map_err(|e| format!("Error descargando actualización: {e}"))?
+        .map_err(|e| format!("Error downloading update: {e}"))?
         .error_for_status()
-        .map_err(|e| format!("Error HTTP descargando actualización: {e}"))?;
+        .map_err(|e| format!("HTTP error downloading update: {e}"))?;
 
     let total_bytes = Some(expected_size);
     let mut file = fs::File::create_new(&dest)
@@ -418,7 +418,7 @@ where
     }
 
     if downloaded == 0 || total_bytes.is_some_and(|size| size != downloaded) {
-        return Err("El tamaño del instalador descargado no coincide con el esperado.".into());
+        return Err("The downloaded installer size does not match the expected size.".into());
     }
     
     let actual_sha256 = compute_sha256(&dest)

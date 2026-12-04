@@ -55,7 +55,7 @@ fn as_text(v: &Value) -> String {
 
 /// Converts one JSON value to the Rust type matching the server-inferred parameter type.
 pub(super) fn to_param(index: usize, ty: &Type, v: &Value) -> Result<BoxedParam, String> {
-    let bad = |what: &str| format!("El parámetro {} no se puede convertir a {what}.", index + 1);
+    let bad = |what: &str| format!("Parameter {} cannot be converted to {what}.", index + 1);
     let null = v.is_null();
     macro_rules! typed {
         ($rust:ty, $conv:expr, $what:expr) => {{
@@ -98,7 +98,7 @@ pub(super) fn to_param(index: usize, ty: &Type, v: &Value) -> Result<BoxedParam,
         }
     } else {
         Err(format!(
-            "El parámetro {} es de tipo {} y no se enlaza directamente. Conviértelo en el SQL: ${}::text::{} (el valor se envía como texto).",
+            "Parameter {} has type {} and cannot be bound directly. Convert it in the SQL: ${}::text::{} (the value is sent as text).",
             index + 1,
             ty.name(),
             index + 1,
@@ -122,7 +122,7 @@ pub async fn run(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
     let mut cfg: tokio_postgres::Config = url
         .as_str()
         .parse()
-        .map_err(|_| "La URL de PostgreSQL no es válida.".to_string())?;
+        .map_err(|_| "The PostgreSQL URL is not valid.".to_string())?;
     cfg.connect_timeout(Duration::from_secs(10));
     cfg.application_name("loors");
     let accept_invalid = std::env::var("LOORS_DB_TLS_ACCEPT_INVALID_CERTS")
@@ -157,12 +157,12 @@ async fn run_on(
     client
         .batch_execute(&format!("SET statement_timeout = {ms}; SET lock_timeout = {ms}"))
         .await
-        .map_err(|e| err("No se pudo fijar el límite de tiempo", e))?;
+        .map_err(|e| err("Could not set the time limit", e))?;
 
     let tx = client
         .transaction()
         .await
-        .map_err(|e| err("No se pudo abrir la transacción", e))?;
+        .map_err(|e| err("Could not open the transaction", e))?;
     if !req.write {
         // First statement of the transaction: the server then refuses every write.
         tx.batch_execute("SET TRANSACTION READ ONLY")
@@ -173,7 +173,7 @@ async fn run_on(
     let plain = tx
         .prepare(sql)
         .await
-        .map_err(|e| err("SQL no válido", e))?;
+        .map_err(|e| err("Invalid SQL", e))?;
     if plain.columns().is_empty() {
         if !req.write {
             return Err("En modo lectura solo se permiten consultas que devuelven filas.".into());
@@ -201,7 +201,7 @@ async fn run_on(
     let wrapped = tx
         .prepare(&wrapped_sql)
         .await
-        .map_err(|e| err("SQL no válido", e))?;
+        .map_err(|e| err("Invalid SQL", e))?;
     let params = build_params(wrapped.params(), &req.params)?;
     let refs: Vec<&(dyn ToSql + Sync)> = params.iter().map(|p| &**p as &(dyn ToSql + Sync)).collect();
     let rows = tx
@@ -243,7 +243,7 @@ async fn run_on(
 fn build_params(types: &[Type], values: &[Value]) -> Result<Vec<BoxedParam>, String> {
     if types.len() != values.len() {
         return Err(format!(
-            "La consulta espera {} parámetro(s) y paramsTemplate trae {}.",
+            "The query expects {} parameter(s) and paramsTemplate provides {}.",
             types.len(),
             values.len()
         ));

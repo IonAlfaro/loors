@@ -65,13 +65,13 @@ pub fn query_has_template(query: &str) -> bool {
 
 pub async fn execute(req: DbRequest) -> Result<DbResult, String> {
     if req.query.trim().is_empty() {
-        return Err("La consulta SQL está vacía.".into());
+        return Err("The SQL query is empty.".into());
     }
     if req.query.len() > MAX_QUERY_BYTES {
-        return Err("La consulta SQL supera el límite de 64 KiB.".into());
+        return Err("The SQL query exceeds the 64 KiB limit.".into());
     }
     if query_has_template(&req.query) {
-        return Err("La consulta no admite {{variables}}: usa parámetros y paramsTemplate.".into());
+        return Err("The query does not accept {{variables}}: use parameters and paramsTemplate.".into());
     }
     match req.engine {
         Engine::Sqlite => tokio::task::spawn_blocking(move || sqlite::run(&req))
@@ -83,7 +83,7 @@ pub async fn execute(req: DbRequest) -> Result<DbResult, String> {
             let job = tokio::task::spawn_blocking(move || oracle::run(&req, &url));
             tokio::time::timeout(overall, job)
                 .await
-                .map_err(|_| "La base de datos no respondió a tiempo.".to_string())?
+                .map_err(|_| "The database did not respond in time.".to_string())?
                 .map_err(|e| format!("Database worker failed: {e}"))?
         }
         Engine::Postgres | Engine::Mysql => {
@@ -99,7 +99,7 @@ pub async fn execute(req: DbRequest) -> Result<DbResult, String> {
             };
             tokio::time::timeout(overall, fut)
                 .await
-                .map_err(|_| "La base de datos no respondió a tiempo.".to_string())?
+                .map_err(|_| "The database did not respond in time.".to_string())?
         }
     }
 }
@@ -180,14 +180,14 @@ mod sqlite {
 
     pub fn run(req: &DbRequest) -> Result<DbResult, String> {
         if req.query.trim().is_empty() {
-            return Err("La consulta SQL está vacía.".into());
+            return Err("The SQL query is empty.".into());
         }
         if req.query.len() > MAX_QUERY_BYTES {
-            return Err("La consulta SQL supera el límite de 64 KiB.".into());
+            return Err("The SQL query exceeds the 64 KiB limit.".into());
         }
         if query_has_template(&req.query) {
             return Err(
-                "La consulta no admite {{variables}}: usa parámetros (?) y paramsTemplate.".into(),
+                "The query does not accept {{variables}}: use parameters (?) and paramsTemplate.".into(),
             );
         }
         let max_rows = req.max_rows.clamp(1, MAX_ROWS_HARD);
@@ -220,10 +220,10 @@ mod sqlite {
         // If the safety policy cannot be installed, refuse to run rather than run unprotected.
         // It also covers the initial schema, so `schemaSql` cannot ATTACH other files or run forever.
         conn.authorizer(Some(authorize(req.write)))
-            .map_err(|e| format!("No se pudo activar la política de seguridad SQL: {e}"))?;
+            .map_err(|e| format!("Could not enable the SQL security policy: {e}"))?;
         let deadline = Instant::now() + req.timeout;
         conn.progress_handler(1000, Some(move || Instant::now() >= deadline))
-            .map_err(|e| format!("No se pudo activar el límite de tiempo SQL: {e}"))?;
+            .map_err(|e| format!("Could not enable the SQL time limit: {e}"))?;
 
         if req.write && !existed && !req.schema_sql.trim().is_empty() {
             conn.execute_batch(&req.schema_sql)
@@ -232,7 +232,7 @@ mod sqlite {
 
         let mut stmt = conn
             .prepare(&req.query)
-            .map_err(|e| format!("SQL no válido o no permitido: {e}"))?;
+            .map_err(|e| format!("Invalid or disallowed SQL: {e}"))?;
         let params: Vec<SqlValue> = req.params.iter().map(to_sql_value).collect();
         let column_count = stmt.column_count();
 

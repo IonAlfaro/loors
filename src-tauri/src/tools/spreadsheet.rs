@@ -82,7 +82,7 @@ fn stage_table(
     let mut columns = columns
         .map(serde_json::from_value::<Vec<String>>)
         .transpose()
-        .map_err(|error| format!("Columnas inválidas: {error}"))?
+        .map_err(|error| format!("Invalid columns: {error}"))?
         .unwrap_or_default();
     if columns.is_empty() {
         columns = rows

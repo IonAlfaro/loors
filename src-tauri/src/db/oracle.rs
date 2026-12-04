@@ -48,7 +48,7 @@ pub(super) fn target_from_url(url: &Url) -> Result<Target, String> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$' | '#' | '-'))
     {
-        return Err("La URL de Oracle necesita el nombre de servicio: …/SERVICIO (letras, números y _ . $ # -).".into());
+        return Err("The Oracle URL needs the service name: …/SERVICE (letters, digits and _ . $ # -).".into());
     }
     let host = url.host_str().unwrap_or("");
     let port = url.port().unwrap_or(1521);
@@ -98,7 +98,7 @@ fn to_params(values: &[Value]) -> Vec<Box<dyn ToSql>> {
 fn friendly(e: &oracle::Error, url: &Url) -> String {
     let text = e.to_string();
     if text.contains("DPI-1047") || text.contains("DPI-1072") || text.contains("DPI-1050") {
-        return "No se encontró Oracle Instant Client en este equipo. Instálalo (Basic o Basic Light) y añádelo al PATH en Windows o a LD_LIBRARY_PATH en Linux.".to_string();
+        return "Oracle Instant Client was not found on this machine. Install it (Basic or Basic Light) and add it to PATH on Windows or LD_LIBRARY_PATH on Linux.".to_string();
     }
     redact(&text, url)
 }
@@ -174,7 +174,7 @@ fn run_once(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
     let plain = conn
         .statement(&sql)
         .build()
-        .map_err(|e| err("SQL no válido", e))?;
+        .map_err(|e| err("Invalid SQL", e))?;
     if !plain.is_query() {
         if !req.write {
             return Err("En modo lectura solo se permiten consultas que devuelven filas (usa SELECT).".into());
@@ -195,7 +195,7 @@ fn run_once(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
     let mut stmt = conn
         .statement(&wrapped)
         .build()
-        .map_err(|e| err("SQL no válido", e))?;
+        .map_err(|e| err("Invalid SQL", e))?;
     let rows = stmt
         .query(&refs)
         .map_err(|e| err("Error ejecutando SQL", e))?;

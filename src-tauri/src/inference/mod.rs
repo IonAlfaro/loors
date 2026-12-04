@@ -550,7 +550,7 @@ pub fn save_model_profile_to(
 ) -> Result<(), String> {
     let key = model_key(model_path);
     if key.is_empty() {
-        return Err("Ruta de modelo vacía al guardar perfil.".to_string());
+        return Err("Empty model path when saving profile.".to_string());
     }
     if !cloud::is_cloud_model(model_path) {
         llama_cpp::validated_extra_args(&profile.extra_args)?;

@@ -69,7 +69,7 @@ impl ModelDownloadManager {
             .lock()
             .map_err(|_| "Error interno accediendo al gestor de descargas.".to_string())?;
         if guard.contains_key(&key) {
-            return Err(format!("'{filename}' ya se está descargando."));
+            return Err(format!("'{filename}' is already downloading."));
         }
         let cancel = Arc::new(AtomicBool::new(false));
         guard.insert(
@@ -484,7 +484,7 @@ async fn list_hf_raw_gguf_files(repo_id: &str, revision: &str) -> Result<Vec<HfG
                 target.strip_prefix('<').map(str::to_owned)
             });
         let page: Vec<HfTreeEntry> = response.json().await
-            .map_err(|e| format!("Error parseando árbol de archivos: {e}"))?;
+            .map_err(|e| format!("Error parsing file tree: {e}"))?;
         entries.extend(page);
         let Some(next) = next else { break; };
         let candidate = url.join(&next).map_err(|e| format!("Invalid pagination URL: {e}"))?;
@@ -1214,7 +1214,7 @@ where
         Ok(r) => match r.error_for_status() {
             Ok(ok) => ok,
             Err(e) => {
-                let msg = format!("Hugging Face devolvió error HTTP: {e}");
+                let msg = format!("Hugging Face returned an HTTP error: {e}");
                 on_progress(ModelDownloadEvent {
                     repo_id: repo_id.to_string(),
                     filename: filename.to_string(),
