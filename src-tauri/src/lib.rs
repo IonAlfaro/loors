@@ -20,6 +20,7 @@ mod mcp;
 mod native_credentials;
 mod models;
 mod otlp;
+mod gateway;
 mod pii;
 mod schema_check;
 mod runstore;

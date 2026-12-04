@@ -64,6 +64,10 @@ oracle = "0.6"
 tiberius = { version = "0.13", default-features = false, features = ["tds73", "native-tls", "chrono", "rust_decimal"] }
 tokio-util = { version = "0.7.20", features = ["compat"] }
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+hyper = { version = "1", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

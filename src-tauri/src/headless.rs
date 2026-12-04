@@ -46,7 +46,6 @@ use std::sync::{
     Arc,
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 
@@ -343,7 +342,7 @@ pub struct HeadlessState {
     pub downloads: ModelDownloadManager,
     pub events_tx: broadcast::Sender<(String, Value)>,
     pub metrics: Arc<RuntimeMetrics>,
-    event_connections: tokio::sync::Semaphore,
+    event_connections: Arc<tokio::sync::Semaphore>,
     auth_failures: std::sync::Mutex<AuthFailures>,
     /// Human Gates currently waiting for a decision, keyed by `request_id`.
     /// Lets clients that connect after the event was broadcast still find them.
@@ -379,7 +378,7 @@ impl HeadlessState {
             downloads: ModelDownloadManager::default(),
             events_tx,
             metrics: Arc::new(RuntimeMetrics::default()),
-            event_connections: tokio::sync::Semaphore::new(8),
+            event_connections: Arc::new(tokio::sync::Semaphore::new(8)),
             auth_failures: std::sync::Mutex::new(AuthFailures::default()),
             pending_gates: std::sync::Mutex::new(HashMap::new()),
             rpc_access,
@@ -1334,19 +1333,27 @@ fn endpoints_conflict(a: &(String, u16), b: &(String, u16)) -> bool {
 }
 
 async fn handle_service_health_connection(
-    mut stream: TcpStream,
+    stream: TcpStream,
     triggers: TriggerManager,
     metrics: Arc<RuntimeMetrics>,
 ) -> std::io::Result<()> {
-    let Ok(Some(req)) = tokio::time::timeout(Duration::from_secs(5), read_http_request(&mut stream)).await else {
-        return Ok(());
-    };
+    crate::gateway::serve_connection(stream, move |req, _info| {
+        let triggers = triggers.clone();
+        let metrics = metrics.clone();
+        async move { service_health_reply(&req, &triggers, &metrics) }
+    })
+    .await
+}
+
+fn service_health_reply(req: &ParsedRequest, triggers: &TriggerManager, metrics: &RuntimeMetrics) -> Reply {
+    let opts = ResponseOptions { keep_alive: false, hsts: false };
+    let mut out = Reply::default();
     metrics.http_requests_total.fetch_add(1, Ordering::Relaxed);
     if req.method == "GET" && matches!(req.path.as_str(), "/health" | "/api/health") {
         let status = triggers.status();
         let usage = inference::inference_usage_snapshot();
-        return write_json(
-            &mut stream,
+        let _ = write_json_opts(
+            &mut out,
             200,
             "OK",
             &json!({
@@ -1362,34 +1369,23 @@ async fn handle_service_health_connection(
                     "estimatedCostUsd": usage.estimated_cost_usd(),
                 },
             }),
-        )
-        .await;
-    }
-    if req.method == "GET" && matches!(req.path.as_str(), "/metrics" | "/api/metrics") {
+            opts,
+        );
+    } else if req.method == "GET" && matches!(req.path.as_str(), "/metrics" | "/api/metrics") {
         let status = triggers.status();
         let active_runs = triggers.active_run_count();
-        let body = metrics.render_prometheus(
-            active_runs > 0,
-            false,
-            status.services.len(),
-            active_runs,
+        let body = metrics.render_prometheus(active_runs > 0, false, status.services.len(), active_runs);
+        let _ = write_response_opts(&mut out, 200, "OK", "text/plain; version=0.0.4; charset=utf-8", body.as_bytes(), opts);
+    } else {
+        let _ = write_json_opts(
+            &mut out,
+            404,
+            "Not Found",
+            &json!({ "ok": false, "error": "Use GET /health or GET /metrics" }),
+            opts,
         );
-        return write_response(
-            &mut stream,
-            200,
-            "OK",
-            "text/plain; version=0.0.4; charset=utf-8",
-            body.as_bytes(),
-        )
-        .await;
     }
-    write_json(
-        &mut stream,
-        404,
-        "Not Found",
-        &json!({ "ok": false, "error": "Use GET /health or GET /metrics" }),
-    )
-    .await
+    out
 }
 
 /// Runs one or more self-contained Loors harnesses as independent background services
@@ -2837,258 +2833,7 @@ pub async fn run_headless_server(cfg: HeadlessServerConfig) -> Result<(), String
     Ok(())
 }
 
-struct ParsedRequest {
-    method: String,
-    path: String,
-    headers: HashMap<String, String>,
-    body: Vec<u8>,
-    keep_alive: bool,
-}
-
-const MAX_HTTP_BODY_BYTES: usize = 32 * 1024 * 1024;
-
-fn is_singleton_security_header(name: &str) -> bool {
-    matches!(
-        name,
-        "host"
-            | "content-length"
-            | "authorization"
-            | "transfer-encoding"
-            | "origin"
-            | "sec-fetch-site"
-    )
-}
-
-async fn read_chunked_body(
-    stream: &mut TcpStream,
-    mut pending: Vec<u8>,
-    max_body: usize,
-) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut tmp = [0u8; 4096];
-    let mut total_wire = pending.len();
-    let max_wire = max_body.saturating_add(256 * 1024);
-
-    loop {
-        let line_end = loop {
-            if let Some(pos) = pending.windows(2).position(|w| w == b"\r\n") {
-                break pos;
-            }
-            if pending.len() > 1024 {
-                return None;
-            }
-            let n = stream.read(&mut tmp).await.ok()?;
-            if n == 0 {
-                return None;
-            }
-            total_wire = total_wire.checked_add(n)?;
-            if total_wire > max_wire {
-                return None;
-            }
-            pending.extend_from_slice(&tmp[..n]);
-        };
-
-        let size_line = std::str::from_utf8(&pending[..line_end]).ok()?;
-        let hex_part = size_line.split(';').next()?.trim();
-        if hex_part.is_empty() || hex_part.len() > 16 {
-            return None;
-        }
-        let chunk_size = usize::from_str_radix(hex_part, 16).ok()?;
-        pending.drain(..line_end + 2);
-
-        if chunk_size == 0 {
-            loop {
-                if pending.starts_with(b"\r\n") {
-                    pending.drain(..2);
-                    break;
-                }
-                if let Some(pos) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
-                    pending.drain(..pos + 4);
-                    break;
-                }
-                if pending.len() > 8192 {
-                    return None;
-                }
-                let n = stream.read(&mut tmp).await.ok()?;
-                if n == 0 {
-                    return None;
-                }
-                total_wire = total_wire.checked_add(n)?;
-                if total_wire > max_wire {
-                    return None;
-                }
-                pending.extend_from_slice(&tmp[..n]);
-            }
-            if !pending.is_empty() {
-                return None;
-            }
-            return Some(out);
-        }
-
-        if out.len().checked_add(chunk_size)? > max_body {
-            return None;
-        }
-        let need = chunk_size.checked_add(2)?;
-        while pending.len() < need {
-            let n = stream.read(&mut tmp).await.ok()?;
-            if n == 0 {
-                return None;
-            }
-            total_wire = total_wire.checked_add(n)?;
-            if total_wire > max_wire {
-                return None;
-            }
-            pending.extend_from_slice(&tmp[..n]);
-        }
-        if &pending[chunk_size..need] != b"\r\n" {
-            return None;
-        }
-        out.extend_from_slice(&pending[..chunk_size]);
-        pending.drain(..need);
-    }
-}
-
-async fn read_http_request(stream: &mut TcpStream) -> Option<ParsedRequest> {
-    let mut buf = Vec::with_capacity(4096);
-    let mut tmp = [0u8; 4096];
-    let header_end;
-
-    loop {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            header_end = pos + 4;
-            break;
-        }
-        if buf.len() > 64 * 1024 {
-            return None;
-        }
-    }
-
-    if header_end > 64 * 1024 { return None; }
-    let head_str = std::str::from_utf8(&buf[..header_end - 4]).ok()?;
-    let mut lines = head_str.lines();
-    let req_line = lines.next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let raw_target = parts.next()?.to_string();
-    let http_version = parts.next()?;
-    if !matches!(http_version, "HTTP/1.1" | "HTTP/1.0") || parts.next().is_some() || !raw_target.starts_with('/') { return None; }
-
-    let mut headers: HashMap<String, String> = HashMap::new();
-    for line in lines {
-        let (k, v) = line.split_once(':')?;
-        if k.is_empty() || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-            return None;
-        }
-        let key = k.to_ascii_lowercase();
-        let val = v.trim();
-        if let Some(existing) = headers.get_mut(&key) {
-            if is_singleton_security_header(&key) {
-                return None;
-            }
-            if existing.len().saturating_add(val.len()).saturating_add(2) > 16 * 1024 {
-                return None;
-            }
-            existing.push_str(", ");
-            existing.push_str(val);
-        } else {
-            headers.insert(key, val.to_string());
-        }
-    }
-
-    let pending = buf[header_end..].to_vec();
-    let body = if let Some(te) = headers.get("transfer-encoding") {
-        // Reject ambiguous requests with both Transfer-Encoding and Content-Length (smuggling defense).
-        if headers.contains_key("content-length") {
-            return None;
-        }
-        if !te.eq_ignore_ascii_case("chunked") {
-            return None;
-        }
-        read_chunked_body(stream, pending, MAX_HTTP_BODY_BYTES).await?
-    } else {
-        let content_length: usize = match headers.get("content-length") {
-            Some(v) => v.parse().ok()?,
-            None => 0,
-        };
-        if content_length > MAX_HTTP_BODY_BYTES {
-            return None;
-        }
-        let mut body = pending;
-        while body.len() < content_length {
-            let n = stream.read(&mut tmp).await.ok()?;
-            if n == 0 {
-                return None;
-            }
-            body.extend_from_slice(&tmp[..n]);
-            if body.len() > content_length {
-                return None;
-            }
-        }
-        if body.len() != content_length {
-            return None;
-        }
-        body
-    };
-
-    let (path, query_str) = match raw_target.split_once('?') {
-        Some((p, q)) => (p.to_string(), q),
-        None => (raw_target, ""),
-    };
-
-    let mut query = HashMap::new();
-    for pair in query_str.split('&') {
-        if let Some((k, v)) = pair.split_once('=') {
-            if query.insert(k.to_string(), url_decode(v)).is_some() { return None; }
-        }
-    }
-
-    let conn_header = headers.get("connection").map(|s| s.to_ascii_lowercase());
-    let keep_alive = match http_version {
-        "HTTP/1.1" => !conn_header
-            .as_deref()
-            .is_some_and(|v| v.split(',').any(|part| part.trim() == "close")),
-        _ => conn_header
-            .as_deref()
-            .is_some_and(|v| v.split(',').any(|part| part.trim() == "keep-alive")),
-    };
-
-    Some(ParsedRequest {
-        method,
-        path,
-        headers,
-        body,
-        keep_alive,
-    })
-}
-
-fn url_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(val) = u8::from_str_radix(hex, 16) {
-                    out.push(val);
-                    i += 3;
-                    continue;
-                }
-            }
-        } else if bytes[i] == b'+' {
-            out.push(b' ');
-            i += 1;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).to_string()
-}
+use crate::gateway::{ConnInfo, ParsedRequest, Reply, ReplyBody};
 
 fn constant_time_token_eq(expected: &str, candidate: &str) -> bool {
     use hmac::{Hmac, Mac};
@@ -3214,96 +2959,48 @@ fn authenticate_request(
     })
 }
 
-async fn write_with_deadline(stream: &mut TcpStream, bytes: &[u8]) -> std::io::Result<()> {
-    tokio::time::timeout(Duration::from_secs(10), stream.write_all(bytes)).await
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "HTTP write timeout"))?
-}
-
 #[derive(Clone, Copy)]
 struct ResponseOptions {
     keep_alive: bool,
     hsts: bool,
 }
 
-async fn write_response_opts(
-    stream: &mut TcpStream,
+type Written = std::future::Ready<std::io::Result<()>>;
+
+/// Fills `out` with a response carrying the security headers every answer shares.
+fn write_response_opts(
+    out: &mut Reply,
     status: u16,
-    reason: &str,
+    _reason: &str,
     content_type: &str,
     body: &[u8],
     opts: ResponseOptions,
-) -> std::io::Result<()> {
-    let hsts_line = if opts.hsts {
-        "Strict-Transport-Security: max-age=31536000; includeSubDomains\r\n"
-    } else {
-        ""
-    };
-    let conn_lines = if opts.keep_alive {
-        "Connection: keep-alive\r\nKeep-Alive: timeout=15, max=64\r\n"
-    } else {
-        "Connection: close\r\n"
-    };
-    let head = format!(
-        "HTTP/1.1 {status} {reason}\r\n\
-         Content-Type: {content_type}\r\n\
-         Content-Length: {}\r\n\
-         Cache-Control: no-store\r\n\
-         Referrer-Policy: no-referrer\r\n\
-         X-Content-Type-Options: nosniff\r\n\
-         X-Frame-Options: DENY\r\n\
-         Content-Security-Policy: default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'\r\n\
-         {hsts_line}{conn_lines}\r\n",
-        body.len()
-    );
-    write_with_deadline(stream, head.as_bytes()).await?;
-    write_with_deadline(stream, body).await?;
-    stream.flush().await
+) -> Written {
+    let mut headers = vec![
+        ("content-type".to_string(), content_type.to_string()),
+        ("cache-control".to_string(), "no-store".to_string()),
+        ("referrer-policy".to_string(), "no-referrer".to_string()),
+        ("x-content-type-options".to_string(), "nosniff".to_string()),
+        ("x-frame-options".to_string(), "DENY".to_string()),
+        (
+            "content-security-policy".to_string(),
+            "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'".to_string(),
+        ),
+    ];
+    if opts.hsts {
+        headers.push(("strict-transport-security".to_string(), "max-age=31536000; includeSubDomains".to_string()));
+    }
+    if opts.keep_alive {
+        headers.push(("connection".to_string(), "keep-alive".to_string()));
+        headers.push(("keep-alive".to_string(), "timeout=15, max=64".to_string()));
+    }
+    *out = Reply { status, headers, body: ReplyBody::Full(body.to_vec()), close: !opts.keep_alive };
+    std::future::ready(Ok(()))
 }
 
-async fn write_response(
-    stream: &mut TcpStream,
-    status: u16,
-    reason: &str,
-    content_type: &str,
-    body: &[u8],
-) -> std::io::Result<()> {
-    write_response_opts(
-        stream,
-        status,
-        reason,
-        content_type,
-        body,
-        ResponseOptions {
-            keep_alive: false,
-            hsts: false,
-        },
-    )
-    .await
-}
-
-async fn write_json_opts(
-    stream: &mut TcpStream,
-    status: u16,
-    reason: &str,
-    val: &Value,
-    opts: ResponseOptions,
-) -> std::io::Result<()> {
+fn write_json_opts(out: &mut Reply, status: u16, reason: &str, val: &Value, opts: ResponseOptions) -> Written {
     let bytes = serde_json::to_vec(val).unwrap_or_else(|_| b"{}".to_vec());
-    write_response_opts(stream, status, reason, "application/json; charset=utf-8", &bytes, opts).await
-}
-
-async fn write_json(stream: &mut TcpStream, status: u16, reason: &str, val: &Value) -> std::io::Result<()> {
-    write_json_opts(
-        stream,
-        status,
-        reason,
-        val,
-        ResponseOptions {
-            keep_alive: false,
-            hsts: false,
-        },
-    )
-    .await
+    write_response_opts(out, status, reason, "application/json; charset=utf-8", &bytes, opts)
 }
 
 fn mime_for_path(p: &Path) -> &'static str {
@@ -3344,18 +3041,34 @@ fn request_origin_allowed(req: &ParsedRequest, local: std::net::SocketAddr, auth
     true
 }
 
-async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>) -> std::io::Result<()> {
-    const MAX_KEEP_ALIVE_REQUESTS: usize = 64;
-    let local_addr = stream.local_addr()?;
-    let peer_ip = stream.peer_addr().ok().map(|a| a.ip());
+/// Serves one accepted connection through the gateway.
+async fn handle_http_connection(stream: TcpStream, state: Arc<HeadlessState>) -> std::io::Result<()> {
+    crate::gateway::serve_connection(stream, move |req, info| {
+        let state = state.clone();
+        async move {
+            let mut out = Reply::default();
+            let _ = handle_request(req, info, state, &mut out).await;
+            out
+        }
+    })
+    .await
+}
+
+/// Routes one request. The answer is left in `out`; the gateway sends it.
+async fn handle_request(
+    req: ParsedRequest,
+    info: ConnInfo,
+    state: Arc<HeadlessState>,
+    out: &mut Reply,
+) -> std::io::Result<()> {
+    let local_addr = info.local;
+    let peer_ip = info.peer.map(|a| a.ip());
     let peer_str = peer_ip
         .map(|ip| ip.to_string())
         .unwrap_or_else(|| "unknown".to_string());
 
-    for req_idx in 0..MAX_KEEP_ALIVE_REQUESTS {
-        let Ok(Some(req)) = tokio::time::timeout(Duration::from_secs(15), read_http_request(&mut stream)).await else {
-            return Ok(());
-        };
+    // One pass: the `continue`/`break` below end the request, the gateway owns the connection.
+    for _ in 0..1 {
         let started = std::time::Instant::now();
         state.metrics.http_requests_total.fetch_add(1, Ordering::Relaxed);
 
@@ -3364,7 +3077,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                 .next()
                 .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"))
         });
-        let can_keep_alive = req.keep_alive && req_idx + 1 < MAX_KEEP_ALIVE_REQUESTS;
+        let can_keep_alive = info.can_keep_alive;
         let resp_opts = ResponseOptions {
             keep_alive: can_keep_alive,
             hsts,
@@ -3376,7 +3089,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
 
         if !request_origin_allowed(&req, local_addr, state.auth_enabled()) {
             write_json_opts(
-                &mut stream,
+                out,
                 403,
                 "Forbidden",
                 &json!({"ok":false,"error":"Untrusted request origin"}),
@@ -3387,7 +3100,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
         }
 
         if req.method == "OPTIONS" {
-            write_response_opts(&mut stream, 204, "No Content", "text/plain", b"", resp_opts).await?;
+            write_response_opts(out, 204, "No Content", "text/plain", b"", resp_opts).await?;
             if !can_keep_alive {
                 break;
             }
@@ -3397,7 +3110,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
         // Public healthcheck
         if req.method == "GET" && req.path == "/api/health" {
             write_json_opts(
-                &mut stream,
+                out,
                 200,
                 "OK",
                 &json!({
@@ -3443,15 +3156,12 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                 });
                 if !allowed {
                     let body = b"{\"ok\":false,\"error\":\"Too many authentication failures\"}";
-                    let head = format!(
-                        "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: {}\r\nRetry-After: 60\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    );
-                    write_with_deadline(&mut stream, head.as_bytes()).await?;
-                    return write_with_deadline(&mut stream, body).await;
+                    let _ = write_response_opts(out, 429, "Too Many Requests", "application/json", body, close_opts);
+                    out.headers.push(("retry-after".to_string(), "60".to_string()));
+                    return Ok(());
                 }
                 write_json_opts(
-                    &mut stream,
+                    out,
                     401,
                     "Unauthorized",
                     &json!({"ok":false,"error":"Authentication required"}),
@@ -3483,7 +3193,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                     ok: true,
                 });
                 write_response_opts(
-                    &mut stream,
+                    out,
                     200,
                     "OK",
                     "text/plain; version=0.0.4; charset=utf-8",
@@ -3510,7 +3220,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                     ok: true,
                 });
                 write_json_opts(
-                    &mut stream,
+                    out,
                     200,
                     "OK",
                     &json!({
@@ -3542,7 +3252,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                         ok: false,
                     });
                     write_json_opts(
-                        &mut stream,
+                        out,
                         403,
                         "Forbidden",
                         &json!({"ok":false,"error":"Event stream disabled by server policy"}),
@@ -3551,9 +3261,9 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                     .await?;
                     return Ok(());
                 }
-                let Ok(_event_permit) = state.event_connections.try_acquire() else {
+                let Ok(_event_permit) = state.event_connections.clone().try_acquire_owned() else {
                     write_json_opts(
-                        &mut stream,
+                        out,
                         503,
                         "Service Unavailable",
                         &json!({"ok":false,"error":"Event stream limit reached"}),
@@ -3573,45 +3283,52 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                     duration_ms: started.elapsed().as_millis() as u64,
                     ok: true,
                 });
-                let lifetime = tokio::time::sleep(Duration::from_secs(3600));
-                tokio::pin!(lifetime);
-                let head = "HTTP/1.1 200 OK\r\n\
-                            Content-Type: text/event-stream\r\n\
-                            Cache-Control: no-cache\r\n\
-                            Connection: keep-alive\r\n\
-                            Referrer-Policy: no-referrer\r\n\r\n\
-                            : connected\n\n";
-                write_with_deadline(&mut stream, head.as_bytes()).await?;
-                stream.flush().await?;
-
-                let mut rx = state.events_tx.subscribe();
-                let mut ping = tokio::time::interval(Duration::from_secs(15));
-                loop {
-                    tokio::select! {
-                        _ = &mut lifetime => break,
-                        ev = rx.recv() => {
-                            match ev {
-                                Ok((name, payload)) => {
-                                    let msg = json!({ "event": name, "payload": payload });
-                                    let frame = format!("data: {}\n\n", msg);
-                                    if frame.len() > 4 * 1024 * 1024 { continue; }
-                                    if write_with_deadline(&mut stream, frame.as_bytes()).await.is_err() {
-                                        break;
+                let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
+                let mut events = state.events_tx.subscribe();
+                tokio::spawn(async move {
+                    let _event_permit = _event_permit;
+                    let write_timeout = crate::gateway::STREAM_WRITE_TIMEOUT;
+                    let send = |chunk: Vec<u8>| {
+                        let tx = tx.clone();
+                        async move { tokio::time::timeout(write_timeout, tx.send(chunk)).await.is_ok_and(|r| r.is_ok()) }
+                    };
+                    if !send(b": connected\n\n".to_vec()).await {
+                        return;
+                    }
+                    let lifetime = tokio::time::sleep(Duration::from_secs(3600));
+                    tokio::pin!(lifetime);
+                    let mut ping = tokio::time::interval(Duration::from_secs(15));
+                    loop {
+                        tokio::select! {
+                            _ = &mut lifetime => break,
+                            ev = events.recv() => {
+                                match ev {
+                                    Ok((name, payload)) => {
+                                        let msg = json!({ "event": name, "payload": payload });
+                                        let frame = format!("data: {}\n\n", msg);
+                                        if frame.len() > 4 * 1024 * 1024 { continue; }
+                                        if !send(frame.into_bytes()).await { break; }
                                     }
-                                    let _ = stream.flush().await;
+                                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                                    Err(broadcast::error::RecvError::Closed) => break,
                                 }
-                                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                                Err(broadcast::error::RecvError::Closed) => break,
                             }
-                        }
-                        _ = ping.tick() => {
-                            if write_with_deadline(&mut stream, b": ping\n\n").await.is_err() {
-                                break;
+                            _ = ping.tick() => {
+                                if !send(b": ping\n\n".to_vec()).await { break; }
                             }
-                            let _ = stream.flush().await;
                         }
                     }
-                }
+                });
+                *out = Reply {
+                    status: 200,
+                    headers: vec![
+                        ("content-type".to_string(), "text/event-stream".to_string()),
+                        ("cache-control".to_string(), "no-cache".to_string()),
+                        ("referrer-policy".to_string(), "no-referrer".to_string()),
+                    ],
+                    body: ReplyBody::Stream(rx),
+                    close: false,
+                };
                 return Ok(());
             }
 
@@ -3631,7 +3348,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                         ok: false,
                     });
                     write_json_opts(
-                        &mut stream,
+                        out,
                         403,
                         "Forbidden",
                         &json!({"ok":false,"error":"RPC method disabled by server policy"}),
@@ -3661,7 +3378,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                                 ok: false,
                             });
                             write_json_opts(
-                                &mut stream,
+                                out,
                                 400,
                                 "Bad Request",
                                 &json!({"ok":false,"error":"Invalid JSON object"}),
@@ -3723,7 +3440,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                             ok: true,
                         });
                         write_json_opts(
-                            &mut stream,
+                            out,
                             200,
                             "OK",
                             &json!({ "ok": true, "data": data }),
@@ -3745,7 +3462,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                             ok: false,
                         });
                         write_json_opts(
-                            &mut stream,
+                            out,
                             400,
                             "Bad Request",
                             &json!({ "ok": false, "error": err }),
@@ -3773,7 +3490,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                     duration_ms: started.elapsed().as_millis() as u64,
                     ok: true,
                 });
-                write_json_opts(&mut stream, 200, "OK", &list_workflows_json(), resp_opts).await?;
+                write_json_opts(out, 200, "OK", &list_workflows_json(), resp_opts).await?;
                 if !can_keep_alive {
                     break;
                 }
@@ -3794,7 +3511,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                         ok: false,
                     });
                     write_json_opts(
-                        &mut stream,
+                        out,
                         403,
                         "Forbidden",
                         &json!({"ok":false,"error":"Workflow execution disabled by server policy"}),
@@ -3810,7 +3527,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                     Ok(v) if v.is_object() => v,
                     _ => {
                         write_json_opts(
-                            &mut stream,
+                            out,
                             400,
                             "Bad Request",
                             &json!({"ok":false,"error":"Invalid JSON object"}),
@@ -3838,7 +3555,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                             ok: true,
                         });
                         write_json_opts(
-                            &mut stream,
+                            out,
                             200,
                             "OK",
                             &json!({ "ok": true, "runId": run_id }),
@@ -3860,7 +3577,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
                             ok: false,
                         });
                         write_json_opts(
-                            &mut stream,
+                            out,
                             400,
                             "Bad Request",
                             &json!({ "ok": false, "error": err }),
@@ -3876,7 +3593,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
             }
 
             write_json_opts(
-                &mut stream,
+                out,
                 404,
                 "Not Found",
                 &json!({ "ok": false, "error": "API route not found" }),
@@ -3892,7 +3609,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
         // Serve static Web UI bundle (dist/)
         let Some(dist_root) = &state.dist_dir else {
             let msg = b"Loors Headless API is running.\nNo frontend dist/ bundle found. Run `npm run build` or pass `--dist <path>` to enable the Web Panel.\n";
-            write_response_opts(&mut stream, 200, "OK", "text/plain; charset=utf-8", msg, resp_opts).await?;
+            write_response_opts(out, 200, "OK", "text/plain; charset=utf-8", msg, resp_opts).await?;
             if !can_keep_alive {
                 break;
             }
@@ -3903,7 +3620,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
         let rel_clean = if rel_raw.is_empty() { "index.html" } else { rel_raw };
         if req.method != "GET" {
             write_response_opts(
-                &mut stream,
+                out,
                 405,
                 "Method Not Allowed",
                 "text/plain",
@@ -3919,7 +3636,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
         let root = match dist_root.canonicalize() {
             Ok(p) => p,
             Err(_) => {
-                write_response_opts(&mut stream, 404, "Not Found", "text/plain", b"Not Found", resp_opts)
+                write_response_opts(out, 404, "Not Found", "text/plain", b"Not Found", resp_opts)
                     .await?;
                 if !can_keep_alive {
                     break;
@@ -3939,7 +3656,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
             }
         }
         if invalid_comp {
-            write_response_opts(&mut stream, 404, "Not Found", "text/plain", b"Not Found", resp_opts)
+            write_response_opts(out, 404, "Not Found", "text/plain", b"Not Found", resp_opts)
                 .await?;
             if !can_keep_alive {
                 break;
@@ -3974,11 +3691,11 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
         })();
         match bytes {
             Ok((target, bytes)) => {
-                write_response_opts(&mut stream, 200, "OK", mime_for_path(&target), &bytes, resp_opts)
+                write_response_opts(out, 200, "OK", mime_for_path(&target), &bytes, resp_opts)
                     .await?;
             }
             Err(_) => {
-                write_response_opts(&mut stream, 404, "Not Found", "text/plain", b"Not Found", resp_opts)
+                write_response_opts(out, 404, "Not Found", "text/plain", b"Not Found", resp_opts)
                     .await?;
             }
         }
@@ -3992,6 +3709,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<HeadlessState>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
     fn rpc_policy_rejects_unlisted_and_mutating_methods() {
@@ -4186,33 +3904,121 @@ mod tests {
         srv.abort();
     }
 
-    #[tokio::test]
-    async fn read_http_request_handles_chunked_body_and_duplicate_proxy_headers() {
+    /// Sends raw bytes to a gateway-served connection and returns everything it answers.
+    async fn raw_exchange(state: Arc<HeadlessState>, raw: &[u8]) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-
-        let client = tokio::spawn(async move {
-            let mut stream = TcpStream::connect(addr).await.unwrap();
-            let raw = concat!(
-                "POST /api/rpc/ping_engine HTTP/1.1\r\n",
-                "Host: 127.0.0.1\r\n",
-                "X-Forwarded-For: 10.0.0.1\r\n",
-                "X-Forwarded-For: 10.0.0.2\r\n",
-                "Transfer-Encoding: chunked\r\n",
-                "\r\n",
-                "2\r\n{}\r\n",
-                "0\r\n\r\n"
-            );
-            stream.write_all(raw.as_bytes()).await.unwrap();
-            stream.shutdown().await.unwrap();
+        tokio::spawn(async move {
+            if let Ok((s, _)) = listener.accept().await {
+                let _ = handle_http_connection(s, state).await;
+            }
         });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let raw = String::from_utf8_lossy(raw).replace("{HOST}", &addr.to_string());
+        client.write_all(raw.as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut out)).await;
+        String::from_utf8_lossy(&out).into_owned()
+    }
 
-        let (mut server_stream, _) = listener.accept().await.unwrap();
-        let parsed = read_http_request(&mut server_stream).await.unwrap();
-        assert_eq!(parsed.method, "POST");
-        assert_eq!(parsed.headers.get("x-forwarded-for").map(String::as_str), Some("10.0.0.1, 10.0.0.2"));
-        assert_eq!(parsed.body, b"{}");
-        client.await.unwrap();
+    #[tokio::test]
+    async fn the_gateway_accepts_chunked_bodies() {
+        let state = HeadlessState::new(None, None);
+        let raw = "POST /api/rpc/ping_engine HTTP/1.1@Host: {HOST}@Transfer-Encoding: chunked@Connection: close@@2@{}@0@@";
+        let answer = raw_exchange(state, raw.replace('@', "\r\n").as_bytes()).await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert!(answer.contains("loors-core ready"), "{answer}");
+        assert!(answer.to_ascii_lowercase().contains("x-content-type-options: nosniff"), "{answer}");
+    }
+
+    #[test]
+    fn duplicate_security_headers_merge_only_for_proxy_headers() {
+        let request = |headers: &[(&str, &str)]| {
+            let mut builder = hyper::Request::builder().uri("/api/health");
+            for (k, v) in headers {
+                builder = builder.header(*k, *v);
+            }
+            builder.body(()).unwrap().into_parts().0
+        };
+        let (_, _, merged) = crate::gateway::parse_head(&request(&[("x-forwarded-for", "10.0.0.1"), ("x-forwarded-for", "10.0.0.2")])).unwrap();
+        assert_eq!(merged.get("x-forwarded-for").map(String::as_str), Some("10.0.0.1, 10.0.0.2"));
+        assert!(crate::gateway::parse_head(&request(&[("authorization", "Bearer a"), ("authorization", "Bearer b")])).is_err());
+        assert!(crate::gateway::parse_head(&request(&[("host", "a"), ("host", "b")])).is_err());
+        let absolute = hyper::Request::builder().uri("http://evil.example/api/health").body(()).unwrap().into_parts().0;
+        assert!(crate::gateway::parse_head(&absolute).is_err());
+        let repeated = hyper::Request::builder().uri("/x?a=1&a=2").body(()).unwrap().into_parts().0;
+        assert!(crate::gateway::parse_head(&repeated).is_err());
+    }
+
+    #[tokio::test]
+    async fn ambiguous_or_oversized_requests_are_refused() {
+        let state = HeadlessState::new(None, None);
+        let smuggled = "POST /api/rpc/ping_engine HTTP/1.1@Host: {HOST}@Content-Length: 2@Transfer-Encoding: chunked@@0@@";
+        let answer = raw_exchange(state.clone(), smuggled.replace('@', "\r\n").as_bytes()).await;
+        // hyper lets Transfer-Encoding win over Content-Length (RFC 9112) and closes the connection.
+        let lowered = answer.to_ascii_lowercase();
+        assert!(lowered.lines().any(|l| l.starts_with("connection:") && l.contains("close")), "{answer}");
+        let huge = format!(
+            "POST /api/rpc/ping_engine HTTP/1.1@Host: {{HOST}}@Content-Length: {}@Connection: close@@",
+            crate::gateway::MAX_BODY_BYTES + 1
+        );
+        let answer = raw_exchange(state, huge.replace('@', "\r\n").as_bytes()).await;
+        assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn a_connection_is_closed_after_the_keep_alive_limit() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = HeadlessState::new(None, None);
+        tokio::spawn(async move {
+            if let Ok((s, _)) = listener.accept().await {
+                let _ = handle_http_connection(s, state).await;
+            }
+        });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let one = format!("GET /api/health HTTP/1.1@Host: {addr}@@").replace('@', "\r\n");
+        for _ in 0..crate::gateway::MAX_KEEP_ALIVE_REQUESTS {
+            client.write_all(one.as_bytes()).await.unwrap();
+        }
+        let mut out = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut out)).await;
+        let text = String::from_utf8_lossy(&out);
+        assert_eq!(text.matches("HTTP/1.1 200").count(), crate::gateway::MAX_KEEP_ALIVE_REQUESTS, "{text}");
+        assert!(text.to_ascii_lowercase().contains("connection: close"));
+    }
+
+    #[tokio::test]
+    async fn the_event_stream_is_delivered_as_it_happens() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = HeadlessState::new(None, None);
+        let emitter = state.clone();
+        tokio::spawn(async move {
+            if let Ok((s, _)) = listener.accept().await {
+                let _ = handle_http_connection(s, state).await;
+            }
+        });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let request = format!("GET /api/events HTTP/1.1@Host: {addr}@@").replace('@', "\r\n");
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut seen = String::new();
+        let mut buf = [0u8; 2048];
+        let mut sent = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !seen.contains("ping-from-test") && tokio::time::Instant::now() < deadline {
+            let n = tokio::time::timeout(Duration::from_millis(500), client.read(&mut buf)).await;
+            if let Ok(Ok(n)) = n {
+                seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+            if !sent && seen.contains(": connected") {
+                emitter.emit_event("loors://test", json!("ping-from-test"));
+                sent = true;
+            }
+        }
+        assert!(seen.to_ascii_lowercase().contains("content-type: text/event-stream"), "{seen}");
+        assert!(seen.contains("data: {"), "{seen}");
+        assert!(seen.contains("ping-from-test"), "{seen}");
     }
 
     #[test]
@@ -4488,7 +4294,7 @@ mod tests {
         raw_stream.write_all(req1.as_bytes()).await.unwrap();
         let resp1 = read_one_http_response(&mut raw_stream).await;
         assert!(resp1.contains("HTTP/1.1 200 OK"));
-        assert!(resp1.contains("Connection: keep-alive"));
+        assert!(resp1.to_ascii_lowercase().contains("connection: keep-alive"));
 
         let req2 = format!(
             "GET /api/health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
@@ -4496,7 +4302,7 @@ mod tests {
         raw_stream.write_all(req2.as_bytes()).await.unwrap();
         let resp2 = read_one_http_response(&mut raw_stream).await;
         assert!(resp2.contains("HTTP/1.1 200 OK"));
-        assert!(resp2.contains("Connection: close"));
+        assert!(resp2.to_ascii_lowercase().contains("connection: close"));
 
         srv.abort();
     }
