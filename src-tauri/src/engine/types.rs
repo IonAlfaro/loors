@@ -164,7 +164,11 @@ pub struct HumanDecision {
     pub decided_by: Option<String>,
 }
 
-#[derive(Debug, Default)]
+/// The mutable state of one run. It is serializable on purpose: it is what a checkpoint stores,
+/// so every field must be plain data. `#[serde(default)]` lets a checkpoint written by an
+/// older version load after a field is added.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ExecutionContext {
     pub workspace: String,
     pub initial_prompt: String,
@@ -211,6 +215,54 @@ pub struct ExecutionContext {
     pub llm_call_count: usize,
     pub max_llm_calls: usize,
     pub max_run_secs: u64,
+}
+
+/// Version of the checkpoint format. Bump it when a change cannot be read by older code;
+/// adding a field to `ExecutionContext` does not need a bump (missing fields use defaults).
+pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;
+
+/// Everything needed to continue a run from the point after a node finished.
+///
+/// The graph is not stored here: the caller keeps the exact graph the run started with and
+/// stores its hash in `graph_hash`, so a harness edited in the meantime is never resumed
+/// against a different graph.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunCheckpoint {
+    pub schema_version: u32,
+    pub run_id: String,
+    /// SHA-256 of the graph the run started with, hex encoded.
+    pub graph_hash: String,
+    /// Node to execute next. `None` means the run had no node left.
+    pub next_node: Option<String>,
+    /// Steps executed so far (the engine's safety counter).
+    pub steps: u32,
+    /// Time already spent in the run, so `maxRunSeconds` keeps counting across a restart.
+    pub elapsed_ms: u64,
+    /// Calls left in the run-wide model call budget, when one is configured.
+    pub llm_budget_remaining: Option<u64>,
+    pub ctx: ExecutionContext,
+}
+
+impl RunCheckpoint {
+    pub fn to_json(&self) -> Result<String, String> {
+        serde_json::to_string(self).map_err(|e| format!("Could not serialize the checkpoint: {e}"))
+    }
+
+    /// Parses a checkpoint, refusing ones written by a newer version of the format.
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        let value: Value = serde_json::from_str(text).map_err(|e| format!("Invalid checkpoint: {e}"))?;
+        let version = value.get("schemaVersion").and_then(Value::as_u64).unwrap_or(0);
+        if version == 0 {
+            return Err("Invalid checkpoint: missing schemaVersion.".into());
+        }
+        if version > u64::from(CHECKPOINT_SCHEMA_VERSION) {
+            return Err(format!(
+                "The checkpoint uses format {version}, newer than this Loors supports ({CHECKPOINT_SCHEMA_VERSION}). Update Loors to resume it."
+            ));
+        }
+        serde_json::from_value(value).map_err(|e| format!("Invalid checkpoint: {e}"))
+    }
 }
 
 impl ExecutionContext {
@@ -367,5 +419,133 @@ mod section_tests {
         let tech = extract_output_section(rss, "technology");
         assert!(tech.contains("[t] T") && tech.contains("search: chips"));
         assert!(!tech.contains("Source health") && !tech.contains("gaming news"));
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_tests {
+    use super::*;
+
+    /// Lists every field on purpose (no `..Default::default()`): adding a field to
+    /// `ExecutionContext` stops this from compiling until it is considered for checkpoints.
+    fn populated() -> ExecutionContext {
+        ExecutionContext {
+            workspace: "C:/work/Ünïcode ws".into(),
+            initial_prompt: "initial".into(),
+            current_prompt: "current".into(),
+            iteration: 4,
+            last_exit_code: Some(-1),
+            last_stdout: "out".into(),
+            last_stderr: "err".into(),
+            last_agent_output: "agent".into(),
+            last_git_diff: "diff".into(),
+            last_memory: "memory".into(),
+            last_judge_reason: "judge".into(),
+            last_http_response: "{\"ok\":true}".into(),
+            last_http_status: Some(503),
+            last_db_result: "{\"rows\":[]}".into(),
+            last_db_row_count: 7,
+            last_gate_code: "ABC123".into(),
+            last_gate_request_id: "req".into(),
+            last_gate_recipients: "a@b.c".into(),
+            last_gate_sent_at: "2026-01-01T00:00:00Z".into(),
+            last_gate_outcome: "approved".into(),
+            last_gate_channel: "api".into(),
+            last_gate_decided_by: "ops".into(),
+            last_gate_feedback: "fine".into(),
+            last_custom_output: "custom".into(),
+            last_rag_context: "rag".into(),
+            last_swarm_output: "swarm".into(),
+            last_swarm_board: "board".into(),
+            last_dispatch_route: "route".into(),
+            last_dispatch_reason: "why".into(),
+            last_email_output: "mail".into(),
+            last_email_from: "x@y.z".into(),
+            last_email_subject: "subject".into(),
+            last_email_message_id: "<id>".into(),
+            last_email_attachments: "[\"a.pdf\"]".into(),
+            node_outputs: HashMap::from([("n1".to_string(), "o1".to_string())]),
+            loop_ledger: vec!["first".into(), "second".into()],
+            loop_counts: HashMap::from([("guard".to_string(), 3)]),
+            for_each_queues: HashMap::from([("each".to_string(), vec!["item-181".to_string(), "item-182".to_string()])]),
+            for_each_index: HashMap::from([("each".to_string(), 180)]),
+            current_item: "item-180".into(),
+            current_item_index: 180,
+            current_item_total: 300,
+            llm_call_count: 42,
+            max_llm_calls: 100,
+            max_run_secs: 3600,
+        }
+    }
+
+    fn checkpoint() -> RunCheckpoint {
+        RunCheckpoint {
+            schema_version: CHECKPOINT_SCHEMA_VERSION,
+            run_id: "run-1".into(),
+            graph_hash: "ab".repeat(32),
+            next_node: Some("each".into()),
+            steps: 361,
+            elapsed_ms: 91_000,
+            llm_budget_remaining: Some(58),
+            ctx: populated(),
+        }
+    }
+
+    #[test]
+    fn a_checkpoint_survives_a_round_trip_with_every_context_field() {
+        let original = checkpoint();
+        let restored = RunCheckpoint::from_json(&original.to_json().unwrap()).unwrap();
+        assert_eq!(restored, original);
+        // The mid-batch loop position is what lets a `for_each` resume at item 181.
+        assert_eq!(restored.ctx.for_each_queues["each"], ["item-181", "item-182"]);
+        assert_eq!(restored.ctx.for_each_index["each"], 180);
+        assert_eq!(restored.ctx.loop_counts["guard"], 3);
+    }
+
+    #[test]
+    fn the_context_equals_its_serialized_form_field_by_field() {
+        let value = serde_json::to_value(populated()).unwrap();
+        let object = value.as_object().unwrap();
+        // A field that serializes as its default would hide a missing assignment above.
+        for (key, field) in object {
+            assert_ne!(field, &serde_json::to_value(ExecutionContext::default()).unwrap()[key], "`{key}` is left at its default in `populated()`");
+        }
+    }
+
+    #[test]
+    fn fields_missing_from_an_older_checkpoint_use_defaults() {
+        let mut value = serde_json::to_value(checkpoint()).unwrap();
+        let ctx = value["ctx"].as_object_mut().unwrap();
+        ctx.remove("last_email_attachments");
+        ctx.remove("current_item_total");
+        let restored = RunCheckpoint::from_json(&value.to_string()).unwrap();
+        assert_eq!(restored.ctx.last_email_attachments, "");
+        assert_eq!(restored.ctx.current_item_total, 0);
+        assert_eq!(restored.ctx.node_outputs["n1"], "o1");
+    }
+
+    #[test]
+    fn unknown_fields_from_a_newer_writer_are_ignored_but_a_newer_format_is_refused() {
+        let mut value = serde_json::to_value(checkpoint()).unwrap();
+        value["ctx"]["a_field_added_later"] = serde_json::json!("x");
+        assert!(RunCheckpoint::from_json(&value.to_string()).is_ok());
+        value["schemaVersion"] = serde_json::json!(CHECKPOINT_SCHEMA_VERSION + 1);
+        let err = RunCheckpoint::from_json(&value.to_string()).unwrap_err();
+        assert!(err.contains("Update Loors"), "{err}");
+    }
+
+    #[test]
+    fn garbage_and_unversioned_input_is_rejected() {
+        assert!(RunCheckpoint::from_json("not json").is_err());
+        assert!(RunCheckpoint::from_json("{}").unwrap_err().contains("schemaVersion"));
+        assert!(RunCheckpoint::from_json(r#"{"schemaVersion":1}"#).is_err());
+    }
+
+    #[test]
+    fn large_outputs_round_trip_unchanged() {
+        let mut cp = checkpoint();
+        cp.ctx.node_outputs.insert("big".into(), "é".repeat(2_000_000));
+        let restored = RunCheckpoint::from_json(&cp.to_json().unwrap()).unwrap();
+        assert_eq!(restored.ctx.node_outputs["big"].chars().count(), 2_000_000);
     }
 }
