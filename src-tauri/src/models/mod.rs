@@ -1085,6 +1085,40 @@ async fn download_single_gguf<F>(
 where
     F: Fn(ModelDownloadEvent) + Send + Sync,
 {
+    let result = download_single_gguf_inner(
+        repo_id, revision, filename, expected_size, expected_hash,
+        cancel.clone(), pause, model_lock_held, on_progress,
+    ).await;
+    // Cancelling discards the partial file; pausing (or a failure) keeps it for resumption.
+    if result.is_err() && cancel.load(Ordering::SeqCst) {
+        if let Some(hash) = expected_hash.filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())) {
+            if hf_destination(repo_id, filename).is_ok() {
+                let final_path = models_dir().join(repo_id).join(revision).join(filename);
+                let partial = persistent_partial_path(&final_path, hash);
+                if fs::symlink_metadata(&partial).is_ok_and(|m| m.is_file()) {
+                    let _ = fs::remove_file(partial);
+                }
+            }
+        }
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn download_single_gguf_inner<F>(
+    repo_id: &str,
+    revision: &str,
+    filename: &str,
+    expected_size: Option<u64>,
+    expected_hash: Option<&str>,
+    cancel: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
+    model_lock_held: bool,
+    on_progress: F,
+) -> Result<String, String>
+where
+    F: Fn(ModelDownloadEvent) + Send + Sync,
+{
     let final_path = prepare_model_destination(repo_id, revision, filename)?;
     let dest_dir = final_path.parent().ok_or("Invalid GGUF destination")?;
 
@@ -1719,6 +1753,19 @@ mod split_gguf_tests {
         drop(first);
         assert!(TransferReservation::acquire("test-owner/reservation-test", "Q4/model-00002-of-00002.gguf").is_ok());
         drop(other);
+    }
+
+    #[test]
+    fn pause_flag_is_per_download_and_reports_missing_downloads() {
+        let manager = ModelDownloadManager::default();
+        let a = manager.register("test-owner/pause-a", "a.gguf").unwrap();
+        let b = manager.register("test-owner/pause-b", "b.gguf").unwrap();
+        assert!(manager.set_paused("test-owner/pause-a", "a.gguf", true));
+        assert!(a.pause.load(Ordering::SeqCst));
+        assert!(!b.pause.load(Ordering::SeqCst));
+        assert!(manager.set_paused("test-owner/pause-a", "a.gguf", false));
+        assert!(!a.pause.load(Ordering::SeqCst));
+        assert!(!manager.set_paused("test-owner/missing", "x.gguf", true));
     }
 
     #[test]

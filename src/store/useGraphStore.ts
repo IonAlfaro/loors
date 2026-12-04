@@ -13,6 +13,7 @@ import {
   isResourceKind,
   remoteCloudModelsInNodes,
   parseGgufMetadata,
+  isDownloadInFlight,
   type LocalModelFile,
   type AppMode,
   type CustomNodeDef,
@@ -259,6 +260,8 @@ interface GraphStoreState {
   upsertModelDownload: (ev: ModelDownloadEvent) => void;
   startModelDownload: (repoId: string, filename: string, totalBytesHint?: number | null, revision?: string) => Promise<string | null>;
   cancelModelDownload: (repoId: string, filename: string) => Promise<void>;
+  pauseModelDownload: (repoId: string, filename: string) => Promise<void>;
+  resumeModelDownload: (repoId: string, filename: string) => Promise<void>;
   dismissModelDownload: (key: string) => void;
   clearFinishedDownloads: () => void;
   setRightPanelTab: (tab: "inspector" | "architect") => void;
@@ -925,7 +928,7 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
   startModelDownload: async (repoId, filename, totalBytesHint = null, revision) => {
     const key = `${repoId}::${filename}`;
     const existing = get().modelDownloads[key];
-    if (existing && (existing.stage === "starting" || existing.stage === "downloading")) {
+    if (existing && isDownloadInFlight(existing.stage)) {
       return null;
     }
     set((s) => ({
@@ -1034,6 +1037,20 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
       // ignore
     }
   },
+  pauseModelDownload: async (repoId, filename) => {
+    try {
+      await invoke<boolean>("pause_model_download", { repoId, filename });
+    } catch {
+      // ignore
+    }
+  },
+  resumeModelDownload: async (repoId, filename) => {
+    try {
+      await invoke<boolean>("resume_model_download", { repoId, filename });
+    } catch {
+      // ignore
+    }
+  },
   dismissModelDownload: (key) => {
     set((s) => {
       const next = { ...s.modelDownloads };
@@ -1045,7 +1062,7 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
     set((s) => {
       const next: Record<string, ModelDownloadItem> = {};
       for (const [k, v] of Object.entries(s.modelDownloads)) {
-        if (v.stage === "starting" || v.stage === "downloading") {
+        if (isDownloadInFlight(v.stage)) {
           next[k] = v;
         }
       }

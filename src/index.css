@@ -9374,6 +9374,14 @@ dialog.loors-dialog::backdrop {
   border-color: color-mix(in srgb, var(--success) 28%, transparent);
 }
 
+.dl-item.is-paused {
+  border-color: color-mix(in srgb, var(--warning, var(--info)) 32%, transparent);
+}
+
+.dl-item.is-paused .dl-progress-fill {
+  opacity: 0.5;
+}
+
 .dl-item.is-error {
   border-color: color-mix(in srgb, var(--danger) 32%, transparent);
 }
@@ -11729,7 +11737,7 @@ button.log-node-link {
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.hf-file-actions { display: flex; justify-content: flex-end; }
+.hf-file-actions { display: flex; justify-content: flex-end; gap: 6px; }
 .hf-file-actions button { min-width: 81px; flex-shrink: 0; justify-content: center; }
 
 @media (max-width: 880px) {

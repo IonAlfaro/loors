@@ -4,13 +4,15 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  Pause,
+  Play,
   RefreshCw,
   Trash2,
   X,
 } from "lucide-react";
 import { useGraphStore } from "../store/useGraphStore";
 import { useI18n } from "../i18n";
-import { parseGgufMetadata, type ModelDownloadItem } from "../types/graph";
+import { isDownloadInFlight, parseGgufMetadata, type ModelDownloadItem } from "../types/graph";
 
 interface DownloadsDockProps {
   onNotice?: (msg: string) => void;
@@ -59,23 +61,25 @@ export function DownloadsDock({ onNotice }: DownloadsDockProps) {
   const setDownloadsDockOpen = useGraphStore((s) => s.setDownloadsDockOpen);
   const startModelDownload = useGraphStore((s) => s.startModelDownload);
   const cancelModelDownload = useGraphStore((s) => s.cancelModelDownload);
+  const pauseModelDownload = useGraphStore((s) => s.pauseModelDownload);
+  const resumeModelDownload = useGraphStore((s) => s.resumeModelDownload);
   const dismissModelDownload = useGraphStore((s) => s.dismissModelDownload);
   const clearFinishedDownloads = useGraphStore((s) => s.clearFinishedDownloads);
   const activeModelPath = useGraphStore((s) => s.activeModelPath);
   const setActiveModelPath = useGraphStore((s) => s.setActiveModelPath);
 
   const items = Object.values(modelDownloads).sort((a, b) => {
-    const aActive = a.stage === "starting" || a.stage === "downloading" ? 0 : 1;
-    const bActive = b.stage === "starting" || b.stage === "downloading" ? 0 : 1;
+    const aActive = isDownloadInFlight(a.stage) ? 0 : 1;
+    const bActive = isDownloadInFlight(b.stage) ? 0 : 1;
     if (aActive !== bActive) return aActive - bActive;
     return b.updatedAt - a.updatedAt;
   });
 
   if (items.length === 0) return null;
 
-  const activeItems = items.filter(
-    (d) => d.stage === "starting" || d.stage === "downloading"
-  );
+  const activeItems = items.filter((d) => isDownloadInFlight(d.stage));
+  const pausedCount = activeItems.filter((d) => d.stage === "paused").length;
+  const allPaused = activeItems.length > 0 && pausedCount === activeItems.length;
   const finishedCount = items.length - activeItems.length;
 
   const aggregatePct = (() => {
@@ -145,8 +149,8 @@ export function DownloadsDock({ onNotice }: DownloadsDockProps) {
           <div className="downloads-list">
             {items.map((item) => {
               const meta = parseGgufMetadata(item.filename, item.total_bytes ?? 0);
-              const isRunning =
-                item.stage === "starting" || item.stage === "downloading";
+              const isRunning = isDownloadInFlight(item.stage);
+              const isPaused = item.stage === "paused";
               const isDone = item.stage === "done";
               const isErr = item.stage === "error" || item.stage === "cancelled";
               const pct = Math.min(100, Math.max(0, item.percent ?? (isDone ? 100 : 0)));
@@ -158,7 +162,7 @@ export function DownloadsDock({ onNotice }: DownloadsDockProps) {
               return (
                 <div
                   key={item.key}
-                  className={`dl-item ${isDone ? "is-done" : isErr ? "is-error" : "is-running"}`}
+                  className={`dl-item ${isDone ? "is-done" : isErr ? "is-error" : "is-running"}${isPaused ? " is-paused" : ""}`}
                 >
                   <div className="dl-item-top">
                     <div className="dl-item-info">
@@ -176,6 +180,25 @@ export function DownloadsDock({ onNotice }: DownloadsDockProps) {
                     </div>
 
                     <div className="dl-item-controls">
+                      {isRunning && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title={
+                            isPaused
+                              ? locale === "es" ? "Reanudar descarga" : "Resume download"
+                              : locale === "es" ? "Pausar descarga" : "Pause download"
+                          }
+                          onClick={() =>
+                            void (isPaused ? resumeModelDownload : pauseModelDownload)(
+                              item.repo_id,
+                              item.filename
+                            )
+                          }
+                        >
+                          {isPaused ? <Play size={14} /> : <Pause size={14} />}
+                        </button>
+                      )}
                       {isRunning && (
                         <button
                           type="button"
@@ -260,8 +283,8 @@ export function DownloadsDock({ onNotice }: DownloadsDockProps) {
                         <span>
                           {[
                             `${pct.toFixed(1)}%`,
-                            speed,
-                            eta,
+                            isPaused ? (locale === "es" ? "En pausa" : "Paused") : speed,
+                            isPaused ? null : eta,
                           ]
                             .filter(Boolean)
                             .join(" · ")}
@@ -310,17 +333,23 @@ export function DownloadsDock({ onNotice }: DownloadsDockProps) {
         }
       >
         <span className="downloads-pill-icon">
-          {activeItems.length > 0 ? (
+          {allPaused ? (
+            <Pause size={14} />
+          ) : activeItems.length > 0 ? (
             <Download size={14} className="dl-pulse-icon" />
           ) : (
             <Check size={14} className="u-success" />
           )}
         </span>
         <span className="downloads-pill-text tabular-nums">
-          {activeItems.length > 0
+          {allPaused
             ? locale === "es"
-              ? `Descargando ${activeItems.length} ${activeItems.length === 1 ? "modelo" : "modelos"} · ${aggregatePct}%${totalSpeedLabel ? ` · ${totalSpeedLabel}` : ""}`
-              : `Downloading ${activeItems.length} ${activeItems.length === 1 ? "model" : "models"} · ${aggregatePct}%${totalSpeedLabel ? ` · ${totalSpeedLabel}` : ""}`
+              ? `${activeItems.length} ${activeItems.length === 1 ? "descarga en pausa" : "descargas en pausa"} · ${aggregatePct}%`
+              : `${activeItems.length} ${activeItems.length === 1 ? "download paused" : "downloads paused"} · ${aggregatePct}%`
+            : activeItems.length > 0
+            ? locale === "es"
+              ? `Descargando ${activeItems.length - pausedCount} ${activeItems.length - pausedCount === 1 ? "modelo" : "modelos"} · ${aggregatePct}%${totalSpeedLabel ? ` · ${totalSpeedLabel}` : ""}${pausedCount > 0 ? ` · ${pausedCount} en pausa` : ""}`
+              : `Downloading ${activeItems.length - pausedCount} ${activeItems.length - pausedCount === 1 ? "model" : "models"} · ${aggregatePct}%${totalSpeedLabel ? ` · ${totalSpeedLabel}` : ""}${pausedCount > 0 ? ` · ${pausedCount} paused` : ""}`
             : locale === "es"
               ? `${items.length} ${items.length === 1 ? "descarga lista" : "descargas listas"}`
               : `${items.length} ${items.length === 1 ? "download ready" : "downloads ready"}`}
