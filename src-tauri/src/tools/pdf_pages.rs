@@ -138,4 +138,21 @@ mod tests {
         assert!(render_with("x", root, "a.pdf", "../pages", 150, 0, 0).await.is_err());
         assert!(render_with("x", root, "missing.pdf", "pages", 150, 0, 0).await.is_err());
     }
+
+    /// Real Poppler: `LOORS_REAL_PDF=<file.pdf> LOORS_PDFTOPPM=<pdftoppm> cargo test real_poppler -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn real_poppler_renders_every_page_in_order() {
+        let Ok(pdf) = std::env::var("LOORS_REAL_PDF") else { return };
+        let ws = tempfile::tempdir().unwrap();
+        std::fs::copy(&pdf, ws.path().join("doc.pdf")).unwrap();
+        let pages = render_pdf_pages(ws.path().to_str().unwrap(), "doc.pdf", "pages", 80, 0, 0).await.unwrap();
+        println!("{pages:?}");
+        assert_eq!(pages.len(), 2);
+        assert!(pages[0].ends_with("-1.png") || pages[0].ends_with("-01.png"), "{pages:?}");
+        let bytes = std::fs::read(ws.path().join(&pages[1])).unwrap();
+        assert_eq!(&bytes[1..4], b"PNG");
+        let only = render_pdf_pages(ws.path().to_str().unwrap(), "doc.pdf", "pages2", 80, 2, 2).await.unwrap();
+        assert_eq!(only.len(), 1, "{only:?}");
+    }
 }
