@@ -132,7 +132,7 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
       {!collapsed && (
         <aside className="loors-sidebar">
           <div className="sidebar-search">
-            <Search size={13} className="sidebar-search-icon" />
+            <Search size={14} className="sidebar-search-icon" />
             <input
               type="text"
               placeholder={t("sidebar.searchNode")}
@@ -225,7 +225,7 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
               setCreateOpen(true);
             }}
           >
-            <Wrench size={11} />
+            <Wrench size={12} />
             <span>{t("sidebar.create")}</span>
           </button>
         </div>

@@ -169,7 +169,7 @@ export function UpdateModal({
             <span className="update-ver-badge">{result ? `v${result.currentVersion}` : appVersion ? `v${appVersion}` : "—"}</span>
             {result?.updateAvailable && (
               <>
-                <ArrowRight size={13} style={{ color: "var(--text-muted)" }} />
+                <ArrowRight size={14} style={{ color: "var(--text-muted)" }} />
                 <span className="update-ver-badge is-next">
                   v{result.latestVersion}
                 </span>
@@ -183,7 +183,7 @@ export function UpdateModal({
           disabled={checking || installing}
           onClick={() => void runCheck()}
         >
-          <RefreshCw size={13} className={checking ? "spin" : ""} />
+          <RefreshCw size={14} className={checking ? "spin" : ""} />
           <span>{checking ? t("updates.checking") : t("updates.check")}</span>
         </button>
       </div>
@@ -197,9 +197,9 @@ export function UpdateModal({
           <div className="update-release-head">
             <div className="update-release-title">
               {result.updateAvailable ? (
-                <Sparkles size={15} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
+                <Sparkles size={16} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
               ) : (
-                <CheckCircle2 size={15} style={{ color: "var(--success)", flexShrink: 0 }} />
+                <CheckCircle2 size={16} style={{ color: "var(--success)", flexShrink: 0 }} />
               )}
               <span>
                 {result.updateAvailable
@@ -222,7 +222,7 @@ export function UpdateModal({
                 className="update-release-link"
               >
                 <span>{L("Release notes", "Notas")}</span>
-                <ExternalLink size={11} />
+                <ExternalLink size={12} />
               </a>
             )}
           </div>
@@ -312,7 +312,7 @@ export function UpdateModal({
       >
         <div className="modal-header">
           <div className="modal-title">
-            <ArrowDownToLine size={17} style={{ color: "var(--info)" }} />
+            <ArrowDownToLine size={16} style={{ color: "var(--info)" }} />
             <span>{t("updates.title")}</span>
           </div>
           <button

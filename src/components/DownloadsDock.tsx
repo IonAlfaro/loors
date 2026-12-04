@@ -185,7 +185,7 @@ export function DownloadsDock({ onNotice }: DownloadsDockProps) {
                             void cancelModelDownload(item.repo_id, item.filename)
                           }
                         >
-                          <X size={13} />
+                          <X size={14} />
                         </button>
                       )}
                       {isDone && item.saved_path && (
@@ -311,9 +311,9 @@ export function DownloadsDock({ onNotice }: DownloadsDockProps) {
       >
         <span className="downloads-pill-icon">
           {activeItems.length > 0 ? (
-            <Download size={13} className="dl-pulse-icon" />
+            <Download size={14} className="dl-pulse-icon" />
           ) : (
-            <Check size={13} style={{ color: "var(--success)" }} />
+            <Check size={14} style={{ color: "var(--success)" }} />
           )}
         </span>
         <span className="downloads-pill-text tabular-nums">
@@ -330,7 +330,7 @@ export function DownloadsDock({ onNotice }: DownloadsDockProps) {
             <span style={{ width: `${Math.max(4, aggregatePct)}%` }} />
           </span>
         )}
-        {downloadsDockOpen ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
+        {downloadsDockOpen ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
       </button>
     </div>
   );

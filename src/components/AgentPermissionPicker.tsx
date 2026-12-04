@@ -33,7 +33,7 @@ export function AgentPermissionPicker({ mode, permMenuOpen, onToggle, onSelect }
                             ? t("agent.permAuto")
                             : t("agent.permTurbo")}
                     </span>
-                    <ChevronUp size={11} className="effort-pill-chev" />
+                    <ChevronUp size={12} className="effort-pill-chev" />
                   </button>
 
                   {permMenuOpen && (

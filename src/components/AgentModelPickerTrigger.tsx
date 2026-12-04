@@ -11,7 +11,7 @@ export function AgentModelPickerTrigger({ modelPath, cloudProviders, activeModel
 }) {
   return (<button
                       type="button"
-                      className="composer-model-btn"
+                      className={`composer-model-btn${modelPath ? "" : " is-empty"}`}
                       title={modelPath || chooseLabel}
                       aria-expanded={modelPickerOpen}
                       onClick={() => onToggle()}

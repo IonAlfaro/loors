@@ -16,6 +16,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   ArrowDown,
   ArrowUpRight,
+  AlertCircle,
   Boxes,
   Check,
   ChevronDown,
@@ -1740,7 +1741,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                       }}
                     >
                       {s.pinned ? (
-                        <Pin size={11} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
+                        <Pin size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
                       ) : (
                         <MessageSquare size={12} style={{ color: "var(--subtle)", flexShrink: 0 }} />
                       )}
@@ -1783,7 +1784,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                             setChatMenuId(isMenuOpen ? null : s.id);
                           }}
                         >
-                          <MoreHorizontal size={13} />
+                          <MoreHorizontal size={14} />
                         </button>
                       </span>
                       {isMenuOpen && (
@@ -1922,7 +1923,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                             handleNewSession(projPath);
                           }}
                         >
-                          <Plus size={13} />
+                          <Plus size={14} />
                         </button>
                         {confirmRemoveProj === projPath ? (
                           <>
@@ -2001,7 +2002,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                                 }}
                               >
                                 {s.pinned && (
-                                  <Pin size={10} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
+                                  <Pin size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
                                 )}
                                 {isRenaming ? (
                                   <input
@@ -2042,7 +2043,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                                       setChatMenuId(isMenuOpen ? null : s.id);
                                     }}
                                   >
-                                    <MoreHorizontal size={13} />
+                                    <MoreHorizontal size={14} />
                                   </button>
                                 </span>
                                 {isMenuOpen && (
@@ -2143,7 +2144,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
             <button
               type="button"
               className="header-crumb-btn truncate-text"
-              title={session.workspace || (locale === "es" ? "Elegir proyecto" : "Choose project")}
+              title={session.workspace && session.workspace !== "." ? session.workspace : (locale === "es" ? "Elegir proyecto" : "Choose project")}
               onClick={() => void handlePickWorkspace()}
             >
               {activeWsShort}
@@ -2167,7 +2168,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                 title={t("agent.files")}
                 aria-pressed={rightPanelOpen && rightPanelTab === "files"}
               >
-                <Folder size={13} />
+                <Folder size={14} />
                 <span>{t("agent.files")}</span>
               </button>
               <button
@@ -2177,7 +2178,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                 title={t("agent.diff")}
                 onClick={() => void handleOpenRightTab("diff")}
               >
-                <GitBranch size={13} />
+                <GitBranch size={14} />
                 <span>{t("agent.diff")}</span>
               </button>
               <button
@@ -2187,7 +2188,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                 title={t("agent.browser")}
                 onClick={() => void handleOpenRightTab("browser")}
               >
-                <Globe size={13} />
+                <Globe size={14} />
                 <span>{t("agent.browser")}</span>
                 {liveBrowserFrame && <span className="mode-live-dot" />}
               </button>
@@ -2236,7 +2237,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                           composerInputRef.current?.focus();
                         }}
                       >
-                        <Icon size={15} aria-hidden="true" />
+                        <Icon size={16} aria-hidden="true" />
                         <span>{label}</span>
                         <ArrowUpRight size={12} aria-hidden="true" />
                       </button>
@@ -2301,7 +2302,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
               {gpuBusyPrompt && (
                 <div className="permission-card" style={{ borderColor: "color-mix(in srgb, var(--accent) 50%, transparent)" }}>
                   <div className="permission-head">
-                    <Zap size={15} style={{ color: "var(--accent-fg)" }} />
+                    <Zap size={16} style={{ color: "var(--accent-fg)" }} />
                     <span>{locale === "es" ? "El arnés está usando llama-server (GPU) ahora mismo" : "A harness is using llama-server (GPU) right now"}</span>
                   </div>
                   <div className="permission-actions">
@@ -2323,7 +2324,20 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                 </div>
               )}
 
-              {error && <div className="hw-error">{error}</div>}
+              {error && (
+                <div className="hw-error" role="alert">
+                  <AlertCircle size={14} aria-hidden="true" className="hw-error-icon" />
+                  <span className="hw-error-text">{error}</span>
+                  <button
+                    type="button"
+                    className="hw-error-close"
+                    aria-label={locale === "es" ? "Descartar error" : "Dismiss error"}
+                    onClick={() => setError(null)}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                </div>
+              )}
               {isCurrentRunning && harnessProgress[session.id] && (
                 <div className="agent-turn-status is-running" role="status">
                   <span className="agent-turn-status-label">{({
@@ -2362,7 +2376,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                 setShowJumpToLatest(false);
                 const el = feedRef.current;
                 if (el) el.scrollTop = el.scrollHeight;
-              }}><ArrowDown size={13} /> {locale === "es" ? "Ir al último mensaje" : "Jump to latest"}</button>
+              }}><ArrowDown size={14} /> {locale === "es" ? "Ir al último mensaje" : "Jump to latest"}</button>
             </div>
           )}
           <div className="composer-wrap">
@@ -2389,7 +2403,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                       void answerQuestion(session.id, pendingQuestion, []);
                     }}
                   >
-                    <X size={13} />
+                    <X size={14} />
                   </button>
                 </div>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
@@ -2459,11 +2473,11 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                     onClick={() => setArtifactExpanded((v) => !v)}
                   >
                     {artifactExpanded ? (
-                      <ChevronDown size={13} className="agent-artifact-chev" />
+                      <ChevronDown size={14} className="agent-artifact-chev" />
                     ) : (
-                      <ChevronRight size={13} className="agent-artifact-chev" />
+                      <ChevronRight size={14} className="agent-artifact-chev" />
                     )}
-                    <FileText size={13} className="agent-artifact-icon" />
+                    <FileText size={14} className="agent-artifact-icon" />
                     <span className="agent-artifact-title truncate-text">
                       {activeArtifact.title}
                     </span>
@@ -2504,7 +2518,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                       title={locale === "es" ? "Cerrar artefacto" : "Dismiss artifact"}
                       onClick={() => { artifactsBySession.current.delete(session.id); saveAgentAuxMap("loors_agent_artifacts_v1", artifactsBySession.current); setActiveArtifact(null); }}
                     >
-                      <X size={13} />
+                      <X size={14} />
                     </button>
                   </div>
                 </div>
@@ -2667,7 +2681,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                           void handlePickAttachFiles();
                         }}
                       >
-                        <Paperclip size={13} />
+                        <Paperclip size={14} />
                         <span>
                           {locale === "es"
                             ? "Elegir archivos…"
@@ -2680,7 +2694,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                           : "Drop files into the chat or paste a screenshot with Ctrl+V."}
                       </p>
                       <div className="model-pop-search">
-                        <Search size={13} />
+                        <Search size={14} />
                         <input
                           type="text"
                           autoFocus
@@ -2829,7 +2843,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                   >
                     <WorkModeIcon size={12} />
                     <span>{activeWorkMode.label}</span>
-                    <ChevronUp size={11} className="effort-pill-chev" />
+                    <ChevronUp size={12} className="effort-pill-chev" />
                   </button>
                   {workModeMenuOpen && (
                     <div className="effort-popover composer-work-mode-menu" role="group" aria-label={workModeLabel}>
@@ -2868,8 +2882,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                     title={usage ? `${contextLabel} · ≈ ${formatTokens(usage.used_tokens)} / ${formatTokens(effectiveMaxTokens)} tokens` : contextLabel}
                     onClick={() => setCompactPopoverOpen((v) => !v)}
                   >
-                    <Settings size={13} aria-hidden="true" />
-                    {locale === "es" ? "Ajustes" : "Settings"}
+                    <Settings size={14} aria-hidden="true" />
                   </button>
 
                   {compactPopoverOpen && (
@@ -2997,11 +3010,6 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                     </div>
                   )}
                 </div>
-                  {!session.modelPath && (
-                    <button type="button" className="console-outcome-action" onClick={() => setModelPickerOpen(true)}>
-                      {t("agent.chooseModel")}
-                    </button>
-                  )}
                   <AgentComposerActions running={isCurrentRunning} hasContent={Boolean(input.trim() || pendingAttachments.length)} hasModel={Boolean(session.modelPath)} locale={locale} onStop={() => void handleStop()} onSend={() => void sendTurn(composerPrompt())} />
                 </div>
               </div>
@@ -3010,14 +3018,14 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                 <button
                   type="button"
                   className={`composer-env-pill ${!session.workspace || session.workspace === "." ? "is-none" : ""}`}
-                  title={session.workspace || (locale === "es" ? "Sin proyecto enlazado" : "No linked project")}
+                  title={session.workspace && session.workspace !== "." ? session.workspace : (locale === "es" ? "Sin proyecto enlazado" : "No linked project")}
                   onClick={() => setWsMenuOpen((v) => !v)}
                 >
                   <Folder size={12} />
                   <span className="truncate-text" style={{ maxWidth: 160 }}>
                     {activeWsShort}
                   </span>
-                  <ChevronUp size={11} className="effort-pill-chev" />
+                  <ChevronUp size={12} className="effort-pill-chev" />
                 </button>
 
                 {wsMenuOpen && (
@@ -3124,7 +3132,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                 <div className="workbench-drawer-title">
                   {rightPanelTab === "files" && (
                     <>
-                      <Folder size={13} />
+                      <Folder size={14} />
                       <span>
                         {activeWsShort}
                       </span>
@@ -3132,7 +3140,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                   )}
                   {rightPanelTab === "diff" && (
                     <>
-                      <GitBranch size={13} />
+                      <GitBranch size={14} />
                       <span>Git Diff · {activeWsShort}</span>
                     </>
                   )}
@@ -3144,7 +3152,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                       aria-label={locale === "es" ? "Actualizar archivos" : "Refresh files"}
                       title={locale === "es" ? "Actualizar archivos" : "Refresh files"}
                       onClick={() => setFileScanRevision(value => value + 1)}>
-                      <RefreshCw size={13} />
+                      <RefreshCw size={14} />
                     </button>
                   </div>
                 )}
@@ -3191,7 +3199,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                           onClick={() => togglePinFile(selectedPreviewFile)}
                           title={locale === "es" ? "Fijar archivo al contexto del chat" : "Pin file to chat context"}
                         >
-                          <Pin size={11} />
+                          <Pin size={12} />
                           <span>
                             {session.pinnedFiles.includes(selectedPreviewFile) ? (locale === "es" ? "Fijado" : "Pinned") : (locale === "es" ? "Fijar" : "Pin")}
                           </span>
@@ -3256,7 +3264,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                         void refreshWorkspaceDiff(activeSessionIdRef.current, sessionRef.current.workspace);
                       }}
                     >
-                      <RefreshCw size={11} />
+                      <RefreshCw size={12} />
                       <span>{locale === "es" ? "Actualizar" : "Refresh"}</span>
                     </button>
                   </div>
@@ -3327,7 +3335,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                   onClick={dismissOnboarding}
                   title={locale === "es" ? "Cerrar" : "Close"}
                 >
-                  <X size={15} />
+                  <X size={16} />
                 </button>
               </div>
 

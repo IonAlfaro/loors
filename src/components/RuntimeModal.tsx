@@ -186,7 +186,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
     <div className={`modal-body runtime-settings ${embedded ? "is-embedded" : ""}`}>
       <section className="runtime-preference">
         <div className="runtime-preference-title">
-          <span className="runtime-section-icon"><Gauge size={17} /></span>
+          <span className="runtime-section-icon"><Gauge size={16} /></span>
           <div>
             <label className="runtime-section-title" htmlFor="runtime-backend">
               {L("Inference engine", "Motor de inferencia")}

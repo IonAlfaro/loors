@@ -64,7 +64,7 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, 
                           className="micro-action-btn"
                           onClick={() => onCopy(msg.id, msg.content)}
                         >
-                          {copied ? <Check size={11} /> : <Copy size={11} />}
+                          {copied ? <Check size={12} /> : <Copy size={12} />}
                           <span>{copied ? (locale === "es" ? "Copiado" : "Copied") : (locale === "es" ? "Copiar" : "Copy")}</span>
                         </button>
                       )}

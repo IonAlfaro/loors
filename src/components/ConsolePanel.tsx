@@ -411,7 +411,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
                 }
               }}
             >
-              <ArrowDownToLine size={13} />
+              <ArrowDownToLine size={14} />
             </button>
           )}
 
@@ -422,7 +422,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
               title={L("Refresh Diff", "Actualizar Diff")}
               onClick={() => void refreshDiff()}
             >
-              <RefreshCw size={13} className={loadingDiff ? "spin" : ""} />
+              <RefreshCw size={14} className={loadingDiff ? "spin" : ""} />
             </button>
           ) : tab === "reports" ? (
             <>
@@ -433,7 +433,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
                   title={L("Clear selected file", "Vaciar archivo seleccionado")}
                   onClick={() => void handleClearReport(activeReport.relPath)}
                 >
-                  <Trash2 size={13} />
+                  <Trash2 size={14} />
                 </button>
               )}
               <button
@@ -442,7 +442,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
                 title={L("Reload reports", "Recargar informes")}
                 onClick={() => void refreshReports()}
               >
-                <RefreshCw size={13} className={loadingReports ? "spin" : ""} />
+                <RefreshCw size={14} className={loadingReports ? "spin" : ""} />
               </button>
             </>
           ) : (
@@ -452,7 +452,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
               title={L("Clear logs", "Limpiar logs")}
               onClick={clearLogs}
             >
-              <Trash2 size={13} />
+              <Trash2 size={14} />
             </button>
           )}
 
