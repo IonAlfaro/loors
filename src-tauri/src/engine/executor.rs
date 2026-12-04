@@ -3046,6 +3046,7 @@ async fn run_node(
                             tls: node.data.config.get("imapTls").and_then(Value::as_bool).unwrap_or(true),
                             username: expand_env_vars(&config_str(node, "imapUser", "")).trim().to_string(),
                             password: expand_env_vars(&config_str(node, "imapPassword", "")),
+                            connection: config_str(node, "connection", "").trim().to_string(),
                         };
                         let mailbox = config_str(node, "mailbox", "INBOX");
                         let search_query = ctx.render_template(&config_str(node, "searchQuery", "UNSEEN"));
@@ -3123,6 +3124,7 @@ async fn run_node(
                                 tls_mode: config_str(node, "smtpTlsMode", "starttls"),
                                 username: expand_env_vars(&config_str(node, "smtpUser", "")).trim().to_string(),
                                 password: expand_env_vars(&config_str(node, "smtpPassword", "")),
+                                connection: config_str(node, "connection", "").trim().to_string(),
                             };
                             let smtp_resp = crate::email::send_smtp_email(&smtp, &outbound, &raw_rfc5322).await?;
                             let out = serde_json::json!({
@@ -3162,6 +3164,7 @@ async fn run_node(
                                     tls: node.data.config.get("imapTls").and_then(Value::as_bool).unwrap_or(true),
                                     username: expand_env_vars(&config_str(node, "imapUser", "")).trim().to_string(),
                                     password: expand_env_vars(&config_str(node, "imapPassword", "")),
+                                    connection: config_str(node, "connection", "").trim().to_string(),
                                 };
                                 crate::email::append_imap_draft(&imap, &drafts_mailbox, &raw_rfc5322).await?;
                             }
@@ -5281,6 +5284,7 @@ fn gate_email_config(node: &GraphNode) -> Option<super::gate_channels::EmailGate
                 .unwrap_or_else(|| "starttls".to_string()),
             username: smtp_user,
             password: smtp_password,
+            connection: String::new(),
         },
         imap: crate::email::ImapConfig {
             host: imap_host,
@@ -5288,6 +5292,7 @@ fn gate_email_config(node: &GraphNode) -> Option<super::gate_channels::EmailGate
             tls: node.data.config.get("emailImapTls").and_then(Value::as_bool).unwrap_or(true),
             username: imap_user,
             password: imap_password,
+            connection: String::new(),
         },
         from,
         to,

@@ -439,7 +439,22 @@ Security notes:
 - Refreshes are single-flight per connection (providers that rotate refresh tokens would otherwise invalidate each other) and happen 60 s before expiry. A `401` invalidates the cached token and retries once.
 - Refresh tokens are kept only in the operating system credential store (Windows and macOS). Where none exists they stay in memory and the connection must be authorized again after a restart.
 
-Not covered yet: the authorization-code + PKCE flow, a management UI, email (SMTP/IMAP XOAUTH2) and MCP over HTTP.
+### Email with OAuth (XOAUTH2)
+
+The Email node and the email trigger accept `connection` instead of a password: IMAP uses `AUTHENTICATE XOAUTH2` and SMTP uses `AUTH XOAUTH2`, with the connection's access token. The mail server host must be in the connection's `allowedHosts`, otherwise nothing is sent. A refused token invalidates the cached one, so the next attempt renews it. The IMAP/SMTP user is still `imapUser` / `smtpUser`.
+
+Microsoft 365 needs the mail scopes and hosts set explicitly (the `ms365` preset defaults to Graph):
+
+```json
+{ "id": "ms365-mail", "preset": "ms365", "tenant": "contoso.onmicrosoft.com",
+  "grant": "device_code", "clientId": "…", "clientSecret": "${MS_MAIL_SECRET}",
+  "scope": "offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send",
+  "allowedHosts": ["outlook.office365.com", "smtp.office365.com"] }
+```
+
+With `client_credentials` use the scope `https://outlook.office365.com/.default` and grant the app the IMAP/SMTP application permissions in Entra, plus a service principal for each mailbox in Exchange Online. SMTP AUTH must be enabled for the mailbox. Gmail works the same way with `https://mail.google.com/` and the hosts `imap.gmail.com` and `smtp.gmail.com`.
+
+Not covered yet: the authorization-code + PKCE flow, a management UI, the email gate channel and MCP over HTTP.
 
 ## Deleted-session markers (Windows)
 
