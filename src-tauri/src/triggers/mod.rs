@@ -88,6 +88,8 @@ pub enum TriggerSpec {
         auth_token: String,
         /// Shared secret of an HMAC-SHA256 request signature (see `verify_signature`).
         signing_secret: Option<String>,
+        /// How the sender signs its requests.
+        signature_scheme: SignatureScheme,
     },
     Interval {
         minutes: u64,
@@ -136,6 +138,7 @@ impl TriggerSpec {
 
     pub fn describe(&self) -> String {
         match self {
+            Self::Webhook { port: 0, .. } => "POST /webhooks/<service id> (no own port)".to_string(),
             Self::Webhook { host, port, .. } => format!("http://{host}:{port}/trigger"),
             Self::Interval { minutes, .. } => format!("every {minutes}m"),
             Self::Cron { schedule, .. } => format!("cron '{}' ({})", schedule.expr(), schedule.timezone_name()),
@@ -154,7 +157,7 @@ impl TriggerSpec {
 
     pub fn bind_endpoint(&self) -> Option<(String, u16)> {
         match self {
-            Self::Webhook { host, port, .. } | Self::EmailWebhook { host, port, .. } => {
+            Self::Webhook { host, port, .. } | Self::EmailWebhook { host, port, .. } if *port > 0 => {
                 Some((host.clone(), *port))
             }
             _ => None,
@@ -351,10 +354,13 @@ pub fn parse_trigger_config(graph: &WorkflowGraph) -> Result<ParsedTriggerConfig
                 }
             };
             let port_u64 = cfg_u64(cfg, &["webhookPort"], 14290);
-            let port = u16::try_from(port_u64)
-                .ok()
-                .filter(|&p| p > 0)
-                .ok_or("Invalid webhookPort (expected 1..=65535)")?;
+            // 0 = no port of its own: the service is reached only at `/webhooks/<id>` on `serve`.
+            let port = u16::try_from(port_u64).map_err(|_| "Invalid webhookPort (expected 0..=65535)")?;
+            let signature_scheme = SignatureScheme::from_config(
+                &cfg_str(cfg, &["webhookSignatureMode"]),
+                &cfg_str(cfg, &["webhookSignatureHeader"]),
+                &cfg_str(cfg, &["webhookSignaturePrefix"]),
+            )?;
             let raw_token = cfg_str(cfg, &["webhookToken", "authToken"]);
             let raw_secret = expand_env_vars(&cfg_str(cfg, &["webhookSigningSecret"]));
             let signing_secret = match raw_secret.trim() {
@@ -373,6 +379,7 @@ pub fn parse_trigger_config(graph: &WorkflowGraph) -> Result<ParsedTriggerConfig
                 port,
                 auth_token,
                 signing_secret,
+                signature_scheme,
             }
         }
         "interval" => {
@@ -875,6 +882,98 @@ fn verify_signature(secret: &str, req: &TriggerHttpRequest) -> bool {
     mac.verify_slice(&expected).is_ok()
 }
 
+/// How a webhook sender signs its requests. All schemes are HMAC-SHA256 over the raw body
+/// (some with a timestamp), compared in constant time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignatureScheme {
+    /// `X-Loors-Signature` / `X-Hub-Signature-256` with optional `X-Loors-Timestamp`.
+    Loors,
+    /// GitHub: `X-Hub-Signature-256: sha256=<hex>`.
+    Github,
+    /// Stripe: `Stripe-Signature: t=<unix>,v1=<hex>` over `<t>.<body>`, within 5 minutes.
+    Stripe,
+    /// Slack: `X-Slack-Signature: v0=<hex>` over `v0:<timestamp>:<body>`, within 5 minutes.
+    Slack,
+    /// Any other sender: the hex digest of the body in `header`, after an optional `prefix`.
+    Generic { header: String, prefix: String },
+}
+
+impl SignatureScheme {
+    fn from_config(mode: &str, header: &str, prefix: &str) -> Result<Self, String> {
+        Ok(match mode.trim().to_ascii_lowercase().as_str() {
+            "" | "loors" => Self::Loors,
+            "github" => Self::Github,
+            "stripe" => Self::Stripe,
+            "slack" => Self::Slack,
+            "generic" => {
+                let header = header.trim().to_ascii_lowercase();
+                if header.is_empty() || !header.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                    return Err("Webhook trigger: webhookSignatureHeader is required (and must be a header name) for the generic mode".into());
+                }
+                Self::Generic { header, prefix: prefix.trim().to_string() }
+            }
+            other => return Err(format!("Webhook trigger: unknown webhookSignatureMode '{other}' (loors, github, stripe, slack, generic)")),
+        })
+    }
+
+    fn verify(&self, secret: &str, req: &TriggerHttpRequest) -> bool {
+        use hmac::{Hmac, Mac};
+        let header = |name: &str| req.headers.get(name).map(|v| v.trim().to_string());
+        let fresh = |ts: &str| ts.parse::<u64>().is_ok_and(|t| now_epoch_secs().abs_diff(t) <= SIGNATURE_MAX_SKEW_SECS);
+        let check = |signed: Vec<u8>, candidates: Vec<String>| -> bool {
+            let Ok(mut mac) = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()) else { return false };
+            mac.update(&signed);
+            let expected = mac.finalize().into_bytes();
+            // Every candidate is compared, so timing does not reveal which one was close.
+            candidates.iter().fold(false, |ok, candidate| {
+                let matches = hex::decode(candidate).is_ok_and(|bytes| {
+                    let Ok(mut m) = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()) else { return false };
+                    m.update(&signed);
+                    m.verify_slice(&bytes).is_ok() && bytes.len() == expected.len()
+                });
+                ok | matches
+            })
+        };
+        match self {
+            Self::Loors => verify_signature(secret, req),
+            Self::Github => header("x-hub-signature-256")
+                .and_then(|v| v.strip_prefix("sha256=").map(str::to_string))
+                .is_some_and(|sig| check(req.body.clone(), vec![sig])),
+            Self::Stripe => {
+                let Some(value) = header("stripe-signature") else { return false };
+                let mut timestamp = None;
+                let mut signatures = Vec::new();
+                for part in value.split(',') {
+                    match part.trim().split_once('=') {
+                        Some(("t", t)) => timestamp = Some(t.to_string()),
+                        Some(("v1", sig)) => signatures.push(sig.to_string()),
+                        _ => {}
+                    }
+                }
+                let Some(timestamp) = timestamp.filter(|t| fresh(t)) else { return false };
+                let mut signed = format!("{timestamp}.").into_bytes();
+                signed.extend_from_slice(&req.body);
+                check(signed, signatures)
+            }
+            Self::Slack => {
+                let (Some(sig), Some(timestamp)) = (header("x-slack-signature"), header("x-slack-request-timestamp")) else {
+                    return false;
+                };
+                let Some(sig) = sig.strip_prefix("v0=") else { return false };
+                if !fresh(&timestamp) {
+                    return false;
+                }
+                let mut signed = format!("v0:{timestamp}:").into_bytes();
+                signed.extend_from_slice(&req.body);
+                check(signed, vec![sig.to_string()])
+            }
+            Self::Generic { header: name, prefix } => header(name)
+                .and_then(|v| v.strip_prefix(prefix.as_str()).map(str::to_string))
+                .is_some_and(|sig| check(req.body.clone(), vec![sig])),
+        }
+    }
+}
+
 fn verify_bearer_hmac(expected_token: &str, authorization_header: Option<&str>) -> bool {
     use hmac::{Hmac, Mac};
     let Some(candidate) = authorization_header.and_then(|v| {
@@ -903,6 +1002,8 @@ struct TriggerHttpRequest {
     idempotency_key: Option<String>,
     signature: Option<String>,
     timestamp: Option<String>,
+    /// Every request header, lower-cased (signature schemes read their own).
+    headers: HashMap<String, String>,
     body: Vec<u8>,
 }
 
@@ -916,6 +1017,7 @@ impl TriggerHttpRequest {
             idempotency_key: header("idempotency-key"),
             signature: header("x-loors-signature").or_else(|| header("x-hub-signature-256")),
             timestamp: header("x-loors-timestamp"),
+            headers: req.headers.clone(),
             body: req.body.clone(),
         }
     }
@@ -1446,7 +1548,7 @@ impl TriggerManager {
         // Pre-bind TCP listener before registering service so bind errors fail fast cleanly.
         let listener_opt = match &spec {
             TriggerSpec::Webhook { host, port, .. }
-            | TriggerSpec::EmailWebhook { host, port, .. } => {
+            | TriggerSpec::EmailWebhook { host, port, .. } if *port > 0 => {
                 let addr = format!("{host}:{port}");
                 let listener = TcpListener::bind(&addr)
                     .await
@@ -1497,12 +1599,13 @@ impl TriggerManager {
         }
 
         match spec {
-            TriggerSpec::Webhook { auth_token, signing_secret, .. } => {
-                let listener = listener_opt.expect("webhook listener bound");
+            TriggerSpec::Webhook { auth_token, signing_secret, signature_scheme, .. } => {
                 let rt = runtime.clone();
-                let endpoint = webhook_endpoint(auth_token, signing_secret, rt.clone(), graph, backend, engine, emit);
+                let endpoint = webhook_endpoint(auth_token, signing_secret, signature_scheme, rt.clone(), graph, backend, engine, emit);
                 rt.set_endpoint(endpoint.clone());
-                spawn_async(run_endpoint_listener(listener, rt, endpoint));
+                if let Some(listener) = listener_opt {
+                    spawn_async(run_endpoint_listener(listener, rt, endpoint));
+                }
             }
             TriggerSpec::Interval {
                 minutes,
@@ -1592,11 +1695,12 @@ impl TriggerManager {
                 allowed_senders,
                 ..
             } => {
-                let listener = listener_opt.expect("email webhook listener bound");
                 let rt = runtime.clone();
                 let endpoint = email_webhook_endpoint(auth_token, allowed_senders, rt.clone(), graph, backend, engine, emit);
                 rt.set_endpoint(endpoint.clone());
-                spawn_async(run_endpoint_listener(listener, rt, endpoint));
+                if let Some(listener) = listener_opt {
+                    spawn_async(run_endpoint_listener(listener, rt, endpoint));
+                }
             }
             TriggerSpec::EmailPollApi {
                 url,
@@ -1672,6 +1776,7 @@ impl TriggerManager {
                 port,
                 auth_token: token,
                 signing_secret: None,
+                signature_scheme: SignatureScheme::Loors,
             },
             policy,
             limit,
@@ -1812,6 +1917,7 @@ impl TriggerManager {
 fn webhook_endpoint(
     auth_token: String,
     signing_secret: Option<String>,
+    signature_scheme: SignatureScheme,
     runtime: Arc<ServiceRuntime>,
     graph: WorkflowGraph,
     backend: RuntimeBackendKind,
@@ -1820,6 +1926,7 @@ fn webhook_endpoint(
 ) -> Endpoint {
     Arc::new(move |req: TriggerHttpRequest| {
         let (auth_token, signing_secret) = (auth_token.clone(), signing_secret.clone());
+        let signature_scheme = signature_scheme.clone();
         let (runtime, graph, backend, engine, emit) =
             (runtime.clone(), graph.clone(), backend.clone(), engine.clone(), emit.clone());
         Box::pin(async move {
@@ -1827,7 +1934,7 @@ fn webhook_endpoint(
                 return (405u16, json!({"ok": false, "error": "Use POST /trigger"}));
             }
             let bearer_ok = !auth_token.is_empty() && verify_bearer_hmac(&auth_token, req.authorization.as_deref());
-            let signature_ok = signing_secret.as_deref().is_some_and(|secret| verify_signature(secret, &req));
+            let signature_ok = signing_secret.as_deref().is_some_and(|secret| signature_scheme.verify(secret, &req));
             if !(bearer_ok || signature_ok) {
                 return (401, json!({"ok": false, "error": "Unauthorized"}));
             }
@@ -2496,6 +2603,92 @@ mod tests {
         response
     }
 
+    fn hmac_hex(secret: &str, signed: &[u8]) -> String {
+        use hmac::{Hmac, Mac};
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(signed);
+        hex::encode(mac.finalize().into_bytes())
+    }
+
+    fn with_headers(body: &[u8], headers: &[(&str, String)]) -> TriggerHttpRequest {
+        let mut req = signed("unused-secret-value", None, body);
+        req.signature = None;
+        req.headers = headers.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+        req
+    }
+
+    #[test]
+    fn provider_signature_schemes_verify_what_each_sender_actually_sends() {
+        let secret = "provider-shared-secret";
+        let body = br#"{"event":"push"}"#;
+        let now = now_epoch_secs();
+
+        let github = with_headers(body, &[("x-hub-signature-256", format!("sha256={}", hmac_hex(secret, body)))]);
+        assert!(SignatureScheme::Github.verify(secret, &github));
+        assert!(!SignatureScheme::Github.verify("other-secret-value!!", &github));
+        assert!(!SignatureScheme::Github.verify(secret, &with_headers(b"tampered", &[("x-hub-signature-256", format!("sha256={}", hmac_hex(secret, body)))])));
+
+        let stripe_header = |ts: u64| format!("t={ts},v1=deadbeef,v1={}", hmac_hex(secret, format!("{ts}.").as_bytes().iter().chain(body).copied().collect::<Vec<u8>>().as_slice()));
+        assert!(SignatureScheme::Stripe.verify(secret, &with_headers(body, &[("stripe-signature", stripe_header(now))])));
+        assert!(!SignatureScheme::Stripe.verify(secret, &with_headers(body, &[("stripe-signature", stripe_header(now - 3_600))])), "old captures are refused");
+        assert!(!SignatureScheme::Stripe.verify(secret, &with_headers(body, &[])));
+
+        let slack_sig = |ts: u64| format!("v0={}", hmac_hex(secret, format!("v0:{ts}:").as_bytes().iter().chain(body).copied().collect::<Vec<u8>>().as_slice()));
+        let slack = with_headers(body, &[("x-slack-signature", slack_sig(now)), ("x-slack-request-timestamp", now.to_string())]);
+        assert!(SignatureScheme::Slack.verify(secret, &slack));
+        let slack_old = with_headers(body, &[("x-slack-signature", slack_sig(now - 3_600)), ("x-slack-request-timestamp", (now - 3_600).to_string())]);
+        assert!(!SignatureScheme::Slack.verify(secret, &slack_old));
+
+        let generic = SignatureScheme::from_config("generic", "X-Signature", "hmac=").unwrap();
+        assert!(generic.verify(secret, &with_headers(body, &[("x-signature", format!("hmac={}", hmac_hex(secret, body)))])));
+        assert!(!generic.verify(secret, &with_headers(body, &[("x-signature", hmac_hex(secret, body))])), "the prefix is required");
+    }
+
+    #[test]
+    fn signature_modes_are_validated_when_the_trigger_is_read() {
+        assert_eq!(SignatureScheme::from_config("", "", "").unwrap(), SignatureScheme::Loors);
+        assert_eq!(SignatureScheme::from_config("GitHub", "", "").unwrap(), SignatureScheme::Github);
+        assert!(SignatureScheme::from_config("generic", "", "").is_err());
+        assert!(SignatureScheme::from_config("md5", "", "").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_webhook_without_a_port_is_served_only_by_the_router() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        let secret = "github-shared-secret-1234";
+        crate::runstore::with_store(store.clone(), async {
+            let manager = TriggerManager::default();
+            let graph = graph_with_trigger(HashMap::from([
+                ("triggerType".into(), json!("webhook")),
+                ("webhookPort".into(), json!(0)),
+                ("webhookSigningSecret".into(), json!(secret)),
+                ("webhookSignatureMode".into(), json!("github")),
+            ]));
+            let status = manager
+                .start_workflow_service("svc-gh".into(), graph, RuntimeBackendKind::Cpu, EngineManager::default(), quiet_sink(), ServiceOverrides::default())
+                .await
+                .unwrap();
+            assert!(status.detail.contains("/webhooks/"), "{}", status.detail);
+            let body = b"{}".to_vec();
+            let request = |sig: String| crate::gateway::ParsedRequest {
+                method: "POST".into(),
+                path: "/webhooks/svc-gh".into(),
+                headers: HashMap::from([("x-hub-signature-256".to_string(), sig)]),
+                body: body.clone(),
+                keep_alive: false,
+            };
+            let refused = manager.handle_http("svc-gh", &request("sha256=00".into())).await.unwrap();
+            assert_eq!(refused.status, 401);
+            let accepted = manager.handle_http("svc-gh", &request(format!("sha256={}", hmac_hex(secret, b"{}")))).await.unwrap();
+            assert!(accepted.status == 200 || accepted.status == 202, "{}", accepted.status);
+            wait_for_event(&store, "svc-gh", "done").await;
+            manager.stop_service("svc-gh");
+            store.flush();
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn a_webhook_service_also_answers_through_the_shared_router() {
         let dir = tempfile::tempdir().unwrap();
@@ -2580,6 +2773,7 @@ mod tests {
             idempotency_key: None,
             signature: Some(format!("sha256={}", hex::encode(mac.finalize().into_bytes()))),
             timestamp: timestamp.map(|t| t.to_string()),
+            headers: HashMap::new(),
             body: body.to_vec(),
         }
     }
