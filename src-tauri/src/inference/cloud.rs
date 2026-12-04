@@ -1110,13 +1110,74 @@ where
     }
 
     let offered = request.tools.clone();
-    let response = if provider.kind == "anthropic" {
-        stream_anthropic(&base_url, &api_key, &model_id, request, cancel, on_token).await?
-    } else {
-        stream_openai_compat(&base_url, &api_key, &model_id, request, cancel, on_token).await?
+    let mut request = request;
+    let policy = crate::pii::PiiPolicy::from_env();
+    let mut pii_map = crate::pii::TokenMap::default();
+    let protect = policy.applies_to(&provider.id, is_local_url);
+    if protect {
+        apply_pii_policy(&policy, &provider.name, &mut request.messages, &mut pii_map)?;
+    }
+
+    let mut on_token = on_token;
+    let mut restorers = [crate::pii::StreamRestorer::default(), crate::pii::StreamRestorer::default()];
+    let mut response = {
+        let mut restoring = |reasoning: bool, tok: &str| {
+            if pii_map.is_empty() {
+                on_token(reasoning, tok);
+            } else {
+                let text = restorers[usize::from(reasoning)].push(&pii_map, tok);
+                if !text.is_empty() {
+                    on_token(reasoning, &text);
+                }
+            }
+        };
+        if provider.kind == "anthropic" {
+            stream_anthropic(&base_url, &api_key, &model_id, request, cancel, &mut restoring).await?
+        } else {
+            stream_openai_compat(&base_url, &api_key, &model_id, request, cancel, &mut restoring).await?
+        }
     };
+    if !pii_map.is_empty() {
+        for (idx, restorer) in restorers.iter_mut().enumerate() {
+            let rest = restorer.finish(&pii_map);
+            if !rest.is_empty() {
+                on_token(idx == 1, &rest);
+            }
+        }
+        response.content = pii_map.restore(&response.content);
+        for call in &mut response.tool_calls {
+            call.function.arguments = pii_map.restore(&call.function.arguments);
+        }
+    }
     super::validate_response_tools(&response.tool_calls, &offered)?;
     Ok(response)
+}
+
+/// Applies the personal-data policy to what is about to leave for a cloud provider.
+fn apply_pii_policy(
+    policy: &crate::pii::PiiPolicy,
+    provider_name: &str,
+    messages: &mut [ChatMessage],
+    map: &mut crate::pii::TokenMap,
+) -> Result<(), String> {
+    use crate::pii::Mode;
+    for message in messages.iter_mut() {
+        let Some(content) = message.content.as_mut() else { continue };
+        match policy.mode {
+            Mode::Off => {}
+            Mode::Block => {
+                if let Some(finding) = crate::pii::detect(content, policy.categories()).first() {
+                    return Err(format!(
+                        "Blocked: the request contains personal data ({}) and the policy does not allow sending it to '{provider_name}'.",
+                        finding.category.name()
+                    ));
+                }
+            }
+            Mode::Mask => *content = crate::pii::redact(content, policy.categories(), None).0,
+            Mode::Tokenize => *content = crate::pii::redact(content, policy.categories(), Some(map)).0,
+        }
+    }
+    Ok(())
 }
 
 async fn stream_openai_compat<F>(
@@ -2181,5 +2242,32 @@ mod provider_file_security_tests {
         let result = tokio::time::timeout(Duration::from_secs(2),
             cloud_wait(std::future::pending::<()>(), Some(&flag))).await.unwrap();
         assert_eq!(result.unwrap_err(), "__CANCELLED__");
+    }
+}
+
+#[cfg(test)]
+mod pii_policy_tests {
+    use super::*;
+    use crate::pii::{PiiPolicy, TokenMap};
+
+    fn msg(text: &str) -> ChatMessage {
+        ChatMessage { role: "user".into(), content: Some(text.into()), tool_calls: None, tool_call_id: None, image_paths: vec![] }
+    }
+
+    #[test]
+    fn tokenize_replaces_and_restores_and_block_refuses() {
+        let text = "Escribe a ana@example.com sobre ES91 2100 0418 4502 0005 1332";
+        let policy = PiiPolicy::parse("tokenize", "", "").unwrap();
+        let mut messages = vec![msg(text)];
+        let mut map = TokenMap::default();
+        apply_pii_policy(&policy, "p", &mut messages, &mut map).unwrap();
+        let sent = messages[0].content.clone().unwrap();
+        assert!(!sent.contains("ana@example.com") && !sent.contains("2100"));
+        assert_eq!(map.restore(&sent), text);
+
+        let block = PiiPolicy::parse("block", "", "").unwrap();
+        let err = apply_pii_policy(&block, "p", &mut [msg(text)], &mut TokenMap::default()).unwrap_err();
+        assert!(err.contains("personal data"));
+        assert!(apply_pii_policy(&block, "p", &mut [msg("hola")], &mut TokenMap::default()).is_ok());
     }
 }

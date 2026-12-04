@@ -355,6 +355,7 @@ WantedBy=multi-user.target
 | `LOORS_HEADLESS_RPC_ACCESS` | Global RPC ceiling: `readonly`, `execute`, or `full` (default: `full`) |
 | `LOORS_TRUSTED_PROXY_USER_HEADER` | Reverse-proxy header name recorded in audit logs after Bearer auth |
 | `LOORS_TRUSTED_PROXY_GROUPS_HEADER` / `LOORS_GROUP_ROLES` | Map the reverse proxy's group header to roles, capped by the proxy token's role |
+| `LOORS_PII_POLICY` / `LOORS_PII_CATEGORIES` / `LOORS_PII_ALLOW_PROVIDERS` | Personal-data redaction before text goes to cloud models (`off`, `tokenize`, `mask`, `block`; categories `IBAN,CARD,ES_NIE,ES_DNI,EMAIL,PHONE`; providers exempt from it) |
 | `LOORS_AUDIT_LOG` | Audit log file path (default: `<data-dir>/audit.jsonl`; set `off` to disable) |
 | `LOORS_RUN_STORE` | Set `off` to disable the run history database |
 | `LOORS_RUN_RETENTION_DAYS` | Days to keep finished runs in the history (default `30`, `0` = forever) |
@@ -374,3 +375,13 @@ WantedBy=multi-user.target
 | `LOORS_HTTP_ALLOW_PRIVATE` | Set `1` to allow private/loopback targets in `http_request` / `notify` |
 | `LOORS_HTTP_BLOCK_PRIVATE` | Set `1` to force-block private targets regardless of node settings |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, etc. | Auto-detected by matching cloud providers when no explicit key is saved in `providers.json` |
+
+## Personal-data redaction (PII)
+
+Set `LOORS_PII_POLICY` to filter what leaves for a cloud model provider. Local models and loopback providers are never filtered, and `LOORS_PII_ALLOW_PROVIDERS=id1,id2` exempts providers you trust.
+
+- `tokenize` replaces each value with a placeholder (`<IBAN_1>`) and puts the original back in the answer and tool arguments, streamed or not. The same value always gets the same placeholder inside a request.
+- `mask` replaces with `<IBAN>` and does not restore.
+- `block` refuses the call with an error when any value is found.
+
+Detection is deterministic and checksum-validated (IBAN mod-97, Luhn cards, Spanish DNI/NIE letters), plus emails and phone numbers. It is best effort: it cannot see inside images, and free-text names and addresses are not detected. An invalid policy value blocks personal data instead of switching the protection off.
