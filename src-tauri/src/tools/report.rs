@@ -62,6 +62,7 @@ pub(crate) async fn create_report(
     let parent = target
         .parent()
         .ok_or("La ruta necesita un directorio padre.")?;
+    std::fs::create_dir_all(parent).map_err(|error| format!("No se pudo crear la carpeta de destino: {error}"))?;
     let mut staged = NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
     match format {
         "docx" => {
