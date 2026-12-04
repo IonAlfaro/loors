@@ -772,6 +772,21 @@ fn compute_auto_context_size_for_cache(model_path: &str, cache_k: &str, cache_v:
     estimate_model_memory(model_path, cache_k, cache_v).auto_context_size
 }
 
+/// Canonical reasoning ("thinking") level for a node's `reasoningEffort` setting.
+///
+/// Returns `Some("off" | "low" | "medium" | "high")`, or `None` for auto / unset / unknown,
+/// which leaves the model's own default untouched. Common aliases are accepted so a
+/// hand-written harness (`none`, `disabled`, `false`...) is honoured instead of ignored.
+pub fn normalize_reasoning_effort(raw: Option<&str>) -> Option<&'static str> {
+    match raw?.trim().to_ascii_lowercase().as_str() {
+        "off" | "none" | "disabled" | "disable" | "false" | "no" | "0" => Some("off"),
+        "low" | "minimal" => Some("low"),
+        "medium" | "med" | "normal" => Some("medium"),
+        "high" | "max" | "xhigh" => Some("high"),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ChatRequest {
     pub messages: Vec<ChatMessage>,

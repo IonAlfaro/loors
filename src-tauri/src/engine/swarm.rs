@@ -743,6 +743,8 @@ pub struct SwarmModelDefaults {
     pub top_p: Option<f32>,
     pub max_tokens: Option<u32>,
     pub repeat_penalty: Option<f32>,
+    /// Node-level `reasoningEffort` (off / low / medium / high); `None` keeps the model default.
+    pub reasoning_effort: Option<String>,
 }
 
 async fn run_git_cmd(workspace: &str, args: &[&str]) -> Result<Vec<u8>, String> {
@@ -936,7 +938,7 @@ async fn run_single_swarm_agent_turn(
             min_p: Some(0.05),
             repeat_penalty: defaults.repeat_penalty,
             seed: None,
-            reasoning_effort: None,
+            reasoning_effort: defaults.reasoning_effort.clone(),
         };
 
         let resp = if is_cloud {
@@ -1368,7 +1370,7 @@ async fn run_single_swarm_agent_turn(
             min_p: Some(0.05),
             repeat_penalty: defaults.repeat_penalty,
             seed: None,
-            reasoning_effort: None,
+            reasoning_effort: defaults.reasoning_effort.clone(),
         };
         let wrap_res = if is_cloud {
             reserve_run_llm_call()?;
