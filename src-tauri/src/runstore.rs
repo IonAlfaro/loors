@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+#[cfg(not(test))]
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -26,7 +27,9 @@ use serde_json::{json, Value};
 
 use crate::engine::types::{EngineEvent, RunCheckpoint};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
+/// A run is not resumed automatically more often than this (guards against a run that crashes the process).
+pub const MAX_RESUME_ATTEMPTS: u32 = 3;
 /// A checkpoint larger than this is skipped (the run keeps going, it just cannot resume from it).
 const MAX_CHECKPOINT_BYTES: usize = 64 * 1024 * 1024;
 const QUEUE_CAPACITY: usize = 8192;
@@ -70,6 +73,8 @@ pub struct RunRow {
     pub finished_at_ms: Option<u64>,
     pub summary: String,
     pub total_iterations: u32,
+    /// How many times the run was continued from a checkpoint after an interruption.
+    pub resume_attempts: u32,
 }
 
 #[derive(Debug)]
@@ -94,6 +99,15 @@ fn now_ms() -> u64 {
 
 /// The process-wide store, opened on first use. `None` when disabled or unavailable.
 pub fn global() -> Option<&'static RunStore> {
+    // Unit tests never touch the real history: they pass a store explicitly (see `with_store`).
+    #[cfg(test)]
+    return None;
+    #[cfg(not(test))]
+    global_store()
+}
+
+#[cfg(not(test))]
+fn global_store() -> Option<&'static RunStore> {
     static STORE: OnceLock<Option<RunStore>> = OnceLock::new();
     STORE
         .get_or_init(|| {
@@ -123,7 +137,13 @@ pub(crate) async fn with_store<F: std::future::Future>(store: Arc<RunStore>, fut
     STORE_OVERRIDE.scope(store, fut).await
 }
 
-fn with_current<R>(f: impl FnOnce(&RunStore) -> R) -> Option<R> {
+/// The store a test installed with [`with_store`], so work spawned from the test can use it too.
+#[cfg(test)]
+pub(crate) fn current_override() -> Option<Arc<RunStore>> {
+    STORE_OVERRIDE.try_with(|store| store.clone()).ok()
+}
+
+pub(crate) fn with_current<R>(f: impl FnOnce(&RunStore) -> R) -> Option<R> {
     #[cfg(test)]
     {
         let mut f = Some(f);
@@ -190,6 +210,11 @@ impl RunStore {
         Ok(Self { tx, path: path.to_path_buf(), pending })
     }
 
+    #[cfg(test)]
+    pub(crate) fn path_for_tests(&self) -> &Path {
+        &self.path
+    }
+
     pub fn record(&self, ev: &EngineEvent) {
         let Some(stored) = to_stored(ev) else { return };
         match self.tx.try_send(Msg::Event(stored)) {
@@ -229,6 +254,51 @@ impl RunStore {
             .optional()
             .map_err(db_err)?;
         payload.map(|text| RunCheckpoint::from_json(&text)).transpose()
+    }
+
+    /// Interrupted runs that have a checkpoint with a node left to run and have not used up their
+    /// resume attempts, oldest first.
+    pub fn resumable_runs(&self) -> Result<Vec<RunRow>, String> {
+        let conn = open_ro(&self.path)?;
+        let mut stmt = conn
+            .prepare(&format!(
+                "{RUN_SELECT} WHERE status = 'interrupted' AND resume_attempts < ?1
+                 AND EXISTS (SELECT 1 FROM checkpoints c WHERE c.run_id = runs.run_id AND c.next_node IS NOT NULL)
+                 ORDER BY started_at_ms"
+            ))
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![MAX_RESUME_ATTEMPTS as i64], |row| run_row(row))
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        Ok(rows)
+    }
+
+    /// Takes ownership of an interrupted run before resuming it. Only one process can win this,
+    /// so two services sharing a data directory never resume the same run twice.
+    pub fn claim_for_resume(&self, run_id: &str) -> Result<bool, String> {
+        let conn = open_rw(&self.path)?;
+        let changed = conn
+            .execute(
+                "UPDATE runs SET status = 'running', finished_at_ms = NULL, summary = '', owner_pid = ?2,
+                 resume_attempts = resume_attempts + 1
+                 WHERE run_id = ?1 AND status = 'interrupted'",
+                params![run_id, std::process::id() as i64],
+            )
+            .map_err(db_err)?;
+        Ok(changed == 1)
+    }
+
+    /// Records why an interrupted run was not resumed, leaving it `interrupted` for a person to decide.
+    pub fn note_not_resumed(&self, run_id: &str, reason: &str) -> Result<(), String> {
+        let conn = open_rw(&self.path)?;
+        conn.execute(
+            "UPDATE runs SET summary = ?2 WHERE run_id = ?1 AND status = 'interrupted'",
+            params![run_id, reason],
+        )
+        .map_err(db_err)?;
+        Ok(())
     }
 
     /// The graph a run started with: `(sha256 hex, graph JSON)`.
@@ -302,7 +372,7 @@ impl RunStore {
     }
 }
 
-const RUN_SELECT: &str = "SELECT run_id, workflow_name, status, started_at_ms, finished_at_ms, summary, total_iterations FROM runs";
+const RUN_SELECT: &str = "SELECT run_id, workflow_name, status, started_at_ms, finished_at_ms, summary, total_iterations, resume_attempts FROM runs";
 
 fn run_row(row: &rusqlite::Row) -> rusqlite::Result<RunRow> {
     Ok(RunRow {
@@ -313,6 +383,7 @@ fn run_row(row: &rusqlite::Row) -> rusqlite::Result<RunRow> {
         finished_at_ms: row.get::<_, Option<i64>>(4)?.map(|v| v as u64),
         summary: row.get(5)?,
         total_iterations: row.get::<_, i64>(6)? as u32,
+        resume_attempts: row.get::<_, i64>(7)? as u32,
     })
 }
 
@@ -390,6 +461,15 @@ fn migrate(conn: &Connection) -> Result<(), String> {
                  payload TEXT NOT NULL
              );
              PRAGMA user_version = 2;
+             COMMIT;",
+        )
+        .map_err(db_err)?;
+    }
+    if version < 3 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE runs ADD COLUMN resume_attempts INTEGER NOT NULL DEFAULT 0;
+             PRAGMA user_version = 3;
              COMMIT;",
         )
         .map_err(db_err)?;
@@ -557,6 +637,12 @@ fn write_event(tx: &rusqlite::Transaction, counters: &mut HashMap<String, RunCou
         );
     }
     match kind.as_str() {
+        "run_resumed" => {
+            let _ = tx.execute(
+                "UPDATE runs SET status = 'running', finished_at_ms = NULL, owner_pid = ?2 WHERE run_id = ?1",
+                params![run_id, pid],
+            );
+        }
         "human_gate_waiting" => {
             let _ = tx.execute("UPDATE runs SET status = 'waiting_human' WHERE run_id = ?1 AND status = 'running'", params![run_id]);
         }
