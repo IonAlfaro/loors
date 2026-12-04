@@ -350,7 +350,7 @@ async fn start_workflow(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "default".to_string());
     let emit_tid = tid.clone();
-    engine.start_run_in_tab(
+    let run_id = engine.start_run_in_tab(
         Some(tid),
         graph,
         backend.unwrap_or(RuntimeBackendKind::Auto),
@@ -364,7 +364,9 @@ async fn start_workflow(
                 },
             );
         },
-    )
+    )?;
+    runstore::run_started_by(&run_id, &format!("studio:{}", engine::gate_audit::local_os_user()));
+    Ok(run_id)
 }
 
 /// Native dialog for a JSON file to save (`save == true`) or open. The path

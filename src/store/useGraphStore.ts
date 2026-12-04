@@ -418,6 +418,9 @@ function applyEventToTabState(tab: HarnessTabState, event: EngineEvent): Harness
           iteration: event.iteration,
           message: event.message,
           gitDiff: event.git_diff,
+          formSchema: event.form_schema ?? null,
+          formInitial: event.form_initial ?? null,
+          fourEyes: event.four_eyes ?? false,
         },
       };
     case "run_finished":

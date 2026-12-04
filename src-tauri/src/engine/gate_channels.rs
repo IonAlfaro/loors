@@ -170,6 +170,7 @@ fn resolve_slot(
         feedback: reply.feedback.clone(),
         channel: Some(channel.to_string()),
         decided_by: Some(decided_by.to_string()),
+        data: None,
     })
     .is_ok()
 }

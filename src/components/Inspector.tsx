@@ -2239,6 +2239,34 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 }
               />
             </label>
+            <label className="field">
+              <span>{L("Form (JSON Schema, optional): the reviewer fills it in to approve", "Formulario (JSON Schema, opcional): el revisor lo rellena para aprobar")}</span>
+              <textarea
+                rows={5}
+                placeholder={'{"type":"object","required":["total"],"properties":{"total":{"type":"number"}}}'}
+                value={String(cfg.formSchema ?? "")}
+                onChange={(e) => updateNodeConfig(node.id, { formSchema: e.target.value })}
+              />
+            </label>
+            {String(cfg.formSchema ?? "").trim() !== "" && (
+              <label className="field">
+                <span>{L("Pre-filled values (JSON, supports {{vars}})", "Valores precargados (JSON, admite {{vars}})")}</span>
+                <textarea
+                  rows={3}
+                  placeholder={'{"total": 0}'}
+                  value={String(cfg.formDefaults ?? "")}
+                  onChange={(e) => updateNodeConfig(node.id, { formDefaults: e.target.value })}
+                />
+              </label>
+            )}
+            <label className="field">
+              <span>{L("Four eyes: whoever started the run cannot decide", "Cuatro ojos: quien lanzó el run no puede decidir")}</span>
+              <input
+                type="checkbox"
+                checked={cfg.fourEyes === true}
+                onChange={(e) => updateNodeConfig(node.id, { fourEyes: e.target.checked })}
+              />
+            </label>
             <div className="hw-note">
               {L(
                 "Optional: also ask on Telegram. The reviewer replies “aprobar CODE” or “rechazar CODE: reason” (approve / reject also work). Use a dedicated bot: it cannot be the same one used by a Telegram trigger.",
