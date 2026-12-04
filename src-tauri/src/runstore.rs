@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 
 use crate::engine::types::{EngineEvent, RunCheckpoint};
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 /// A run is not resumed automatically more often than this (guards against a run that crashes the process).
 pub const MAX_RESUME_ATTEMPTS: u32 = 3;
 /// A checkpoint larger than this is skipped (the run keeps going, it just cannot resume from it).
@@ -117,6 +117,52 @@ pub struct NewGate {
     pub channels: Vec<String>,
     /// How long the gate may wait, counted from the first time it was opened.
     pub timeout_ms: Option<u64>,
+}
+
+/// One event received by a trigger service (webhook call, schedule tick, chat message, email),
+/// kept until its run has finished so nothing is lost if the process stops.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerEventRow {
+    pub id: String,
+    pub service_id: String,
+    /// `webhook`, `interval`, `cron`, `telegram`, `email`...
+    pub source: String,
+    pub idempotency_key: Option<String>,
+    /// `dispatching` (being handed to the engine), `queued` (waiting, possibly for a retry),
+    /// `running`, `done`, `skipped` (service was busy), `dead` (dead-letter queue: failed for
+    /// good, waiting for a person) or `discarded`.
+    pub status: String,
+    pub attempts: u32,
+    pub max_attempts: u32,
+    pub created_ms: u64,
+    pub next_attempt_ms: u64,
+    pub run_id: Option<String>,
+    pub last_error: Option<String>,
+    pub finished_ms: Option<u64>,
+    pub payload_bytes: u64,
+}
+
+/// Result of [`RunStore::enqueue_trigger_event`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnqueuedEvent {
+    pub id: String,
+    /// An event with the same idempotency key was already stored: nothing new was queued.
+    pub duplicate: bool,
+}
+
+/// An event taken from the queue for dispatching.
+#[derive(Debug, Clone)]
+pub struct ClaimedEvent {
+    pub id: String,
+    pub graph_json: String,
+}
+
+/// Largest event payload kept; bigger ones are processed without being stored.
+pub const MAX_TRIGGER_EVENT_BYTES: usize = 8 * 1024 * 1024;
+
+fn retry_backoff_ms(attempts: u32) -> i64 {
+    (30_000_i64.saturating_mul(1_i64 << attempts.saturating_sub(1).min(10))).min(900_000)
 }
 
 #[derive(Debug)]
@@ -239,6 +285,32 @@ pub fn gate_close(request_id: &str, outcome: &str) {
             eprintln!("Could not close the gate: {err}");
         }
     });
+}
+
+/// See [`RunStore::enqueue_trigger_event`]. `None` when the history is disabled.
+pub fn trigger_enqueue(service_id: &str, source: &str, key: Option<&str>, graph_json: &str, max_attempts: u32) -> Option<Result<EnqueuedEvent, String>> {
+    with_current(|store| store.enqueue_trigger_event(service_id, source, key, graph_json, max_attempts))
+}
+
+fn log_store_error<T>(what: &str, res: Result<T, String>) {
+    if let Err(err) = res {
+        eprintln!("Could not update the trigger queue ({what}): {err}");
+    }
+}
+
+/// See [`RunStore::trigger_event_started`].
+pub fn trigger_started(id: &str, run_id: &str) {
+    with_current(|store| log_store_error("start", store.trigger_event_started(id, run_id)));
+}
+
+/// See [`RunStore::trigger_event_requeue`].
+pub fn trigger_requeue(id: &str, delay_ms: u64, reason: &str) {
+    with_current(|store| log_store_error("requeue", store.trigger_event_requeue(id, delay_ms, reason)));
+}
+
+/// See [`RunStore::trigger_event_skipped`].
+pub fn trigger_skipped(id: &str, reason: &str) {
+    with_current(|store| log_store_error("skip", store.trigger_event_skipped(id, reason)));
 }
 
 /// Number of events dropped because the writer queue was full.
@@ -457,6 +529,184 @@ impl RunStore {
         Ok(rows)
     }
 
+    /// Stores an incoming trigger event before it is dispatched. With an idempotency key, a second
+    /// event with the same key for the same service is reported as a duplicate and not stored.
+    pub fn enqueue_trigger_event(&self, service_id: &str, source: &str, key: Option<&str>, graph_json: &str, max_attempts: u32) -> Result<EnqueuedEvent, String> {
+        if graph_json.len() > MAX_TRIGGER_EVENT_BYTES {
+            return Err("The event is too large to be stored.".into());
+        }
+        let conn = open_rw(&self.path)?;
+        let key = key.map(str::trim).filter(|k| !k.is_empty()).map(|k| k.chars().take(200).collect::<String>());
+        if let Some(key) = &key {
+            if let Some(id) = conn
+                .query_row("SELECT id FROM trigger_events WHERE service_id = ?1 AND idempotency_key = ?2", params![service_id, key], |r| r.get::<_, String>(0))
+                .optional()
+                .map_err(db_err)?
+            {
+                return Ok(EnqueuedEvent { id, duplicate: true });
+            }
+        }
+        let id: String = crate::headless::generate_random_token().chars().take(24).collect();
+        let now = now_ms() as i64;
+        conn.execute(
+            "INSERT INTO trigger_events (id, service_id, source, idempotency_key, status, attempts, max_attempts, created_ms, next_attempt_ms, owner_pid, graph)
+             VALUES (?1, ?2, ?3, ?4, 'dispatching', 0, ?5, ?6, ?6, ?7, ?8)",
+            params![id, service_id, source, key, max_attempts.max(1) as i64, now, std::process::id() as i64, graph_json],
+        )
+        .map_err(db_err)?;
+        Ok(EnqueuedEvent { id, duplicate: false })
+    }
+
+    /// The engine accepted the event: it is now a run. If that run already finished, settle it.
+    pub fn trigger_event_started(&self, id: &str, run_id: &str) -> Result<(), String> {
+        let conn = open_rw(&self.path)?;
+        conn.execute("UPDATE trigger_events SET status = 'running', run_id = ?2, attempts = attempts + 1, owner_pid = 0 WHERE id = ?1", params![id, run_id])
+            .map_err(db_err)?;
+        let finished: Option<(String, String)> = conn
+            .query_row(
+                "SELECT status, summary FROM runs WHERE run_id = ?1 AND status IN ('completed','failed','exhausted','cancelled')",
+                params![run_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        if let Some((outcome, summary)) = finished {
+            settle_trigger_event(&conn, run_id, &outcome, &summary, now_ms() as i64);
+        }
+        Ok(())
+    }
+
+    /// Puts an event back in the queue (service busy or stopping), without using up an attempt.
+    pub fn trigger_event_requeue(&self, id: &str, delay_ms: u64, reason: &str) -> Result<(), String> {
+        let conn = open_rw(&self.path)?;
+        conn.execute(
+            "UPDATE trigger_events SET status = 'queued', owner_pid = 0, next_attempt_ms = ?2, last_error = ?3 WHERE id = ?1 AND status IN ('dispatching','queued')",
+            params![id, (now_ms() + delay_ms) as i64, clip(reason)],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// The service was busy and its policy drops events: keep the record, but do not retry it.
+    pub fn trigger_event_skipped(&self, id: &str, reason: &str) -> Result<(), String> {
+        let conn = open_rw(&self.path)?;
+        conn.execute(
+            "UPDATE trigger_events SET status = 'skipped', owner_pid = 0, last_error = ?2, finished_ms = ?3 WHERE id = ?1 AND status = 'dispatching'",
+            params![id, clip(reason), now_ms() as i64],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Takes the events of `service_id` that are due, marking them `dispatching` so no other
+    /// dispatcher takes them too.
+    pub fn claim_due_trigger_events(&self, service_id: &str, limit: usize) -> Result<Vec<ClaimedEvent>, String> {
+        let conn = open_rw(&self.path)?;
+        let ids: Vec<(String, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT id, graph FROM trigger_events WHERE service_id = ?1 AND status = 'queued' AND next_attempt_ms <= ?2 ORDER BY created_ms LIMIT ?3")
+                .map_err(db_err)?;
+            let rows = stmt
+                .query_map(params![service_id, now_ms() as i64, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(db_err)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db_err)?;
+            rows
+        };
+        let mut claimed = Vec::new();
+        for (id, graph_json) in ids {
+            let changed = conn
+                .execute("UPDATE trigger_events SET status = 'dispatching', owner_pid = ?2 WHERE id = ?1 AND status = 'queued'", params![id, std::process::id() as i64])
+                .map_err(db_err)?;
+            if changed == 1 {
+                claimed.push(ClaimedEvent { id, graph_json });
+            }
+        }
+        Ok(claimed)
+    }
+
+    /// Startup housekeeping, after interrupted runs were resumed: events that were being handed to
+    /// the engine by a process that no longer exists go back to the queue (their run never
+    /// started), and events whose run was interrupted and not resumed go to the dead-letter queue
+    /// (part of the work may have happened, so a person decides). Returns how many of each.
+    pub fn recover_trigger_events(&self) -> Result<(usize, usize), String> {
+        let conn = open_rw(&self.path)?;
+        let pids: Vec<i64> = {
+            let mut stmt = conn.prepare("SELECT DISTINCT owner_pid FROM trigger_events WHERE status = 'dispatching'").map_err(db_err)?;
+            let rows = stmt.query_map([], |r| r.get(0)).map_err(db_err)?.collect::<Result<Vec<_>, _>>().map_err(db_err)?;
+            rows
+        };
+        let mut requeued = 0;
+        for pid in pids {
+            if !pid_alive(pid as u32) {
+                requeued += conn
+                    .execute("UPDATE trigger_events SET status = 'queued', owner_pid = 0, next_attempt_ms = ?2 WHERE status = 'dispatching' AND owner_pid = ?1", params![pid, now_ms() as i64])
+                    .map_err(db_err)?;
+            }
+        }
+        let dead = conn
+            .execute(
+                "UPDATE trigger_events SET status = 'dead', finished_ms = ?1, last_error = 'The run was interrupted and could not be resumed automatically.'
+                 WHERE status = 'running' AND run_id IN (SELECT run_id FROM runs WHERE status = 'interrupted')",
+                params![now_ms() as i64],
+            )
+            .map_err(db_err)?;
+        Ok((requeued, dead))
+    }
+
+    /// An event that can never be dispatched (for example its stored graph is unreadable).
+    pub fn trigger_event_dead(&self, id: &str, reason: &str) -> Result<(), String> {
+        let conn = open_rw(&self.path)?;
+        conn.execute("UPDATE trigger_events SET status = 'dead', owner_pid = 0, last_error = ?2, finished_ms = ?3 WHERE id = ?1", params![id, clip(reason), now_ms() as i64])
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Sends a dead or skipped event back to the queue for a fresh set of attempts.
+    pub fn retry_trigger_event(&self, id: &str) -> Result<bool, String> {
+        let conn = open_rw(&self.path)?;
+        let changed = conn
+            .execute(
+                "UPDATE trigger_events SET status = 'queued', attempts = 0, owner_pid = 0, next_attempt_ms = ?2, finished_ms = NULL
+                 WHERE id = ?1 AND status IN ('dead','skipped')",
+                params![id, now_ms() as i64],
+            )
+            .map_err(db_err)?;
+        Ok(changed == 1)
+    }
+
+    /// Gives up on a dead event. The record stays for the audit trail.
+    pub fn discard_trigger_event(&self, id: &str) -> Result<bool, String> {
+        let conn = open_rw(&self.path)?;
+        let changed = conn
+            .execute("UPDATE trigger_events SET status = 'discarded', finished_ms = ?2 WHERE id = ?1 AND status IN ('dead','skipped','queued')", params![id, now_ms() as i64])
+            .map_err(db_err)?;
+        Ok(changed == 1)
+    }
+
+    pub fn list_trigger_events(&self, service_id: Option<&str>, status: Option<&str>, limit: usize, offset: usize) -> Result<Vec<TriggerEventRow>, String> {
+        let conn = open_ro(&self.path)?;
+        let mut stmt = conn
+            .prepare(&format!(
+                "{TRIGGER_SELECT} WHERE (?1 IS NULL OR service_id = ?1) AND (?2 IS NULL OR status = ?2) ORDER BY created_ms DESC, id LIMIT ?3 OFFSET ?4"
+            ))
+            .map_err(db_err)?;
+        let norm = |v: Option<&str>| v.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+        let rows = stmt
+            .query_map(params![norm(service_id), norm(status), limit.clamp(1, MAX_PAGE) as i64, offset as i64], |row| trigger_row(row))
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        Ok(rows)
+    }
+
+    pub fn get_trigger_event(&self, id: &str) -> Result<Option<TriggerEventRow>, String> {
+        let conn = open_ro(&self.path)?;
+        conn.query_row(&format!("{TRIGGER_SELECT} WHERE id = ?1"), params![id], |row| trigger_row(row))
+            .optional()
+            .map_err(db_err)
+    }
+
     /// Blocks until everything queued so far is on disk.
     pub fn flush(&self) {
         let (done_tx, done_rx) = mpsc::channel();
@@ -533,6 +783,55 @@ fn run_row(row: &rusqlite::Row) -> rusqlite::Result<RunRow> {
         total_iterations: row.get::<_, i64>(6)? as u32,
         resume_attempts: row.get::<_, i64>(7)? as u32,
     })
+}
+
+const TRIGGER_SELECT: &str = "SELECT id, service_id, source, idempotency_key, status, attempts, max_attempts, created_ms, next_attempt_ms, run_id, last_error, finished_ms, length(graph) FROM trigger_events";
+
+fn trigger_row(row: &rusqlite::Row) -> rusqlite::Result<TriggerEventRow> {
+    Ok(TriggerEventRow {
+        id: row.get(0)?,
+        service_id: row.get(1)?,
+        source: row.get(2)?,
+        idempotency_key: row.get(3)?,
+        status: row.get(4)?,
+        attempts: row.get::<_, i64>(5)? as u32,
+        max_attempts: row.get::<_, i64>(6)? as u32,
+        created_ms: row.get::<_, i64>(7)? as u64,
+        next_attempt_ms: row.get::<_, i64>(8)? as u64,
+        run_id: row.get(9)?,
+        last_error: row.get(10)?,
+        finished_ms: row.get::<_, Option<i64>>(11)?.map(|v| v as u64),
+        payload_bytes: row.get::<_, i64>(12)? as u64,
+    })
+}
+
+/// Decides what a finished run means for the event that started it: done, a retry later, or dead.
+fn settle_trigger_event(conn: &Connection, run_id: &str, outcome: &str, summary: &str, now: i64) {
+    let Ok(Some((id, attempts, max_attempts))) = conn
+        .query_row(
+            "SELECT id, attempts, max_attempts FROM trigger_events WHERE run_id = ?1 AND status = 'running'",
+            params![run_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u32, r.get::<_, i64>(2)? as u32)),
+        )
+        .optional()
+    else {
+        return;
+    };
+    let _ = match outcome {
+        "completed" | "cancelled" => conn.execute(
+            // The stored payload is only needed to retry, so a finished event gives its space back.
+            "UPDATE trigger_events SET status = 'done', graph = '', finished_ms = ?2, last_error = CASE WHEN ?3 = 'cancelled' THEN 'The run was cancelled.' ELSE NULL END WHERE id = ?1",
+            params![id, now, outcome],
+        ),
+        _ if attempts >= max_attempts => conn.execute(
+            "UPDATE trigger_events SET status = 'dead', finished_ms = ?2, last_error = ?3 WHERE id = ?1",
+            params![id, now, clip(summary)],
+        ),
+        _ => conn.execute(
+            "UPDATE trigger_events SET status = 'queued', next_attempt_ms = ?2, last_error = ?3 WHERE id = ?1",
+            params![id, now + retry_backoff_ms(attempts), clip(summary)],
+        ),
+    };
 }
 
 const GATE_SELECT: &str = "SELECT request_id, run_id, node_id, node_title, iteration, message, preview, channels, created_ms, deadline_ms, status, approved, feedback, channel, decided_by, decided_ms, outcome FROM gates";
@@ -680,6 +979,33 @@ fn migrate(conn: &Connection) -> Result<(), String> {
         )
         .map_err(db_err)?;
     }
+    if version < 5 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE trigger_events (
+                 id TEXT PRIMARY KEY,
+                 service_id TEXT NOT NULL,
+                 source TEXT NOT NULL DEFAULT '',
+                 idempotency_key TEXT,
+                 status TEXT NOT NULL,
+                 attempts INTEGER NOT NULL DEFAULT 0,
+                 max_attempts INTEGER NOT NULL DEFAULT 1,
+                 created_ms INTEGER NOT NULL,
+                 next_attempt_ms INTEGER NOT NULL,
+                 owner_pid INTEGER NOT NULL DEFAULT 0,
+                 run_id TEXT,
+                 last_error TEXT,
+                 finished_ms INTEGER,
+                 graph TEXT NOT NULL
+             );
+             CREATE UNIQUE INDEX trigger_events_key ON trigger_events(service_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+             CREATE INDEX trigger_events_due ON trigger_events(service_id, status, next_attempt_ms);
+             CREATE INDEX trigger_events_run ON trigger_events(run_id);
+             PRAGMA user_version = 5;
+             COMMIT;",
+        )
+        .map_err(db_err)?;
+    }
     Ok(())
 }
 
@@ -718,6 +1044,10 @@ fn prune(conn: &Connection, retention_days: u64) {
     let cutoff = now_ms().saturating_sub(retention_days.saturating_mul(86_400_000)) as i64;
     let _ = conn.execute(
         "DELETE FROM runs WHERE started_at_ms < ?1 AND status NOT IN ('running','waiting_human')",
+        params![cutoff],
+    );
+    let _ = conn.execute(
+        "DELETE FROM trigger_events WHERE status IN ('done','skipped','discarded','dead') AND COALESCE(finished_ms, created_ms) < ?1",
         params![cutoff],
     );
 }
@@ -863,6 +1193,7 @@ fn write_event(tx: &rusqlite::Transaction, counters: &mut HashMap<String, RunCou
                 "UPDATE runs SET status = ?2, finished_at_ms = ?3, summary = ?4, total_iterations = ?5 WHERE run_id = ?1",
                 params![run_id, outcome, ts_ms as i64, summary, iterations],
             );
+            settle_trigger_event(tx, &run_id, &outcome, &summary, ts_ms as i64);
             counters.remove(&run_id);
             // A run that did not complete keeps its last checkpoint (it is where it can be resumed
             // from); a completed one has nothing left to resume.
@@ -1166,6 +1497,99 @@ mod tests {
         store.record(&finished("r1", RunOutcomeKind::Cancelled));
         store.flush();
         assert!(store.pending_gates().unwrap().is_empty());
+    }
+
+    fn event(store: &RunStore, service: &str, key: Option<&str>, max_attempts: u32) -> String {
+        let queued = store.enqueue_trigger_event(service, "webhook", key, "{\"name\":\"wf\"}", max_attempts).unwrap();
+        assert!(!queued.duplicate);
+        queued.id
+    }
+
+    fn run_event_to(store: &RunStore, id: &str, run_id: &str, outcome: RunOutcomeKind) {
+        store.record(&started(run_id));
+        store.flush();
+        store.trigger_event_started(id, run_id).unwrap();
+        store.record(&finished(run_id, outcome));
+        store.flush();
+    }
+
+    #[test]
+    fn an_event_with_a_known_idempotency_key_is_a_duplicate() {
+        let (_dir, store) = store();
+        let id = event(&store, "svc", Some("order-1"), 1);
+        let again = store.enqueue_trigger_event("svc", "webhook", Some("order-1"), "{}", 1).unwrap();
+        assert_eq!(again, EnqueuedEvent { id, duplicate: true });
+        // Same key on another service, or no key at all, is a new event.
+        assert!(!store.enqueue_trigger_event("other", "webhook", Some("order-1"), "{}", 1).unwrap().duplicate);
+        assert!(!store.enqueue_trigger_event("svc", "webhook", None, "{}", 1).unwrap().duplicate);
+        assert!(!store.enqueue_trigger_event("svc", "webhook", None, "{}", 1).unwrap().duplicate);
+    }
+
+    #[test]
+    fn a_completed_run_finishes_its_event_and_releases_the_payload() {
+        let (_dir, store) = store();
+        let id = event(&store, "svc", None, 1);
+        run_event_to(&store, &id, "r1", RunOutcomeKind::Completed);
+        let row = store.get_trigger_event(&id).unwrap().unwrap();
+        assert_eq!((row.status.as_str(), row.attempts, row.run_id.as_deref(), row.payload_bytes), ("done", 1, Some("r1"), 0));
+    }
+
+    #[test]
+    fn a_failed_run_is_retried_until_its_attempts_run_out_and_then_goes_to_the_dead_letter_queue() {
+        let (_dir, store) = store();
+        let id = event(&store, "svc", None, 2);
+        run_event_to(&store, &id, "r1", RunOutcomeKind::Failed);
+        let first = store.get_trigger_event(&id).unwrap().unwrap();
+        assert_eq!((first.status.as_str(), first.attempts), ("queued", 1));
+        assert!(first.next_attempt_ms > now_ms() + 20_000, "retries wait before running again");
+        assert!(store.claim_due_trigger_events("svc", 10).unwrap().is_empty(), "not due yet");
+
+        // Make it due and take it, as the dispatcher would.
+        open_rw(&store.path).unwrap().execute("UPDATE trigger_events SET next_attempt_ms = 0", []).unwrap();
+        let claimed = store.claim_due_trigger_events("svc", 10).unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert!(store.claim_due_trigger_events("svc", 10).unwrap().is_empty(), "a claimed event is not handed out twice");
+        run_event_to(&store, &claimed[0].id, "r2", RunOutcomeKind::Exhausted);
+        let last = store.get_trigger_event(&id).unwrap().unwrap();
+        assert_eq!((last.status.as_str(), last.attempts, last.run_id.as_deref()), ("dead", 2, Some("r2")));
+
+        assert!(store.retry_trigger_event(&id).unwrap());
+        assert_eq!(store.get_trigger_event(&id).unwrap().unwrap().attempts, 0);
+        assert_eq!(store.claim_due_trigger_events("svc", 10).unwrap().len(), 1);
+        assert!(!store.retry_trigger_event(&id).unwrap(), "only dead or skipped events can be retried");
+    }
+
+    #[test]
+    fn a_dead_event_can_be_discarded_and_events_can_be_filtered() {
+        let (_dir, store) = store();
+        let a = event(&store, "svc-a", None, 1);
+        event(&store, "svc-b", None, 1);
+        run_event_to(&store, &a, "r1", RunOutcomeKind::Failed);
+        assert_eq!(store.list_trigger_events(Some("svc-a"), Some("dead"), 10, 0).unwrap().len(), 1);
+        assert_eq!(store.list_trigger_events(None, None, 10, 0).unwrap().len(), 2);
+        assert!(store.discard_trigger_event(&a).unwrap());
+        assert_eq!(store.get_trigger_event(&a).unwrap().unwrap().status, "discarded");
+        assert!(store.list_trigger_events(None, Some("dead"), 10, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn startup_requeues_unstarted_events_and_parks_those_whose_run_was_interrupted() {
+        let (_dir, store) = store();
+        let lost = event(&store, "svc", None, 1);
+        let interrupted = event(&store, "svc", None, 1);
+        store.record(&started("r-int"));
+        store.flush();
+        store.trigger_event_started(&interrupted, "r-int").unwrap();
+        let conn = open_rw(&store.path).unwrap();
+        // The process that was handing `lost` to the engine is gone; the run of the other one stopped.
+        conn.execute("UPDATE trigger_events SET owner_pid = 4000000 WHERE id = ?1", params![lost]).unwrap();
+        conn.execute("UPDATE runs SET status = 'interrupted' WHERE run_id = 'r-int'", []).unwrap();
+
+        assert_eq!(store.recover_trigger_events().unwrap(), (1, 1));
+        assert_eq!(store.get_trigger_event(&lost).unwrap().unwrap().status, "queued");
+        let parked = store.get_trigger_event(&interrupted).unwrap().unwrap();
+        assert_eq!(parked.status, "dead");
+        assert!(parked.last_error.unwrap().contains("interrupted"));
     }
 
     #[test]

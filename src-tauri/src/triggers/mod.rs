@@ -504,6 +504,19 @@ pub fn parse_trigger_config(graph: &WorkflowGraph) -> Result<ParsedTriggerConfig
     Ok(ParsedTriggerConfig { spec, concurrency, max_concurrent })
 }
 
+/// Attempts per event before it goes to the dead-letter queue: the trigger node's `maxAttempts`,
+/// else `LOORS_TRIGGER_MAX_ATTEMPTS`, else 1 (a failed run is never repeated unless asked).
+fn trigger_max_attempts(graph: &WorkflowGraph) -> u32 {
+    let from_node = graph
+        .nodes
+        .iter()
+        .find(|node| node.data.kind == "trigger")
+        .map(|node| cfg_u64(&node.data.config, &["maxAttempts"], 0))
+        .filter(|n| *n > 0);
+    let from_env = std::env::var("LOORS_TRIGGER_MAX_ATTEMPTS").ok().and_then(|v| v.trim().parse::<u64>().ok());
+    from_node.or(from_env).unwrap_or(1).clamp(1, 10) as u32
+}
+
 fn trigger_concurrency(graph: &WorkflowGraph, default_concurrency: ConcurrencyPolicy) -> Result<(ConcurrencyPolicy, usize), String> {
     let Some(node) = graph.nodes.iter().find(|node| node.data.kind == "trigger") else {
         return Ok((default_concurrency, 1));
@@ -534,7 +547,9 @@ struct ServiceRuntime {
     failed_runs: Arc<AtomicU64>,
     last_triggered_at: Arc<Mutex<Option<u64>>>,
     run_seq: Arc<AtomicU64>,
-    queue_tx: Mutex<Option<mpsc::Sender<WorkflowGraph>>>,
+    queue_tx: Mutex<Option<mpsc::Sender<(WorkflowGraph, Option<String>)>>>,
+    /// How many times a failed run is tried before its event goes to the dead-letter queue.
+    max_attempts: u32,
     parallel_sem: Option<Arc<Semaphore>>,
 }
 
@@ -572,12 +587,25 @@ enum DispatchResult {
     Started(String),
     Queued,
     Skipped,
+    /// The idempotency key was already seen: nothing new was started (holds the stored event id).
+    Duplicate(String),
 }
 
 fn spawn_async<F>(fut: F)
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
+    // Tests give each case its own history; tasks spawned from a test must write to the same one.
+    #[cfg(test)]
+    let fut = {
+        let store = crate::runstore::current_override();
+        async move {
+            match store {
+                Some(store) => crate::runstore::with_store(store, fut).await,
+                None => fut.await,
+            }
+        }
+    };
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         handle.spawn(fut);
     } else {
@@ -605,6 +633,7 @@ fn start_run_tracked(
     backend: RuntimeBackendKind,
     engine: &EngineManager,
     emit: &TriggerEventSink,
+    event_id: Option<&str>,
 ) -> Result<(String, tokio::sync::oneshot::Receiver<()>), String> {
     let seq = runtime.run_seq.fetch_add(1, Ordering::SeqCst) + 1;
     let tab_id = format!("svc:{}:run:{seq}", runtime.id);
@@ -640,7 +669,12 @@ fn start_run_tracked(
     });
 
     match res {
-        Ok(run_id) => Ok((run_id, done_rx)),
+        Ok(run_id) => {
+            if let Some(id) = event_id {
+                crate::runstore::trigger_started(id, &run_id);
+            }
+            Ok((run_id, done_rx))
+        }
         Err(err) => {
             runtime.active_runs.fetch_sub(1, Ordering::SeqCst);
             runtime.failed_runs.fetch_add(1, Ordering::SeqCst);
@@ -656,6 +690,98 @@ fn dispatch_service_event(
     engine: &EngineManager,
     emit: &TriggerEventSink,
 ) -> Result<DispatchResult, String> {
+    dispatch_keyed(runtime, graph, backend, engine, emit, None)
+}
+
+/// Stores the event, then hands it to the engine according to the service's concurrency policy.
+/// The stored copy is what makes the event survive a restart, a full queue or a failing run.
+/// A second event with the same idempotency key is reported as a duplicate and not run again.
+fn dispatch_keyed(
+    runtime: &Arc<ServiceRuntime>,
+    graph: WorkflowGraph,
+    backend: RuntimeBackendKind,
+    engine: &EngineManager,
+    emit: &TriggerEventSink,
+    idempotency_key: Option<&str>,
+) -> Result<DispatchResult, String> {
+    if runtime.stop_flag.load(Ordering::SeqCst) {
+        return Err("Trigger service is stopping".into());
+    }
+    let stored = serde_json::to_string(&graph).ok().and_then(|json| {
+        crate::runstore::trigger_enqueue(&runtime.id, &runtime.trigger_type, idempotency_key, &json, runtime.max_attempts)
+    });
+    let event_id = match stored {
+        Some(Ok(event)) if event.duplicate => return Ok(DispatchResult::Duplicate(event.id)),
+        Some(Ok(event)) => Some(event.id),
+        Some(Err(err)) => {
+            eprintln!("[trigger:{}] event not stored, running it without a durable copy: {err}", runtime.id);
+            None
+        }
+        None => None,
+    };
+    match dispatch_event(runtime, graph, backend, engine, emit, event_id.as_deref()) {
+        Ok(DispatchResult::Skipped) => {
+            if let Some(id) = &event_id {
+                crate::runstore::trigger_skipped(id, "The service was busy and its policy drops events while it runs.");
+            }
+            Ok(DispatchResult::Skipped)
+        }
+        Ok(other) => Ok(other),
+        // The event is safe in the queue: report it as accepted and let the dispatcher retry.
+        Err(err) => match event_id {
+            Some(id) => {
+                crate::runstore::trigger_requeue(&id, 5_000, &err);
+                Ok(DispatchResult::Queued)
+            }
+            None => Err(err),
+        },
+    }
+}
+
+/// Dispatches the events that are waiting in the store for this service: retries of failed runs
+/// and events left over from a previous process.
+async fn run_event_dispatcher(
+    runtime: Arc<ServiceRuntime>,
+    backend: RuntimeBackendKind,
+    engine: EngineManager,
+    emit: TriggerEventSink,
+) {
+    while !runtime.stop_flag.load(Ordering::SeqCst) {
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            _ = runtime.stop_notify.notified() => break,
+        }
+        if runtime.stop_flag.load(Ordering::SeqCst) {
+            break;
+        }
+        let due = crate::runstore::with_current(|store| store.claim_due_trigger_events(&runtime.id, 8))
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        for event in due {
+            let graph: WorkflowGraph = match serde_json::from_str(&event.graph_json) {
+                Ok(graph) => graph,
+                Err(err) => {
+                    crate::runstore::with_current(|store| store.trigger_event_dead(&event.id, &format!("The stored event cannot be read: {err}")));
+                    continue;
+                }
+            };
+            match dispatch_event(&runtime, graph, backend.clone(), &engine, &emit, Some(&event.id)) {
+                Ok(DispatchResult::Skipped) => crate::runstore::trigger_requeue(&event.id, 2_000, "The service is busy."),
+                Ok(_) => {}
+                Err(err) => crate::runstore::trigger_requeue(&event.id, 5_000, &err),
+            }
+        }
+    }
+}
+
+fn dispatch_event(
+    runtime: &Arc<ServiceRuntime>,
+    graph: WorkflowGraph,
+    backend: RuntimeBackendKind,
+    engine: &EngineManager,
+    emit: &TriggerEventSink,
+    event_id: Option<&str>,
+) -> Result<DispatchResult, String> {
     if runtime.stop_flag.load(Ordering::SeqCst) {
         return Err("Trigger service is stopping".into());
     }
@@ -664,7 +790,7 @@ fn dispatch_service_event(
             if runtime.active_runs.load(Ordering::SeqCst) > 0 {
                 return Ok(DispatchResult::Skipped);
             }
-            let (run_id, _done_rx) = start_run_tracked(runtime, graph, backend, engine, emit)?;
+            let (run_id, _done_rx) = start_run_tracked(runtime, graph, backend, engine, emit, event_id)?;
             Ok(DispatchResult::Started(run_id))
         }
         ConcurrencyPolicy::Queue => {
@@ -674,19 +800,19 @@ fn dispatch_service_event(
                 .ok()
                 .and_then(|g| g.clone())
                 .ok_or_else(|| "Service queue closed".to_string())?;
-            tx.try_send(graph)
+            tx.try_send((graph, event_id.map(str::to_string)))
                 .map_err(|_| "Service queue full (64 pending runs)".to_string())?;
             Ok(DispatchResult::Queued)
         }
         ConcurrencyPolicy::Parallel => {
             let Some(sem) = runtime.parallel_sem.clone() else {
-                let (run_id, _done_rx) = start_run_tracked(runtime, graph, backend, engine, emit)?;
+                let (run_id, _done_rx) = start_run_tracked(runtime, graph, backend, engine, emit, event_id)?;
                 return Ok(DispatchResult::Started(run_id));
             };
             let Ok(permit) = sem.try_acquire_owned() else {
                 return Ok(DispatchResult::Skipped);
             };
-            let (run_id, done_rx) = start_run_tracked(runtime, graph, backend, engine, emit)?;
+            let (run_id, done_rx) = start_run_tracked(runtime, graph, backend, engine, emit, event_id)?;
             spawn_async(async move {
                 let _permit = permit;
                 let _ = done_rx.await;
@@ -721,6 +847,7 @@ struct TriggerHttpRequest {
     method: String,
     path: String,
     authorization: Option<String>,
+    idempotency_key: Option<String>,
     body: Vec<u8>,
 }
 
@@ -772,12 +899,17 @@ async fn read_trigger_http_request(socket: &mut TcpStream) -> Option<TriggerHttp
         .to_string();
 
     let mut authorization: Option<String> = None;
+    let mut idempotency_key: Option<String> = None;
     let mut content_length: Option<usize> = None;
     for line in lines {
         let (name, value) = line.split_once(':')?;
         let trimmed = value.trim();
         if name.eq_ignore_ascii_case("authorization") {
             if authorization.replace(trimmed.to_string()).is_some() {
+                return None;
+            }
+        } else if name.eq_ignore_ascii_case("idempotency-key") {
+            if idempotency_key.replace(trimmed.to_string()).is_some() {
                 return None;
             }
         } else if name.eq_ignore_ascii_case("content-length") {
@@ -820,6 +952,7 @@ async fn read_trigger_http_request(socket: &mut TcpStream) -> Option<TriggerHttp
         method,
         path,
         authorization,
+        idempotency_key,
         body,
     })
 }
@@ -1285,7 +1418,7 @@ impl TriggerManager {
         };
 
         let (queue_tx, queue_rx) = if concurrency == ConcurrencyPolicy::Queue {
-            let (tx, rx) = mpsc::channel::<WorkflowGraph>(SERVICE_QUEUE_CAPACITY);
+            let (tx, rx) = mpsc::channel::<(WorkflowGraph, Option<String>)>(SERVICE_QUEUE_CAPACITY);
             (Some(tx), Some(rx))
         } else {
             (None, None)
@@ -1309,6 +1442,7 @@ impl TriggerManager {
             last_triggered_at: Arc::new(Mutex::new(None)),
             run_seq: Arc::new(AtomicU64::new(0)),
             queue_tx: Mutex::new(queue_tx),
+            max_attempts: trigger_max_attempts(&graph),
             parallel_sem,
         });
 
@@ -1331,16 +1465,21 @@ impl TriggerManager {
             let emit_q = emit.clone();
             let be_q = backend.clone();
             spawn_async(async move {
-                while let Some(next_graph) = rx.recv().await {
+                while let Some((next_graph, next_event)) = rx.recv().await {
                     if rt_q.stop_flag.load(Ordering::SeqCst) {
                         break;
                     }
-                    if let Ok((_, done_rx)) =
-                        start_run_tracked(&rt_q, next_graph, be_q.clone(), &eng_q, &emit_q)
-                    {
-                        tokio::select! {
-                            _ = done_rx => {}
-                            _ = rt_q.stop_notify.notified() => break,
+                    match start_run_tracked(&rt_q, next_graph, be_q.clone(), &eng_q, &emit_q, next_event.as_deref()) {
+                        Ok((_, done_rx)) => {
+                            tokio::select! {
+                                _ = done_rx => {}
+                                _ = rt_q.stop_notify.notified() => break,
+                            }
+                        }
+                        Err(err) => {
+                            if let Some(id) = &next_event {
+                                crate::runstore::trigger_requeue(id, 5_000, &err);
+                            }
                         }
                     }
                 }
@@ -1349,6 +1488,9 @@ impl TriggerManager {
 
         if let Ok(mut guard) = self.services.lock() {
             guard.insert(service_id.clone(), runtime.clone());
+        }
+        if crate::runstore::enabled() {
+            spawn_async(run_event_dispatcher(runtime.clone(), backend.clone(), engine.clone(), emit.clone()));
         }
 
         let snap = runtime.snapshot();
@@ -1711,7 +1853,16 @@ async fn run_webhook_loop(
         let mut run_graph = graph.clone();
         inject_payload(&mut run_graph, "Webhook Payload", &body_text);
 
-        match dispatch_service_event(&runtime, run_graph, backend.clone(), &engine, &emit) {
+        match dispatch_keyed(&runtime, run_graph, backend.clone(), &engine, &emit, req.idempotency_key.as_deref()) {
+            Ok(DispatchResult::Duplicate(event_id)) => {
+                write_trigger_json(
+                    &mut socket,
+                    200,
+                    "OK",
+                    &json!({"status": "duplicate", "service_id": runtime.id, "event_id": event_id}),
+                )
+                .await;
+            }
             Ok(DispatchResult::Started(run_id)) => {
                 write_trigger_json(
                     &mut socket,
@@ -1968,6 +2119,9 @@ async fn run_email_webhook_loop(
         inject_email(&mut run_graph, &email);
 
         match dispatch_service_event(&runtime, run_graph, backend.clone(), &engine, &emit) {
+            Ok(DispatchResult::Duplicate(_)) => {
+                write_trigger_json(&mut socket, 200, "OK", &json!({"status": "duplicate", "message_id": email.message_id})).await;
+            }
             Ok(DispatchResult::Started(run_id)) => {
                 write_trigger_json(
                     &mut socket,
@@ -2323,5 +2477,139 @@ mod tests {
 
         manager.stop_all();
         assert!(manager.status().services.is_empty());
+    }
+
+    fn failing_graph(max_attempts: Option<u64>) -> WorkflowGraph {
+        let mut config = HashMap::from([
+            ("triggerType".into(), json!("interval")),
+            ("intervalMinutes".into(), json!(60)),
+        ]);
+        if let Some(n) = max_attempts {
+            config.insert("maxAttempts".into(), json!(n));
+        }
+        let mut graph = graph_with_trigger(config);
+        // An HTTP node without a URL fails the run.
+        graph.nodes[1].data.kind = "http_request".into();
+        graph.nodes[1].data.config = HashMap::from([("url".into(), json!("")), ("method".into(), json!("GET"))]);
+        graph
+    }
+
+    async fn wait_for_event(store: &crate::runstore::RunStore, service: &str, status: &str) -> crate::runstore::TriggerEventRow {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            store.flush();
+            let rows = store.list_trigger_events(Some(service), Some(status), 10, 0).unwrap();
+            if let Some(row) = rows.into_iter().next() {
+                return row;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "no {status} event for {service}: {:?}", store.list_trigger_events(None, None, 10, 0));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    fn quiet_sink() -> TriggerEventSink {
+        Arc::new(|_tab, _ev| {})
+    }
+
+    #[tokio::test]
+    async fn every_event_is_stored_and_a_finished_run_closes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        crate::runstore::with_store(store.clone(), async {
+            let manager = TriggerManager::default();
+            let graph = graph_with_trigger(HashMap::from([("triggerType".into(), json!("interval")), ("intervalMinutes".into(), json!(60))]));
+            manager
+                .start_workflow_service("svc-ok".into(), graph, RuntimeBackendKind::Cpu, EngineManager::default(), quiet_sink(), ServiceOverrides { run_immediately: true, ..Default::default() })
+                .await
+                .unwrap();
+            let done = wait_for_event(&store, "svc-ok", "done").await;
+            assert_eq!((done.source.as_str(), done.attempts), ("interval", 1));
+            assert!(done.run_id.is_some());
+            manager.stop_all();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_event_waits_in_the_dead_letter_queue_until_it_is_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        crate::runstore::with_store(store.clone(), async {
+            let manager = TriggerManager::default();
+            manager
+                .start_workflow_service("svc-bad".into(), failing_graph(None), RuntimeBackendKind::Cpu, EngineManager::default(), quiet_sink(), ServiceOverrides { run_immediately: true, ..Default::default() })
+                .await
+                .unwrap();
+            let dead = wait_for_event(&store, "svc-bad", "dead").await;
+            assert_eq!(dead.attempts, 1, "a run is not repeated unless maxAttempts allows it");
+            let first_run = dead.run_id.clone().unwrap();
+
+            // A person sends it back: the dispatcher runs it again and it ends up dead again.
+            assert!(store.retry_trigger_event(&dead.id).unwrap());
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                store.flush();
+                let row = store.get_trigger_event(&dead.id).unwrap().unwrap();
+                if row.status == "dead" && row.run_id.as_deref() != Some(first_run.as_str()) {
+                    break;
+                }
+                assert!(tokio::time::Instant::now() < deadline, "the retried event did not run again: {row:?}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            manager.stop_all();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_trigger_node_sets_how_many_attempts_an_event_gets() {
+        assert_eq!(trigger_max_attempts(&failing_graph(None)), 1);
+        assert_eq!(trigger_max_attempts(&failing_graph(Some(4))), 4);
+        assert_eq!(trigger_max_attempts(&failing_graph(Some(99))), 10);
+    }
+
+    async fn post_webhook(port: u16, token: &str, key: Option<&str>, body: &str) -> String {
+        let mut socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let key_header = key.map(|k| format!("Idempotency-Key: {k}\r\n")).unwrap_or_default();
+        let request = format!(
+            "POST /trigger HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\n{key_header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).await.unwrap();
+        response
+    }
+
+    #[tokio::test]
+    async fn a_webhook_call_repeated_with_the_same_idempotency_key_runs_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let token = "t".repeat(40);
+        crate::runstore::with_store(store.clone(), async {
+            let manager = TriggerManager::default();
+            let graph = graph_with_trigger(HashMap::from([
+                ("triggerType".into(), json!("webhook")),
+                ("webhookHost".into(), json!("127.0.0.1")),
+                ("webhookPort".into(), json!(port)),
+                ("webhookToken".into(), json!(token)),
+            ]));
+            manager
+                .start_workflow_service("svc-hook".into(), graph, RuntimeBackendKind::Cpu, EngineManager::default(), quiet_sink(), ServiceOverrides::default())
+                .await
+                .unwrap();
+            let first = post_webhook(port, &token, Some("order-7"), "{}").await;
+            assert!(first.contains("\"triggered\"") || first.contains("\"queued\""), "{first}");
+            let second = post_webhook(port, &token, Some("order-7"), "{}").await;
+            assert!(second.contains("\"duplicate\"") && second.starts_with("HTTP/1.1 200"), "{second}");
+            let third = post_webhook(port, &token, None, "{}").await;
+            assert!(!third.contains("duplicate"), "{third}");
+            wait_for_event(&store, "svc-hook", "done").await;
+            store.flush();
+            assert_eq!(store.list_trigger_events(Some("svc-hook"), None, 10, 0).unwrap().len(), 2);
+            manager.stop_all();
+        })
+        .await;
     }
 }
