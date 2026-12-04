@@ -186,6 +186,7 @@ export function OperatorInbox({ onClose }: { onClose: () => void }) {
   const [published, setPublished] = useState<Published[]>([]);
   const [runs, setRuns] = useState<RunRow[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
 
   const refresh = useCallback(async () => {
     // Each list is independent: a role without access to one still sees the others.
@@ -199,6 +200,7 @@ export function OperatorInbox({ onClose }: { onClose: () => void }) {
     if (r.status === "fulfilled") setRuns(r.value);
     const failed = [g, p, r].find((x) => x.status === "rejected") as PromiseRejectedResult | undefined;
     setError(failed ? String(failed.reason?.message ?? failed.reason) : null);
+    setLoaded(true);
   }, []);
 
   useEffect(() => {
@@ -224,17 +226,18 @@ export function OperatorInbox({ onClose }: { onClose: () => void }) {
         <div className="modal-body">
           {error && <div className="hw-error">{error}</div>}
           <h4>{L("Waiting for your decision", "Esperan tu decisión")} ({gates.length})</h4>
-          {gates.length === 0 && <div className="hw-note">{L("Nothing is waiting.", "No hay nada pendiente.")}</div>}
+          {!loaded && <div className="hw-note">{L("Loading…", "Cargando…")}</div>}
+          {loaded && gates.length === 0 && <div className="hw-note">{L("Nothing is waiting.", "No hay nada pendiente.")}</div>}
           {gates.map((gate) => (
             <GateCard key={gate.request_id} gate={gate} onDone={() => void refresh()} />
           ))}
           <h4>{L("Start something", "Lanzar")}</h4>
-          {published.length === 0 && <div className="hw-note">{L("No workflows have been published for you.", "No hay flujos publicados para ti.")}</div>}
+          {loaded && published.length === 0 && <div className="hw-note">{L("No workflows have been published for you.", "No hay flujos publicados para ti.")}</div>}
           {published.map((item) => (
             <LaunchCard key={item.name} item={item} onLaunched={() => void refresh()} />
           ))}
           <h4>{L("Recent runs", "Runs recientes")}</h4>
-          {runs.length === 0 && <div className="hw-note">{L("No runs yet.", "Aún no hay runs.")}</div>}
+          {loaded && runs.length === 0 && <div className="hw-note">{L("No runs yet.", "Aún no hay runs.")}</div>}
           {runs.map((run) => (
             <div className="inbox-run" key={run.runId}>
               <span>{run.workflowName}</span>
