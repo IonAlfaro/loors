@@ -130,16 +130,6 @@ export function HumanGateModal() {
     }
   };
 
-  const stop = async () => {
-    setSubmitting(true);
-    try {
-      await invoke("stop_workflow", { tabId: activeHarnessTabId });
-      setFeedback("");
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
   return (
     <ModalBackdrop label={pendingGate.nodeTitle}>
       <div className="modal-card modal-wide">

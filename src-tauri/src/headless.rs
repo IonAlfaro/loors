@@ -2134,6 +2134,11 @@ pub async fn dispatch_rpc_as(
             let filename = get_str(&args, &["filename"]);
             Ok(json!(state.downloads.cancel(&repo_id, &filename)))
         }
+        "pause_model_download" | "resume_model_download" => {
+            let repo_id = get_str(&args, &["repoId", "repo_id"]);
+            let filename = get_str(&args, &["filename"]);
+            Ok(json!(state.downloads.set_paused(&repo_id, &filename, cmd == "pause_model_download")))
+        }
         "list_active_model_downloads" => Ok(json!(state.downloads.list_active())),
         "model_partial_stats" => {
             let stats = tokio::task::spawn_blocking(|| crate::models::manage_model_partials(None))
@@ -2150,12 +2155,14 @@ pub async fn dispatch_rpc_as(
         }
         "delete_local_model" => {
             let model_path = get_str(&args, &["path", "modelPath", "model_path"]);
-            let _operation = crate::MODEL_FILE_OPERATIONS.try_write()
-                .map_err(|_| "Cannot delete a model while downloads or deletions are in progress".to_string())?;
-            let _filesystem_operations = crate::models::lock_model_operations(true)?;
+            // Shared: only clearing partial downloads is exclusive; this model's own use lock protects it.
+            let _operation = crate::MODEL_FILE_OPERATIONS.try_read()
+                .map_err(|_| "Cannot delete a model while partial downloads are being cleared".to_string())?;
+            let _filesystem_operations = crate::models::lock_model_operations(false)?;
             let targets = crate::local_model_delete_targets(&model_path)?;
             let _model_use = crate::models::lock_model_use(
-                targets.first().ok_or("No GGUF files to delete")?, true)?;
+                targets.first().ok_or("No GGUF files to delete")?, true)
+                .map_err(|e| format!("This model is being downloaded or used; cancel the download or unload it first. ({e})"))?;
             for target in targets {
                 fs::remove_file(&target)
                     .map_err(|e| format!("Failed to delete {}: {e}", target.display()))?;
