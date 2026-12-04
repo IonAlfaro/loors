@@ -61,6 +61,9 @@ mysql_async = { version = "0.37", default-features = false, features = ["minimal
 jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 # Oracle through ODPI-C: the Oracle client libraries are loaded at run time, so nothing extra is linked or required to start.
 oracle = "0.6"
+tiberius = { version = "0.13", default-features = false, features = ["tds73", "native-tls", "chrono", "rust_decimal"] }
+tokio-util = { version = "0.7.20", features = ["compat"] }
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
