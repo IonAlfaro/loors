@@ -20,6 +20,7 @@ mod mcp;
 mod native_credentials;
 mod models;
 mod otlp;
+mod pii;
 mod runstore;
 mod runtime;
 mod skills;
