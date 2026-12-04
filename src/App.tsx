@@ -573,7 +573,7 @@ function RecoveryNotice({ spanish }: { spanish: boolean }) {
 
   return (
     <section className="appcontainer-recovery-notice" aria-label={spanish ? "Recuperación de archivos" : "File recovery"}>
-      <AlertTriangle size={17} aria-hidden="true" />
+      <AlertTriangle size={16} aria-hidden="true" />
       <div className="appcontainer-recovery-copy" role="status" aria-live="polite">
         <strong>{spanish ? "Registros de recuperación de archivos" : "File recovery records"}</strong>
         {inventory && (
@@ -594,7 +594,7 @@ function RecoveryNotice({ spanish }: { spanish: boolean }) {
         </span>
       </div>
       <button type="button" className="btn-secondary" disabled={loading} onClick={() => setRefresh((n) => n + 1)}>
-        <RefreshCw size={13} aria-hidden="true" />
+        <RefreshCw size={14} aria-hidden="true" />
         {loading ? (spanish ? "Comprobando…" : "Checking…") : (spanish ? "Volver a comprobar" : "Check again")}
       </button>
       <button type="button" className="btn-secondary" onClick={() => setReviewOpen(true)}>
@@ -1471,7 +1471,7 @@ function LoorsStudioInner() {
                   title={locale === "es" ? "Detener todos los arneses" : "Stop all harnesses"}
                   onClick={() => void invoke("stop_workflow", { tabId: null }).catch(() => {})}
                 >
-                  <Square size={11} />
+                  <Square size={12} />
                 </button>
               </div>
             )}
@@ -1496,7 +1496,7 @@ function LoorsStudioInner() {
                   aria-label={locale === "es" ? "Detener agente" : "Stop agent"}
                   onClick={() => void handleStopAgentFromTopbar()}
                 >
-                  <Square size={11} />
+                  <Square size={12} />
                 </button>
               </div>
             )}
@@ -1771,7 +1771,7 @@ function LoorsStudioInner() {
                         requestHarnessClose(tab.id);
                       }}
                     >
-                      <X size={11} />
+                      <X size={12} />
                     </button>
                   </div>
                 );
@@ -1783,7 +1783,7 @@ function LoorsStudioInner() {
                 title={locale === "es" ? "Nuevo flujo" : "New workflow"}
                 onClick={() => { setStudioWelcome(false); setLauncherOpen(true); }}
               >
-                <Plus size={13} />
+                <Plus size={14} />
               </button>
             </div>
             {harnessNotice?.tabId === activeHarnessTabId && (
@@ -1823,7 +1823,7 @@ function LoorsStudioInner() {
                   title={locale === "es" ? "Completa la configuración para poder ejecutar" : "Finish setup to run"}
                   onClick={openSetupChecklist}
                 >
-                  <CircleAlert size={15} />
+                  <CircleAlert size={16} />
                   <span>
                     {locale === "es"
                       ? readiness.missing === 1 ? "Falta 1 paso" : `Faltan ${readiness.missing} pasos`
@@ -1908,23 +1908,27 @@ function LoorsStudioInner() {
               <Background gap={22} size={1} color="var(--line)" />
               {!consoleOpen && (
                 <MiniMap
-                  nodeColor="var(--subtle)"
-                  maskColor="color-mix(in srgb, var(--scrim) 80%, transparent)"
+                  nodeColor="var(--muted)"
+                  nodeStrokeWidth={0}
+                  nodeBorderRadius={3}
+                  maskColor="color-mix(in srgb, var(--scrim) 70%, transparent)"
+                  pannable
+                  zoomable
                 />
               )}
               <Panel position="bottom-center" className="canvas-toolbar">
                 <div className="canvas-toolbar-group">
                   <button type="button" className="canvas-tool-btn" title={locale === "es" ? "Alejar" : "Zoom out"} aria-label={locale === "es" ? "Alejar" : "Zoom out"} onClick={() => zoomOut({ duration: 160 })}>
-                    <Minus size={15} />
+                    <Minus size={16} />
                   </button>
                   <output className="canvas-zoom tabular-nums" aria-label={locale === "es" ? "Zoom del lienzo" : "Canvas zoom"}>
                     {Math.round(canvasZoom * 100)}%
                   </output>
                   <button type="button" className="canvas-tool-btn" title={locale === "es" ? "Acercar" : "Zoom in"} aria-label={locale === "es" ? "Acercar" : "Zoom in"} onClick={() => zoomIn({ duration: 160 })}>
-                    <Plus size={15} />
+                    <Plus size={16} />
                   </button>
                   <button type="button" className="canvas-tool-btn" title={locale === "es" ? "Ajustar a la vista" : "Fit to view"} aria-label={locale === "es" ? "Ajustar a la vista" : "Fit to view"} onClick={() => fitView({ padding: 0.16, duration: 250 })}>
-                    <Maximize size={15} />
+                    <Maximize size={16} />
                   </button>
                 </div>
                 <span className="canvas-toolbar-sep" aria-hidden="true" />
@@ -1938,7 +1942,7 @@ function LoorsStudioInner() {
                       setTimeout(() => fitView({ padding: 0.16, duration: 250 }), 30);
                     }}
                   >
-                    <LayoutGrid size={15} />
+                    <LayoutGrid size={16} />
                     <span>{t("canvas.arrange")}</span>
                   </button>
                   <button
@@ -1949,7 +1953,7 @@ function LoorsStudioInner() {
                     title={locale === "es" ? "Atenuar conexiones de recursos" : "Dim resource connections"}
                     onClick={() => setDimResourceEdges(!dimResourceEdges)}
                   >
-                    {dimResourceEdges ? <EyeOff size={15} /> : <Eye size={15} />}
+                    {dimResourceEdges ? <EyeOff size={16} /> : <Eye size={16} />}
                   </button>
                   {selectedNodeId && (
                     <button
@@ -1959,7 +1963,7 @@ function LoorsStudioInner() {
                       aria-label={locale === "es" ? "Centrar selección" : "Center selection"}
                       onClick={() => focusHarnessNode(selectedNodeId)}
                     >
-                      <Crosshair size={15} />
+                      <Crosshair size={16} />
                     </button>
                   )}
                 </div>
@@ -2060,7 +2064,7 @@ function LoorsStudioInner() {
               className={`right-panel-tab ${rightPanelTab === "inspector" ? "active" : ""}`}
               onClick={() => setRightPanelTab("inspector")}
             >
-              <Sliders size={13} />
+              <Sliders size={14} />
               <span>{t("canvas.inspector")}</span>
             </button>
             <button
@@ -2070,7 +2074,7 @@ function LoorsStudioInner() {
               className={`right-panel-tab ${rightPanelTab === "architect" ? "active" : ""}`}
               onClick={() => setRightPanelTab("architect")}
             >
-              <Sparkles size={13} style={{ color: "var(--accent-fg)" }} />
+              <Sparkles size={14} style={{ color: "var(--accent-fg)" }} />
               <span>{t("canvas.architect")}</span>
             </button>
           </div>
@@ -2084,7 +2088,7 @@ function LoorsStudioInner() {
                 title={locale === "es" ? "Vista amplia del Inspector" : "Wide Inspector"}
                 onClick={() => setWideInspector((wide) => !wide)}
               >
-                {inspectorExpanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                {inspectorExpanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
               </button>
             )}
           </div>

@@ -54,7 +54,7 @@ export const AgentUserMessage = memo(function AgentUserMessage({ msg, locale, ca
                             title={locale === "es" ? "Reintentar este mensaje" : "Retry this message"}
                             onClick={() => onRetry(msg)}
                           >
-                            <RotateCcw size={11} />
+                            <RotateCcw size={12} />
                             <span>{locale === "es" ? "Reintentar" : "Retry"}</span>
                           </button>
                         )}

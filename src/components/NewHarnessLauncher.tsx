@@ -75,7 +75,7 @@ export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTempl
 
         <section className="harness-launcher-describe" aria-labelledby="launcher-describe-title">
           <div className="harness-launcher-section-title" id="launcher-describe-title">
-            <Sparkles size={15} aria-hidden="true" />
+            <Sparkles size={16} aria-hidden="true" />
             {L("Describe it", "Descríbelo")}
             <span>{L("The AI Architect builds the graph for you", "El Arquitecto IA monta el grafo por ti")}</span>
           </div>
@@ -98,7 +98,7 @@ export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTempl
               }}
             />
             <button type="button" className="btn-primary" disabled={!description.trim()} onClick={submitDescription}>
-              {L("Build it", "Construir")} <ArrowRight size={15} />
+              {L("Build it", "Construir")} <ArrowRight size={16} />
             </button>
           </div>
           <small className="harness-launcher-hint">{L("Ctrl + Enter to send", "Ctrl + Enter para enviar")}</small>
@@ -106,7 +106,7 @@ export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTempl
 
         <section aria-labelledby="launcher-templates-title">
           <div className="harness-launcher-section-title" id="launcher-templates-title">
-            <LayoutTemplate size={15} aria-hidden="true" />
+            <LayoutTemplate size={16} aria-hidden="true" />
             {L("Start from a template", "Parte de una plantilla")}
           </div>
           <div className="harness-launcher-templates">
@@ -123,7 +123,7 @@ export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTempl
                     <span className="harness-template-flow" aria-hidden="true">
                       {templateSteps(template).map((node, index) => (
                         <span key={node.id} className="harness-template-step">
-                          {index > 0 && <ChevronRight size={11} />}
+                          {index > 0 && <ChevronRight size={12} />}
                           <span className="harness-template-icon" title={node.data.title}>
                             <NodeIcon kind={node.data.kind} />
                           </span>
@@ -153,7 +153,7 @@ export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTempl
             <strong>{L("Basic harness", "Arnés básico")}</strong>
             <small>{L("Task → Agent → Output, ready to edit", "Tarea → Agente → Salida, listo para editar")}</small>
           </span>
-          <ChevronRight size={15} aria-hidden="true" />
+          <ChevronRight size={16} aria-hidden="true" />
         </button>
       </div>
     </ModalBackdrop>
