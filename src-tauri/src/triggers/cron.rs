@@ -118,6 +118,8 @@ pub struct CronSchedule {
     dom: CronField,
     month: CronField,
     dow: CronField,
+    /// IANA zone the fields are read in; `None` means UTC.
+    tz: Option<(String, jiff::tz::TimeZone)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,16 +155,59 @@ impl CronSchedule {
             dom: CronField::parse(parts[2], 1, 31, false)?,
             month: CronField::parse(parts[3], 1, 12, false)?,
             dow: CronField::parse(parts[4], 0, 6, true)?,
+            tz: None,
         })
+    }
+
+    /// Reads the schedule in an IANA time zone (`Europe/Madrid`) instead of UTC. An empty name or
+    /// `UTC` keeps UTC. Wall-clock times that do not exist (the hour skipped when clocks go
+    /// forward) run at the next valid time; times that happen twice (clocks going back) run once.
+    pub fn with_timezone(mut self, name: &str) -> Result<Self, String> {
+        let name = name.trim();
+        if name.is_empty() || name.eq_ignore_ascii_case("utc") || name.eq_ignore_ascii_case("z") {
+            self.tz = None;
+            return Ok(self);
+        }
+        let zone = jiff::tz::TimeZone::get(name).map_err(|_| format!("Unknown time zone '{name}' (use an IANA name such as Europe/Madrid)"))?;
+        self.tz = Some((name.to_string(), zone));
+        Ok(self)
+    }
+
+    /// Name of the zone the schedule is read in.
+    pub fn timezone_name(&self) -> &str {
+        self.tz.as_ref().map_or("UTC", |(name, _)| name.as_str())
     }
 
     pub fn expr(&self) -> &str {
         &self.raw
     }
 
-    /// Returns the next UTC Unix timestamp (in seconds, on an exact minute boundary)
-    /// strictly greater than `now_epoch_secs`. Searches up to 8 years ahead (handles leap years).
+    /// Returns the next Unix timestamp (in seconds, on an exact minute boundary) strictly greater
+    /// than `now_epoch_secs` at which the schedule fires, reading its fields in the schedule's time
+    /// zone. Searches up to 8 years ahead (handles leap years).
     pub fn next_after(&self, now_epoch_secs: u64) -> Option<u64> {
+        let Some((_, zone)) = &self.tz else {
+            return self.next_after_wall(now_epoch_secs);
+        };
+        let offset_at = |instant: u64| -> i64 {
+            jiff::Timestamp::from_second(instant as i64).map(|t| zone.to_offset(t).seconds() as i64).unwrap_or(0)
+        };
+        // Search on the wall clock (local time written as if it were UTC), then map back to an instant.
+        let mut wall = (now_epoch_secs as i64 + offset_at(now_epoch_secs)).max(0) as u64;
+        for _ in 0..16 {
+            let found = self.next_after_wall(wall)?;
+            let dt = epoch_to_utc(found);
+            let civil = jiff::civil::DateTime::new(dt.year as i16, dt.month as i8, dt.day as i8, dt.hour as i8, dt.minute as i8, 0, 0).ok()?;
+            let instant = zone.to_timestamp(civil).ok()?.as_second();
+            if instant > now_epoch_secs as i64 {
+                return Some(instant as u64);
+            }
+            wall = found;
+        }
+        None
+    }
+
+    fn next_after_wall(&self, now_epoch_secs: u64) -> Option<u64> {
         let mut ts = (now_epoch_secs / 60).saturating_add(1).saturating_mul(60);
         let limit = ts.saturating_add(8 * 366 * 86_400);
 
@@ -330,5 +375,46 @@ mod tests {
         ] {
             assert!(CronSchedule::parse(bad).is_err(), "accepted invalid cron '{bad}'");
         }
+    }
+
+    fn ts(text: &str) -> u64 {
+        text.parse::<jiff::Timestamp>().unwrap().as_second() as u64
+    }
+
+    fn madrid(expr: &str) -> CronSchedule {
+        CronSchedule::parse(expr).unwrap().with_timezone("Europe/Madrid").unwrap()
+    }
+
+    #[test]
+    fn a_schedule_in_a_time_zone_follows_local_time_across_daylight_saving() {
+        let daily = madrid("0 9 * * *");
+        assert_eq!(daily.timezone_name(), "Europe/Madrid");
+        // Winter (UTC+1) and summer (UTC+2): always 09:00 on the wall clock.
+        assert_eq!(daily.next_after(ts("2024-03-15T00:00:00Z")), Some(ts("2024-03-15T08:00:00Z")));
+        assert_eq!(daily.next_after(ts("2024-04-01T00:00:00Z")), Some(ts("2024-04-01T07:00:00Z")));
+        // Strictly after: at 09:00 local the next one is tomorrow.
+        assert_eq!(daily.next_after(ts("2024-04-01T07:00:00Z")), Some(ts("2024-04-02T07:00:00Z")));
+        // UTC schedules are unchanged.
+        let utc = CronSchedule::parse("0 9 * * *").unwrap();
+        assert_eq!((utc.timezone_name(), utc.next_after(ts("2024-04-01T00:00:00Z"))), ("UTC", Some(ts("2024-04-01T09:00:00Z"))));
+    }
+
+    #[test]
+    fn a_local_time_that_does_not_exist_runs_once_and_one_that_repeats_runs_once() {
+        let night = madrid("30 2 * * *");
+        // 2024-03-31: clocks jump from 02:00 to 03:00, so 02:30 does not exist; it runs at 03:30 local.
+        assert_eq!(night.next_after(ts("2024-03-30T12:00:00Z")), Some(ts("2024-03-31T01:30:00Z")));
+        assert_eq!(night.next_after(ts("2024-03-31T01:30:00Z")), Some(ts("2024-04-01T00:30:00Z")));
+        // 2024-10-27: 02:30 happens twice (00:30Z and 01:30Z); only the first one fires.
+        assert_eq!(night.next_after(ts("2024-10-26T12:00:00Z")), Some(ts("2024-10-27T00:30:00Z")));
+        assert_eq!(night.next_after(ts("2024-10-27T00:30:00Z")), Some(ts("2024-10-28T01:30:00Z")));
+    }
+
+    #[test]
+    fn unknown_time_zones_are_rejected_and_utc_aliases_are_accepted() {
+        let base = CronSchedule::parse("0 * * * *").unwrap();
+        assert!(base.clone().with_timezone("Mars/Olympus").unwrap_err().contains("Unknown time zone"));
+        assert_eq!(base.clone().with_timezone("utc").unwrap().timezone_name(), "UTC");
+        assert_eq!(base.with_timezone("").unwrap().timezone_name(), "UTC");
     }
 }
