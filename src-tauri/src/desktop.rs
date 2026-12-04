@@ -1058,7 +1058,9 @@ fn show_notification(app: &AppHandle, payload: &str, toast: fn(&serde_json::Valu
             return;
         }
     }
-    let _ = app.notification().builder().title(toast.title).body(toast.body).show();
+    if let Err(error) = app.notification().builder().title(toast.title).body(toast.body).show() {
+        eprintln!("Loors: the system notification could not be shown: {error}");
+    }
 }
 
 #[tauri::command]
