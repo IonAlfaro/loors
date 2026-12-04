@@ -1742,6 +1742,8 @@ pub enum RpcAccess {
     ReadOnly,
     /// Read-only plus the ability to list and resolve pending Human Gates.
     Approver,
+    /// Approver plus launching the workflows published for operators.
+    Operator,
     Execute,
     Full,
 }
@@ -1751,10 +1753,11 @@ impl RpcAccess {
         match raw.trim().to_ascii_lowercase().as_str() {
             "readonly" | "read_only" | "read-only" => Ok(Self::ReadOnly),
             "approver" => Ok(Self::Approver),
-            "execute" | "operator" => Ok(Self::Execute),
+            "operator" => Ok(Self::Operator),
+            "execute" => Ok(Self::Execute),
             "full" | "admin" => Ok(Self::Full),
             other => Err(format!(
-                "Invalid RPC access role '{other}' (expected readonly, approver, execute, or full)"
+                "Invalid RPC access role '{other}' (expected readonly, approver, operator, execute, or full)"
             )),
         }
     }
@@ -1763,6 +1766,7 @@ impl RpcAccess {
         match self {
             Self::ReadOnly => "readonly",
             Self::Approver => "approver",
+            Self::Operator => "operator",
             Self::Execute => "execute",
             Self::Full => "full",
         }
@@ -1772,8 +1776,9 @@ impl RpcAccess {
         match self {
             Self::ReadOnly => 0,
             Self::Approver => 1,
-            Self::Execute => 2,
-            Self::Full => 3,
+            Self::Operator => 2,
+            Self::Execute => 3,
+            Self::Full => 4,
         }
     }
 
@@ -1790,9 +1795,10 @@ impl RpcAccess {
             Ok(v) => match v.as_str() {
                 "readonly" => Ok(Self::ReadOnly),
                 "approver" => Ok(Self::Approver),
+                "operator" => Ok(Self::Operator),
                 "execute" => Ok(Self::Execute),
                 "full" => Ok(Self::Full),
-                _ => Err("Invalid LOORS_HEADLESS_RPC_ACCESS (readonly, approver, execute, full)".into()),
+                _ => Err("Invalid LOORS_HEADLESS_RPC_ACCESS (readonly, approver, operator, execute, full)".into()),
             },
             Err(std::env::VarError::NotPresent) => Ok(Self::Full),
             Err(_) => Err("Invalid RPC access configuration".into()),
@@ -1810,6 +1816,10 @@ impl RpcAccess {
         if self.rank() >= Self::Approver.rank()
             && matches!(cmd, "list_pending_gates" | "resolve_human_gate" | "list_runs" | "get_run" | "get_run_events" | "list_trigger_events" | "get_run_usage" | "get_usage_summary" | "list_budgets" | "list_connections")
         {
+            return true;
+        }
+        // Operators launch what a builder published, never a graph of their own.
+        if self.rank() >= Self::Operator.rank() && matches!(cmd, "list_published_workflows" | "launch_published_workflow") {
             return true;
         }
         // Until execution is sandboxed, arbitrary graphs and agent turns are
@@ -2176,6 +2186,22 @@ pub async fn dispatch_rpc_as(
         "get_workspace_diff" => {
             let workspace = get_str(&args, &["workspace"]);
             Ok(json!(capture_git_diff(&workspace).await))
+        }
+        "list_published_workflows" => Ok(json!(crate::operator::list_published())),
+        "launch_published_workflow" => {
+            let name = get_str(&args, &["name"]);
+            let graph = crate::operator::launch_graph(&name, args.get("inputs").unwrap_or(&Value::Null))?;
+            // Each launch has a tab of its own: starting a run cancels the previous one on the same tab.
+            let tab = format!("operator-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos());
+            let started = json!({
+                "graph": graph,
+                "tabId": tab,
+                "backend": args.get("backend").cloned().unwrap_or(Value::Null),
+                "__principal": args.get("__principal").cloned().unwrap_or(Value::Null),
+            });
+            // The graph comes from the server's library, so it may be started with the engine's own rights.
+            let run_id = Box::pin(dispatch_rpc_as(state.clone(), RpcAccess::Full, "start_workflow", started)).await?;
+            Ok(json!({ "runId": run_id, "workflow": name }))
         }
         "start_workflow" => {
             let graph: WorkflowGraph =
@@ -3897,6 +3923,23 @@ mod tests {
         // A global ceiling of `approver` caps higher roles down to it.
         assert_eq!(RpcAccess::Full.cap(RpcAccess::Approver), RpcAccess::Approver);
         assert!(!RpcAccess::Full.cap(RpcAccess::Approver).allows("start_workflow"));
+    }
+
+    #[test]
+    fn operator_role_launches_only_published_workflows_and_decides_gates() {
+        assert_eq!(RpcAccess::parse("operator"), Ok(RpcAccess::Operator));
+        for cmd in ["list_published_workflows", "launch_published_workflow", "list_pending_gates", "resolve_human_gate", "list_runs", "get_run"] {
+            assert!(RpcAccess::Operator.allows(cmd), "{cmd}");
+        }
+        for cmd in ["start_workflow", "stop_workflow", "save_workflow_to_library", "load_workflow_from_library", "run_agent_turn", "resume_run"] {
+            assert!(!RpcAccess::Operator.allows(cmd), "{cmd}");
+        }
+        // Lower roles cannot launch; higher ones keep what they had.
+        assert!(!RpcAccess::Approver.allows("launch_published_workflow"));
+        assert!(!RpcAccess::ReadOnly.allows("list_published_workflows"));
+        assert!(RpcAccess::Execute.allows("launch_published_workflow") && RpcAccess::Full.allows("launch_published_workflow"));
+        assert_eq!(RpcAccess::Full.cap(RpcAccess::Operator), RpcAccess::Operator);
+        assert_eq!(RpcAccess::Execute.cap(RpcAccess::Approver), RpcAccess::Approver);
     }
 
     #[tokio::test]

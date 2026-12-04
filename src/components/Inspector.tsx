@@ -1015,6 +1015,35 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 }
               />
             </label>
+            <details className="inspector-disclosure">
+              <summary>{L("Publish for operators", "Publicar para operadores")}</summary>
+              <label className="field">
+                <span>{L("Operators can launch this workflow from the Inbox", "Los operadores pueden lanzar este flujo desde la Bandeja")}</span>
+                <input
+                  type="checkbox"
+                  checked={cfg.publishedForOperators === true}
+                  onChange={(e) => updateNodeConfig(node.id, { publishedForOperators: e.target.checked })}
+                />
+              </label>
+              <label className="field">
+                <span>{L("Description", "Descripción")}</span>
+                <input
+                  type="text"
+                  value={String(cfg.description ?? "")}
+                  onChange={(e) => updateNodeConfig(node.id, { description: e.target.value })}
+                />
+              </label>
+              <label className="field">
+                <span>{L("Inputs (JSON Schema)", "Entradas (JSON Schema)")}</span>
+                <textarea
+                  rows={5}
+                  placeholder={'{"type":"object","required":["month"],"properties":{"month":{"type":"string","title":"Month"}}}'}
+                  value={String(cfg.inputSchema ?? "")}
+                  onChange={(e) => updateNodeConfig(node.id, { inputSchema: e.target.value })}
+                />
+                <small>{L("Use {{input.name}} in the instructions above to place a value; otherwise the inputs are appended.", "Usa {{input.nombre}} en las instrucciones de arriba para colocar un valor; si no, se añaden al final.")}</small>
+              </label>
+            </details>
             {modelNode && (
               <button type="button" className="btn-secondary harness-next-step" onClick={() => jumpToNode(modelNode)}>
                 {L("Next: choose a model", "Siguiente: elegir un modelo")} <ArrowUpRight size={14} />

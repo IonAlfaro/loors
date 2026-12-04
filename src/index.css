@@ -13956,3 +13956,8 @@ button.log-node-link {
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
+
+.inbox-modal .inbox-card { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.inbox-modal .inbox-actions { display: flex; gap: 8px; }
+.inbox-modal .inbox-run { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; padding: 4px 0; font-size: var(--fs-md); color: var(--muted); }
+.inbox-modal h4 { margin: 14px 0 6px; }

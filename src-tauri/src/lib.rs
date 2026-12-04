@@ -23,6 +23,7 @@ mod otlp;
 mod connections;
 mod gateway;
 mod work_calendar;
+mod operator;
 mod pii;
 mod schema_check;
 mod runstore;
