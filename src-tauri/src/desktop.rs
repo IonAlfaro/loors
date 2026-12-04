@@ -719,11 +719,11 @@ async fn install_app_update(app: AppHandle, expected_version: String) -> Result<
     static INSTALL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let guard = INSTALL_LOCK
         .try_lock()
-        .map_err(|_| "Ya hay una actualización en curso.".to_string())?;
+        .map_err(|_| "An update is already in progress.".to_string())?;
 
     let release = updater::check_for_updates(None).await?;
     if !release.update_available || release.latest_version != expected_version {
-        return Err("La versión disponible ha cambiado. Vuelve a buscar actualizaciones.".into());
+        return Err("The available version has changed. Check for updates again.".into());
     }
     let installer = updater::download_update_installer(&release, |ev| {
         let _ = app.emit("loors://update-progress", ev);
@@ -804,7 +804,7 @@ async fn architect_chat(
     let is_cloud = inference::cloud::is_cloud_model(&model_path);
     if !is_cloud && (model_path.trim().is_empty() || !Path::new(&model_path).exists()) {
         return Err(
-            "Selecciona un modelo GGUF válido o un modelo Cloud/API para usar el Chat Arquitecto."
+            "Select a valid GGUF model or a Cloud/API model to use the Architect Chat."
                 .to_string(),
         );
     }
@@ -827,7 +827,7 @@ async fn architect_chat(
     } else {
         let rt = runtime::find_installed_binary(backend.unwrap_or(RuntimeBackendKind::Auto))
             .ok_or_else(|| {
-                "No hay runtime llama.cpp instalado. Descárgalo primero en Runtime.".to_string()
+                "No llama.cpp runtime is installed. Download it first in Runtime.".to_string()
             })?;
 
         let model_short = Path::new(&model_path)
@@ -935,7 +935,7 @@ async fn reload_model_with_profile(
     profile: inference::ModelTuningProfile,
 ) -> Result<(), String> {
     if model_path.trim().is_empty() || !Path::new(&model_path).exists() {
-        return Err("Selecciona un archivo GGUF válido en disco.".to_string());
+        return Err("Select a valid GGUF file on disk.".to_string());
     }
     let rt = runtime::find_installed_binary(backend.unwrap_or(RuntimeBackendKind::Auto))
         .ok_or_else(|| "No hay runtime llama.cpp instalado.".to_string())?;
@@ -1001,7 +1001,7 @@ fn stop_workflow(engine: State<'_, EngineManager>, tab_id: Option<String>) -> Re
 fn send_agent_instruction(instruction: String) -> Result<(), String> {
     let trimmed = instruction.trim();
     if trimmed.is_empty() {
-        return Err("La instrucción está vacía.".to_string());
+        return Err("The instruction is empty.".to_string());
     }
     engine::executor::push_live_instruction(trimmed.to_string())
 }
@@ -1269,7 +1269,7 @@ async fn run_agent_turn(
         && (session.model_path.trim().is_empty() || !Path::new(&session.model_path).exists())
     {
         return Err(
-            "Selecciona un modelo GGUF válido o configura un proveedor Cloud/API para chatear en Modo Agente."
+            "Select a valid GGUF model or configure a Cloud/API provider to chat in Agent Mode."
                 .to_string(),
         );
     }

@@ -43,10 +43,10 @@ pub fn parse_url(engine: Engine, raw: &str) -> Result<Url, String> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Err(
-            "Falta la URL de conexión. Guárdala en una variable de entorno: ${DB_URL}.".into(),
+            "The connection URL is missing. Store it in an environment variable: ${DB_URL}.".into(),
         );
     }
-    let url = Url::parse(raw).map_err(|_| "La URL de conexión no es válida.".to_string())?;
+    let url = Url::parse(raw).map_err(|_| "The connection URL is not valid.".to_string())?;
     let ok = match engine {
         Engine::Postgres => matches!(url.scheme(), "postgres" | "postgresql"),
         Engine::Mysql => url.scheme() == "mysql",
@@ -62,7 +62,7 @@ pub fn parse_url(engine: Engine, raw: &str) -> Result<Url, String> {
         ));
     }
     if url.host_str().is_none_or(str::is_empty) {
-        return Err("La URL de conexión no indica el servidor.".into());
+        return Err("The connection URL does not specify the server.".into());
     }
     Ok(url)
 }
@@ -83,7 +83,7 @@ pub fn check_host_allowed(url: &Url, allowed: Option<&str>) -> Result<(), String
         Ok(())
     } else {
         Err(format!(
-            "El servidor '{host}' no está en LOORS_DB_ALLOWED_HOSTS."
+            "The server '{host}' is not in LOORS_DB_ALLOWED_HOSTS."
         ))
     }
 }
@@ -117,10 +117,10 @@ pub fn check_tls_policy(engine: Engine, url: &Url, require: bool) -> Result<(), 
         Ok(())
     } else {
         Err(match engine {
-            Engine::Postgres => "LOORS_DB_REQUIRE_TLS: añade ?sslmode=require a la URL.".to_string(),
-            Engine::Oracle => "LOORS_DB_REQUIRE_TLS: añade ?tls=true a la URL (usa el puerto TCPS).".to_string(),
-            Engine::Mssql => "LOORS_DB_REQUIRE_TLS: quita encrypt=off de la URL.".to_string(),
-            _ => "LOORS_DB_REQUIRE_TLS: añade ?require_ssl=true a la URL.".to_string(),
+            Engine::Postgres => "LOORS_DB_REQUIRE_TLS: add ?sslmode=require to the URL.".to_string(),
+            Engine::Oracle => "LOORS_DB_REQUIRE_TLS: add ?tls=true to the URL (use the TCPS port).".to_string(),
+            Engine::Mssql => "LOORS_DB_REQUIRE_TLS: remove encrypt=off from the URL.".to_string(),
+            _ => "LOORS_DB_REQUIRE_TLS: add ?require_ssl=true to the URL.".to_string(),
         })
     }
 }
@@ -139,7 +139,7 @@ pub fn validate_connection(engine: Engine, raw_url: &str) -> Result<Url, String>
 pub fn strip_statement(sql: &str) -> Result<String, String> {
     let s = sql.trim().trim_end_matches(';').trim_end();
     if s.is_empty() {
-        return Err("La consulta SQL está vacía.".into());
+        return Err("The SQL query is empty.".into());
     }
     Ok(s.to_string())
 }
