@@ -1047,7 +1047,45 @@ enum NodeStepOutcome {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Runs one node, unless a test or rehearsal policy (see `engine::effects`) answers for it.
+#[allow(clippy::too_many_arguments)]
 async fn run_node(
+    run_id: &str,
+    node: &GraphNode,
+    graph: &WorkflowGraph,
+    node_map: &HashMap<String, &GraphNode>,
+    backend: &RuntimeBackendKind,
+    llama: &LlamaCppManager,
+    gate_slot: &GateSlot,
+    depth: u8,
+    ctx: &mut ExecutionContext,
+    cancel: &Arc<AtomicBool>,
+    emit: &EventEmitter,
+) -> NodeStepOutcome {
+    match super::effects::before(node, ctx) {
+        Some(super::effects::Intercept::Port(port)) => {
+            emit(EngineEvent::NodeLog {
+                run_id: run_id.to_string(),
+                node_id: node.id.clone(),
+                node_title: node.data.title.clone(),
+                iteration: ctx.iteration,
+                stream: LogStreamKind::System,
+                text: format!("[test] '{}' answered by a fixture ({port}).", node.data.title),
+            });
+            return NodeStepOutcome::Continue(port);
+        }
+        Some(super::effects::Intercept::Fail(reason)) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, reason),
+        None => {}
+    }
+    let outcome = run_node_live(run_id, node, graph, node_map, backend, llama, gate_slot, depth, ctx, cancel, emit).await;
+    if let NodeStepOutcome::Continue(port) = &outcome {
+        super::effects::after(node, ctx, Some(port));
+    }
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_node_live(
     run_id: &str,
     node: &GraphNode,
     graph: &WorkflowGraph,

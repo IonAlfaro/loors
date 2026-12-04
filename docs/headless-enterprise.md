@@ -614,3 +614,32 @@ For scans and layouts that text extraction loses, `read_document` can render a P
 The node's output is a **JSON list of image paths** relative to the project folder, in page order. Typical use: `read_document` (render) → `for_each` over `{{node:<id>}}` → a model node with `imagePath` set to `{{item}}` and a prompt that asks for the structured fields → `json_validator` with `rules`. A model node takes one image, so each page is one call.
 
 Rendering runs `pdftoppm` (Poppler) as an external program: install `poppler-utils` (it is in the container image), or set `LOORS_PDFTOPPM` to its path. It is only executed, never linked, which keeps the project's licence rule. The PDF must be a file under 100 MiB and the render stops after 3 minutes. A missing renderer gives an error that says how to install it.
+
+## Testing workflows: `loors-cli test` and `dry-run`
+
+```powershell
+loors-cli test invoices.suite.json --junit report.xml
+loors-cli dry-run invoices.loors.json -p "invoice 42"
+```
+
+`test` runs every case of a suite with **nothing real executed**: the nodes that reach outside the run (model calls, shell and custom commands, git, e-mail, notifications, databases, HTTP requests, document writers and Human Gates) are answered by *fixtures*. A case costs nothing, gives the same answer every time, and fails with a message if a node has no fixture, instead of running it for real. The exit code is 1 when any case fails and `--junit` writes a JUnit file for CI (`--only <text>` keeps the cases whose name contains it).
+
+```json
+{ "name": "Invoices", "workflow": "invoices.loors.json",
+  "cases": [{
+    "name": "a bad IBAN goes to a person",
+    "prompt": "invoice 42",
+    "mocks": { "extract": {"output": "{\"iban\":\"x\"}"}, "ask": {"approved": false, "feedback": "wrong"} },
+    "expect": { "outcome": "completed", "visited": ["validate", "ask"], "notVisited": ["write_erp"],
+                "effects": { "notCalled": ["write_erp"] },
+                "nodes": { "validate": { "contains": "iban" } },
+                "output": { "contains": "finished" }, "maxIterations": 5 } }] }
+```
+
+Paths are relative to the suite file; nodes are named by id or title. **Fixtures** (`mocks`, a node name → object, or a list used one per call with the last one repeating): `output` (text or JSON), `port` (the exit taken; defaults to the node's success port), and per kind `exit_code`/`stderr` (shell), `status` (HTTP), `rows` (database), `approved`/`feedback`/`data` (gate), `passed` (judge), `route` (dispatcher). Expectations: `outcome` (default `completed`), `visited` / `notVisited`, `effects.called` / `effects.notCalled` (nodes that would have touched the outside), `output` (the run's final summary) and `nodes` (a node's last output), each with `contains`, `notContains`, `equals` or `matches` (regex), and `maxIterations`. Pure nodes (conditions, validators, transforms, loops, `for_each`) run for real, so the workflow's logic is what is being tested.
+
+**Cassettes.** A case with `"mode": "record"` and a `cassette` path runs live (real model, real effects: use it on a safe setup) and saves what every such node produced; cases with a `cassette` and the default `mock` mode replay it, with the case's own `mocks` taking precedence. This keeps model-dependent logic testable without cost or randomness.
+
+**Dry run.** `dry-run` walks the workflow with those nodes answering empty results and prints each call it *would* make (address, query, command...) with the variables filled in, so a new workflow can be read before it is let loose. The case mode `dryrun` does the same inside a suite.
+
+Not covered: nodes inside sub-workflows or parallel branches run on other tasks and are not intercepted (test the sub-workflow on its own); `memory_file`, `knowledge_rag` and `read_document` run for real, so give them a throw-away workspace (`workspace` in the suite); there is no `eval` yet (model matrix, repetitions, judge-based assertions, cost and latency report).

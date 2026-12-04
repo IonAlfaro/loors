@@ -970,6 +970,76 @@ pub fn flush_run_history() {
     }
 }
 
+/// `loors-cli test`: runs every case of a suite with effects answered by fixtures and prints the
+/// verdicts. Returns 0 when all pass, 1 otherwise. `only` keeps the cases whose name contains it.
+pub async fn run_test_suite(suite_path: &str, junit_path: Option<&str>, only: Option<&str>) -> i32 {
+    use crate::engine::suite;
+    let path = std::path::Path::new(suite_path);
+    let parsed = std::fs::read_to_string(path).map_err(|e| format!("cannot read {suite_path}: {e}")).and_then(|raw| suite::parse_suite(&raw));
+    let parsed = match parsed {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return 1;
+        }
+    };
+    let base = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    let load = |reference: &str| load_workflow_graph(reference);
+    let prepare = |graph: &mut WorkflowGraph, workspace: Option<&str>, prompt: Option<&str>| {
+        apply_workflow_overrides(graph, workspace, prompt, None, None, None);
+    };
+    let mut results = Vec::new();
+    for case in parsed.cases.iter().filter(|c| only.map_or(true, |o| c.name.contains(o))) {
+        let result = suite::run_case(&parsed, case, &base, &load, &prepare).await;
+        if result.failures.is_empty() {
+            println!("PASS  {} ({} ms)", result.name, result.millis);
+        } else {
+            println!("FAIL  {} ({} ms)", result.name, result.millis);
+            for failure in &result.failures {
+                println!("      - {failure}");
+            }
+        }
+        results.push(result);
+    }
+    if results.is_empty() {
+        eprintln!("error: no case matches the filter");
+        return 1;
+    }
+    let failed = results.iter().filter(|r| !r.failures.is_empty()).count();
+    println!("{} case(s), {} passed, {failed} failed", results.len(), results.len() - failed);
+    if let Some(out) = junit_path {
+        let name = if parsed.name.is_empty() { suite_path } else { parsed.name.as_str() };
+        if let Err(err) = std::fs::write(out, suite::junit(name, &results)) {
+            eprintln!("error: cannot write {out}: {err}");
+            return 1;
+        }
+    }
+    i32::from(failed > 0)
+}
+
+/// `loors-cli dry-run`: walks a workflow with nothing executed (every effectful node answers with
+/// an empty result or the given mocks) and prints what it would have done.
+pub async fn run_dry_run(workflow_ref: &str, prompt: Option<&str>, workspace: Option<&str>) -> i32 {
+    use crate::engine::{effects, suite};
+    let mut graph = match load_workflow_graph(workflow_ref) {
+        Ok(g) => g,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return 1;
+        }
+    };
+    apply_workflow_overrides(&mut graph, workspace, prompt, None, None, None);
+    if let Err(err) = validate_workflow_graph(&graph) {
+        eprintln!("error: {err}");
+        return 1;
+    }
+    let policy = effects::EffectPolicy::new(effects::Mode::DryRun, &serde_json::Map::new());
+    let seen = suite::observe(graph, &policy, std::time::Duration::from_secs(60)).await;
+    println!("{}", suite::describe_calls(&seen.calls));
+    println!("-- dry run: {} call(s) rehearsed, nothing was executed; ended: {}", seen.calls.len(), seen.summary);
+    0
+}
+
 pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
     let mut graph = match load_workflow_graph(&opts.workflow_ref) {
         Ok(g) => g,
