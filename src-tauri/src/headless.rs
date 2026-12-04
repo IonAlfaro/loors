@@ -1880,7 +1880,7 @@ impl RpcAccess {
         if matches!(cmd, "ping_engine" | "get_app_version" | "detect_hardware" |
             "get_runtime_status" | "scan_local_models" | "get_engine_busy_state" |
             "list_saved_workflows" | "list_agent_sessions" | "get_trigger_status" |
-            "get_update_repo" | "list_custom_nodes" | "get_shell_isolation") { return true; }
+            "get_update_repo" | "list_custom_nodes" | "get_shell_isolation" | "whoami") { return true; }
         // Approvers (and anything above them) may review and decide pending Human Gates,
         // and read the run history (it holds node outputs, so read-only metrics tokens cannot).
         if self.rank() >= Self::Approver.rank()
@@ -2074,6 +2074,8 @@ pub async fn dispatch_rpc_as(
     match cmd {
         "ping_engine" => Ok(json!("loors-core ready (headless)")),
         "get_app_version" => Ok(json!(env!("CARGO_PKG_VERSION"))),
+        // The role this token really has (after the server ceiling): the panel picks its layout from it.
+        "whoami" => Ok(json!({"role": access.cap(state.rpc_access).as_str()})),
         "detect_hardware" => {
             let profile = tokio::task::spawn_blocking(detect_hardware_profile).await
                 .map_err(|e| format!("Hardware probe failed: {e}"))?;
@@ -4093,6 +4095,7 @@ mod tests {
         // Lower roles cannot launch; higher ones keep what they had.
         assert!(!RpcAccess::Approver.allows("launch_published_workflow"));
         assert!(!RpcAccess::ReadOnly.allows("list_published_workflows"));
+        assert!(RpcAccess::ReadOnly.allows("whoami") && RpcAccess::Operator.allows("whoami"), "every role may ask who it is");
         assert!(RpcAccess::Execute.allows("launch_published_workflow") && RpcAccess::Full.allows("launch_published_workflow"));
         assert_eq!(RpcAccess::Full.cap(RpcAccess::Operator), RpcAccess::Operator);
         assert_eq!(RpcAccess::Execute.cap(RpcAccess::Approver), RpcAccess::Approver);

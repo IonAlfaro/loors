@@ -548,6 +548,8 @@ A builder publishes a workflow on its entry node (**Publish for operators** in t
 
 The `operator` role (see the roles table) may call `list_published_workflows` and `launch_published_workflow` (`name`, `inputs`) and nothing else that starts work. The server checks `inputs` against the schema, then writes them into the entry node's text (`prompt`, or `payloadTemplate` on a trigger): `{{input.name}}` is replaced where it appears, and otherwise an `Inputs:` list is appended. `{{` inside a value is broken up so typed text can never act as one of the run's own variables. Every launch gets its own tab, so launches never cancel each other, and the run is recorded as started by the caller (this is who the four-eyes rule excludes). A workflow that is missing and one that is not published answer the same way.
 
+In the web panel, tokens with the `readonly`, `approver` or `operator` role see only the Inbox (a full page with a **Sign out** button); the Studio is shown to `execute` and `full`. The panel asks the server which role the token has with the `whoami` RPC, which every role may call.
+
 What the published workflow can do (shell, HTTP, e-mail...) is what its builder gave it; publish only what an operator should be able to trigger. **Change:** `operator` used to be an alias of `execute`; it is now its own role, so tokens that relied on the alias should say `execute`.
 
 ## Result files of a run
