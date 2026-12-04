@@ -248,7 +248,7 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
                   className="palette-dot"
                   style={{ background: def.accent || "#f472b6" }}
                 />
-                <span className="palette-name" style={{ flex: 1 }}>
+                <span className="palette-name u-flex-1">
                   {def.label}
                 </span>
                 <button

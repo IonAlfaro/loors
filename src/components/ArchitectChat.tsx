@@ -1084,7 +1084,7 @@ ${reference}`;
                 style={{ maxWidth: 175 }}
               >
                 {activeModelPath.startsWith("cloud::") && (
-                  <Cloud size={12} style={{ color: "var(--info)", flexShrink: 0 }} />
+                  <Cloud size={12} className="u-info u-shrink-0" />
                 )}
                 <span className="truncate-text">
                   {activeModelPath
@@ -1093,7 +1093,7 @@ ${reference}`;
                       : (activeModelPath.split(/[\\/]/).pop() ?? activeModelPath).replace(/\.gguf$/i, "")
                     : t("agent.chooseModel")}
                 </span>
-                <ChevronUp size={12} style={{ color: "var(--subtle)", flexShrink: 0 }} />
+                <ChevronUp size={12} className="u-subtle u-shrink-0" />
               </button>
 
               {modelMenuOpen && (
@@ -1125,7 +1125,7 @@ ${reference}`;
                               <div className="effort-pop-item-text">
                                 <span className="effort-pop-item-label truncate-text">{mid}</span>
                               </div>
-                              {active && <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />}
+                              {active && <Check size={12} className="u-accent-fg u-shrink-0" />}
                             </button>
                           );
                         })}
@@ -1157,7 +1157,7 @@ ${reference}`;
                                 {(m.size_mb / 1024).toFixed(1)} GB
                               </span>
                             </div>
-                            {active && <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />}
+                            {active && <Check size={12} className="u-accent-fg u-shrink-0" />}
                           </button>
                         );
                       })}
@@ -1185,7 +1185,7 @@ ${reference}`;
                     }}
                   >
                     <div className="effort-pop-item-text">
-                      <span className="effort-pop-item-label" style={{ color: "var(--info)" }}>
+                      <span className="effort-pop-item-label u-info">
                         {L("Set up models or APIs…", "Configurar modelos o APIs…")}
                       </span>
                     </div>

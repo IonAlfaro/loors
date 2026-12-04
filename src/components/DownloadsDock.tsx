@@ -104,7 +104,7 @@ export function DownloadsDock({ onNotice }: DownloadsDockProps) {
         <div className="downloads-drawer" role="region" aria-label="Model downloads">
           <div className="downloads-drawer-head">
             <div className="downloads-drawer-title">
-              <Download size={14} style={{ color: "var(--info)" }} />
+              <Download size={14} className="u-info" />
               <span>
                 {locale === "es" ? "Descargas de modelos" : "Model Downloads"}
               </span>
@@ -313,7 +313,7 @@ export function DownloadsDock({ onNotice }: DownloadsDockProps) {
           {activeItems.length > 0 ? (
             <Download size={14} className="dl-pulse-icon" />
           ) : (
-            <Check size={14} style={{ color: "var(--success)" }} />
+            <Check size={14} className="u-success" />
           )}
         </span>
         <span className="downloads-pill-text tabular-nums">

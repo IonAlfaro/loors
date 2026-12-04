@@ -10664,7 +10664,8 @@ dialog.loors-dialog::backdrop {
 
 .agent-feed-scroll.is-empty .agent-feed-inner {
   width: 100%;
-  margin-block-start: auto;
+  margin-block: auto;
+  padding-bottom: clamp(0px, 6vh, 56px);
 }
 
 .agent-workspace-root .agent-zero-minimal {
@@ -10978,7 +10979,8 @@ button.log-node-link {
 .settings-toggle-row strong { color: var(--text); font-size: var(--fs-md); }
 .settings-toggle-row small { color: var(--muted); font-size: var(--fs-sm); line-height: 1.45; }
 .settings-toggle-row input { flex-shrink: 0; width: 17px; height: 17px; accent-color: var(--studio-accent); }
-.settings-shortcuts summary {
+/* Shared disclosure chevron (replaces the native triangle) */
+:is(.settings-shortcuts, .runtime-advanced, .mcp-form-advanced, .inspector-disclosure) > summary {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -10989,8 +10991,8 @@ button.log-node-link {
   border-radius: var(--r-xs);
   transition: color 0.14s ease;
 }
-.settings-shortcuts summary::-webkit-details-marker { display: none; }
-.settings-shortcuts summary::before {
+:is(.settings-shortcuts, .runtime-advanced, .mcp-form-advanced, .inspector-disclosure) > summary::-webkit-details-marker { display: none; }
+:is(.settings-shortcuts, .runtime-advanced, .mcp-form-advanced, .inspector-disclosure) > summary::before {
   content: "";
   width: 6px;
   height: 6px;
@@ -10999,8 +11001,8 @@ button.log-node-link {
   transform: rotate(-45deg);
   transition: transform 0.15s ease;
 }
-.settings-shortcuts[open] > summary::before { transform: rotate(45deg); }
-.settings-shortcuts summary:hover { color: var(--text); }
+:is(.settings-shortcuts, .runtime-advanced, .mcp-form-advanced, .inspector-disclosure)[open] > summary::before { transform: rotate(45deg); }
+:is(.settings-shortcuts, .runtime-advanced, .mcp-form-advanced, .inspector-disclosure) > summary:hover { color: var(--text); }
 .settings-shortcuts .settings-shortcuts-list { margin-top: 8px; }
 
 .settings-nav-label { flex: 1; text-align: left; }
@@ -13882,3 +13884,31 @@ button.log-node-link {
     scroll-behavior: auto !important;
   }
 }
+
+/* Console bar: tabs scroll instead of colliding with the action buttons */
+.console-left { flex: 1 1 auto; overflow: hidden; }
+.console-right { flex: 0 0 auto; }
+.console-tabs { min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.console-tabs::-webkit-scrollbar { display: none; }
+.console-tab { flex-shrink: 0; }
+.console-status { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+@media (max-width: 900px) {
+  .console-sep, .console-status-text { display: none; }
+}
+
+/* Utility classes (replace repeated static inline styles). !important keeps
+   them equivalent to the inline styles they replace. */
+.u-accent-fg { color: var(--accent-fg) !important; }
+.u-muted { color: var(--muted) !important; }
+.u-subtle { color: var(--subtle) !important; }
+.u-warning { color: var(--warning) !important; }
+.u-success { color: var(--success) !important; }
+.u-info { color: var(--info) !important; }
+.u-danger { color: var(--danger) !important; }
+.u-shrink-0 { flex-shrink: 0 !important; }
+.u-flex-1 { flex: 1 !important; }
+.u-min-0 { min-width: 0 !important; }
+.u-grid-2 { display: grid !important; grid-template-columns: 1fr 1fr !important; gap: 8px !important; }
+.u-row-6 { display: flex !important; gap: 6px !important; }
+.u-items-center { align-items: center !important; }

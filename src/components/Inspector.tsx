@@ -304,10 +304,10 @@ function WorkspaceField({
   return (
     <label className="field">
       <span>{label}</span>
-      <div style={{ display: "flex", gap: 6 }}>
+      <div className="u-row-6">
         <input
           type="text"
-          style={{ flex: 1, minWidth: 0 }}
+          className="u-flex-1 u-min-0"
           placeholder={placeholder}
           value={value}
           onChange={(e) => onChange(e.target.value)}
@@ -499,7 +499,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
     const current = String(target.data.config.modelPath ?? "");
     return (
       <select
-        style={{ flex: 1, minWidth: 0 }}
+        className="u-flex-1 u-min-0"
         aria-label={ariaLabel}
         value={current === NODE_BLUEPRINTS.local_model.defaultConfig.modelPath ? "" : current}
         onChange={(e) => {
@@ -658,7 +658,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                       <ChevronRight size={14} />
                     </button>
                   ) : modelNode ? (
-                    <div style={{ display: "flex", gap: 6 }}>{renderModelSelect(modelNode, L("Model", "Modelo"))}</div>
+                    <div className="u-row-6">{renderModelSelect(modelNode, L("Model", "Modelo"))}</div>
                   ) : null}
                 </div>
               </div>
@@ -1012,7 +1012,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
             )}
             <details className="inspector-disclosure">
               <summary>{L("Run limits", "Límites de ejecución")}</summary>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <div className="u-grid-2">
                 <label className="field">
                   <span>{locale === "es" ? "Límite llamadas LLM (0 = ∞)" : "Max LLM calls (0 = ∞)"}</span>
                   <input
@@ -1294,7 +1294,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                         />
                         {fieldWarning("imapPassword", "Enter the IMAP password or ${ENV_VAR}.")}
                       </label>
-                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                      <div className="u-grid-2">
                         <label className="field">
                           <span>{L("Mailbox", "Carpeta")}</span>
                           <input
@@ -1487,7 +1487,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 <span>{L("Model for this harness", "Modelo de este arnés")}</span>
                 <span className="runtime-mini-tag">{runtimeLabel}</span>
               </div>
-              <div style={{ display: "flex", gap: 6 }}>
+              <div className="u-row-6">
                 {renderModelSelect(node)}
                 <button
                   type="button"
@@ -1810,12 +1810,12 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
             </label>
             <label className="field">
               <span>{L("Max tool steps per iteration (0 = Auto)", "Max tool steps por iteración (0 = Auto, el LLM decide)")}</span>
-              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <div className="u-row-6 u-items-center">
                 <input
                   type="number"
                   min="0"
                   max="200"
-                  style={{ flex: 1 }}
+                  className="u-flex-1"
                   value={Number(cfg.maxSteps ?? 0)}
                   onChange={(e) =>
                     updateNodeConfig(node.id, {
@@ -1958,12 +1958,12 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   ? "Máximo de iteraciones (0 = Continuo / Sin límite)"
                   : "Max iterations (0 = Continuous / Unlimited)"}
               </span>
-              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <div className="u-row-6 u-items-center">
                 <input
                   type="number"
                   min="0"
                   max="10000"
-                  style={{ flex: 1 }}
+                  className="u-flex-1"
                   value={Number(cfg.maxIterations ?? 0)}
                   onChange={(e) =>
                     updateNodeConfig(node.id, {
@@ -2388,7 +2388,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
               />
             </label>
             <div style={{ display: "flex", gap: 8 }}>
-              <label className="field" style={{ flex: 1 }}>
+              <label className="field u-flex-1">
                 <span>{L("Top-K chunks", "Top-K fragmentos")}</span>
                 <input
                   type="number"
@@ -2400,7 +2400,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   }
                 />
               </label>
-              <label className="field" style={{ flex: 1 }}>
+              <label className="field u-flex-1">
                 <span>{L("Budget (chars)", "Presupuesto (chars)")}</span>
                 <input
                   type="number"
@@ -2732,7 +2732,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                       />
                     </label>
                   </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                  <div className="u-grid-2">
                     <label className="field">
                       <span>{L("IMAP User", "Usuario IMAP")}</span>
                       <input
@@ -2845,7 +2845,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                       <option value="none">{L("Plain (localhost only)", "Sin TLS (solo localhost)")}</option>
                     </select>
                   </label>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                  <div className="u-grid-2">
                     <label className="field">
                       <span>{L("SMTP User", "Usuario SMTP")}</span>
                       <input
@@ -2869,7 +2869,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
               )}
 
               {action === "draft" && (
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <div className="u-grid-2">
                   <label className="field">
                     <span>{L("IMAP Drafts Folder", "Carpeta Drafts IMAP")}</span>
                     <input
@@ -2893,7 +2893,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
 
               {(action === "send" || action === "draft") && (
                 <>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                  <div className="u-grid-2">
                     <label className="field">
                       <span>{L("From", "Remitente (From)")}</span>
                       <input
@@ -2914,7 +2914,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                       {fieldWarning("emailTo", "Enter at least one recipient.")}
                     </label>
                   </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                  <div className="u-grid-2">
                     <label className="field">
                       <span>{L("Subject", "Asunto")}</span>
                       <input
@@ -3771,7 +3771,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 }
               />
             </label>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+            <div className="u-grid-2">
               <label className="field">
                 <span>{locale === "es" ? "Modo de división" : "Split mode"}</span>
                 <select
@@ -3816,7 +3816,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
             {readsDocument && (
               <>
                 <VarInserter onInsert={(path) => updateNodeConfig(node.id, { path })} />
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <div className="u-grid-2">
                   <label className="field">
                     <span>{L("Start page (0 = all)", "Página inicial (0 = todas)")}</span>
                     <input
