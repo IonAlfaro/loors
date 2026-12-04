@@ -472,6 +472,14 @@ impl HeadlessState {
                     gates.insert(request_id.to_string(), entry);
                 }
             }
+            Some("human_gate_sla") => {
+                let (Some(request_id), Some(stage)) = (event.get("request_id").and_then(Value::as_str), event.get("stage")) else {
+                    return;
+                };
+                if let Some(entry) = gates.get_mut(request_id).and_then(Value::as_object_mut) {
+                    entry.insert("sla_stage".to_string(), stage.clone());
+                }
+            }
             Some("human_gate_resolved") => {
                 if let Some(request_id) = event.get("request_id").and_then(Value::as_str) {
                     gates.remove(request_id);
@@ -514,6 +522,9 @@ impl HeadlessState {
                     "form_schema": gate.form_schema,
                     "form_initial": gate.form_initial,
                     "four_eyes": gate.four_eyes,
+                    "reminded_ms": gate.reminded_ms,
+                    "escalated_ms": gate.escalated_ms,
+                    "sla_stage": if gate.escalated_ms.is_some() { json!("escalated") } else if gate.reminded_ms.is_some() { json!("reminder") } else { Value::Null },
                     "stored": true,
                 }));
             }
@@ -3819,6 +3830,7 @@ mod tests {
                 form_schema: None,
                 form_initial: None,
                 four_eyes: false,
+                deadline_ms: None,
             })
             .unwrap();
         let state = HeadlessState::new_local();

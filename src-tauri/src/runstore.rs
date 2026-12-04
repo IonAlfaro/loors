@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 
 use crate::engine::types::{EngineEvent, RunCheckpoint};
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 /// A run is not resumed automatically more often than this (guards against a run that crashes the process).
 pub const MAX_RESUME_ATTEMPTS: u32 = 3;
 /// A checkpoint larger than this is skipped (the run keeps going, it just cannot resume from it).
@@ -142,6 +142,9 @@ pub struct GateRow {
     pub form_data: Option<Value>,
     /// The person who started the run may not decide this gate.
     pub four_eyes: bool,
+    /// When the SLA reminder / escalation went out (each at most once, even across restarts).
+    pub reminded_ms: Option<u64>,
+    pub escalated_ms: Option<u64>,
 }
 
 /// What the engine knows when a gate node starts waiting.
@@ -160,6 +163,8 @@ pub struct NewGate {
     pub form_schema: Option<Value>,
     pub form_initial: Option<Value>,
     pub four_eyes: bool,
+    /// Absolute expiry computed by the caller (for example in working time); replaces `timeout_ms`.
+    pub deadline_ms: Option<u64>,
 }
 
 /// One event received by a trigger service (webhook call, schedule tick, chat message, email),
@@ -379,6 +384,11 @@ pub fn run_started_by(run_id: &str, started_by: &str) {
     });
 }
 
+/// See [`RunStore::mark_gate_sla`]. Without a history every caller counts as the first.
+pub fn gate_sla_mark(request_id: &str, stage: &str) -> bool {
+    with_current(|store| store.mark_gate_sla(request_id, stage).unwrap_or(true)).unwrap_or(true)
+}
+
 /// See [`RunStore::close_gate`].
 pub fn gate_close(request_id: &str, outcome: &str) {
     with_current(|store| {
@@ -570,7 +580,7 @@ impl RunStore {
             return Ok(existing);
         }
         let created = now_ms();
-        let deadline = gate.timeout_ms.map(|t| created.saturating_add(t));
+        let deadline = gate.deadline_ms.or_else(|| gate.timeout_ms.map(|t| created.saturating_add(t)));
         conn.execute(
             "INSERT INTO gates (request_id, run_id, node_id, node_title, iteration, message, preview, channels, created_ms, deadline_ms, status, form_schema, form_initial, four_eyes)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, ?12, ?13)",
@@ -610,6 +620,21 @@ impl RunStore {
                 params![request_id, approved as i64, feedback.map(clip), channel, decided_by, now_ms() as i64, data.map(Value::to_string)],
             )
             .map_err(db_err)?;
+        Ok(changed == 1)
+    }
+
+    /// Records that the SLA `stage` (`reminder` or `escalated`) went out. `Ok(true)` only for the
+    /// caller that set it, so two processes sharing the history do not both notify. An escalation
+    /// also counts as the reminder.
+    pub fn mark_gate_sla(&self, request_id: &str, stage: &str) -> Result<bool, String> {
+        let conn = open_rw(&self.path)?;
+        let now = now_ms() as i64;
+        let changed = match stage {
+            "reminder" => conn.execute("UPDATE gates SET reminded_ms = ?2 WHERE request_id = ?1 AND reminded_ms IS NULL AND status = 'pending'", params![request_id, now]),
+            "escalated" => conn.execute("UPDATE gates SET escalated_ms = ?2, reminded_ms = COALESCE(reminded_ms, ?2) WHERE request_id = ?1 AND escalated_ms IS NULL AND status = 'pending'", params![request_id, now]),
+            _ => return Err("Unknown SLA stage".into()),
+        }
+        .map_err(db_err)?;
         Ok(changed == 1)
     }
 
@@ -1258,7 +1283,7 @@ fn settle_trigger_event(conn: &Connection, run_id: &str, outcome: &str, summary:
     };
 }
 
-const GATE_SELECT: &str = "SELECT request_id, run_id, node_id, node_title, iteration, message, preview, channels, created_ms, deadline_ms, status, approved, feedback, channel, decided_by, decided_ms, outcome, form_schema, form_initial, form_data, four_eyes FROM gates";
+const GATE_SELECT: &str = "SELECT request_id, run_id, node_id, node_title, iteration, message, preview, channels, created_ms, deadline_ms, status, approved, feedback, channel, decided_by, decided_ms, outcome, form_schema, form_initial, form_data, four_eyes, reminded_ms, escalated_ms FROM gates";
 
 fn clip(text: &str) -> String {
     text.chars().take(MAX_FIELD_CHARS).collect()
@@ -1288,6 +1313,8 @@ fn gate_row(row: &rusqlite::Row) -> rusqlite::Result<GateRow> {
         form_initial: parse_json_column(row.get(18)?),
         form_data: parse_json_column(row.get(19)?),
         four_eyes: row.get::<_, i64>(20)? != 0,
+        reminded_ms: row.get::<_, Option<i64>>(21)?.map(|v| v as u64),
+        escalated_ms: row.get::<_, Option<i64>>(22)?.map(|v| v as u64),
     })
 }
 
@@ -1480,6 +1507,16 @@ fn migrate(conn: &Connection) -> Result<(), String> {
                  started_by TEXT NOT NULL
              );
              PRAGMA user_version = 7;
+             COMMIT;",
+        )
+        .map_err(db_err)?;
+    }
+    if version < 8 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE gates ADD COLUMN reminded_ms INTEGER;
+             ALTER TABLE gates ADD COLUMN escalated_ms INTEGER;
+             PRAGMA user_version = 8;
              COMMIT;",
         )
         .map_err(db_err)?;
@@ -1953,6 +1990,7 @@ mod tests {
             form_schema: None,
             form_initial: None,
             four_eyes: false,
+            deadline_ms: None,
         }
     }
 

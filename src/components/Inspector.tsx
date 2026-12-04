@@ -2239,6 +2239,67 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 }
               />
             </label>
+            <div className="u-grid-2">
+              <label className="field">
+                <span>{L("Remind after (minutes, 0 = never)", "Recordar tras (minutos, 0 = nunca)")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  step="any"
+                  value={Number(cfg.remindAfterMinutes ?? 0)}
+                  onChange={(e) => updateNodeConfig(node.id, { remindAfterMinutes: Math.max(0, Number(e.target.value)) })}
+                />
+              </label>
+              <label className="field">
+                <span>{L("Escalate after (minutes, 0 = never)", "Escalar tras (minutos, 0 = nunca)")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  step="any"
+                  value={Number(cfg.escalateAfterMinutes ?? 0)}
+                  onChange={(e) => updateNodeConfig(node.id, { escalateAfterMinutes: Math.max(0, Number(e.target.value)) })}
+                />
+              </label>
+            </div>
+            <label className="field">
+              <span>{L("Escalation e-mail recipients (comma-separated)", "Destinatarios del escalado por correo (separados por coma)")}</span>
+              <input
+                type="text"
+                placeholder="boss@company.com, deputy@company.com"
+                value={String(cfg.escalateEmailTo ?? "")}
+                onChange={(e) => updateNodeConfig(node.id, { escalateEmailTo: e.target.value })}
+              />
+            </label>
+            <label className="field">
+              <span>{L("Working hours for these times (optional, e.g. Mon-Fri 09:00-18:00)", "Horario laboral para estos plazos (opcional, ej. Mon-Fri 09:00-18:00)")}</span>
+              <input
+                type="text"
+                placeholder="Mon-Fri 09:00-18:00"
+                value={String(cfg.businessHours ?? "")}
+                onChange={(e) => updateNodeConfig(node.id, { businessHours: e.target.value })}
+              />
+            </label>
+            {String(cfg.businessHours ?? "").trim() !== "" && (
+              <div className="u-grid-2">
+                <label className="field">
+                  <span>{L("Time zone (IANA)", "Zona horaria (IANA)")}</span>
+                  <input
+                    type="text"
+                    placeholder="Europe/Madrid"
+                    value={String(cfg.timeZone ?? "")}
+                    onChange={(e) => updateNodeConfig(node.id, { timeZone: e.target.value })}
+                  />
+                </label>
+                <label className="field">
+                  <span>{L("Holidays (YYYY-MM-DD, comma-separated)", "Festivos (AAAA-MM-DD, separados por coma)")}</span>
+                  <input
+                    type="text"
+                    value={String(cfg.holidays ?? "")}
+                    onChange={(e) => updateNodeConfig(node.id, { holidays: e.target.value })}
+                  />
+                </label>
+              </div>
+            )}
             <label className="field">
               <span>{L("Form (JSON Schema, optional): the reviewer fills it in to approve", "Formulario (JSON Schema, opcional): el revisor lo rellena para aprobar")}</span>
               <textarea

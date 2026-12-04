@@ -116,6 +116,16 @@ pub enum EngineEvent {
         model_name: Option<String>,
         context_size: Option<u32>,
     },
+    /// A gate waited past its service level: a reminder went out, or it was escalated.
+    HumanGateSla {
+        request_id: String,
+        run_id: String,
+        node_id: String,
+        node_title: String,
+        /// `reminder` or `escalated`.
+        stage: String,
+        message: String,
+    },
     HumanGateWaiting {
         request_id: String,
         run_id: String,

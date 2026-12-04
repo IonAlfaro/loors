@@ -128,6 +128,15 @@ export type EngineEvent =
       four_eyes?: boolean;
     }
   | {
+      type: "human_gate_sla";
+      request_id: string;
+      run_id: string;
+      node_id: string;
+      node_title: string;
+      stage: "reminder" | "escalated";
+      message: string;
+    }
+  | {
       type: "swarm_agent_status";
       run_id: string;
       node_id: string;
@@ -167,6 +176,8 @@ export interface HumanGatePrompt {
   formSchema?: Record<string, unknown> | null;
   formInitial?: Record<string, unknown> | null;
   fourEyes?: boolean;
+  /** Set once the gate has waited past its service level. */
+  slaStage?: "reminder" | "escalated" | null;
 }
 
 export interface SwarmWorkerSpec {

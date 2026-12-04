@@ -490,3 +490,21 @@ What happens with the answer:
 
 A gate with a form is answered in the panel: Telegram and email replies carry no form data, so they are not used for it (a log line says so). Runs started by a trigger count as started by that service, so any person can decide them. In the single-user desktop app everything is started by the same person, so do not enable `fourEyes` there.
 
+## Human Gate service levels (SLA)
+
+A gate that waits too long can remind, escalate and finally expire. All three times are measured from the moment the gate was first opened, so they survive a restart: a notice that already went out is not repeated and one that became overdue while the server was down is sent when it comes back (an overdue escalation is sent instead of the reminder).
+
+| Key | Meaning |
+|---|---|
+| `remindAfterMinutes` | Reminder (0 or empty = none). Fractions are allowed |
+| `escalateAfterMinutes` | Escalation; must be later than the reminder |
+| `escalateEmailTo` | Comma-separated recipients of the escalation e-mail; empty = the gate's own recipients |
+| `timeoutMinutes` | Expiry (existing key) |
+| `businessHours` | Optional working hours, e.g. `Mon-Fri 09:00-18:00` (also `Mon,Wed-Fri 08:00-16:00`; Spanish day names work). When set, the three times above count working time only |
+| `timeZone` | IANA zone of the working hours (default: the server's) |
+| `holidays` / `holidaysFile` | `YYYY-MM-DD` list, and/or an iCalendar file whose all-day events are holidays |
+
+Each notice is recorded once in the run history (`reminded_ms`, `escalated_ms`; only the process that records it sends it), emitted as a `human_gate_sla` event, written to the gate audit log (`outcome` `reminder` / `escalated`) and, when the gate has e-mail recipients, e-mailed. `list_pending_gates` returns `sla_stage` so a panel can highlight escalated gates, and the gate dialog shows a banner. A gate with a form has no e-mail (see above), so there the event, the audit entry and the panel banner are the notices.
+
+Not covered: delegation and absences, a directory of substitutes (the escalation list is static configuration), and chat (Telegram/Slack) reminders.
+
