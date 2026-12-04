@@ -457,6 +457,12 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
       } catch {
         throw new Error(L("The Env JSON field is not valid JSON.", "El campo Env JSON no es un JSON válido."));
       }
+      let headersObj: Record<string, string> = {};
+      try {
+        headersObj = JSON.parse(String(cfg.headersJson ?? "{}"));
+      } catch {
+        throw new Error(L("The Headers JSON field is not valid JSON.", "El campo Headers JSON no es un JSON válido."));
+      }
       const args = String(cfg.args ?? "")
         .trim()
         .split(/\s+/)
@@ -473,6 +479,10 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
           args,
           env: envObj,
           allowedTools,
+          url: String(cfg.url ?? "").trim(),
+          connection: String(cfg.connection ?? "").trim(),
+          headers: headersObj,
+          allowPrivateNetwork: cfg.allowPrivateNetwork === true,
         },
         workspace: workspacePath,
       });
@@ -1713,6 +1723,43 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 }
               />
             </label>
+            <label className="field">
+              <span>{L("HTTP URL (Streamable HTTP; replaces the command)", "URL HTTP (Streamable HTTP; sustituye al comando)")}</span>
+              <input
+                type="text"
+                placeholder="https://mcp.company.internal/mcp"
+                value={String(cfg.url ?? "")}
+                onChange={(e) => updateNodeConfig(node.id, { url: e.target.value })}
+              />
+            </label>
+            {String(cfg.url ?? "").trim() !== "" && (
+              <>
+                <label className="field">
+                  <span>{L("OAuth connection (optional)", "Conexión OAuth (opcional)")}</span>
+                  <input
+                    type="text"
+                    value={String(cfg.connection ?? "")}
+                    onChange={(e) => updateNodeConfig(node.id, { connection: e.target.value })}
+                  />
+                </label>
+                <label className="field">
+                  <span>{L("Headers JSON (use ${VAR} for credentials)", "Headers JSON (usa ${VAR} para credenciales)")}</span>
+                  <textarea
+                    rows={3}
+                    value={String(cfg.headersJson ?? "{}")}
+                    onChange={(e) => updateNodeConfig(node.id, { headersJson: e.target.value })}
+                  />
+                </label>
+                <label className="field">
+                  <span>{L("This server is on a private network", "Este servidor está en una red privada")}</span>
+                  <input
+                    type="checkbox"
+                    checked={cfg.allowPrivateNetwork === true}
+                    onChange={(e) => updateNodeConfig(node.id, { allowPrivateNetwork: e.target.checked })}
+                  />
+                </label>
+              </>
+            )}
             <label className="field">
               <span>{L("Tool allowlist (optional, comma-separated)", "Allowlist de tools (opcional, separadas por coma)")}</span>
               <input
