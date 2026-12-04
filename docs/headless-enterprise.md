@@ -440,3 +440,7 @@ Security notes:
 - Refresh tokens are kept only in the operating system credential store (Windows and macOS). Where none exists they stay in memory and the connection must be authorized again after a restart.
 
 Not covered yet: the authorization-code + PKCE flow, a management UI, email (SMTP/IMAP XOAUTH2) and MCP over HTTP.
+
+## Deleted-session markers (Windows)
+
+Deleting a session leaves a small marker in the Windows Credential Manager so an old copy of that session cannot be restored. Markers expire after 7 days (`LOORS_DELETION_MARKER_DAYS`, minimum 1) because the Credential Manager has a limited quota and one entry per deleted session would eventually make saving sessions fail. Markers created by older versions start their 7 days the first time the session list is read.
