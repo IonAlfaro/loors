@@ -1508,7 +1508,7 @@ function LoorsStudioInner() {
                 className="model-vram-pill is-loading-model"
                 title={modelLoadProgress.message}
               >
-                <RefreshCw size={12} className="spin" style={{ color: "var(--info)", flexShrink: 0 }} />
+                <RefreshCw size={12} className="spin u-info u-shrink-0" />
                 <div className="topbar-load-col">
                   <div className="topbar-load-row">
                     <span className="model-vram-name truncate-text" style={{ maxWidth: 160 }}>
@@ -1665,11 +1665,11 @@ function LoorsStudioInner() {
         style={{
           display: appMode === "harness" ? "grid" : "none",
           gridTemplateColumns: [
-            paletteHidden ? null : `minmax(0, min(${harnessLeftWidth}px, 28vw))`,
+            paletteHidden ? null : `minmax(0, min(${harnessLeftWidth}px, 22vw))`,
             paletteHidden ? null : "4px",
             "minmax(0, 1fr)",
             rightPanelCollapsed ? null : "4px",
-            rightPanelCollapsed ? null : inspectorExpanded ? "min(680px, 62%)" : `minmax(0, min(${harnessRightWidth}px, 45vw))`,
+            rightPanelCollapsed ? null : inspectorExpanded ? "min(680px, 62%)" : `minmax(0, min(${harnessRightWidth}px, 34vw))`,
           ]
             .filter(Boolean)
             .join(" "),
@@ -1807,7 +1807,7 @@ function LoorsStudioInner() {
                 aria-label={locale === "es" ? "Guardar arnés" : "Save harness"}
                 onClick={() => void handleSaveWorkflow(false)}
               >
-                {justSaved ? <Check size={16} style={{ color: "var(--success)" }} /> : <Save size={16} />}
+                {justSaved ? <Check size={16} className="u-success" /> : <Save size={16} />}
                 {dirty && !justSaved && <span className="harness-save-dot" />}
               </button>
               <span className="header-sep" aria-hidden="true" />
@@ -2074,7 +2074,7 @@ function LoorsStudioInner() {
               className={`right-panel-tab ${rightPanelTab === "architect" ? "active" : ""}`}
               onClick={() => setRightPanelTab("architect")}
             >
-              <Sparkles size={14} style={{ color: "var(--accent-fg)" }} />
+              <Sparkles size={14} className="u-accent-fg" />
               <span>{t("canvas.architect")}</span>
             </button>
           </div>

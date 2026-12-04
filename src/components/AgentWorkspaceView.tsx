@@ -1741,9 +1741,9 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                       }}
                     >
                       {s.pinned ? (
-                        <Pin size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
+                        <Pin size={12} className="u-accent-fg u-shrink-0" />
                       ) : (
-                        <MessageSquare size={12} style={{ color: "var(--subtle)", flexShrink: 0 }} />
+                        <MessageSquare size={12} className="u-subtle u-shrink-0" />
                       )}
                       {isRenaming ? (
                         <input
@@ -1929,8 +1929,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                           <>
                             <button
                               type="button"
-                              className="icon-btn danger-hover"
-                              style={{ color: "var(--danger)" }}
+                              className="icon-btn danger-hover u-danger"
                               title={
                                 locale === "es"
                                   ? "Confirmar: quitar proyecto de la lista (no borra archivos en disco)"
@@ -2002,7 +2001,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                                 }}
                               >
                                 {s.pinned && (
-                                  <Pin size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
+                                  <Pin size={12} className="u-accent-fg u-shrink-0" />
                                 )}
                                 {isRenaming ? (
                                   <input
@@ -2265,7 +2264,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
               {permissionReq && (
                 <div className="permission-card">
                   <div className="permission-head">
-                    <Shield size={16} style={{ color: "var(--warning)" }} />
+                    <Shield size={16} className="u-warning" />
                     <span>
                       {locale === "es" ? "Permiso requerido:" : "Permission required:"} <strong>{permissionReq.toolName}</strong>
                     </span>
@@ -2302,7 +2301,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
               {gpuBusyPrompt && (
                 <div className="permission-card" style={{ borderColor: "color-mix(in srgb, var(--accent) 50%, transparent)" }}>
                   <div className="permission-head">
-                    <Zap size={16} style={{ color: "var(--accent-fg)" }} />
+                    <Zap size={16} className="u-accent-fg" />
                     <span>{locale === "es" ? "El arnés está usando llama-server (GPU) ahora mismo" : "A harness is using llama-server (GPU) right now"}</span>
                   </div>
                   <div className="permission-actions">
@@ -2429,7 +2428,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                     );
                   })}
                 </div>
-                <div style={{ display: "flex", gap: 6 }}>
+                <div className="u-row-6">
                   <input
                     type="text"
                     placeholder="Or type a custom answer..."
@@ -2502,7 +2501,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                     >
                       {copiedId === "artifact-copy" ? (
                         <>
-                          <Check size={12} style={{ color: "var(--success)" }} />
+                          <Check size={12} className="u-success" />
                           <span>{locale === "es" ? "Copiado" : "Copied"}</span>
                         </>
                       ) : (
@@ -2564,7 +2563,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                   <strong style={{ fontSize: 11.5, color: "var(--text-primary)" }}>
                     Tasks ({todoItems.filter((i) => i.status === "done").length}/{todoItems.length})
                   </strong>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <div className="u-row-6 u-items-center">
                     <button
                       type="button"
                       className="icon-btn"
@@ -2725,7 +2724,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                                 onClick={() => togglePinFile(rel)}
                               >
                                 <FileText size={12} />
-                                <span className="truncate-text" style={{ flex: 1 }}>
+                                <span className="truncate-text u-flex-1">
                                   {rel}
                                 </span>
                                 {pinned && <Check size={12} />}
@@ -2787,11 +2786,10 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                             {locale === "es" ? "Ajustes de inferencia" : "Inference settings"}
                           </button>
                         )}
-                        <div className="model-pop-footer" style={{ display: "flex", gap: 6 }}>
+                        <div className="model-pop-footer u-row-6">
                           <button
                             type="button"
-                            className="model-pop-hub-btn"
-                            style={{ flex: 1 }}
+                            className="model-pop-hub-btn u-flex-1"
                             onClick={() => {
                               setModelPickerOpen(false);
                               window.dispatchEvent(
@@ -2803,8 +2801,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                           </button>
                           <button
                             type="button"
-                            className="model-pop-hub-btn"
-                            style={{ flex: 1 }}
+                            className="model-pop-hub-btn u-flex-1"
                             onClick={() => {
                               setModelPickerOpen(false);
                               window.dispatchEvent(
@@ -3053,7 +3050,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                         </span>
                       </div>
                       {(!session.workspace || session.workspace === ".") && (
-                        <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
+                        <Check size={12} className="u-accent-fg u-shrink-0" />
                       )}
                     </button>
                     {projects.map((p) => {
@@ -3075,7 +3072,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                             <span className="effort-pop-item-label truncate-text">{name}</span>
                           </div>
                           {active && (
-                            <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />
+                            <Check size={12} className="u-accent-fg u-shrink-0" />
                           )}
                         </button>
                       );
@@ -3090,7 +3087,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                       }}
                     >
                       <div className="effort-pop-item-text">
-                        <span className="effort-pop-item-label" style={{ color: "var(--accent-fg)" }}>
+                        <span className="effort-pop-item-label u-accent-fg">
                           {locale === "es"
                             ? "+ Elegir otra carpeta…"
                             : "+ Choose another folder…"}

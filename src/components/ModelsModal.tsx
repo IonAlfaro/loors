@@ -805,7 +805,7 @@ export function ModelsModal({
         <div className="modal-header hub-header">
           <div className="hub-title-wrap">
             <div className="modal-title">
-              <Boxes size={18} style={{ color: "var(--accent-fg)" }} />
+              <Boxes size={18} className="u-accent-fg" />
               <span>{t("models.title")}</span>
             </div>
             {(gpuLabel || ramLabel) && (

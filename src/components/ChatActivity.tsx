@@ -658,7 +658,7 @@ export function ToolActivityRow({
                       color: "var(--text-secondary)",
                     }}
                   >
-                    {err && <div style={{ color: "var(--danger)" }}>{err}</div>}
+                    {err && <div className="u-danger">{err}</div>}
                     {url && (
                       <div className="truncate-text">
                         <strong style={{ color: "var(--text-primary)" }}>URL:</strong> {url}
@@ -786,7 +786,7 @@ function CodeBlock({ lang, code, highlighted }: { lang: string; code: string; hi
     <div className="md-code-wrap">
       <div className="md-code-head">
         <span className="md-code-lang">{lang || "code"}</span>
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <div className="u-row-6 u-items-center">
         <button type="button" className="md-code-copy" aria-pressed={wrap} onClick={() => setWrap((v) => !v)}>
           {locale === "es" ? "Ajustar líneas" : "Wrap lines"}
         </button>
@@ -992,7 +992,7 @@ export function ReasoningEffortSelect({
                   <span className="effort-pop-item-label">{opt.label}</span>
                   <span className="effort-pop-item-desc">{opt.desc}</span>
                 </div>
-                {active && <Check size={12} style={{ color: "var(--accent-fg)", flexShrink: 0 }} />}
+                {active && <Check size={12} className="u-accent-fg u-shrink-0" />}
               </button>
             );
           })}
