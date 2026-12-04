@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Inbox, Play, RefreshCw, ShieldAlert, X } from "lucide-react";
 import { ModalBackdrop } from "./ModalBackdrop";
 import { GateForm } from "./HumanGateModal";
-import { invoke } from "../lib/bridge";
+import { getServerToken, invoke } from "../lib/bridge";
 import { useI18n } from "../i18n";
 
 interface PendingGate {
@@ -125,6 +125,60 @@ function LaunchCard({ item, onLaunched }: { item: Published; onLaunched: () => v
   );
 }
 
+interface ArtifactFile {
+  name: string;
+  size: number;
+}
+
+/** Downloads through fetch so the access token travels in a header, never in the address. */
+async function download(runId: string, name: string) {
+  const headers: Record<string, string> = {};
+  const token = getServerToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const resp = await fetch(`/api/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(name)}`, { headers });
+  if (!resp.ok) throw new Error(`Download failed (${resp.status})`);
+  const url = URL.createObjectURL(await resp.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function RunFiles({ runId }: { runId: string }) {
+  const { locale } = useI18n();
+  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const [files, setFiles] = useState<ArtifactFile[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const toggle = async () => {
+    if (files) return setFiles(null);
+    try {
+      setFiles(await invoke<ArtifactFile[]>("list_run_artifacts", { runId }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  return (
+    <div className="inbox-files">
+      <button type="button" className="btn-secondary" onClick={() => void toggle()}>{L("Files", "Archivos")}</button>
+      {error && <span className="hw-error">{error}</span>}
+      {files && files.length === 0 && <small>{L("No files kept.", "Sin archivos.")}</small>}
+      {files?.map((f) => (
+        <button
+          type="button"
+          className="btn-secondary"
+          key={f.name}
+          onClick={() => void download(runId, f.name).catch((err) => setError(String(err.message ?? err)))}
+        >
+          {f.name} ({Math.max(1, Math.round(f.size / 1024))} KB)
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function OperatorInbox({ onClose }: { onClose: () => void }) {
   const { locale } = useI18n();
   const L = (en: string, es: string) => (locale === "es" ? es : en);
@@ -186,6 +240,7 @@ export function OperatorInbox({ onClose }: { onClose: () => void }) {
               <span>{run.workflowName}</span>
               <span>{run.status}</span>
               <span>{new Date(run.startedAtMs).toLocaleString()}</span>
+              {["completed", "failed", "exhausted", "cancelled"].includes(run.status) && <RunFiles runId={run.runId} />}
             </div>
           ))}
         </div>

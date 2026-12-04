@@ -13961,3 +13961,5 @@ button.log-node-link {
 .inbox-modal .inbox-actions { display: flex; gap: 8px; }
 .inbox-modal .inbox-run { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; padding: 4px 0; font-size: var(--fs-md); color: var(--muted); }
 .inbox-modal h4 { margin: 14px 0 6px; }
+.inbox-modal .inbox-run { flex-wrap: wrap; }
+.inbox-modal .inbox-files { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }

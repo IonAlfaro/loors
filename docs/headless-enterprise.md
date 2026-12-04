@@ -549,3 +549,14 @@ A builder publishes a workflow on its entry node (**Publish for operators** in t
 The `operator` role (see the roles table) may call `list_published_workflows` and `launch_published_workflow` (`name`, `inputs`) and nothing else that starts work. The server checks `inputs` against the schema, then writes them into the entry node's text (`prompt`, or `payloadTemplate` on a trigger): `{{input.name}}` is replaced where it appears, and otherwise an `Inputs:` list is appended. `{{` inside a value is broken up so typed text can never act as one of the run's own variables. Every launch gets its own tab, so launches never cancel each other, and the run is recorded as started by the caller (this is who the four-eyes rule excludes). A workflow that is missing and one that is not published answer the same way.
 
 What the published workflow can do (shell, HTTP, e-mail...) is what its builder gave it; publish only what an operator should be able to trigger. **Change:** `operator` used to be an alias of `execute`; it is now its own role, so tokens that relied on the alias should say `execute`.
+
+## Result files of a run
+
+A workflow can keep the files a run produces so people download them later, from the Inbox or the API. On the entry node set `artifacts` (**Files to keep from this run** in the Inspector): patterns relative to the project folder, comma or line separated, e.g. `report.pdf, out/*.csv`. A `*` or `?` works in the file name only; absolute paths, `..` and wildcards in folder names are ignored.
+
+When the run ends (whatever the outcome), the regular files that match and were created or changed since the run started are copied to `<data dir>/runs/<run id>/artifacts/`. Symbolic links are never followed, the folder must resolve inside the project folder, and the limits are 100 files, 32 MiB per file and 256 MiB per run (anything over is skipped).
+
+- `POST /api/rpc/list_run_artifacts` (`runId`) lists `{name, size}`; roles `approver` and above.
+- `GET /api/runs/<run id>/artifacts/<file name>` downloads one file (`Content-Disposition: attachment`, `nosniff`, a locked-down CSP), same roles, written to the audit log as `download_run_artifact`. The file name must match a kept file exactly; anything with a path in it is a 404.
+
+Not covered: runs resumed after a restart only see files changed since the process restarted, and files are kept as long as the data directory is (no automatic cleanup yet). The Inbox is a web-panel feature; the desktop app does not show it.

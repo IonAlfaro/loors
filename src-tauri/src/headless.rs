@@ -1814,7 +1814,7 @@ impl RpcAccess {
         // Approvers (and anything above them) may review and decide pending Human Gates,
         // and read the run history (it holds node outputs, so read-only metrics tokens cannot).
         if self.rank() >= Self::Approver.rank()
-            && matches!(cmd, "list_pending_gates" | "resolve_human_gate" | "list_runs" | "get_run" | "get_run_events" | "list_trigger_events" | "get_run_usage" | "get_usage_summary" | "list_budgets" | "list_connections")
+            && matches!(cmd, "list_pending_gates" | "resolve_human_gate" | "list_runs" | "get_run" | "get_run_events" | "list_trigger_events" | "get_run_usage" | "get_usage_summary" | "list_budgets" | "list_connections" | "list_run_artifacts")
         {
             return true;
         }
@@ -1877,6 +1877,50 @@ pub async fn dispatch_rpc(
 ) -> Result<Value, String> {
     let access = state.rpc_access;
     dispatch_rpc_as(state, access, cmd, args).await
+}
+
+fn percent_decode(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let (mut out, mut i) = (Vec::with_capacity(bytes.len()), 0);
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok().filter(|t| !t.chars().any(char::is_control))
+}
+
+/// `/api/runs/<run id>/artifacts/<file>` split into its run id and (decoded) file name.
+fn artifact_path(path: &str) -> Option<(String, String)> {
+    let rest = path.strip_prefix("/api/runs/")?;
+    let (run_id, file) = rest.split_once("/artifacts/")?;
+    Some((run_id.to_string(), percent_decode(file)?))
+}
+
+async fn artifact_download_reply(run_id: &str, name: &str) -> Reply {
+    let missing = || Reply::json(404, &json!({"ok": false, "error": "No such file"}));
+    let Some(path) = crate::engine::artifacts::open(&crate::engine::artifacts::base(), run_id, name) else { return missing() };
+    let Ok(bytes) = tokio::fs::read(&path).await else { return missing() };
+    // The name is the only thing taken from the user: keep it to safe characters in the header.
+    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') { c } else { '_' }).collect();
+    Reply {
+        status: 200,
+        headers: vec![
+            ("content-type".into(), "application/octet-stream".into()),
+            ("content-disposition".into(), format!("attachment; filename=\"{safe}\"")),
+            ("cache-control".into(), "no-store".into()),
+            ("x-content-type-options".into(), "nosniff".into()),
+            ("referrer-policy".into(), "no-referrer".into()),
+            ("content-security-policy".into(), "default-src 'none'; sandbox".into()),
+        ],
+        body: crate::gateway::ReplyBody::Full(bytes),
+        close: false,
+    }
 }
 
 fn html_reply(status: u16, html: String) -> Reply {
@@ -2188,6 +2232,10 @@ pub async fn dispatch_rpc_as(
             Ok(json!(capture_git_diff(&workspace).await))
         }
         "list_published_workflows" => Ok(json!(crate::operator::list_published())),
+        "list_run_artifacts" => {
+            let run_id = get_str(&args, &["runId", "run_id"]);
+            Ok(json!(crate::engine::artifacts::list(&crate::engine::artifacts::base(), &run_id)))
+        }
         "launch_published_workflow" => {
             let name = get_str(&args, &["name"]);
             let graph = crate::operator::launch_graph(&name, args.get("inputs").unwrap_or(&Value::Null))?;
@@ -3676,6 +3724,31 @@ async fn handle_request(
                 continue;
             }
 
+            // GET /api/runs/<run id>/artifacts/<file>: a file the run kept.
+            if let (true, Some((run_id, name))) = (req.method == "GET", artifact_path(&req.path)) {
+                let reply = if effective_role.allows("list_run_artifacts") {
+                    artifact_download_reply(&run_id, &name).await
+                } else {
+                    Reply::json(403, &json!({"ok": false, "error": "This role cannot download run files"}))
+                };
+                append_audit_event(&AuditRecord {
+                    principal: &client.principal,
+                    role: effective_role.as_str(),
+                    peer: &peer_str,
+                    method: &req.method,
+                    path: "/api/runs/<id>/artifacts/<file>",
+                    cmd: Some("download_run_artifact"),
+                    status: reply.status,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    ok: reply.status < 400,
+                });
+                *out = reply;
+                if !can_keep_alive {
+                    break;
+                }
+                continue;
+            }
+
             if req.method == "POST" && req.path == "/api/runs" {
                 if !effective_role.allows("start_workflow") {
                     append_audit_event(&AuditRecord {
@@ -3923,6 +3996,19 @@ mod tests {
         // A global ceiling of `approver` caps higher roles down to it.
         assert_eq!(RpcAccess::Full.cap(RpcAccess::Approver), RpcAccess::Approver);
         assert!(!RpcAccess::Full.cap(RpcAccess::Approver).allows("start_workflow"));
+    }
+
+    #[test]
+    fn artifact_urls_are_split_decoded_and_limited_to_readers_of_the_history() {
+        assert_eq!(artifact_path("/api/runs/run-1/artifacts/a%20b.csv"), Some(("run-1".into(), "a b.csv".into())));
+        assert_eq!(artifact_path("/api/runs/run-1/artifacts/..%2Fsecret"), Some(("run-1".into(), "../secret".into())));
+        assert_eq!(artifact_path("/api/runs/run-1/artifacts/bad%0Aname"), None);
+        assert_eq!(artifact_path("/api/runs/run-1/artifacts/%zz"), None);
+        assert_eq!(artifact_path("/api/runs/run-1"), None);
+        // The decoded traversal is still refused where the file is opened.
+        assert!(crate::engine::artifacts::open(&crate::engine::artifacts::base(), "run-1", "../secret").is_none());
+        assert!(RpcAccess::Approver.allows("list_run_artifacts") && RpcAccess::Operator.allows("list_run_artifacts"));
+        assert!(!RpcAccess::ReadOnly.allows("list_run_artifacts"));
     }
 
     #[test]
