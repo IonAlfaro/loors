@@ -112,6 +112,13 @@ pub fn mocks_from_cassette(cassette: &Value) -> Result<Map<String, Value>, Strin
     cassette.get("nodes").and_then(Value::as_object).cloned().ok_or_else(|| "A cassette needs a \"nodes\" object".to_string())
 }
 
+/// Local knowledge search reads files and runs normally; searching the company's service does not.
+fn is_effect(node: &GraphNode) -> bool {
+    let kind = node.data.kind.as_str();
+    KINDS.contains(&kind)
+        || (kind == "knowledge_rag" && node.data.config.get("mode").and_then(Value::as_str) == Some("external"))
+}
+
 fn current() -> Option<Arc<EffectPolicy>> {
     POLICY.try_with(Arc::clone).ok()
 }
@@ -176,6 +183,7 @@ fn apply(node: &GraphNode, ctx: &mut ExecutionContext, fixture: &Value) -> Strin
         }
         "email" => ctx.last_email_output = output,
         "llm_judge" => ctx.last_judge_reason = output,
+        "knowledge_rag" => ctx.last_rag_context = output,
         "llm_dispatcher" => {
             ctx.last_dispatch_route = port.clone();
             ctx.last_dispatch_reason = output;
@@ -196,7 +204,7 @@ fn apply(node: &GraphNode, ctx: &mut ExecutionContext, fixture: &Value) -> Strin
 pub fn before(node: &GraphNode, ctx: &mut ExecutionContext) -> Option<Intercept> {
     let policy = current()?;
     let kind = node.data.kind.as_str();
-    if policy.mode == Mode::Record || !KINDS.contains(&kind) {
+    if policy.mode == Mode::Record || !is_effect(node) {
         return None;
     }
     let fixture = policy.next_fixture(node);
@@ -219,7 +227,7 @@ pub fn before(node: &GraphNode, ctx: &mut ExecutionContext) -> Option<Intercept>
 pub fn after(node: &GraphNode, ctx: &ExecutionContext, port: Option<&str>) {
     let Some(policy) = current() else { return };
     let kind = node.data.kind.as_str();
-    let Some(port) = port.filter(|_| policy.mode == Mode::Record && KINDS.contains(&kind)) else { return };
+    let Some(port) = port.filter(|_| policy.mode == Mode::Record && is_effect(node)) else { return };
     let mut fixture = json!({ "output": ctx.node_outputs.get(&node.id).cloned().unwrap_or_default(), "port": port });
     match kind {
         "shell" => {
