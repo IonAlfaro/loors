@@ -151,6 +151,8 @@ When `--health-port` is set, the runner exposes:
 - `GET /health` (and `/api/health`) — JSON readiness report with active services, running count, and LLM usage totals.
 - `GET /metrics` (and `/api/metrics`) — Prometheus exposition format metrics.
 
+**Durable trigger queue and dead-letter queue.** Every event a service receives (webhook call, schedule tick, Telegram message, email) is stored in `loors.db` before it is dispatched, and the stored copy is kept until its run has finished. An event is `done`, `skipped` (the service was busy and its policy is `skip`), or goes to the **dead-letter queue** (`dead`) when its run fails or is exhausted and its attempts are used up. By default an event gets 1 attempt, so a failed run is never repeated on its own (a repeated run could repeat its side effects); set `maxAttempts` on the trigger node (or `LOORS_TRIGGER_MAX_ATTEMPTS`, `1..=10`) to retry automatically, with a delay of 30 s that doubles up to 15 min. After a restart, events that had not reached the engine go back to the queue, and events whose run was interrupted and could not be resumed (see `LOORS_RESUME_RUNS`) go to the dead-letter queue for a person to decide. A webhook call with an `Idempotency-Key` header that was already seen for that service answers `200 {"status":"duplicate"}` and does not run again. When the queue of a `queue` service is full the event stays stored and is run later, and the caller gets `202`. Stored payloads are released as soon as their event is `done`; the rest follow `LOORS_RUN_RETENTION_DAYS`. Manage them over RPC: `list_trigger_events` (`serviceId`, `status`, `limit`, `offset`; roles `approver` and above, since payloads can hold business data), and, with the `full` role, `retry_trigger_event` and `discard_trigger_event` (`eventId`). Webhook payloads are stored as part of the workflow graph, so keep secrets in `${ENV_VAR}` references.
+
 On `SIGINT` or `SIGTERM`, the runner stops accepting new triggers, drains active runs cleanly, and shuts down any local `llama-server` and browser processes.
 
 ### 5. Headless HTTP/SSE Server & Web Panel (`serve`)
@@ -352,6 +354,7 @@ WantedBy=multi-user.target
 | `LOORS_RUN_STORE` | Set `off` to disable the run history database |
 | `LOORS_RUN_RETENTION_DAYS` | Days to keep finished runs in the history (default `30`, `0` = forever) |
 | `LOORS_RESUME_RUNS` | Resume interrupted runs at startup: `safe` (default), `off`, `all` |
+| `LOORS_TRIGGER_MAX_ATTEMPTS` | Attempts per trigger event before it goes to the dead-letter queue (default `1`; the trigger node's `maxAttempts` wins) |
 | `LOORS_MODEL` | Default model path or `cloud::provider::model` URI for `loors-cli agent` |
 | `LOORS_SHELL_ISOLATION` | Override shell isolation backend (`linux-standard`, `linux`, `linux-cgroup`, `macos-standard`, `macos`, `host`) |
 | `LOORS_REQUIRE_ISOLATED_TOOLS` | Set `1` to enforce strict shell sandbox & audited workflow isolation policy |

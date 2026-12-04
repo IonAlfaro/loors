@@ -1767,7 +1767,7 @@ impl RpcAccess {
         // Approvers (and anything above them) may review and decide pending Human Gates,
         // and read the run history (it holds node outputs, so read-only metrics tokens cannot).
         if self.rank() >= Self::Approver.rank()
-            && matches!(cmd, "list_pending_gates" | "resolve_human_gate" | "list_runs" | "get_run" | "get_run_events")
+            && matches!(cmd, "list_pending_gates" | "resolve_human_gate" | "list_runs" | "get_run" | "get_run_events" | "list_trigger_events")
         {
             return true;
         }
@@ -1799,6 +1799,12 @@ fn resume_interrupted_runs(
         match report {
             ResumeReport::Started { run_id } => eprintln!("[resume] Run {run_id} resumed from its checkpoint"),
             ResumeReport::Skipped { run_id, reason } => eprintln!("[resume] Run {run_id} not resumed: {reason}"),
+        }
+    }
+    // Now that every run that could continue has, settle the trigger events left behind.
+    if let Some(Ok((requeued, dead))) = crate::runstore::with_current(|store| store.recover_trigger_events()) {
+        if requeued + dead > 0 {
+            eprintln!("[resume] Trigger events: {requeued} put back in the queue, {dead} sent to the dead-letter queue");
         }
     }
 }
@@ -2393,6 +2399,30 @@ pub async fn dispatch_rpc_as(
                     .map_err(|e| format!("Invalid shell isolation mode: {e}"))?;
             crate::tools::commands::save_shell_isolation(mode)?;
             Ok(json!(null))
+        }
+        "list_trigger_events" => {
+            let num = |key: &str, default: u64| args.get(key).and_then(Value::as_u64).unwrap_or(default) as usize;
+            let service = get_opt_str(&args, &["serviceId", "service_id"]);
+            let status = get_opt_str(&args, &["status"]);
+            let (limit, offset) = (num("limit", 50), num("offset", 0));
+            crate::runstore::with_current(|store| store.list_trigger_events(service.as_deref(), status.as_deref(), limit, offset))
+                .ok_or_else(|| "Run history is disabled (LOORS_RUN_STORE=off).".to_string())?
+                .map(|rows| json!(rows))
+        }
+        "retry_trigger_event" | "discard_trigger_event" => {
+            let id = get_str(&args, &["eventId", "event_id"]);
+            if id.is_empty() {
+                return Err(format!("{cmd} needs an eventId"));
+            }
+            let changed = crate::runstore::with_current(|store| {
+                if cmd == "retry_trigger_event" { store.retry_trigger_event(&id) } else { store.discard_trigger_event(&id) }
+            })
+            .ok_or_else(|| "Run history is disabled (LOORS_RUN_STORE=off).".to_string())??;
+            if changed {
+                Ok(json!({ "eventId": id }))
+            } else {
+                Err("The event does not exist or is not in a state that allows this.".into())
+            }
         }
         "resume_run" => {
             use crate::engine::resume::{resume_run, ResumePolicy, ResumeReport};
