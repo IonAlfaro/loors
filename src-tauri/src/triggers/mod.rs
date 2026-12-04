@@ -137,7 +137,7 @@ impl TriggerSpec {
         match self {
             Self::Webhook { host, port, .. } => format!("http://{host}:{port}/trigger"),
             Self::Interval { minutes, .. } => format!("every {minutes}m"),
-            Self::Cron { schedule, .. } => format!("cron '{}' (UTC)", schedule.expr()),
+            Self::Cron { schedule, .. } => format!("cron '{}' ({})", schedule.expr(), schedule.timezone_name()),
             Self::Telegram {
                 allowed_chat_ids, ..
             } => format!("telegram ({} chat(s))", allowed_chat_ids.len()),
@@ -375,7 +375,8 @@ pub fn parse_trigger_config(graph: &WorkflowGraph) -> Result<ParsedTriggerConfig
             if raw_expr.is_empty() {
                 return Err("Cron trigger requires a non-empty 'cronExpr' (e.g. '0 * * * *' or '@hourly')".into());
             }
-            let schedule = cron::CronSchedule::parse(&raw_expr)?;
+            let schedule = cron::CronSchedule::parse(&raw_expr)?
+                .with_timezone(&cfg_str(cfg, &["cronTimezone", "timezone"]))?;
             let run_on_start = cfg_bool(cfg, &["runOnStart"], false);
             TriggerSpec::Cron {
                 schedule,

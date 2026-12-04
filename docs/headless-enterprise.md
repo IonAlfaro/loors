@@ -118,7 +118,7 @@ Supported embedded trigger types:
 
 | Trigger type | Description |
 | :--- | :--- |
-| `cron` | Pure-Rust 5-field UTC cron expressions (`0 */2 * * *`) plus `@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly` |
+| `cron` | Pure-Rust 5-field cron expressions (`0 */2 * * *`) plus `@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`. Read in UTC unless `cronTimezone` names an IANA zone (`Europe/Madrid`); the time zone database is built in. A wall-clock time skipped by a clock change runs at the next valid time, and one that happens twice runs once |
 | `interval` | Fixed minute interval (`intervalMinutes`) |
 | `webhook` | Dedicated HTTP listener (`webhookHost`, `webhookPort`, Bearer `webhookToken` supporting `${ENV_VAR}`) |
 | `telegram` | Telegram Bot API long-polling (`botToken` supporting `${ENV_VAR}`, mandatory CSV `allowedChatId`, persisted offset checkpoint) |

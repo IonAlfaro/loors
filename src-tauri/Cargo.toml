@@ -57,6 +57,8 @@ rusqlite = { version = "0.43", features = ["bundled", "hooks"] }
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
 postgres-native-tls = "0.5"
 mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "native-tls-tls"] }
+# IANA time zones for cron schedules. The database is bundled so containers without tzdata work.
+jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 # Oracle through ODPI-C: the Oracle client libraries are loaded at run time, so nothing extra is linked or required to start.
 oracle = "0.6"
 
