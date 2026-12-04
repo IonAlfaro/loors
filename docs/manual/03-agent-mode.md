@@ -1,0 +1,49 @@
+# 3. Agent Mode
+
+Agent Mode is a workspace for longer coding and research tasks: you chat with an agent that can read, edit, search, run commands and browse, inside a project folder you choose.
+
+## What you see
+
+- **Project context**: file tree, live Git diff, pinned files, attachments and screenshots, and a **context meter** showing how much of the model's window is used. Older turns are compacted automatically to stay inside it.
+- **Shared browser**: a Chrome DevTools Protocol browser built in Rust, with tabs and an address bar. You and the agent share the profile, so you can sign in and let the agent continue.
+- **Planning and verification**: a live task list, subagents working in parallel, background processes, scheduled tasks and questions back to you. The agent runs checks after changes and records whether they passed. Denied permissions and failing checks count as blockers, not as success.
+- **Sessions**: saved under `agent_sessions/` and resumable (`loors-cli agent --session <id>`).
+
+## Limits you control
+
+Per-session caps on iterations, model calls (including subagents and reviews), recovery attempts and reviews per task. From the CLI: `--max-iterations` (1–200), `--max-inferences` (1–1000), `--timeout`.
+
+## Permission levels
+
+| Level | Behaviour |
+| :--- | :--- |
+| **Read-only** | Inspects and searches; never edits or runs commands |
+| **Ask** *(default)* | Asks before every edit or command |
+| **Auto** | An AI reviewer checks each command and asks only when it looks risky |
+| **Turbo** | Runs edits and commands immediately |
+
+CLI names: `read_only`, `ask`, `auto_review`, `full_auto` (`--permission-mode`).
+
+## Tools
+
+Files (`list_files`, `find_files`, `read_file`, `compare_documents`, `edit_file`, `write_file`, `delete_file`), search and code structure (`grep_search`, `code_symbols`), execution and Git (`run_cmd`, `git_diff`, `git_log`), analysis (`binary_inspect`, `debug_crash`, `differential_test`), web (`web_search`, `fetch_url`, `browser_action`) and data/containers (`sql_query`, `docker_exec`). In a harness, an `agent` node gets only the tools you list for it: give each node the least it needs.
+
+## Shell isolation
+
+Commands run in a sandbox on Linux (`bubblewrap`) and macOS (`sandbox-exec`). Choose in **Settings → General**, or with `LOORS_SHELL_ISOLATION`:
+
+| Policy | Effect |
+| :--- | :--- |
+| **Sandbox** *(default)* | Reads the system, uses the network, writes only the project, temp folders and package caches. On Linux the credential stores in `$HOME` are masked (`.ssh`, `.aws`, `.kube`, `.gnupg`, `.azure`, `.docker`, `.config/gcloud`, `.config/gh`, `.netrc`, `.git-credentials`, `.npmrc`, `.cargo/credentials*`…) |
+| **Strict** | System binaries only, no network, no home folder |
+| **Host** | No sandbox |
+
+On Windows, Settings explains how commands run and how to enable AppContainer isolation. `LOORS_SANDBOX_EXPOSE_HOME_SECRETS=1` turns off the Linux masking (avoid it).
+
+## Extending the agent
+
+- **MCP servers**: global ones in **Settings → MCP** or `mcp_servers.json`, local (command) or remote (URL) — see [Integrations](07-integrations.md#mcp).
+- **Skills**: `SKILL.md` files that inject instructions or load on demand.
+- **Artifacts**: Markdown/HTML outputs that persist with the session.
+
+These controls make the agent easier to supervise; they do not guarantee its changes are correct. Review the diff and the check results.
