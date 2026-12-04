@@ -421,9 +421,10 @@ impl RunStore {
         let (tx, rx) = mpsc::sync_channel::<Msg>(QUEUE_CAPACITY);
         let pending: Arc<Mutex<HashMap<String, PendingCheckpoint>>> = Arc::default();
         let writer_pending = pending.clone();
+        let otlp = crate::otlp::OtlpConfig::from_env().and_then(|config| crate::otlp::start_exporter(config, path.to_path_buf()));
         std::thread::Builder::new()
             .name("loors-run-store".into())
-            .spawn(move || writer_loop(conn, rx, writer_pending))
+            .spawn(move || writer_loop(conn, rx, writer_pending, otlp))
             .map_err(|e| format!("Could not start the run history writer: {e}"))?;
         Ok(Self { tx, path: path.to_path_buf(), pending })
     }
@@ -495,14 +496,17 @@ impl RunStore {
 
     /// Takes ownership of an interrupted run before resuming it. Only one process can win this,
     /// so two services sharing a data directory never resume the same run twice.
-    pub fn claim_for_resume(&self, run_id: &str) -> Result<bool, String> {
+    ///
+    /// With `include_finished` (a person asked for a replay) runs that ended `failed`, `exhausted`
+    /// or `cancelled` can be claimed too; they keep their checkpoint for exactly this purpose.
+    pub fn claim_for_resume(&self, run_id: &str, include_finished: bool) -> Result<bool, String> {
         let conn = open_rw(&self.path)?;
         let changed = conn
             .execute(
                 "UPDATE runs SET status = 'running', finished_at_ms = NULL, summary = '', owner_pid = ?2,
                  resume_attempts = resume_attempts + 1
-                 WHERE run_id = ?1 AND status = 'interrupted'",
-                params![run_id, std::process::id() as i64],
+                 WHERE run_id = ?1 AND (status = 'interrupted' OR (?3 AND status IN ('failed','exhausted','cancelled')))",
+                params![run_id, std::process::id() as i64, include_finished],
             )
             .map_err(db_err)?;
         Ok(changed == 1)
@@ -1046,6 +1050,90 @@ fn run_row(row: &rusqlite::Row) -> rusqlite::Result<RunRow> {
 }
 
 /// Estimated spend, in micro-USD, since `since_ms`, for one workflow or (with `None`) everything.
+/// Everything an OTLP trace needs for a finished run; `None` while the run is still active or
+/// unknown.
+pub(crate) fn load_trace_input(path: &Path, run_id: &str) -> Result<Option<crate::otlp::TraceInput>, String> {
+    use crate::otlp::{LlmCall, TraceInput};
+    let conn = open_ro(path)?;
+    let Some(run) = conn
+        .query_row(&format!("{RUN_SELECT} WHERE run_id = ?1"), params![run_id], |row| run_row(row))
+        .optional()
+        .map_err(db_err)?
+    else {
+        return Ok(None);
+    };
+    if matches!(run.status.as_str(), "running" | "waiting_human") {
+        return Ok(None);
+    }
+    let mut events = Vec::new();
+    {
+        let mut stmt = conn
+            .prepare("SELECT ts_ms, kind, node_id, payload FROM run_events WHERE run_id = ?1 AND kind = 'node_status' ORDER BY seq")
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![run_id], |r| {
+                let payload: String = r.get(3)?;
+                Ok(json!({
+                    "tsMs": r.get::<_, i64>(0)?, "kind": r.get::<_, String>(1)?, "nodeId": r.get::<_, Option<String>>(2)?,
+                    "event": serde_json::from_str::<Value>(&payload).unwrap_or(Value::Null),
+                }))
+            })
+            .map_err(db_err)?;
+        for row in rows {
+            events.push(row.map_err(db_err)?);
+        }
+    }
+    let mut llm_calls = Vec::new();
+    {
+        let mut stmt = conn
+            .prepare("SELECT node_id, model, prompt_tokens, completion_tokens, cost_microusd, ts_ms FROM usage WHERE run_id = ?1 ORDER BY id")
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![run_id], |r| {
+                Ok(LlmCall {
+                    node_id: r.get(0)?,
+                    model: r.get(1)?,
+                    prompt_tokens: r.get::<_, i64>(2)? as u64,
+                    completion_tokens: r.get::<_, i64>(3)? as u64,
+                    cost_microusd: r.get::<_, i64>(4)? as u64,
+                    ts_ms: r.get::<_, i64>(5)? as u64,
+                })
+            })
+            .map_err(db_err)?;
+        for row in rows {
+            llm_calls.push(row.map_err(db_err)?);
+        }
+    }
+    let graph: Option<String> = conn
+        .query_row("SELECT graph FROM run_graphs WHERE run_id = ?1", params![run_id], |r| r.get(0))
+        .optional()
+        .map_err(db_err)?;
+    let nodes = graph
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|graph| graph["nodes"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|node| {
+            let id = node["id"].as_str()?.to_string();
+            let title = node["data"]["title"].as_str().unwrap_or(&id).to_string();
+            Some((id, (title, node["data"]["kind"].as_str().unwrap_or("").to_string())))
+        })
+        .collect();
+    Ok(Some(TraceInput {
+        run_id: run.run_id,
+        workflow: run.workflow_name,
+        status: run.status,
+        started_ms: run.started_at_ms,
+        finished_ms: run.finished_at_ms,
+        summary: run.summary,
+        resume_attempts: run.resume_attempts,
+        total_iterations: run.total_iterations,
+        events,
+        llm_calls,
+        nodes,
+    }))
+}
+
 fn spent_since(conn: &Connection, workflow: Option<&str>, since_ms: u64) -> i64 {
     let sql = match workflow {
         Some(_) => "SELECT COALESCE(SUM(u.cost_microusd), 0) FROM usage u JOIN runs r ON r.run_id = u.run_id WHERE u.ts_ms >= ?1 AND r.workflow_name = ?2",
@@ -1398,7 +1486,7 @@ struct RunCounters {
     next_seq: u64,
 }
 
-fn writer_loop(mut conn: Connection, rx: Receiver<Msg>, pending: Arc<Mutex<HashMap<String, PendingCheckpoint>>>) {
+fn writer_loop(mut conn: Connection, rx: Receiver<Msg>, pending: Arc<Mutex<HashMap<String, PendingCheckpoint>>>, otlp: Option<SyncSender<String>>) {
     let mut counters: HashMap<String, RunCounters> = HashMap::new();
     let pid = std::process::id() as i64;
     while let Ok(first) = rx.recv() {
@@ -1410,10 +1498,16 @@ fn writer_loop(mut conn: Connection, rx: Receiver<Msg>, pending: Arc<Mutex<HashM
             }
         }
         let mut barriers = Vec::new();
+        let mut finished_runs: Vec<String> = Vec::new();
         if let Ok(tx) = conn.transaction() {
             for msg in batch {
                 match msg {
-                    Msg::Event(event) => write_event(&tx, &mut counters, &pending, pid, event),
+                    Msg::Event(event) => {
+                        if otlp.is_some() && event.kind == "run_finished" {
+                            finished_runs.push(event.run_id.clone());
+                        }
+                        write_event(&tx, &mut counters, &pending, pid, event)
+                    }
                     Msg::Graph { run_id, hash, json } => {
                         let _ = tx.execute(
                             "INSERT OR REPLACE INTO run_graphs (run_id, graph_hash, graph) VALUES (?1, ?2, ?3)",
@@ -1432,6 +1526,12 @@ fn writer_loop(mut conn: Connection, rx: Receiver<Msg>, pending: Arc<Mutex<HashM
             }
             flush_pending(&tx, &pending, None);
             let _ = tx.commit();
+        }
+        if let Some(exporter) = &otlp {
+            // After the commit, so the exporter reads the finished run.
+            for run_id in &finished_runs {
+                crate::otlp::notify_finished(exporter, run_id);
+            }
         }
         for done in barriers {
             let _ = done.send(());

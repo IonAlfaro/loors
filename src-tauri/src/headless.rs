@@ -2486,7 +2486,7 @@ pub async fn dispatch_rpc_as(
                 Err("The event does not exist or is not in a state that allows this.".into())
             }
         }
-        "resume_run" => {
+        "resume_run" | "replay_run" => {
             use crate::engine::resume::{resume_run, ResumePolicy, ResumeReport};
             let run_id = get_str(&args, &["runId", "run_id"]);
             if run_id.is_empty() {
@@ -2508,7 +2508,7 @@ pub async fn dispatch_rpc_as(
                 sink_state.emit_event("loors://engine-event", val);
             });
             let report = tokio::task::spawn_blocking(move || {
-                crate::runstore::with_current(|store| resume_run(store, &st.engine, backend, &run_id, policy, &sink))
+                crate::runstore::with_current(|store| resume_run(store, &st.engine, backend, &run_id, policy, &sink, true))
             })
             .await
             .map_err(|e| format!("Resume failed: {e}"))?

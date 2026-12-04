@@ -164,7 +164,9 @@ pub enum ResumeReport {
 /// Receives the events of resumed runs together with the tab they run in.
 pub type ResumeSink = Arc<dyn Fn(&str, EngineEvent) + Send + Sync>;
 
-/// Resume one run: check it, claim it so no other process does, and start it.
+/// Resume one run: check it, claim it so no other process does, and start it. `manual` means a
+/// person asked for it, which also allows replaying a run that failed, was exhausted or cancelled
+/// (from the node where it stopped).
 pub fn resume_run(
     store: &RunStore,
     engine: &EngineManager,
@@ -172,6 +174,7 @@ pub fn resume_run(
     run_id: &str,
     policy: ResumePolicy,
     sink: &ResumeSink,
+    manual: bool,
 ) -> ResumeReport {
     let skipped = |reason: String| ResumeReport::Skipped { run_id: run_id.to_string(), reason };
     let plan = match plan(store, run_id, policy) {
@@ -181,7 +184,7 @@ pub fn resume_run(
             return skipped(reason);
         }
     };
-    match store.claim_for_resume(run_id) {
+    match store.claim_for_resume(run_id, manual) {
         Ok(true) => {}
         Ok(false) => return skipped("Another process already took this run.".into()),
         Err(err) => return skipped(err),
@@ -233,7 +236,7 @@ pub fn resume_interrupted(
         };
         candidates
             .into_iter()
-            .map(|row| resume_run(store, engine, backend.clone(), &row.run_id, policy, sink))
+            .map(|row| resume_run(store, engine, backend.clone(), &row.run_id, policy, sink, false))
             .collect()
     })
     .unwrap_or_default()
@@ -381,7 +384,7 @@ mod tests {
         store_interrupted(&store, "mail", &graph("notify", ws.path()), None);
         let engine = EngineManager::default();
         let sink: ResumeSink = Arc::new(|_, _| {});
-        let report = resume_run(&store, &engine, RuntimeBackendKind::Cpu, "mail", ResumePolicy::Safe, &sink);
+        let report = resume_run(&store, &engine, RuntimeBackendKind::Cpu, "mail", ResumePolicy::Safe, &sink, false);
         assert!(matches!(report, ResumeReport::Skipped { .. }), "{report:?}");
         let run = store.get_run("mail").unwrap().unwrap();
         assert_eq!(run.status, "interrupted");
@@ -395,8 +398,8 @@ mod tests {
         let ws = tempfile::tempdir().unwrap();
         store_interrupted(&store, "claimed", &graph("output", ws.path()), None);
         assert_eq!(store.resumable_runs().unwrap().len(), 1);
-        assert!(store.claim_for_resume("claimed").unwrap());
-        assert!(!store.claim_for_resume("claimed").unwrap(), "already running");
+        assert!(store.claim_for_resume("claimed", false).unwrap());
+        assert!(!store.claim_for_resume("claimed", false).unwrap(), "already running");
         assert!(store.resumable_runs().unwrap().is_empty());
 
         // After repeated interruptions the run stops being offered for automatic resuming.
@@ -546,5 +549,35 @@ mod tests {
         let after = store.get_gate("req-old").unwrap().unwrap();
         assert_eq!(after.deadline_ms, before.deadline_ms, "the deadline is absolute, a restart does not extend it");
         assert_eq!((after.status.as_str(), after.outcome.as_deref(), after.approved), ("closed", Some("rejected"), Some(false)));
+    }
+
+    #[tokio::test]
+    async fn a_failed_run_is_replayed_from_the_node_where_it_stopped_only_when_a_person_asks() {
+        let (_db, store) = store();
+        let ws = tempfile::tempdir().unwrap();
+        store_interrupted(&store, "run-failed", &graph("human_gate", ws.path()), None);
+        rusqlite::Connection::open(store.path_for_tests()).unwrap().execute("UPDATE runs SET status = 'failed', summary = 'boom' WHERE run_id = 'run-failed'", []).unwrap();
+        assert!(store.resumable_runs().unwrap().is_empty(), "failed runs are never resumed on their own");
+
+        let engine = EngineManager::default();
+        let sink: ResumeSink = {
+            let engine = engine.clone();
+            Arc::new(move |tab, ev| {
+                if let EngineEvent::HumanGateWaiting { request_id, .. } = &ev {
+                    let decision = HumanDecision { request_id: request_id.clone(), approved: true, ..Default::default() };
+                    let _ = engine.resolve_human_gate_for(Some(tab), decision);
+                }
+            })
+        };
+        let (automatic, manual) = crate::runstore::with_store(store.clone(), async {
+            let automatic = resume_run(&store, &engine, RuntimeBackendKind::Cpu, "run-failed", ResumePolicy::Safe, &sink, false);
+            let manual = resume_run(&store, &engine, RuntimeBackendKind::Cpu, "run-failed", ResumePolicy::Safe, &sink, true);
+            (automatic, manual)
+        })
+        .await;
+        assert!(matches!(automatic, ResumeReport::Skipped { .. }), "{automatic:?}");
+        assert_eq!(manual, ResumeReport::Started { run_id: "run-failed".into() });
+        wait_for_status(&store, "run-failed", "completed").await;
+        assert_eq!(store.get_run("run-failed").unwrap().unwrap().resume_attempts, 1);
     }
 }
