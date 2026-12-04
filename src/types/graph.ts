@@ -1397,7 +1397,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     label: "Base de datos (SQL)",
     category: "Sistema",
     accent: "#a78bfa",
-    description: "Consulta o escribe en SQLite, PostgreSQL, MySQL u Oracle con parámetros seguros ({{db_result}}).",
+    description: "Consulta o escribe en SQLite, PostgreSQL, MySQL, SQL Server u Oracle con parámetros seguros ({{db_result}}).",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [
       { id: "ok", label: "ok", kind: "true" },

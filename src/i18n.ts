@@ -373,7 +373,7 @@ const NODE_DESCRIPTIONS_EN: Record<LoorsNodeKind, string> = {
   condition: "Branches execution based on exit code, output text match, or iteration count.",
   llm_judge: "Evaluates output quality with an AI rubric and routes to pass or fail.",
   llm_dispatcher: "Classifies input with AI and dynamically routes execution across multiple output ports.",
-  database: "Queries or writes SQLite, PostgreSQL, MySQL or Oracle with bound parameters; result in {{db_result}}.",
+  database: "Queries or writes SQLite, PostgreSQL, MySQL, SQL Server or Oracle with bound parameters; result in {{db_result}}.",
   email: "Reads emails and attachments via IMAP, sends emails via SMTP, or saves drafts to IMAP Drafts / .eml.",
   loop_guard: "Controls maximum loop iterations and injects feedback back into the agent.",
   for_each: "Iterates over a JSON array or lines, emitting {{item}} to 'each' and finishing via 'done'.",

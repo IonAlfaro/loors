@@ -10,6 +10,7 @@ pub enum Engine {
     Postgres,
     Mysql,
     Oracle,
+    Mssql,
 }
 
 impl Engine {
@@ -19,8 +20,9 @@ impl Engine {
             "postgres" | "postgresql" | "pg" => Ok(Self::Postgres),
             "mysql" | "mariadb" => Ok(Self::Mysql),
             "oracle" => Ok(Self::Oracle),
+            "mssql" | "sqlserver" | "sql_server" => Ok(Self::Mssql),
             other => Err(format!(
-                "Motor '{other}' no soportado (sqlite, postgres, mysql u oracle)."
+                "Motor '{other}' no soportado (sqlite, postgres, mysql, oracle o mssql)."
             )),
         }
     }
@@ -31,6 +33,7 @@ impl Engine {
             Self::Postgres => "postgres",
             Self::Mysql => "mysql",
             Self::Oracle => "oracle",
+            Self::Mssql => "mssql",
         }
     }
 }
@@ -48,6 +51,7 @@ pub fn parse_url(engine: Engine, raw: &str) -> Result<Url, String> {
         Engine::Postgres => matches!(url.scheme(), "postgres" | "postgresql"),
         Engine::Mysql => url.scheme() == "mysql",
         Engine::Oracle => url.scheme() == "oracle",
+        Engine::Mssql => matches!(url.scheme(), "mssql" | "sqlserver"),
         Engine::Sqlite => false,
     };
     if !ok {
@@ -105,6 +109,8 @@ pub fn check_tls_policy(engine: Engine, url: &Url, require: bool) -> Result<(), 
         ),
         Engine::Mysql => matches!(query("require_ssl").as_deref(), Some("true" | "1")),
         Engine::Oracle => matches!(query("tls").as_deref(), Some("true" | "1")),
+        // Encrypted unless the URL turns it off.
+        Engine::Mssql => !matches!(query("encrypt").as_deref(), Some("off" | "false" | "no")),
         Engine::Sqlite => true,
     };
     if secure {
@@ -113,6 +119,7 @@ pub fn check_tls_policy(engine: Engine, url: &Url, require: bool) -> Result<(), 
         Err(match engine {
             Engine::Postgres => "LOORS_DB_REQUIRE_TLS: añade ?sslmode=require a la URL.".to_string(),
             Engine::Oracle => "LOORS_DB_REQUIRE_TLS: añade ?tls=true a la URL (usa el puerto TCPS).".to_string(),
+            Engine::Mssql => "LOORS_DB_REQUIRE_TLS: quita encrypt=off de la URL.".to_string(),
             _ => "LOORS_DB_REQUIRE_TLS: añade ?require_ssl=true a la URL.".to_string(),
         })
     }
@@ -208,6 +215,18 @@ mod tests {
         assert!(check_tls_policy(Engine::Oracle, &plain, true).is_err());
         assert!(check_tls_policy(Engine::Oracle, &tls, true).is_ok());
         assert_eq!(Engine::parse("Oracle").unwrap(), Engine::Oracle);
+    }
+
+    #[test]
+    fn mssql_urls_and_tls() {
+        assert!(parse_url(Engine::Mssql, "mssql://u:p@db:1433/Sales").is_ok());
+        assert!(parse_url(Engine::Mssql, "sqlserver://u@db/Sales").is_ok());
+        assert!(parse_url(Engine::Mssql, "oracle://u@db/S").is_err());
+        let default = parse_url(Engine::Mssql, "mssql://u@db.corp/S").unwrap();
+        let off = parse_url(Engine::Mssql, "mssql://u@db.corp/S?encrypt=off").unwrap();
+        assert!(check_tls_policy(Engine::Mssql, &default, true).is_ok());
+        assert!(check_tls_policy(Engine::Mssql, &off, true).is_err());
+        assert_eq!(Engine::parse("SQLServer").unwrap(), Engine::Mssql);
     }
 
     #[test]

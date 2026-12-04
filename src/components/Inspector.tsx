@@ -2989,6 +2989,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 <option value="sqlite">SQLite ({L("file in the workspace", "archivo en el workspace")})</option>
                 <option value="postgres">PostgreSQL</option>
                 <option value="mysql">MySQL / MariaDB</option>
+                <option value="mssql">SQL Server</option>
                 <option value="oracle">Oracle ({L("needs Oracle Instant Client", "requiere Oracle Instant Client")})</option>
               </select>
             </label>
@@ -3012,7 +3013,9 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                       ? "${DB_URL}  →  mysql://user:pass@host:3306/db"
                       : String(cfg.engine) === "oracle"
                         ? "${DB_URL}  →  oracle://user:pass@host:1521/SERVICE"
-                        : "${DB_URL}  →  postgres://user:pass@host:5432/db"
+                        : String(cfg.engine) === "mssql"
+                          ? "${DB_URL}  →  mssql://user:pass@host:1433/db"
+                          : "${DB_URL}  →  postgres://user:pass@host:5432/db"
                   }
                   value={String(cfg.connectionUrl ?? "")}
                   onChange={(e) => updateNodeConfig(node.id, { connectionUrl: e.target.value })}
@@ -3056,7 +3059,9 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   ? L("SQL (one statement, use $1, $2… for values)", "SQL (una sentencia, usa $1, $2… para los valores)")
                   : String(cfg.engine ?? "sqlite") === "oracle"
                     ? L("SQL (one statement, use :1, :2… once each, in order)", "SQL (una sentencia, usa :1, :2… una vez cada uno y en orden)")
-                    : L("SQL (one statement, use ? for values)", "SQL (una sentencia, usa ? para los valores)")}
+                    : String(cfg.engine ?? "sqlite") === "mssql"
+                      ? L("SQL (one statement, use @P1, @P2… for values)", "SQL (una sentencia, usa @P1, @P2… para los valores)")
+                      : L("SQL (one statement, use ? for values)", "SQL (una sentencia, usa ? para los valores)")}
               </span>
               <textarea
                 rows={4}
