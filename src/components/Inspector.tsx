@@ -1070,6 +1070,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   <option value="cron">{L("Cron Schedule (e.g. 0 * * * * UTC)", "Cron embebido (ej. 0 * * * * UTC)")}</option>
                   <option value="interval">{L("Periodic Interval (every N minutes)", "Intervalo periódico (cada N minutos)")}</option>
                   <option value="telegram">{L("Telegram Bot (receive messages)", "Telegram Bot (recibir mensajes)")}</option>
+                  <option value="slack">{L("Slack (Socket Mode: mentions, DMs, slash commands)", "Slack (Socket Mode: menciones, mensajes directos, comandos)")}</option>
                   <option value="email">{L("Email Inbound (IMAP, webhook or mailbox API)", "Email entrante (IMAP, webhook o API de buzón)")}</option>
                 </select>
               </label>
@@ -1181,6 +1182,53 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                       <>Se ejecutará automáticamente cada {mins} min con <strong>Ejecutar</strong> o <code>loors-cli up</code>.</>
                     ) : (
                       <>Triggers automatically every {mins} min with <strong>Run</strong> or <code>loors-cli up</code>.</>
+                    )}
+                  </div>
+                </>
+              ) : tType === "slack" ? (
+                <>
+                  <label className="field">
+                    <span>{L("App-level token (xapp-…, scope connections:write)", "Token de aplicación (xapp-…, scope connections:write)")}</span>
+                    <input
+                      type="password"
+                      placeholder="${SLACK_APP_TOKEN}"
+                      value={String(cfg.slackAppToken ?? "")}
+                      onChange={(e) => updateNodeConfig(node.id, { slackAppToken: e.target.value })}
+                    />
+                    {fieldWarning("slackAppToken", "Enter a Slack app-level token (xapp-…) or reference a variable.")}
+                  </label>
+                  <label className="field">
+                    <span>{L("Bot token (xoxb-…, lets Slack notify nodes answer)", "Token del bot (xoxb-…, permite responder con nodos Notify de Slack)")}</span>
+                    <input
+                      type="password"
+                      placeholder="${SLACK_BOT_TOKEN}"
+                      value={String(cfg.slackBotToken ?? "")}
+                      onChange={(e) => updateNodeConfig(node.id, { slackBotToken: e.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>{L("Allowed channel ID(s)", "ID(s) de canal permitidos")}</span>
+                    <input
+                      type="text"
+                      placeholder="C0123456789, D0123456789"
+                      value={String(cfg.slackAllowedChannels ?? "")}
+                      onChange={(e) => updateNodeConfig(node.id, { slackAllowedChannels: e.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>{L("Allowed user ID(s)", "ID(s) de usuario permitidos")}</span>
+                    <input
+                      type="text"
+                      placeholder="U0123456789"
+                      value={String(cfg.slackAllowedUsers ?? "")}
+                      onChange={(e) => updateNodeConfig(node.id, { slackAllowedUsers: e.target.value })}
+                    />
+                    {fieldWarning("slackAllowedChannels", "Enter at least one allowed channel or user.")}
+                  </label>
+                  <div className="hw-note">
+                    {L(
+                      "The app connects out to Slack (Socket Mode): no public URL or open port. At least one allowed channel or user is required; when both are set, both must match.",
+                      "La aplicación se conecta hacia Slack (Socket Mode): no necesita URL pública ni puertos abiertos. Hace falta al menos un canal o usuario permitido; si das ambos, deben coincidir los dos.",
                     )}
                   </div>
                 </>
@@ -3716,12 +3764,43 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   }
                 >
                   <option value="telegram">Telegram Bot</option>
+                  <option value="slack">Slack</option>
                   <option value="discord">Discord Webhook</option>
                   <option value="webhook">Webhook HTTP (JSON POST)</option>
                 </select>
               </label>
 
-              {channel === "telegram" ? (
+              {channel === "slack" ? (
+                <>
+                  <label className="field">
+                    <span>{L("Bot token (xoxb-…)", "Token del bot (xoxb-…)")}</span>
+                    <input
+                      type="password"
+                      placeholder={L("Empty = inherit from the Slack Trigger or ${SLACK_BOT_TOKEN}", "Vacío = heredar del Trigger de Slack o ${SLACK_BOT_TOKEN}")}
+                      value={String(cfg.botToken ?? "")}
+                      onChange={(e) => updateNodeConfig(node.id, { botToken: e.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>{L("Channel ID", "ID del canal")}</span>
+                    <input
+                      type="text"
+                      placeholder={L("Empty = reply in the Trigger's channel and thread", "Vacío = responder en el canal e hilo del Trigger")}
+                      value={String(cfg.chatId ?? "")}
+                      onChange={(e) => updateNodeConfig(node.id, { chatId: e.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>{L("Or incoming webhook URL", "O URL de webhook entrante")}</span>
+                    <input
+                      type="text"
+                      placeholder="https://hooks.slack.com/services/..."
+                      value={String(cfg.webhookUrl ?? "")}
+                      onChange={(e) => updateNodeConfig(node.id, { webhookUrl: e.target.value })}
+                    />
+                  </label>
+                </>
+              ) : channel === "telegram" ? (
                 <>
                   <label className="field">
                     <span>Bot Token</span>

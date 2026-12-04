@@ -103,6 +103,15 @@ pub enum TriggerSpec {
         bot_token: String,
         allowed_chat_ids: Vec<String>,
     },
+    /// Slack through Socket Mode: the app connects out to Slack, so no public URL is needed.
+    Slack {
+        /// App-level token (`xapp-…`, scope `connections:write`).
+        app_token: String,
+        /// Bot token (`xoxb-…`) handed to the run's Slack notify nodes so they can answer.
+        bot_token: Option<String>,
+        allowed_channels: Vec<String>,
+        allowed_users: Vec<String>,
+    },
     EmailWebhook {
         host: String,
         port: u16,
@@ -132,6 +141,7 @@ impl TriggerSpec {
             Self::Interval { .. } => "interval",
             Self::Cron { .. } => "cron",
             Self::Telegram { .. } => "telegram",
+            Self::Slack { .. } => "slack",
             Self::EmailWebhook { .. } | Self::EmailPollApi { .. } | Self::EmailImap { .. } => "email",
         }
     }
@@ -145,6 +155,11 @@ impl TriggerSpec {
             Self::Telegram {
                 allowed_chat_ids, ..
             } => format!("telegram ({} chat(s))", allowed_chat_ids.len()),
+            Self::Slack { allowed_channels, allowed_users, .. } => format!(
+                "slack socket mode ({} channel(s), {} user(s))",
+                allowed_channels.len(),
+                allowed_users.len()
+            ),
             Self::EmailWebhook { host, port, .. } => format!("email webhook http://{host}:{port}/email"),
             Self::EmailPollApi {
                 url, poll_seconds, ..
@@ -417,6 +432,19 @@ pub fn parse_trigger_config(graph: &WorkflowGraph) -> Result<ParsedTriggerConfig
                 bot_token,
                 allowed_chat_ids,
             }
+        }
+        "slack" => {
+            let app_token = expand_env_vars(&cfg_str(cfg, &["slackAppToken"])).trim().to_string();
+            if !app_token.starts_with("xapp-") {
+                return Err("Slack trigger requires 'slackAppToken' (an app-level token starting with xapp-, supports ${SLACK_APP_TOKEN})".into());
+            }
+            let bot_token = Some(expand_env_vars(&cfg_str(cfg, &["slackBotToken"])).trim().to_string()).filter(|t| !t.is_empty());
+            let allowed_channels = parse_csv_list(&cfg_str(cfg, &["slackAllowedChannels"]));
+            let allowed_users = parse_csv_list(&cfg_str(cfg, &["slackAllowedUsers"]));
+            if allowed_channels.is_empty() && allowed_users.is_empty() {
+                return Err("Slack trigger requires 'slackAllowedChannels' or 'slackAllowedUsers' (fail-closed security policy)".into());
+            }
+            TriggerSpec::Slack { app_token, bot_token, allowed_channels, allowed_users }
         }
         "email" => {
             let mode = cfg_str(cfg, &["emailMode"]).to_ascii_lowercase();
@@ -1680,6 +1708,12 @@ impl TriggerManager {
                     }
                 });
             }
+            TriggerSpec::Slack { app_token, bot_token, allowed_channels, allowed_users } => {
+                let rt = runtime.clone();
+                spawn_async(async move {
+                    run_slack_loop(app_token, bot_token, allowed_channels, allowed_users, rt, graph, backend, engine, emit).await;
+                });
+            }
             TriggerSpec::Telegram {
                 bot_token,
                 allowed_chat_ids,
@@ -1956,6 +1990,231 @@ fn webhook_endpoint(
             }
         }) as EndpointFuture
     })
+}
+
+/// Base URL of the Slack Web API (overridable so tests can talk to a local stand-in).
+pub(crate) fn slack_api_base() -> String {
+    std::env::var("LOORS_SLACK_API_BASE")
+        .ok()
+        .map(|v| v.trim().trim_end_matches('/').to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "https://slack.com/api".to_string())
+}
+
+/// What a Socket Mode envelope asks of the workflow, when it is something we act on.
+#[derive(Debug, PartialEq, Eq)]
+struct SlackMessage {
+    event_id: String,
+    channel: String,
+    user: String,
+    text: String,
+    thread_ts: Option<String>,
+}
+
+/// Removes the leading `<@BOT>` mention a user types to address the app.
+fn strip_slack_mentions(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("<@") {
+        out.push_str(&rest[..start]);
+        match rest[start..].find('>') {
+            Some(end) => rest = &rest[start + end + 1..],
+            None => {
+                rest = &rest[start..];
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_string()
+}
+
+/// Reads an envelope into a message when it is a mention, a direct message or a slash command.
+/// Bot output, edits and every other event type are ignored.
+fn parse_slack_envelope(envelope: &Value) -> Option<SlackMessage> {
+    let payload = envelope.get("payload")?;
+    let get = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+    match envelope.get("type").and_then(Value::as_str)? {
+        "events_api" => {
+            let event = payload.get("event")?;
+            let kind = event.get("type").and_then(Value::as_str)?;
+            let direct = kind == "message" && event.get("channel_type").and_then(Value::as_str) == Some("im");
+            if kind != "app_mention" && !direct {
+                return None;
+            }
+            if event.get("bot_id").is_some() || event.get("subtype").is_some() {
+                return None;
+            }
+            let text = strip_slack_mentions(&get(event, "text"));
+            let ts = get(event, "ts");
+            let thread_ts = Some(get(event, "thread_ts")).filter(|t| !t.is_empty()).or_else(|| Some(ts.clone()).filter(|t| !t.is_empty()));
+            let event_id = Some(get(payload, "event_id")).filter(|id| !id.is_empty()).unwrap_or_else(|| get(envelope, "envelope_id"));
+            Some(SlackMessage { event_id, channel: get(event, "channel"), user: get(event, "user"), text, thread_ts })
+        }
+        "slash_commands" => {
+            let text = format!("{} {}", get(payload, "command"), get(payload, "text")).trim().to_string();
+            Some(SlackMessage {
+                event_id: get(envelope, "envelope_id"),
+                channel: get(payload, "channel_id"),
+                user: get(payload, "user_id"),
+                text,
+                thread_ts: None,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Fail-closed: whatever lists are configured must all match.
+fn slack_sender_allowed(msg: &SlackMessage, channels: &[String], users: &[String]) -> bool {
+    let listed = |list: &[String], value: &str| list.is_empty() || list.iter().any(|item| item == value);
+    (!channels.is_empty() || !users.is_empty()) && listed(channels, &msg.channel) && listed(users, &msg.user)
+}
+
+fn slack_run_graph(graph: &WorkflowGraph, msg: &SlackMessage, bot_token: Option<&str>) -> WorkflowGraph {
+    let mut run_graph = graph.clone();
+    if let Some(trig) = run_graph.nodes.iter_mut().find(|n| n.data.kind == "trigger") {
+        let existing = trig.data.config.get("payloadTemplate").and_then(Value::as_str).unwrap_or("").to_string();
+        trig.data.config.insert("payloadTemplate".into(), Value::String(merge_trigger_template(&existing, "Slack", &msg.text)));
+        trig.data.config.insert("lastChatId".into(), Value::String(msg.channel.clone()));
+    }
+    for node in run_graph.nodes.iter_mut().filter(|n| n.data.kind == "notify") {
+        let is_slack = node.data.config.get("channel").and_then(Value::as_str) == Some("slack");
+        if !is_slack {
+            continue;
+        }
+        let missing = |node: &crate::engine::types::GraphNode, key: &str| {
+            node.data.config.get(key).and_then(Value::as_str).is_none_or(|s| s.trim().is_empty())
+        };
+        if missing(node, "chatId") {
+            node.data.config.insert("chatId".into(), Value::String(msg.channel.clone()));
+        }
+        if let (true, Some(token)) = (missing(node, "botToken"), bot_token) {
+            node.data.config.insert("botToken".into(), Value::String(token.to_string()));
+        }
+        if let (true, Some(ts)) = (missing(node, "threadTs"), msg.thread_ts.as_ref()) {
+            node.data.config.insert("threadTs".into(), Value::String(ts.clone()));
+        }
+    }
+    run_graph
+}
+
+/// Asks Slack for a one-use WebSocket URL.
+async fn slack_open_connection(client: &reqwest::Client, app_token: &str) -> Result<String, String> {
+    let response: Value = client
+        .post(format!("{}/apps.connections.open", slack_api_base()))
+        .bearer_auth(app_token)
+        .send()
+        .await
+        .map_err(|e| format!("Slack connection request failed: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("Slack answered with something unexpected: {e}"))?;
+    if response.get("ok").and_then(Value::as_bool) != Some(true) {
+        let reason = response.get("error").and_then(Value::as_str).unwrap_or("unknown error");
+        return Err(format!("Slack refused the connection: {reason}"));
+    }
+    response.get("url").and_then(Value::as_str).map(str::to_string).ok_or_else(|| "Slack gave no WebSocket URL".to_string())
+}
+
+enum SlackSession {
+    /// Slack asked for a new connection or the socket closed: reconnect right away.
+    Reconnect,
+    Stopped,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_slack_session(
+    url: &str,
+    bot_token: Option<&str>,
+    allowed_channels: &[String],
+    allowed_users: &[String],
+    runtime: &Arc<ServiceRuntime>,
+    graph: &WorkflowGraph,
+    backend: &RuntimeBackendKind,
+    engine: &EngineManager,
+    emit: &TriggerEventSink,
+) -> Result<SlackSession, String> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.map_err(|e| format!("Slack WebSocket failed: {e}"))?;
+    loop {
+        let frame = tokio::select! {
+            frame = socket.next() => frame,
+            _ = runtime.stop_notify.notified() => {
+                let _ = socket.close(None).await;
+                return Ok(SlackSession::Stopped);
+            }
+        };
+        let Some(frame) = frame else { return Ok(SlackSession::Reconnect) };
+        let text = match frame.map_err(|e| format!("Slack WebSocket error: {e}"))? {
+            Message::Text(text) => text,
+            Message::Close(_) => return Ok(SlackSession::Reconnect),
+            _ => continue,
+        };
+        let Ok(envelope) = serde_json::from_str::<Value>(&text) else { continue };
+        match envelope.get("type").and_then(Value::as_str) {
+            Some("disconnect") => return Ok(SlackSession::Reconnect),
+            Some("hello") | None => continue,
+            Some(_) => {}
+        }
+        let envelope_id = envelope.get("envelope_id").and_then(Value::as_str).map(str::to_string);
+        let mut acknowledge = true;
+        if let Some(msg) = parse_slack_envelope(&envelope) {
+            if slack_sender_allowed(&msg, allowed_channels, allowed_users) && !msg.text.is_empty() {
+                let run_graph = slack_run_graph(graph, &msg, bot_token);
+                // The event id deduplicates Slack's retries of a message it thinks we missed.
+                if dispatch_keyed(runtime, run_graph, backend.clone(), engine, emit, Some(&msg.event_id)).is_err() {
+                    acknowledge = false;
+                }
+            }
+        }
+        if let (true, Some(id)) = (acknowledge, envelope_id) {
+            socket
+                .send(Message::Text(json!({ "envelope_id": id }).to_string()))
+                .await
+                .map_err(|e| format!("Slack acknowledgement failed: {e}"))?;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_slack_loop(
+    app_token: String,
+    bot_token: Option<String>,
+    allowed_channels: Vec<String>,
+    allowed_users: Vec<String>,
+    runtime: Arc<ServiceRuntime>,
+    graph: WorkflowGraph,
+    backend: RuntimeBackendKind,
+    engine: EngineManager,
+    emit: TriggerEventSink,
+) {
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(20)).build().unwrap_or_default();
+    let mut delay = Duration::from_secs(1);
+    while !runtime.stop_flag.load(Ordering::SeqCst) {
+        let session = async {
+            let url = slack_open_connection(&client, &app_token).await?;
+            delay = Duration::from_secs(1);
+            run_slack_session(&url, bot_token.as_deref(), &allowed_channels, &allowed_users, &runtime, &graph, &backend, &engine, &emit).await
+        };
+        let outcome = tokio::select! {
+            outcome = session => outcome,
+            _ = runtime.stop_notify.notified() => break,
+        };
+        match outcome {
+            Ok(SlackSession::Stopped) => break,
+            Ok(SlackSession::Reconnect) => continue,
+            Err(err) => {
+                eprintln!("[loors-slack:{}] {err}; retrying in {}s", runtime.id, delay.as_secs());
+                tokio::select! {
+                    _ = tokio::time::sleep(delay) => {}
+                    _ = runtime.stop_notify.notified() => break,
+                }
+                delay = (delay * 2).min(Duration::from_secs(60));
+            }
+        }
+    }
 }
 
 async fn run_telegram_loop(
@@ -2687,6 +2946,131 @@ mod tests {
             store.flush();
         })
         .await;
+    }
+
+    fn slack_event(event_id: &str, channel: &str, user: &str, text: &str) -> Value {
+        json!({
+            "envelope_id": format!("env-{event_id}"),
+            "type": "events_api",
+            "payload": {"event_id": event_id, "event": {"type": "app_mention", "user": user, "channel": channel, "text": text, "ts": "1700000000.000100"}}
+        })
+    }
+
+    #[test]
+    fn slack_envelopes_are_read_and_filtered() {
+        let mention = parse_slack_envelope(&slack_event("Ev1", "C1", "U1", "<@UBOT> resume esto")).unwrap();
+        assert_eq!(mention.text, "resume esto");
+        assert_eq!(mention.event_id, "Ev1");
+        assert_eq!(mention.thread_ts.as_deref(), Some("1700000000.000100"));
+
+        let dm = json!({"envelope_id": "e", "type": "events_api", "payload": {"event_id": "Ev2", "event": {"type": "message", "channel_type": "im", "user": "U1", "channel": "D1", "text": "hola", "ts": "1.2"}}});
+        assert_eq!(parse_slack_envelope(&dm).unwrap().channel, "D1");
+        let channel_chatter = json!({"envelope_id": "e", "type": "events_api", "payload": {"event": {"type": "message", "channel_type": "channel", "text": "hi", "channel": "C1"}}});
+        assert!(parse_slack_envelope(&channel_chatter).is_none(), "plain channel messages are not for the app");
+        let from_bot = json!({"envelope_id": "e", "type": "events_api", "payload": {"event": {"type": "app_mention", "bot_id": "B1", "text": "x", "channel": "C1"}}});
+        assert!(parse_slack_envelope(&from_bot).is_none());
+        let edited = json!({"envelope_id": "e", "type": "events_api", "payload": {"event": {"type": "message", "subtype": "message_changed", "channel_type": "im"}}});
+        assert!(parse_slack_envelope(&edited).is_none());
+
+        let slash = json!({"envelope_id": "env-9", "type": "slash_commands", "payload": {"command": "/loors", "text": "estado", "channel_id": "C1", "user_id": "U1"}});
+        let parsed = parse_slack_envelope(&slash).unwrap();
+        assert_eq!((parsed.text.as_str(), parsed.event_id.as_str()), ("/loors estado", "env-9"));
+        assert!(parse_slack_envelope(&json!({"type": "interactive", "payload": {}})).is_none());
+    }
+
+    #[test]
+    fn slack_senders_must_match_every_configured_list() {
+        let msg = |channel: &str, user: &str| SlackMessage { event_id: "e".into(), channel: channel.into(), user: user.into(), text: "t".into(), thread_ts: None };
+        let list = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!slack_sender_allowed(&msg("C1", "U1"), &[], &[]), "no lists means nobody");
+        assert!(slack_sender_allowed(&msg("C1", "U9"), &list(&["C1"]), &[]));
+        assert!(!slack_sender_allowed(&msg("C2", "U1"), &list(&["C1"]), &[]));
+        assert!(slack_sender_allowed(&msg("C7", "U1"), &[], &list(&["U1"])));
+        assert!(!slack_sender_allowed(&msg("C1", "U9"), &list(&["C1"]), &list(&["U1"])));
+        assert_eq!(strip_slack_mentions("<@U1> <@U2> hola <@U3>"), "hola");
+    }
+
+    #[test]
+    fn a_slack_trigger_needs_an_app_token_and_an_allow_list() {
+        let parse = |cfg: Vec<(&str, Value)>| {
+            let graph = graph_with_trigger(HashMap::from_iter(cfg.into_iter().map(|(k, v)| (k.to_string(), v))));
+            parse_trigger_config(&graph).map(|parsed| parsed.spec)
+        };
+        assert!(parse(vec![("triggerType", json!("slack"))]).is_err());
+        assert!(parse(vec![("triggerType", json!("slack")), ("slackAppToken", json!("xoxb-wrong"))]).is_err());
+        assert!(parse(vec![("triggerType", json!("slack")), ("slackAppToken", json!("xapp-1-abc"))]).is_err(), "fail closed without a list");
+        let ok = parse(vec![("triggerType", json!("slack")), ("slackAppToken", json!("xapp-1-abc")), ("slackAllowedChannels", json!("C1, C2"))]).unwrap();
+        assert_eq!(ok.kind_name(), "slack");
+    }
+
+    #[tokio::test]
+    async fn a_slack_message_over_socket_mode_starts_one_run_and_is_acknowledged() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let ws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ws_port = ws_listener.local_addr().unwrap().port();
+        let api_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api_port = api_listener.local_addr().unwrap().port();
+        std::env::set_var("LOORS_SLACK_API_BASE", format!("http://127.0.0.1:{api_port}"));
+
+        // Stand-in for apps.connections.open.
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = api_listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                let ok = request.contains("authorization: bearer xapp-1-test");
+                let body = if ok { json!({"ok": true, "url": format!("ws://127.0.0.1:{ws_port}/link")}) } else { json!({"ok": false, "error": "invalid_auth"}) }.to_string();
+                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        // Stand-in for the Slack WebSocket: sends hello, a message, a repeat of it (a retry) and one from a stranger.
+        let (acks_tx, mut acks_rx) = mpsc::unbounded_channel::<String>();
+        tokio::spawn(async move {
+            let (stream, _) = ws_listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.send(Message::Text(json!({"type": "hello"}).to_string())).await.unwrap();
+            for envelope in [
+                slack_event("Ev-1", "C1", "U1", "<@UBOT> haz el informe"),
+                slack_event("Ev-1", "C1", "U1", "<@UBOT> haz el informe"),
+                slack_event("Ev-2", "C9", "U1", "<@UBOT> desde otro canal"),
+            ] {
+                ws.send(Message::Text(envelope.to_string())).await.unwrap();
+            }
+            while let Some(Ok(Message::Text(ack))) = ws.next().await {
+                let _ = acks_tx.send(ack);
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        crate::runstore::with_store(store.clone(), async {
+            let manager = TriggerManager::default();
+            let graph = graph_with_trigger(HashMap::from([
+                ("triggerType".into(), json!("slack")),
+                ("slackAppToken".into(), json!("xapp-1-test")),
+                ("slackAllowedChannels".into(), json!("C1")),
+            ]));
+            manager
+                .start_workflow_service("svc-slack".into(), graph, RuntimeBackendKind::Cpu, EngineManager::default(), quiet_sink(), ServiceOverrides::default())
+                .await
+                .unwrap();
+            let mut acked = Vec::new();
+            for _ in 0..3 {
+                let ack = tokio::time::timeout(Duration::from_secs(10), acks_rx.recv()).await.expect("slack envelope was not acknowledged").unwrap();
+                acked.push(serde_json::from_str::<Value>(&ack).unwrap()["envelope_id"].as_str().unwrap().to_string());
+            }
+            assert_eq!(acked, ["env-Ev-1", "env-Ev-1", "env-Ev-2"], "every envelope is acknowledged, allowed or not");
+            let done = wait_for_event(&store, "svc-slack", "done").await;
+            assert_eq!(done.idempotency_key.as_deref(), Some("Ev-1"));
+            store.flush();
+            let all = store.list_trigger_events(Some("svc-slack"), None, 10, 0).unwrap();
+            assert_eq!(all.len(), 1, "the retry and the stranger started nothing: {all:?}");
+            manager.stop_service("svc-slack");
+        })
+        .await;
+        std::env::remove_var("LOORS_SLACK_API_BASE");
     }
 
     #[tokio::test]

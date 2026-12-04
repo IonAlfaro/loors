@@ -403,3 +403,17 @@ Supported keywords: `type` (also lists), `enum`, `const`, `properties`, `require
 ## HTTP transport
 
 `serve` and the daemon health port speak HTTP/1.1 through one gateway built on `hyper`. It enforces: 64 KiB of headers, a 15 s header and body read timeout, 32 MiB request bodies (413 when declared larger), refusal of duplicated `Host`/`Authorization`/`Origin`/`Content-Length` headers and of repeated query parameters, merging of other duplicated headers (for example `X-Forwarded-For`), origin-form targets only, and at most 64 requests per keep-alive connection. Transfer-Encoding wins over Content-Length and the connection is closed afterwards (RFC 9112). The event stream (`/api/events`) is streamed with a 10 s write timeout per frame, so a stalled reader is dropped. Webhook and email-webhook trigger listeners use the same gateway on their own port (2 MiB body limit, up to 32 concurrent connections, requests handled in parallel), and `serve` also exposes every running webhook service at `POST /webhooks/<service_id>` on the panel port. That route does not take the panel token: each service checks its own bearer token or HMAC signature, and every call is written to the audit log as `webhook`. An unknown or stopped service answers 404.
+
+## Slack (Socket Mode)
+
+A `trigger` node with `triggerType: slack` connects out to Slack over a WebSocket, so it needs no public URL, open port or reverse proxy. Create a Slack app with Socket Mode enabled, an app-level token (`xapp-…`, scope `connections:write`), the `app_mentions:read` and `im:history` event subscriptions and, to answer, a bot token (`xoxb-…`, scope `chat:write`).
+
+| Key | Meaning |
+|---|---|
+| `slackAppToken` | App-level token, supports `${ENV_VAR}` (required) |
+| `slackBotToken` | Bot token handed to the run's Slack notify nodes (optional) |
+| `slackAllowedChannels`, `slackAllowedUsers` | Comma-separated IDs. At least one list is required; when both are set, both must match |
+
+The service reacts to `@app` mentions, direct messages and slash commands; bot messages, edits and ordinary channel chatter are ignored. The text (without the mention) goes into the trigger's `payloadTemplate`. Every envelope is acknowledged, and the Slack event id is the idempotency key, so a message Slack redelivers starts one run only. The connection is renewed when Slack asks and retried with backoff (1 s up to 60 s) after errors.
+
+A `notify` node with `channel: slack` answers: with `botToken` and `chatId` it posts through `chat.postMessage`; with only `webhookUrl` it uses an incoming webhook. Inside a Slack-triggered run, empty `chatId`, `botToken` and `threadTs` are filled from the message, so the reply lands in the same channel and thread.
