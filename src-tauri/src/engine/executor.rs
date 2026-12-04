@@ -384,6 +384,7 @@ impl EngineManager {
             let log_file_arc = Arc::new(Mutex::new(log_file));
             let emitter: EventEmitter = Arc::new(move |ev| {
                 write_event_to_log(&log_file_arc, &ev);
+                crate::runstore::record_event(&ev);
                 emit(ev);
             });
             execute_graph_with_depth(

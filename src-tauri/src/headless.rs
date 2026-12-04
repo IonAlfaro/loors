@@ -899,6 +899,14 @@ pub fn validate_workflow_headless(
 
 /// Runs a single Loors harness headless from CLI and returns a standard process exit code:
 /// 0 = Completed, 1 = Failed/Error, 2 = Budget/Timeout exhausted, 130 = Interrupted (SIGINT/SIGTERM).
+/// Waits until the run history writer has committed everything queued so far.
+/// Call it before the process exits so the last events of a run are not lost.
+pub fn flush_run_history() {
+    if let Some(store) = crate::runstore::global() {
+        store.flush();
+    }
+}
+
 pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
     let mut graph = match load_workflow_graph(&opts.workflow_ref) {
         Ok(g) => g,
@@ -1728,9 +1736,10 @@ impl RpcAccess {
             "get_runtime_status" | "scan_local_models" | "get_engine_busy_state" |
             "list_saved_workflows" | "list_agent_sessions" | "get_trigger_status" |
             "get_update_repo" | "list_custom_nodes" | "get_shell_isolation") { return true; }
-        // Approvers (and anything above them) may review and decide pending Human Gates.
+        // Approvers (and anything above them) may review and decide pending Human Gates,
+        // and read the run history (it holds node outputs, so read-only metrics tokens cannot).
         if self.rank() >= Self::Approver.rank()
-            && matches!(cmd, "list_pending_gates" | "resolve_human_gate")
+            && matches!(cmd, "list_pending_gates" | "resolve_human_gate" | "list_runs" | "get_run" | "get_run_events")
         {
             return true;
         }
@@ -2318,6 +2327,25 @@ pub async fn dispatch_rpc_as(
             Ok(json!(null))
         }
         "get_trigger_status" => Ok(json!(state.triggers.status())),
+        "list_runs" | "get_run" | "get_run_events" => {
+            let Some(store) = crate::runstore::global() else {
+                return Err("Run history is disabled (LOORS_RUN_STORE=off).".into());
+            };
+            let num = |key: &str, default: u64| args.get(key).and_then(Value::as_u64).unwrap_or(default);
+            let cmd = cmd.to_string();
+            let run_id = get_str(&args, &["runId", "run_id"]);
+            let status = get_str(&args, &["status"]);
+            let (limit, offset, after_seq) = (num("limit", 50) as usize, num("offset", 0) as usize, num("afterSeq", 0));
+            tokio::task::spawn_blocking(move || -> Result<Value, String> {
+                match cmd.as_str() {
+                    "list_runs" => Ok(json!(store.list_runs(limit, offset, Some(status.as_str()))?)),
+                    "get_run" => Ok(json!(store.get_run(&run_id)?)),
+                    _ => Ok(json!(store.run_events(&run_id, after_seq, limit.max(1))?)),
+                }
+            })
+            .await
+            .map_err(|e| format!("Run history query failed: {e}"))?
+        }
         "start_webhook_trigger" => {
             let port_u64 = args.get("port").and_then(Value::as_u64).unwrap_or(14290);
             let port = u16::try_from(port_u64)
@@ -3718,7 +3746,7 @@ mod tests {
     #[test]
     fn approver_role_can_only_review_and_decide_gates() {
         assert_eq!(RpcAccess::parse("approver"), Ok(RpcAccess::Approver));
-        for cmd in ["list_pending_gates", "resolve_human_gate", "ping_engine"] {
+        for cmd in ["list_pending_gates", "resolve_human_gate", "ping_engine", "list_runs", "get_run", "get_run_events"] {
             assert!(RpcAccess::Approver.allows(cmd), "{cmd}");
         }
         for cmd in ["start_workflow", "stop_workflow", "run_agent_turn", "install_runtime"] {
@@ -3727,6 +3755,7 @@ mod tests {
         // Read-only tokens must not be able to decide gates.
         assert!(!RpcAccess::ReadOnly.allows("resolve_human_gate"));
         assert!(!RpcAccess::ReadOnly.allows("list_pending_gates"));
+        assert!(!RpcAccess::ReadOnly.allows("list_runs"));
         // A global ceiling of `approver` caps higher roles down to it.
         assert_eq!(RpcAccess::Full.cap(RpcAccess::Approver), RpcAccess::Approver);
         assert!(!RpcAccess::Full.cap(RpcAccess::Approver).allows("start_workflow"));

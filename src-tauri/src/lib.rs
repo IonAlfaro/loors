@@ -19,6 +19,7 @@ mod mcp;
 #[cfg(any(windows, target_os = "macos"))]
 mod native_credentials;
 mod models;
+mod runstore;
 mod runtime;
 mod skills;
 mod tools;

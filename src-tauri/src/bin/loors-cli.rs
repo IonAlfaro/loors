@@ -357,6 +357,7 @@ fn main() {
         .build()
         .expect("Failed to initialize Tokio runtime");
     let code = runtime.block_on(async_main(args));
+    loors_lib::headless::flush_run_history();
     if code != 0 {
         std::process::exit(code);
     }

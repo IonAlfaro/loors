@@ -236,6 +236,15 @@ Every protected API/RPC/metrics access (and failed auth attempt) appends a singl
 
 Tokens and request bodies are never written to the audit log.
 
+### Run History (`loors.db`)
+
+Every run started by the desktop app, `serve`, `up` and `daemon` is recorded in a SQLite database at `<data-dir>/loors.db` (`0600` on Unix): the run, its final status and one row per engine event (node status, node results, logs, human gates). Events are written on a background thread, so a slow disk never delays a run; long text fields are truncated at 16 K characters and a single run keeps at most 20 000 events (only `node_log` events are dropped past that).
+
+- A run still marked `running` or `waiting_human` by a process that no longer exists is reported as `interrupted` the next time the database is opened.
+- Runs older than `LOORS_RUN_RETENTION_DAYS` (default `30`, `0` keeps everything) are deleted at startup, together with their events. Active runs are never deleted.
+- Set `LOORS_RUN_STORE=off` to disable the history entirely. Node outputs and logs can contain business data: protect the data directory like the audit logs.
+- Read it through the RPC API (roles `approver`, `execute` and `full`; `readonly` tokens cannot): `POST /api/rpc/list_runs` (`limit`, `offset`, `status`), `get_run` (`runId`) and `get_run_events` (`runId`, `afterSeq`, `limit`).
+
 ---
 
 ## Security Hardening
@@ -336,6 +345,8 @@ WantedBy=multi-user.target
 | `LOORS_HEADLESS_RPC_ACCESS` | Global RPC ceiling: `readonly`, `execute`, or `full` (default: `full`) |
 | `LOORS_TRUSTED_PROXY_USER_HEADER` | Reverse-proxy header name recorded in audit logs after Bearer auth |
 | `LOORS_AUDIT_LOG` | Audit log file path (default: `<data-dir>/audit.jsonl`; set `off` to disable) |
+| `LOORS_RUN_STORE` | Set `off` to disable the run history database |
+| `LOORS_RUN_RETENTION_DAYS` | Days to keep finished runs in the history (default `30`, `0` = forever) |
 | `LOORS_MODEL` | Default model path or `cloud::provider::model` URI for `loors-cli agent` |
 | `LOORS_SHELL_ISOLATION` | Override shell isolation backend (`linux-standard`, `linux`, `linux-cgroup`, `macos-standard`, `macos`, `host`) |
 | `LOORS_REQUIRE_ISOLATED_TOOLS` | Set `1` to enforce strict shell sandbox & audited workflow isolation policy |
