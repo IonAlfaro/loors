@@ -568,6 +568,8 @@ export interface GraphValidationIssue {
   field?:
     | "botToken"
     | "allowedChatId"
+    | "slackAppToken"
+    | "slackAllowedChannels"
     | "webhookToken"
     | "cronExpr"
     | "emailAuthToken"
@@ -1702,6 +1704,29 @@ export function validateGraphBeforeRun(
             "Introduce una expresión cron UTC de 5 campos (ej. 0 * * * *) o @hourly / @daily."
           ),
           field: "cronExpr",
+        });
+      }
+    } else if (tType === "slack") {
+      if (!String(triggerNode.data.config.slackAppToken ?? "").trim()) {
+        issues.push({
+          nodeId: triggerNode.id,
+          title: triggerNode.data.title,
+          message: L(
+            "Enter the Slack app-level token (xapp-…) or ${SLACK_APP_TOKEN}.",
+            "Introduce el token de aplicación de Slack (xapp-…) o ${SLACK_APP_TOKEN}."
+          ),
+          field: "slackAppToken",
+        });
+      }
+      if (!String(triggerNode.data.config.slackAllowedChannels ?? "").trim() && !String(triggerNode.data.config.slackAllowedUsers ?? "").trim()) {
+        issues.push({
+          nodeId: triggerNode.id,
+          title: triggerNode.data.title,
+          message: L(
+            "Enter at least one allowed Slack channel or user ID.",
+            "Introduce al menos un canal o usuario de Slack permitido."
+          ),
+          field: "slackAllowedChannels",
         });
       }
     } else if (tType === "telegram") {

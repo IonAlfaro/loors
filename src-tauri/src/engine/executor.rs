@@ -3280,6 +3280,42 @@ async fn run_node(
                         );
                     }
                 }
+                "slack" => {
+                    // Bot token + channel posts into a channel or thread; a webhook URL is the simple fallback.
+                    let thread_ts = config_str(node, "threadTs", "");
+                    if !bot_token.trim().is_empty() && !chat_id.trim().is_empty() {
+                        let mut body = serde_json::json!({ "channel": chat_id.trim(), "text": truncate(&message, 39_000) });
+                        if !thread_ts.trim().is_empty() {
+                            body["thread_ts"] = serde_json::json!(thread_ts.trim());
+                        }
+                        let url = format!("{}/chat.postMessage", crate::triggers::slack_api_base());
+                        match client.post(&url).bearer_auth(bot_token.trim()).json(&body).send().await {
+                            Ok(r) => match r.json::<serde_json::Value>().await {
+                                Ok(v) if v.get("ok").and_then(|o| o.as_bool()) == Some(true) => {
+                                    log(iter, LogStreamKind::System, format!("Mensaje enviado a Slack ({}).", chat_id.trim()));
+                                }
+                                Ok(v) => {
+                                    let reason = v.get("error").and_then(|e| e.as_str()).unwrap_or("error desconocido");
+                                    log(iter, LogStreamKind::Stderr, format!("Slack rechazó el mensaje: {reason}"));
+                                }
+                                Err(e) => log(iter, LogStreamKind::Stderr, format!("Respuesta de Slack no válida: {e}")),
+                            },
+                            Err(e) => log(iter, LogStreamKind::Stderr, format!("Error enviando a Slack: {e}")),
+                        }
+                    } else if webhook_url.trim().is_empty() {
+                        log(iter, LogStreamKind::Stderr, "Notify Slack omitido: falta botToken + chatId o webhookUrl.".to_string());
+                    } else if let Err(err) = validate_outbound_http_url(webhook_url.trim(), env_http_allow_private()).await {
+                        log(iter, LogStreamKind::Stderr, format!("Notify Slack bloqueado por política SSRF: {err}"));
+                    } else {
+                        match client.post(webhook_url.trim()).json(&serde_json::json!({ "text": truncate(&message, 39_000) })).send().await {
+                            Ok(r) if r.status().is_success() => {
+                                log(iter, LogStreamKind::System, "Notificación enviada a Slack Webhook.".to_string());
+                            }
+                            Ok(r) => log(iter, LogStreamKind::Stderr, format!("Slack Webhook devolvió HTTP {}.", r.status())),
+                            Err(e) => log(iter, LogStreamKind::Stderr, format!("Error enviando a Slack: {e}")),
+                        }
+                    }
+                }
                 "discord" => {
                     if webhook_url.trim().is_empty() {
                         log(iter, LogStreamKind::Stderr, "Notify Discord omitido: falta webhookUrl.".to_string());
