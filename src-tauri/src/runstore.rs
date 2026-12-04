@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 
 use crate::engine::types::{EngineEvent, RunCheckpoint};
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 /// A run is not resumed automatically more often than this (guards against a run that crashes the process).
 pub const MAX_RESUME_ATTEMPTS: u32 = 3;
 /// A checkpoint larger than this is skipped (the run keeps going, it just cannot resume from it).
@@ -75,6 +75,48 @@ pub struct RunRow {
     pub total_iterations: u32,
     /// How many times the run was continued from a checkpoint after an interruption.
     pub resume_attempts: u32,
+}
+
+/// A Human Gate kept in the history so it survives a restart: the question, the absolute
+/// deadline and, once somebody answers, the decision.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GateRow {
+    pub request_id: String,
+    pub run_id: String,
+    pub node_id: String,
+    pub node_title: String,
+    pub iteration: u32,
+    pub message: String,
+    pub preview: String,
+    pub channels: Vec<String>,
+    pub created_ms: u64,
+    /// Absolute time after which the gate expires; `None` waits forever.
+    pub deadline_ms: Option<u64>,
+    /// `pending` (waiting for an answer), `decided` (answered, the node has not consumed it yet)
+    /// or `closed` (the node finished; `outcome` says how).
+    pub status: String,
+    pub approved: Option<bool>,
+    pub feedback: Option<String>,
+    pub channel: Option<String>,
+    pub decided_by: Option<String>,
+    pub decided_ms: Option<u64>,
+    pub outcome: Option<String>,
+}
+
+/// What the engine knows when a gate node starts waiting.
+#[derive(Debug, Clone)]
+pub struct NewGate {
+    pub request_id: String,
+    pub run_id: String,
+    pub node_id: String,
+    pub node_title: String,
+    pub iteration: u32,
+    pub message: String,
+    pub preview: String,
+    pub channels: Vec<String>,
+    /// How long the gate may wait, counted from the first time it was opened.
+    pub timeout_ms: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -174,6 +216,29 @@ pub fn record_graph(run_id: &str, hash: &str, json: String) {
 /// Stores the latest checkpoint of a run (see [`RunStore::record_checkpoint`]).
 pub fn record_checkpoint(run_id: &str, step: u32, next_node: Option<&str>, payload: String) {
     with_current(|store| store.record_checkpoint(run_id, step, next_node, payload));
+}
+
+/// See [`RunStore::open_gate`]. `None` when the history is disabled; `Some(Err)` if it failed.
+pub fn gate_open(gate: &NewGate) -> Option<Result<GateRow, String>> {
+    with_current(|store| store.open_gate(gate))
+}
+
+/// See [`RunStore::decide_gate`].
+pub fn gate_decide(request_id: &str, approved: bool, feedback: Option<&str>, channel: Option<&str>, decided_by: Option<&str>) {
+    with_current(|store| {
+        if let Err(err) = store.decide_gate(request_id, approved, feedback, channel, decided_by) {
+            eprintln!("Could not store the gate decision: {err}");
+        }
+    });
+}
+
+/// See [`RunStore::close_gate`].
+pub fn gate_close(request_id: &str, outcome: &str) {
+    with_current(|store| {
+        if let Err(err) = store.close_gate(request_id, outcome) {
+            eprintln!("Could not close the gate: {err}");
+        }
+    });
 }
 
 /// Number of events dropped because the writer queue was full.
@@ -309,6 +374,89 @@ impl RunStore {
             .map_err(db_err)
     }
 
+    /// Registers a gate before anybody is told about it. If the same node of the same run already
+    /// has a gate that was not closed (the run was interrupted and resumed), that gate is returned
+    /// unchanged: same request id, same absolute deadline, and its decision if one arrived meanwhile.
+    pub fn open_gate(&self, gate: &NewGate) -> Result<GateRow, String> {
+        // The run row is written by the background thread; make sure it exists first.
+        self.flush();
+        let conn = open_rw(&self.path)?;
+        if let Some(existing) = conn
+            .query_row(
+                &format!("{GATE_SELECT} WHERE run_id = ?1 AND node_id = ?2 AND status != 'closed' ORDER BY created_ms DESC LIMIT 1"),
+                params![gate.run_id, gate.node_id],
+                |row| gate_row(row),
+            )
+            .optional()
+            .map_err(db_err)?
+        {
+            return Ok(existing);
+        }
+        let created = now_ms();
+        let deadline = gate.timeout_ms.map(|t| created.saturating_add(t));
+        conn.execute(
+            "INSERT INTO gates (request_id, run_id, node_id, node_title, iteration, message, preview, channels, created_ms, deadline_ms, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending')",
+            params![
+                gate.request_id,
+                gate.run_id,
+                gate.node_id,
+                gate.node_title,
+                gate.iteration as i64,
+                clip(&gate.message),
+                clip(&gate.preview),
+                serde_json::to_string(&gate.channels).unwrap_or_else(|_| "[]".into()),
+                created as i64,
+                deadline.map(|d| d as i64),
+            ],
+        )
+        .map_err(db_err)?;
+        self.get_gate(&gate.request_id)?.ok_or_else(|| "The gate was not stored.".to_string())
+    }
+
+    /// Records the answer to a pending gate. The first answer wins: `Ok(false)` means the gate
+    /// was already decided or closed (or does not exist).
+    pub fn decide_gate(&self, request_id: &str, approved: bool, feedback: Option<&str>, channel: Option<&str>, decided_by: Option<&str>) -> Result<bool, String> {
+        let conn = open_rw(&self.path)?;
+        let changed = conn
+            .execute(
+                "UPDATE gates SET status = 'decided', approved = ?2, feedback = ?3, channel = ?4, decided_by = ?5, decided_ms = ?6
+                 WHERE request_id = ?1 AND status = 'pending'",
+                params![request_id, approved as i64, feedback.map(clip), channel, decided_by, now_ms() as i64],
+            )
+            .map_err(db_err)?;
+        Ok(changed == 1)
+    }
+
+    /// Marks the gate as consumed by its node (`approved`, `rejected`, `expired` or `cancelled`).
+    pub fn close_gate(&self, request_id: &str, outcome: &str) -> Result<(), String> {
+        let conn = open_rw(&self.path)?;
+        conn.execute("UPDATE gates SET status = 'closed', outcome = ?2 WHERE request_id = ?1", params![request_id, outcome])
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn get_gate(&self, request_id: &str) -> Result<Option<GateRow>, String> {
+        let conn = open_ro(&self.path)?;
+        conn.query_row(&format!("{GATE_SELECT} WHERE request_id = ?1"), params![request_id], |row| gate_row(row))
+            .optional()
+            .map_err(db_err)
+    }
+
+    /// Gates still waiting for an answer, oldest first.
+    pub fn pending_gates(&self) -> Result<Vec<GateRow>, String> {
+        let conn = open_ro(&self.path)?;
+        let mut stmt = conn
+            .prepare(&format!("{GATE_SELECT} WHERE status = 'pending' AND run_id IN (SELECT run_id FROM runs WHERE status IN ('running','waiting_human','interrupted')) ORDER BY created_ms"))
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |row| gate_row(row))
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        Ok(rows)
+    }
+
     /// Blocks until everything queued so far is on disk.
     pub fn flush(&self) {
         let (done_tx, done_rx) = mpsc::channel();
@@ -384,6 +532,35 @@ fn run_row(row: &rusqlite::Row) -> rusqlite::Result<RunRow> {
         summary: row.get(5)?,
         total_iterations: row.get::<_, i64>(6)? as u32,
         resume_attempts: row.get::<_, i64>(7)? as u32,
+    })
+}
+
+const GATE_SELECT: &str = "SELECT request_id, run_id, node_id, node_title, iteration, message, preview, channels, created_ms, deadline_ms, status, approved, feedback, channel, decided_by, decided_ms, outcome FROM gates";
+
+fn clip(text: &str) -> String {
+    text.chars().take(MAX_FIELD_CHARS).collect()
+}
+
+fn gate_row(row: &rusqlite::Row) -> rusqlite::Result<GateRow> {
+    let channels: String = row.get(7)?;
+    Ok(GateRow {
+        request_id: row.get(0)?,
+        run_id: row.get(1)?,
+        node_id: row.get(2)?,
+        node_title: row.get(3)?,
+        iteration: row.get::<_, i64>(4)? as u32,
+        message: row.get(5)?,
+        preview: row.get(6)?,
+        channels: serde_json::from_str(&channels).unwrap_or_default(),
+        created_ms: row.get::<_, i64>(8)? as u64,
+        deadline_ms: row.get::<_, Option<i64>>(9)?.map(|v| v as u64),
+        status: row.get(10)?,
+        approved: row.get::<_, Option<i64>>(11)?.map(|v| v != 0),
+        feedback: row.get(12)?,
+        channel: row.get(13)?,
+        decided_by: row.get(14)?,
+        decided_ms: row.get::<_, Option<i64>>(15)?.map(|v| v as u64),
+        outcome: row.get(16)?,
     })
 }
 
@@ -470,6 +647,35 @@ fn migrate(conn: &Connection) -> Result<(), String> {
             "BEGIN;
              ALTER TABLE runs ADD COLUMN resume_attempts INTEGER NOT NULL DEFAULT 0;
              PRAGMA user_version = 3;
+             COMMIT;",
+        )
+        .map_err(db_err)?;
+    }
+    if version < 4 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE gates (
+                 request_id TEXT PRIMARY KEY,
+                 run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+                 node_id TEXT NOT NULL,
+                 node_title TEXT NOT NULL,
+                 iteration INTEGER NOT NULL DEFAULT 0,
+                 message TEXT NOT NULL DEFAULT '',
+                 preview TEXT NOT NULL DEFAULT '',
+                 channels TEXT NOT NULL DEFAULT '[]',
+                 created_ms INTEGER NOT NULL,
+                 deadline_ms INTEGER,
+                 status TEXT NOT NULL,
+                 approved INTEGER,
+                 feedback TEXT,
+                 channel TEXT,
+                 decided_by TEXT,
+                 decided_ms INTEGER,
+                 outcome TEXT
+             );
+             CREATE INDEX gates_run ON gates(run_id, node_id);
+             CREATE INDEX gates_status ON gates(status, created_ms);
+             PRAGMA user_version = 4;
              COMMIT;",
         )
         .map_err(db_err)?;
@@ -901,6 +1107,65 @@ mod tests {
         store.record_checkpoint("new", 1, None, checkpoint_json("new", 1, "a"));
         store.flush();
         assert!(store.latest_checkpoint("new").unwrap().is_some());
+    }
+
+    fn gate(run_id: &str, node: &str, request_id: &str, timeout_ms: Option<u64>) -> NewGate {
+        NewGate {
+            request_id: request_id.into(),
+            run_id: run_id.into(),
+            node_id: node.into(),
+            node_title: "Review".into(),
+            iteration: 2,
+            message: "Approve?".into(),
+            preview: "diff".into(),
+            channels: vec!["email".into()],
+            timeout_ms,
+        }
+    }
+
+    #[test]
+    fn a_gate_is_stored_answered_once_and_closed() {
+        let (_dir, store) = store();
+        store.record(&started("r1"));
+        let opened = store.open_gate(&gate("r1", "n1", "g1", Some(60_000))).unwrap();
+        assert_eq!((opened.status.as_str(), opened.iteration, opened.channels.clone()), ("pending", 2, vec!["email".to_string()]));
+        assert_eq!(opened.deadline_ms, Some(opened.created_ms + 60_000));
+        assert_eq!(store.pending_gates().unwrap().len(), 1);
+
+        assert!(store.decide_gate("g1", true, Some("ok"), Some("api"), Some("ana")).unwrap());
+        assert!(!store.decide_gate("g1", false, None, None, None).unwrap(), "the first answer wins");
+        let decided = store.get_gate("g1").unwrap().unwrap();
+        assert_eq!((decided.status.as_str(), decided.approved, decided.decided_by.as_deref()), ("decided", Some(true), Some("ana")));
+        assert!(store.pending_gates().unwrap().is_empty());
+
+        store.close_gate("g1", "approved").unwrap();
+        let closed = store.get_gate("g1").unwrap().unwrap();
+        assert_eq!((closed.status.as_str(), closed.outcome.as_deref()), ("closed", Some("approved")));
+    }
+
+    #[test]
+    fn reopening_a_gate_returns_the_stored_one_until_it_is_closed() {
+        let (_dir, store) = store();
+        store.record(&started("r1"));
+        let first = store.open_gate(&gate("r1", "n1", "g1", Some(60_000))).unwrap();
+        let again = store.open_gate(&gate("r1", "n1", "g-other", Some(999_000))).unwrap();
+        assert_eq!((again.request_id.as_str(), again.deadline_ms), ("g1", first.deadline_ms));
+        // Another node, or another run, has its own gate.
+        assert_eq!(store.open_gate(&gate("r1", "n2", "g2", None)).unwrap().request_id, "g2");
+        store.close_gate("g1", "approved").unwrap();
+        // Once consumed, the same node (a later loop iteration) gets a new gate.
+        assert_eq!(store.open_gate(&gate("r1", "n1", "g3", None)).unwrap().request_id, "g3");
+    }
+
+    #[test]
+    fn gates_of_finished_runs_are_not_listed_as_pending() {
+        let (_dir, store) = store();
+        store.record(&started("r1"));
+        store.open_gate(&gate("r1", "n1", "g1", None)).unwrap();
+        assert_eq!(store.pending_gates().unwrap().len(), 1);
+        store.record(&finished("r1", RunOutcomeKind::Cancelled));
+        store.flush();
+        assert!(store.pending_gates().unwrap().is_empty());
     }
 
     #[test]

@@ -466,6 +466,29 @@ impl HeadlessState {
             .lock()
             .map(|g| g.values().cloned().collect())
             .unwrap_or_default();
+        // Gates kept in the history whose run is not waiting in this process (it was interrupted,
+        // or belongs to another process sharing the data directory) can still be answered.
+        if let Some(Ok(stored)) = crate::runstore::with_current(|store| store.pending_gates()) {
+            for gate in stored {
+                let known = list.iter().any(|g| g.get("request_id").and_then(Value::as_str) == Some(gate.request_id.as_str()));
+                if known {
+                    continue;
+                }
+                list.push(json!({
+                    "request_id": gate.request_id,
+                    "run_id": gate.run_id,
+                    "node_id": gate.node_id,
+                    "node_title": gate.node_title,
+                    "iteration": gate.iteration,
+                    "message": gate.message,
+                    "git_diff": gate.preview,
+                    "external_channels": gate.channels,
+                    "created_at": gate.created_ms / 1000,
+                    "deadline_ms": gate.deadline_ms,
+                    "stored": true,
+                }));
+            }
+        }
         list.sort_by_key(|g| g.get("created_at").and_then(Value::as_u64).unwrap_or(0));
         list
     }
@@ -2092,9 +2115,33 @@ pub async fn dispatch_rpc_as(
             );
             let tab_id = get_opt_str(&args, &["tabId", "tab_id"]);
             let request_id = decision.request_id.clone();
-            state
-                .engine
-                .resolve_human_gate_for(tab_id.as_deref(), decision)?;
+            // The decision is stored first, so it survives a restart and the first answer wins. A run
+            // that is waiting in this process is woken up right away; any other picks it up from the history.
+            let stored = crate::runstore::with_current(|store| -> Result<Option<bool>, String> {
+                match store.get_gate(&request_id)? {
+                    None => Ok(None),
+                    Some(_) => store
+                        .decide_gate(
+                            &request_id,
+                            decision.approved,
+                            decision.feedback.as_deref(),
+                            decision.channel.as_deref(),
+                            decision.decided_by.as_deref(),
+                        )
+                        .map(Some),
+                }
+            })
+            .transpose()?
+            .flatten();
+            match stored {
+                Some(false) => return Err("This Human Gate was already decided or is closed.".into()),
+                Some(true) => {
+                    let _ = state.engine.resolve_human_gate_for(tab_id.as_deref(), decision);
+                }
+                None => state
+                    .engine
+                    .resolve_human_gate_for(tab_id.as_deref(), decision)?,
+            }
             state.forget_pending_gate(&request_id);
             Ok(json!(null))
         }
@@ -3824,6 +3871,40 @@ mod tests {
         // A global ceiling of `approver` caps higher roles down to it.
         assert_eq!(RpcAccess::Full.cap(RpcAccess::Approver), RpcAccess::Approver);
         assert!(!RpcAccess::Full.cap(RpcAccess::Approver).allows("start_workflow"));
+    }
+
+    #[tokio::test]
+    async fn a_stored_gate_can_be_listed_and_answered_without_its_run_being_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        store.record(&EngineEvent::RunStarted { run_id: "run-1".into(), workflow_name: "wf".into() });
+        store
+            .open_gate(&crate::runstore::NewGate {
+                request_id: "req-db".into(),
+                run_id: "run-1".into(),
+                node_id: "n1".into(),
+                node_title: "Review".into(),
+                iteration: 1,
+                message: "ok?".into(),
+                preview: "diff".into(),
+                channels: vec![],
+                timeout_ms: None,
+            })
+            .unwrap();
+        let state = HeadlessState::new_local();
+        crate::runstore::with_store(store.clone(), async {
+            let listed = dispatch_rpc(state.clone(), "list_pending_gates", json!({})).await.unwrap();
+            assert_eq!(listed[0]["request_id"], json!("req-db"));
+            assert_eq!(listed[0]["stored"], json!(true));
+
+            let args = json!({ "decision": { "request_id": "req-db", "approved": true, "feedback": "fine" }, "__principal": "ana" });
+            dispatch_rpc(state.clone(), "resolve_human_gate", args.clone()).await.unwrap();
+            let gate = store.get_gate("req-db").unwrap().unwrap();
+            assert_eq!((gate.status.as_str(), gate.approved, gate.decided_by.as_deref(), gate.channel.as_deref()), ("decided", Some(true), Some("ana"), Some("api")));
+            assert!(dispatch_rpc(state.clone(), "resolve_human_gate", args).await.is_err(), "a second answer is refused");
+            assert!(dispatch_rpc(state, "list_pending_gates", json!({})).await.unwrap().as_array().unwrap().is_empty());
+        })
+        .await;
     }
 
     #[test]
