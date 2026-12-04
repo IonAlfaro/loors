@@ -515,8 +515,19 @@ export function ModelsModal({
       }
     >();
 
-    for (const file of localModels) {
+    const folderOf = (path: string) => path.replace(/\\/g, "/").split("/").slice(0, -1).join("/");
+    // Models first, so a vision projector can join the model that sits in its folder.
+    const ordered = [...localModels].sort((a, b) => Number(a.is_projector) - Number(b.is_projector));
+    for (const file of ordered) {
       const meta = parseGgufMetadata(file.path, file.size_mb * 1024 * 1024, file.architecture, file.is_projector);
+      if (meta.isMmproj) {
+        const owner = Array.from(groups.values()).find((g) =>
+          g.items.some((item) => !item.meta.isMmproj && folderOf(item.file.path) === folderOf(file.path)));
+        if (owner) {
+          owner.items.push({ file, meta });
+          continue;
+        }
+      }
       if (familyFilter !== "Todos" && meta.family !== familyFilter) continue;
       if (
         q &&
