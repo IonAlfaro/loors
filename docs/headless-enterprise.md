@@ -606,3 +606,11 @@ Word splits text into runs for its own reasons (`{{cus` `tomer}}`); the placehol
 If the data lacks a value the template asks for, **nothing is written** and the error lists the missing names (up to 20), unless `allowMissing` is on. An existing output file is never overwritten.
 
 Not supported yet: images and logos, `{{#if}}`, loops in nested tables, and row loops in Excel (the rows below would shift and formulas would no longer point at the right cells; fill a fixed number of rows with `{{lines.0.x}}`, `{{lines.1.x}}`... meanwhile). Open one real template in Word / Excel / LibreOffice before relying on it: the tests use hand-made files.
+
+## PDF pages as images (vision)
+
+For scans and layouts that text extraction loses, `read_document` can render a PDF's pages as PNG images for a vision model. Turn on `renderPages` (**Render pages as images** in the Inspector); `startPage` / `endPage` choose the range (at most 100 pages per node), `dpi` the resolution (50–300, default 150) and `pagesDir` the folder inside the project (default `.loors/pages/<run id>`; pages left there by an earlier render are removed first).
+
+The node's output is a **JSON list of image paths** relative to the project folder, in page order. Typical use: `read_document` (render) → `for_each` over `{{node:<id>}}` → a model node with `imagePath` set to `{{item}}` and a prompt that asks for the structured fields → `json_validator` with `rules`. A model node takes one image, so each page is one call.
+
+Rendering runs `pdftoppm` (Poppler) as an external program: install `poppler-utils` (it is in the container image), or set `LOORS_PDFTOPPM` to its path. It is only executed, never linked, which keeps the project's licence rule. The PDF must be a file under 100 MiB and the render stops after 3 minutes. A missing renderer gives an error that says how to install it.

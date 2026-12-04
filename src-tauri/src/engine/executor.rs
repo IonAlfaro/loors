@@ -4583,6 +4583,16 @@ async fn run_node(
                     if !supported {
                         return Err("Formato no soportado en Leer Documento (usa .pdf, .docx, .odt, .xlsx, .pptx, .epub, .csv, .txt, .md o imagen).".into());
                     }
+                    // Page images for a vision model: the output is a JSON list of image paths, which
+                    // a For Each node can walk, passing `{{item}}` as the next node's image.
+                    if node.data.config.get("renderPages").and_then(Value::as_bool) == Some(true) {
+                        let out_dir = ctx.render_template(&config_str(node, "pagesDir", ".loors/pages/{{run_id}}").replace("{{run_id}}", run_id));
+                        let pages = crate::tools::pdf_pages::render_pdf_pages(
+                            &workspace, &path, out_dir.trim(), config_u64(node, "dpi", 150) as u32,
+                            config_u64(node, "startPage", 0) as usize, config_u64(node, "endPage", 0) as usize,
+                        ).await?;
+                        return Ok(serde_json::json!(pages).to_string());
+                    }
                     let input = crate::tools::resolve_safe_path(&workspace, &path)?;
                     let full_text = crate::tools::docs::read_document_or_text(&input).await?;
                     let sp = config_u64(node, "startPage", 0);

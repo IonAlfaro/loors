@@ -6,6 +6,7 @@ pub mod scheduler;
 pub(crate) mod report;
 pub(crate) mod spreadsheet;
 pub(crate) mod templates;
+pub(crate) mod pdf_pages;
 
 pub use bg_tasks::{get_bg_task_status, kill_bg_task, start_bg_task};
 #[cfg(feature = "desktop")]

@@ -4155,6 +4155,38 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                     />
                   </label>
                 </div>
+                <label className="field">
+                  <span>{L("Render pages as images (PDF, for vision models)", "Renderizar páginas como imágenes (PDF, para modelos de visión)")}</span>
+                  <input
+                    type="checkbox"
+                    checked={cfg.renderPages === true}
+                    onChange={(e) => updateNodeConfig(node.id, { renderPages: e.target.checked })}
+                  />
+                  <small>{L("The output is a JSON list of image paths. Feed it to a For Each node and use {{item}} as the image of the next model node. Needs pdftoppm (poppler-utils).", "La salida es una lista JSON de rutas de imagen. Pásala a un nodo For Each y usa {{item}} como imagen del siguiente nodo de modelo. Necesita pdftoppm (poppler-utils).")}</small>
+                </label>
+                {cfg.renderPages === true && (
+                  <div className="u-grid-2">
+                    <label className="field">
+                      <span>{L("Resolution (dpi, 50–300)", "Resolución (dpi, 50–300)")}</span>
+                      <input
+                        type="number"
+                        min={50}
+                        max={300}
+                        value={Number(cfg.dpi ?? 150)}
+                        onChange={(e) => updateNodeConfig(node.id, { dpi: Math.min(300, Math.max(50, Number(e.target.value))) })}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>{L("Pages folder", "Carpeta de páginas")}</span>
+                      <input
+                        type="text"
+                        placeholder=".loors/pages/{{run_id}}"
+                        value={String(cfg.pagesDir ?? "")}
+                        onChange={(e) => updateNodeConfig(node.id, { pagesDir: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                )}
               </>
             )}
             {createsDocument && (
