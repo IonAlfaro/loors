@@ -4696,7 +4696,28 @@ async fn run_node(
                 .filter(|s| !s.is_empty())
                 .collect();
 
-            match validate_json_output(&rendered, &expect_type, &required_keys) {
+            // Deterministic checks on the values (tax ids, IBANs, totals...) run after the shape check.
+            let rules = match super::data_rules::parse_rules(&config_str(node, "rules", "")) {
+                Ok(rules) => rules,
+                Err(err) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, format!("Invalid validation rules: {err}")),
+            };
+            let checked = validate_json_output(&rendered, &expect_type, &required_keys).and_then(|clean| {
+                if rules.is_empty() {
+                    return Ok(clean);
+                }
+                let data: serde_json::Value = serde_json::from_str(&clean).unwrap_or(serde_json::Value::Null);
+                let failures = super::data_rules::evaluate(&data, &rules);
+                if failures.is_empty() {
+                    Ok(clean)
+                } else {
+                    // The data stays available ({{custom_output}}) so a reviewer can see and fix it.
+                    ctx.last_custom_output = clean.clone();
+                    ctx.node_outputs.insert(node.id.clone(), clean);
+                    Err(format!("{} check(s) failed:
+{}", failures.len(), super::data_rules::describe(&failures)))
+                }
+            });
+            match checked {
                 Ok(clean_json) => {
                     ctx.last_custom_output = clean_json.clone();
                     ctx.node_outputs.insert(node.id.clone(), clean_json.clone());
@@ -6253,6 +6274,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn json_validator_rules_route_bad_values_to_invalid_and_keep_the_data() {
+        let llama = LlamaCppManager::new();
+        let gate = Arc::new(Mutex::new(None));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let emit: EventEmitter = Arc::new(|_| {});
+        let rules = r#"[{"field":"nif","check":"spanish_id"},{"check":"sum","fields":["base","iva"],"equals":"total"}]"#;
+        for (source, expected) in [
+            (r#"{"nif":"12345678Z","base":100,"iva":21,"total":121}"#, "valid"),
+            (r#"{"nif":"12345678A","base":100,"iva":21,"total":130}"#, "invalid"),
+        ] {
+            let node = GraphNode {
+                id: "v".into(),
+                data: GraphNodeData {
+                    kind: "json_validator".into(),
+                    title: "v".into(),
+                    config: serde_json::from_value(json!({"sourceTemplate": source, "rules": rules})).unwrap(),
+                },
+            };
+            let graph = WorkflowGraph {
+                name: "v".into(),
+                nodes: vec![node],
+                edges: vec![GraphEdge { id: "e".into(), source: "v".into(), source_handle: Some("invalid".into()), target: "sink".into(), target_handle: None }],
+            };
+            let node = &graph.nodes[0];
+            let nodes = HashMap::from([(node.id.clone(), node)]);
+            let mut ctx = ExecutionContext::default();
+            let result = run_node("rules", node, &graph, &nodes, &RuntimeBackendKind::Cpu, &llama, &gate, 0, &mut ctx, &cancel, &emit).await;
+            let NodeStepOutcome::Continue(port) = result else { panic!("finished instead of routing") };
+            assert_eq!(port, expected);
+            assert!(ctx.last_custom_output.contains("\"nif\""), "the data stays available to a reviewer");
+            if expected == "invalid" {
+                assert!(ctx.last_stderr.contains("2 check(s) failed") && ctx.last_stderr.contains("NIF") && ctx.last_stderr.contains("130.00"), "{}", ctx.last_stderr);
+            }
+        }
+        // Rules that cannot be read stop the run instead of silently checking nothing.
+        let node = GraphNode { id: "v".into(), data: GraphNodeData { kind: "json_validator".into(), title: "v".into(), config: serde_json::from_value(json!({"sourceTemplate": "{}", "rules": "[{\"check\":\"nope\"}]"})).unwrap() } };
+        let graph = WorkflowGraph { name: "v".into(), nodes: vec![node], edges: vec![] };
+        let node = &graph.nodes[0];
+        let nodes = HashMap::from([(node.id.clone(), node)]);
+        let mut ctx = ExecutionContext::default();
+        let result = run_node("rules", node, &graph, &nodes, &RuntimeBackendKind::Cpu, &llama, &gate, 0, &mut ctx, &cancel, &emit).await;
+        assert!(matches!(result, NodeStepOutcome::Finish(RunOutcomeKind::Failed, ref m) if m.contains("unknown check")));
     }
 
     #[tokio::test]

@@ -560,3 +560,33 @@ When the run ends (whatever the outcome), the regular files that match and were 
 - `GET /api/runs/<run id>/artifacts/<file name>` downloads one file (`Content-Disposition: attachment`, `nosniff`, a locked-down CSP), same roles, written to the audit log as `download_run_artifact`. The file name must match a kept file exactly; anything with a path in it is a 404.
 
 Not covered: runs resumed after a restart only see files changed since the process restarted, and files are kept as long as the data directory is (no automatic cleanup yet). The Inbox is a web-panel feature; the desktop app does not show it.
+
+## Value checks (`json_validator` rules)
+
+A language model can read a document wrongly and sound sure, so what must be right is checked by code. The `json_validator` node takes an optional `rules` setting (a JSON array). After the usual shape check, every rule runs; if any fails the node leaves by `invalid`, `{{judge_reason}}` and `{{stderr}}` list **every** failure (not just the first), and the data stays in `{{custom_output}}` so a Human Gate with a form can show it for correction. Rules that cannot be read stop the run instead of checking nothing.
+
+```json
+[
+  {"field": "supplier.nif", "check": "spanish_id"},
+  {"field": "iban", "check": "iban"},
+  {"field": "date", "check": "date", "format": "dmy", "max": "2030-01-01"},
+  {"check": "sum", "fields": ["base", "iva"], "equals": "total", "tolerance": 0.01},
+  {"field": "currency", "check": "enum", "values": ["EUR", "USD"]},
+  {"field": "po", "check": "regex", "pattern": "^PO-\d{4}$", "optional": true}
+]
+```
+
+| Check | Passes when |
+|---|---|
+| `required` | the field is present and not empty |
+| `spanish_id`, `nif`, `nie`, `cif` | the control letter or digit is right (`spanish_id` accepts any of the three) |
+| `iban` | 15–34 characters and the mod-97 check |
+| `luhn` | card-style digits (8 or more) pass Luhn |
+| `date` | a real calendar date in `format` `iso` (default), `dmy` or `mdy`; optional `min`/`max` as `YYYY-MM-DD` |
+| `number`, `range` | a number (`1234.56`, `1.234,56`, `1,234.56`, `€ 12,5`); `range` takes `min`/`max` |
+| `regex` | matches `pattern` (size-limited) |
+| `enum` | equals one of `values` (case-insensitive) |
+| `email` | looks like an address |
+| `sum` | `fields` add up to the field named in `equals`, within `tolerance` (default 0.01) |
+
+`field` is a dotted path (`customer.nif`, `lines.0.amount`). A missing or empty value fails, unless the rule has `"optional": true`. `message` replaces the default text. These are format and arithmetic checks: a valid NIF or IBAN only means it is well formed, not that it exists or belongs to the supplier.
