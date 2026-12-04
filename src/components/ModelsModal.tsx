@@ -1442,11 +1442,18 @@ export function ModelsModal({
                                     <Settings size={16} />
                                   </button>
                                 )}
+                                {meta.isMmproj ? (
+                                  // A vision projector is an add-on of a model, never a model to run on its own.
+                                  <span className="local-model-fit" title={locale === "es" ? "Se usa junto al modelo de su carpeta para entender imágenes." : "Used with the model in its folder to understand images."}>
+                                    {locale === "es" ? "Proyector de visión" : "Vision projector"}
+                                  </span>
+                                ) : (
                                 <button type="button" className="btn-secondary local-model-select" aria-pressed={active}
                                   onClick={() => { if (!active) selectModel(file.path); }}>
                                   {active && <Check size={14} />}
                                   {active ? (locale === "es" ? "Activo" : "Active") : (locale === "es" ? "Seleccionar" : "Select")}
                                 </button>
+                                )}
                                 {index === 0 ? (
                                   <button type="button" className="icon-btn local-model-expand" aria-expanded={expanded} aria-controls={detailsId}
                                     aria-label={locale === "es" ? "Detalles del modelo" : "Model details"}
