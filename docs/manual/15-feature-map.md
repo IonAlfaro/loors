@@ -60,7 +60,7 @@ Every capability in the enterprise release line: where to find it, how to enable
 
 | Capability | Where / how | Details |
 | :--- | :--- | :--- |
-| Value checks (NIF/NIE/CIF, IBAN, dates, sums…) | UI: JSON Validator → Rules | [10](10-documents-and-data.md#value-checks) |
+| Value checks (NIF/NIE/CIF, IBAN, dates, sums…) | UI: JSON Validator → Value checks (JSON array) | [10](10-documents-and-data.md#value-checks) |
 | Word and Excel templates | UI: Create Word / Excel → Template | [10](10-documents-and-data.md#word-and-excel-templates) |
 | PDF pages as images for vision | UI: Read Document → Render pages as images | [10](10-documents-and-data.md#pdf-pages-as-images) |
 | External search (Meilisearch, Qdrant, OpenSearch) | UI: Knowledge → Company search service; `rag-collections.json` | [10](10-documents-and-data.md#knowledge-local-and-external) |

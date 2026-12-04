@@ -8,10 +8,10 @@ Every node has a `kind`, a title and a `config` object. Ports are listed as `in 
 | :--- | :--- | :--- | :--- |
 | `task_input` | `exec` → `exec`, `prompt` | `workspace`, `prompt`, plus operator keys below | Starts a run, or receives `exec` from a trigger |
 | `trigger` | → `exec`, `payload` | `triggerType` (`webhook`, `cron`, `interval`, `telegram`, `email`, `slack`), `payloadTemplate`, overlap policy | See [Triggers](#trigger-settings) |
-| `output` | `exec` → | `label` | Ends a path with a labelled result |
-| `condition` | `exec` → `true`, `false` | `expression` | Syntax in [chapter 4](04-harness-studio.md#variables) |
-| `loop_guard` | `exec`, `feedback` → `retry`, `exhausted` | `maxIterations` (0 = unbounded), `feedbackTemplate` | Bounds cycles |
-| `for_each` | `exec` → `item`, `done` | `sourceTemplate`, `itemTemplate`, `maxItems` | Iterates a JSON list |
+| `output` | `exec` → (no outputs) | `label` | Ends a path with a labelled result |
+| `condition` | `exec` → `true`, `false` | `expression` | Syntax in [chapter 4](04-harness-studio.md#variables). An expression Loors does not recognise behaves like `exit_code == 0` |
+| `loop_guard` | `exec`, `feedback` → `retry`, `exhausted` | `maxIterations` (0 = unbounded, the default), `feedbackTemplate` | Bounds cycles |
+| `for_each` | `exec` → `each`, `done` | `itemsSource` (default `{{agent_output}}`), `splitMode` (`auto`, `lines`, `json_array`), `maxItems` (0 = all) | Iterates a JSON list (or lines). Each pass sets `{{item}}`, `{{item_index}}` (from 1), `{{item_total}}` and the active prompt; leaves by `each`, then by `done` |
 | `parallel_fanout` | `exec` → `branch_a`, `branch_b`, `merged` | `useWorktrees` | Two parallel branches |
 | `subgraph` | `exec` → `ok`, `error` | `workflowPath`, `inputTemplate` | Runs another harness |
 | `custom` | `exec`, `model_ref` → `ok`, `error` | `customNodeId`, `runner` (`shell`, `prompt`, `http`), templates, `branchOnExit` | Your own node; a prompt runner accepts `outputSchema` |
@@ -28,12 +28,12 @@ Every node has a `kind`, a title and a `config` object. Ports are listed as `in 
 | `llm_dispatcher` | `exec`, `model_ref` → one port per route, `fallback` | `instructions`, `inputTemplate`, `routes` (`id`, `label`, `description`) |
 | `skill` | → `skill_ref` | `mode` (`inject`, `on_demand`), `skillPath`, `inlineInstructions` |
 | `mcp_server` | → `mcp_ref` | `serverName`, `command`/`args`/`envJson` or `url`/`connection`/`headers`, `allowedTools` |
-| `knowledge_rag` | `exec`, `workspace_ref` → `exec`, `knowledge_ref` | `mode` (`hybrid`, `tree`, `rag`, `external`), `queryTemplate`, `topK`, `maxChars`, `subpath`, `embeddingModel`, `collection` (external) |
+| `knowledge_rag` | `exec`, `workspace_ref` → `exec`, `knowledge_ref` | `mode` (`hybrid` default, `tree`, `rag`, `external`), `queryTemplate`, `topK` (default 5), `maxChars` (default 6000), `subpath`, `embeddingModel`, `collection` (external) |
 | `swarm` | like `agent` → `exec`, `error` | `planningMode`, `objectiveTemplate`, `coordinatorPrompt`, `maxRounds`, `maxConcurrency`, `useWorktrees`, `workers` |
 | `workspace` | `exec` → `exec`, `workspace_ref` | `path`, `inlineExec` (only for multi-repository harnesses) |
-| `memory_file` | `exec` → `exec` | `mode` (`read`, `append`, `write`), `filePath` (templated), `template` |
+| `memory_file` | `exec` → `exec` | `mode` (`read` default, `append`, `write`), `filePath` (templated), `template` |
 | `context_compactor` | `exec` → `exec` | `maxChars`, `template` |
-| `git_checkpoint` | `exec` → `exec` | `mode` (`diff`, `snapshot`, `rollback`) |
+| `git_checkpoint` | `exec` → `exec` | `mode` (`diff` default, `snapshot`, `rollback`, `delivery_branch`, `delivery_publish`) |
 
 Prompt nodes (`agent`, `llm_judge`, custom prompts) can validate JSON against `outputSchema` and repair it up to `schemaRepairAttempts` times ([chapter 6](06-models-and-providers.md#structured-output)). A model node can take an `imagePath` (one image per call) for vision.
 
@@ -41,12 +41,12 @@ Prompt nodes (`agent`, `llm_judge`, custom prompts) can validate JSON against `o
 
 | Kind | Ports | Key settings |
 | :--- | :--- | :--- |
-| `shell` | `exec`, `workspace_ref` → `exec`, `stderr` | `command`, `dockerImage`, `timeoutSec`; sets `{{stdout}}`, `{{stderr}}`, `{{exit_code}}` |
-| `http_request` | `exec` → `ok`, `error` | `method`, `url`, `headersJson`, `bodyTemplate`, `connection`, `allowPrivateNetwork` |
+| `shell` | `exec`, `workspace_ref` → `exec`, `stderr` | `command`, `dockerImage`, `timeoutSec` (default 120); sets `{{stdout}}`, `{{stderr}}`, `{{exit_code}}` |
+| `http_request` | `exec` → `ok`, `error` | `method` (default `GET`), `url`, `headersJson`, `bodyTemplate`, `connection`, `allowPrivateNetwork` |
 | `database` | `exec` → `ok`, `error` | `engine` (`sqlite`, `postgres`, `mysql`, `oracle`, `mssql`), `connectionUrl` (`${ENV}`), `mode`, `query`, `paramsTemplate`, `maxRows`, `timeoutSeconds`; see [Integrations](07-integrations.md#databases) |
-| `email` | `exec`, `workspace_ref` → `ok`, `error` | `action` (`fetch`, `send`, `draft`), IMAP/SMTP hosts and users, `connection` (OAuth), `subject`, `to`, `bodyTemplate`, attachments |
-| `notify` | `exec` → `exec` | `channel` (`telegram`, `discord`, `slack`, `webhook`), tokens/ids, `messageTemplate` |
-| `human_gate` | `exec` → `approved`, `rejected` | See [chapter 8](08-human-gates.md) |
+| `email` | `exec`, `workspace_ref` → `ok`, `error` | `action` (`send` default, `fetch`, `draft`), IMAP/SMTP hosts and users, `connection` (OAuth), `subject`, `to`, `bodyTemplate`, attachments |
+| `notify` | `exec` → `exec` | `channel` (`telegram` default, `discord`, `slack`, `webhook`), tokens/ids, `messageTemplate` |
+| `human_gate` | `exec` → `approved`, `rejected` | See [chapter 8](08-human-gates.md); the output text of a gate node is its message |
 
 ## Documents and data
 
@@ -55,7 +55,7 @@ Prompt nodes (`agent`, `llm_judge`, custom prompts) can validate JSON against `o
 | `read_document` | `path`, `startPage`, `endPage`, `renderPages`, `dpi`, `pagesDir` | Reads PDF (with OCR fallback), DOCX, ODT, XLSX, PPTX, EPUB, CSV, TXT, MD and images; or renders PDF pages to PNG ([chapter 10](10-documents-and-data.md)) |
 | `compare_documents` | `pathA`, `pathB`, `contextLines` | Redline-style diff of two documents |
 | `data_transform` | `sourceTemplate`, `rootPointer`, `fields` (`pointer`, `name`) | Select and reshape JSON by JSON Pointer |
-| `json_validator` | `sourceTemplate`, `requiredKeys`, `schemaJson`, `rules` | Shape check, then deterministic value checks → `valid` / `invalid` |
+| `json_validator` | `sourceTemplate` (default `{{agent_output}}`), `expectType` (`object` default, or `array`), `requiredKeys` (comma separated), `rules` | Shape check, then deterministic value checks → `valid` / `invalid`; valid data in `{{custom_output}}` |
 | `create_excel`, `create_csv` | `path`, `sourceTemplate`, `columnKeys`; Excel also `templatePath`, `allowMissing` | Write a spreadsheet from a JSON array, or fill a template from an object |
 | `create_word`, `create_pdf` | `path`, `sourceTemplate`; Word also `templatePath`, `allowMissing` | Write a document from a JSON report, or fill a template |
 

@@ -28,7 +28,7 @@ Not supported: images and logos, `{{#if}}`, nested-table loops, row loops in Exc
 
 For scans and layouts text extraction loses: `read_document` with `renderPages` renders pages to PNG for a vision model. `startPage`/`endPage` (max 100 pages), `dpi` (50–300, default 150), `pagesDir` (default `.loors/pages/<run id>`; earlier pages there are removed first). Output: a JSON list of image paths in page order.
 
-Typical chain: `read_document` (render) → `for_each` over `{{node:<id>}}` → model node with `imagePath` = `{{item}}` and a prompt asking for fields → `json_validator` with `rules`. It runs `pdftoppm` (Poppler) as an external program: install `poppler-utils` (included in the container image) or set `LOORS_PDFTOPPM`. The PDF must be under 100 MiB; rendering stops after 3 minutes.
+Typical chain: `read_document` (render) → `for_each` (`itemsSource` = `{{node:<id>}}`, leaving by `each`) → model node with `imagePath` = `{{item}}` and a prompt asking for fields → `json_validator` with `rules`. It runs `pdftoppm` (Poppler) as an external program: install `poppler-utils` (included in the container image) or set `LOORS_PDFTOPPM`. The PDF must be under 100 MiB; rendering stops after 3 minutes.
 
 ## Value checks
 

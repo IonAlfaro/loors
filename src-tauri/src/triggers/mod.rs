@@ -541,7 +541,7 @@ pub fn parse_trigger_config(graph: &WorkflowGraph) -> Result<ParsedTriggerConfig
         }
         other => {
             return Err(format!(
-                "Unsupported triggerType '{other}' (expected webhook, interval, cron, telegram, or email)"
+                "Unsupported triggerType '{other}' (expected webhook, interval, cron, telegram, email, or slack)"
             ));
         }
     };

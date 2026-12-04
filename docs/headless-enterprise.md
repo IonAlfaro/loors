@@ -207,7 +207,7 @@ For multi-user or multi-service environments, configure named tokens with least-
 | `readonly` *(default if omitted)* | `GET /metrics`, `POST /api/auth/verify`, `GET /api/workflows`, read-only RPCs (`ping_engine`, `status`, `list_*`, `get_trigger_status`, etc.) |
 | `approver` | Everything in `readonly` plus listing and deciding Human Gates and reading the run history |
 | `operator` | Everything in `approver` plus listing and launching the workflows published for operators (`list_published_workflows`, `launch_published_workflow`); no arbitrary graphs, no library access |
-| `execute` | Everything in `readonly` plus stopping active runs and trigger services (`stop_workflow`, `stop_agent_turn`, `stop_*_trigger`) |
+| `execute` | Everything in `operator` plus stopping active runs and trigger services (`stop_workflow`, `stop_agent_turn`, `stop_*_trigger`) |
 | `full` (`admin`) | Full RPC surface, `POST /api/runs`, and `GET /api/events` SSE stream |
 
 - All tokens are verified in constant time (HMAC-SHA256 evaluated across the full token list without short-circuiting).
