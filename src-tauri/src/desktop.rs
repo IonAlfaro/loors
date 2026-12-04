@@ -383,7 +383,7 @@ async fn start_workflow(
             );
         },
     )?;
-    runstore::run_started_by(&run_id, &format!("studio:{}", engine::gate_audit::local_os_user()));
+    crate::runstore::run_started_by(&run_id, &format!("studio:{}", engine::gate_audit::local_os_user()));
     Ok(run_id)
 }
 
