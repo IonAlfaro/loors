@@ -1016,6 +1016,11 @@ pub fn list_sessions_checked(dir: &Path) -> Result<Vec<AgentSessionSummary>, Str
         Err(_) => return Err("Cannot inspect session directory".into()),
         Ok(_) => validate_session_directory(dir)?,
     }
+    #[cfg(all(windows, not(test)))]
+    {
+        static SWEPT: std::sync::Once = std::sync::Once::new();
+        SWEPT.call_once(|| { let _ = storage_crypto::expire_deletion_markers(now_epoch_secs()); });
+    }
     let entries = fs::read_dir(dir).map_err(|_| "Cannot list sessions")?;
     let mut list = Vec::new();
     let mut seen = HashSet::new();
@@ -1357,7 +1362,7 @@ pub fn delete_session_in(dir: &Path, id: &str) -> Result<(), String> {
             }
         }
         if exists || storage_crypto::read_anchor(&p)?.is_some() {
-            storage_crypto::write_anchor(&p, &storage_crypto::RevisionAnchor::deleted())?;
+            storage_crypto::write_anchor(&p, &storage_crypto::RevisionAnchor::deleted_at(now_epoch_secs()))?;
         }
     }
     let cleanup = (|| -> Result<(), String> {
@@ -1365,6 +1370,9 @@ pub fn delete_session_in(dir: &Path, id: &str) -> Result<(), String> {
         remove_session_storage_file(&p)?;
         sync_session_directory(dir)
     })();
+    // Housekeeping only: a failure here must not fail the deletion.
+    #[cfg(all(windows, not(test)))]
+    let _ = storage_crypto::expire_deletion_markers(now_epoch_secs());
     cleanup.map_err(|error| format!("Session deletion cleanup incomplete; retry deletion: {error}"))
 }
 

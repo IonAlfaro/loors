@@ -288,13 +288,30 @@ impl RevisionAnchor {
         Self { revision: u64::MAX, digest: [0; 32] }
     }
 
+    /// A deletion marker that remembers when the session was deleted, so it can
+    /// expire. Markers written before this carried no time (all-zero digest).
+    pub fn deleted_at(epoch_secs: u64) -> Self {
+        let mut digest = [0; 32];
+        digest[..8].copy_from_slice(&epoch_secs.to_be_bytes());
+        Self { revision: u64::MAX, digest }
+    }
+
     pub fn is_deleted(&self) -> bool {
         self.revision == u64::MAX
     }
 
+    /// Seconds since the epoch when the session was deleted; 0 for legacy markers.
+    pub fn deleted_epoch_secs(&self) -> u64 {
+        u64::from_be_bytes(self.digest[..8].try_into().unwrap_or([0; 8]))
+    }
+
+    fn is_well_formed_deletion(&self) -> bool {
+        self.is_deleted() && self.digest[8..].iter().all(|b| *b == 0)
+    }
+
     fn validate_successor(&self, next: &Self) -> Result<(), String> {
         if next.is_deleted() {
-            if next != &Self::deleted() { return Err("Invalid deletion marker".into()); }
+            if !next.is_well_formed_deletion() { return Err("Invalid deletion marker".into()); }
             return Ok(());
         }
         self.validate(next.revision, &next.digest, true)
@@ -312,7 +329,7 @@ impl RevisionAnchor {
         let revision = u64::from_be_bytes(bytes[..8].try_into().map_err(|_| "Invalid revision")?);
         let digest = bytes[8..].try_into().map_err(|_| "Invalid session digest")?;
         let anchor = Self { revision, digest };
-        if anchor.is_deleted() && anchor != Self::deleted() {
+        if anchor.is_deleted() && !anchor.is_well_formed_deletion() {
             return Err("Invalid native session deletion marker".into());
         }
         Ok(anchor)
@@ -366,6 +383,33 @@ pub(super) fn write_anchor(path: &std::path::Path, anchor: &RevisionAnchor) -> R
 mod anchor_tests {
     use super::*;
     #[test]
+    fn markers_expire_after_the_ttl_and_live_anchors_never_do() {
+        let day = 86_400;
+        let live = RevisionAnchor { revision: 4, digest: [3; 32] };
+        assert_eq!(marker_action(&live, 100 * day, 7 * day), MarkerAction::Keep);
+        let marker = RevisionAnchor::deleted_at(10 * day);
+        assert_eq!(marker_action(&marker, 17 * day, 7 * day), MarkerAction::Keep, "exactly at the limit");
+        assert_eq!(marker_action(&marker, 17 * day + 1, 7 * day), MarkerAction::Expire);
+        assert_eq!(marker_action(&marker, 5 * day, 7 * day), MarkerAction::Keep, "clock went backwards");
+        assert_eq!(marker_action(&RevisionAnchor::deleted(), 50 * day, 7 * day), MarkerAction::StartClock);
+    }
+
+    #[test]
+    fn deletion_markers_carry_their_date_and_legacy_ones_still_decode() {
+        let dated = RevisionAnchor::deleted_at(1_700_000_000);
+        assert!(dated.is_deleted());
+        assert_eq!(RevisionAnchor::decode(&dated.encode()).unwrap().deleted_epoch_secs(), 1_700_000_000);
+        let legacy = RevisionAnchor::decode(&RevisionAnchor::deleted().encode()).unwrap();
+        assert_eq!(legacy.deleted_epoch_secs(), 0);
+        let mut forged = dated.encode();
+        forged[20] = 1;
+        assert!(RevisionAnchor::decode(&forged).is_err(), "only the first 8 digest bytes may be set");
+        // A live anchor can never become a dated marker's successor, and a marker never revives.
+        assert!(dated.validate(7, &[1; 32], true).is_err());
+        assert!(RevisionAnchor { revision: 3, digest: [2; 32] }.validate_successor(&dated).is_ok());
+    }
+
+    #[test]
     fn deletion_marker_cannot_be_replaced_by_a_live_revision() {
         let live = RevisionAnchor { revision: 5, digest: [9; 32] };
         let deleted = RevisionAnchor::deleted();
@@ -388,6 +432,43 @@ mod anchor_tests {
         assert!(anchor.validate(6, &[8; 32], true).is_ok());
         assert!(anchor.validate(6, &[8; 32], false).is_err());
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum MarkerAction { Keep, StartClock, Expire }
+
+fn marker_action(anchor: &RevisionAnchor, now_epoch_secs: u64, ttl_secs: u64) -> MarkerAction {
+    if !anchor.is_deleted() { return MarkerAction::Keep; }
+    match anchor.deleted_epoch_secs() {
+        0 => MarkerAction::StartClock,
+        at if now_epoch_secs.saturating_sub(at) > ttl_secs => MarkerAction::Expire,
+        _ => MarkerAction::Keep,
+    }
+}
+
+/// Deletion markers only guard against an old copy of a deleted session being
+/// restored, so they expire (default 7 days, `LOORS_DELETION_MARKER_DAYS`).
+/// Markers from before they carried a date start their clock the first time
+/// they are seen. Each marker costs one Credential Manager entry, which is
+/// limited, so they must not pile up.
+#[cfg(windows)]
+pub(super) fn expire_deletion_markers(now_epoch_secs: u64) -> Result<usize, String> {
+    use crate::native_credentials::windows as store;
+    const PREFIX: &str = "Loors/session-revisions/v1/";
+    let days = std::env::var("LOORS_DELETION_MARKER_DAYS").ok()
+        .and_then(|v| v.trim().parse::<u64>().ok()).filter(|d| *d >= 1).unwrap_or(7);
+    let ttl = days.saturating_mul(86_400);
+    let mut removed = 0;
+    for target in store::list_targets(PREFIX)? {
+        let Some(bytes) = store::read(&target)? else { continue };
+        let Ok(anchor) = RevisionAnchor::decode(&bytes) else { continue };
+        match marker_action(&anchor, now_epoch_secs, ttl) {
+            MarkerAction::Keep => {}
+            MarkerAction::StartClock => store::write(&target, &RevisionAnchor::deleted_at(now_epoch_secs).encode())?,
+            MarkerAction::Expire => { store::remove(&target)?; removed += 1; }
+        }
+    }
+    Ok(removed)
 }
 
 /// Every anchor the tests write lives in the real Credential Manager, which has a
