@@ -35,13 +35,110 @@ pub fn parse_rules(raw: &str) -> Result<Vec<Value>, String> {
         if !KNOWN.contains(&check) {
             return Err(format!("rule {}: unknown check \"{check}\" (known: {})", i + 1, KNOWN.join(", ")));
         }
+        if check == "tax_id" {
+            let country = rule.get("country").and_then(Value::as_str).unwrap_or("");
+            if !TAX_COUNTRIES.contains(&country.to_ascii_uppercase().as_str()) {
+                return Err(format!("rule {}: tax_id needs a \"country\" ({}); use a rule pack for others", i + 1, TAX_COUNTRIES.join(", ")));
+            }
+        }
+        if check == "pack" {
+            let name = rule.get("name").and_then(Value::as_str).unwrap_or("");
+            load_pack(name).map_err(|e| format!("rule {}: {e}", i + 1))?;
+        }
     }
     Ok(list.clone())
 }
 
 const KNOWN: &[&str] = &[
-    "required", "spanish_id", "nif", "nie", "cif", "ssn", "ein", "us_routing", "us_zip", "us_phone", "us_state", "iban", "luhn", "date", "number", "range", "regex", "enum", "email", "sum",
+    "required", "tax_id", "pack", "spanish_id", "nif", "nie", "cif", "ssn", "ein", "us_routing", "us_zip", "us_phone", "us_state", "iban", "luhn", "date", "number", "range", "regex", "enum", "email", "sum",
 ];
+
+/// Countries `tax_id` understands.
+pub const TAX_COUNTRIES: &[&str] = &["ES", "US", "FR", "DE", "GB", "MX", "BR"];
+
+fn pattern(re: &str, text: &str) -> bool {
+    regex::Regex::new(re).is_ok_and(|r| r.is_match(text))
+}
+
+/// Brazilian CPF / CNPJ: two check digits, each `11 - (weighted sum mod 11)` (0 when the remainder is below 2).
+fn valid_br_tax(digits: &[u32]) -> bool {
+    if digits.windows(2).all(|w| w[0] == w[1]) {
+        return false;
+    }
+    let check = |n: usize, weights: &[u32]| {
+        let r = digits[..n].iter().zip(weights).map(|(d, w)| d * w).sum::<u32>() % 11;
+        if r < 2 { 0 } else { 11 - r }
+    };
+    match digits.len() {
+        11 => check(9, &[10, 9, 8, 7, 6, 5, 4, 3, 2]) == digits[9] && check(10, &[11, 10, 9, 8, 7, 6, 5, 4, 3, 2]) == digits[10],
+        14 => check(12, &[5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]) == digits[12] && check(13, &[6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]) == digits[13],
+        _ => false,
+    }
+}
+
+/// A company tax identifier for `country` (ISO code). `None` when the country is not built in.
+pub fn valid_tax_id(country: &str, raw: &str) -> Option<bool> {
+    let t: String = raw.trim().to_ascii_uppercase().chars().filter(|c| !matches!(c, ' ' | '-' | '.' | '/')).collect();
+    let digits = || digits_only(&t, &[]);
+    Some(match country.trim().to_ascii_uppercase().as_str() {
+        "ES" => valid_nif(&t) || valid_nie(&t) || valid_cif(&t),
+        "US" => valid_ssn(raw) || valid_ein(raw),
+        // SIREN (9) or SIRET (14) with the Luhn check, or an intra-EU VAT number.
+        "FR" => digits().is_some_and(|d| matches!(d.len(), 9 | 14)) && valid_luhn_any(&t) || pattern(r"^FR[0-9A-Z]{2}\d{9}$", &t),
+        "DE" => pattern(r"^(DE)?\d{9}$", &t),
+        "GB" => pattern(r"^(GB)?(\d{9}|\d{12}|GD\d{3}|HA\d{3})$", &t),
+        "MX" => pattern(r"^[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}$", &t),
+        "BR" => digits().is_some_and(|d| valid_br_tax(&d)),
+        _ => return None,
+    })
+}
+
+fn valid_luhn_any(raw: &str) -> bool {
+    let digits: Vec<u32> = raw.chars().map(|c| c.to_digit(10)).collect::<Option<_>>().unwrap_or_default();
+    !digits.is_empty() && digits.iter().rev().enumerate().map(|(i, d)| if i % 2 == 1 { let x = d * 2; if x > 9 { x - 9 } else { x } } else { *d }).sum::<u32>() % 10 == 0
+}
+
+const MAX_PACKS_BYTES: u64 = 256 * 1024;
+
+/// The administrator's own identifier formats: `<data dir>/rule-packs.json`, an object of
+/// `name -> {regex, strip, checksum, weights, modulus, message}`.
+fn load_pack(name: &str) -> Result<Value, String> {
+    let path = crate::loors_data_dir().join("rule-packs.json");
+    let meta = std::fs::metadata(&path).map_err(|_| format!("rule pack \"{name}\" not found: create rule-packs.json in the data folder"))?;
+    if meta.len() > MAX_PACKS_BYTES {
+        return Err("rule-packs.json is too large".into());
+    }
+    let raw = std::fs::read_to_string(&path).map_err(|e| format!("rule-packs.json cannot be read: {e}"))?;
+    let packs: Value = serde_json::from_str(&raw).map_err(|e| format!("rule-packs.json is not valid JSON: {e}"))?;
+    packs.get(name).cloned().filter(Value::is_object).ok_or_else(|| format!("rule pack \"{name}\" is not defined in rule-packs.json"))
+}
+
+/// `Ok` when `text` satisfies the pack. `strip` lists characters to drop first; the text is upper-cased;
+/// `regex` must match the rest; `checksum` is `none`, `luhn` or `weighted` (digits times `weights`
+/// counted from the right and repeated, summed, divisible by `modulus`, default 10).
+pub fn check_pack(spec: &Value, text: &str) -> Result<(), String> {
+    let strip: Vec<char> = spec.get("strip").and_then(Value::as_str).unwrap_or(" -./").chars().collect();
+    let t: String = text.trim().to_uppercase().chars().filter(|c| !strip.contains(c)).collect();
+    let bad = || spec.get("message").and_then(Value::as_str).map(str::to_string);
+    if let Some(re) = spec.get("regex").and_then(Value::as_str) {
+        let built = regex::RegexBuilder::new(re).size_limit(1 << 20).build().map_err(|_| "the pack's regex is not valid".to_string())?;
+        if !built.is_match(&t) {
+            return Err(bad().unwrap_or_else(|| "does not match the expected format".into()));
+        }
+    }
+    match spec.get("checksum").and_then(Value::as_str).unwrap_or("none") {
+        "none" => Ok(()),
+        "luhn" => valid_luhn_any(&t).then_some(()).ok_or_else(|| bad().unwrap_or_else(|| "does not pass the Luhn check".into())),
+        "weighted" => {
+            let weights: Vec<u32> = spec.get("weights").and_then(Value::as_array).map(|a| a.iter().filter_map(|w| w.as_u64().map(|w| w as u32)).collect()).unwrap_or_default();
+            let modulus = spec.get("modulus").and_then(Value::as_u64).unwrap_or(10).clamp(2, 97) as u32;
+            let digits = digits_only(&t, &[]).filter(|d| !d.is_empty() && !weights.is_empty());
+            let ok = digits.is_some_and(|d| d.iter().rev().enumerate().map(|(i, x)| x * weights[i % weights.len()]).sum::<u32>() % modulus == 0);
+            ok.then_some(()).ok_or_else(|| bad().unwrap_or_else(|| "failed the checksum".into()))
+        }
+        other => Err(format!("unknown checksum \"{other}\" (none, luhn, weighted)")),
+    }
+}
 
 /// Value at a dotted path (`customer.nif`, `lines.0.amount`).
 fn lookup<'a>(data: &'a Value, path: &str) -> Option<&'a Value> {
@@ -272,6 +369,21 @@ fn check_one(data: &Value, rule: &Value) -> Option<Failure> {
         "nif" => (!valid_nif(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid NIF"))),
         "nie" => (!valid_nie(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid NIE"))),
         "cif" => (!valid_cif(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid CIF"))),
+        "tax_id" => {
+            let country = rule.get("country").and_then(Value::as_str).unwrap_or("");
+            match valid_tax_id(country, &text) {
+                Some(true) => None,
+                Some(false) => fail(format!("{field} is not a valid {} tax id", country.to_ascii_uppercase())),
+                None => fail(format!("{field}: tax id checks are not built in for \"{country}\"")),
+            }
+        }
+        "pack" => {
+            let name = rule.get("name").and_then(Value::as_str).unwrap_or("");
+            match load_pack(name).and_then(|spec| check_pack(&spec, &text)) {
+                Ok(()) => None,
+                Err(why) => fail(format!("{field}: {why}")),
+            }
+        }
         "ssn" => (!valid_ssn(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid SSN"))),
         "ein" => (!valid_ein(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid EIN"))),
         "us_routing" => (!valid_us_routing(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid ABA routing number"))),
@@ -415,5 +527,42 @@ mod tests {
         let rules = parse_rules(r#"[{"field":"ein","check":"ein"},{"field":"routing","check":"us_routing"},{"field":"state","check":"us_state"},{"field":"zip","check":"us_zip"},{"field":"date","check":"date","format":"mdy"}]"#).unwrap();
         assert!(evaluate(&json!({"ein":"12-3456789","routing":"021000021","state":"NY","zip":"10001","date":"11/30/2026"}), &rules).is_empty());
         assert_eq!(evaluate(&json!({"ein":"00-3456789","routing":"021000022","state":"ZZ","zip":"1","date":"30/11/2026"}), &rules).len(), 5);
+    }
+
+    #[test]
+    fn tax_ids_are_checked_per_country() {
+        assert_eq!(valid_tax_id("ES", "12345678Z"), Some(true));
+        assert_eq!(valid_tax_id("US", "12-3456789"), Some(true));
+        assert_eq!(valid_tax_id("US", "00-3456789"), Some(false));
+        assert_eq!(valid_tax_id("FR", "732 829 320"), Some(true), "a SIREN passes Luhn");
+        assert_eq!(valid_tax_id("FR", "732 829 321"), Some(false));
+        assert_eq!(valid_tax_id("DE", "DE123456789"), Some(true));
+        assert_eq!(valid_tax_id("GB", "GB123456789"), Some(true));
+        assert_eq!(valid_tax_id("MX", "XAXX010101000"), Some(true));
+        assert_eq!(valid_tax_id("BR", "11.222.333/0001-81"), Some(true), "CNPJ");
+        assert_eq!(valid_tax_id("BR", "11.222.333/0001-82"), Some(false));
+        assert_eq!(valid_tax_id("BR", "529.982.247-25"), Some(true), "CPF");
+        assert_eq!(valid_tax_id("BR", "111.111.111-11"), Some(false));
+        assert_eq!(valid_tax_id("JP", "x"), None);
+    }
+
+    #[test]
+    fn a_pack_combines_a_pattern_with_a_checksum() {
+        let aba = json!({"regex": r"^\d{9}$", "checksum": "weighted", "weights": [1, 7, 3], "modulus": 10});
+        assert!(check_pack(&aba, "021000021").is_ok());
+        assert!(check_pack(&aba, "021000022").is_err());
+        assert!(check_pack(&aba, "12345").is_err());
+        let luhn = json!({"regex": r"^\d{16}$", "checksum": "luhn", "strip": " -", "message": "bad card"});
+        assert!(check_pack(&luhn, "4539 1488 0343 6467").is_ok());
+        assert_eq!(check_pack(&luhn, "4539 1488 0343 6468").unwrap_err(), "bad card");
+        assert!(check_pack(&json!({"checksum": "magic"}), "1").is_err());
+    }
+
+    #[test]
+    fn rules_naming_an_unsupported_country_or_missing_pack_are_refused_up_front() {
+        assert!(parse_rules(r#"[{"field":"a","check":"tax_id","country":"JP"}]"#).is_err());
+        assert!(parse_rules(r#"[{"field":"a","check":"tax_id"}]"#).is_err());
+        assert!(parse_rules(r#"[{"field":"a","check":"tax_id","country":"de"}]"#).is_ok());
+        assert!(parse_rules(r#"[{"field":"a","check":"pack","name":"no-such-pack-xyz"}]"#).is_err());
     }
 }
