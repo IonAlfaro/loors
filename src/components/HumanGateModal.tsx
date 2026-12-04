@@ -41,9 +41,9 @@ export function GateForm({
         }
         if (prop.type === "boolean") {
           return (
-            <label className="field field-check" key={key} style={{ flexDirection: "row-reverse", justifyContent: "flex-end", alignItems: "center", gap: 8 }}>
+            <label className="field field-check" key={key} style={{ flexDirection: "row", justifyContent: "flex-start", alignItems: "center", gap: 8 }}>
+              <input type="checkbox" style={{ width: "auto", margin: 0 }} checked={value === true} onChange={(e) => set(key, e.target.checked)} />
               <span>{label}</span>
-              <input type="checkbox" checked={value === true} onChange={(e) => set(key, e.target.checked)} />
             </label>
           );
         }

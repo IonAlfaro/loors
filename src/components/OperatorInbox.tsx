@@ -179,7 +179,7 @@ function RunFiles({ runId }: { runId: string }) {
   );
 }
 
-export function OperatorInbox({ onClose }: { onClose: () => void }) {
+export function OperatorInbox({ onClose, embedded = false, onSignOut }: { onClose: () => void; embedded?: boolean; onSignOut?: () => void }) {
   const { locale } = useI18n();
   const L = (en: string, es: string) => (locale === "es" ? es : en);
   const [gates, setGates] = useState<PendingGate[]>([]);
@@ -209,8 +209,10 @@ export function OperatorInbox({ onClose }: { onClose: () => void }) {
     return () => window.clearInterval(timer);
   }, [refresh]);
 
+  const Shell = ({ children }: { children: React.ReactNode }) =>
+    embedded ? <div className="inbox-page">{children}</div> : <ModalBackdrop label={L("Inbox", "Bandeja")} onClose={onClose}>{children}</ModalBackdrop>;
   return (
-    <ModalBackdrop label={L("Inbox", "Bandeja")} onClose={onClose}>
+    <Shell>
       <div className="modal-card modal-wide inbox-modal">
         <div className="modal-header">
           <div className="modal-title">
@@ -219,9 +221,13 @@ export function OperatorInbox({ onClose }: { onClose: () => void }) {
           <button type="button" className="icon-btn" aria-label={L("Refresh", "Actualizar")} onClick={() => void refresh()}>
             <RefreshCw size={16} />
           </button>
-          <button type="button" className="icon-btn" aria-label={L("Close", "Cerrar")} onClick={onClose}>
-            <X size={16} />
-          </button>
+          {embedded ? (
+            onSignOut && <button type="button" className="btn-secondary" onClick={onSignOut}>{L("Sign out", "Salir")}</button>
+          ) : (
+            <button type="button" className="icon-btn" aria-label={L("Close", "Cerrar")} onClick={onClose}>
+              <X size={16} />
+            </button>
+          )}
         </div>
         <div className="modal-body">
           {error && <div className="hw-error">{error}</div>}
@@ -248,6 +254,6 @@ export function OperatorInbox({ onClose }: { onClose: () => void }) {
           ))}
         </div>
       </div>
-    </ModalBackdrop>
+    </Shell>
   );
 }
