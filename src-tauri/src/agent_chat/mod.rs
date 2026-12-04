@@ -1178,7 +1178,12 @@ pub fn save_session_in(dir: &Path, session: &mut AgentSession) -> Result<(), Str
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     storage_crypto::write_anchor(&p, &storage_crypto::RevisionAnchor {
         revision: session.revision, digest: _digest,
-    }).map_err(|error| format!("Session saved, but native revision anchor update failed; reload before retrying: {error}"))?;
+    }).map_err(|error| {
+        let diagnostic = format!("Session saved, but native revision anchor update failed; reload before retrying: {error}");
+        #[cfg(feature = "desktop")]
+        let _ = crate::diagnostics::record("ERROR", "session-storage", &diagnostic);
+        diagnostic
+    })?;
     Ok(())
 }
 

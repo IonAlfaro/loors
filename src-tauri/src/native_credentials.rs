@@ -80,8 +80,12 @@ pub(crate) mod windows {
         credential.CredentialBlob = blob.as_mut_ptr();
         credential.Persist = CRED_PERSIST_LOCAL_MACHINE;
         let ok = unsafe { CredWriteW(&credential, 0) };
+        let error = if ok == 0 { Some(unsafe { GetLastError() }) } else { None };
         for byte in &mut blob { unsafe { std::ptr::write_volatile(byte, 0) }; }
-        if ok == 0 { return Err("Windows Credential Manager rejected credential storage".into()); }
+        if let Some(code) = error {
+            let detail = std::io::Error::from_raw_os_error(code as i32);
+            return Err(format!("Windows Credential Manager rejected credential storage: {detail}"));
+        }
         Ok(())
     }
 

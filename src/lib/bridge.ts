@@ -61,12 +61,26 @@ export async function checkHeadlessHealth(): Promise<{
   }
 }
 
+export function recordDiagnostic(level: "DEBUG" | "INFO" | "WARN" | "ERROR", event: string) {
+  if (isTauriDesktop()) {
+    void tauriInvoke("record_webview_diagnostic", { level, event }).catch(() => undefined);
+  }
+}
+
 export async function invoke<T>(
   cmd: string,
   args?: Record<string, unknown>
 ): Promise<T> {
   if (isTauriDesktop()) {
-    return tauriInvoke<T>(cmd, args);
+    const started = performance.now();
+    try {
+      const result = await tauriInvoke<T>(cmd, args);
+      recordDiagnostic("DEBUG", `Command ${cmd} completed in ${Math.round(performance.now() - started)} ms`);
+      return result;
+    } catch (error) {
+      recordDiagnostic("ERROR", `Command ${cmd} rejected after ${Math.round(performance.now() - started)} ms`);
+      throw error;
+    }
   }
 
   const headers: Record<string, string> = {

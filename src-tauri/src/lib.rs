@@ -18,6 +18,8 @@ mod knowledge;
 mod mcp;
 #[cfg(any(windows, target_os = "macos"))]
 mod native_credentials;
+#[cfg(feature = "desktop")]
+mod diagnostics;
 mod models;
 mod runtime;
 mod skills;

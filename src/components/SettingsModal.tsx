@@ -18,7 +18,8 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { invoke } from "../lib/bridge";
+import { invoke, isTauriDesktop } from "../lib/bridge";
+import { DiagnosticsPanel } from "./DiagnosticsPanel";
 import { useI18n, type AppLocale } from "../i18n";
 import { useGraphStore } from "../store/useGraphStore";
 import { useTheme, type ThemePreference } from "../lib/theme";
@@ -27,7 +28,7 @@ import { ModelsModal } from "./ModelsModal";
 import { RuntimeModal } from "./RuntimeModal";
 import { UpdateModal, type UpdateCheckResult } from "./UpdateModal";
 
-export type SettingsTab = "general" | "models" | "cloud" | "mcp" | "runtime" | "updates";
+export type SettingsTab = "general" | "models" | "cloud" | "mcp" | "runtime" | "updates" | "diagnostics";
 
 type ShellIsolation = "sandbox" | "host" | "strict";
 interface TransferSummary {
@@ -168,6 +169,14 @@ export function SettingsModal({
       badge: updateInfo?.updateAvailable ? `v${updateInfo.latestVersion}` : undefined,
     },
   ];
+
+  if (isTauriDesktop()) {
+    navItems.push({
+      id: "diagnostics",
+      label: locale === "es" ? "Diagnóstico" : "Diagnostics",
+      icon: <Monitor size={16} />,
+    });
+  }
 
   const themes: { id: ThemePreference; label: string; icon: React.ReactNode }[] = [
     { id: "dark", label: locale === "es" ? "Oscuro" : "Dark", icon: <Moon size={14} /> },
@@ -477,6 +486,8 @@ export function SettingsModal({
             {tab === "runtime" && (
               <RuntimeModal open={open} embedded onClose={onClose} />
             )}
+
+            {tab === "diagnostics" && <DiagnosticsPanel spanish={locale === "es"} />}
 
             {tab === "updates" && (
               <UpdateModal
