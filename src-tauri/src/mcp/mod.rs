@@ -9,10 +9,11 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerConfig {
     pub name: String,
+    #[serde(default)]
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -20,6 +21,18 @@ pub struct McpServerConfig {
     pub env: HashMap<String, String>,
     #[serde(default)]
     pub allowed_tools: Vec<String>,
+    /// Streamable HTTP endpoint. When set, `command`/`args`/`env` are ignored.
+    #[serde(default)]
+    pub url: String,
+    /// OAuth connection id whose token is sent as `Authorization`.
+    #[serde(default)]
+    pub connection: String,
+    /// Extra request headers. Values may use `${ENV_VAR}`; credentials must.
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+    /// This server may live on a private network (the SSRF guard is lifted for it only).
+    #[serde(default)]
+    pub allow_private_network: bool,
 }
 
 impl std::fmt::Debug for McpServerConfig {
@@ -29,6 +42,8 @@ impl std::fmt::Debug for McpServerConfig {
             .field("command", &"<redacted>")
             .field("args", &"<redacted>")
             .field("env", &"<redacted>")
+            .field("url", &"<redacted>")
+            .field("headers", &"<redacted>")
             .field("allowed_tools", &self.allowed_tools)
             .finish()
     }
@@ -71,13 +86,32 @@ impl Drop for McpProcessGroup {
     }
 }
 
-pub struct McpSession {
+struct StdioTransport {
     #[cfg(unix)]
     process_group: McpProcessGroup,
-    pub server_name: String,
-    _child: Child,
+    child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+}
+
+/// MCP "Streamable HTTP": every message is a POST; the answer is JSON or an SSE stream.
+struct HttpTransport {
+    client: reqwest::Client,
+    url: reqwest::Url,
+    headers: Vec<(reqwest::header::HeaderName, reqwest::header::HeaderValue)>,
+    connection: String,
+    session_id: Option<String>,
+    protocol_version: Option<String>,
+}
+
+enum Transport {
+    Stdio(StdioTransport),
+    Http(HttpTransport),
+}
+
+pub struct McpSession {
+    pub server_name: String,
+    transport: Transport,
     next_id: u64,
     terminated: bool,
     request_in_flight: bool,
@@ -85,11 +119,57 @@ pub struct McpSession {
     discovered_tools: std::collections::HashSet<String>,
 }
 
+const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
+const MCP_HTTP_MAX_RESPONSE: usize = 8 * 1024 * 1024;
+
 impl McpSession {
     pub async fn connect(config: &McpServerConfig, workspace: &str) -> Result<Self, String> {
         if crate::tools::commands::isolated_tools_required() {
             return Err("MCP server launch disabled by isolated tools policy".into());
         }
+        let transport = if config.url.trim().is_empty() {
+            Transport::Stdio(Self::spawn_stdio(config, workspace).await?)
+        } else {
+            Transport::Http(Self::prepare_http(config).await?)
+        };
+        let mut session = Self {
+            server_name: sanitize_server_name(&config.name),
+            transport,
+            next_id: 1,
+            terminated: false,
+            request_in_flight: false,
+            configured_tools: config.allowed_tools.clone(),
+            discovered_tools: std::collections::HashSet::new(),
+        };
+
+        // MCP JSON-RPC 2.0 initialize handshake
+        let init_resp = session
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {
+                        "name": "loors-studio",
+                        "version": "0.1.0"
+                    }
+                }),
+            )
+            .await?;
+
+        if let Transport::Http(http) = &mut session.transport {
+            http.protocol_version = Some(
+                init_resp.get("protocolVersion").and_then(Value::as_str).unwrap_or(MCP_PROTOCOL_VERSION).to_string(),
+            );
+        }
+        session
+            .notify("notifications/initialized", json!({}))
+            .await?;
+
+        Ok(session)
+    }
+
+    async fn spawn_stdio(config: &McpServerConfig, workspace: &str) -> Result<StdioTransport, String> {
         if config.command.trim().is_empty() {
             return Err(format!("MCP '{}' sin comando configurado.", config.name));
         }
@@ -150,41 +230,50 @@ impl McpSession {
             .stdout
             .take()
             .ok_or_else(|| "MCP stdout no disponible".to_string())?;
-
-        let mut session = Self {
+        Ok(StdioTransport {
             #[cfg(unix)]
             process_group,
-            server_name: sanitize_server_name(&config.name),
-            _child: child,
+            child,
             stdin,
             stdout: BufReader::new(stdout),
-            next_id: 1,
-            terminated: false,
-            request_in_flight: false,
-            configured_tools: config.allowed_tools.clone(),
-            discovered_tools: std::collections::HashSet::new(),
-        };
+        })
+    }
 
-        // MCP JSON-RPC 2.0 initialize handshake
-        let _init_resp = session
-            .request(
-                "initialize",
-                json!({
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {},
-                    "clientInfo": {
-                        "name": "loors-studio",
-                        "version": "0.1.0"
-                    }
-                }),
-            )
-            .await?;
-
-        session
-            .notify("notifications/initialized", json!({}))
-            .await?;
-
-        Ok(session)
+    async fn prepare_http(config: &McpServerConfig) -> Result<HttpTransport, String> {
+        use reqwest::header::{HeaderName, HeaderValue};
+        if config.headers.len() > 32 { return Err("Too many MCP headers".into()); }
+        let mut headers = Vec::new();
+        for (name, value) in &config.headers {
+            let lower = name.to_ascii_lowercase();
+            if matches!(lower.as_str(), "host" | "content-length" | "content-type" | "accept" | "transfer-encoding" | "connection" | "mcp-session-id" | "mcp-protocol-version")
+                || (lower == "authorization" && !config.connection.trim().is_empty()) {
+                return Err(format!("MCP header '{name}' is managed by Loors"));
+            }
+            if ["auth", "key", "token", "secret", "cookie"].iter().any(|w| lower.contains(w)) && !value.contains("${") {
+                return Err(format!("MCP header '{name}' carries a credential: use a ${{ENV_VAR}} reference"));
+            }
+            let expanded = expand_env_vars(value)?;
+            let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| format!("Invalid MCP header name '{name}'"))?;
+            let mut header_value = HeaderValue::from_str(&expanded).map_err(|_| format!("Invalid value for MCP header '{name}'"))?;
+            header_value.set_sensitive(true);
+            headers.push((header_name, header_value));
+        }
+        let force_block = std::env::var("LOORS_HTTP_BLOCK_PRIVATE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let env_allow = std::env::var("LOORS_HTTP_ALLOW_PRIVATE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let allow_private = !force_block && (env_allow || config.allow_private_network);
+        let url = crate::engine::executor::validate_outbound_http_url(&config.url, allow_private).await
+            .map_err(|e| format!("MCP '{}': {e}", config.name))?;
+        let loopback = crate::email::is_loopback_host(url.host_str().unwrap_or(""));
+        if url.scheme() != "https" && !loopback && !(allow_private && config.connection.trim().is_empty()) {
+            return Err("MCP over plain http is only allowed for loopback or an explicitly private server without OAuth".into());
+        }
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent("loors-studio/0.1")
+            .timeout(Duration::from_secs(20))
+            .build()
+            .map_err(|_| "Cannot initialize the MCP HTTP client".to_string())?;
+        Ok(HttpTransport { client, url, headers, connection: config.connection.trim().to_string(), session_id: None, protocol_version: None })
     }
 
     pub async fn list_tools(&mut self, allowlist: &[String]) -> Result<Vec<McpToolInfo>, String> {
@@ -271,9 +360,12 @@ impl McpSession {
         if self.terminated { return Err("MCP session has terminated; reconnect required".into()); }
         let line = format!("{}\n", msg);
         if line.len() > 2 * 1024 * 1024 { return Err("MCP request exceeds size limit".into()); }
+        let Transport::Stdio(stdio) = &mut self.transport else {
+            return Err("MCP message sent on the wrong transport".into());
+        };
         let result = tokio::time::timeout(Duration::from_secs(10), async {
-            self.stdin.write_all(line.as_bytes()).await?;
-            self.stdin.flush().await
+            stdio.stdin.write_all(line.as_bytes()).await?;
+            stdio.stdin.flush().await
         }).await;
         match result {
             Ok(Ok(())) => Ok(()),
@@ -292,27 +384,61 @@ impl McpSession {
         if self.terminated { return; }
         self.terminated = true;
         self.discovered_tools.clear();
-        #[cfg(unix)]
-        {
-            let group = std::mem::replace(&mut self.process_group, McpProcessGroup(None));
-            drop(group);
+        match &mut self.transport {
+            Transport::Stdio(stdio) => {
+                #[cfg(unix)]
+                {
+                    let group = std::mem::replace(&mut stdio.process_group, McpProcessGroup(None));
+                    drop(group);
+                }
+                let _ = stdio.child.start_kill();
+            }
+            Transport::Http(http) => {
+                // Tell the server the session is over; best effort, never blocks.
+                if let (Some(id), Ok(handle)) = (http.session_id.take(), tokio::runtime::Handle::try_current()) {
+                    let (client, url, headers) = (http.client.clone(), http.url.clone(), http.headers.clone());
+                    let connection = http.connection.clone();
+                    handle.spawn(async move {
+                        let mut request = client.delete(url.clone()).header("Mcp-Session-Id", id);
+                        for (name, value) in headers { request = request.header(name, value); }
+                        if !connection.is_empty() {
+                            if let Ok(Some(auth)) = crate::connections::authorization_for(&connection, &url).await {
+                                request = request.header(reqwest::header::AUTHORIZATION, auth);
+                            }
+                        }
+                        let _ = request.send().await;
+                    });
+                }
+            }
         }
-        let _ = self._child.start_kill();
     }
 
     async fn notify(&mut self, method: &str, params: Value) -> Result<(), String> {
-        self.send_message(json!({"jsonrpc":"2.0","method":method,"params":params})).await
+        let msg = json!({"jsonrpc":"2.0","method":method,"params":params});
+        if matches!(self.transport, Transport::Http(_)) {
+            return self.http_exchange(msg, None).await.map(|_| ());
+        }
+        self.send_message(msg).await
     }
 
     async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
         let id = self.next_id;
         self.next_id = self.next_id.checked_add(1).ok_or("MCP request ID exhausted")?;
-        self.send_message(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).await?;
+        let msg = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        if matches!(self.transport, Transport::Http(_)) {
+            return match self.http_exchange(msg, Some(id)).await {
+                Ok(Some(value)) => Ok(value),
+                Ok(None) => Err("Missing MCP result".into()),
+                Err(error) => { self.terminate(); Err(error) }
+            };
+        }
+        self.send_message(msg).await?;
+        let Transport::Stdio(stdio) = &mut self.transport else { unreachable!() };
         let read_fut = async {
             let mut raw = Vec::new();
             let mut total = 0usize;
             loop {
-                let buf = self.stdout.fill_buf().await.map_err(|_| "MCP read failed")?;
+                let buf = stdio.stdout.fill_buf().await.map_err(|_| "MCP read failed")?;
                 if buf.is_empty() { return Err("MCP stdout closed".into()); }
                 let end = buf.iter().position(|&b| b == b'\n').map(|i| i + 1);
                 let n = end.unwrap_or(buf.len());
@@ -321,7 +447,7 @@ impl McpSession {
                     return Err("MCP response exceeds size limit".into());
                 }
                 raw.extend_from_slice(&buf[..n]);
-                self.stdout.consume(n);
+                stdio.stdout.consume(n);
                 if end.is_none() { continue; }
                 let parsed = serde_json::from_slice::<Value>(&raw);
                 raw.clear();
@@ -337,6 +463,107 @@ impl McpSession {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(error)) => { self.terminate(); Err(error) }
             Err(_) => { self.terminate(); Err("MCP response timed out".into()) }
+        }
+    }
+
+    /// POSTs one message. With `expect_id` it returns that request's `result`
+    /// (read from a JSON body or from an SSE stream); notifications return `None`.
+    async fn http_exchange(&mut self, msg: Value, expect_id: Option<u64>) -> Result<Option<Value>, String> {
+        if self.terminated { return Err("MCP session has terminated; reconnect required".into()); }
+        let body = msg.to_string();
+        if body.len() > 2 * 1024 * 1024 { return Err("MCP request exceeds size limit".into()); }
+        let Transport::Http(http) = &mut self.transport else { return Err("MCP message sent on the wrong transport".into()); };
+        let mut retried = false;
+        loop {
+            let mut request = http.client.post(http.url.clone())
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .header(reqwest::header::ACCEPT, "application/json, text/event-stream");
+            for (name, value) in &http.headers { request = request.header(name.clone(), value.clone()); }
+            if let Some(id) = &http.session_id { request = request.header("Mcp-Session-Id", id.as_str()); }
+            if let Some(version) = &http.protocol_version { request = request.header("MCP-Protocol-Version", version.as_str()); }
+            if !http.connection.is_empty() {
+                let auth = crate::connections::authorization_for(&http.connection, &http.url).await?
+                    .ok_or_else(|| format!("Connection '{}' is not allowed to send its token to this MCP server; add the host to allowedHosts", http.connection))?;
+                let mut value = reqwest::header::HeaderValue::from_str(&auth).map_err(|_| "Invalid access token".to_string())?;
+                value.set_sensitive(true);
+                request = request.header(reqwest::header::AUTHORIZATION, value);
+            }
+            let mut response = request.body(body.clone()).send().await
+                .map_err(|e| format!("MCP HTTP request failed: {}", e.without_url()))?;
+            let status = response.status();
+            if status == reqwest::StatusCode::UNAUTHORIZED && !http.connection.is_empty() && !retried {
+                // The token was refused before anything ran: renew it and try once more.
+                crate::connections::invalidate(&http.connection).await;
+                retried = true;
+                continue;
+            }
+            if status == reqwest::StatusCode::NOT_FOUND && http.session_id.is_some() {
+                return Err("MCP session expired on the server; reconnect required".into());
+            }
+            if !status.is_success() {
+                return Err(format!("MCP HTTP error {}", status.as_u16()));
+            }
+            if let Some(id) = response.headers().get("Mcp-Session-Id").and_then(|v| v.to_str().ok()) {
+                if id.is_empty() || id.len() > 256 || !id.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+                    return Err("Invalid Mcp-Session-Id from the server".into());
+                }
+                http.session_id = Some(id.to_string());
+            }
+            let Some(expected) = expect_id else { return Ok(None) };
+            let content_type = response.headers().get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+            if content_type.starts_with("application/json") {
+                let mut raw = Vec::new();
+                while let Some(chunk) = response.chunk().await.map_err(|_| "MCP HTTP read failed".to_string())? {
+                    if raw.len() + chunk.len() > MCP_HTTP_MAX_RESPONSE { return Err("MCP response exceeds size limit".into()); }
+                    raw.extend_from_slice(&chunk);
+                }
+                let value: Value = serde_json::from_slice(&raw).map_err(|_| "Invalid MCP JSON response".to_string())?;
+                let items = match value { Value::Array(items) => items, single => vec![single] };
+                for item in items {
+                    if let Some(result) = Self::answer_for(&item, expected)? { return Ok(Some(result)); }
+                }
+                return Err("MCP response did not answer the request".into());
+            }
+            if content_type.starts_with("text/event-stream") {
+                let mut pending: Vec<u8> = Vec::new();
+                let mut total = 0usize;
+                while let Some(chunk) = response.chunk().await.map_err(|_| "MCP stream read failed".to_string())? {
+                    total += chunk.len();
+                    if total > MCP_HTTP_MAX_RESPONSE { return Err("MCP response exceeds size limit".into()); }
+                    pending.extend_from_slice(&chunk);
+                    while let Some((end, skip)) = Self::sse_event_end(&pending) {
+                        let event: Vec<u8> = pending.drain(..end + skip).collect();
+                        let text = String::from_utf8_lossy(&event[..end]).replace("\r\n", "\n");
+                        let data: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("data:")).map(|d| d.strip_prefix(' ').unwrap_or(d)).collect();
+                        if data.is_empty() { continue; }
+                        let Ok(item) = serde_json::from_str::<Value>(&data.join("\n")) else { continue };
+                        if let Some(result) = Self::answer_for(&item, expected)? { return Ok(Some(result)); }
+                    }
+                }
+                return Err("MCP stream ended without a response".into());
+            }
+            return Err("Unsupported MCP response content type".into());
+        }
+    }
+
+    /// `Ok(Some(result))` for the answer to `expected`, `Ok(None)` for anything else
+    /// (server notifications and requests are ignored: this client offers no capabilities).
+    fn answer_for(item: &Value, expected: u64) -> Result<Option<Value>, String> {
+        if item.get("jsonrpc").and_then(Value::as_str) != Some("2.0") || item.get("id").and_then(Value::as_u64) != Some(expected) || item.get("method").is_some() {
+            return Ok(None);
+        }
+        if item.get("error").is_some() { return Err("MCP server returned an error".into()); }
+        item.get("result").cloned().map(Some).ok_or_else(|| "Missing MCP result".into())
+    }
+
+    /// Offset of the first blank line (event boundary) and the length of that separator.
+    fn sse_event_end(buf: &[u8]) -> Option<(usize, usize)> {
+        let lf = buf.windows(2).position(|w| w == b"\n\n").map(|i| (i, 2));
+        let crlf = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|i| (i, 4));
+        match (lf, crlf) {
+            (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+            (a, b) => a.or(b),
         }
     }
 
@@ -409,6 +636,7 @@ pub struct SavedMcpServer {
     pub name: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -416,6 +644,14 @@ pub struct SavedMcpServer {
     pub env: HashMap<String, String>,
     #[serde(default)]
     pub allowed_tools: Vec<String>,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub connection: String,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+    #[serde(default)]
+    pub allow_private_network: bool,
 }
 
 impl std::fmt::Debug for SavedMcpServer {
@@ -443,6 +679,10 @@ impl SavedMcpServer {
             args: self.args.clone(),
             env: self.env.clone(),
             allowed_tools: self.allowed_tools.clone(),
+            url: self.url.clone(),
+            connection: self.connection.clone(),
+            headers: self.headers.clone(),
+            allow_private_network: self.allow_private_network,
         }
     }
 }
@@ -725,7 +965,7 @@ mod tests {
     fn mcp_argument_binding_rejects_position_command_and_vector_changes() {
         let mut config = McpServerConfig {
             name: "test".into(), command: "npx".into(), args: vec!["a".into(), "b".into()],
-            env: HashMap::new(), allowed_tools: vec![],
+            env: HashMap::new(), allowed_tools: vec![], ..Default::default()
         };
         let binding = mcp_arg_binding(&config, 0);
         assert_ne!(binding, mcp_arg_binding(&config, 1));
@@ -744,7 +984,7 @@ mod tests {
     fn mcp_binding_changes_with_command_arguments_and_environment_name() {
         let mut config = McpServerConfig {
             name: "test".into(), command: "npx".into(), args: vec!["server-a".into()],
-            env: HashMap::new(), allowed_tools: vec![],
+            env: HashMap::new(), allowed_tools: vec![], ..Default::default()
         };
         let original = mcp_env_binding(&config, "TOKEN");
         assert_ne!(original, mcp_env_binding(&config, "OTHER"));
@@ -761,7 +1001,7 @@ mod tests {
             name: "test".into(), command: "secret-command".into(),
             args: vec!["secret-argument".into()],
             env: HashMap::from([("TOKEN".into(), "secret-token".into())]),
-            allowed_tools: vec![],
+            allowed_tools: vec![], ..Default::default()
         };
         assert!(!format!("{config:?}").contains("secret-"));
     }
@@ -784,6 +1024,7 @@ mod tests {
             args: vec![],
             env: HashMap::new(),
             allowed_tools: vec![],
+            url: String::new(), connection: String::new(), headers: HashMap::new(), allow_private_network: false,
         }];
         save_mcp_servers_to(&tmp, &list).unwrap();
         let loaded = load_mcp_servers_from(&tmp);

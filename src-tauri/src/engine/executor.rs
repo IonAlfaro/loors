@@ -5034,6 +5034,10 @@ fn mcp_config_from_node(node: &GraphNode) -> McpServerConfig {
         args,
         env,
         allowed_tools,
+        url: config_str(node, "url", "").trim().to_string(),
+        connection: config_str(node, "connection", "").trim().to_string(),
+        headers: serde_json::from_str::<HashMap<String, String>>(&config_str(node, "headersJson", "{}")).unwrap_or_default(),
+        allow_private_network: node.data.config.get("allowPrivateNetwork").and_then(Value::as_bool).unwrap_or(false),
     }
 }
 

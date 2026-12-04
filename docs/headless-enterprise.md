@@ -454,7 +454,20 @@ Microsoft 365 needs the mail scopes and hosts set explicitly (the `ms365` preset
 
 With `client_credentials` use the scope `https://outlook.office365.com/.default` and grant the app the IMAP/SMTP application permissions in Entra, plus a service principal for each mailbox in Exchange Online. SMTP AUTH must be enabled for the mailbox. Gmail works the same way with `https://mail.google.com/` and the hosts `imap.gmail.com` and `smtp.gmail.com`.
 
-Not covered yet: the authorization-code + PKCE flow, a management UI, the email gate channel and MCP over HTTP.
+### MCP over HTTP
+
+An MCP server can be remote: set `url` instead of `command` (in the MCP node, or in `mcp_servers.json`). Loors speaks MCP Streamable HTTP: every message is a `POST`; the answer is JSON or an SSE stream; the `Mcp-Session-Id` the server assigns and the negotiated `MCP-Protocol-Version` go on every later request, and the session is closed with a `DELETE`.
+
+| Key | Meaning |
+|---|---|
+| `url` | Endpoint. Plain `http` only for loopback, or for a server marked private and without OAuth |
+| `connection` | OAuth connection whose token is sent as `Authorization` (renewed once after a `401`) |
+| `headers` | Extra headers. Any header whose name suggests a credential (`auth`, `key`, `token`, `secret`, `cookie`) must use `${ENV_VAR}`; `Host`, `Content-Type`, `Accept` and the MCP session headers are managed by Loors |
+| `allowPrivateNetwork` | This server lives on a private network. The SSRF guard is lifted for it only; `LOORS_HTTP_BLOCK_PRIVATE=1` still overrides it |
+
+Redirects are never followed. Server-initiated requests (sampling, roots) are ignored because Loors declares no client capabilities. Isolated Workflow mode disables MCP entirely, as it does for local servers. If the server drops the session (`404`), the call fails and the session must be reconnected; a tool call that may have run is never retried.
+
+Not covered yet: the authorization-code + PKCE flow, a management UI, the email gate channel, resuming an interrupted SSE stream and a settings screen for remote servers (they are configured in the node or in `mcp_servers.json`).
 
 ## Deleted-session markers (Windows)
 
