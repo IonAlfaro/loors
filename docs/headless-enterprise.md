@@ -472,3 +472,21 @@ Not covered yet: the authorization-code + PKCE flow, a management UI, the email 
 ## Deleted-session markers (Windows)
 
 Deleting a session leaves a small marker in the Windows Credential Manager so an old copy of that session cannot be restored. Markers expire after 7 days (`LOORS_DELETION_MARKER_DAYS`, minimum 1) because the Credential Manager has a limited quota and one entry per deleted session would eventually make saving sessions fail. Markers created by older versions start their 7 days the first time the session list is read.
+
+## Human Gate forms and four eyes
+
+A Human Gate can ask the reviewer to fill in a form instead of only approving. Set `formSchema` to a JSON Schema object on the gate node (flat fields: text, number, integer, boolean, `enum`; `maxLength` over 200 or `format: "textarea"` gives a text area) and, optionally, `formDefaults`, a JSON object that may use `{{variables}}` and pre-fills the form (for example with what an extraction node read from an invoice).
+
+| Key | Meaning |
+|---|---|
+| `formSchema` | JSON Schema of the form. An approval is refused unless it carries `data` that validates against it. A rejection needs no data |
+| `formDefaults` | Values the form starts with |
+| `fourEyes` | The principal that started the run cannot decide this gate. The check uses the verified identity (token id, `studio:<user>`); a decision without an identity is refused |
+
+What happens with the answer:
+- The submitted data goes to the next nodes as `{{gate_data}}` (JSON) and what the reviewer changed from the pre-filled values as `{{gate_diff}}` (`{"field": {"from": …, "to": …}}`).
+- The data is stored with the gate in the run history and both are written to the gate audit log (`data`, `diff`), so you can see how often and how a human corrected the extraction.
+- `list_pending_gates` returns `form_schema`, `form_initial` and `four_eyes`, and `resolve_human_gate` accepts `decision.data`. Validation and the four-eyes rule run on the server whichever door the decision comes through.
+
+A gate with a form is answered in the panel: Telegram and email replies carry no form data, so they are not used for it (a log line says so). Runs started by a trigger count as started by that service, so any person can decide them. In the single-user desktop app everything is started by the same person, so do not enable `fourEyes` there.
+

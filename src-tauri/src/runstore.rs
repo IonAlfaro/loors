@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 
 use crate::engine::types::{EngineEvent, RunCheckpoint};
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 /// A run is not resumed automatically more often than this (guards against a run that crashes the process).
 pub const MAX_RESUME_ATTEMPTS: u32 = 3;
 /// A checkpoint larger than this is skipped (the run keeps going, it just cannot resume from it).
@@ -134,6 +134,14 @@ pub struct GateRow {
     pub decided_by: Option<String>,
     pub decided_ms: Option<u64>,
     pub outcome: Option<String>,
+    /// JSON Schema of the form the reviewer fills in; `None` for a plain approve/reject gate.
+    pub form_schema: Option<Value>,
+    /// What the form was pre-filled with.
+    pub form_initial: Option<Value>,
+    /// What the reviewer submitted.
+    pub form_data: Option<Value>,
+    /// The person who started the run may not decide this gate.
+    pub four_eyes: bool,
 }
 
 /// What the engine knows when a gate node starts waiting.
@@ -149,6 +157,9 @@ pub struct NewGate {
     pub channels: Vec<String>,
     /// How long the gate may wait, counted from the first time it was opened.
     pub timeout_ms: Option<u64>,
+    pub form_schema: Option<Value>,
+    pub form_initial: Option<Value>,
+    pub four_eyes: bool,
 }
 
 /// One event received by a trigger service (webhook call, schedule tick, chat message, email),
@@ -351,10 +362,19 @@ pub fn gate_open(gate: &NewGate) -> Option<Result<GateRow, String>> {
 }
 
 /// See [`RunStore::decide_gate`].
-pub fn gate_decide(request_id: &str, approved: bool, feedback: Option<&str>, channel: Option<&str>, decided_by: Option<&str>) {
+pub fn gate_decide(request_id: &str, approved: bool, feedback: Option<&str>, channel: Option<&str>, decided_by: Option<&str>, data: Option<&Value>) {
     with_current(|store| {
-        if let Err(err) = store.decide_gate(request_id, approved, feedback, channel, decided_by) {
+        if let Err(err) = store.decide_gate_with_data(request_id, approved, feedback, channel, decided_by, data) {
             eprintln!("Could not store the gate decision: {err}");
+        }
+    });
+}
+
+/// See [`RunStore::set_run_starter`]. Failures are not worth stopping a run for.
+pub fn run_started_by(run_id: &str, started_by: &str) {
+    with_current(|store| {
+        if let Err(err) = store.set_run_starter(run_id, started_by) {
+            eprintln!("Could not store who started the run: {err}");
         }
     });
 }
@@ -552,8 +572,8 @@ impl RunStore {
         let created = now_ms();
         let deadline = gate.timeout_ms.map(|t| created.saturating_add(t));
         conn.execute(
-            "INSERT INTO gates (request_id, run_id, node_id, node_title, iteration, message, preview, channels, created_ms, deadline_ms, status)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending')",
+            "INSERT INTO gates (request_id, run_id, node_id, node_title, iteration, message, preview, channels, created_ms, deadline_ms, status, form_schema, form_initial, four_eyes)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, ?12, ?13)",
             params![
                 gate.request_id,
                 gate.run_id,
@@ -565,6 +585,9 @@ impl RunStore {
                 serde_json::to_string(&gate.channels).unwrap_or_else(|_| "[]".into()),
                 created as i64,
                 deadline.map(|d| d as i64),
+                gate.form_schema.as_ref().map(Value::to_string),
+                gate.form_initial.as_ref().map(Value::to_string),
+                gate.four_eyes as i64,
             ],
         )
         .map_err(db_err)?;
@@ -574,15 +597,39 @@ impl RunStore {
     /// Records the answer to a pending gate. The first answer wins: `Ok(false)` means the gate
     /// was already decided or closed (or does not exist).
     pub fn decide_gate(&self, request_id: &str, approved: bool, feedback: Option<&str>, channel: Option<&str>, decided_by: Option<&str>) -> Result<bool, String> {
+        self.decide_gate_with_data(request_id, approved, feedback, channel, decided_by, None)
+    }
+
+    /// Like [`decide_gate`](Self::decide_gate), also storing what the reviewer submitted in the form.
+    pub fn decide_gate_with_data(&self, request_id: &str, approved: bool, feedback: Option<&str>, channel: Option<&str>, decided_by: Option<&str>, data: Option<&Value>) -> Result<bool, String> {
         let conn = open_rw(&self.path)?;
         let changed = conn
             .execute(
-                "UPDATE gates SET status = 'decided', approved = ?2, feedback = ?3, channel = ?4, decided_by = ?5, decided_ms = ?6
+                "UPDATE gates SET status = 'decided', approved = ?2, feedback = ?3, channel = ?4, decided_by = ?5, decided_ms = ?6, form_data = ?7
                  WHERE request_id = ?1 AND status = 'pending'",
-                params![request_id, approved as i64, feedback.map(clip), channel, decided_by, now_ms() as i64],
+                params![request_id, approved as i64, feedback.map(clip), channel, decided_by, now_ms() as i64, data.map(Value::to_string)],
             )
             .map_err(db_err)?;
         Ok(changed == 1)
+    }
+
+    /// Remembers who started a run (a token id, `studio:<user>`, `trigger:<service>`...), for the
+    /// four-eyes rule of gates.
+    pub fn set_run_starter(&self, run_id: &str, started_by: &str) -> Result<(), String> {
+        let conn = open_rw(&self.path)?;
+        conn.execute(
+            "INSERT INTO run_meta (run_id, started_by) VALUES (?1, ?2) ON CONFLICT(run_id) DO NOTHING",
+            params![run_id, started_by.chars().take(200).collect::<String>()],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn run_starter(&self, run_id: &str) -> Result<Option<String>, String> {
+        let conn = open_rw(&self.path)?;
+        conn.query_row("SELECT started_by FROM run_meta WHERE run_id = ?1", params![run_id], |row| row.get(0))
+            .optional()
+            .map_err(db_err)
     }
 
     /// Marks the gate as consumed by its node (`approved`, `rejected`, `expired` or `cancelled`).
@@ -1211,7 +1258,7 @@ fn settle_trigger_event(conn: &Connection, run_id: &str, outcome: &str, summary:
     };
 }
 
-const GATE_SELECT: &str = "SELECT request_id, run_id, node_id, node_title, iteration, message, preview, channels, created_ms, deadline_ms, status, approved, feedback, channel, decided_by, decided_ms, outcome FROM gates";
+const GATE_SELECT: &str = "SELECT request_id, run_id, node_id, node_title, iteration, message, preview, channels, created_ms, deadline_ms, status, approved, feedback, channel, decided_by, decided_ms, outcome, form_schema, form_initial, form_data, four_eyes FROM gates";
 
 fn clip(text: &str) -> String {
     text.chars().take(MAX_FIELD_CHARS).collect()
@@ -1237,7 +1284,15 @@ fn gate_row(row: &rusqlite::Row) -> rusqlite::Result<GateRow> {
         decided_by: row.get(14)?,
         decided_ms: row.get::<_, Option<i64>>(15)?.map(|v| v as u64),
         outcome: row.get(16)?,
+        form_schema: parse_json_column(row.get(17)?),
+        form_initial: parse_json_column(row.get(18)?),
+        form_data: parse_json_column(row.get(19)?),
+        four_eyes: row.get::<_, i64>(20)? != 0,
     })
+}
+
+fn parse_json_column(raw: Option<String>) -> Option<Value> {
+    raw.and_then(|text| serde_json::from_str(&text).ok())
 }
 
 fn db_err(e: rusqlite::Error) -> String {
@@ -1409,6 +1464,22 @@ fn migrate(conn: &Connection) -> Result<(), String> {
                  UNIQUE (scope, period)
              );
              PRAGMA user_version = 6;
+             COMMIT;",
+        )
+        .map_err(db_err)?;
+    }
+    if version < 7 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE gates ADD COLUMN form_schema TEXT;
+             ALTER TABLE gates ADD COLUMN form_initial TEXT;
+             ALTER TABLE gates ADD COLUMN form_data TEXT;
+             ALTER TABLE gates ADD COLUMN four_eyes INTEGER NOT NULL DEFAULT 0;
+             CREATE TABLE run_meta (
+                 run_id TEXT PRIMARY KEY,
+                 started_by TEXT NOT NULL
+             );
+             PRAGMA user_version = 7;
              COMMIT;",
         )
         .map_err(db_err)?;
@@ -1684,6 +1755,9 @@ mod tests {
         store.record(&EngineEvent::HumanGateWaiting {
             request_id: "req".into(), run_id: "run-g".into(), node_id: "gate".into(), node_title: "Review".into(),
             iteration: 1, message: "ok?".into(), git_diff: String::new(), external_channels: vec![],
+            form_schema: None,
+            form_initial: None,
+            four_eyes: false,
         });
         store.flush();
         assert_eq!(store.get_run("run-g").unwrap().unwrap().status, "waiting_human");
@@ -1876,6 +1950,9 @@ mod tests {
             preview: "diff".into(),
             channels: vec!["email".into()],
             timeout_ms,
+            form_schema: None,
+            form_initial: None,
+            four_eyes: false,
         }
     }
 

@@ -511,6 +511,9 @@ impl HeadlessState {
                     "external_channels": gate.channels,
                     "created_at": gate.created_ms / 1000,
                     "deadline_ms": gate.deadline_ms,
+                    "form_schema": gate.form_schema,
+                    "form_initial": gate.form_initial,
+                    "four_eyes": gate.four_eyes,
                     "stored": true,
                 }));
             }
@@ -1072,6 +1075,7 @@ pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
                         feedback: None,
                         channel: Some("policy".to_string()),
                         decided_by: Some("--on-human-gate=approve".to_string()),
+                        data: None,
                     });
                 }
                 HumanGatePolicy::Reject => {
@@ -1084,6 +1088,7 @@ pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
                         feedback: Some("Rejected automatically by CLI policy".to_string()),
                         channel: Some("policy".to_string()),
                         decided_by: Some("--on-human-gate=reject".to_string()),
+                        data: None,
                     });
                 }
             },
@@ -1550,6 +1555,7 @@ pub async fn run_workflow_services(opts: HeadlessServiceOptions) -> i32 {
                             feedback: None,
                             channel: Some("policy".to_string()),
                             decided_by: Some("service policy: approve".to_string()),
+                            data: None,
                         },
                     );
                 }
@@ -1562,6 +1568,7 @@ pub async fn run_workflow_services(opts: HeadlessServiceOptions) -> i32 {
                             feedback: Some("Rejected automatically by service policy".to_string()),
                             channel: Some("policy".to_string()),
                             decided_by: Some("service policy: reject".to_string()),
+                            data: None,
                         },
                     );
                 }
@@ -2116,6 +2123,10 @@ pub async fn dispatch_rpc_as(
                     st.emit_event("loors://engine-event", val);
                 },
             )?;
+            crate::runstore::run_started_by(
+                &run_id,
+                args.get("__principal").and_then(Value::as_str).unwrap_or("local"),
+            );
             Ok(json!(run_id))
         }
         "stop_workflow" => {
@@ -2144,18 +2155,23 @@ pub async fn dispatch_rpc_as(
             );
             let tab_id = get_opt_str(&args, &["tabId", "tab_id"]);
             let request_id = decision.request_id.clone();
+            if !decision.approved {
+                decision.data = None;
+            }
+            crate::engine::gate_form::authorize_decision(&decision)?;
             // The decision is stored first, so it survives a restart and the first answer wins. A run
             // that is waiting in this process is woken up right away; any other picks it up from the history.
             let stored = crate::runstore::with_current(|store| -> Result<Option<bool>, String> {
                 match store.get_gate(&request_id)? {
                     None => Ok(None),
                     Some(_) => store
-                        .decide_gate(
+                        .decide_gate_with_data(
                             &request_id,
                             decision.approved,
                             decision.feedback.as_deref(),
                             decision.channel.as_deref(),
                             decision.decided_by.as_deref(),
+                            decision.data.as_ref(),
                         )
                         .map(Some),
                 }
@@ -3800,6 +3816,9 @@ mod tests {
                 preview: "diff".into(),
                 channels: vec![],
                 timeout_ms: None,
+                form_schema: None,
+                form_initial: None,
+                four_eyes: false,
             })
             .unwrap();
         let state = HeadlessState::new_local();

@@ -107,6 +107,8 @@ struct LastRunSnapshot {
     last_gate_channel: String,
     last_gate_decided_by: String,
     last_gate_feedback: String,
+    last_gate_data: String,
+    last_gate_diff: String,
     last_memory: String,
     last_rag_context: String,
     last_git_diff: String,
@@ -144,6 +146,8 @@ impl LastRunSnapshot {
             last_gate_channel: ctx.last_gate_channel.clone(),
             last_gate_decided_by: ctx.last_gate_decided_by.clone(),
             last_gate_feedback: ctx.last_gate_feedback.clone(),
+            last_gate_data: ctx.last_gate_data.clone(),
+            last_gate_diff: ctx.last_gate_diff.clone(),
             last_memory: ctx.last_memory.clone(),
             last_rag_context: ctx.last_rag_context.clone(),
             last_git_diff: ctx.last_git_diff.clone(),
@@ -180,6 +184,8 @@ impl LastRunSnapshot {
         ctx.last_gate_channel = self.last_gate_channel.clone();
         ctx.last_gate_decided_by = self.last_gate_decided_by.clone();
         ctx.last_gate_feedback = self.last_gate_feedback.clone();
+        ctx.last_gate_data = self.last_gate_data.clone();
+        ctx.last_gate_diff = self.last_gate_diff.clone();
         ctx.last_memory = self.last_memory.clone();
         ctx.last_rag_context = self.last_rag_context.clone();
         ctx.last_git_diff = self.last_git_diff.clone();
@@ -543,8 +549,12 @@ impl EngineManager {
     pub fn resolve_human_gate_for(
         &self,
         tab_id: Option<&str>,
-        decision: HumanDecision,
+        mut decision: HumanDecision,
     ) -> Result<(), String> {
+        if !decision.approved {
+            decision.data = None;
+        }
+        super::gate_form::authorize_decision(&decision)?;
         let guard = self
             .runs
             .lock()
@@ -2324,6 +2334,15 @@ async fn run_node(
                 }
             };
 
+            let form_schema = match super::gate_form::parse_schema(&config_str(node, "formSchema", "")) {
+                Ok(schema) => schema,
+                Err(err) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, format!("Human Gate: {err}")),
+            };
+            let form_initial = form_schema
+                .as_ref()
+                .and_then(|_| super::gate_form::parse_initial(&ctx.render_template(&config_str(node, "formDefaults", ""))));
+            let four_eyes = node.data.config.get("fourEyes").and_then(Value::as_bool).unwrap_or(false);
+
             let telegram_cfg = super::gate_channels::TelegramGateConfig::from_values(
                 &expand_env_vars(&config_str(node, "telegramBotToken", "")),
                 &expand_env_vars(&config_str(node, "telegramChatId", "")),
@@ -2334,6 +2353,13 @@ async fn run_node(
                     .unwrap_or(false),
             );
             let email_cfg = gate_email_config(node);
+            // Chat and email replies carry no form data, so a gate with a form is answered in the panel.
+            let (telegram_cfg, email_cfg) = if form_schema.is_some() && (telegram_cfg.is_some() || email_cfg.is_some()) {
+                log(iter, LogStreamKind::System, "Human Gate con formulario: se responde en el panel; Telegram y correo no se usan.".to_string());
+                (None, None)
+            } else {
+                (telegram_cfg, email_cfg)
+            };
             let mut external_channels: Vec<String> = Vec::new();
             if telegram_cfg.is_some() {
                 external_channels.push("telegram".to_string());
@@ -2356,6 +2382,9 @@ async fn run_node(
                 preview: preview_content.clone(),
                 channels: external_channels.clone(),
                 timeout_ms: (timeout_mins > 0).then(|| timeout_mins.saturating_mul(60_000)),
+                form_schema: form_schema.clone(),
+                form_initial: form_initial.clone(),
+                four_eyes,
             })
             .and_then(|res| match res {
                 Ok(gate) => Some(gate),
@@ -2383,6 +2412,7 @@ async fn run_node(
                         feedback: g.feedback.clone(),
                         channel: g.channel.clone(),
                         decided_by: g.decided_by.clone(),
+                        data: g.form_data.clone(),
                     })
                 });
             let (tx, mut rx) = oneshot::channel::<HumanDecision>();
@@ -2423,6 +2453,8 @@ async fn run_node(
             ctx.last_gate_channel.clear();
             ctx.last_gate_decided_by.clear();
             ctx.last_gate_feedback.clear();
+            ctx.last_gate_data.clear();
+            ctx.last_gate_diff.clear();
             if predecided.is_none() {
             emit(EngineEvent::HumanGateWaiting {
                 request_id: request_id.clone(),
@@ -2433,6 +2465,9 @@ async fn run_node(
                 message: prompt_msg.clone(),
                 git_diff: preview_content.clone(),
                 external_channels,
+                form_schema: stored_gate.as_ref().and_then(|g| g.form_schema.clone()).or_else(|| form_schema.clone()),
+                form_initial: stored_gate.as_ref().and_then(|g| g.form_initial.clone()).or_else(|| form_initial.clone()),
+                four_eyes,
             });
             }
             log(
@@ -2515,6 +2550,7 @@ async fn run_node(
                                             feedback: gate.feedback.clone(),
                                             channel: gate.channel.clone(),
                                             decided_by: gate.decided_by.clone(),
+                                            data: gate.form_data.clone(),
                                         }));
                                     }
                                 }
@@ -2532,6 +2568,15 @@ async fn run_node(
                     run_id: run_id.to_string(),
                 });
             }
+            // What the reviewer submitted and how it differs from the pre-filled values (approvals only).
+            let (gate_data_text, gate_diff_text) = match &response {
+                Ok(Ok(d)) if d.approved && d.data.is_some() => {
+                    let data = d.data.clone().unwrap_or(Value::Null);
+                    let initial = stored_gate.as_ref().and_then(|g| g.form_initial.clone()).or_else(|| form_initial.clone());
+                    (Some(data.to_string()), Some(super::gate_form::diff(initial.as_ref(), &data).to_string()))
+                }
+                _ => (None, None),
+            };
             let audit = |outcome: &str, d: Option<&HumanDecision>| {
                 super::gate_audit::record(&super::gate_audit::GateAuditEntry {
                     run_id,
@@ -2545,6 +2590,8 @@ async fn run_node(
                     feedback: d.and_then(|d| d.feedback.as_deref()),
                     message: &prompt_msg,
                     preview: &preview_content,
+                    data: gate_data_text.as_deref(),
+                    diff: gate_diff_text.as_deref(),
                 });
             };
             ctx.last_gate_outcome = match &response {
@@ -2554,13 +2601,15 @@ async fn run_node(
                 Ok(Ok(_)) => "rejected".to_string(),
             };
             if let Ok(Ok(d)) = &response {
-                crate::runstore::gate_decide(&request_id, d.approved, d.feedback.as_deref(), d.channel.as_deref(), d.decided_by.as_deref());
+                crate::runstore::gate_decide(&request_id, d.approved, d.feedback.as_deref(), d.channel.as_deref(), d.decided_by.as_deref(), d.data.as_ref());
             }
             crate::runstore::gate_close(&request_id, &ctx.last_gate_outcome);
             if let Ok(Ok(d)) = &response {
                 ctx.last_gate_channel = d.channel.clone().unwrap_or_default();
                 ctx.last_gate_decided_by = d.decided_by.clone().unwrap_or_default();
                 ctx.last_gate_feedback = d.feedback.clone().unwrap_or_default();
+                ctx.last_gate_data = gate_data_text.clone().unwrap_or_default();
+                ctx.last_gate_diff = gate_diff_text.clone().unwrap_or_default();
             }
             match response {
                 Err("expired") => {
@@ -5915,6 +5964,7 @@ mod tests {
                             reply.send(HumanDecision {
                                 request_id: id, approved, feedback: Some("review feedback".into()),
                                 channel: Some("desktop".into()), decided_by: Some("fixture".into()),
+                                data: None,
                             }).map_err(|_| "approval receiver dropped").unwrap();
                         } else if !expires {
                             cancel.store(true, Ordering::SeqCst);
@@ -7636,6 +7686,7 @@ mod tests {
                         feedback: Some("todo correcto".into()),
                         channel: Some("email".into()),
                         decided_by: Some("email:ana@corp.com".into()),
+                        data: None,
                     });
                     break;
                 }

@@ -123,6 +123,9 @@ export type EngineEvent =
       iteration: number;
       message: string;
       git_diff: string;
+      form_schema?: Record<string, unknown> | null;
+      form_initial?: Record<string, unknown> | null;
+      four_eyes?: boolean;
     }
   | {
       type: "swarm_agent_status";
@@ -160,6 +163,10 @@ export interface HumanGatePrompt {
   iteration: number;
   message: string;
   gitDiff: string;
+  /** JSON Schema of the form the reviewer must fill in to approve. */
+  formSchema?: Record<string, unknown> | null;
+  formInitial?: Record<string, unknown> | null;
+  fourEyes?: boolean;
 }
 
 export interface SwarmWorkerSpec {

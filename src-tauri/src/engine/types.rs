@@ -128,6 +128,15 @@ pub enum EngineEvent {
         /// When non-empty, headless `--on-human-gate` policies do not apply.
         #[serde(default)]
         external_channels: Vec<String>,
+        /// JSON Schema of the form to fill in, when the gate has one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        form_schema: Option<serde_json::Value>,
+        /// Values the form starts with.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        form_initial: Option<serde_json::Value>,
+        /// The person who started the run may not decide this gate.
+        #[serde(default)]
+        four_eyes: bool,
     },
     /// The gate got its answer (from any channel) or stopped waiting.
     HumanGateResolved {
@@ -172,6 +181,9 @@ pub struct HumanDecision {
     /// Verified identity of whoever decided (token id, chat user, sender address...).
     #[serde(default, skip_deserializing)]
     pub decided_by: Option<String>,
+    /// What the reviewer submitted in the gate's form (validated against its schema).
+    #[serde(default)]
+    pub data: Option<serde_json::Value>,
 }
 
 /// The mutable state of one run. It is serializable on purpose: it is what a checkpoint stores,
@@ -203,6 +215,9 @@ pub struct ExecutionContext {
     pub last_gate_channel: String,
     pub last_gate_decided_by: String,
     pub last_gate_feedback: String,
+    /// JSON the reviewer submitted in the gate's form, and what they changed from the pre-filled values.
+    pub last_gate_data: String,
+    pub last_gate_diff: String,
     pub last_custom_output: String,
     pub last_rag_context: String,
     pub last_swarm_output: String,
@@ -318,6 +333,8 @@ impl ExecutionContext {
             .replace("{{gate_channel}}", &self.last_gate_channel)
             .replace("{{gate_decided_by}}", &self.last_gate_decided_by)
             .replace("{{gate_feedback}}", &self.last_gate_feedback)
+            .replace("{{gate_data}}", &self.last_gate_data)
+            .replace("{{gate_diff}}", &self.last_gate_diff)
             .replace("{{custom_output}}", &self.last_custom_output)
             .replace("{{rag_context}}", &self.last_rag_context)
             .replace("{{swarm_output}}", &self.last_swarm_output)
@@ -484,6 +501,8 @@ mod checkpoint_tests {
             last_gate_channel: "api".into(),
             last_gate_decided_by: "ops".into(),
             last_gate_feedback: "fine".into(),
+            last_gate_data: "{\"total\":1}".into(),
+            last_gate_diff: "{}".into(),
             last_custom_output: "custom".into(),
             last_rag_context: "rag".into(),
             last_swarm_output: "swarm".into(),
