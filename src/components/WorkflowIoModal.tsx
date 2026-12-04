@@ -317,7 +317,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
 
             {tab !== "json" && (
               <div className="io-search-box">
-                <Search size={13} />
+                <Search size={14} />
                 <input
                   type="text"
                   value={search}

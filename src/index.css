@@ -101,7 +101,7 @@
   --bg-surface-2: var(--panel-2);
 
   /* Type scale */
-  --fs-2xs: 10px;
+  --fs-2xs: 11px; /* floor for readable text */
   --fs-xs: 11px;
   --fs-sm: 12px;
   --fs-md: 13px;
@@ -803,6 +803,8 @@ dialog.loors-dialog::backdrop {
 .loors-canvas {
   flex: 1;
   min-height: 0;
+  container-type: inline-size;
+  container-name: studio-canvas;
 }
 
 .loors-node.status-running {
@@ -1350,13 +1352,104 @@ dialog.loors-dialog::backdrop {
 }
 
 .hw-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   font-size: var(--fs-sm);
+  line-height: 1.45;
   color: var(--danger-fg);
   background: color-mix(in srgb, var(--danger) 12%, transparent);
   border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
   border-radius: var(--r-md);
   padding: 8px 10px;
+  overflow-wrap: anywhere;
 }
+
+.hw-error-icon { flex-shrink: 0; margin-top: 2px; }
+.hw-error-text { flex: 1; min-width: 0; }
+
+.hw-error-close {
+  flex-shrink: 0;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin: -1px -4px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+  transition: opacity 0.12s ease, background 0.12s ease;
+}
+
+.hw-error-close:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+}
+
+/* Composer model trigger: highlighted call to action until a model is chosen */
+.composer-bar .composer-model-btn.is-empty,
+.composer-model-btn.is-empty,
+.effort-pill-btn.is-empty,
+.architect-drawer .effort-pill-btn.is-empty {
+  color: var(--accent-fg);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.composer-bar .composer-model-btn.is-empty:hover,
+.composer-model-btn.is-empty:hover,
+.effort-pill-btn.is-empty:hover,
+.architect-drawer .effort-pill-btn.is-empty:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+/* Syntax highlighting (highlight.js), themed through tokens so code blocks
+   follow the dark/light palette instead of a fixed GitHub-dark sheet. */
+:root,
+[data-theme="dark"] {
+  --hl-keyword: #ff7b72;
+  --hl-string: #a5d6ff;
+  --hl-title: #d2a8ff;
+  --hl-number: #79c0ff;
+  --hl-comment: #8b949e;
+  --hl-variable: #ffa657;
+  --hl-tag: #7ee787;
+  --hl-add: #aff5b4;
+  --hl-del: #ffdcd7;
+}
+
+[data-theme="light"] {
+  --hl-keyword: #cf222e;
+  --hl-string: #0a3069;
+  --hl-title: #8250df;
+  --hl-number: #0550ae;
+  --hl-comment: #6e7781;
+  --hl-variable: #953800;
+  --hl-tag: #116329;
+  --hl-add: #116329;
+  --hl-del: #82071e;
+}
+
+.hljs-doctag, .hljs-keyword, .hljs-meta .hljs-keyword, .hljs-template-tag,
+.hljs-template-variable, .hljs-type, .hljs-variable.language_ { color: var(--hl-keyword); }
+.hljs-title, .hljs-title.class_, .hljs-title.class_.inherited__, .hljs-title.function_ { color: var(--hl-title); }
+.hljs-attr, .hljs-attribute, .hljs-literal, .hljs-meta, .hljs-number, .hljs-operator,
+.hljs-variable, .hljs-selector-attr, .hljs-selector-class, .hljs-selector-id { color: var(--hl-number); }
+.hljs-regexp, .hljs-string, .hljs-meta .hljs-string { color: var(--hl-string); }
+.hljs-built_in, .hljs-symbol { color: var(--hl-variable); }
+.hljs-comment, .hljs-code, .hljs-formula { color: var(--hl-comment); }
+.hljs-name, .hljs-quote, .hljs-selector-tag, .hljs-selector-pseudo { color: var(--hl-tag); }
+.hljs-subst { color: var(--text); }
+.hljs-section { color: var(--hl-number); font-weight: 700; }
+.hljs-bullet { color: var(--hl-variable); }
+.hljs-emphasis { font-style: italic; }
+.hljs-strong { font-weight: 700; }
+.hljs-addition { color: var(--hl-add); background: color-mix(in srgb, var(--success) 14%, transparent); }
+.hljs-deletion { color: var(--hl-del); background: color-mix(in srgb, var(--danger) 14%, transparent); }
 
 .template-select {
   background: var(--panel-2);
@@ -1876,18 +1969,21 @@ dialog.loors-dialog::backdrop {
 }
 
 .var-chip {
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
-  color: var(--accent-fg);
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
+  color: var(--text-2);
   border-radius: var(--r-sm);
   padding: 2px 6px;
   font-size: var(--fs-xs);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
 .var-chip:hover {
-  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  color: var(--accent-fg);
 }
 
 .btn-active {
@@ -9968,7 +10064,8 @@ dialog.loors-dialog::backdrop {
 }
 
 .loors-node .loors-port-label.is-technical {
-  opacity: 0;
+  opacity: 0.5;
+  transition: opacity 0.14s ease;
 }
 
 .loors-node:is(:hover, .is-selected, .is-wiring) .loors-port-label.is-technical,
@@ -10574,7 +10671,8 @@ dialog.loors-dialog::backdrop {
 
 .agent-feed-scroll.is-empty .agent-feed-inner {
   width: 100%;
-  margin-block-start: auto;
+  margin-block: auto;
+  padding-bottom: clamp(0px, 6vh, 56px);
 }
 
 .agent-workspace-root .agent-zero-minimal {
@@ -10853,10 +10951,10 @@ button.log-node-link {
 .settings-main-title {
   margin: 0 0 22px;
   color: var(--text);
-  font-size: clamp(22px, 3vw, 32px);
-  font-weight: 560;
-  letter-spacing: -0.045em;
-  line-height: 1.12;
+  font-size: clamp(20px, 2.4vw, 24px);
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
 }
 
 .settings-section-stack { gap: 18px; }
@@ -10888,8 +10986,62 @@ button.log-node-link {
 .settings-toggle-row strong { color: var(--text); font-size: var(--fs-md); }
 .settings-toggle-row small { color: var(--muted); font-size: var(--fs-sm); line-height: 1.45; }
 .settings-toggle-row input { flex-shrink: 0; width: 17px; height: 17px; accent-color: var(--studio-accent); }
-.settings-shortcuts summary { cursor: pointer; color: var(--muted); }
+/* Shared disclosure chevron (replaces the native triangle) */
+:is(.settings-shortcuts, .runtime-advanced, .mcp-form-advanced, .inspector-disclosure) > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--muted);
+  list-style: none;
+  width: fit-content;
+  border-radius: var(--r-xs);
+  transition: color 0.14s ease;
+}
+:is(.settings-shortcuts, .runtime-advanced, .mcp-form-advanced, .inspector-disclosure) > summary::-webkit-details-marker { display: none; }
+:is(.settings-shortcuts, .runtime-advanced, .mcp-form-advanced, .inspector-disclosure) > summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.15s ease;
+}
+:is(.settings-shortcuts, .runtime-advanced, .mcp-form-advanced, .inspector-disclosure)[open] > summary::before { transform: rotate(45deg); }
+:is(.settings-shortcuts, .runtime-advanced, .mcp-form-advanced, .inspector-disclosure) > summary:hover { color: var(--text); }
 .settings-shortcuts .settings-shortcuts-list { margin-top: 8px; }
+
+.settings-nav-label { flex: 1; text-align: left; }
+
+/* Section label above a card (as opposed to a title inside one) */
+.settings-section-label {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: -2px;
+}
+
+.settings-pref-note {
+  flex: 1 0 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+
+/* Quiet secondary action (housekeeping, not part of the main flow) */
+.btn-secondary.btn-quiet {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+.btn-secondary.btn-quiet:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
 
 @media (max-width: 720px) {
   .settings-modal-shell {
@@ -10941,6 +11093,11 @@ button.log-node-link {
 }
 
 .settings-preference-row .settings-lang-card {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   min-height: 30px;
   padding: 4px 9px;
   border: 1px solid transparent;
@@ -12108,6 +12265,7 @@ button.log-node-link {
 }
 
 .react-flow__minimap {
+  margin: 0 16px 16px 0 !important;
   border-radius: var(--r-lg) !important;
   border: 1px solid var(--border-strong) !important;
   background: var(--panel) !important;
@@ -13712,3 +13870,89 @@ button.log-node-link {
 .app-toast-close:hover { color: var(--text); background: color-mix(in srgb, var(--overlay) 8%, transparent); }
 @keyframes app-toast-in { from { opacity: 0; transform: translateY(6px); } }
 @media (prefers-reduced-motion: reduce) { .app-toast { animation: none; } }
+
+/* Narrow canvas (three panels open): drop the minimap and the toolbar label
+   so the bottom-centre toolbar and the bottom-right minimap never collide. */
+@container studio-canvas (max-width: 680px) {
+  .react-flow__minimap { display: none; }
+  .canvas-tool-btn.has-label > span { display: none; }
+}
+
+@container studio-canvas (max-width: 380px) {
+  .canvas-toolbar .canvas-zoom { display: none; }
+}
+
+/* Honour the OS "reduce motion" setting everywhere, not just on named spinners. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Console bar: tabs scroll instead of colliding with the action buttons */
+.console-left { flex: 1 1 auto; overflow: hidden; }
+.console-right { flex: 0 0 auto; }
+.console-tabs { min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.console-tabs::-webkit-scrollbar { display: none; }
+.console-tab { flex-shrink: 0; }
+.console-status { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+@media (max-width: 900px) {
+  .console-sep, .console-status-text { display: none; }
+}
+
+/* Utility classes (replace repeated static inline styles). !important keeps
+   them equivalent to the inline styles they replace. */
+.u-accent-fg { color: var(--accent-fg) !important; }
+.u-muted { color: var(--muted) !important; }
+.u-subtle { color: var(--subtle) !important; }
+.u-warning { color: var(--warning) !important; }
+.u-success { color: var(--success) !important; }
+.u-info { color: var(--info) !important; }
+.u-danger { color: var(--danger) !important; }
+.u-shrink-0 { flex-shrink: 0 !important; }
+.u-flex-1 { flex: 1 !important; }
+.u-min-0 { min-width: 0 !important; }
+.u-grid-2 { display: grid !important; grid-template-columns: 1fr 1fr !important; gap: 8px !important; }
+.u-row-6 { display: flex !important; gap: 6px !important; }
+.u-items-center { align-items: center !important; }
+
+/* Composer: when the chat column is narrow (side panels open), the pills
+   collapse to icons so the bar stays on one row instead of wrapping. */
+.composer-wrap {
+  container-type: inline-size;
+  container-name: composer;
+}
+
+@container composer (max-width: 560px) {
+  .composer-bar :is(.effort-pill-btn, .composer-env-pill) > span,
+  .composer-bar :is(.effort-pill-btn, .composer-env-pill) > .effort-pill-chev {
+    display: none;
+  }
+
+  .composer-bar .composer-sep { display: none; }
+  .composer-bar .composer-left .composer-model-title { max-width: 92px; white-space: nowrap; }
+}
+
+@container composer (min-width: 300px) and (max-width: 560px) {
+  .composer-bar .composer-left { flex-wrap: nowrap; }
+}
+
+/* Very narrow chat column: let the bar wrap instead of overlapping */
+@container composer (max-width: 299px) {
+  .composer-bar { flex-wrap: wrap; }
+  .composer-bar .composer-left { flex-wrap: wrap; flex-basis: 100%; }
+  .composer-bar .composer-right { margin-left: auto; }
+}
+
+.palette-empty {
+  margin: 4px 2px 8px;
+  padding: 8px 10px;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}

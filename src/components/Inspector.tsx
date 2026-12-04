@@ -304,10 +304,10 @@ function WorkspaceField({
   return (
     <label className="field">
       <span>{label}</span>
-      <div style={{ display: "flex", gap: 6 }}>
+      <div className="u-row-6">
         <input
           type="text"
-          style={{ flex: 1, minWidth: 0 }}
+          className="u-flex-1 u-min-0"
           placeholder={placeholder}
           value={value}
           onChange={(e) => onChange(e.target.value)}
@@ -499,7 +499,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
     const current = String(target.data.config.modelPath ?? "");
     return (
       <select
-        style={{ flex: 1, minWidth: 0 }}
+        className="u-flex-1 u-min-0"
         aria-label={ariaLabel}
         value={current === NODE_BLUEPRINTS.local_model.defaultConfig.modelPath ? "" : current}
         onChange={(e) => {
@@ -658,7 +658,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                       <ChevronRight size={14} />
                     </button>
                   ) : modelNode ? (
-                    <div style={{ display: "flex", gap: 6 }}>{renderModelSelect(modelNode, L("Model", "Modelo"))}</div>
+                    <div className="u-row-6">{renderModelSelect(modelNode, L("Model", "Modelo"))}</div>
                   ) : null}
                 </div>
               </div>
@@ -668,11 +668,11 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
 
         {otherIssue && (
           <div className="setup-issue" role="status">
-            <ShieldAlert size={15} aria-hidden="true" />
+            <ShieldAlert size={16} aria-hidden="true" />
             <span>{otherIssue.message}</span>
             {otherIssueNode && (
               <button type="button" className="harness-overview-link" onClick={() => jumpToNode(otherIssueNode)}>
-                {L("Review", "Revisar")} <ChevronRight size={13} />
+                {L("Review", "Revisar")} <ChevronRight size={14} />
               </button>
             )}
           </div>
@@ -689,7 +689,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
           </button>
         )}
         <button type="button" className="harness-overview-link" onClick={onStartHarness}>
-          <Plus size={13} /> {L("New harness", "Nuevo arnés")}
+          <Plus size={14} /> {L("New harness", "Nuevo arnés")}
         </button>
       </div>
     );
@@ -751,7 +751,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
               <li key={port.id} className="inspector-port-row"
                 style={{ "--inspector-port-color": PORT_COLORS[port.kind] } as CSSProperties}>
                 <span className="inspector-port-label">
-                  <Icon size={13} aria-hidden="true" />
+                  <Icon size={14} aria-hidden="true" />
                   <span>
                     {getPortLabel(port, locale, node.data.kind)}
                     {!incoming && isBranch && executionResult?.out_port === port.id && (
@@ -876,7 +876,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
               onClick={() => window.dispatchEvent(new CustomEvent("loors:run-workflow", {
                 detail: { startNodeId: node.id },
               }))}>
-              <Play size={13} /> {L("Run from here", "Ejecutar desde aquí")}
+              <Play size={14} /> {L("Run from here", "Ejecutar desde aquí")}
             </button>
           )}
           <details key={node.id} className="inspector-node-actions">
@@ -906,14 +906,14 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
 
       <div className="inspector-body">
         <button type="button" className="harness-overview-link" onClick={() => setSelectedNodeId(null)}>
-          <ArrowDownLeft size={13} /> {L("Harness overview", "Resumen del arnés")}
+          <ArrowDownLeft size={14} /> {L("Harness overview", "Resumen del arnés")}
         </button>
         {previousNode && (
           <button type="button" className="harness-overview-link" onClick={() => {
             setNavigation({ current: previousNode.id, previous: navigation?.previous.slice(0, -1) ?? [] });
             jumpToNode(previousNode);
           }}>
-            <ArrowLeft size={13} /> {L("Back to", "Volver a")} {displayTitle(previousNode)}
+            <ArrowLeft size={14} /> {L("Back to", "Volver a")} {displayTitle(previousNode)}
           </button>
         )}
         {requiresModel && (
@@ -1007,12 +1007,12 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
             </label>
             {modelNode && (
               <button type="button" className="btn-secondary harness-next-step" onClick={() => jumpToNode(modelNode)}>
-                {L("Next: choose a model", "Siguiente: elegir un modelo")} <ArrowUpRight size={13} />
+                {L("Next: choose a model", "Siguiente: elegir un modelo")} <ArrowUpRight size={14} />
               </button>
             )}
             <details className="inspector-disclosure">
               <summary>{L("Run limits", "Límites de ejecución")}</summary>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <div className="u-grid-2">
                 <label className="field">
                   <span>{locale === "es" ? "Límite llamadas LLM (0 = ∞)" : "Max LLM calls (0 = ∞)"}</span>
                   <input
@@ -1294,7 +1294,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                         />
                         {fieldWarning("imapPassword", "Enter the IMAP password or ${ENV_VAR}.")}
                       </label>
-                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                      <div className="u-grid-2">
                         <label className="field">
                           <span>{L("Mailbox", "Carpeta")}</span>
                           <input
@@ -1487,7 +1487,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 <span>{L("Model for this harness", "Modelo de este arnés")}</span>
                 <span className="runtime-mini-tag">{runtimeLabel}</span>
               </div>
-              <div style={{ display: "flex", gap: 6 }}>
+              <div className="u-row-6">
                 {renderModelSelect(node)}
                 <button
                   type="button"
@@ -1712,21 +1712,21 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   className="btn-mini"
                   onClick={() => attachResourceToNode(node.id, "skill")}
                 >
-                  <Plus size={11} /> Skill
+                  <Plus size={12} /> Skill
                 </button>
                 <button
                   type="button"
                   className="btn-mini"
                   onClick={() => attachResourceToNode(node.id, "mcp_server")}
                 >
-                  <Plus size={11} /> MCP
+                  <Plus size={12} /> MCP
                 </button>
                 <button
                   type="button"
                   className="btn-mini"
                   onClick={() => attachResourceToNode(node.id, "knowledge_rag")}
                 >
-                  <Plus size={11} /> RAG
+                  <Plus size={12} /> RAG
                 </button>
               </div>
             </div>
@@ -1810,12 +1810,12 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
             </label>
             <label className="field">
               <span>{L("Max tool steps per iteration (0 = Auto)", "Max tool steps por iteración (0 = Auto, el LLM decide)")}</span>
-              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <div className="u-row-6 u-items-center">
                 <input
                   type="number"
                   min="0"
                   max="200"
-                  style={{ flex: 1 }}
+                  className="u-flex-1"
                   value={Number(cfg.maxSteps ?? 0)}
                   onChange={(e) =>
                     updateNodeConfig(node.id, {
@@ -1958,12 +1958,12 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   ? "Máximo de iteraciones (0 = Continuo / Sin límite)"
                   : "Max iterations (0 = Continuous / Unlimited)"}
               </span>
-              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <div className="u-row-6 u-items-center">
                 <input
                   type="number"
                   min="0"
                   max="10000"
-                  style={{ flex: 1 }}
+                  className="u-flex-1"
                   value={Number(cfg.maxIterations ?? 0)}
                   onChange={(e) =>
                     updateNodeConfig(node.id, {
@@ -2388,7 +2388,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
               />
             </label>
             <div style={{ display: "flex", gap: 8 }}>
-              <label className="field" style={{ flex: 1 }}>
+              <label className="field u-flex-1">
                 <span>{L("Top-K chunks", "Top-K fragmentos")}</span>
                 <input
                   type="number"
@@ -2400,7 +2400,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   }
                 />
               </label>
-              <label className="field" style={{ flex: 1 }}>
+              <label className="field u-flex-1">
                 <span>{L("Budget (chars)", "Presupuesto (chars)")}</span>
                 <input
                   type="number"
@@ -2596,7 +2596,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                     ]);
                   }}
                 >
-                  <Plus size={13} /> {L("Add route", "Añadir ruta")}
+                  <Plus size={14} /> {L("Add route", "Añadir ruta")}
                 </button>
               </div>
 
@@ -2636,7 +2636,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                         title={L("Remove route", "Eliminar ruta")}
                         onClick={() => updateRoutes(routes.filter((_, i) => i !== index))}
                       >
-                        <Trash2 size={13} />
+                        <Trash2 size={14} />
                       </button>
                     )}
                   </div>
@@ -2732,7 +2732,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                       />
                     </label>
                   </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                  <div className="u-grid-2">
                     <label className="field">
                       <span>{L("IMAP User", "Usuario IMAP")}</span>
                       <input
@@ -2845,7 +2845,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                       <option value="none">{L("Plain (localhost only)", "Sin TLS (solo localhost)")}</option>
                     </select>
                   </label>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                  <div className="u-grid-2">
                     <label className="field">
                       <span>{L("SMTP User", "Usuario SMTP")}</span>
                       <input
@@ -2869,7 +2869,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
               )}
 
               {action === "draft" && (
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <div className="u-grid-2">
                   <label className="field">
                     <span>{L("IMAP Drafts Folder", "Carpeta Drafts IMAP")}</span>
                     <input
@@ -2893,7 +2893,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
 
               {(action === "send" || action === "draft") && (
                 <>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                  <div className="u-grid-2">
                     <label className="field">
                       <span>{L("From", "Remitente (From)")}</span>
                       <input
@@ -2914,7 +2914,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                       {fieldWarning("emailTo", "Enter at least one recipient.")}
                     </label>
                   </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                  <div className="u-grid-2">
                     <label className="field">
                       <span>{L("Subject", "Asunto")}</span>
                       <input
@@ -3413,7 +3413,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                       }]);
                       setOpenWorker({ nodeId: node.id, index: workers.length });
                     }}>
-                      <Plus size={13} /> {L("Add worker", "Añadir worker")}
+                      <Plus size={14} /> {L("Add worker", "Añadir worker")}
                     </button>
                   </div>
                   <div className="swarm-workers-editor">
@@ -3436,7 +3436,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                               <strong>{worker.role || worker.name || L("Worker", "Worker")}</strong>
                               <small>@{worker.id}</small>
                             </span>
-                            <ChevronRight size={15} />
+                            <ChevronRight size={16} />
                           </button>
                           <div id={editorId} hidden={!expanded} className="swarm-worker-fields">
                             {expanded && (
@@ -3476,7 +3476,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                                   setWorkers(workers.filter((_, i) => i !== index));
                                   setOpenWorker(null);
                                 }}>
-                                  <Trash2 size={13} /> {L("Remove worker", "Quitar worker")}
+                                  <Trash2 size={14} /> {L("Remove worker", "Quitar worker")}
                                 </button>
                               </>
                             )}
@@ -3799,7 +3799,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 }
               />
             </label>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+            <div className="u-grid-2">
               <label className="field">
                 <span>{locale === "es" ? "Modo de división" : "Split mode"}</span>
                 <select
@@ -3844,7 +3844,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
             {readsDocument && (
               <>
                 <VarInserter onInsert={(path) => updateNodeConfig(node.id, { path })} />
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <div className="u-grid-2">
                   <label className="field">
                     <span>{L("Start page (0 = all)", "Página inicial (0 = todas)")}</span>
                     <input

@@ -140,7 +140,7 @@ export function McpSettingsPanel({ onNotice }: McpSettingsPanelProps) {
         )}
       </div>
 
-      {error && <p className="mcp-settings-error" role="alert">{error}</p>}
+      {error && <p className="hw-error mcp-settings-error" role="alert">{error}</p>}
 
       {loading ? (
         <p className="mcp-settings-note" role="status">{L("Loading servers…", "Cargando servidores…")}</p>

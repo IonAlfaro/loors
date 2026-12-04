@@ -15,16 +15,16 @@ export function AgentModelSearch({ query, onQuery, hiddenCount, showHidden, onTo
   const clear = locale === "es" ? "Limpiar búsqueda" : "Clear search";
   const toggle = showHidden ? (locale === "es" ? "Ocultar modelos escondidos" : "Hide hidden models") : (locale === "es" ? `Mostrar ${hiddenCount} ocultos` : `Show ${hiddenCount} hidden`);
   return <div className="model-pop-search">
-    <Search size={13} aria-hidden="true" />
+    <Search size={14} aria-hidden="true" />
     <input ref={input} type="text" autoFocus aria-label={label} placeholder={label} value={query} onChange={e => onQuery(e.target.value)} onKeyDown={e => {
       if (e.key === "Escape" && !e.nativeEvent.isComposing) {
         e.stopPropagation();
         onClose();
       }
     }} />
-    {query && <button type="button" className="icon-btn" title={clear} aria-label={clear} onClick={() => { onQuery(""); input.current?.focus(); }}><X size={11} /></button>}
+    {query && <button type="button" className="icon-btn" title={clear} aria-label={clear} onClick={() => { onQuery(""); input.current?.focus(); }}><X size={12} /></button>}
     {hiddenCount > 0 && <button type="button" className={`model-pop-hidden-toggle ${showHidden ? "active" : ""}`} title={toggle} aria-label={toggle} aria-pressed={showHidden} onClick={onToggleHidden}>
-      {showHidden ? <Eye size={11} /> : <EyeOff size={11} />}
+      {showHidden ? <Eye size={12} /> : <EyeOff size={12} />}
       <span>{hiddenCount}</span>
     </button>}
   </div>;
