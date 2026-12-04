@@ -35,6 +35,16 @@ export function HumanGateModal() {
     }
   };
 
+  const stop = async () => {
+    setSubmitting(true);
+    try {
+      await invoke("stop_workflow", { tabId: activeHarnessTabId });
+      setFeedback("");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
     <ModalBackdrop label={pendingGate.nodeTitle}>
       <div className="modal-card modal-wide">
@@ -74,6 +84,9 @@ export function HumanGateModal() {
           </label>
 
           <div className="modal-footer">
+            <button type="button" className="btn-secondary" disabled={submitting} onClick={stop}>
+              {L("Stop harness", "Detener arnés")}
+            </button>
             <button
               type="button"
               className="btn-secondary"
