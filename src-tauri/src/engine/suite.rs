@@ -488,4 +488,38 @@ mod tests {
         assert!(verdicts[3].failures[0].starts_with("cassette:"));
         // Recording needs a live run, which a graph without a model cannot do here; the recorder itself is tested in `effects`.
     }
+    /// Parallel branches run inside the run's own task, so they must see the test policy (nothing
+    /// real runs) and the run's research store. Both would be easy to lose by moving a branch to
+    /// `tokio::spawn`; this keeps them honest.
+    #[tokio::test]
+    async fn parallel_branches_see_the_effect_policy_and_the_research_store() {
+        use super::super::research_store::{campaign_dir, Kind, Store};
+        let ws = tempfile::tempdir().unwrap();
+        let ws_path = ws.path().to_str().unwrap().to_string();
+        let store = Store::new(campaign_dir(&ws_path, "camp", "test-run"));
+        store.upsert(Kind::Claim, "c1", "setup", json!({"text": "the shared claim"}).as_object().cloned().unwrap()).unwrap();
+        let graph: WorkflowGraph = serde_json::from_value(json!({
+            "name": "fanout",
+            "nodes": [
+                {"id": "in", "data": {"kind": "task_input", "title": "Start", "config": {"workspace": ws_path, "prompt": "go", "researchCampaign": "camp"}}},
+                {"id": "fan", "data": {"kind": "parallel_fanout", "title": "Fan", "config": {"useWorktrees": false}}},
+                {"id": "a", "data": {"kind": "shell", "title": "A", "config": {"command": "never-run-a {{research:open_claims}}"}}},
+                {"id": "b", "data": {"kind": "shell", "title": "B", "config": {"command": "never-run-b"}}}
+            ],
+            "edges": [
+                {"id": "1", "source": "in", "target": "fan"},
+                {"id": "2", "source": "fan", "sourceHandle": "branch_a", "target": "a"},
+                {"id": "3", "source": "fan", "sourceHandle": "branch_b", "target": "b"}
+            ]
+        }))
+        .unwrap();
+        let mocks = json!({"a": {"output": "A done"}, "b": {"output": "B done"}});
+        let policy = EffectPolicy::new(Mode::Mock, mocks.as_object().unwrap());
+        let observed = observe(graph, &policy, Duration::from_secs(20)).await;
+        let called: BTreeSet<&str> = observed.calls.iter().map(|c| c.node_id.as_str()).collect();
+        assert_eq!(called, BTreeSet::from(["a", "b"]), "both branches answered from fixtures: {observed:#?}");
+        let a = observed.calls.iter().find(|c| c.node_id == "a").unwrap();
+        let command = a.summary["command"].as_str().unwrap();
+        assert!(command.contains("the shared claim"), "the branch read the run's store: {command}");
+    }
 }

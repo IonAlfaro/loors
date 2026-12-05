@@ -1,0 +1,514 @@
+//! Shared research state for a run (or a longer campaign).
+//!
+//! A run's `ExecutionContext` is plain text passed from node to node, and each parallel branch
+//! gets a context of its own. Research needs memory that every node and branch can read and
+//! write, that survives a restart and that a person can open and read. This is it: an
+//! append-only log of events (`events.jsonl`) under `<workspace>/.loors/research/<campaign>/`,
+//! folded into entries when read.
+//!
+//! * An entry is identified by its kind and key (`claim` + `c1`). Writing the same key again
+//!   updates only the fields that changed; writing nothing new appends nothing, so a node that
+//!   a restarted run repeats does not duplicate anything.
+//! * The folder is outside any git worktree a branch uses, so branches share one store.
+//! * A line cut short by a crash is skipped on read instead of failing the run.
+//!
+//! Limits: writers in one process are serialised by a lock; two Loors processes writing to the
+//! same campaign at once are not (each event is one `write`, so lines do not interleave, but
+//! two writers can both decide an entry is new).
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const LOG_FILE: &str = "events.jsonl";
+const MAX_KEY_CHARS: usize = 200;
+const MAX_EVENT_BYTES: usize = 64 * 1024;
+/// Characters a `{{research:digest}}` may use when the template does not say.
+pub const DEFAULT_DIGEST_CHARS: usize = 6000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// A hypothesis. `status`: `open` (default), `supported` or `refuted`.
+    Claim,
+    /// Support or counter-evidence. `claim` names the claim, `source` a [`Kind::Source`] key.
+    Evidence,
+    /// Where something came from: `url` or `path`, `fetched_at`, `sha256`. A verifier also keeps
+    /// its `baseline:<group>` here: the hashes of the protected files before the agent worked.
+    Source,
+    /// An approach that was tried and dropped. `why` says why.
+    DeadEnd,
+    /// Something still to find out. `status`: `open` (default) or `answered`.
+    Question,
+    /// What a verifier measured for an attempt. `value` is the number.
+    Score,
+}
+
+impl Kind {
+    pub fn parse(raw: &str) -> Option<Self> {
+        Some(match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "claim" => Self::Claim,
+            "evidence" => Self::Evidence,
+            "source" => Self::Source,
+            "dead_end" | "deadend" => Self::DeadEnd,
+            "question" => Self::Question,
+            "score" => Self::Score,
+            _ => return None,
+        })
+    }
+}
+
+/// One line of the log: what changed, by whom and when.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    /// Milliseconds since the Unix epoch.
+    pub ts: u64,
+    pub kind: Kind,
+    pub key: String,
+    /// The node or branch that wrote it.
+    #[serde(default)]
+    pub by: String,
+    /// Only the fields that changed (all of them for a new entry).
+    pub data: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry {
+    pub kind: Kind,
+    pub key: String,
+    pub data: Map<String, Value>,
+    pub created: u64,
+    pub updated: u64,
+    pub by: String,
+}
+
+impl Entry {
+    fn str_field(&self, name: &str) -> Option<&str> {
+        self.data.get(name).and_then(Value::as_str)
+    }
+
+    fn status(&self) -> &str {
+        self.str_field("status").unwrap_or("open")
+    }
+
+    /// The entry's text: its `text` field, or its fields as compact JSON.
+    fn text(&self) -> String {
+        match self.str_field("text") {
+            Some(text) => text.to_string(),
+            None => Value::Object(self.data.clone()).to_string(),
+        }
+    }
+}
+
+/// The log folded into entries, oldest first.
+#[derive(Debug, Default)]
+pub struct State {
+    pub entries: Vec<Entry>,
+    /// Lines that could not be read (a write cut short, or a line edited by hand).
+    pub skipped_lines: usize,
+}
+
+impl State {
+    pub fn get(&self, kind: Kind, key: &str) -> Option<&Entry> {
+        self.entries.iter().find(|e| e.kind == kind && e.key == key)
+    }
+
+    fn of_kind(&self, kind: Kind) -> impl Iterator<Item = &Entry> {
+        self.entries.iter().filter(move |e| e.kind == kind)
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Serialises writers inside this process, so "read, compare, append" is not interleaved.
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Debug, Clone)]
+pub struct Store {
+    dir: PathBuf,
+}
+
+impl Store {
+    pub fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    fn log_path(&self) -> PathBuf {
+        self.dir.join(LOG_FILE)
+    }
+
+    /// Reads the whole log. A store that does not exist yet is empty.
+    pub fn state(&self) -> State {
+        let text = std::fs::read_to_string(self.log_path()).unwrap_or_default();
+        fold(&text)
+    }
+
+    /// Creates or updates an entry. Returns whether anything changed: `false` means the entry
+    /// already held every value given, and nothing was written.
+    pub fn upsert(&self, kind: Kind, key: &str, by: &str, data: Map<String, Value>) -> Result<bool, String> {
+        let key = key.trim();
+        if key.is_empty() || key.chars().count() > MAX_KEY_CHARS || key.chars().any(char::is_control) {
+            return Err(format!("A research key must be 1-{MAX_KEY_CHARS} characters without control characters."));
+        }
+        let _guard = WRITE_LOCK.lock().map_err(|_| "The research store lock is poisoned.".to_string())?;
+        let state = self.state();
+        let delta: Map<String, Value> = match state.get(kind, key) {
+            Some(existing) => data.into_iter().filter(|(k, v)| existing.data.get(k) != Some(v)).collect(),
+            None => data,
+        };
+        if delta.is_empty() && state.get(kind, key).is_some() {
+            return Ok(false);
+        }
+        let event = Event { ts: now_ms(), kind, key: key.to_string(), by: by.to_string(), data: delta };
+        let mut line = serde_json::to_string(&event).map_err(|e| format!("Could not encode the research event: {e}"))?;
+        if line.len() > MAX_EVENT_BYTES {
+            return Err(format!("A research entry may hold at most {} KiB.", MAX_EVENT_BYTES / 1024));
+        }
+        line.push('\n');
+        std::fs::create_dir_all(&self.dir).map_err(|e| format!("Could not create '{}': {e}", self.dir.display()))?;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.log_path())
+            .map_err(|e| format!("Could not open the research log: {e}"))?;
+        // One write per event, so lines from different writers never interleave.
+        file.write_all(line.as_bytes()).map_err(|e| format!("Could not write the research log: {e}"))?;
+        Ok(true)
+    }
+
+    /// A short summary of the state for a prompt, at most `max_chars` characters. Open work
+    /// comes first (open claims, dead ends, open questions), then recent scores, then what is
+    /// settled; whatever does not fit is counted instead of listed.
+    pub fn digest(&self, max_chars: usize) -> String {
+        render_digest(&self.state(), max_chars)
+    }
+
+    pub fn open_claims(&self) -> String {
+        let state = self.state();
+        let lines: Vec<String> = newest_first(state.of_kind(Kind::Claim).filter(|e| e.status() == "open"))
+            .map(|e| claim_line(&state, e))
+            .collect();
+        lines.join("\n")
+    }
+
+    pub fn dead_ends(&self) -> String {
+        let state = self.state();
+        let lines: Vec<String> = newest_first(state.of_kind(Kind::DeadEnd)).map(dead_end_line).collect();
+        lines.join("\n")
+    }
+}
+
+fn fold(text: &str) -> State {
+    let mut state = State::default();
+    let mut index: BTreeMap<(Kind, String), usize> = BTreeMap::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let Ok(event) = serde_json::from_str::<Event>(line) else {
+            state.skipped_lines += 1;
+            continue;
+        };
+        match index.get(&(event.kind, event.key.clone())) {
+            Some(&i) => {
+                let entry = &mut state.entries[i];
+                entry.data.extend(event.data);
+                entry.updated = event.ts;
+                if !event.by.is_empty() {
+                    entry.by = event.by;
+                }
+            }
+            None => {
+                index.insert((event.kind, event.key.clone()), state.entries.len());
+                state.entries.push(Entry {
+                    kind: event.kind,
+                    key: event.key,
+                    data: event.data,
+                    created: event.ts,
+                    updated: event.ts,
+                    by: event.by,
+                });
+            }
+        }
+    }
+    state
+}
+
+fn newest_first<'a>(entries: impl Iterator<Item = &'a Entry>) -> impl Iterator<Item = &'a Entry> {
+    let mut list: Vec<&Entry> = entries.collect();
+    // Stable: entries changed in the same millisecond keep their creation order, newest last.
+    list.sort_by(|a, b| b.updated.cmp(&a.updated));
+    list.into_iter()
+}
+
+fn one_line(text: &str, max: usize) -> String {
+    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max {
+        flat
+    } else {
+        format!("{}…", flat.chars().take(max.saturating_sub(1)).collect::<String>())
+    }
+}
+
+fn claim_line(state: &State, claim: &Entry) -> String {
+    let evidence = state
+        .of_kind(Kind::Evidence)
+        .filter(|e| e.str_field("claim") == Some(claim.key.as_str()))
+        .count();
+    format!("- [{}] {} ({}, {} evidence)", claim.key, one_line(&claim.text(), 300), claim.status(), evidence)
+}
+
+fn dead_end_line(entry: &Entry) -> String {
+    match entry.str_field("why") {
+        Some(why) => format!("- [{}] {} — why: {}", entry.key, one_line(&entry.text(), 200), one_line(why, 200)),
+        None => format!("- [{}] {}", entry.key, one_line(&entry.text(), 300)),
+    }
+}
+
+fn render_digest(state: &State, max_chars: usize) -> String {
+    let claims_with = |status: &str| -> Vec<String> {
+        newest_first(state.of_kind(Kind::Claim).filter(|e| e.status() == status))
+            .map(|e| claim_line(state, e))
+            .collect()
+    };
+    let sections: Vec<(&str, Vec<String>)> = vec![
+        ("Open claims", claims_with("open")),
+        ("Dead ends (do not repeat these)", newest_first(state.of_kind(Kind::DeadEnd)).map(dead_end_line).collect()),
+        (
+            "Open questions",
+            newest_first(state.of_kind(Kind::Question).filter(|e| e.status() != "answered"))
+                .map(|e| format!("- [{}] {}", e.key, one_line(&e.text(), 300)))
+                .collect(),
+        ),
+        (
+            "Recent scores",
+            newest_first(state.of_kind(Kind::Score))
+                .take(5)
+                .map(|e| {
+                    let value = e.data.get("value").map_or_else(|| e.text(), Value::to_string);
+                    format!("- {}: {}", e.key, one_line(&value, 120))
+                })
+                .collect(),
+        ),
+        ("Supported claims", claims_with("supported")),
+        ("Refuted claims", claims_with("refuted")),
+    ];
+
+    let mut out = String::new();
+    let mut used = 0usize;
+    for (title, lines) in sections.into_iter().filter(|(_, l)| !l.is_empty()) {
+        let header = format!("## {title}\n");
+        // Leave room for a section's header and its first line, or skip the section.
+        if used + header.chars().count() + lines[0].chars().count() + 1 > max_chars {
+            break;
+        }
+        out.push_str(&header);
+        used += header.chars().count();
+        let mut shown = 0;
+        for line in &lines {
+            let cost = line.chars().count() + 1;
+            if used + cost > max_chars.saturating_sub(24) && shown < lines.len() {
+                break;
+            }
+            out.push_str(line);
+            out.push('\n');
+            used += cost;
+            shown += 1;
+        }
+        if shown < lines.len() {
+            let more = format!("(+{} more)\n", lines.len() - shown);
+            if used + more.chars().count() <= max_chars {
+                out.push_str(&more);
+            }
+        }
+    }
+    if state.skipped_lines > 0 {
+        let note = format!("(the log has {} unreadable line(s))\n", state.skipped_lines);
+        if out.chars().count() + note.chars().count() <= max_chars {
+            out.push_str(&note);
+        }
+    }
+    out.trim_end().chars().take(max_chars).collect()
+}
+
+tokio::task_local! {
+    static CURRENT: Arc<Store>;
+}
+
+/// The store of the run this code is part of, when the run set one up. Parallel branches and
+/// sub-harnesses run inside the same task, so they see their parent's.
+pub fn current() -> Option<Arc<Store>> {
+    CURRENT.try_with(Arc::clone).ok()
+}
+
+/// Runs `future` with `store` as the current one.
+pub fn scope<F: Future>(store: Arc<Store>, future: F) -> impl Future<Output = F::Output> {
+    CURRENT.scope(store, future)
+}
+
+/// Where a run keeps its store: `<workspace>/.loors/research/<campaign>`. The campaign is the
+/// entry node's `researchCampaign` (so several runs can build on one store) or the run id.
+/// The path is absolute, because a branch working in a temporary worktree must reach the same folder.
+pub fn campaign_dir(workspace: &str, campaign: &str, run_id: &str) -> PathBuf {
+    let clean = |raw: &str| -> String {
+        raw.trim()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+            .take(64)
+            .collect::<String>()
+            .trim_matches('.')
+            .to_string()
+    };
+    let name = Some(clean(campaign)).filter(|n| !n.is_empty()).unwrap_or_else(|| clean(run_id));
+    let root = std::fs::canonicalize(workspace)
+        .or_else(|_| std::env::current_dir().map(|cwd| cwd.join(workspace)))
+        .unwrap_or_else(|_| PathBuf::from(workspace));
+    root.join(".loors").join("research").join(if name.is_empty() { "run".into() } else { name })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn data(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap()
+    }
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("research"));
+        (dir, store)
+    }
+
+    #[test]
+    fn an_empty_store_reads_as_empty() {
+        let (_dir, store) = store();
+        assert!(store.state().entries.is_empty());
+        assert_eq!(store.digest(500), "");
+    }
+
+    #[test]
+    fn writing_the_same_values_again_changes_nothing() {
+        let (_dir, store) = store();
+        assert!(store.upsert(Kind::Claim, "c1", "n1", data(json!({"text": "A", "status": "open"}))).unwrap());
+        assert!(!store.upsert(Kind::Claim, "c1", "n1", data(json!({"text": "A"}))).unwrap(), "a repeated node adds nothing");
+        assert!(store.upsert(Kind::Claim, "c1", "n2", data(json!({"status": "supported"}))).unwrap());
+        let log = std::fs::read_to_string(store.log_path()).unwrap();
+        assert_eq!(log.lines().count(), 2, "{log}");
+        assert!(log.lines().nth(1).unwrap().contains("supported") && !log.lines().nth(1).unwrap().contains("\"A\""), "only the delta is logged");
+        let state = store.state();
+        let claim = state.get(Kind::Claim, "c1").unwrap();
+        assert_eq!((claim.str_field("text"), claim.status(), claim.by.as_str()), (Some("A"), "supported", "n2"));
+    }
+
+    #[test]
+    fn a_line_cut_short_is_skipped_and_reported() {
+        let (_dir, store) = store();
+        store.upsert(Kind::Question, "q1", "n", data(json!({"text": "Why?"}))).unwrap();
+        let mut file = std::fs::OpenOptions::new().append(true).open(store.log_path()).unwrap();
+        file.write_all(b"{\"ts\":1,\"kind\":\"cla").unwrap();
+        let state = store.state();
+        assert_eq!((state.entries.len(), state.skipped_lines), (1, 1));
+        assert!(store.digest(500).contains("1 unreadable"));
+    }
+
+    #[test]
+    fn keys_and_sizes_are_checked() {
+        let (_dir, store) = store();
+        assert!(store.upsert(Kind::Claim, "  ", "n", Map::new()).is_err());
+        assert!(store.upsert(Kind::Claim, "a\nb", "n", Map::new()).is_err());
+        assert!(store.upsert(Kind::Claim, &"k".repeat(201), "n", Map::new()).is_err());
+        let huge = data(json!({"text": "x".repeat(MAX_EVENT_BYTES)}));
+        assert!(store.upsert(Kind::Claim, "big", "n", huge).unwrap_err().contains("at most"));
+    }
+
+    #[test]
+    fn the_digest_puts_open_work_first_and_respects_its_limit() {
+        let (_dir, store) = store();
+        store.upsert(Kind::Claim, "done", "n", data(json!({"text": "settled thing", "status": "supported"}))).unwrap();
+        store.upsert(Kind::Claim, "c1", "n", data(json!({"text": "the open claim"}))).unwrap();
+        store.upsert(Kind::Evidence, "e1", "n", data(json!({"claim": "c1", "text": "a measurement"}))).unwrap();
+        store.upsert(Kind::DeadEnd, "d1", "n", data(json!({"text": "brute force", "why": "too slow"}))).unwrap();
+        store.upsert(Kind::Question, "q1", "n", data(json!({"text": "what is n?"}))).unwrap();
+        store.upsert(Kind::Question, "q2", "n", data(json!({"text": "known", "status": "answered"}))).unwrap();
+        store.upsert(Kind::Score, "attempt-1", "n", data(json!({"value": 0.5}))).unwrap();
+        let full = store.digest(4000);
+        let pos = |needle: &str| full.find(needle).unwrap_or_else(|| panic!("{needle} missing in\n{full}"));
+        assert!(pos("the open claim") < pos("brute force") && pos("brute force") < pos("what is n?"));
+        assert!(pos("what is n?") < pos("attempt-1") && pos("attempt-1") < pos("settled thing"));
+        assert!(full.contains("(open, 1 evidence)") && full.contains("why: too slow") && !full.contains("known"));
+        for limit in [0, 10, 60, 120, 200] {
+            let small = store.digest(limit);
+            assert!(small.chars().count() <= limit, "{limit}: {small}");
+        }
+        assert!(store.digest(80).contains("the open claim"), "the most useful part survives a small limit");
+    }
+
+    #[test]
+    fn many_items_are_counted_when_they_do_not_fit() {
+        let (_dir, store) = store();
+        for i in 0..40 {
+            store.upsert(Kind::Claim, &format!("c{i}"), "n", data(json!({"text": format!("claim number {i}")}))).unwrap();
+        }
+        let digest = store.digest(400);
+        assert!(digest.chars().count() <= 400 && digest.contains("more)"), "{digest}");
+        assert_eq!(store.open_claims().lines().count(), 40);
+    }
+
+    #[test]
+    fn writers_in_several_threads_never_lose_or_duplicate_an_entry() {
+        let (_dir, store) = store();
+        let store = Arc::new(store);
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let store = store.clone();
+                std::thread::spawn(move || {
+                    for i in 0..25 {
+                        store.upsert(Kind::Claim, &format!("c{}", i % 10 + t * 10), "t", data(json!({"text": format!("v{i}")}))).unwrap();
+                    }
+                })
+            })
+            .collect();
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        let state = store.state();
+        assert_eq!((state.entries.len(), state.skipped_lines), (80, 0));
+    }
+
+    #[test]
+    fn campaign_dir_is_absolute_safe_and_falls_back_to_the_run_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().to_str().unwrap();
+        let named = campaign_dir(ws, "../../etc/passwd", "run-1");
+        assert!(named.is_absolute(), "{named:?}");
+        assert!(named.parent().unwrap().ends_with(".loors/research"), "a hostile name stays one folder: {named:?}");
+        assert!(named.file_name().unwrap().to_string_lossy().ends_with("etc_passwd"), "{named:?}");
+        assert!(campaign_dir(ws, "  ", "run-1").ends_with("run-1"));
+        assert!(campaign_dir(ws, "", "").ends_with("run"));
+    }
+
+    #[tokio::test]
+    async fn the_current_store_is_visible_inside_its_scope_only() {
+        let (_dir, store) = store();
+        assert!(current().is_none());
+        scope(Arc::new(store), async {
+            let inner = current().expect("set");
+            // A future joined from the same task sees it too, like a parallel branch does.
+            let (a, b) = tokio::join!(async { current().is_some() }, async { current().is_some() });
+            assert!(a && b);
+            inner.upsert(Kind::Claim, "c", "n", data(json!({"text": "x"}))).unwrap();
+        })
+        .await;
+        assert!(current().is_none());
+    }
+
+    #[test]
+    fn kind_names_parse_in_the_forms_people_write() {
+        assert_eq!(Kind::parse("dead-end"), Some(Kind::DeadEnd));
+        assert_eq!(Kind::parse(" Claim "), Some(Kind::Claim));
+        assert_eq!(Kind::parse("nope"), None);
+    }
+}

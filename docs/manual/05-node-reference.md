@@ -11,12 +11,31 @@ Every node has a `kind`, a title and a `config` object. Ports are listed as `in 
 | `output` | `exec` → (no outputs) | `label` | Ends a path with a labelled result |
 | `condition` | `exec` → `true`, `false` | `expression` | Syntax in [chapter 4](04-harness-studio.md#variables). An expression Loors does not recognise behaves like `exit_code == 0` |
 | `loop_guard` | `exec`, `feedback` → `retry`, `exhausted` | `maxIterations` (0 = unbounded, the default), `feedbackTemplate` | Bounds cycles |
+| `verifier` | `exec` → `pass`, `fail`, `cheat` | `phase` (`check` default, `baseline`), `runner` (`command` default, `rerun`, `citation`, `none`), `command`, `dockerImage`, `timeoutSec`, `expectExitCode`, `passScore`, `repeat`, `seed`, `agree`, `protectedPaths`, `forbiddenPatterns`, `scanPaths`, `mustContain`, `subjectTemplate`, `citationsSource`, `baselineGroup` | An independent check of the agent's work; see [Verifier](#verifier) |
 | `for_each` | `exec` → `each`, `done` | `itemsSource` (default `{{agent_output}}`), `splitMode` (`auto`, `lines`, `json_array`), `maxItems` (0 = all) | Iterates a JSON list (or lines). Each pass sets `{{item}}`, `{{item_index}}` (from 1), `{{item_total}}` and the active prompt; leaves by `each`, then by `done` |
 | `parallel_fanout` | `exec` → `branch_a`, `branch_b`, `merged` | `useWorktrees` | Two parallel branches |
 | `subgraph` | `exec` → `ok`, `error` | `workflowPath`, `inputTemplate` | Runs another harness |
 | `custom` | `exec`, `model_ref` → `ok`, `error` | `customNodeId`, `runner` (`shell`, `prompt`, `http`), templates, `branchOnExit` | Your own node; a prompt runner accepts `outputSchema` |
 
 **Operator keys** (on the entry `task_input` or `trigger`): `publishedForOperators` (bool), `description`, `inputSchema` (JSON Schema text), `artifacts` (file patterns to keep). See [chapter 9](09-operators.md).
+
+### Verifier
+
+An agent told to loop until a check passes will sometimes make the check pass instead of doing the work: edit the test, leave a placeholder, quote a page that does not say it. The Verifier separates **what the agent may change** from **what judges it**, and routes by three ports: `pass`, `fail` (not good enough) and `cheat` (a rule was broken). A cheat always wins over a pass, and if `cheat` has no edge it leaves by `fail`; with neither wired, the run stops with the reasons.
+
+1. Put a Verifier with `phase: baseline` and `protectedPaths` (tests, specifications, reference data) **before** the agent. It records a hash of every file there in the run's research store ([chapter 4](04-harness-studio.md#variables)); recording it twice keeps the first.
+2. Put a Verifier with `phase: check` **after** the agent. It compares the protected files with the baseline (a change, a deletion or a new file is a `cheat`), searches the agent's output and `scanPaths` for `forbiddenPatterns` (regular expressions, one per line; a match is a `cheat`), and then runs its `runner`:
+
+| Runner | What it does | Passes when |
+| :--- | :--- | :--- |
+| `command` | Runs `command` (optionally in `dockerImage`, which runs without network) | The exit code is `expectExitCode` (0) and, if `passScore` is set, the printed score reaches it |
+| `rerun` | Runs `command` `repeat` times (2–10); `{{verify_run}}` and `{{verify_seed}}` change per run | Every run passes and, per `agree` (`stdout` default, `score`, `none`), they give the same result |
+| `citation` | Reads a JSON list `[{"url": "...", "quote": "..."}]` from `citationsSource` (default `{{agent_output}}`), fetches each page with the same network guard as the HTTP node, and looks for the quote | Every quote is on its page. A quote that is not there is a `cheat`; a page that cannot be fetched, or a quote under 12 characters, is a `fail` |
+| `none` | Only the rules | `mustContain` text is present |
+
+A command may report a score by printing `SCORE: 0.8` or a last line of JSON, `{"score": 0.8, "diagnostics": ["one case fails"]}`. After the node, `{{custom_output}}` holds the verdict as JSON (`verdict`, `score`, `diagnostics`, `violations`, `runs`), `{{judge_reason}}` and `{{stderr}}` hold the reasons in words (ready to feed a [Loop Guard](04-harness-studio.md)), and the score is recorded in the research store as a `score`.
+
+Limits: without a baseline, only changes made while the verifier itself ran are caught (the verdict says so). A protected path or `scanPaths` entry may expand to at most 5000 files, and files are read up to 1 MiB for pattern searches. The verifier reports; it does not undo the agent's changes (use a [Git checkpoint](#models-skills-tools-and-knowledge) for that). Verifiers do not run in isolated (operator-launched) workflows. Under `loors-cli test`, a verifier is answered by a fixture (`{"passed": true}`, or `{"port": "cheat"}`).
 
 ## Models, skills, tools and knowledge
 

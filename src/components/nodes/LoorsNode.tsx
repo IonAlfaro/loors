@@ -27,6 +27,7 @@ import {
   Scale,
   Send,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Split,
   Terminal,
@@ -81,6 +82,8 @@ export function NodeIcon({ kind }: { kind: LoorsNodeKind }) {
       return <Repeat {...props} />;
     case "json_validator":
       return <CheckCircle2 {...props} />;
+    case "verifier":
+      return <ShieldCheck {...props} />;
     case "data_transform":
       return <Filter {...props} />;
     case "create_excel":

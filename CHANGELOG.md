@@ -15,6 +15,8 @@ Full documentation: the new [Loors Manual](docs/manual/README.md) (also built in
 - **Documents and knowledge**: deterministic value checks in `json_validator` (NIF/NIE/CIF, IBAN, Luhn, dates, sums, ranges), Word and Excel template filling, PDF pages rendered as images for vision models, external search over Meilisearch, Qdrant and OpenSearch with administrator-declared collections.
 - **Testing**: `loors-cli test` (fixtures, cassettes, JUnit) and `loors-cli dry-run`.
 - **Documentation**: the Loors Manual and a feature map; the AI Architect can read it.
+- **Verifier node**: an independent check of the agent's work with three outcomes, `pass`, `fail` and `cheat`. It protects files (tests, specifications) with a baseline taken before the agent works, searches for forbidden patterns, runs a command (once, or several times that must agree) and confirms that cited quotes are really on their pages.
+- **Research store**: shared, append-only research state per run or campaign (claims, evidence, sources, dead ends, questions, scores) that every node and parallel branch can read through `{{research:digest}}`, `{{research:open_claims}}` and `{{research:dead_ends}}`. This is the foundation for research harnesses; nodes that write to it come next.
 
 ### Changed
 - `operator` is now its own role; it used to be an alias of `execute`.

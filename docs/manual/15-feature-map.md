@@ -72,6 +72,13 @@ Every capability in the enterprise release line: where to find it, how to enable
 | `loors-cli test` with fixtures, cassettes, JUnit | Suite JSON | [11](11-testing-and-operations.md#testing-workflows) |
 | `loors-cli dry-run` | Command | [11](11-testing-and-operations.md#testing-workflows) |
 
+## Research harnesses
+
+| Capability | Where / how | Details |
+| :--- | :--- | :--- |
+| Shared research store (claims, evidence, dead ends, scores) | Automatic per run; `researchCampaign` on the entry node shares one between runs; `{{research:digest}}` | [4](04-harness-studio.md#variables) |
+| Independent check with `pass` / `fail` / `cheat` | `verifier` node | [5](05-node-reference.md#verifier) |
+
 ## Verification status
 
 | Area | Status |
@@ -90,6 +97,6 @@ Every capability in the enterprise release line: where to find it, how to enable
 - **Operators**: no launcher filter, no stop, no file upload input.
 - **Artifacts**: no automatic cleanup; whole-file downloads only.
 - **Templates**: no images, `{{#if}}`, nested loops or Excel row loops.
-- **Testing**: sub-workflows and parallel branches not intercepted; no `eval`.
+- **Testing**: swarm workers not intercepted and sub-workflows unverified (the branches of a fan-out are intercepted); no `eval`.
 - **Knowledge**: no ingestion, per-document permissions, pgvector or PII filter on retrieved text.
 - **Operations**: no orderly stop that keeps waiting runs; no work calendars for cron; Control Tower panel views and budget alert views not built.

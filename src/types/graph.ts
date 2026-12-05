@@ -13,6 +13,7 @@ export type LoorsNodeKind =
   | "loop_guard"
   | "for_each"
   | "json_validator"
+  | "verifier"
   | "data_transform"
   | "create_excel"
   | "create_csv"
@@ -1654,6 +1655,26 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
       sourceTemplate: "{{agent_output}}",
       expectType: "object",
       requiredKeys: "",
+    },
+  },
+  verifier: {
+    kind: "verifier",
+    label: "Verifier",
+    category: "Control",
+    accent: "#f59e0b",
+    description: "Comprueba el trabajo del agente de forma independiente: ejecuta un comando, repite el cálculo o confirma citas, y detecta trampas (tests editados, patrones prohibidos). Sale por 'pass', 'fail' o 'cheat'.",
+    inputs: [{ id: "exec", label: "exec", kind: "exec" }],
+    outputs: [
+      { id: "pass", label: "pass", kind: "true" },
+      { id: "fail", label: "fail", kind: "false" },
+      { id: "cheat", label: "cheat", kind: "false" },
+    ],
+    defaultConfig: {
+      runner: "command",
+      phase: "check",
+      command: "",
+      protectedPaths: "",
+      forbiddenPatterns: "",
     },
   },
   output: {

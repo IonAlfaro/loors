@@ -23,7 +23,7 @@ Paths are relative to the suite; nodes are named by id or title.
 - **Cassettes**: a case with `"mode": "record"` and a `cassette` path runs live (real model, real effects — use a safe setup) and saves what every effect node produced; cases with a `cassette` and the default `mock` mode replay it, with the case's own `mocks` taking precedence.
 - **Dry run**: `loors-cli dry-run <file> -p "<prompt>"` walks the workflow with effect nodes returning empty results and prints each call it *would* make with variables filled in. Case mode `dryrun` does the same in a suite.
 
-Not covered: nodes in sub-workflows and parallel branches run on other tasks and are not intercepted; `memory_file`, `knowledge_rag`, `read_document` run for real (give the suite a throw-away `workspace`); no `eval` command yet (model matrix, repetitions, judge assertions, cost report).
+Not covered: nodes run by a `swarm` (its workers run on other tasks) are not intercepted, and sub-workflows have not been verified; the two branches of a `parallel_fanout` are intercepted like any other node; `memory_file`, `knowledge_rag`, `read_document` run for real (give the suite a throw-away `workspace`); no `eval` command yet (model matrix, repetitions, judge assertions, cost report).
 
 ## Run history
 

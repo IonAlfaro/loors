@@ -109,6 +109,11 @@ pub fn repeat_safety(node: &GraphNode) -> RepeatSafety {
         "email" => unsafe_because("an email could be sent or collected twice"),
         "notify" => unsafe_because("a notification could be sent twice"),
         "shell" => unsafe_because("a shell command may have side effects"),
+        "verifier" => match cfg_str(node, "runner", "command").as_str() {
+            // Only reads files and public pages (or records the first baseline, which is kept once written).
+            "citation" | "none" => RepeatSafety::Repeatable,
+            _ => unsafe_because("its checking command may have side effects"),
+        },
         "subgraph" | "parallel_fanout" | "swarm" | "custom" => {
             unsafe_because("it runs other nodes whose effects are not tracked")
         }
