@@ -158,6 +158,15 @@ function saveStoredProjects(list: string[], storageKey = "loors_agent_projects")
 
 
 
+/** Mirrors the backend: these are asked every time, so "always allow" would do nothing. */
+const ALWAYS_ASK_TOOLS = new Set([
+  "run_isolated_cmd", "docker_exec", "sql_query", "debug_crash", "differential_test",
+  "schedule_task", "cancel_scheduled_task", "kill_bg_task", "delete_file", "browser_action",
+]);
+function canAlwaysAllow(toolName: string): boolean {
+  return !toolName.startsWith("mcp__") && !ALWAYS_ASK_TOOLS.has(toolName);
+}
+
 export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode } = {}) {
   const { locale, t } = useI18n();
   const nodes = useGraphStore((s) => s.nodes);
@@ -2278,15 +2287,17 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                     >
                       {locale === "es" ? "Aprobar 1 vez" : "Approve once"}
                     </button>
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      onClick={() => void handlePermission(true, true)}
-                    >
-                      {locale === "es"
-                        ? `Permitir siempre ${permissionReq.toolName} en esta sesión`
-                        : `Always allow ${permissionReq.toolName} in this session`}
-                    </button>
+                    {canAlwaysAllow(permissionReq.toolName) && (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => void handlePermission(true, true)}
+                      >
+                        {locale === "es"
+                          ? `Permitir siempre ${permissionReq.toolName} en esta sesión`
+                          : `Always allow ${permissionReq.toolName} in this session`}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn-danger"
