@@ -125,6 +125,41 @@ async fn release_running_runtime(app: &AppHandle, engine: &EngineManager) {
 }
 
 #[tauri::command]
+fn list_runtime_versions() -> Vec<runtime::RuntimeVersion> {
+    runtime::list_runtime_versions()
+}
+
+#[tauri::command]
+async fn activate_runtime_version(
+    app: AppHandle,
+    engine: State<'_, EngineManager>,
+    backend: RuntimeBackendKind,
+    version: String,
+    locale: Option<String>,
+) -> Result<RuntimeInstallInfo, String> {
+    // The running llama-server holds the files of the version being replaced.
+    release_running_runtime(&app, &engine).await;
+    tokio::task::spawn_blocking(move || {
+        runtime::activate_runtime_version(backend, &version, locale.as_deref() == Some("es"))
+    })
+    .await
+    .map_err(|e| format!("activate_runtime_version worker failed: {e}"))?
+}
+
+#[tauri::command]
+async fn delete_runtime_version(
+    backend: RuntimeBackendKind,
+    version: String,
+    locale: Option<String>,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        runtime::delete_runtime_version(backend, &version, locale.as_deref() == Some("es"))
+    })
+    .await
+    .map_err(|e| format!("delete_runtime_version worker failed: {e}"))?
+}
+
+#[tauri::command]
 async fn uninstall_runtime(
     app: AppHandle,
     engine: State<'_, EngineManager>,
@@ -2458,6 +2493,9 @@ pub(crate) fn run() {
             architect_chat,
             stop_architect_chat,
             unload_model,
+            list_runtime_versions,
+            activate_runtime_version,
+            delete_runtime_version,
             get_reasoning_caps,
             delete_local_model,
             get_model_profile,
