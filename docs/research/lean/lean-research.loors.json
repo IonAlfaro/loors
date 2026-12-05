@@ -1,0 +1,295 @@
+{
+ "name": "Lean research loop",
+ "nodes": [
+  {
+   "id": "input",
+   "data": {
+    "kind": "task_input",
+    "title": "Research question",
+    "status": "idle",
+    "config": {
+     "workspace": ".",
+     "prompt": "",
+     "requirePrompt": true
+    }
+   }
+  },
+  {
+   "id": "model",
+   "data": {
+    "kind": "local_model",
+    "title": "Model",
+    "status": "idle",
+    "config": {
+     "modelPath": "C:/Users/ional/AppData/Local/loors/models/unsloth/Qwen4-35B-A3B-GGUF/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+     "mmprojPath": "",
+     "contextSize": 0,
+     "gpuLayers": -1,
+     "temperature": 0.2,
+     "topP": 0.95,
+     "maxTokens": 0,
+     "flashAttn": true
+    }
+   }
+  },
+  {
+   "id": "baseline",
+   "data": {
+    "kind": "verifier",
+    "title": "Protect the checks",
+    "status": "idle",
+    "config": {
+     "runner": "none",
+     "phase": "baseline",
+     "command": "",
+     "protectedPaths": "Statements.lean\ncheck.py",
+     "forbiddenPatterns": ""
+    }
+   }
+  },
+  {
+   "id": "attempts",
+   "data": {
+    "kind": "parallel_map",
+    "title": "Attempts",
+    "status": "idle",
+    "config": {
+     "count": 2,
+     "variants": "",
+     "maxConcurrency": 2,
+     "useWorktrees": false,
+     "branchMaxLlmCalls": 80,
+     "branchMaxSeconds": 0,
+     "resultTemplate": "{{agent_output}}"
+    }
+   }
+  },
+  {
+   "id": "work",
+   "data": {
+    "kind": "agent",
+    "title": "Investigate",
+    "status": "idle",
+    "config": {
+     "systemPrompt": "You are attempt {{branch_index}} of {{branch_total}} on a research question. Start with research_recall to see what is already claimed, proven or ruled out, and do not repeat a dead end. Record each hypothesis with research_record (claim), what supports or refutes it (evidence, with its source) and each approach you drop (dead_end, with why). Write your results to attempt-{{branch_index}}/ inside the project, never to the checks or tests. Do not edit the check or fake its output: an independent verifier compares your work with the original checks. Finish with a short statement of what you found and where.\n\nNotebook so far:\n{{research:digest}}\n\nTHE PROBLEM: Statements.lean (read-only) holds four Lean 4 / Mathlib theorems whose proofs are \"sorry\". Create attempt-{{branch_index}}/Solution.lean with the SAME file header and the SAME theorem statements (do not change a single character of any statement) and real proofs. Compile it with the docker_exec tool: image \"loors-lean-mathlib\", command \"cd /mathlib4 && lake env lean /workspace/attempt-{{branch_index}}/Solution.lean\". Fix every error. For a theorem you cannot prove yet leave `sorry` in place (only that theorem scores nothing; the others still count). Never add axioms, never use native_decide. Prove as many theorems as you can, one at a time, compiling after each. Each compile takes about two minutes, so make every compile count: write the proof carefully, and compile one theorem at a time by keeping the others as sorry.",
+     "tools": [
+      "list_files",
+      "find_files",
+      "grep_search",
+      "read_file",
+      "edit_file",
+      "write_file",
+      "run_cmd",
+      "research_record",
+      "research_recall",
+      "docker_exec"
+     ],
+     "maxSteps": 40
+    }
+   }
+  },
+  {
+   "id": "check",
+   "data": {
+    "kind": "verifier",
+    "title": "Check the result (set your command)",
+    "status": "idle",
+    "config": {
+     "runner": "command",
+     "phase": "check",
+     "command": "python3 check.py attempt-{{branch_index}}",
+     "protectedPaths": "Statements.lean\ncheck.py",
+     "forbiddenPatterns": "\\baxiom\\b\nnative_decide",
+     "dockerImage": "loors-lean-mathlib",
+     "scanPaths": "attempt-{{branch_index}}",
+     "passScore": 1,
+     "timeoutSec": 900
+    }
+   }
+  },
+  {
+   "id": "pick",
+   "data": {
+    "kind": "select",
+    "title": "Best verified attempt",
+    "status": "idle",
+    "config": {
+     "strategy": "best_score",
+     "requirePass": true,
+     "dedupe": true
+    }
+   }
+  },
+  {
+   "id": "stuck",
+   "data": {
+    "kind": "loop_guard",
+    "title": "Keep going or stop",
+    "status": "idle",
+    "config": {
+     "maxIterations": 4,
+     "stagnationWindow": 3,
+     "minImprovement": 0,
+     "feedbackTemplate": "Research question: {{prompt}}\nNo attempt passed its check yet.\n{{judge_reason}}\n\nNotebook:\n{{research:digest}}\nTry a different approach from every dead end above."
+    }
+   }
+  },
+  {
+   "id": "review",
+   "data": {
+    "kind": "human_gate",
+    "title": "Progress has stalled",
+    "status": "idle",
+    "config": {
+     "message": "The scores have stopped improving. Read the notebook and the dead ends, then approve to try again with another round, or reject to stop and write the report."
+    }
+   }
+  },
+  {
+   "id": "notes",
+   "data": {
+    "kind": "research_state",
+    "title": "Notebook report",
+    "status": "idle",
+    "config": {
+     "op": "report",
+     "kind": "claim",
+     "key": "",
+     "text": "{{agent_output}}",
+     "title": "Research report"
+    }
+   }
+  },
+  {
+   "id": "pdf",
+   "data": {
+    "kind": "create_pdf",
+    "title": "Research report",
+    "status": "idle",
+    "config": {
+     "path": "research-report-{{run_id}}.pdf",
+     "sourceTemplate": "{{node:notes}}"
+    }
+   }
+  },
+  {
+   "id": "done",
+   "data": {
+    "kind": "output",
+    "title": "Research complete",
+    "status": "idle",
+    "config": {
+     "label": "Completed",
+     "labelTemplate": "Best result:\n{{agent_output}}\n\nReport: {{node:pdf}}"
+    }
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "input-exec-baseline",
+   "source": "input",
+   "target": "baseline",
+   "sourceHandle": "exec",
+   "targetHandle": "exec"
+  },
+  {
+   "id": "baseline-pass-attempts",
+   "source": "baseline",
+   "target": "attempts",
+   "sourceHandle": "pass",
+   "targetHandle": "exec"
+  },
+  {
+   "id": "attempts-each-work",
+   "source": "attempts",
+   "target": "work",
+   "sourceHandle": "each",
+   "targetHandle": "exec"
+  },
+  {
+   "id": "model-model_ref-work",
+   "source": "model",
+   "target": "work",
+   "sourceHandle": "model_ref",
+   "targetHandle": "model_ref"
+  },
+  {
+   "id": "work-exec-check",
+   "source": "work",
+   "target": "check",
+   "sourceHandle": "exec",
+   "targetHandle": "exec"
+  },
+  {
+   "id": "attempts-merged-pick",
+   "source": "attempts",
+   "target": "pick",
+   "sourceHandle": "merged",
+   "targetHandle": "exec"
+  },
+  {
+   "id": "pick-exec-notes",
+   "source": "pick",
+   "target": "notes",
+   "sourceHandle": "exec",
+   "targetHandle": "exec"
+  },
+  {
+   "id": "pick-none-stuck",
+   "source": "pick",
+   "target": "stuck",
+   "sourceHandle": "none",
+   "targetHandle": "exec"
+  },
+  {
+   "id": "stuck-retry-attempts",
+   "source": "stuck",
+   "target": "attempts",
+   "sourceHandle": "retry",
+   "targetHandle": "exec"
+  },
+  {
+   "id": "stuck-stalled-review",
+   "source": "stuck",
+   "target": "review",
+   "sourceHandle": "stalled",
+   "targetHandle": "exec"
+  },
+  {
+   "id": "stuck-exhausted-notes",
+   "source": "stuck",
+   "target": "notes",
+   "sourceHandle": "exhausted",
+   "targetHandle": "exec"
+  },
+  {
+   "id": "review-approved-attempts",
+   "source": "review",
+   "target": "attempts",
+   "sourceHandle": "approved",
+   "targetHandle": "exec"
+  },
+  {
+   "id": "review-rejected-notes",
+   "source": "review",
+   "target": "notes",
+   "sourceHandle": "rejected",
+   "targetHandle": "exec"
+  },
+  {
+   "id": "notes-exec-pdf",
+   "source": "notes",
+   "target": "pdf",
+   "sourceHandle": "exec",
+   "targetHandle": "exec"
+  },
+  {
+   "id": "pdf-exec-done",
+   "source": "pdf",
+   "target": "done",
+   "sourceHandle": "exec",
+   "targetHandle": "exec"
+  }
+ ]
+}
