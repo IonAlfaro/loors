@@ -78,6 +78,7 @@ Every capability in the enterprise release line: where to find it, how to enable
 | :--- | :--- | :--- |
 | Shared research store (claims, evidence, dead ends, scores) | Automatic per run; `researchCampaign` on the entry node shares one between runs; `{{research:digest}}` | [4](04-harness-studio.md#variables) |
 | Independent check with `pass` / `fail` / `cheat` | `verifier` node | [5](05-node-reference.md#verifier) |
+| Notes a node or an agent can write and read | `research_state` node; agent tools `research_record` / `research_recall` | [5](05-node-reference.md#research-notes) |
 
 ## Verification status
 

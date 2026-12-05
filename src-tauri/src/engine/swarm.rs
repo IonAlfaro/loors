@@ -1781,6 +1781,8 @@ pub async fn run_swarm_node(
             let limit_mentions_c = !cfg.peer_messaging;
 
             let budget = RUN_LLM_BUDGET.try_with(Arc::clone).ok();
+            // A spawned task does not inherit task-locals: hand it the run's research notebook too.
+            let research = super::research_store::current();
             join_set.spawn(async move {
                 let worker_id = worker.id.clone();
                 let run_worker = async {
@@ -1923,6 +1925,10 @@ pub async fn run_swarm_node(
                         summary: "Entrega completada".into(),
                     });
                     Ok::<_, String>(mentions)
+                };
+                let run_worker: std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<String>, String>> + Send>> = match research {
+                    Some(store) => Box::pin(super::research_store::scope(store, run_worker)),
+                    None => Box::pin(run_worker),
                 };
                 let result = match budget {
                     Some(budget) => RUN_LLM_BUDGET.scope(budget, run_worker).await,

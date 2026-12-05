@@ -204,6 +204,149 @@ impl Store {
     }
 }
 
+/// What [`Store::record`] did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Recorded {
+    pub kind: Kind,
+    pub key: String,
+    /// `false` when the entry already held every value given.
+    pub changed: bool,
+}
+
+impl Kind {
+    fn key_prefix(self) -> &'static str {
+        match self {
+            Self::Claim => "c",
+            Self::Evidence => "e",
+            Self::Source => "s",
+            Self::DeadEnd => "d",
+            Self::Question => "q",
+            Self::Score => "score",
+        }
+    }
+}
+
+/// Keys the engine keeps for itself (a verifier's baseline of the protected files).
+const RESERVED_KEY_PREFIX: &str = "baseline:";
+
+impl Store {
+    /// The next free key for `kind` (`c1`, `c2`...).
+    pub fn next_key(&self, kind: Kind) -> String {
+        let state = self.state();
+        let mut n = state.of_kind(kind).count() + 1;
+        loop {
+            let key = format!("{}{n}", kind.key_prefix());
+            if state.get(kind, &key).is_none() {
+                return key;
+            }
+            n += 1;
+        }
+    }
+
+    /// Writes an entry the way an agent or a workflow author asks for it, checking what makes
+    /// sense: a claim needs its text, evidence needs a claim that exists, a status must be one
+    /// the kind knows. Scores and the engine's reserved keys cannot be written this way: a score
+    /// says what a verifier measured, and an agent must not be able to write its own grade.
+    /// Without a `key`, the entry gets the next free one.
+    pub fn record(&self, kind: Kind, key: Option<&str>, by: &str, fields: Map<String, Value>) -> Result<Recorded, String> {
+        if kind == Kind::Score {
+            return Err("Scores are written by verifiers; they cannot be recorded by hand.".into());
+        }
+        if key.is_some_and(|k| k.trim().starts_with(RESERVED_KEY_PREFIX)) {
+            return Err(format!("Keys starting with '{RESERVED_KEY_PREFIX}' are reserved for the engine."));
+        }
+        let state = self.state();
+        let key = match key.map(str::trim).filter(|k| !k.is_empty()) {
+            Some(k) => k.to_string(),
+            None => self.next_key(kind),
+        };
+        let existing = state.get(kind, &key);
+        let mut fields = fields;
+        let text = |f: &Map<String, Value>, name: &str| f.get(name).and_then(Value::as_str).map(|s| !s.trim().is_empty()).unwrap_or(false);
+        if let Some(status) = fields.get("status").and_then(Value::as_str) {
+            let status = status.trim().to_ascii_lowercase();
+            let allowed: &[&str] = match kind {
+                Kind::Claim => &["open", "supported", "refuted"],
+                Kind::Question => &["open", "answered"],
+                _ => &[],
+            };
+            if !allowed.contains(&status.as_str()) {
+                return Err(if allowed.is_empty() {
+                    format!("A {} has no status.", kind_name(kind))
+                } else {
+                    format!("A {} status must be one of: {}.", kind_name(kind), allowed.join(", "))
+                });
+            }
+            fields.insert("status".into(), Value::String(status));
+        }
+        if existing.is_none() {
+            let needs = match kind {
+                Kind::Claim | Kind::Evidence | Kind::DeadEnd | Kind::Question => !text(&fields, "text"),
+                Kind::Source => !text(&fields, "url") && !text(&fields, "path"),
+                Kind::Score => true,
+            };
+            if needs {
+                return Err(match kind {
+                    Kind::Source => "A source needs a `url` or a `path`.".to_string(),
+                    _ => format!("A new {} needs its `text`.", kind_name(kind)),
+                });
+            }
+        }
+        if kind == Kind::Evidence {
+            let claim = fields.get("claim").and_then(Value::as_str).map(str::trim).filter(|c| !c.is_empty())
+                .or_else(|| existing.and_then(|e| e.str_field("claim")));
+            let Some(claim) = claim else {
+                return Err("Evidence must say which claim it is about (`claim`).".into());
+            };
+            if state.get(Kind::Claim, claim).is_none() {
+                let known: Vec<&str> = state.of_kind(Kind::Claim).map(|c| c.key.as_str()).take(20).collect();
+                return Err(format!("There is no claim '{claim}'. Claims so far: {}.", if known.is_empty() { "none".into() } else { known.join(", ") }));
+            }
+            if let Some(stance) = fields.get("stance").and_then(Value::as_str) {
+                if !["supports", "refutes", "neutral"].contains(&stance.trim().to_ascii_lowercase().as_str()) {
+                    return Err("Evidence `stance` must be supports, refutes or neutral.".into());
+                }
+            }
+        }
+        let changed = self.upsert(kind, &key, by, fields)?;
+        Ok(Recorded { kind, key, changed })
+    }
+
+    /// Entries whose key or text contains `query` (case-insensitive), newest first, as one line each.
+    pub fn search(&self, query: &str, limit: usize) -> Vec<String> {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        let state = self.state();
+        newest_first(state.entries.iter().filter(|e| e.key.to_lowercase().contains(&needle) || e.text().to_lowercase().contains(&needle)))
+            .take(limit)
+            .map(|e| format!("{} [{}] {}", kind_name(e.kind), e.key, one_line(&e.text(), 300)))
+            .collect()
+    }
+
+    /// One entry with all its fields, as JSON.
+    pub fn entry_json(&self, kind: Kind, key: &str) -> Option<Value> {
+        let state = self.state();
+        let entry = state.get(kind, key.trim())?;
+        Some(serde_json::json!({
+            "kind": kind_name(kind), "key": entry.key, "by": entry.by,
+            "created": entry.created, "updated": entry.updated, "fields": entry.data,
+        }))
+    }
+}
+
+pub fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Claim => "claim",
+        Kind::Evidence => "evidence",
+        Kind::Source => "source",
+        Kind::DeadEnd => "dead_end",
+        Kind::Question => "question",
+        Kind::Score => "score",
+    }
+}
+
 fn fold(text: &str) -> State {
     let mut state = State::default();
     let mut index: BTreeMap<(Kind, String), usize> = BTreeMap::new();

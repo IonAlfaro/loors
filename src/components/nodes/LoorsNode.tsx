@@ -2,6 +2,7 @@ import { useLayoutEffect } from "react";
 import { Handle, Position, useConnection, useUpdateNodeInternals, type NodeProps } from "@xyflow/react";
 import {
   Bot,
+  BookOpen,
   Boxes,
   CheckCircle2,
   Cpu,
@@ -84,6 +85,8 @@ export function NodeIcon({ kind }: { kind: LoorsNodeKind }) {
       return <CheckCircle2 {...props} />;
     case "verifier":
       return <ShieldCheck {...props} />;
+    case "research_state":
+      return <BookOpen {...props} />;
     case "data_transform":
       return <Filter {...props} />;
     case "create_excel":

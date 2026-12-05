@@ -12,6 +12,7 @@ Every node has a `kind`, a title and a `config` object. Ports are listed as `in 
 | `condition` | `exec` → `true`, `false` | `expression` | Syntax in [chapter 4](04-harness-studio.md#variables). An expression Loors does not recognise behaves like `exit_code == 0` |
 | `loop_guard` | `exec`, `feedback` → `retry`, `exhausted` | `maxIterations` (0 = unbounded, the default), `feedbackTemplate` | Bounds cycles |
 | `verifier` | `exec` → `pass`, `fail`, `cheat` | `phase` (`check` default, `baseline`), `runner` (`command` default, `rerun`, `citation`, `none`), `command`, `dockerImage`, `timeoutSec`, `expectExitCode`, `passScore`, `repeat`, `seed`, `agree`, `protectedPaths`, `forbiddenPatterns`, `scanPaths`, `mustContain`, `subjectTemplate`, `citationsSource`, `baselineGroup` | An independent check of the agent's work; see [Verifier](#verifier) |
+| `research_state` | `exec` → `exec` | `op` (`record` default, `digest`, `open_claims`, `dead_ends`), `kind`, `key`, `text`, `status`, `claim`, `stance`, `why`, `source`, `url`, `path`, `chars` | Writes to or reads from the run's research notebook; see [Research notes](#research-notes) |
 | `for_each` | `exec` → `each`, `done` | `itemsSource` (default `{{agent_output}}`), `splitMode` (`auto`, `lines`, `json_array`), `maxItems` (0 = all) | Iterates a JSON list (or lines). Each pass sets `{{item}}`, `{{item_index}}` (from 1), `{{item_total}}` and the active prompt; leaves by `each`, then by `done` |
 | `parallel_fanout` | `exec` → `branch_a`, `branch_b`, `merged` | `useWorktrees` | Two parallel branches |
 | `subgraph` | `exec` → `ok`, `error` | `workflowPath`, `inputTemplate` | Runs another harness |
@@ -36,6 +37,18 @@ An agent told to loop until a check passes will sometimes make the check pass in
 A command may report a score by printing `SCORE: 0.8` or a last line of JSON, `{"score": 0.8, "diagnostics": ["one case fails"]}`. After the node, `{{custom_output}}` holds the verdict as JSON (`verdict`, `score`, `diagnostics`, `violations`, `runs`), `{{judge_reason}}` and `{{stderr}}` hold the reasons in words (ready to feed a [Loop Guard](04-harness-studio.md)), and the score is recorded in the research store as a `score`.
 
 Limits: without a baseline, only changes made while the verifier itself ran are caught (the verdict says so). A protected path or `scanPaths` entry may expand to at most 5000 files, and files are read up to 1 MiB for pattern searches. The verifier reports; it does not undo the agent's changes (use a [Git checkpoint](#models-skills-tools-and-knowledge) for that). Verifiers do not run in isolated (operator-launched) workflows. Under `loors-cli test`, a verifier is answered by a fixture (`{"passed": true}`, or `{"port": "cheat"}`).
+
+### Research notes
+
+Long investigations need memory that is more than a text file. Every run has a **research notebook** (a log in `.loors/research/<campaign>/events.jsonl`, readable and versionable) shared by all its nodes and parallel branches. It holds **claims** (hypotheses, `open`, `supported` or `refuted`), **evidence** for a claim (`supports`, `refutes`, `neutral`), **sources**, **dead ends** (what was tried, and why it was dropped) and **questions** (`open` or `answered`). The same entry key written again updates the entry and writes nothing if nothing changed, so a repeated node or a resumed run does not duplicate anything. Set `researchCampaign` on the entry node to keep one notebook across runs.
+
+Three ways to use it:
+
+- **Research Notes node.** `op: record` writes an entry (`kind`, `key`, `text`, and `claim`/`stance`/`why`/`url` as the kind needs; all settings accept `{{variables}}`). `digest`, `open_claims` and `dead_ends` read it into `{{custom_output}}`. A bad setting, such as a claim with no text, stops the run with the reason.
+- **Variables** in any template: `{{research:digest}}` (open claims first, then dead ends, open questions, recent scores, settled claims; `{{research:digest|chars=2000}}` sets the size), `{{research:open_claims}}`, `{{research:dead_ends}}`.
+- **Agent tools** `research_record` and `research_recall`, added to an `agent` node's `tools`, so the agent keeps its own notes while it works and reads what other branches found.
+
+Scores are written only by [verifiers](#verifier). `research_record` and the node refuse to write scores or keys starting with `baseline:`, and the file tools (`write_file`, `edit_file`, `delete_file`) refuse any path under `.loors/research`, so an agent cannot forge its own grade. A command run with `run_cmd` could still change the file: for an adversarial setting, do not give the agent `run_cmd`, or run it in a Docker sandbox that does not mount the notebook. Entries are limited to 64 KiB, and the whole log is read on every use, which is fine for thousands of entries, not millions.
 
 ## Models, skills, tools and knowledge
 

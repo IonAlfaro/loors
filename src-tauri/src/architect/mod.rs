@@ -32,6 +32,8 @@ pub const ALL_AGENT_TOOLS: &[&str] = &[
     "browser_action",
     "sql_query",
     "docker_exec",
+    "research_record",
+    "research_recall",
 ];
 
 pub const DEFAULT_ARCHITECT_SKILL_MD: &str = r#"---
@@ -86,6 +88,7 @@ Usa **exactamente** estos `kind` y nombres de puertos (`sourceHandle` / `targetH
 - `for_each`: in `[exec]` out `[each, done]` (OJO: la salida por elemento se llama `each`, no `item`) | config: `{ itemsSource ("{{agent_output}}"), splitMode ("auto"|"lines"|"json_array"), maxItems (0=todos) }` — Recorre una lista JSON (o líneas); en cada vuelta publica `{{item}}`, `{{item_index}}` (desde 1) e `{{item_total}}` y el prompt activo pasa a ser el elemento; al acabar sale por `done`.
 - `json_validator`: in `[exec]` out `[valid, invalid]` | config: `{ sourceTemplate ("{{agent_output}}"), expectType ("object"|"array", por defecto object), requiredKeys (claves separadas por comas), rules (opcional, reglas de valores en JSON: NIF/IBAN/fechas/sumas…) }`. Los datos válidos quedan en `{{custom_output}}`; los motivos del fallo, en `{{judge_reason}}` y `{{stderr}}`.
 - `verifier`: in `[exec]` out `[pass, fail, cheat]` | config: `{ phase ("check" por defecto | "baseline"), runner ("command" | "rerun" | "citation" | "none"), command, dockerImage, passScore, repeat, agree, protectedPaths, forbiddenPatterns, scanPaths, mustContain, subjectTemplate, citationsSource, baselineGroup }`. Comprobación independiente del trabajo del agente. `pass` = bien; `fail` = no es suficiente; `cheat` = se rompió una regla (cambió un fichero protegido, apareció un patrón prohibido, una cita no está en la página). Pon un `verifier` con `phase: "baseline"` y `protectedPaths` ANTES del agente, y otro en `check` DESPUÉS; si `cheat` no está conectado, sale por `fail`. Los motivos quedan en `{{judge_reason}}` y `{{stderr}}`, el veredicto JSON en `{{custom_output}}`. Para un bucle: `verifier.fail` y `verifier.cheat` → `loop_guard`.
+- `research_state`: in `[exec]` out `[exec]` | config: `{ op ("record" por defecto | "digest" | "open_claims" | "dead_ends"), kind ("claim"|"evidence"|"source"|"dead_end"|"question"), key, text, status, claim, stance, why, source, url, path, chars }`. Cuaderno de investigación compartido por todo el run y sus ramas paralelas (guardado en `.loors/research/<campaña>/`). `record` escribe una entrada (con `key` fija, repetir el run la actualiza en vez de duplicarla); `digest`/`open_claims`/`dead_ends` la leen en `{{custom_output}}`. Cualquier plantilla puede leerlo con `{{research:digest}}`, `{{research:open_claims}}` y `{{research:dead_ends}}`; los agentes lo usan con las herramientas `research_record` y `research_recall` (añádelas a `tools`). Las puntuaciones solo las escribe un `verifier`; el agente no puede escribirlas ni tocar `.loors/research`.
 - `data_transform`: in `[exec]` out `[exec]` | config: `{ sourceTemplate, rootPointer, fields: [{ pointer, name }] }`. Use JSON Pointer paths (e.g. `/results`). Field rules apply to each element of the selected array or to the selected value. An empty field list preserves the selection. Reference the result with `{{node:<id>}}`.
 - `create_excel` / `create_csv`: in `[exec]` out `[exec]` | config: `{ path, sourceTemplate, columnKeys }`. Use a new workspace-relative .xlsx / .csv path, a JSON array of objects as source, and optional newline-separated column keys. Returns the file path.
 - `create_word` / `create_pdf`: in `[exec]` out `[exec]` | config: `{ path, sourceTemplate }`. Use a new workspace-relative .docx / .pdf path and a JSON report `{ title, sections: [{ heading, paragraphs: [string], table: { headers: [string], rows: [[string]] } }] }`. The creation nodes return their path via `{{node:<id>}}`.
@@ -873,7 +876,7 @@ async fn execute_architect_tool(workspace: &str, skill_info: &ArchitectSkillInfo
             if filter == "all" || filter == "tools" {
                 let all_names: Vec<String> = ALL_AGENT_TOOLS.iter().map(|s| s.to_string()).collect();
                 let defs = tools::tool_definitions(&all_names);
-                let mut lines = vec!["=== 18 HERRAMIENTAS NATIVAS DE AGENTE ===".to_string()];
+                let mut lines = vec![format!("=== {} HERRAMIENTAS NATIVAS DE AGENTE ===", defs.len())];
                 for d in defs {
                     if let Some(f) = d.get("function") {
                         let tname = f.get("name").and_then(|v| v.as_str()).unwrap_or("");
