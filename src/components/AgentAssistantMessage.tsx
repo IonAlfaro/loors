@@ -44,10 +44,12 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, 
                 return (
                   <div style={historyStyle} className={`agent-assistant-row${continuation ? " agent-assistant-continuation" : ""}`}>
                     <div className="agent-assistant-head">
-                      <span className="agent-model-tag agent-model-name" title={modelPath || undefined}>
-                        {!continuation && <span className="agent-avatar" aria-hidden="true"><Bot size={12} /></span>}
-                        <span>{continuation ? (es ? "Continuación" : "Continuation") : modelLabel}</span>
-                      </span>
+                      {!continuation && (
+                        <span className="agent-model-tag agent-model-name" title={modelPath || undefined}>
+                          <span className="agent-avatar" aria-hidden="true"><Bot size={12} /></span>
+                          <span>{modelLabel}</span>
+                        </span>
+                      )}
                       {hasMetrics && <details className="message-metrics">
                         <summary>{es ? "Métricas" : "Metrics"}</summary>
                         <div className="message-metrics-values">
