@@ -16,7 +16,7 @@
 //! same campaign at once are not (each event is one `write`, so lines do not interleave, but
 //! two writers can both decide an entry is new).
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::Write;
@@ -147,6 +147,66 @@ impl Store {
     pub fn state(&self) -> State {
         let text = std::fs::read_to_string(self.log_path()).unwrap_or_default();
         fold(&text)
+    }
+
+    /// The notebook as a report in the shape `create_word` and `create_pdf` take as their source:
+    /// `{ title, sections: [{ heading, paragraphs, table }] }`. Empty sections are left out.
+    pub fn report(&self, title: &str) -> Value {
+        let state = self.state();
+        let cell = |entry: &Entry, name: &str| entry.str_field(name).unwrap_or("").to_string();
+        let table = |headers: &[&str], rows: Vec<Vec<String>>| json!({ "headers": headers, "rows": rows });
+        let mut sections: Vec<Value> = Vec::new();
+        let mut add = |heading: &str, paragraphs: Vec<String>, table: Option<Value>| {
+            if paragraphs.is_empty() && table.is_none() {
+                return;
+            }
+            let mut section = json!({ "heading": heading, "paragraphs": paragraphs });
+            if let Some(table) = table {
+                section["table"] = table;
+            }
+            sections.push(section);
+        };
+        let count = |kind: Kind| state.of_kind(kind).count();
+        add(
+            "Summary",
+            vec![format!(
+                "{} claim(s), {} piece(s) of evidence, {} source(s), {} dead end(s), {} question(s), {} score(s).",
+                count(Kind::Claim), count(Kind::Evidence), count(Kind::Source), count(Kind::DeadEnd), count(Kind::Question), count(Kind::Score)
+            )],
+            None,
+        );
+        let claims: Vec<Vec<String>> = state
+            .of_kind(Kind::Claim)
+            .map(|c| {
+                let evidence = state.of_kind(Kind::Evidence).filter(|e| e.str_field("claim") == Some(c.key.as_str())).count();
+                vec![c.key.clone(), c.status().to_string(), c.text(), evidence.to_string()]
+            })
+            .collect();
+        add("Claims", vec![], (!claims.is_empty()).then(|| table(&["Key", "Status", "Claim", "Evidence"], claims)));
+        let evidence: Vec<Vec<String>> = state
+            .of_kind(Kind::Evidence)
+            .map(|e| vec![e.key.clone(), cell(e, "claim"), cell(e, "stance"), e.text(), cell(e, "source")])
+            .collect();
+        add("Evidence", vec![], (!evidence.is_empty()).then(|| table(&["Key", "Claim", "Stance", "Finding", "Source"], evidence)));
+        let sources: Vec<Vec<String>> = state
+            .of_kind(Kind::Source)
+            .map(|s| {
+                let place = if s.str_field("url").is_some() { cell(s, "url") } else { cell(s, "path") };
+                vec![s.key.clone(), place, cell(s, "saved_as"), cell(s, "sha256").chars().take(12).collect()]
+            })
+            .collect();
+        add("Sources", vec![], (!sources.is_empty()).then(|| table(&["Key", "Address or file", "Saved as", "Hash"], sources)));
+        add("Dead ends", state.of_kind(Kind::DeadEnd).map(|d| match d.str_field("why") {
+            Some(why) => format!("{} (dropped because: {why})", d.text()),
+            None => d.text(),
+        }).collect(), None);
+        add("Open questions", state.of_kind(Kind::Question).filter(|q| q.status() != "answered").map(|q| q.text()).collect(), None);
+        let scores: Vec<Vec<String>> = state
+            .of_kind(Kind::Score)
+            .map(|s| vec![s.key.clone(), s.data.get("value").map_or(String::new(), Value::to_string), cell(s, "verdict")])
+            .collect();
+        add("Scores", vec![], (!scores.is_empty()).then(|| table(&["Check", "Score", "Verdict"], scores)));
+        json!({ "title": title, "sections": sections })
     }
 
     /// The values of every score so far, oldest first.
@@ -539,6 +599,35 @@ pub fn campaign_dir(workspace: &str, campaign: &str, run_id: &str) -> PathBuf {
 }
 
 #[cfg(test)]
+mod report_tests {
+    use super::*;
+
+    fn data(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn the_notebook_becomes_a_report_with_a_section_for_what_there_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("r"));
+        assert_eq!(store.report("Empty")["sections"].as_array().unwrap().len(), 1, "only the summary when nothing is recorded");
+        store.record(Kind::Claim, Some("c1"), "t", data(json!({"text": "n is prime"}))).unwrap();
+        store.record(Kind::Evidence, None, "t", data(json!({"claim": "c1", "text": "checked to 1e6", "stance": "supports"}))).unwrap();
+        store.record(Kind::DeadEnd, None, "t", data(json!({"text": "trial division", "why": "too slow"}))).unwrap();
+        store.record(Kind::Source, Some("s1"), "t", data(json!({"url": "https://a.org/x"}))).unwrap();
+        store.upsert(Kind::Score, "check#1", "v", data(json!({"value": 0.5, "verdict": "pass"}))).unwrap();
+        let report = store.report("Primes");
+        assert_eq!(report["title"], "Primes");
+        let headings: Vec<&str> = report["sections"].as_array().unwrap().iter().map(|s| s["heading"].as_str().unwrap()).collect();
+        assert_eq!(headings, ["Summary", "Claims", "Evidence", "Sources", "Dead ends", "Scores"]);
+        let claims = &report["sections"][1]["table"];
+        assert_eq!(claims["rows"][0], json!(["c1", "open", "n is prime", "1"]));
+        assert_eq!(report["sections"][4]["paragraphs"][0], "trial division (dropped because: too slow)");
+        assert_eq!(report["sections"][5]["table"]["rows"][0], json!(["check#1", "0.5", "pass"]));
+    }
+}
+
+#[cfg(test)]
 mod stagnation_tests {
     use super::stagnation;
 
@@ -562,7 +651,6 @@ mod stagnation_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn data(value: Value) -> Map<String, Value> {
         value.as_object().cloned().unwrap()
