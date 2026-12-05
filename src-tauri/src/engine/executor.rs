@@ -8232,7 +8232,7 @@ mod tests {
     fn graph_validation_rejects_ambiguous_outputs_and_allows_shared_resources() {
         let mut graph: WorkflowGraph = serde_json::from_value(json!({
             "nodes": [
-                {"id":"a","data":{"kind":"model","title":"A"}},
+                {"id":"a","data":{"kind":"local_model","title":"A"}},
                 {"id":"b","data":{"kind":"agent","title":"B"}},
                 {"id":"c","data":{"kind":"agent","title":"C"}}
             ],
