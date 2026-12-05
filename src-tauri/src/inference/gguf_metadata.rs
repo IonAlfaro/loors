@@ -62,6 +62,15 @@ impl Header {
         self.reader.read_exact(&mut bytes).ok()?;
         String::from_utf8(bytes).ok()
     }
+    /// Like `text`, with a caller-chosen cap (chat templates are longer than ordinary values).
+    fn text_up_to(&mut self, max: u64) -> Option<String> {
+        let len = self.u64()?;
+        if len > max { return None; }
+        self.remaining = self.remaining.checked_sub(len)?;
+        let mut bytes = vec![0u8; len as usize];
+        self.reader.read_exact(&mut bytes).ok()?;
+        String::from_utf8(bytes).ok()
+    }
     fn skip_string(&mut self) -> Option<()> {
         let len = self.u64()?;
         self.skip(len)
@@ -933,4 +942,27 @@ mod tests {
         file.write_all(&bytes).unwrap();
         assert!(read_metadata(file.path()).is_none());
     }
+}
+
+/// The model's Jinja chat template (`tokenizer.chat_template`), if the file carries one.
+/// Only the header is read, never tensor data.
+pub(super) fn read_chat_template(path: &Path) -> Option<String> {
+    const MAX_TEMPLATE: u64 = 512 * 1024;
+    let file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut header = Header { reader: BufReader::new(file), remaining: len.min(MAX_HEADER) };
+    if &header.read::<4>()? != b"GGUF" { return None; }
+    if !matches!(header.u32()?, 2 | 3) { return None; }
+    let _tensors = header.u64()?;
+    let fields = header.u64()?;
+    if fields > MAX_FIELDS { return None; }
+    for _ in 0..fields {
+        let key = header.text()?;
+        let ty = header.u32()?;
+        if key == "tokenizer.chat_template" && ty == 8 {
+            return header.text_up_to(MAX_TEMPLATE);
+        }
+        header.skip_value(ty)?;
+    }
+    None
 }

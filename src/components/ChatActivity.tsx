@@ -6,7 +6,8 @@ import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { AgentDiff } from "./AgentDiff";
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { detectModelReasoningCaps } from "../types/graph";
+import { detectModelReasoningCaps, type ReasoningEffort } from "../types/graph";
+import { invoke } from "@tauri-apps/api/core";
 import { useI18n } from "../i18n";
 import {
   AlertCircle,
@@ -884,17 +885,78 @@ export function ModelLoadInlineBar({
 }
 
 
-const EFFORT_OPTIONS: {
-  id: "off" | "low" | "medium" | "high";
-  label: string;
-  short: string;
-  desc: string;
-}[] = [
-  { id: "off", label: "Sin thinking", short: "Off", desc: "Respuesta directa y rápida" },
-  { id: "low", label: "Bajo", short: "Bajo", desc: "Razonamiento breve" },
-  { id: "medium", label: "Medio", short: "Medio", desc: "Equilibrado (recomendado)" },
-  { id: "high", label: "Alto", short: "Alto", desc: "Razonamiento profundo" },
-];
+type EffortLevel = ReasoningEffort;
+
+const EFFORT_ORDER: EffortLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+const EFFORT_TEXT: Record<EffortLevel, { es: [string, string]; en: [string, string] }> = {
+  off: { es: ["Sin thinking", "Respuesta directa y rápida"], en: ["No thinking", "Direct, fast reply"] },
+  minimal: { es: ["Mínimo", "Casi sin razonar"], en: ["Minimal", "Barely reasons"] },
+  low: { es: ["Bajo", "Razonamiento breve"], en: ["Low", "Brief reasoning"] },
+  medium: { es: ["Medio", "Equilibrado"], en: ["Medium", "Balanced"] },
+  high: { es: ["Alto", "Razonamiento profundo"], en: ["High", "Deep reasoning"] },
+  xhigh: { es: ["Muy alto", "Razonamiento máximo del modelo"], en: ["Extra high", "The model's deepest reasoning"] },
+  max: { es: ["Máximo", "Sin límite de razonamiento"], en: ["Max", "No reasoning limit"] },
+};
+
+interface ReasoningCapsInfo {
+  supported: boolean;
+  levels: EffortLevel[];
+  canDisable: boolean;
+  /** Read from the model's own chat template; otherwise a guess from its name. */
+  fromModel: boolean;
+}
+
+const reasoningCapsCache = new Map<string, ReasoningCapsInfo | null>();
+
+/** What the model really offers (read from its chat template), or null while unknown. */
+function useReasoningCaps(modelPath: string): ReasoningCapsInfo | null {
+  const [caps, setCaps] = useState<ReasoningCapsInfo | null>(() => reasoningCapsCache.get(modelPath) ?? null);
+  useEffect(() => {
+    if (!modelPath) {
+      setCaps(null);
+      return;
+    }
+    if (reasoningCapsCache.has(modelPath)) {
+      setCaps(reasoningCapsCache.get(modelPath) ?? null);
+      return;
+    }
+    let cancelled = false;
+    setCaps(null);
+    invoke<{ supported: boolean; levels: string[]; canDisable: boolean } | null>("get_reasoning_caps", { modelPath })
+      .then((found) => {
+        const info = found
+          ? {
+              supported: found.supported,
+              levels: EFFORT_ORDER.filter((id) => id !== "off" && found.levels.includes(id)),
+              canDisable: found.canDisable,
+              fromModel: true,
+            }
+          : null;
+        reasoningCapsCache.set(modelPath, info);
+        if (!cancelled) setCaps(info);
+      })
+      .catch(() => {
+        // Cloud models and plain browser previews have no local template.
+        reasoningCapsCache.set(modelPath, null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [modelPath]);
+  return caps;
+}
+
+/** The offered level closest to `value`, preferring the lower one on a tie. */
+function nearestEffort(value: EffortLevel, offered: EffortLevel[]): EffortLevel {
+  if (offered.includes(value)) return value;
+  const rank = EFFORT_ORDER.indexOf(value);
+  return [...offered].sort((a, b) => {
+    const da = Math.abs(EFFORT_ORDER.indexOf(a) - rank);
+    const db = Math.abs(EFFORT_ORDER.indexOf(b) - rank);
+    return da - db || EFFORT_ORDER.indexOf(a) - EFFORT_ORDER.indexOf(b);
+  })[0] ?? value;
+}
 
 export function ReasoningEffortSelect({
   value,
@@ -903,8 +965,8 @@ export function ReasoningEffortSelect({
   disabled = false,
   showLabel = false,
 }: {
-  value: "off" | "low" | "medium" | "high";
-  onChange: (next: "off" | "low" | "medium" | "high") => void;
+  value: ReasoningEffort;
+  onChange: (next: ReasoningEffort) => void;
   modelPath?: string;
   disabled?: boolean;
   showLabel?: boolean;
@@ -931,30 +993,50 @@ export function ReasoningEffortSelect({
     };
   }, [open]);
 
-  const effortOptions =
-    locale === "es"
-      ? EFFORT_OPTIONS
-      : [
-          { id: "off" as const, label: "No thinking", short: "Off", desc: "Direct, fast reply" },
-          { id: "low" as const, label: "Low", short: "Low", desc: "Brief reasoning" },
-          { id: "medium" as const, label: "Medium", short: "Medium", desc: "Balanced (recommended)" },
-          { id: "high" as const, label: "High", short: "High", desc: "Deep reasoning" },
-        ];
-
+  const lang = locale === "es" ? "es" : "en";
   const effortLabel = locale === "es" ? "Esfuerzo de razonamiento" : "Reasoning effort";
-  const caps = modelPath
+  const modelCaps = useReasoningCaps(modelPath);
+  const guess = modelPath
     ? detectModelReasoningCaps(modelPath, locale)
     : { supported: true, allowOff: true, hint: "" };
+  // The model's own template wins. Without one (cloud, unreadable file) fall back to the name
+  // guess and keep the selector available so new models can still be tuned.
+  const caps: ReasoningCapsInfo = modelCaps ?? {
+    supported: true,
+    levels: ["low", "medium", "high"],
+    canDisable: guess.supported ? guess.allowOff : true,
+    fromModel: false,
+  };
+  const noReasoning = caps.fromModel && !caps.supported;
+  const offered: EffortLevel[] = noReasoning
+    ? []
+    : [...(caps.canDisable ? (["off"] as EffortLevel[]) : []), ...caps.levels];
+  const effectiveValue = offered.length > 0 ? nearestEffort(value, offered) : value;
+  const visibleOptions = offered.map((id) => ({ id, label: EFFORT_TEXT[id][lang][0], short: EFFORT_TEXT[id][lang][0], desc: EFFORT_TEXT[id][lang][1] }));
+  const current = visibleOptions.find((o) => o.id === effectiveValue);
+  const hint = noReasoning
+    ? locale === "es" ? "Este modelo no tiene razonamiento" : "This model has no reasoning mode"
+    : caps.fromModel
+      ? locale === "es" ? "Niveles que ofrece el modelo" : "Levels the model offers"
+      : guess.hint;
 
-  // Always expose Thinking/Effort selector so new GGUF/cloud models (e.g. Inkling, Qwen, etc.)
-  // can toggle thinking on/off and set effort even if not in the static heuristic list.
-  const allowOff = caps.supported ? caps.allowOff : true;
-  const visibleOptions = allowOff
-    ? effortOptions
-    : effortOptions.filter((o) => o.id !== "off");
-  const effectiveValue = !allowOff && value === "off" ? "low" : value;
-  const current =
-    visibleOptions.find((o) => o.id === effectiveValue) ?? visibleOptions[0];
+  // Keep the stored choice valid for the model that is loaded now.
+  useEffect(() => {
+    if (modelCaps && offered.length > 0 && effectiveValue !== value) onChange(effectiveValue);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modelCaps, effectiveValue, value]);
+
+  if (noReasoning) {
+    return (
+      <div className="effort-pop-wrap">
+        <button type="button" disabled className="effort-pill-btn is-off" aria-label={`${effortLabel}: ${hint}`} title={hint}>
+          <Brain size={12} />
+          <span>{locale === "es" ? "Sin razonamiento" : "No reasoning"}</span>
+        </button>
+      </div>
+    );
+  }
+  const shown = current ?? visibleOptions[0];
 
   return (
     <div className="effort-pop-wrap" ref={wrapRef}>
@@ -962,13 +1044,13 @@ export function ReasoningEffortSelect({
         type="button"
         disabled={disabled}
         className={`effort-pill-btn ${effectiveValue === "off" ? "is-off" : ""} ${open ? "is-open" : ""}`}
-        aria-label={`${effortLabel}: ${current.label}`}
+        aria-label={`${effortLabel}: ${shown.label}`}
         aria-expanded={open}
-        title={`${effortLabel}: ${current.label}${caps.hint ? ` (${caps.hint})` : ""}`}
+        title={`${effortLabel}: ${shown.label}${hint ? ` (${hint})` : ""}`}
         onClick={() => setOpen((v) => !v)}
       >
         <Brain size={12} />
-        <span>{showLabel ? `${locale === "es" ? "Razonamiento" : "Reasoning"} · ${current.short}` : current.short}</span>
+        <span>{showLabel ? `${locale === "es" ? "Razonamiento" : "Reasoning"} · ${shown.short}` : shown.short}</span>
         <ChevronUp size={12} className="effort-pill-chev" />
       </button>
 

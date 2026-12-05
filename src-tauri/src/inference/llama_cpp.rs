@@ -2209,6 +2209,13 @@ fn rejects_reasoning_effort(status: u16, error: &str, body: &Value) -> bool {
 }
 
 fn apply_reasoning_options(body: &mut Value, effort: Option<&str>) {
+    // Levels some chat templates define beyond low/medium/high are sent as the template spells them.
+    if let Some(level) = effort.map(|e| e.trim().to_ascii_lowercase()).filter(|e| matches!(e.as_str(), "minimal" | "xhigh" | "max")) {
+        body["chat_template_kwargs"] = json!({ "enable_thinking": true });
+        body["reasoning_budget"] = json!(if level == "minimal" { 1024 } else { -1 });
+        body["reasoning_effort"] = json!(level);
+        return;
+    }
     if let Some(effort) = super::normalize_reasoning_effort(effort) {
         match effort {
             "off" => {
@@ -3415,6 +3422,17 @@ mod tests {
         assert!(!rejects_reasoning_effort(500, msg, &with));
         assert!(!rejects_reasoning_effort(400, msg, &json!({"reasoning_budget":4096})));
         assert!(!rejects_reasoning_effort(400, "context length exceeded", &with));
+    }
+
+    #[test]
+    fn template_specific_levels_are_sent_as_spelled() {
+        for (level, budget) in [("xhigh", -1), ("max", -1), ("minimal", 1024)] {
+            let mut body = json!({});
+            apply_reasoning_options(&mut body, Some(level));
+            assert_eq!(body["reasoning_effort"], json!(level));
+            assert_eq!(body["reasoning_budget"], json!(budget));
+            assert_eq!(body["chat_template_kwargs"]["enable_thinking"], json!(true));
+        }
     }
 
     #[test]
