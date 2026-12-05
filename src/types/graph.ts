@@ -14,6 +14,7 @@ export type LoorsNodeKind =
   | "for_each"
   | "json_validator"
   | "verifier"
+  | "research_state"
   | "data_transform"
   | "create_excel"
   | "create_csv"
@@ -1675,6 +1676,21 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
       command: "",
       protectedPaths: "",
       forbiddenPatterns: "",
+    },
+  },
+  research_state: {
+    kind: "research_state",
+    label: "Research Notes",
+    category: "Control",
+    accent: "#a78bfa",
+    description: "Guarda o lee el cuaderno de investigación del run (hipótesis, evidencia, callejones sin salida, preguntas), compartido por todos los nodos y ramas paralelas.",
+    inputs: [{ id: "exec", label: "exec", kind: "exec" }],
+    outputs: [{ id: "exec", label: "exec", kind: "exec" }],
+    defaultConfig: {
+      op: "record",
+      kind: "claim",
+      key: "",
+      text: "{{agent_output}}",
     },
   },
   output: {

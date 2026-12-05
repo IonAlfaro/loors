@@ -162,6 +162,14 @@ const TOOL_GROUPS: { titleEn: string; titleEs: string; tools: { id: string; labe
     ],
   },
   {
+    titleEn: "Research notebook",
+    titleEs: "Cuaderno de investigación",
+    tools: [
+      { id: "research_record", label: "research_record" },
+      { id: "research_recall", label: "research_recall" },
+    ],
+  },
+  {
     titleEn: "Security & Reverse Engineering (Ghidra / Binary / Debug)",
     titleEs: "Ingeniería Pro y Ciberseguridad (Ghidra / Binary / Debug)",
     tools: [
@@ -225,7 +233,7 @@ const TOOL_PRESETS: Record<string, string[]> = {
     "fetch_url",
     "git_diff",
   ],
-  Research: ["web_search", "fetch_url", "browser_action", "read_file", "write_file"],
+  Research: ["web_search", "fetch_url", "browser_action", "read_file", "write_file", "research_record", "research_recall"],
   Full: TOOL_GROUPS.flatMap((g) => g.tools.map((t) => t.id)),
 };
 
@@ -4360,6 +4368,67 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
               <button type="button" className="var-chip" onClick={() => updateFields([...fields, { pointer: "", name: "" }])}>
                 {L("Add field", "Añadir campo")}
               </button>
+            </>
+          );
+        })()}
+
+        {node.data.kind === "research_state" && (() => {
+          const op = String(cfg.op ?? "record");
+          const kind = String(cfg.kind ?? "claim");
+          const field = (key: string, label: string, hint?: string, placeholder?: string) => (
+            <label className="field">
+              <span>{label}</span>
+              <input type="text" placeholder={placeholder} value={String(cfg[key] ?? "")}
+                onChange={(e) => updateNodeConfig(node.id, { [key]: e.target.value })} />
+              {hint && <small>{hint}</small>}
+            </label>
+          );
+          return (
+            <>
+              <label className="field">
+                <span>{L("Action", "Acción")}</span>
+                <select value={op} onChange={(e) => updateNodeConfig(node.id, { op: e.target.value })}>
+                  <option value="record">{L("Record an entry", "Guardar una entrada")}</option>
+                  <option value="digest">{L("Read a summary", "Leer un resumen")}</option>
+                  <option value="open_claims">{L("Read the open claims", "Leer las hipótesis abiertas")}</option>
+                  <option value="dead_ends">{L("Read the dead ends", "Leer los callejones sin salida")}</option>
+                </select>
+                <small>{L("What you read lands in {{custom_output}}.", "Lo que leas queda en {{custom_output}}.")}</small>
+              </label>
+              {op === "digest" && field("chars", L("Size limit (characters)", "Límite de tamaño (caracteres)"), undefined, "6000")}
+              {op === "record" && (
+                <>
+                  <label className="field">
+                    <span>{L("What to record", "Qué guardar")}</span>
+                    <select value={kind} onChange={(e) => updateNodeConfig(node.id, { kind: e.target.value })}>
+                      <option value="claim">{L("Claim (hypothesis)", "Hipótesis")}</option>
+                      <option value="evidence">{L("Evidence", "Evidencia")}</option>
+                      <option value="source">{L("Source", "Fuente")}</option>
+                      <option value="dead_end">{L("Dead end", "Callejón sin salida")}</option>
+                      <option value="question">{L("Open question", "Pregunta abierta")}</option>
+                    </select>
+                  </label>
+                  {field("key", L("Key", "Clave"),
+                    L("Name of the entry. With the same key a repeated run updates it; with no key every run adds a new one.", "Nombre de la entrada. Con la misma clave, repetir el run la actualiza; sin clave cada run añade una nueva."), "c1")}
+                  {kind !== "source" && field("text", L("Text", "Texto"), undefined, "{{agent_output}}")}
+                  {(kind === "claim" || kind === "question") && field("status", L("Status (optional)", "Estado (opcional)"),
+                    kind === "claim" ? L("open, supported or refuted", "open, supported o refuted") : L("open or answered", "open o answered"))}
+                  {kind === "evidence" && (
+                    <>
+                      {field("claim", L("Claim it is about", "Hipótesis a la que se refiere"), undefined, "c1")}
+                      {field("stance", L("Stance (optional)", "Postura (opcional)"), L("supports, refutes or neutral", "supports, refutes o neutral"))}
+                      {field("source", L("Source (optional)", "Fuente (opcional)"))}
+                    </>
+                  )}
+                  {kind === "dead_end" && field("why", L("Why it was dropped", "Por qué se descartó"))}
+                  {kind === "source" && (
+                    <>
+                      {field("url", "URL")}
+                      {field("path", L("or file in the project", "o fichero del proyecto"))}
+                    </>
+                  )}
+                </>
+              )}
             </>
           );
         })()}

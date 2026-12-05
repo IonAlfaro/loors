@@ -378,6 +378,7 @@ const NODE_DESCRIPTIONS_EN: Record<LoorsNodeKind, string> = {
   loop_guard: "Controls maximum loop iterations and injects feedback back into the agent.",
   for_each: "Iterates over a JSON array or lines, emitting {{item}} to 'each' and finishing via 'done'.",
   json_validator: "Extracts and validates strict JSON and required keys, routing to 'valid' or 'invalid'.",
+  research_state: "Writes to or reads from the run's shared research notebook: claims, evidence, dead ends and questions.",
   verifier: "Checks the agent's work independently (command, repeated run or citations) and catches cheating; routes to 'pass', 'fail' or 'cheat'.",
   data_transform: "Extracts a JSON value and selects or renames fields in an object or each element of an array.",
   create_excel: "Writes an array of JSON objects to an .xlsx workbook.",
@@ -501,6 +502,10 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
   json_validator: {
     en: "Set expected JSON type and comma-separated required keys. Wire 'valid' to continue and 'invalid' to a Loop Guard for automatic repair.",
     es: "Define el tipo JSON esperado y las claves obligatorias separadas por comas. Conecta 'valid' para seguir e 'invalid' a un Loop Guard para auto-reparación.",
+  },
+  research_state: {
+    en: "Choose 'record' to write an entry (give it a key so a repeated run updates it instead of duplicating it) or 'digest' to read a summary into {{custom_output}}. Every node can also read the notebook with {{research:digest}}, and agents can use the research_record and research_recall tools.",
+    es: "Elige 'record' para escribir una entrada (dale una clave para que repetir el run la actualice en vez de duplicarla) o 'digest' para leer un resumen en {{custom_output}}. Cualquier nodo puede leer el cuaderno con {{research:digest}}, y los agentes pueden usar las herramientas research_record y research_recall.",
   },
   verifier: {
     en: "Put a 'baseline' Verifier before the agent to protect files (tests, specs), and a 'check' Verifier after it. 'pass' continues; 'fail' means the work is not good enough; 'cheat' means a rule was broken (a protected file changed, a forbidden pattern appeared, a quote is not on the page). Wire 'fail' and 'cheat' to a Loop Guard to retry with the reasons in {{judge_reason}}.",
