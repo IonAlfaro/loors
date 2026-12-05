@@ -105,6 +105,24 @@ mod research_node_tests {
     }
 
     #[tokio::test]
+    async fn running_a_harness_again_continues_its_notebook_without_naming_a_campaign() {
+        let ws = tempfile::tempdir().unwrap();
+        let graph = |key: &str| WorkflowGraph {
+            name: "my harness".into(),
+            nodes: vec![
+                node("in", "task_input", json!({"workspace": ws.path(), "prompt": "x"})),
+                node("claim", "research_state", json!({"op": "record", "kind": "claim", "key": key, "text": "a claim"})),
+                node("done", "output", json!({"label": "ok"})),
+            ],
+            edges: vec![edge("in", "exec", "claim"), edge("claim", "exec", "done")],
+        };
+        run(graph("c1"), "first-run").await;
+        run(graph("c2"), "second-run").await;
+        let state = store(ws.path(), "my harness").state();
+        assert!(state.get(Kind::Claim, "c1").is_some() && state.get(Kind::Claim, "c2").is_some(), "{state:?}");
+    }
+
+    #[tokio::test]
     async fn parallel_branches_write_to_the_same_store() {
         let ws = tempfile::tempdir().unwrap();
         let graph = WorkflowGraph {

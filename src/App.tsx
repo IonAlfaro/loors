@@ -678,7 +678,6 @@ function LoorsStudioInner() {
   const importWorkflow = useGraphStore((s) => s.importWorkflow);
   const selectedBackend = useGraphStore((s) => s.selectedBackend);
   const runStatus = useGraphStore((s) => s.runStatus);
-  const activeRunId = useGraphStore((s) => s.activeRunId);
   const loadedModelName = useGraphStore((s) => s.loadedModelName);
   const loadedContextSize = useGraphStore((s) => s.loadedContextSize);
   const modelLoadProgress = useGraphStore((s) => s.modelLoadProgress);
@@ -1224,16 +1223,6 @@ function LoorsStudioInner() {
         total_iterations: 0,
         summary: "Backend Tauri no disponible en modo navegador.",
       });
-    }
-  };
-
-  // Continue the run that was stopped (or ran out of budget) from the node where it stopped.
-  const handleResume = async () => {
-    if (!activeRunId) return;
-    try {
-      await invoke<string>("resume_workflow", { runId: activeRunId, backend: selectedBackend, tabId: activeHarnessTabId });
-    } catch (err) {
-      setBanner(typeof err === "string" ? err : String(err));
     }
   };
 
@@ -1860,23 +1849,10 @@ function LoorsStudioInner() {
                   </span>
                 </button>
               ) : (
-                <>
-                  {activeRunId && (runStatus === "cancelled" || runStatus === "exhausted" || runStatus === "failed") && (
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      title={locale === "es" ? "Continuar la ejecución desde el nodo donde se detuvo" : "Continue the run from the node where it stopped"}
-                      onClick={() => void handleResume()}
-                    >
-                      <Play size={14} />
-                      <span>{locale === "es" ? "Reanudar" : "Resume"}</span>
-                    </button>
-                  )}
-                  <button type="button" className="btn-primary" onClick={() => handleRun()}>
-                    <Play size={14} />
-                    <span>{t("nav.run")}</span>
-                  </button>
-                </>
+                <button type="button" className="btn-primary" onClick={() => handleRun()}>
+                  <Play size={14} />
+                  <span>{t("nav.run")}</span>
+                </button>
               )}
             </div>
           </div>

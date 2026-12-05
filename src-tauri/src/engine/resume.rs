@@ -193,20 +193,6 @@ pub fn resume_run(
     sink: &ResumeSink,
     manual: bool,
 ) -> ResumeReport {
-    resume_run_in_tab(store, engine, backend, run_id, policy, sink, manual, None)
-}
-
-/// [`resume_run`] in a given engine tab, so that whoever owns that tab (a Studio tab) can stop it.
-pub fn resume_run_in_tab(
-    store: &RunStore,
-    engine: &EngineManager,
-    backend: RuntimeBackendKind,
-    run_id: &str,
-    policy: ResumePolicy,
-    sink: &ResumeSink,
-    manual: bool,
-    tab: Option<String>,
-) -> ResumeReport {
     let skipped = |reason: String| ResumeReport::Skipped { run_id: run_id.to_string(), reason };
     let plan = match plan(store, run_id, policy) {
         Ok(plan) => plan,
@@ -220,7 +206,7 @@ pub fn resume_run_in_tab(
         Ok(false) => return skipped("Another process already took this run.".into()),
         Err(err) => return skipped(err),
     }
-    let tab = tab.unwrap_or_else(|| format!("resume:{run_id}"));
+    let tab = format!("resume:{run_id}");
     let tab_for_events = tab.clone();
     let sink = sink.clone();
     let started = engine.resume_run_in_tab(
