@@ -1,7 +1,7 @@
 {
   "name": "loors",
   "private": true,
-  "version": "0.1.18",
+  "version": "0.1.23",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@lobehub/icons-static-svg": "1.107.0",
-    "@tauri-apps/api": "^2.2.0",
+    "@tauri-apps/api": "^2.13.0",
     "@xyflow/react": "^12.4.0",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
@@ -30,7 +30,7 @@
     "katex": "$katex"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.2.0",
+    "@tauri-apps/cli": "^2.13.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
