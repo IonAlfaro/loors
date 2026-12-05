@@ -42,8 +42,11 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
   const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState<RuntimeDownloadEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [versions, setVersions] = useState<{ backend: RuntimeBackendKind; version: string; binary_path: string; active: boolean }[]>([]);
+  const [switching, setSwitching] = useState(false);
 
   const refreshStatus = () => {
+    invoke<typeof versions>("list_runtime_versions").then(setVersions).catch(() => {});
     invoke<RuntimeStatusSnapshot>("get_runtime_status")
       .then((snap) => {
         setStatus(snap);
@@ -168,6 +171,28 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
     }
   };
 
+  const handleUseVersion = async (backend: RuntimeBackendKind, version: string) => {
+    setSwitching(true);
+    setError(null);
+    try {
+      await invoke("activate_runtime_version", { backend, version, locale });
+      refreshStatus();
+    } catch (err) {
+      setError(typeof err === "string" ? err : (locale === "es" ? "Error cambiando de versión" : "Error switching version"));
+    } finally {
+      setSwitching(false);
+    }
+  };
+
+  const handleDeleteVersion = async (backend: RuntimeBackendKind, version: string) => {
+    try {
+      await invoke("delete_runtime_version", { backend, version, locale });
+      refreshStatus();
+    } catch (err) {
+      setError(typeof err === "string" ? err : (locale === "es" ? "Error eliminando la versión" : "Error removing the version"));
+    }
+  };
+
   const handleUninstall = async (backend: RuntimeBackendKind) => {
     try {
       await invoke("uninstall_runtime", { backend, locale });
@@ -244,6 +269,27 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
                   onClick={() => void handleUninstall(runtime.backend)}>
                   <Trash2 size={14} />
                 </button>
+                {versions.filter((v) => v.backend === runtime.backend && !v.active).length > 0 && (
+                  <div className="runtime-previous" role="group" aria-label={L("Previous versions", "Versiones anteriores")}>
+                    <span className="runtime-previous-title">{L("Previous versions", "Versiones anteriores")}</span>
+                    {versions.filter((v) => v.backend === runtime.backend && !v.active).map((old) => (
+                      <div key={old.version} className="runtime-previous-row">
+                        <span className="runtime-version">{old.version}</span>
+                        <button type="button" className="btn-secondary" disabled={downloading || switching}
+                          title={L("Stops the loaded model; load it again afterwards.", "Detiene el modelo cargado; vuelve a cargarlo después.")}
+                          onClick={() => void handleUseVersion(old.backend, old.version)}>
+                          {L("Use this version", "Usar esta versión")}
+                        </button>
+                        <button type="button" className="icon-btn danger" disabled={downloading || switching}
+                          title={L("Delete this version", "Eliminar esta versión")}
+                          aria-label={`${L("Delete version", "Eliminar versión")} ${old.version}`}
+                          onClick={() => void handleDeleteVersion(old.backend, old.version)}>
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             ))}
           </div>
