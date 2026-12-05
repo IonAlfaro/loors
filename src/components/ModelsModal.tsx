@@ -522,7 +522,12 @@ export function ModelsModal({
       const meta = parseGgufMetadata(file.path, file.size_mb * 1024 * 1024, file.architecture, file.is_projector);
       if (meta.isMmproj) {
         const owner = Array.from(groups.values()).find((g) =>
-          g.items.some((item) => !item.meta.isMmproj && folderOf(item.file.path) === folderOf(file.path)));
+          g.items.some((item) => {
+            // The projector sits next to the model or in the folder above its quant subfolder.
+            const model = folderOf(item.file.path);
+            const projector = folderOf(file.path);
+            return !item.meta.isMmproj && (model === projector || model.startsWith(`${projector}/`));
+          }));
         if (owner) {
           owner.items.push({ file, meta });
           continue;
@@ -1422,8 +1427,11 @@ export function ModelsModal({
                     const caps = detectModelModalities(group.baseName, false);
                     const hasLocalMmproj = group.items.some(({ file }) => {
                       const parent = file.path.replace(/\\/g, "/").split("/").slice(0, -1).join("/");
-                      return localModels.some((model) => parseGgufMetadata(model.name, model.size_mb * 1024 * 1024, model.architecture, model.is_projector).isMmproj &&
-                        model.path.replace(/\\/g, "/").split("/").slice(0, -1).join("/") === parent);
+                      return localModels.some((model) => {
+                        if (!parseGgufMetadata(model.name, model.size_mb * 1024 * 1024, model.architecture, model.is_projector).isMmproj) return false;
+                        const projector = model.path.replace(/\\/g, "/").split("/").slice(0, -1).join("/");
+                        return parent === projector || parent.startsWith(`${projector}/`);
+                      });
                     });
                     return (
                       <li key={groupKey}>
