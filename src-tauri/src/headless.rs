@@ -1040,7 +1040,12 @@ pub async fn run_dry_run(workflow_ref: &str, prompt: Option<&str>, workspace: Op
     let seen = suite::observe(graph, &policy, std::time::Duration::from_secs(60)).await;
     println!("{}", suite::describe_calls(&seen.calls));
     println!("-- dry run: {} call(s) rehearsed, nothing was executed; ended: {}", seen.calls.len(), seen.summary);
-    0
+    match seen.outcome {
+        Some(RunOutcomeKind::Completed) => 0,
+        Some(RunOutcomeKind::Cancelled) => 130,
+        Some(RunOutcomeKind::Exhausted) => 2,
+        Some(RunOutcomeKind::Failed) | None => 1,
+    }
 }
 
 pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {

@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 /// Node kinds whose work reaches outside the run.
 pub const KINDS: &[&str] = &[
     "agent", "llm_judge", "llm_dispatcher", "shell", "custom", "git_checkpoint", "email", "notify", "database",
-    "http_request", "human_gate", "create_excel", "create_csv", "create_word", "create_pdf",
+    "http_request", "human_gate", "create_excel", "create_csv", "create_word", "create_pdf", "memory_file",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
