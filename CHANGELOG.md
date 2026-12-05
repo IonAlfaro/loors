@@ -18,6 +18,12 @@ Full documentation: the new [Loors Manual](docs/manual/README.md) (also built in
 - **Verifier node**: an independent check of the agent's work with three outcomes, `pass`, `fail` and `cheat`. It protects files (tests, specifications) with a baseline taken before the agent works, searches for forbidden patterns, runs a command (once, or several times that must agree) and confirms that cited quotes are really on their pages.
 - **Parallel attempts**: a `parallel_map` node runs N attempts of a set of steps side by side, each with its own variant and budget, and a `select` node chooses the best verified one, the first that passed, or merges them. Attempts that cheat are never selected.
 - **Research loop template**: a built-in harness that wires the verifier, parallel attempts, selection, stagnation pause and notebook report together.
+- **Elliptic-curve research template** (toy ECDLP) with its own independent checker, and a **Resume** button in Studio that continues a stopped, failed or budget-exhausted run from the node where it stopped (`resume_workflow`).
+- **Lean research example** under `docs/research/lean`, with a Mathlib lemma index builder.
+
+### Fixed
+- A parallel attempt that stops at a failing verifier keeps its verdict and score for `select`.
+- The Docker kernel uses the configured interpreter, else `python3` (images without a bare `python` failed to start).
 - **Eval**: `loors-cli eval` runs a harness for real several times per task and model and reports pass rate, pass@k, cost and time; a Research Notes node can turn the notebook into a report for Word or PDF.
 - **Stagnation detection**: `loop_guard` can stop a research loop whose verifier scores have stopped improving (`stagnationWindow`, `minImprovement`), leaving by a new `stalled` port that can be wired to a human gate.
 - **Knowledge ingest**: a `knowledge_ingest` node saves web pages as text with their address, date and hash, notes each as a source in the research notebook and refreshes the knowledge index, so what a research run read can be searched and traced.

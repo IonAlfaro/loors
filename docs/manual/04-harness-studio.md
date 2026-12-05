@@ -14,6 +14,10 @@ Built-in templates: **Fix a failing check** (Git project + verification command 
 
 **Research loop** wires the research pieces together: a baseline verifier protects the checks (`tests` by default), a Parallel Map runs three attempts at once (each agent reads and writes the shared notebook and works in its own `attempt-N/` folder), a verifier checks every attempt, and Select keeps the best verified one. If none passes, a Loop Guard starts another round with the notebook's dead ends in the prompt; when the scores stop improving it pauses at a Human Gate for you to decide; at the end a Research Notes node turns the notebook into a PDF report. Before running it, set the command of the *Check the result* verifier (a test command, or a script that prints `SCORE: n`) and the protected folder if yours is not `tests`.
 
+**Elliptic-curve research** is the same loop with its own checker, for the discrete logarithm on toy curves (14 to 24 bits): the template writes `ecc.py`, `check.py`, `runner.py` and `instances.json` into the project folder (needs Docker and the `python:3.12-slim` image), the agents write `attempt-N/solver.py`, and the checker runs each solver on every curve with a fresh random key, so nothing can be precomputed. Reference solvers (baby-step giant-step and Pollard rho) are in `docs/research/ecc/reference`.
+
+**Stopping and resuming.** *Stop* ends the run at once, losing the work of the node in progress; when it ends as stopped, failed or out of budget a **Resume** button appears next to *Run* and continues the same run from the node where it stopped, keeping its history and the notebook. Only nodes that are safe to repeat are resumed; the research templates mark their attempts node as safe. You can close and reopen Studio in between: the run history keeps the checkpoint.
+
 The right panel shows a **setup checklist** (project folder, task, model). **Run** tells you how many items are missing.
 
 ## Building on the canvas

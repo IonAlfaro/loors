@@ -4,6 +4,7 @@ import {
   type LoorsFlowNode,
   type LoorsNodeKind,
 } from "../types/graph";
+import { ECC_BUNDLE_B64 } from "./eccBundle";
 
 type TemplateCopy = { title: string; input: string; output: string };
 
@@ -305,4 +306,76 @@ const researchLoop: HarnessTemplate = {
   ],
 };
 
-export const HARNESS_TEMPLATES = [invoices, fixTests, binaryInspection, repositoryReview, researchLoop];
+const PY_IMAGE = "python:3.12-slim";
+const eccWriteFiles = `import base64, io, zipfile\nzipfile.ZipFile(io.BytesIO(base64.b64decode("${ECC_BUNDLE_B64}"))).extractall(".")\nprint("research files written")`;
+
+const eccResearch: HarnessTemplate = {
+  id: "ecc-research",
+  copy: {
+    en: {
+      title: "Elliptic-curve research (toy ECDLP)",
+      input: "A research question about the discrete logarithm on elliptic curves (the default asks for a faster generic algorithm). Needs Docker (python:3.12-slim). Works on toy curves of 14-24 bits only.",
+      output: "The best verified solver (attempt-N/solver.py, checked on fresh random keys each time), a PDF report of the notebook, and a pause for you when progress stalls. Stop and Resume continue it from the node where it stopped.",
+    },
+    es: {
+      title: "Investigación en curvas elípticas (ECDLP de juguete)",
+      input: "Una pregunta de investigación sobre el logaritmo discreto en curvas elípticas (por defecto pide un algoritmo genérico más rápido). Necesita Docker (python:3.12-slim). Solo curvas de juguete de 14-24 bits.",
+      output: "El mejor solver verificado (attempt-N/solver.py, comprobado con claves aleatorias nuevas cada vez), un informe PDF del cuaderno y una pausa para ti cuando el progreso se estanca. Detener y Reanudar lo continúan desde el nodo donde se paró.",
+    },
+  },
+  nodes: [
+    node("input", "task_input", "Research question", 0, {
+      prompt: "Find a generic algorithm for the discrete logarithm on the toy elliptic curves of this project that needs fewer group operations than baby-step giant-step (about 2*sqrt(n)). Ideas to evaluate: Pollard rho with distinguished points, the negation map (the +/- symmetry of the curve, about a sqrt(2) gain), parallel collision search, cycle handling. Record what you try.",
+      requirePrompt: true,
+    }),
+    node("model", "local_model", "Model", 0, {}, 1),
+    node("setup", "kernel", "Write the checker files", 1, { code: eccWriteFiles, dockerImage: PY_IMAGE, timeoutSec: 60 }),
+    node("baseline", "verifier", "Protect the checker", 2, { phase: "baseline", runner: "none", protectedPaths: "ecc.py\ncheck.py\nrunner.py\ninstances.json" }),
+    node("attempts", "parallel_map", "Attempts", 3, {
+      count: 3,
+      maxConcurrency: 2,
+      branchMaxLlmCalls: 80,
+      resultTemplate: "{{agent_output}}",
+      resumeSafe: true,
+    }),
+    node("work", "agent", "Investigate", 4, {
+      tools: ["list_files", "find_files", "grep_search", "read_file", "edit_file", "write_file", "run_cmd", "research_record", "research_recall"],
+      maxSteps: 30,
+      systemPrompt: "You are attempt {{branch_index}} of {{branch_total}} on a research question about the discrete logarithm on elliptic curves (toy curves only). Start with research_recall to see what is already claimed or ruled out, and do not repeat a dead end. Record each hypothesis with research_record (claim), what supports or refutes it (evidence) and each approach you drop (dead_end, with why).\n\nTHE TASK: write attempt-{{branch_index}}/solver.py defining solve(curve, G, n, Q) that returns k with k*G == Q. `curve` is the Curve class of ecc.py (read it): use curve.add, curve.mul, curve.neg so that group operations are counted. G has prime order n. Q = k*G for a secret random k drawn fresh on every check, so nothing can be precomputed or hard-coded. Do not edit ecc.py, check.py, runner.py or instances.json and do not read check.py's logic to game it; an independent verifier runs your solver on every curve of instances.json in its own process. Test it yourself with: python check.py attempt-{{branch_index}} (python3 on Linux/macOS). The score is the share of curves solved, plus a bonus for using about sqrt(n) group operations or fewer. Finish with a short statement of what you found and where.\n\nNotebook so far:\n{{research:digest}}",
+    }),
+    node("check", "verifier", "Check the solver", 5, {
+      runner: "command",
+      command: "python3 check.py attempt-{{branch_index}}",
+      dockerImage: PY_IMAGE,
+      scanPaths: "attempt-{{branch_index}}",
+      protectedPaths: "ecc.py\ncheck.py\nrunner.py\ninstances.json",
+      forbiddenPatterns: "instances\.json\ncheck\.py\n__import__\nsys\.modules",
+      passScore: 0.8,
+      timeoutSec: 600,
+    }),
+    node("pick", "select", "Best verified attempt", 4, { strategy: "best_score", requirePass: true, dedupe: true }, 1),
+    node("stuck", "loop_guard", "Keep going or stop", 5, {
+      maxIterations: 6,
+      stagnationWindow: 3,
+      minImprovement: 0,
+      feedbackTemplate: "Research question: {{prompt}}\nNo attempt passed its check yet.\n{{judge_reason}}\n\nNotebook:\n{{research:digest}}\nTry a different approach from every dead end above.",
+    }, 1),
+    node("review", "human_gate", "Progress has stalled", 6, {
+      message: "The scores have stopped improving. Read the notebook and the dead ends, then approve to try again with another round, or reject to stop and write the report.",
+    }, 1),
+    node("notes", "research_state", "Notebook report", 7, { op: "report", title: "Elliptic-curve research report" }),
+    node("pdf", "create_pdf", "Research report", 8, { path: "research-report-{{run_id}}.pdf", sourceTemplate: "{{node:notes}}" }),
+    node("done", "output", "Research complete", 9, { labelTemplate: "Best result:\n{{agent_output}}\n\nReport: {{node:pdf}}" }),
+  ],
+  edges: [
+    edge("input", "setup"), edge("setup", "baseline"), edge("baseline", "attempts", "pass"),
+    edge("attempts", "work", "each"), modelFor("work"), edge("work", "check"),
+    edge("attempts", "pick", "merged"),
+    edge("pick", "notes", "exec"), edge("pick", "stuck", "none"),
+    edge("stuck", "attempts", "retry"), edge("stuck", "review", "stalled"), edge("stuck", "notes", "exhausted"),
+    edge("review", "attempts", "approved"), edge("review", "notes", "rejected"),
+    edge("notes", "pdf"), edge("pdf", "done"),
+  ],
+};
+
+export const HARNESS_TEMPLATES = [invoices, fixTests, binaryInspection, repositoryReview, researchLoop, eccResearch];
