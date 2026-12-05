@@ -31,50 +31,12 @@ fn name(definition: &Value) -> &str {
     definition["function"]["name"].as_str().unwrap_or_default()
 }
 
-// Validate the common JSON Schema constraints used by built-in and MCP tools.
-fn validate_schema(value: &Value, schema: &Value, depth: usize) -> Result<(), String> {
-    if depth > 32 { return Err("Tool schema nesting exceeds limit".into()); }
-    if schema == &Value::Bool(false) { return Err("Tool schema rejects argument".into()); }
-    if let Some(kind) = schema.get("type").and_then(Value::as_str) {
-        let valid = match kind {
-            "object" => value.is_object(),
-            "array" => value.is_array(),
-            "string" => value.is_string(),
-            "boolean" => value.is_boolean(),
-            "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
-            "number" => value.is_number(),
-            "null" => value.is_null(),
-            _ => true,
-        };
-        if !valid { return Err("Tool argument has incorrect type".into()); }
-    }
-    if let Some(choices) = schema.get("enum").and_then(Value::as_array) {
-        if !choices.contains(value) { return Err("Tool argument is outside allowed values".into()); }
-    }
-    if let Some(map) = value.as_object() {
-        if let Some(required) = schema.get("required").and_then(Value::as_array) {
-            for key in required.iter().filter_map(Value::as_str) {
-                if !map.contains_key(key) { return Err(format!("Missing required tool argument: {key}")); }
-            }
-        }
-        for (key, child) in map {
-            if let Some(property) = schema.get("properties").and_then(|p| p.get(key)) {
-                validate_schema(child, property, depth + 1)?;
-            } else if let Some(extra) = schema.get("additionalProperties") {
-                validate_schema(child, extra, depth + 1)?;
-            }
-        }
-    }
-    if let Some(items) = value.as_array() {
-        if schema.get("minItems").and_then(Value::as_u64).is_some_and(|n| (items.len() as u64) < n)
-            || schema.get("maxItems").and_then(Value::as_u64).is_some_and(|n| (items.len() as u64) > n) {
-            return Err("Tool array length outside allowed range".into());
-        }
-        if let Some(item_schema) = schema.get("items") {
-            for item in items { validate_schema(item, item_schema, depth + 1)?; }
-        }
-    }
-    Ok(())
+// Keep tool arguments and structured model output on the same JSON Schema subset.
+fn validate_schema(value: &Value, schema: &Value, _depth: usize) -> Result<(), String> {
+    crate::schema_check::validate(schema, value)
+        .into_iter()
+        .next()
+        .map_or(Ok(()), Err)
 }
 
 pub(super) struct ToolCatalog {
@@ -132,10 +94,16 @@ impl ToolCatalog {
     // The catalog was already filtered by work mode and isolation policy.
     pub(super) fn reveal_rejected_tool(&mut self, advertised: &[Value], tool: &str) -> bool {
         if advertised.iter().any(|definition| name(definition) == tool)
-            || !self.definitions.iter().any(|definition| name(definition) == tool) {
+            || !self
+                .definitions
+                .iter()
+                .any(|definition| name(definition) == tool)
+        {
             return false;
         }
-        self.visible.as_mut().is_some_and(|visible| visible.insert(tool.to_owned()))
+        self.visible
+            .as_mut()
+            .is_some_and(|visible| visible.insert(tool.to_owned()))
     }
 
     // Resolve against the tools advertised for this request, even within a batch of calls.
@@ -148,14 +116,23 @@ impl ToolCatalog {
         if !args.is_object() {
             return Some(Err("Tool arguments must be a JSON object.".into()));
         }
-        if let Some(definition) = advertised.iter().find(|definition| name(definition) == tool) {
+        if let Some(definition) = advertised
+            .iter()
+            .find(|definition| name(definition) == tool)
+        {
             if let Some(schema) = definition["function"].get("parameters") {
-                if let Err(error) = validate_schema(args, schema, 0) { return Some(Err(error)); }
+                if let Err(error) = validate_schema(args, schema, 0) {
+                    return Some(Err(error));
+                }
             }
         }
         let Some(visible) = self.visible.as_mut() else {
             return if advertised.iter().any(|definition| name(definition) == tool)
-                && self.definitions.iter().any(|definition| name(definition) == tool) {
+                && self
+                    .definitions
+                    .iter()
+                    .any(|definition| name(definition) == tool)
+            {
                 None
             } else {
                 Some(Err("Tool unavailable in this session.".into()))
@@ -212,6 +189,18 @@ mod tests {
         assert!(validate_schema(&json!({"path":"a","extra":true}), &schema, 0).is_err());
     }
 
+    #[test]
+    fn tool_arguments_use_the_shared_schema_subset() {
+        let schema = json!({
+            "type": "object",
+            "properties": {"count": {"type": ["integer", "null"]}},
+            "additionalProperties": {"type": "string"}
+        });
+        assert!(validate_schema(&json!({"count": 1.0, "label": "ok"}), &schema, 0).is_ok());
+        assert!(validate_schema(&json!({"label": 1}), &schema, 0).is_err());
+        assert!(validate_schema(&json!({"count": false}), &schema, 0).is_err());
+    }
+
     fn catalog(adaptive: bool) -> ToolCatalog {
         ToolCatalog::new(
             ["read_file", "edit_file", "browser_action", "mcp__example"]
@@ -240,7 +229,9 @@ mod tests {
             Some(Err(_))
         ));
         let second = catalog.request_tools();
-        assert!(catalog.route(&second, "browser_action", &json!({})).is_none());
+        assert!(catalog
+            .route(&second, "browser_action", &json!({}))
+            .is_none());
         assert!(!second
             .iter()
             .any(|definition| name(definition) == "mcp__example"));
@@ -281,9 +272,13 @@ mod tests {
         assert!(!catalog.reveal_rejected_tool(&first, "read_file"));
         assert!(catalog.reveal_rejected_tool(&first, "mcp__example"));
         assert!(!catalog.reveal_rejected_tool(&first, "mcp__example"));
-        assert!(!first.iter().any(|definition| name(definition) == "mcp__example"));
+        assert!(!first
+            .iter()
+            .any(|definition| name(definition) == "mcp__example"));
         let second = catalog.request_tools();
-        assert!(second.iter().any(|definition| name(definition) == "mcp__example"));
+        assert!(second
+            .iter()
+            .any(|definition| name(definition) == "mcp__example"));
         assert!(catalog.route(&second, "mcp__example", &json!({})).is_none());
     }
 
@@ -308,18 +303,31 @@ mod tests {
         let mut catalog = catalog(false);
         let tools = catalog.request_tools();
         assert_eq!(tools.len(), 4);
-        assert!(catalog.route(&tools, "browser_action", &json!({})).is_none());
-        assert!(matches!(catalog.route(&tools, "unknown", &json!({})), Some(Err(_))));
-        assert!(matches!(catalog.route(&tools, "browser_action", &Value::Null), Some(Err(_))));
-        assert!(matches!(catalog.route(&[], "browser_action", &json!({})), Some(Err(_))));
+        assert!(catalog
+            .route(&tools, "browser_action", &json!({}))
+            .is_none());
+        assert!(matches!(
+            catalog.route(&tools, "unknown", &json!({})),
+            Some(Err(_))
+        ));
+        assert!(matches!(
+            catalog.route(&tools, "browser_action", &Value::Null),
+            Some(Err(_))
+        ));
+        assert!(matches!(
+            catalog.route(&[], "browser_action", &json!({})),
+            Some(Err(_))
+        ));
     }
 
     #[test]
     fn requested_initial_tools_must_exist_in_the_filtered_catalog() {
         let definitions = catalog(false).request_tools();
-        let tools =
-            ToolCatalog::new(definitions, true, &["browser_action", "not_available"]).request_tools();
-        assert!(tools.iter().any(|definition| name(definition) == "browser_action"));
+        let tools = ToolCatalog::new(definitions, true, &["browser_action", "not_available"])
+            .request_tools();
+        assert!(tools
+            .iter()
+            .any(|definition| name(definition) == "browser_action"));
         assert!(!tools
             .iter()
             .any(|definition| name(definition) == "not_available"));

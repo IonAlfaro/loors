@@ -232,6 +232,7 @@ interface GraphStoreState {
   downloadsDockOpen: boolean;
   swarmAgents: Record<string, SwarmAgentLiveStatus>;
   swarmMessages: SwarmBoardLiveMessage[];
+  swarmByTab: Record<string, { agents: Record<string, SwarmAgentLiveStatus>; messages: SwarmBoardLiveMessage[] }>;
   logs: RunLogEntry[];
   consoleOpen: boolean;
   pendingGate: HumanGatePrompt | null;
@@ -665,6 +666,7 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
   downloadsDockOpen: false,
   swarmAgents: {},
   swarmMessages: [],
+  swarmByTab: {},
   logs: [],
   consoleOpen: false,
   pendingGate: null,
@@ -813,6 +815,8 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
       activeActivity: target.activeActivity,
       logs: target.logs,
       pendingGate: target.pendingGate,
+      swarmAgents: s.swarmByTab[target.id]?.agents ?? {},
+      swarmMessages: s.swarmByTab[target.id]?.messages ?? [],
     });
   },
 
@@ -833,13 +837,15 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
     graphHistories.delete(tabId);
     const remaining = syncedTabs.filter((t) => t.id !== tabId);
     const cloudReviewByTab = withoutKey(s.cloudReviewByTab, tabId);
+    const swarmByTab = withoutKey(s.swarmByTab, tabId);
     if (tabId !== s.activeHarnessTabId) {
-      set({ harnessTabs: remaining, cloudReviewByTab });
+      set({ harnessTabs: remaining, cloudReviewByTab, swarmByTab });
       return;
     }
     const next = remaining[Math.max(0, idx - 1)] ?? remaining[0];
     set({
       cloudReviewByTab,
+      swarmByTab,
       harnessTabs: remaining,
       activeHarnessTabId: next.id,
       savedLibraryName: next.savedLibraryName,
@@ -857,6 +863,8 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
       activeActivity: next.activeActivity,
       logs: next.logs,
       pendingGate: next.pendingGate,
+      swarmAgents: swarmByTab[next.id]?.agents ?? {},
+      swarmMessages: swarmByTab[next.id]?.messages ?? [],
     });
   },
   customNodes: [],
@@ -1260,7 +1268,10 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
   setSelectedNodeId: (selectedNodeId) => set({ selectedNodeId }),
   setSelectedBackend: (selectedBackend) => set({ selectedBackend }),
   setConsoleOpen: (consoleOpen) => set({ consoleOpen }),
-  clearLogs: () => set({ logs: [], runSummary: null, swarmAgents: {}, swarmMessages: [] }),
+  clearLogs: () => set((s) => ({
+    logs: [], runSummary: null, swarmAgents: {}, swarmMessages: [],
+    swarmByTab: { ...s.swarmByTab, [s.activeHarnessTabId]: { agents: {}, messages: [] } },
+  })),
   clearPendingGate: () => set({ pendingGate: null }),
 
   newWorkflow: () => {
@@ -1462,10 +1473,26 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
 
     if (event.type === "swarm_agent_status") {
       const targetTabId = event.tabId || get().activeHarnessTabId;
-      if (targetTabId !== get().activeHarnessTabId) return;
       const k = `${event.node_id}::${event.agent_id}`;
       set((st) => ({
-        swarmAgents: {
+        swarmByTab: {
+          ...st.swarmByTab,
+          [targetTabId]: {
+            agents: {
+              ...(st.swarmByTab[targetTabId]?.agents ?? (targetTabId === st.activeHarnessTabId ? st.swarmAgents : {})),
+              [k]: {
+                nodeId: event.node_id,
+                agentId: event.agent_id,
+                agentName: event.agent_name,
+                role: event.role,
+                status: event.status,
+                summary: event.summary,
+              },
+            },
+            messages: st.swarmByTab[targetTabId]?.messages ?? (targetTabId === st.activeHarnessTabId ? st.swarmMessages : []),
+          },
+        },
+        ...(targetTabId === st.activeHarnessTabId ? { swarmAgents: {
           ...st.swarmAgents,
           [k]: {
             nodeId: event.node_id,
@@ -1475,27 +1502,31 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
             status: event.status,
             summary: event.summary,
           },
-        },
+        } } : {}),
       }));
       return;
     }
 
     if (event.type === "swarm_board_message") {
       const targetTabId = event.tabId || get().activeHarnessTabId;
-      if (targetTabId !== get().activeHarnessTabId) return;
+      const message: SwarmBoardLiveMessage = {
+        id: `${event.run_id}-${event.node_id}-${event.seq}`,
+        nodeId: event.node_id,
+        seq: event.seq,
+        from: event.from,
+        mentions: event.mentions,
+        content: event.content,
+        timestamp: event.timestamp,
+      };
       set((st) => ({
-        swarmMessages: [
-          ...st.swarmMessages.slice(-300),
-          {
-            id: `${event.run_id}-${event.node_id}-${event.seq}`,
-            nodeId: event.node_id,
-            seq: event.seq,
-            from: event.from,
-            mentions: event.mentions,
-            content: event.content,
-            timestamp: event.timestamp,
+        swarmByTab: {
+          ...st.swarmByTab,
+          [targetTabId]: {
+            agents: st.swarmByTab[targetTabId]?.agents ?? (targetTabId === st.activeHarnessTabId ? st.swarmAgents : {}),
+            messages: [...(st.swarmByTab[targetTabId]?.messages ?? (targetTabId === st.activeHarnessTabId ? st.swarmMessages : [])).slice(-299), message],
           },
-        ],
+        },
+        ...(targetTabId === st.activeHarnessTabId ? { swarmMessages: [...st.swarmMessages.slice(-299), message] } : {}),
       }));
       return;
     }
@@ -1506,7 +1537,10 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
     if (targetTabId === s.activeHarnessTabId) {
       const updated = applyEventToTabState(snapshotActiveTab(s), event);
       set({
-        ...(event.type === "run_started" ? { swarmAgents: {}, swarmMessages: [] } : {}),
+        ...(event.type === "run_started" ? {
+          swarmAgents: {}, swarmMessages: [],
+          swarmByTab: { ...s.swarmByTab, [targetTabId]: { agents: {}, messages: [] } },
+        } : {}),
         runStatus: updated.runStatus,
         activeRunId: updated.activeRunId,
         nodeResults: updated.nodeResults,
@@ -1525,6 +1559,9 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
         harnessTabs: s.harnessTabs.map((t) =>
           t.id === targetTabId ? applyEventToTabState(t, event) : t
         ),
+        ...(event.type === "run_started" ? {
+          swarmByTab: { ...s.swarmByTab, [targetTabId]: { agents: {}, messages: [] } },
+        } : {}),
       });
     }
   },
@@ -1911,30 +1948,40 @@ export const useGraphStore = create<GraphStoreState>((set, get) => ({
 // Persist open Harness tabs to localStorage (debounced) so restarting Loors restores all open tabs
 if (typeof window !== "undefined") {
   let persistTimer: number | null = null;
+  let persistMaxTimer: number | null = null;
+  let latestPersistState = useGraphStore.getState();
+  const flushPersistedState = () => {
+    if (persistTimer !== null) window.clearTimeout(persistTimer);
+    if (persistMaxTimer !== null) window.clearTimeout(persistMaxTimer);
+    persistTimer = null;
+    persistMaxTimer = null;
+    const state = latestPersistState;
+    try {
+      const activeSnap = snapshotActiveTab(state);
+      const allTabs: PersistedHarnessTab[] = state.harnessTabs.map((t) => {
+        const src = t.id === state.activeHarnessTabId ? activeSnap : t;
+        return {
+          id: src.id,
+          workflowName: src.workflowName,
+          savedLibraryName: src.savedLibraryName,
+          dirty: src.dirty,
+          nodes: src.nodes,
+          edges: src.edges,
+        };
+      });
+      window.localStorage.setItem(
+        TABS_STORAGE_KEY,
+        JSON.stringify({ activeId: state.activeHarnessTabId, tabs: allTabs })
+      );
+      window.localStorage.setItem(CLOUD_REVIEW_STORAGE_KEY, JSON.stringify(state.cloudReviewByTab));
+    } catch {
+      // Storage can be full or unavailable. The library save remains authoritative.
+    }
+  };
   useGraphStore.subscribe((state) => {
+    latestPersistState = state;
     if (persistTimer) window.clearTimeout(persistTimer);
-    persistTimer = window.setTimeout(() => {
-      try {
-        const activeSnap = snapshotActiveTab(state);
-        const allTabs: PersistedHarnessTab[] = state.harnessTabs.map((t) => {
-          const src = t.id === state.activeHarnessTabId ? activeSnap : t;
-          return {
-            id: src.id,
-            workflowName: src.workflowName,
-            savedLibraryName: src.savedLibraryName,
-            dirty: src.dirty,
-            nodes: src.nodes,
-            edges: src.edges,
-          };
-        });
-        window.localStorage.setItem(
-          TABS_STORAGE_KEY,
-          JSON.stringify({ activeId: state.activeHarnessTabId, tabs: allTabs })
-        );
-        window.localStorage.setItem(CLOUD_REVIEW_STORAGE_KEY, JSON.stringify(state.cloudReviewByTab));
-      } catch {
-        // ignore quota errors
-      }
-    }, 400);
+    persistTimer = window.setTimeout(flushPersistedState, 400);
+    if (persistMaxTimer === null) persistMaxTimer = window.setTimeout(flushPersistedState, 2000);
   });
 }

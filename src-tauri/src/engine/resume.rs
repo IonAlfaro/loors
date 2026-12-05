@@ -277,10 +277,10 @@ mod tests {
 
     #[test]
     fn reads_and_model_calls_are_safe_to_repeat_and_effects_are_not() {
-        for kind in ["task_input", "condition", "llm_judge", "agent", "output", "for_each", "knowledge_rag", "human_gate", "create_pdf", "read_document"] {
+        for kind in ["task_input", "condition", "llm_judge", "output", "for_each", "knowledge_rag", "human_gate", "create_pdf", "read_document"] {
             assert!(is_safe(kind, json!({})), "{kind}");
         }
-        for kind in ["email", "notify", "shell", "subgraph", "swarm", "parallel_fanout", "custom", "something_new"] {
+        for kind in ["agent", "email", "notify", "shell", "subgraph", "swarm", "parallel_fanout", "custom", "something_new"] {
             assert!(!is_safe(kind, json!({})), "{kind}");
         }
     }

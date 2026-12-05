@@ -36,9 +36,6 @@ jobs:
             git fetch origin --tags
             if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
               test "$(git rev-list -n 1 "$tag")" = "$GITHUB_SHA" || { echo "Delete the outdated tag $tag before running manually"; exit 1; }
-            else
-              git tag "$tag" "$GITHUB_SHA"
-              git push origin "refs/tags/$tag"
             fi
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -48,12 +45,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          checks=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs" --jq '[.check_runs[] | select(.name == "CI") | .conclusion] | length')
-          test "$checks" -gt 0 || { echo "No completed CI check found for $GITHUB_SHA"; exit 1; }
-          gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs" --jq '[.check_runs[] | select(.name == "CI") | .conclusion] | all(. == "success")' | grep -qx true || {
-            echo "CI has not passed on the commit being released"
-            exit 1
-          }
+          for attempt in $(seq 1 40); do
+            run=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --json status,conclusion,databaseId --limit 20 --jq '.[0] // empty')
+            if [ -n "$run" ]; then
+              status=$(jq -r '.status' <<<"$run")
+              conclusion=$(jq -r '.conclusion // ""' <<<"$run")
+              if [ "$status" = completed ]; then
+                test "$conclusion" = success || { echo "CI concluded '$conclusion' for $GITHUB_SHA"; exit 1; }
+                exit 0
+              fi
+              echo "CI for $GITHUB_SHA is $status (attempt $attempt/40)"
+            else
+              echo "Waiting for CI to start on $GITHUB_SHA (attempt $attempt/40)"
+            fi
+            sleep 15
+          done
+          echo "No successful CI run completed for $GITHUB_SHA within 10 minutes"
+          exit 1
 
       # Installers embed LOORS_UPDATE_PUBKEY and refuse unsigned updates, so a
       # release without the matching signing key would strand every user.
@@ -71,6 +79,18 @@ jobs:
           derived=$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | base64)
           rm -f "$key"
           test "$derived" = "$UPDATE_PUBKEY" || { echo "LOORS_UPDATE_SIGNING_KEY does not match LOORS_UPDATE_PUBKEY"; exit 1; }
+
+      - name: Create tag after all release gates
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            git tag "$TAG" "$GITHUB_SHA"
+            git push origin "refs/tags/$TAG"
+          fi
 
   publish-unix:
     needs: validate-tag
