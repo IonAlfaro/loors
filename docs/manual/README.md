@@ -5,7 +5,7 @@ Loors is a local-first platform for AI agents and repeatable workflows ("harness
 | You are… | Start with |
 | :--- | :--- |
 | **A user or builder** who designs harnesses | [Getting started](02-getting-started.md), [Harness Studio](04-harness-studio.md), [Node reference](05-node-reference.md) |
-| **An administrator** who deploys and secures a server | [Getting started](02-getting-started.md), [Configuration reference](13-configuration-reference.md), [Security and privacy](12-security-and-privacy.md), [Headless and enterprise guide](../headless-enterprise.md) |
+| **An administrator** who deploys and secures a server | [Getting started](02-getting-started.md), [Configuration reference](13-configuration-reference.md), [Security and privacy](12-security-and-privacy.md), [Headless and enterprise guide](16-headless-deployment.md) |
 | **An operator** who launches work and approves requests | [Operators and the Inbox](09-operators.md), [Human gates](08-human-gates.md) |
 
 ## Chapters
@@ -27,8 +27,8 @@ Loors is a local-first platform for AI agents and repeatable workflows ("harness
 | 13 | [Configuration reference](13-configuration-reference.md) | Every file, folder and environment variable |
 | 14 | [Troubleshooting](14-troubleshooting.md) | Symptoms, causes and fixes |
 | 15 | [Feature map](15-feature-map.md) | Every capability: where to find it, how to enable it, known limits |
-
-The [Headless and enterprise guide](../headless-enterprise.md) is the long-form operations reference that several chapters link into; the chapters here summarise it and tell you which section to read for detail.
+| 16 | [Headless and enterprise deployment](16-headless-deployment.md) | CLI commands, access control, monitoring and container deployment |
+| 17 | [Release signing](17-release-signing.md) | Maintainer setup, signed installers and verification |
 
 ## Conventions
 

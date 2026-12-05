@@ -39,7 +39,7 @@ Everyday commands:
 | `loors-cli test <suite>` / `dry-run <file>` | Test without real effects ([chapter 11](11-testing-and-operations.md)) |
 | `loors-cli status` / `workflows` / `models` | Inspect the installation |
 
-Exit codes: `0` completed, `1` failed or invalid or blocked by a gate policy, `2` a budget or Loop Guard was exhausted, `130` interrupted. `--data-dir <dir>` isolates all state. Full detail: [Headless guide, Commands](../headless-enterprise.md#commands).
+Exit codes: `0` completed, `1` failed or invalid or blocked by a gate policy, `2` a budget or Loop Guard was exhausted, `130` interrupted. `--data-dir <dir>` isolates all state. Full detail: [Headless guide, Commands](16-headless-deployment.md#commands).
 
 ## A shared server
 
@@ -71,7 +71,7 @@ docker compose up -d --build loors-server
 docker compose --profile daemon up -d --build   # also run ./workflows/*.loors.json
 ```
 
-The image is non-root, keeps state in the `/data` volume, includes `poppler-utils` for PDF pages and a `/api/health` healthcheck. Shell nodes in `linux-standard` mode need unprivileged user namespaces; see the [deployment preflight](../headless-enterprise.md#container-deployment-docker--compose).
+The image is non-root, keeps state in the `/data` volume, includes `poppler-utils` for PDF pages and a `/api/health` healthcheck. Shell nodes in `linux-standard` mode need unprivileged user namespaces; see the [deployment preflight](16-headless-deployment.md#container-deployment-docker--compose).
 
 ## Build the desktop app from source
 

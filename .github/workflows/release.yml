@@ -51,8 +51,8 @@ jobs:
           UPDATE_SIGNING_KEY: ${{ secrets.LOORS_UPDATE_SIGNING_KEY }}
         shell: bash
         run: |
-          test -n "$UPDATE_PUBKEY" || { echo "Set the repository variable LOORS_UPDATE_PUBKEY (see docs/release-signing.md)"; exit 1; }
-          test -n "$UPDATE_SIGNING_KEY" || { echo "Set the repository secret LOORS_UPDATE_SIGNING_KEY (see docs/release-signing.md)"; exit 1; }
+          test -n "$UPDATE_PUBKEY" || { echo "Set the repository variable LOORS_UPDATE_PUBKEY (see docs/manual/17-release-signing.md)"; exit 1; }
+          test -n "$UPDATE_SIGNING_KEY" || { echo "Set the repository secret LOORS_UPDATE_SIGNING_KEY (see docs/manual/17-release-signing.md)"; exit 1; }
           umask 077
           key=$(mktemp)
           printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
