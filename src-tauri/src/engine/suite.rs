@@ -145,6 +145,7 @@ pub struct Observed {
     pub visited: BTreeSet<String>,
     /// Last preview a node produced, by node id.
     pub outputs: HashMap<String, String>,
+    pub truncated_outputs: BTreeSet<String>,
     pub calls: Vec<Call>,
 }
 
@@ -197,6 +198,7 @@ pub fn check(expect: &Expect, observed: &Observed, graph: &WorkflowGraph) -> Vec
     for (name, check) in &expect.nodes {
         match id_of(name) {
             None => out.push(format!("nodes: there is no node called '{name}'")),
+            Some(id) if observed.truncated_outputs.contains(&id) => out.push(format!("node '{name}': output was truncated, so its text expectation cannot be verified")),
             Some(id) => out.extend(check.problems(&format!("node '{name}'"), observed.outputs.get(&id).map_or("", String::as_str))),
         }
     }
@@ -227,9 +229,14 @@ pub async fn observe(graph: WorkflowGraph, policy: &Arc<EffectPolicy>, timeout: 
             EngineEvent::NodeStatus { node_id, status: NodeStatusKind::Running, .. } => {
                 seen.visited.insert(node_id);
             }
-            EngineEvent::NodeResult { node_id, value_preview: Some(preview), .. } => {
+            EngineEvent::NodeResult { node_id, value_preview: Some(preview), value_truncated, .. } => {
                 seen.visited.insert(node_id.clone());
-                seen.outputs.insert(node_id, preview);
+                seen.outputs.insert(node_id.clone(), preview);
+                if value_truncated { seen.truncated_outputs.insert(node_id); }
+            }
+            EngineEvent::NodeResult { node_id, value_truncated: true, .. } => {
+                seen.visited.insert(node_id.clone());
+                seen.truncated_outputs.insert(node_id);
             }
             EngineEvent::NodeResult { node_id, .. } => {
                 seen.visited.insert(node_id);
@@ -460,6 +467,19 @@ mod tests {
         assert!(xml.contains(r#"tests="2" failures="1" time="1.520""#) && xml.contains("S &amp; &lt;T&gt;"), "{xml}");
         assert!(xml.contains(r#"<testcase name="ok" classname="S &amp; &lt;T&gt;" time="1.500"/>"#));
         assert!(xml.contains("bad &quot;one&quot;") && xml.contains("outcome: x &lt; y\nsecond"));
+    }
+
+    #[test]
+    fn text_expectations_fail_when_node_output_was_truncated() {
+        let graph = graph();
+        let mut observed = Observed::default();
+        observed.outcome = Some(RunOutcomeKind::Completed);
+        observed.truncated_outputs.insert("extract".into());
+        observed.outputs.insert("extract".into(), "prefix".into());
+        let expect: Expect = serde_json::from_value(json!({"nodes":{"Extract":{"notContains":"secret"}}})).unwrap();
+        let failures = check(&expect, &observed, &graph);
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].contains("output was truncated"));
     }
 
     #[tokio::test]

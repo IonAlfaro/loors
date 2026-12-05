@@ -88,8 +88,8 @@ pub fn repeat_safety(node: &GraphNode) -> RepeatSafety {
         "create_excel" | "create_csv" | "create_word" | "create_pdf" => RepeatSafety::Repeatable,
         // Waiting again for the same decision; the people notified may get the message twice.
         "human_gate" => RepeatSafety::Repeatable,
-        // Costs another model run but does not by itself reach outside the workspace.
-        "agent" => RepeatSafety::Repeatable,
+        // Agent tools may write files or contact external services.
+        "agent" => unsafe_because("an agent may invoke tools with external side effects"),
         "memory_file" => match cfg_str(node, "mode", "read").as_str() {
             "append" => unsafe_because("appending to a file twice duplicates the text"),
             _ => RepeatSafety::Repeatable,
