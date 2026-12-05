@@ -350,6 +350,7 @@ const eccResearch: HarnessTemplate = {
       scanPaths: "attempt-{{branch_index}}",
       protectedPaths: "ecc.py\ncheck.py\nrunner.py\ninstances.json",
       forbiddenPatterns: "instances\.json\ncheck\.py\n__import__\nsys\.modules",
+      subjectTemplate: "attempt-{{branch_index}} submitted",
       passScore: 0.8,
       timeoutSec: 600,
     }),
