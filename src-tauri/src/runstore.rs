@@ -286,7 +286,7 @@ pub(crate) fn with_current<R>(f: impl FnOnce(&RunStore) -> R) -> Option<R> {
         if let Ok(result) = STORE_OVERRIDE.try_with(|store| (f.take().expect("called once"))(store)) {
             return Some(result);
         }
-        return global().map(f.take().expect("not consumed by the override"));
+        global().map(f.take().expect("not consumed by the override"))
     }
     #[cfg(not(test))]
     global().map(f)
@@ -517,7 +517,7 @@ impl RunStore {
             ))
             .map_err(db_err)?;
         let rows = stmt
-            .query_map(params![MAX_RESUME_ATTEMPTS as i64], |row| run_row(row))
+            .query_map(params![MAX_RESUME_ATTEMPTS as i64], run_row)
             .map_err(db_err)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(db_err)?;
@@ -572,7 +572,7 @@ impl RunStore {
             .query_row(
                 &format!("{GATE_SELECT} WHERE run_id = ?1 AND node_id = ?2 AND status != 'closed' ORDER BY created_ms DESC LIMIT 1"),
                 params![gate.run_id, gate.node_id],
-                |row| gate_row(row),
+                gate_row,
             )
             .optional()
             .map_err(db_err)?
@@ -606,11 +606,12 @@ impl RunStore {
 
     /// Records the answer to a pending gate. The first answer wins: `Ok(false)` means the gate
     /// was already decided or closed (or does not exist).
+    #[cfg(test)]
     pub fn decide_gate(&self, request_id: &str, approved: bool, feedback: Option<&str>, channel: Option<&str>, decided_by: Option<&str>) -> Result<bool, String> {
         self.decide_gate_with_data(request_id, approved, feedback, channel, decided_by, None)
     }
 
-    /// Like [`decide_gate`](Self::decide_gate), also storing what the reviewer submitted in the form.
+    /// Records the first answer to a pending gate together with its submitted form data.
     pub fn decide_gate_with_data(&self, request_id: &str, approved: bool, feedback: Option<&str>, channel: Option<&str>, decided_by: Option<&str>, data: Option<&Value>) -> Result<bool, String> {
         let conn = open_rw(&self.path)?;
         let changed = conn
@@ -676,7 +677,7 @@ impl RunStore {
 
     pub fn get_gate(&self, request_id: &str) -> Result<Option<GateRow>, String> {
         let conn = open_ro(&self.path)?;
-        conn.query_row(&format!("{GATE_SELECT} WHERE request_id = ?1"), params![request_id], |row| gate_row(row))
+        conn.query_row(&format!("{GATE_SELECT} WHERE request_id = ?1"), params![request_id], gate_row)
             .optional()
             .map_err(db_err)
     }
@@ -688,7 +689,7 @@ impl RunStore {
             .prepare(&format!("{GATE_SELECT} WHERE status = 'pending' AND run_id IN (SELECT run_id FROM runs WHERE status IN ('running','waiting_human','interrupted')) ORDER BY created_ms"))
             .map_err(db_err)?;
         let rows = stmt
-            .query_map([], |row| gate_row(row))
+            .query_map([], gate_row)
             .map_err(db_err)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(db_err)?;
@@ -859,7 +860,7 @@ impl RunStore {
             .map_err(db_err)?;
         let norm = |v: Option<&str>| v.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
         let rows = stmt
-            .query_map(params![norm(service_id), norm(status), limit.clamp(1, MAX_PAGE) as i64, offset as i64], |row| trigger_row(row))
+            .query_map(params![norm(service_id), norm(status), limit.clamp(1, MAX_PAGE) as i64, offset as i64], trigger_row)
             .map_err(db_err)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(db_err)?;
@@ -878,9 +879,10 @@ impl RunStore {
         Ok(rows)
     }
 
+    #[cfg(test)]
     pub fn get_trigger_event(&self, id: &str) -> Result<Option<TriggerEventRow>, String> {
         let conn = open_ro(&self.path)?;
-        conn.query_row(&format!("{TRIGGER_SELECT} WHERE id = ?1"), params![id], |row| trigger_row(row))
+        conn.query_row(&format!("{TRIGGER_SELECT} WHERE id = ?1"), params![id], trigger_row)
             .optional()
             .map_err(db_err)
     }
@@ -1086,7 +1088,7 @@ impl RunStore {
 
     pub fn get_run(&self, run_id: &str) -> Result<Option<RunRow>, String> {
         let conn = open_ro(&self.path)?;
-        conn.query_row(&format!("{RUN_SELECT} WHERE run_id = ?1"), params![run_id], |row| run_row(row))
+        conn.query_row(&format!("{RUN_SELECT} WHERE run_id = ?1"), params![run_id], run_row)
             .optional()
             .map_err(db_err)
     }
@@ -1137,7 +1139,7 @@ pub(crate) fn load_trace_input(path: &Path, run_id: &str) -> Result<Option<crate
     use crate::otlp::{LlmCall, TraceInput};
     let conn = open_ro(path)?;
     let Some(run) = conn
-        .query_row(&format!("{RUN_SELECT} WHERE run_id = ?1"), params![run_id], |row| run_row(row))
+        .query_row(&format!("{RUN_SELECT} WHERE run_id = ?1"), params![run_id], run_row)
         .optional()
         .map_err(db_err)?
     else {

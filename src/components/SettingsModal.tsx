@@ -483,7 +483,7 @@ export function SettingsModal({
                   </div>
                 )}
 
-                <WebFetchSettings onNotice={onNotice} />
+                {isTauriDesktop() && <WebFetchSettings onNotice={onNotice} />}
 
                 <details className="settings-group settings-shortcuts">
                   <summary className="settings-group-title">{locale === "es" ? "Atajos de teclado" : "Keyboard shortcuts"}</summary>

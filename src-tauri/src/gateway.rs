@@ -119,8 +119,10 @@ fn plain_reply(status: u16, message: &str) -> Reply {
     }
 }
 
+type RequestHead = (String, String, HashMap<String, String>);
+
 /// Headers, target and query checks that the handlers rely on. `Err` carries the status to answer with.
-pub(crate) fn parse_head(parts: &hyper::http::request::Parts) -> Result<(String, String, HashMap<String, String>), (u16, &'static str)> {
+pub(crate) fn parse_head(parts: &hyper::http::request::Parts) -> Result<RequestHead, (u16, &'static str)> {
     let target = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("");
     if parts.uri.scheme().is_some() || parts.uri.authority().is_some() || !target.starts_with('/') {
         return Err((400, "Invalid request target"));
