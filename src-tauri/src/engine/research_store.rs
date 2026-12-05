@@ -149,6 +149,14 @@ impl Store {
         fold(&text)
     }
 
+    /// The values of every score so far, oldest first.
+    pub fn scores(&self) -> Vec<f64> {
+        self.state()
+            .of_kind(Kind::Score)
+            .filter_map(|e| e.data.get("value").and_then(Value::as_f64))
+            .collect()
+    }
+
     /// Creates or updates an entry. Returns whether anything changed: `false` means the entry
     /// already held every value given, and nothing was written.
     pub fn upsert(&self, kind: Kind, key: &str, by: &str, data: Map<String, Value>) -> Result<bool, String> {
@@ -336,6 +344,24 @@ impl Store {
     }
 }
 
+/// Whether the last `window` scores brought no real progress: their best is not higher than the
+/// best of all earlier scores by more than `min_improvement`. Needs more than `window` scores
+/// (something to compare against); with fewer, or `window` 0, there is no verdict. Returns the
+/// reason when stalled. Higher scores are better.
+pub fn stagnation(scores: &[f64], window: usize, min_improvement: f64) -> Option<String> {
+    if window == 0 || scores.len() <= window {
+        return None;
+    }
+    let (before, recent) = scores.split_at(scores.len() - window);
+    let best = |s: &[f64]| s.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let (old_best, new_best) = (best(before), best(recent));
+    (new_best - old_best <= min_improvement).then(|| {
+        format!(
+            "No progress in the last {window} scores: their best is {new_best}, the best before them was {old_best} (an improvement of more than {min_improvement} was needed)."
+        )
+    })
+}
+
 pub fn kind_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Claim => "claim",
@@ -510,6 +536,27 @@ pub fn campaign_dir(workspace: &str, campaign: &str, run_id: &str) -> PathBuf {
         .or_else(|_| std::env::current_dir().map(|cwd| cwd.join(workspace)))
         .unwrap_or_else(|_| PathBuf::from(workspace));
     root.join(".loors").join("research").join(if name.is_empty() { "run".into() } else { name })
+}
+
+#[cfg(test)]
+mod stagnation_tests {
+    use super::stagnation;
+
+    #[test]
+    fn progress_resets_the_clock_and_a_plateau_is_caught() {
+        assert!(stagnation(&[0.1, 0.4, 0.4, 0.3], 2, 0.0).is_some(), "best of the last two (0.4) does not beat the earlier 0.4");
+        assert!(stagnation(&[0.1, 0.4, 0.4, 0.5], 2, 0.0).is_none(), "0.5 is better than anything before");
+        assert!(stagnation(&[0.1, 0.4, 0.45], 1, 0.1).is_some(), "an improvement of 0.05 is below the 0.1 asked for");
+        assert!(stagnation(&[0.1, 0.4, 0.55], 1, 0.1).is_none());
+    }
+
+    #[test]
+    fn too_few_scores_or_no_window_give_no_verdict() {
+        assert!(stagnation(&[], 3, 0.0).is_none());
+        assert!(stagnation(&[0.5, 0.5, 0.5], 3, 0.0).is_none(), "nothing to compare with yet");
+        assert!(stagnation(&[0.5, 0.5, 0.5, 0.5], 0, 0.0).is_none(), "window 0 turns it off");
+        assert!(stagnation(&[0.5, 0.5, 0.5, 0.5], 3, 0.0).is_some());
+    }
 }
 
 #[cfg(test)]

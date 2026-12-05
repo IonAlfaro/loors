@@ -2161,6 +2161,19 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 }
               />
             </label>
+            <label className="field">
+              <span>{L("Stop when scores stall (number of scores, 0 = off)", "Parar si las puntuaciones se estancan (nº de puntuaciones, 0 = no)")}</span>
+              <input type="number" min={0} max={1000} value={Number(cfg.stagnationWindow ?? 0)}
+                onChange={(e) => updateNodeConfig(node.id, { stagnationWindow: Math.max(0, Number(e.target.value)) })} />
+              <small>{L("Compares the last scores written by Verifiers with the best before them. Wire the 'stalled' port to a Human Gate or an Output; with nothing wired the run ends.", "Compara las últimas puntuaciones de los Verifiers con la mejor anterior. Conecta el puerto 'stalled' a un Human Gate o un Output; sin conectar, el run termina.")}</small>
+            </label>
+            {Number(cfg.stagnationWindow ?? 0) > 0 && (
+              <label className="field">
+                <span>{L("Improvement that counts", "Mejora mínima que cuenta")}</span>
+                <input type="number" step="0.01" min={0} value={Number(cfg.minImprovement ?? 0)}
+                  onChange={(e) => updateNodeConfig(node.id, { minImprovement: Math.max(0, Number(e.target.value)) })} />
+              </label>
+            )}
           </>
         )}
 

@@ -2232,6 +2232,24 @@ async fn run_node_live(
                 ctx.loop_ledger.remove(0);
             }
 
+            // Stagnation (see `research_store::stagnation`): the verifier scores of this run or
+            // campaign have stopped improving, so another cycle would only spend more budget.
+            let window = config_u64(node, "stagnationWindow", 0) as usize;
+            if window > 0 {
+                let min_improvement = node.data.config.get("minImprovement").and_then(Value::as_f64).unwrap_or(0.0);
+                let stalled = super::research_store::current()
+                    .and_then(|store| super::research_store::stagnation(&store.scores(), window, min_improvement));
+                if let Some(reason) = stalled {
+                    log(ctx.iteration, LogStreamKind::System, format!("Loop Guard stalled. {reason}"));
+                    ctx.last_judge_reason = reason.clone();
+                    return if find_next_node(&graph.edges, &node.id, "stalled").is_some() {
+                        NodeStepOutcome::Continue("stalled".to_string())
+                    } else {
+                        NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, format!("Loop Guard stalled. {reason}"))
+                    };
+                }
+            }
+
             if infinite_loop || attempts_so_far < max_iterations {
                 ctx.iteration = attempts_so_far + 1;
                 let feedback = ctx.render_template(&template);
@@ -9622,5 +9640,81 @@ mod ingest_node_tests {
         assert!(!ws.path().join(".loors/sources").exists());
         let (empty, why) = run(graph(ws.path(), "  ", false), "ingest-4").await;
         assert!(matches!(empty, RunOutcomeKind::Completed) && why.contains("no sources"), "a failed node follows its error edge: {why}");
+    }
+}
+
+#[cfg(test)]
+mod stagnation_node_tests {
+    use super::*;
+    use crate::engine::research_store::{campaign_dir, Kind, Store};
+    use crate::engine::types::GraphNodeData;
+    use serde_json::json;
+
+    fn node(id: &str, kind: &str, config: Value) -> GraphNode {
+        GraphNode { id: id.into(), data: GraphNodeData { kind: kind.into(), title: id.into(), config: serde_json::from_value(config).unwrap() } }
+    }
+
+    fn edge(source: &str, port: &str, target: &str) -> GraphEdge {
+        GraphEdge { id: format!("{source}-{port}-{target}"), source: source.into(), source_handle: Some(port.into()), target: target.into(), target_handle: Some("exec".into()) }
+    }
+
+    async fn run(graph: WorkflowGraph, run_id: &str) -> (RunOutcomeKind, String) {
+        let summary = Arc::new(Mutex::new(String::new()));
+        let sink = summary.clone();
+        let outcome = execute_graph(
+            run_id.into(), graph, RuntimeBackendKind::Cpu, LlamaCppManager::new(), Arc::new(Mutex::new(None)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(move |event| {
+                if let EngineEvent::RunFinished { summary, .. } = event {
+                    *sink.lock().unwrap() = summary;
+                }
+            }),
+        )
+        .await;
+        let text = summary.lock().unwrap().clone();
+        (outcome, text)
+    }
+
+    fn graph(ws: &Path, scores: &[f64], wire_stalled: bool) -> WorkflowGraph {
+        let store = Store::new(campaign_dir(ws.to_str().unwrap(), "stall", "stall"));
+        for (i, value) in scores.iter().enumerate() {
+            let mut data = serde_json::Map::new();
+            data.insert("value".into(), json!(value));
+            store.upsert(Kind::Score, &format!("check#{i}"), "test", data).unwrap();
+        }
+        let mut edges = vec![edge("in", "exec", "guard"), edge("guard", "exhausted", "limit")];
+        if wire_stalled {
+            edges.push(edge("guard", "stalled", "stuck"));
+        }
+        WorkflowGraph {
+            name: "stall".into(),
+            nodes: vec![
+                node("in", "task_input", json!({"workspace": ws, "prompt": "go", "researchCampaign": "stall"})),
+                node("guard", "loop_guard", json!({"maxIterations": 1, "stagnationWindow": 2, "minImprovement": 0.0})),
+                node("stuck", "output", json!({"labelTemplate": "stalled: {{judge_reason}}"})),
+                node("limit", "output", json!({"label": "limit reached"})),
+            ],
+            edges,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_plateau_leaves_by_stalled_and_progress_does_not() {
+        let ws = tempfile::tempdir().unwrap();
+        let (outcome, summary) = run(graph(ws.path(), &[0.2, 0.6, 0.6, 0.5], true), "stall-1").await;
+        assert!(matches!(outcome, RunOutcomeKind::Completed), "{outcome:?} {summary}");
+        assert!(summary.starts_with("stalled: No progress in the last 2 scores"), "{summary}");
+
+        let other = tempfile::tempdir().unwrap();
+        let (_, summary) = run(graph(other.path(), &[0.2, 0.3, 0.9, 0.95], true), "stall-2").await;
+        assert!(summary.starts_with("limit reached"), "scores were still improving, so the usual limit applies: {summary}");
+    }
+
+    #[tokio::test]
+    async fn without_a_stalled_edge_the_run_ends_as_exhausted() {
+        let ws = tempfile::tempdir().unwrap();
+        let (outcome, summary) = run(graph(ws.path(), &[0.5, 0.5, 0.5, 0.5], false), "stall-3").await;
+        assert!(matches!(outcome, RunOutcomeKind::Exhausted), "{outcome:?} {summary}");
+        assert!(summary.contains("Loop Guard stalled"), "{summary}");
     }
 }

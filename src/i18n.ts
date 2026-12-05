@@ -468,8 +468,8 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
     es: "Elige Leer (IMAP + adjuntos), Enviar (SMTP) o Borrador (IMAP Drafts / .eml) para componer flujos de correo entrante y saliente.",
   },
   loop_guard: {
-    en: "Set max retries (0 = infinite), wire 'retry' BACK to your Agent's 'retry' port, and wire 'max_hit' to Output.",
-    es: "Define el máximo de reintentos (0 = infinito), conecta 'retry' HACIA ATRÁS al puerto 'retry' del Agent y 'max_hit' a Output.",
+    en: "Set max retries (0 = infinite), wire 'retry' BACK to your Agent's 'retry' port, and wire 'max_hit' to Output. With 'Stop when scores stall' the loop leaves by 'stalled' once the Verifiers stop improving (reason in {{judge_reason}}).",
+    es: "Define el máximo de reintentos (0 = infinito), conecta 'retry' HACIA ATRÁS al puerto 'retry' del Agent y 'max_hit' a Output. Con 'Parar si las puntuaciones se estancan' el bucle sale por 'stalled' cuando los Verifiers dejan de mejorar (motivo en {{judge_reason}}).",
   },
   for_each: {
     en: "Point Items source to a JSON array or lines (e.g. {{agent_output}}). Wire 'each' to your processing steps, loop back to this node's 'exec', and wire 'done' to finish.",
