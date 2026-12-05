@@ -16,6 +16,7 @@ Full documentation: the new [Loors Manual](docs/manual/README.md) (also built in
 - **Testing**: `loors-cli test` (fixtures, cassettes, JUnit) and `loors-cli dry-run`.
 - **Documentation**: the Loors Manual and a feature map; the AI Architect can read it.
 - **Verifier node**: an independent check of the agent's work with three outcomes, `pass`, `fail` and `cheat`. It protects files (tests, specifications) with a baseline taken before the agent works, searches for forbidden patterns, runs a command (once, or several times that must agree) and confirms that cited quotes are really on their pages.
+- **Parallel attempts**: a `parallel_map` node runs N attempts of a set of steps side by side, each with its own variant and budget, and a `select` node chooses the best verified one, the first that passed, or merges them. Attempts that cheat are never selected.
 - **Research notes**: a `research_state` node and the agent tools `research_record` and `research_recall` to write and read the shared notebook; agents cannot write scores or edit the notebook file.
 - **Research store**: shared, append-only research state per run or campaign (claims, evidence, sources, dead ends, questions, scores) that every node and parallel branch can read through `{{research:digest}}`, `{{research:open_claims}}` and `{{research:dead_ends}}`. This is the foundation for research harnesses; nodes that write to it come next.
 

@@ -196,6 +196,25 @@ pub struct HumanDecision {
     pub data: Option<serde_json::Value>,
 }
 
+/// What one attempt of a `parallel_map` came back with (see the `select` node).
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BranchSummary {
+    /// 1-based.
+    pub index: usize,
+    pub variant: String,
+    /// `completed`, `exhausted`, `failed`, `cancelled` or `not_run`.
+    pub outcome: String,
+    /// What the attempt produced: its last agent answer, or else its last command output.
+    pub result: String,
+    /// The last verifier verdict inside the attempt: `pass`, `fail`, `cheat`, or `none`.
+    pub verdict: String,
+    pub score: Option<f64>,
+    /// Changes the attempt made in its own worktree, when it had one.
+    pub diff: String,
+    pub note: String,
+}
+
 /// The mutable state of one run. It is serializable on purpose: it is what a checkpoint stores,
 /// so every field must be plain data. `#[serde(default)]` lets a checkpoint written by an
 /// older version load after a field is added.
@@ -250,6 +269,14 @@ pub struct ExecutionContext {
     pub llm_call_count: usize,
     pub max_llm_calls: usize,
     pub max_run_secs: u64,
+    /// Inside an attempt of a `parallel_map`: which one, out of how many, and its variant.
+    pub branch_index: usize,
+    pub branch_total: usize,
+    pub variant: String,
+    /// JSON of the last verifier verdict of this run (`verdict`, `score`, `diagnostics`...).
+    pub last_verdict: String,
+    /// The attempts of the last `parallel_map`, for the `select` node.
+    pub branch_results: Vec<BranchSummary>,
 }
 
 /// Version of the checkpoint format. Bump it when a change cannot be read by older code;
@@ -356,6 +383,9 @@ impl ExecutionContext {
             .replace("{{email_subject}}", &self.last_email_subject)
             .replace("{{email_message_id}}", &self.last_email_message_id)
             .replace("{{email_attachments}}", &self.last_email_attachments)
+            .replace("{{variant}}", &self.variant)
+            .replace("{{branch_index}}", &self.branch_index.to_string())
+            .replace("{{branch_total}}", &self.branch_total.to_string())
             .replace("{{item}}", &self.current_item)
             .replace("{{item_index}}", &self.current_item_index.to_string())
             .replace("{{item_total}}", &self.current_item_total.to_string())
@@ -576,6 +606,20 @@ mod checkpoint_tests {
             llm_call_count: 42,
             max_llm_calls: 100,
             max_run_secs: 3600,
+            branch_index: 2,
+            branch_total: 5,
+            variant: "greedy".into(),
+            last_verdict: "{\"verdict\":\"pass\",\"score\":0.9}".into(),
+            branch_results: vec![BranchSummary {
+                index: 1,
+                variant: "greedy".into(),
+                outcome: "completed".into(),
+                result: "answer".into(),
+                verdict: "pass".into(),
+                score: Some(0.9),
+                diff: "d".into(),
+                note: "n".into(),
+            }],
         }
     }
 

@@ -378,6 +378,8 @@ const NODE_DESCRIPTIONS_EN: Record<LoorsNodeKind, string> = {
   loop_guard: "Controls maximum loop iterations and injects feedback back into the agent.",
   for_each: "Iterates over a JSON array or lines, emitting {{item}} to 'each' and finishing via 'done'.",
   json_validator: "Extracts and validates strict JSON and required keys, routing to 'valid' or 'invalid'.",
+  parallel_map: "Runs N attempts of the connected steps in parallel, each with its own variant and budget, and collects the results for a Select node.",
+  select: "Chooses among the attempts of a Parallel Map: best score, first to pass, or merged. Never picks an attempt that cheated.",
   research_state: "Writes to or reads from the run's shared research notebook: claims, evidence, dead ends and questions.",
   verifier: "Checks the agent's work independently (command, repeated run or citations) and catches cheating; routes to 'pass', 'fail' or 'cheat'.",
   data_transform: "Extracts a JSON value and selects or renames fields in an object or each element of an array.",
@@ -502,6 +504,14 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
   json_validator: {
     en: "Set expected JSON type and comma-separated required keys. Wire 'valid' to continue and 'invalid' to a Loop Guard for automatic repair.",
     es: "Define el tipo JSON esperado y las claves obligatorias separadas por comas. Conecta 'valid' para seguir e 'invalid' a un Loop Guard para auto-reparación.",
+  },
+  parallel_map: {
+    en: "Connect 'each' to the steps every attempt runs (they run side by side, 'Concurrency' at a time) and 'merged' to a Select node. Give it a number of attempts, or one variant per line to make each attempt try a different approach ({{variant}}, {{branch_index}}). Put a Verifier at the end of the attempt so Select can rank them. Attempts share the project folder unless you turn on worktrees: have each one write to its own subfolder (e.g. attempt-{{branch_index}}).",
+    es: "Conecta 'each' a los pasos que ejecuta cada intento (corren a la vez, tantos como 'Concurrencia') y 'merged' a un nodo Select. Indica cuántos intentos, o una variante por línea para que cada intento pruebe un enfoque distinto ({{variant}}, {{branch_index}}). Pon un Verifier al final del intento para que Select pueda ordenarlos. Los intentos comparten la carpeta del proyecto salvo que actives los worktrees: haz que cada uno escriba en su propia subcarpeta (p. ej. intento-{{branch_index}}).",
+  },
+  select: {
+    en: "Place after a Parallel Map. 'best_score' picks the highest score among attempts that passed their verifier; 'first_pass' the lowest-numbered one that passed; 'merge' joins them all for a later step to combine. The chosen result goes to {{agent_output}}. If nothing qualifies, the 'none' port is taken with the reasons in {{judge_reason}}.",
+    es: "Colócalo tras un Parallel Map. 'best_score' elige la mejor puntuación entre los intentos que pasaron su verificador; 'first_pass' el de número más bajo que pasó; 'merge' los junta todos para que un paso posterior los combine. El resultado elegido va a {{agent_output}}. Si ninguno cumple, sale por 'none' con los motivos en {{judge_reason}}.",
   },
   research_state: {
     en: "Choose 'record' to write an entry (give it a key so a repeated run updates it instead of duplicating it) or 'digest' to read a summary into {{custom_output}}. Every node can also read the notebook with {{research:digest}}, and agents can use the research_record and research_recall tools.",

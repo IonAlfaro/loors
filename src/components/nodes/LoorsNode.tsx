@@ -32,6 +32,7 @@ import {
   Sparkles,
   Split,
   Terminal,
+  Trophy,
   Users,
   Wrench,
 } from "lucide-react";
@@ -106,6 +107,10 @@ export function NodeIcon({ kind }: { kind: LoorsNodeKind }) {
       return <ShieldAlert {...props} />;
     case "parallel_fanout":
       return <GitFork {...props} />;
+    case "parallel_map":
+      return <Layers {...props} />;
+    case "select":
+      return <Trophy {...props} />;
     case "swarm":
       return <Users {...props} />;
     case "subgraph":
