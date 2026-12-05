@@ -1072,6 +1072,33 @@ async fn delete_local_model(path: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Continues a run that was stopped, ran out of budget or failed, from the node where it stopped,
+/// in the given Studio tab (so that tab's Stop button stops it too). Nodes that cannot be repeated
+/// safely are refused with the reason, as in `resume_run`.
+#[tauri::command]
+async fn resume_workflow(
+    app: AppHandle,
+    engine: State<'_, EngineManager>,
+    run_id: String,
+    backend: Option<RuntimeBackendKind>,
+    tab_id: Option<String>,
+) -> Result<String, String> {
+    use engine::resume::{resume_run_in_tab, ResumePolicy, ResumeReport, ResumeSink};
+    let tid = tab_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "default".to_string());
+    let emit_tid = tid.clone();
+    let sink: ResumeSink = std::sync::Arc::new(move |_tab, event| {
+        let _ = app.emit("loors://engine-event", EngineTabEvent { tab_id: emit_tid.clone(), event });
+    });
+    let report = crate::runstore::with_current(|store| {
+        resume_run_in_tab(store, &engine, backend.unwrap_or(RuntimeBackendKind::Auto), &run_id, ResumePolicy::Safe, &sink, true, Some(tid))
+    })
+    .ok_or_else(|| "The run history is not available.".to_string())?;
+    match report {
+        ResumeReport::Started { run_id } => Ok(run_id),
+        ResumeReport::Skipped { reason, .. } => Err(reason),
+    }
+}
+
 #[tauri::command]
 fn stop_workflow(engine: State<'_, EngineManager>, tab_id: Option<String>) -> Result<(), String> {
     engine.stop_run_for(tab_id.as_deref())
@@ -2470,6 +2497,7 @@ pub(crate) fn run() {
             ping_engine,
             start_workflow,
             stop_workflow,
+            resume_workflow,
             send_agent_instruction,
             pick_folder,
             pick_files,
