@@ -2,6 +2,7 @@ pub mod approval_links;
 pub mod artifacts;
 pub mod data_rules;
 pub mod effects;
+pub mod eval;
 pub mod suite;
 mod delivery;
 pub mod executor;

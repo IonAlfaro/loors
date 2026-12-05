@@ -649,7 +649,7 @@ Paths are relative to the suite file; nodes are named by id or title. **Fixtures
 
 **Dry run.** `dry-run` walks the workflow with those nodes answering empty results and prints each call it *would* make (address, query, command...) with the variables filled in, so a new workflow can be read before it is let loose. The case mode `dryrun` does the same inside a suite.
 
-Not covered: nodes inside sub-workflows or parallel branches run on other tasks and are not intercepted (test the sub-workflow on its own); `memory_file`, `knowledge_rag` and `read_document` run for real, so give them a throw-away workspace (`workspace` in the suite); there is no `eval` yet (model matrix, repetitions, judge-based assertions, cost and latency report).
+Not covered: nodes inside sub-workflows or parallel branches run on other tasks and are not intercepted (test the sub-workflow on its own); `memory_file`, `knowledge_rag` and `read_document` run for real, so give them a throw-away workspace (`workspace` in the suite); for repetitions, a model matrix, pass@k and cost use `loors-cli eval` (see the manual, chapter 11).
 
 ## External knowledge (Meilisearch, Qdrant, OpenSearch)
 

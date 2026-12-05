@@ -81,7 +81,8 @@ pub enum KernelError {
 }
 
 struct Session {
-    child: Child,
+    /// Held so that dropping the session kills the process.
+    _child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     marker: String,
@@ -178,7 +179,7 @@ fn start(launch: &Launch) -> Result<Session, String> {
             }
         });
     }
-    Ok(Session { child, stdin, stdout, marker, stderr: stderr_text })
+    Ok(Session { _child: child, stdin, stdout, marker, stderr: stderr_text })
 }
 
 impl Session {

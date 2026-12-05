@@ -219,6 +219,12 @@ fn mode_of(case: &Case) -> Result<Mode, String> {
 
 /// Runs the graph once under a policy and reports what happened.
 pub async fn observe(graph: WorkflowGraph, policy: &Arc<EffectPolicy>, timeout: Duration) -> Observed {
+    observe_run("test-run", graph, Some(policy), timeout).await
+}
+
+/// Like [`observe`], with a run id of the caller's choosing and, without a policy, for real:
+/// every node does its work. `eval` uses this, and reads the run's cost under `run_id`.
+pub async fn observe_run(run_id: &str, graph: WorkflowGraph, policy: Option<&Arc<EffectPolicy>>, timeout: Duration) -> Observed {
     let seen = Arc::new(Mutex::new(Observed::default()));
     let sink = seen.clone();
     let emit: EventEmitter = Arc::new(move |event| {
@@ -244,7 +250,11 @@ pub async fn observe(graph: WorkflowGraph, policy: &Arc<EffectPolicy>, timeout: 
     });
     let cancel = Arc::new(AtomicBool::new(false));
     let gate: GateSlot = Arc::new(Mutex::new(None));
-    let run = policy.scope(execute_graph("test-run".into(), graph, RuntimeBackendKind::Cpu, LlamaCppManager::new(), gate, cancel.clone(), emit));
+    let started = execute_graph(run_id.into(), graph, RuntimeBackendKind::Cpu, LlamaCppManager::new(), gate, cancel.clone(), emit);
+    let run: std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKind> + Send>> = match policy {
+        Some(policy) => Box::pin(policy.scope(started)),
+        None => Box::pin(started),
+    };
     // On a task of its own: the engine's futures are large and the main thread's stack is small.
     let mut task = tokio::spawn(run);
     if tokio::time::timeout(timeout, &mut task).await.is_err() {
@@ -255,7 +265,7 @@ pub async fn observe(graph: WorkflowGraph, policy: &Arc<EffectPolicy>, timeout: 
         }
     }
     let mut observed = std::mem::take(&mut *seen.lock().unwrap_or_else(|e| e.into_inner()));
-    observed.calls = policy.calls();
+    observed.calls = policy.map(|p| p.calls()).unwrap_or_default();
     observed
 }
 
