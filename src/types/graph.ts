@@ -13,6 +13,12 @@ export type LoorsNodeKind =
   | "loop_guard"
   | "for_each"
   | "json_validator"
+  | "verifier"
+  | "research_state"
+  | "kernel"
+  | "knowledge_ingest"
+  | "parallel_map"
+  | "select"
   | "data_transform"
   | "create_excel"
   | "create_csv"
@@ -1228,9 +1234,12 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     outputs: [
       { id: "retry", label: "retry", kind: "retry" },
       { id: "exhausted", label: "max_hit", kind: "false" },
+      { id: "stalled", label: "stalled", kind: "false" },
     ],
     defaultConfig: {
       maxIterations: 5,
+      stagnationWindow: 0,
+      minImprovement: 0,
       feedbackTemplate: "Los tests fallaron. Corrige el código usando este error:\n{{stderr}}",
     },
   },
@@ -1654,6 +1663,118 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
       sourceTemplate: "{{agent_output}}",
       expectType: "object",
       requiredKeys: "",
+    },
+  },
+  verifier: {
+    kind: "verifier",
+    label: "Verifier",
+    category: "Control",
+    accent: "#f59e0b",
+    description: "Comprueba el trabajo del agente de forma independiente: ejecuta un comando, repite el cálculo o confirma citas, y detecta trampas (tests editados, patrones prohibidos). Sale por 'pass', 'fail' o 'cheat'.",
+    inputs: [{ id: "exec", label: "exec", kind: "exec" }],
+    outputs: [
+      { id: "pass", label: "pass", kind: "true" },
+      { id: "fail", label: "fail", kind: "false" },
+      { id: "cheat", label: "cheat", kind: "false" },
+    ],
+    defaultConfig: {
+      runner: "command",
+      phase: "check",
+      command: "",
+      protectedPaths: "",
+      forbiddenPatterns: "",
+    },
+  },
+  research_state: {
+    kind: "research_state",
+    label: "Research Notes",
+    category: "Control",
+    accent: "#a78bfa",
+    description: "Guarda o lee el cuaderno de investigación del run (hipótesis, evidencia, callejones sin salida, preguntas), compartido por todos los nodos y ramas paralelas.",
+    inputs: [{ id: "exec", label: "exec", kind: "exec" }],
+    outputs: [{ id: "exec", label: "exec", kind: "exec" }],
+    defaultConfig: {
+      op: "record",
+      kind: "claim",
+      key: "",
+      text: "{{agent_output}}",
+    },
+  },
+  knowledge_ingest: {
+    kind: "knowledge_ingest",
+    label: "Knowledge Ingest",
+    category: "Control",
+    accent: "#34d399",
+    description: "Descarga páginas web (o toma ficheros del proyecto), las guarda como texto con su origen y fecha, las anota como fuentes del cuaderno de investigación y reindexa el conocimiento.",
+    inputs: [{ id: "exec", label: "exec", kind: "exec" }],
+    outputs: [
+      { id: "ok", label: "ok", kind: "true" },
+      { id: "error", label: "error", kind: "false" },
+    ],
+    defaultConfig: {
+      sources: "",
+      folder: ".loors/sources",
+      index: true,
+      allowPrivateNetwork: false,
+    },
+  },
+  kernel: {
+    kind: "kernel",
+    label: "Python Kernel",
+    category: "Control",
+    accent: "#f59e0b",
+    description: "Ejecuta Python en una sesión que conserva sus variables entre pasos (cálculos largos, datos, simulaciones). En Docker sin red, o en esta máquina si lo permites.",
+    inputs: [{ id: "exec", label: "exec", kind: "exec" }],
+    outputs: [
+      { id: "ok", label: "ok", kind: "true" },
+      { id: "error", label: "error", kind: "false" },
+    ],
+    defaultConfig: {
+      session: "default",
+      code: "",
+      dockerImage: "python:3.12-slim",
+      allowHost: false,
+      network: false,
+      timeoutSec: 120,
+      reset: false,
+    },
+  },
+  parallel_map: {
+    kind: "parallel_map",
+    label: "Parallel Map",
+    category: "Control",
+    accent: "#38bdf8",
+    description: "Lanza N intentos en paralelo de los pasos conectados a 'each' (cada uno con su variante y su presupuesto) y recoge los resultados para un nodo Select.",
+    inputs: [{ id: "exec", label: "exec", kind: "exec" }],
+    outputs: [
+      { id: "each", label: "each", kind: "retry" },
+      { id: "merged", label: "merged", kind: "true" },
+    ],
+    defaultConfig: {
+      count: 3,
+      variants: "",
+      maxConcurrency: 2,
+      useWorktrees: false,
+      branchMaxLlmCalls: 0,
+      branchMaxSeconds: 0,
+      resultTemplate: "{{agent_output}}",
+    },
+  },
+  select: {
+    kind: "select",
+    label: "Select",
+    category: "Control",
+    accent: "#facc15",
+    description: "Elige entre los intentos de un Parallel Map: el mejor puntuado, el primero que pasa, o los junta. Nunca elige un intento con trampa.",
+    inputs: [{ id: "exec", label: "exec", kind: "exec" }],
+    outputs: [
+      { id: "exec", label: "exec", kind: "exec" },
+      { id: "none", label: "none", kind: "false" },
+    ],
+    defaultConfig: {
+      strategy: "best_score",
+      requirePass: true,
+      dedupe: true,
     },
   },
   output: {

@@ -26,7 +26,7 @@ CLI names: `read_only`, `ask`, `auto_review`, `full_auto` (`--permission-mode`).
 
 ## Tools
 
-Files (`list_files`, `find_files`, `read_file`, `compare_documents`, `edit_file`, `write_file`, `delete_file`), search and code structure (`grep_search`, `code_symbols`), execution and Git (`run_cmd`, `git_diff`, `git_log`), analysis (`binary_inspect`, `debug_crash`, `differential_test`), web (`web_search`, `fetch_url`, `browser_action`) and data/containers (`sql_query`, `docker_exec`). In a harness, an `agent` node gets only the tools you list for it: give each node the least it needs.
+Files (`list_files`, `find_files`, `read_file`, `compare_documents`, `edit_file`, `write_file`, `delete_file`), search and code structure (`grep_search`, `code_symbols`), execution and Git (`run_cmd`, `git_diff`, `git_log`), analysis (`binary_inspect`, `debug_crash`, `differential_test`), web (`web_search`, `fetch_url`, `browser_action`) and data/containers (`sql_query`, `docker_exec`). Harness agents (not Agent Mode) can also use a research notebook, `research_record` and `research_recall` ([chapter 5](05-node-reference.md#research-notes)). In a harness, an `agent` node gets only the tools you list for it: give each node the least it needs.
 
 ## Shell isolation
 

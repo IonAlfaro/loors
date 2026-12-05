@@ -245,4 +245,64 @@ const repositoryReview: HarnessTemplate = {
   ],
 };
 
-export const HARNESS_TEMPLATES = [invoices, fixTests, binaryInspection, repositoryReview];
+const researchLoop: HarnessTemplate = {
+  id: "research-loop",
+  copy: {
+    en: {
+      title: "Research loop",
+      input: "A research question, a project folder and a command that checks an answer (tests, a script that prints SCORE: n, or a checker).",
+      output: "The best verified result, a PDF report of the research notebook (claims, evidence, sources, dead ends) and a pause for you when progress stalls.",
+    },
+    es: {
+      title: "Bucle de investigación",
+      input: "Una pregunta de investigación, una carpeta de proyecto y un comando que compruebe una respuesta (tests, un script que imprima SCORE: n o un verificador).",
+      output: "El mejor resultado verificado, un informe PDF del cuaderno de investigación (hipótesis, evidencia, fuentes, callejones sin salida) y una pausa para ti cuando el progreso se estanca.",
+    },
+  },
+  nodes: [
+    node("input", "task_input", "Research question", 0, { prompt: "", requirePrompt: true }),
+    node("model", "local_model", "Model", 0, {}, 1),
+    node("baseline", "verifier", "Protect the checks", 1, { phase: "baseline", runner: "none", protectedPaths: "tests" }),
+    node("attempts", "parallel_map", "Attempts", 2, {
+      count: 3,
+      maxConcurrency: 2,
+      branchMaxLlmCalls: 60,
+      resultTemplate: "{{agent_output}}",
+    }),
+    node("work", "agent", "Investigate", 3, {
+      tools: ["list_files", "find_files", "grep_search", "read_file", "edit_file", "write_file", "run_cmd", "research_record", "research_recall"],
+      maxSteps: 24,
+      systemPrompt: "You are attempt {{branch_index}} of {{branch_total}} on a research question. Start with research_recall to see what is already claimed, proven or ruled out, and do not repeat a dead end. Record each hypothesis with research_record (claim), what supports or refutes it (evidence, with its source) and each approach you drop (dead_end, with why). Write your results to attempt-{{branch_index}}/ inside the project, never to the checks or tests. Do not edit the check or fake its output: an independent verifier compares your work with the original checks. Finish with a short statement of what you found and where.\n\nNotebook so far:\n{{research:digest}}",
+    }),
+    node("check", "verifier", "Check the result (set your command)", 4, {
+      runner: "command",
+      command: "",
+      protectedPaths: "tests",
+      forbiddenPatterns: "",
+    }),
+    node("pick", "select", "Best verified attempt", 3, { strategy: "best_score", requirePass: true, dedupe: true }, 1),
+    node("stuck", "loop_guard", "Keep going or stop", 4, {
+      maxIterations: 4,
+      stagnationWindow: 3,
+      minImprovement: 0,
+      feedbackTemplate: "Research question: {{prompt}}\nNo attempt passed its check yet.\n{{judge_reason}}\n\nNotebook:\n{{research:digest}}\nTry a different approach from every dead end above.",
+    }, 1),
+    node("review", "human_gate", "Progress has stalled", 5, {
+      message: "The scores have stopped improving. Read the notebook and the dead ends, then approve to try again with another round, or reject to stop and write the report.",
+    }, 1),
+    node("notes", "research_state", "Notebook report", 6, { op: "report", title: "Research report" }),
+    node("pdf", "create_pdf", "Research report", 7, { path: "research-report-{{run_id}}.pdf", sourceTemplate: "{{node:notes}}" }),
+    node("done", "output", "Research complete", 8, { labelTemplate: "Best result:\n{{agent_output}}\n\nReport: {{node:pdf}}" }),
+  ],
+  edges: [
+    edge("input", "baseline"), edge("baseline", "attempts", "pass"),
+    edge("attempts", "work", "each"), modelFor("work"), edge("work", "check"),
+    edge("attempts", "pick", "merged"),
+    edge("pick", "notes", "exec"), edge("pick", "stuck", "none"),
+    edge("stuck", "attempts", "retry"), edge("stuck", "review", "stalled"), edge("stuck", "notes", "exhausted"),
+    edge("review", "attempts", "approved"), edge("review", "notes", "rejected"),
+    edge("notes", "pdf"), edge("pdf", "done"),
+  ],
+};
+
+export const HARNESS_TEMPLATES = [invoices, fixTests, binaryInspection, repositoryReview, researchLoop];

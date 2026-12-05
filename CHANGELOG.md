@@ -15,6 +15,15 @@ Full documentation: the new [Loors Manual](docs/manual/README.md) (also built in
 - **Documents and knowledge**: deterministic value checks in `json_validator` (NIF/NIE/CIF, IBAN, Luhn, dates, sums, ranges), Word and Excel template filling, PDF pages rendered as images for vision models, external search over Meilisearch, Qdrant and OpenSearch with administrator-declared collections.
 - **Testing**: `loors-cli test` (fixtures, cassettes, JUnit) and `loors-cli dry-run`.
 - **Documentation**: the Loors Manual and a feature map; the AI Architect can read it.
+- **Verifier node**: an independent check of the agent's work with three outcomes, `pass`, `fail` and `cheat`. It protects files (tests, specifications) with a baseline taken before the agent works, searches for forbidden patterns, runs a command (once, or several times that must agree) and confirms that cited quotes are really on their pages.
+- **Parallel attempts**: a `parallel_map` node runs N attempts of a set of steps side by side, each with its own variant and budget, and a `select` node chooses the best verified one, the first that passed, or merges them. Attempts that cheat are never selected.
+- **Research loop template**: a built-in harness that wires the verifier, parallel attempts, selection, stagnation pause and notebook report together.
+- **Eval**: `loors-cli eval` runs a harness for real several times per task and model and reports pass rate, pass@k, cost and time; a Research Notes node can turn the notebook into a report for Word or PDF.
+- **Stagnation detection**: `loop_guard` can stop a research loop whose verifier scores have stopped improving (`stagnationWindow`, `minImprovement`), leaving by a new `stalled` port that can be wired to a human gate.
+- **Knowledge ingest**: a `knowledge_ingest` node saves web pages as text with their address, date and hash, notes each as a source in the research notebook and refreshes the knowledge index, so what a research run read can be searched and traced.
+- **Python kernel**: a `kernel` node runs Python in a session that keeps its variables between steps and parallel branches, by default in a Docker container with no network and memory and CPU limits; running on the machine itself has to be allowed explicitly.
+- **Research notes**: a `research_state` node and the agent tools `research_record` and `research_recall` to write and read the shared notebook; agents cannot write scores or edit the notebook file.
+- **Research store**: shared, append-only research state per run or campaign (claims, evidence, sources, dead ends, questions, scores) that every node and parallel branch can read through `{{research:digest}}`, `{{research:open_claims}}` and `{{research:dead_ends}}`. This is the foundation for research harnesses; nodes that write to it come next.
 
 ### Changed
 - `operator` is now its own role; it used to be an alias of `execute`.

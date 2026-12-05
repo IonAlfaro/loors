@@ -7,6 +7,7 @@ pub(crate) mod report;
 pub(crate) mod spreadsheet;
 pub(crate) mod templates;
 pub(crate) mod pdf_pages;
+pub(crate) mod research;
 
 pub use bg_tasks::{get_bg_task_status, kill_bg_task, start_bg_task};
 #[cfg(feature = "desktop")]
@@ -314,6 +315,13 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
                 }
             }
         }));
+    }
+
+    if has("research_record") {
+        defs.push(research::record_definition());
+    }
+    if has("research_recall") {
+        defs.push(research::recall_definition());
     }
 
     if has("write_file") {
@@ -955,6 +963,12 @@ fn typed_json_result(output: String, success_key: &str) -> ToolResult {
 }
 
 async fn execute_file_tool(workspace: &str, name: &str, args: &Value) -> ToolResult {
+    // The research store holds verifier baselines and scores; an agent must not rewrite them.
+    if matches!(name, "edit_file" | "write_file" | "delete_file")
+        && args.get("path").and_then(Value::as_str).is_some_and(research::is_store_path)
+    {
+        return ToolResult::denied("The research store (.loors/research) is kept by the engine; use research_record to add to it.");
+    }
     match name {
         "list_files" => {
             let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
@@ -1854,6 +1868,8 @@ async fn execute_tool_typed(workspace: &str, name: &str, args: &Value) -> ToolRe
                 .unwrap_or(3) as usize;
             typed_read(docs::compare_documents_in_workspace(workspace, path_a, path_b, context_lines).await)
         }
+
+        "research_record" | "research_recall" => research::run(name, args),
 
         "edit_file" | "write_file" | "delete_file" =>
             execute_file_tool(workspace, name, args).await,

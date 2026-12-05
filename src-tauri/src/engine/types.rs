@@ -196,6 +196,25 @@ pub struct HumanDecision {
     pub data: Option<serde_json::Value>,
 }
 
+/// What one attempt of a `parallel_map` came back with (see the `select` node).
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BranchSummary {
+    /// 1-based.
+    pub index: usize,
+    pub variant: String,
+    /// `completed`, `exhausted`, `failed`, `cancelled` or `not_run`.
+    pub outcome: String,
+    /// What the attempt produced: its last agent answer, or else its last command output.
+    pub result: String,
+    /// The last verifier verdict inside the attempt: `pass`, `fail`, `cheat`, or `none`.
+    pub verdict: String,
+    pub score: Option<f64>,
+    /// Changes the attempt made in its own worktree, when it had one.
+    pub diff: String,
+    pub note: String,
+}
+
 /// The mutable state of one run. It is serializable on purpose: it is what a checkpoint stores,
 /// so every field must be plain data. `#[serde(default)]` lets a checkpoint written by an
 /// older version load after a field is added.
@@ -250,6 +269,14 @@ pub struct ExecutionContext {
     pub llm_call_count: usize,
     pub max_llm_calls: usize,
     pub max_run_secs: u64,
+    /// Inside an attempt of a `parallel_map`: which one, out of how many, and its variant.
+    pub branch_index: usize,
+    pub branch_total: usize,
+    pub variant: String,
+    /// JSON of the last verifier verdict of this run (`verdict`, `score`, `diagnostics`...).
+    pub last_verdict: String,
+    /// The attempts of the last `parallel_map`, for the `select` node.
+    pub branch_results: Vec<BranchSummary>,
 }
 
 /// Version of the checkpoint format. Bump it when a change cannot be read by older code;
@@ -356,6 +383,9 @@ impl ExecutionContext {
             .replace("{{email_subject}}", &self.last_email_subject)
             .replace("{{email_message_id}}", &self.last_email_message_id)
             .replace("{{email_attachments}}", &self.last_email_attachments)
+            .replace("{{variant}}", &self.variant)
+            .replace("{{branch_index}}", &self.branch_index.to_string())
+            .replace("{{branch_total}}", &self.branch_total.to_string())
             .replace("{{item}}", &self.current_item)
             .replace("{{item_index}}", &self.current_item_index.to_string())
             .replace("{{item_total}}", &self.current_item_total.to_string())
@@ -397,8 +427,49 @@ impl ExecutionContext {
                 out = out.replace(&pat, v);
             }
         }
-        out
+        expand_research(out)
     }
+}
+
+/// `{{research:digest}}`, `{{research:open_claims}}` and `{{research:dead_ends}}` read the run's
+/// research store (see `engine::research_store`). Outside a run, or before anything was
+/// recorded, they are empty. `digest` takes a size: `{{research:digest|chars=2000}}`.
+fn expand_research(mut text: String) -> String {
+    use super::research_store::{current, DEFAULT_DIGEST_CHARS};
+    const PREFIX: &str = "{{research:";
+    if !text.contains(PREFIX) {
+        return text;
+    }
+    let store = current();
+    let mut from = 0;
+    while let Some(rel) = text[from..].find(PREFIX) {
+        let start = from + rel;
+        let after = start + PREFIX.len();
+        let Some(len) = text[after..].find("}}") else { break };
+        let spec = text[after..after + len].to_string();
+        let (name, option) = spec.split_once('|').map_or((spec.as_str(), ""), |(n, o)| (n, o));
+        let chars = option
+            .trim()
+            .strip_prefix("chars=")
+            .and_then(|n| n.trim().parse::<usize>().ok())
+            .unwrap_or(DEFAULT_DIGEST_CHARS);
+        let replacement = match (name.trim(), &store) {
+            ("digest", Some(s)) => Some(s.digest(chars)),
+            ("open_claims", Some(s)) => Some(s.open_claims()),
+            ("dead_ends", Some(s)) => Some(s.dead_ends()),
+            ("digest" | "open_claims" | "dead_ends", None) => Some(String::new()),
+            _ => None,
+        };
+        match replacement {
+            Some(value) => {
+                text.replace_range(start..after + len + 2, &value);
+                from = start + value.len();
+            }
+            // Not one of ours: leave it and keep looking after it.
+            None => from = after + len + 2,
+        }
+    }
+    text
 }
 
 /// Name a `---` heading refers to: the text after `topic:` up to `|`
@@ -535,6 +606,20 @@ mod checkpoint_tests {
             llm_call_count: 42,
             max_llm_calls: 100,
             max_run_secs: 3600,
+            branch_index: 2,
+            branch_total: 5,
+            variant: "greedy".into(),
+            last_verdict: "{\"verdict\":\"pass\",\"score\":0.9}".into(),
+            branch_results: vec![BranchSummary {
+                index: 1,
+                variant: "greedy".into(),
+                outcome: "completed".into(),
+                result: "answer".into(),
+                verdict: "pass".into(),
+                score: Some(0.9),
+                diff: "d".into(),
+                note: "n".into(),
+            }],
         }
     }
 
@@ -623,5 +708,30 @@ mod checkpoint_tests {
         cp.ctx.node_outputs.insert("big".into(), "é".repeat(2_000_000));
         let restored = RunCheckpoint::from_json(&cp.to_json().unwrap()).unwrap();
         assert_eq!(restored.ctx.node_outputs["big"].chars().count(), 2_000_000);
+    }
+}
+
+#[cfg(test)]
+mod research_template_tests {
+    use super::*;
+    use crate::engine::research_store::{scope, Kind, Store};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn research_variables_read_the_runs_store_and_are_empty_without_one() {
+        let ctx = ExecutionContext { initial_prompt: "goal".into(), ..Default::default() };
+        let template = "{{prompt}} | {{research:open_claims}} | {{research:dead_ends}} | {{research:digest|chars=40}} | {{research:other}}";
+        assert_eq!(ctx.render_template(template), "goal |  |  |  | {{research:other}}", "no store: empty, unknown names untouched");
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::new(dir.path().join("r")));
+        let fields = |v: serde_json::Value| v.as_object().cloned().unwrap();
+        store.upsert(Kind::Claim, "c1", "n", fields(serde_json::json!({"text": "primes"}))).unwrap();
+        store.upsert(Kind::DeadEnd, "d1", "n", fields(serde_json::json!({"text": "sieve", "why": "slow"}))).unwrap();
+        let out = scope(store, async { ctx.render_template(template) }).await;
+        assert!(out.starts_with("goal | - [c1] primes (open, 0 evidence) | - [d1] sieve — why: slow | "), "{out}");
+        assert!(out.ends_with("| {{research:other}}"), "{out}");
+        let digest = out.split(" | ").nth(3).unwrap();
+        assert!(digest.chars().count() <= 40, "chars= limits the digest: {digest:?}");
     }
 }

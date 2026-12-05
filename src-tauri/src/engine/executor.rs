@@ -1,5 +1,5 @@
 use crate::engine::types::{
-    EngineEvent, ExecutionContext, GraphEdge, GraphNode, HumanDecision, LogStreamKind,
+    BranchSummary, EngineEvent, ExecutionContext, GraphEdge, GraphNode, HumanDecision, LogStreamKind,
     NodeStatusKind, RunCheckpoint, RunOutcomeKind, WorkflowGraph,
 };
 use crate::hardware::RuntimeBackendKind;
@@ -23,6 +23,17 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::process::Command;
 use tokio::sync::oneshot;
+
+mod ingest_node;
+mod kernel_node;
+mod parallel_node;
+mod research_node;
+mod verifier_node;
+use ingest_node::run_ingest_node;
+use kernel_node::run_kernel_node;
+use parallel_node::{run_fanout_node, run_parallel_map_node, run_select_node};
+use research_node::run_research_state_node;
+use verifier_node::run_verifier_node;
 
 const MAX_SAFETY_STEPS: u32 = 50_000;
 
@@ -121,6 +132,7 @@ struct LastRunSnapshot {
     last_email_message_id: String,
     last_email_attachments: String,
     last_exit_code: Option<i32>,
+    last_verdict: String,
     current_item: String,
     current_item_index: usize,
     current_item_total: usize,
@@ -160,6 +172,7 @@ impl LastRunSnapshot {
             last_email_message_id: ctx.last_email_message_id.clone(),
             last_email_attachments: ctx.last_email_attachments.clone(),
             last_exit_code: ctx.last_exit_code,
+            last_verdict: ctx.last_verdict.clone(),
             current_item: ctx.current_item.clone(),
             current_item_index: ctx.current_item_index,
             current_item_total: ctx.current_item_total,
@@ -198,6 +211,7 @@ impl LastRunSnapshot {
         ctx.last_email_message_id = self.last_email_message_id.clone();
         ctx.last_email_attachments = self.last_email_attachments.clone();
         ctx.last_exit_code = self.last_exit_code;
+        ctx.last_verdict = self.last_verdict.clone();
         ctx.current_item = self.current_item.clone();
         ctx.current_item_index = self.current_item_index;
         ctx.current_item_total = self.current_item_total;
@@ -670,6 +684,19 @@ fn execute_graph_inner(
             (!patterns.is_empty()).then(|| (patterns, config_str(entry, "workspace", "."), run_id.clone(), std::time::SystemTime::now()))
         })
         .flatten();
+    // Shared research state (see `research_store`): one store per run or campaign, found by
+    // every node and branch of the run, wherever its worktree is.
+    let research = (depth == 0)
+        .then(|| {
+            let entry = graph.nodes.iter().find(|n| matches!(n.data.kind.as_str(), "task_input" | "trigger"))?;
+            let dir = super::research_store::campaign_dir(
+                &config_str(entry, "workspace", "."),
+                &config_str(entry, "researchCampaign", ""),
+                &run_id,
+            );
+            Some(Arc::new(super::research_store::Store::new(dir)))
+        })
+        .flatten();
     let run_inner = async move {
     let _live_guard = if depth == 0 {
         if let Ok(mut queues) = live_instructions_queue().lock() {
@@ -763,6 +790,9 @@ fn execute_graph_inner(
             config_u64(entry_node, "maxRunMinutes", 0).saturating_mul(60)
         };
         if requested_start.is_some() {
+            ctx.branch_index = config_u64(entry_node, "branchIndex", 0) as usize;
+            ctx.branch_total = config_u64(entry_node, "branchTotal", 0) as usize;
+            ctx.variant = config_str(entry_node, "variant", "");
             ctx.workspace = config_str(entry_node, "workspace", ".");
             let p = config_str(entry_node, "prompt", "");
             if !p.is_empty() {
@@ -1035,9 +1065,19 @@ fn execute_graph_inner(
         }
         outcome
     };
+    // Kernel sessions (see `kernel`): one set per run, shared by its branches, killed with the run.
+    let run: std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKind> + Send>> = if depth == 0 {
+        Box::pin(super::kernel::scope(super::kernel::Sessions::new(), run))
+    } else {
+        Box::pin(run)
+    };
+    let run: std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKind> + Send>> = match research {
+        Some(store) => Box::pin(super::research_store::scope(store, run)),
+        None => Box::pin(run),
+    };
     match root_budget {
         Some(budget) => Box::pin(RUN_LLM_BUDGET.scope(budget, crate::runstore::with_run_scope(usage_run_id, run))),
-        None => Box::pin(run),
+        None => run,
     }
 }
 
@@ -2121,22 +2161,7 @@ async fn run_node_live(
 
             let iter = ctx.iteration;
             let node_ws = effective_workspace(graph, node_map, node, ctx);
-            let effective_cmd = if !docker_image.trim().is_empty() {
-                let ws_abs = if node_ws.trim().is_empty() || node_ws == "." {
-                    std::env::current_dir()
-                        .map(|p| p.to_string_lossy().to_string())
-                        .unwrap_or_else(|_| ".".to_string())
-                } else {
-                    node_ws.clone()
-                };
-                let escaped = command_str.replace('"', "\\\"");
-                format!(
-                    "docker run --rm -v \"{ws_abs}:/workspace\" -w /workspace {} sh -c \"{escaped}\"",
-                    docker_image.trim()
-                )
-            } else {
-                command_str.clone()
-            };
+            let effective_cmd = sandboxed_command(&command_str, &docker_image, &node_ws, false);
 
             log(
                 iter,
@@ -2216,6 +2241,24 @@ async fn run_node_live(
             ));
             if ctx.loop_ledger.len() > 25 {
                 ctx.loop_ledger.remove(0);
+            }
+
+            // Stagnation (see `research_store::stagnation`): the verifier scores of this run or
+            // campaign have stopped improving, so another cycle would only spend more budget.
+            let window = config_u64(node, "stagnationWindow", 0) as usize;
+            if window > 0 {
+                let min_improvement = node.data.config.get("minImprovement").and_then(Value::as_f64).unwrap_or(0.0);
+                let stalled = super::research_store::current()
+                    .and_then(|store| super::research_store::stagnation(&store.scores(), window, min_improvement));
+                if let Some(reason) = stalled {
+                    log(ctx.iteration, LogStreamKind::System, format!("Loop Guard stalled. {reason}"));
+                    ctx.last_judge_reason = reason.clone();
+                    return if find_next_node(&graph.edges, &node.id, "stalled").is_some() {
+                        NodeStepOutcome::Continue("stalled".to_string())
+                    } else {
+                        NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, format!("Loop Guard stalled. {reason}"))
+                    };
+                }
             }
 
             if infinite_loop || attempts_so_far < max_iterations {
@@ -4252,167 +4295,11 @@ async fn run_node_live(
             }
         }
 
-        "parallel_fanout" => {
-            let iter = ctx.iteration;
-            if depth >= 4 {
-                log(iter, LogStreamKind::Stderr, "Maximum parallelism depth reached.".into());
-                return NodeStepOutcome::Continue("merged".to_string());
-            }
+        "parallel_fanout" => run_fanout_node(run_id, node, graph, backend, llama, gate_slot, depth, ctx, cancel, emit, &log).await,
 
-            let use_worktrees = node
-                .data
-                .config
-                .get("useWorktrees")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
+        "parallel_map" => run_parallel_map_node(run_id, node, graph, backend, llama, gate_slot, depth, ctx, cancel, emit, &log).await,
 
-            let branch_a = find_next_node(&graph.edges, &node.id, "branch_a");
-            let branch_b = find_next_node(&graph.edges, &node.id, "branch_b");
-
-            let run_branch = |label: &'static str, start_target: Option<String>| {
-                let graph_clone = graph.clone();
-                let backend_clone = backend.clone();
-                let llama_clone = llama.clone();
-                let gate_clone = gate_slot.clone();
-                let cancel_clone = cancel.clone();
-                let emit_clone = emit.clone();
-                let ws_orig = ctx.workspace.clone();
-                let prompt_orig = ctx.current_prompt.clone();
-                let run_id_owned = run_id.to_string();
-
-                async move {
-                    let Some(target_id) = start_target else {
-                        return (None, format!("=== Rama {label} ===\n(no conectada)"));
-                    };
-
-                    // Optional isolated git worktree per branch
-                    let mut worktree_dir: Option<std::path::PathBuf> = None;
-                    let effective_ws = if use_worktrees {
-                        let ts = SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_millis();
-                        let wt = std::env::temp_dir().join(format!("loors-wt-{label}-{ts}-{}", crate::headless::generate_random_token()));
-                        let wt_str = wt.to_string_lossy().to_string();
-                        let out = run_git(&ws_orig, &["worktree", "add", "--detach", &wt_str, "HEAD"]).await;
-                        if wt.exists() {
-                            worktree_dir = Some(wt);
-                            wt_str
-                        } else {
-                            let _ = out;
-                            return (None, format!("=== Rama {label} ===\nWorktree creation failed; branch not executed"));
-                        }
-                    } else {
-                        ws_orig.clone()
-                    };
-
-                    let mut sub_graph = graph_clone;
-                    // Replace task_input so execution starts from this branch target
-                    sub_graph.nodes.retain(|n| n.data.kind != "task_input");
-                    let retained: HashSet<_> = sub_graph.nodes.iter().map(|node| node.id.as_str()).collect();
-                    sub_graph.edges.retain(|edge| {
-                        retained.contains(edge.source.as_str()) && retained.contains(edge.target.as_str())
-                    });
-                    let synthetic_id = format!("__fanout_in_{label}");
-                    sub_graph.nodes.push(GraphNode {
-                        id: synthetic_id.clone(),
-                        data: crate::engine::types::GraphNodeData {
-                            kind: "task_input".into(),
-                            title: format!("Fan-Out {label}"),
-                            config: HashMap::from([
-                                ("workspace".into(), serde_json::json!(effective_ws.clone())),
-                                ("prompt".into(), serde_json::json!(prompt_orig)),
-                            ]),
-                        },
-                    });
-                    sub_graph.edges.push(GraphEdge {
-                        id: format!("__e_fanout_{label}"),
-                        source: synthetic_id,
-                        source_handle: Some("exec".into()),
-                        target: target_id,
-                        target_handle: Some("exec".into()),
-                    });
-
-                    let branch_logs = Arc::new(Mutex::new(Vec::<String>::new()));
-                    let logs_ref = branch_logs.clone();
-                    let sub_emitter: EventEmitter = Arc::new(move |ev| {
-                        if let EngineEvent::NodeLog { ref node_title, ref text, .. } = ev {
-                            if let Ok(mut buf) = logs_ref.lock() {
-                                if buf.len() >= 32 { buf.remove(0); }
-                                buf.push(format!("[{}] {}", truncate(node_title, 128), truncate(text, 2048)));
-                            }
-                        }
-                        if matches!(ev, EngineEvent::NodeLog { .. } | EngineEvent::HumanGateWaiting { .. }) {
-                            emit_clone(ev);
-                        }
-                    });
-
-                    let outcome = execute_graph_with_depth(
-                        format!("{run_id_owned}-{label}"),
-                        sub_graph,
-                        backend_clone,
-                        llama_clone,
-                        gate_clone,
-                        cancel_clone,
-                        sub_emitter,
-                        depth + 1,
-                        Some(format!("__fanout_in_{label}")),
-                        None,
-                    )
-                    .await;
-
-                    let diff = if worktree_dir.is_some() {
-                        capture_git_diff(&effective_ws).await
-                    } else {
-                        String::new()
-                    };
-
-                    if let Some(ref wt) = worktree_dir {
-                        let wt_str = wt.to_string_lossy().to_string();
-                        let _ = run_git(&ws_orig, &["worktree", "remove", "--force", &wt_str]).await;
-                        let _ = std::fs::remove_dir_all(wt);
-                    }
-
-                    let summary_logs = branch_logs
-                        .lock()
-                        .map(|b| b.iter().rev().take(8).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"))
-                        .unwrap_or_default();
-
-                    let report = format!(
-                        "=== Rama {label} (outcome: {:?}) ===\nLogs:\n{}\nDiff:\n{}",
-                        outcome,
-                        truncate(&summary_logs, 1500),
-                        truncate(&diff, 2000)
-                    );
-                    (Some(outcome), report)
-                }
-            };
-
-            log(
-                iter,
-                LogStreamKind::System,
-                format!(
-                    "Parallel Fan-Out: ejecutando Rama A y Rama B en paralelo (git worktrees = {use_worktrees})..."
-                ),
-            );
-
-            let ((outcome_a, res_a), (outcome_b, res_b)) =
-                tokio::join!(run_branch("A", branch_a), run_branch("B", branch_b));
-            if [outcome_a, outcome_b].into_iter().any(|outcome| matches!(outcome, Some(RunOutcomeKind::Exhausted))) {
-                return NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, format!("{res_a}\n\n{res_b}"));
-            }
-            let merged_report = format!("{res_a}\n\n{res_b}");
-            ctx.last_custom_output = merged_report.clone();
-            ctx.current_prompt = format!(
-                "Compara los resultados de las dos ramas ejecutadas en paralelo y elige o sintetiza la mejor solución:\n\n{merged_report}"
-            );
-            log(
-                iter,
-                LogStreamKind::System,
-                "Parallel Fan-Out completado. Resultados combinados disponibles en {{custom_output}} y {{current_prompt}}.".into(),
-            );
-            NodeStepOutcome::Continue("merged".to_string())
-        }
+        "select" => run_select_node(node, graph, ctx, &log),
 
         "swarm" => {
             let iter = ctx.iteration;
@@ -4765,6 +4652,14 @@ async fn run_node_live(
             }
         }
 
+        "verifier" => run_verifier_node(node, graph, node_map, ctx, cancel, &log).await,
+
+        "research_state" => run_research_state_node(node, ctx, &log),
+
+        "kernel" => run_kernel_node(node, graph, node_map, ctx, cancel, &log).await,
+
+        "knowledge_ingest" => run_ingest_node(node, graph, node_map, ctx, &log).await,
+
         "json_validator" => {
             let iter = ctx.iteration;
             let raw_src = config_str(node, "sourceTemplate", "{{agent_output}}");
@@ -4848,6 +4743,25 @@ async fn run_node_live(
 enum ShellRunError {
     Cancelled,
     Failed(String),
+}
+
+/// The command to run: as given, or inside a throwaway Docker container with the workspace
+/// mounted when `docker_image` is set. `offline` also cuts the container off the network.
+fn sandboxed_command(command: &str, docker_image: &str, workspace: &str, offline: bool) -> String {
+    if docker_image.trim().is_empty() {
+        return command.to_string();
+    }
+    let ws_abs = if workspace.trim().is_empty() || workspace == "." {
+        std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| ".".to_string())
+    } else {
+        workspace.to_string()
+    };
+    let escaped = command.replace('"', "\\\"");
+    let network = if offline { "--network none " } else { "" };
+    format!(
+        "docker run --rm {network}-v \"{ws_abs}:/workspace\" -w /workspace {} sh -c \"{escaped}\"",
+        docker_image.trim()
+    )
 }
 
 async fn run_shell_command<F>(
@@ -5333,6 +5247,10 @@ fn effective_workspace(
     }
 }
 
+fn config_bool(node: &GraphNode, key: &str, default: bool) -> bool {
+    node.data.config.get(key).and_then(|v| v.as_bool()).unwrap_or(default)
+}
+
 fn config_u64(node: &GraphNode, key: &str, default: u64) -> u64 {
     node.data
         .config
@@ -5809,7 +5727,7 @@ fn record_node_output(ctx: &mut ExecutionContext, node: &GraphNode) {
         "knowledge_rag" => Some(ctx.last_rag_context.clone()),
         "http_request" => Some(ctx.last_http_response.clone()),
         "database" => Some(ctx.last_db_result.clone()),
-        "custom" | "custom_node" | "json_validator" => Some(ctx.last_custom_output.clone()),
+        "custom" | "custom_node" | "json_validator" | "verifier" | "research_state" | "parallel_map" | "kernel" | "knowledge_ingest" => Some(ctx.last_custom_output.clone()),
         "for_each" => Some(ctx.current_item.clone()),
         "git_checkpoint" if !matches!(
             config_str(node, "mode", "diff").as_str(),
@@ -8309,5 +8227,81 @@ mod tests {
         let summary = finish_summary.lock().unwrap().clone();
         assert!(summary.contains("- Plazo: 30 dias"), "got: {summary}");
         assert!(summary.contains("+ Plazo: 15 dias"), "got: {summary}");
+    }
+}
+
+#[cfg(test)]
+mod stagnation_node_tests {
+    use super::*;
+    use crate::engine::research_store::{campaign_dir, Kind, Store};
+    use crate::engine::types::GraphNodeData;
+    use serde_json::json;
+
+    fn node(id: &str, kind: &str, config: Value) -> GraphNode {
+        GraphNode { id: id.into(), data: GraphNodeData { kind: kind.into(), title: id.into(), config: serde_json::from_value(config).unwrap() } }
+    }
+
+    fn edge(source: &str, port: &str, target: &str) -> GraphEdge {
+        GraphEdge { id: format!("{source}-{port}-{target}"), source: source.into(), source_handle: Some(port.into()), target: target.into(), target_handle: Some("exec".into()) }
+    }
+
+    async fn run(graph: WorkflowGraph, run_id: &str) -> (RunOutcomeKind, String) {
+        let summary = Arc::new(Mutex::new(String::new()));
+        let sink = summary.clone();
+        let outcome = execute_graph(
+            run_id.into(), graph, RuntimeBackendKind::Cpu, LlamaCppManager::new(), Arc::new(Mutex::new(None)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(move |event| {
+                if let EngineEvent::RunFinished { summary, .. } = event {
+                    *sink.lock().unwrap() = summary;
+                }
+            }),
+        )
+        .await;
+        let text = summary.lock().unwrap().clone();
+        (outcome, text)
+    }
+
+    fn graph(ws: &Path, scores: &[f64], wire_stalled: bool) -> WorkflowGraph {
+        let store = Store::new(campaign_dir(ws.to_str().unwrap(), "stall", "stall"));
+        for (i, value) in scores.iter().enumerate() {
+            let mut data = serde_json::Map::new();
+            data.insert("value".into(), json!(value));
+            store.upsert(Kind::Score, &format!("check#{i}"), "test", data).unwrap();
+        }
+        let mut edges = vec![edge("in", "exec", "guard"), edge("guard", "exhausted", "limit")];
+        if wire_stalled {
+            edges.push(edge("guard", "stalled", "stuck"));
+        }
+        WorkflowGraph {
+            name: "stall".into(),
+            nodes: vec![
+                node("in", "task_input", json!({"workspace": ws, "prompt": "go", "researchCampaign": "stall"})),
+                node("guard", "loop_guard", json!({"maxIterations": 1, "stagnationWindow": 2, "minImprovement": 0.0})),
+                node("stuck", "output", json!({"labelTemplate": "stalled: {{judge_reason}}"})),
+                node("limit", "output", json!({"label": "limit reached"})),
+            ],
+            edges,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_plateau_leaves_by_stalled_and_progress_does_not() {
+        let ws = tempfile::tempdir().unwrap();
+        let (outcome, summary) = run(graph(ws.path(), &[0.2, 0.6, 0.6, 0.5], true), "stall-1").await;
+        assert!(matches!(outcome, RunOutcomeKind::Completed), "{outcome:?} {summary}");
+        assert!(summary.starts_with("stalled: No progress in the last 2 scores"), "{summary}");
+
+        let other = tempfile::tempdir().unwrap();
+        let (_, summary) = run(graph(other.path(), &[0.2, 0.3, 0.9, 0.95], true), "stall-2").await;
+        assert!(summary.starts_with("limit reached"), "scores were still improving, so the usual limit applies: {summary}");
+    }
+
+    #[tokio::test]
+    async fn without_a_stalled_edge_the_run_ends_as_exhausted() {
+        let ws = tempfile::tempdir().unwrap();
+        let (outcome, summary) = run(graph(ws.path(), &[0.5, 0.5, 0.5, 0.5], false), "stall-3").await;
+        assert!(matches!(outcome, RunOutcomeKind::Exhausted), "{outcome:?} {summary}");
+        assert!(summary.contains("Loop Guard stalled"), "{summary}");
     }
 }

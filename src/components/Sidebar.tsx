@@ -22,7 +22,7 @@ const NODE_SECTIONS: { id: string; titleKey: TranslationKey; kinds: LoorsNodeKin
   {
     id: "essentials",
     titleKey: "sidebar.essentials",
-    kinds: ["task_input", "trigger", "agent", "shell", "llm_judge", "llm_dispatcher", "loop_guard", "for_each", "json_validator", "data_transform", "email", "output"],
+    kinds: ["task_input", "trigger", "agent", "shell", "llm_judge", "llm_dispatcher", "loop_guard", "for_each", "json_validator", "verifier", "research_state", "kernel", "knowledge_ingest", "parallel_map", "select", "data_transform", "email", "output"],
   },
   {
     id: "documents",

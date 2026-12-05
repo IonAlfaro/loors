@@ -2,6 +2,7 @@ import { useLayoutEffect } from "react";
 import { Handle, Position, useConnection, useUpdateNodeInternals, type NodeProps } from "@xyflow/react";
 import {
   Bot,
+  BookOpen,
   Boxes,
   CheckCircle2,
   Cpu,
@@ -27,9 +28,11 @@ import {
   Scale,
   Send,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Split,
   Terminal,
+  Trophy,
   Users,
   Wrench,
 } from "lucide-react";
@@ -81,6 +84,14 @@ export function NodeIcon({ kind }: { kind: LoorsNodeKind }) {
       return <Repeat {...props} />;
     case "json_validator":
       return <CheckCircle2 {...props} />;
+    case "verifier":
+      return <ShieldCheck {...props} />;
+    case "research_state":
+      return <BookOpen {...props} />;
+    case "kernel":
+      return <Terminal {...props} />;
+    case "knowledge_ingest":
+      return <BookOpen {...props} />;
     case "data_transform":
       return <Filter {...props} />;
     case "create_excel":
@@ -100,6 +111,10 @@ export function NodeIcon({ kind }: { kind: LoorsNodeKind }) {
       return <ShieldAlert {...props} />;
     case "parallel_fanout":
       return <GitFork {...props} />;
+    case "parallel_map":
+      return <Layers {...props} />;
+    case "select":
+      return <Trophy {...props} />;
     case "swarm":
       return <Users {...props} />;
     case "subgraph":

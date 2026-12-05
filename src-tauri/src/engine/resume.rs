@@ -109,7 +109,24 @@ pub fn repeat_safety(node: &GraphNode) -> RepeatSafety {
         "email" => unsafe_because("an email could be sent or collected twice"),
         "notify" => unsafe_because("a notification could be sent twice"),
         "shell" => unsafe_because("a shell command may have side effects"),
-        "subgraph" | "parallel_fanout" | "swarm" | "custom" => {
+        // Entries with a key are updated in place; one without a key is a new entry every time.
+        "research_state" => {
+            if cfg_str(node, "op", "record") == "record" && cfg_str(node, "key", "").trim().is_empty() {
+                unsafe_because("an entry without a key would be written twice")
+            } else {
+                RepeatSafety::Repeatable
+            }
+        }
+        "verifier" => match cfg_str(node, "runner", "command").as_str() {
+            // Only reads files and public pages (or records the first baseline, which is kept once written).
+            "citation" | "none" => RepeatSafety::Repeatable,
+            _ => unsafe_because("its checking command may have side effects"),
+        },
+        "select" => RepeatSafety::Repeatable,
+        // Same address, same file and key: a second ingestion changes nothing.
+        "knowledge_ingest" => RepeatSafety::Repeatable,
+        "kernel" => unsafe_because("its session's variables are lost when the run restarts"),
+        "subgraph" | "parallel_fanout" | "parallel_map" | "swarm" | "custom" => {
             unsafe_because("it runs other nodes whose effects are not tracked")
         }
         other => unsafe_because(&format!("unknown node kind '{other}'")),

@@ -1,6 +1,6 @@
 use loors_lib::headless::{
     generate_random_token, list_models_json, list_workflows_json, load_tokens_file,
-    resolve_dist_dir, run_dry_run, run_headless_server, run_test_suite, run_workflow_headless, run_workflow_services,
+    resolve_dist_dir, run_dry_run, run_eval, run_headless_server, run_test_suite, run_workflow_headless, run_workflow_services,
     status_json, validate_workflow_headless, ConcurrencyPolicy, HeadlessRunOptions,
     HeadlessServerConfig, HeadlessServiceOptions, HeadlessServiceTarget, HumanGatePolicy,
     RuntimeBackendKind,
@@ -597,6 +597,51 @@ async fn async_main(args: Vec<String>) -> i32 {
                 return 1;
             };
             run_test_suite(&suite, junit.as_deref(), only.as_deref()).await
+        }
+        "eval" => {
+            let (mut spec, mut out, mut min): (Option<String>, Option<String>, Option<f64>) = (None, None, None);
+            let usage = "Usage: loors-cli eval <eval.json> [--out <report.json>] [--min-pass-rate <0-1>]";
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-h" | "--help" => {
+                        println!("{usage}
+
+Runs the workflow for real (models, commands and requests are NOT mocked), several times for each task and model, checks each run against the task's expectations and prints the pass rate, pass@k, cost and time. With --min-pass-rate it exits 1 when the overall pass rate is lower.");
+                        return 0;
+                    }
+                    "--out" if i + 1 < args.len() => {
+                        out = Some(args[i + 1].clone());
+                        i += 1;
+                    }
+                    "--min-pass-rate" if i + 1 < args.len() => {
+                        match args[i + 1].parse::<f64>() {
+                            Ok(v) if (0.0..=1.0).contains(&v) => min = Some(v),
+                            _ => {
+                                eprintln!("error: --min-pass-rate needs a number between 0 and 1");
+                                return 1;
+                            }
+                        }
+                        i += 1;
+                    }
+                    option if option.starts_with('-') => {
+                        eprintln!("error: unknown option '{option}'");
+                        return 1;
+                    }
+                    path if spec.is_none() => spec = Some(path.to_string()),
+                    extra => {
+                        eprintln!("error: unexpected argument '{extra}'");
+                        return 1;
+                    }
+                }
+                i += 1;
+            }
+            let Some(spec) = spec else {
+                eprintln!("error: missing eval file.
+{usage}");
+                return 1;
+            };
+            run_eval(&spec, out.as_deref(), min).await
         }
         "dry-run" => {
             let (mut workflow, mut prompt, mut workspace): (Option<String>, Option<String>, Option<String>) = (None, None, None);
