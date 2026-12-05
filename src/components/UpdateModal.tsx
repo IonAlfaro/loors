@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { invoke, listen } from "../lib/bridge";
 import { useI18n } from "../i18n";
+import { useGraphStore } from "../store/useGraphStore";
 
 export interface UpdateCheckResult {
   currentVersion: string;
@@ -58,6 +59,13 @@ export function UpdateModal({
   const [result, setResult] = useState<UpdateCheckResult | null>(initialResult);
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState(false);
+  const [confirmingBusy, setConfirmingBusy] = useState(false);
+  // Restarting to update ends every run and agent turn, so say what would be lost.
+  const runningHarnesses = useGraphStore((st) =>
+    st.harnessTabs.filter((tab) => tab.runStatus === "running").length
+      + (st.runStatus === "running" && !st.harnessTabs.some((tab) => tab.runStatus === "running") ? 1 : 0));
+  const agentRunning = useGraphStore((st) => st.agentRunning);
+  const busy = runningHarnesses > 0 || agentRunning;
   const [progress, setProgress] = useState<UpdateProgressEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -104,8 +112,13 @@ export function UpdateModal({
 
   if (!open) return null;
 
-  const handleInstall = async () => {
+  const handleInstall = async (confirmedBusy = false) => {
     if (checking || installing || !result?.updateAvailable || !result.assetUrl || !result.assetName) return;
+    if (busy && !confirmedBusy) {
+      setConfirmingBusy(true);
+      return;
+    }
+    setConfirmingBusy(false);
     setInstalling(true);
     setError(null);
     setStatusMsg(null);
@@ -263,10 +276,33 @@ export function UpdateModal({
               </div>
             ) : (
               <div className="update-action-row">
+                {confirmingBusy && busy && (
+                  <div className="update-busy-warning" role="alertdialog" aria-label={L("Work in progress", "Trabajo en curso")}>
+                    <strong>{L("Updating will cancel what is running", "Actualizar cancelará lo que está en marcha")}</strong>
+                    <p>
+                      {[
+                        runningHarnesses > 0
+                          ? L(`${runningHarnesses} harness run${runningHarnesses === 1 ? "" : "s"} in progress`, `${runningHarnesses} ejecución${runningHarnesses === 1 ? "" : "es"} de arnés en curso`)
+                          : null,
+                        agentRunning ? L("an agent is working", "un agente está trabajando") : null,
+                      ].filter(Boolean).join(" · ")}
+                      {". "}
+                      {L("Loors restarts to install the update and that work is lost.", "Loors se reinicia para instalar la actualización y ese trabajo se pierde.")}
+                    </p>
+                    <div className="update-busy-actions">
+                      <button type="button" className="btn-secondary" onClick={() => setConfirmingBusy(false)}>
+                        {L("Wait", "Esperar")}
+                      </button>
+                      <button type="button" className="btn-primary" onClick={() => void handleInstall(true)}>
+                        {L("Update anyway", "Actualizar igualmente")}
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <button
                   type="button"
                   className="btn-primary update-install-btn"
-                  disabled={checking || installing}
+                  disabled={checking || installing || confirmingBusy}
                   onClick={() => void handleInstall()}
                 >
                   <ArrowDownToLine size={14} />
