@@ -1612,6 +1612,11 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
   const usedPct = effectiveMaxTokens && usage ? (usage.used_tokens / effectiveMaxTokens) * 100 : 0;
   const formatTokens = (tokens: number) => tokens.toLocaleString(locale);
   const contextLabel = locale === "es" ? "Contexto" : "Context";
+  const contextLevel = usedPct >= 90 ? "high" : usedPct >= compactPct && compactPct > 0 ? "warn" : "ok";
+  const contextHint = cloudContext
+    ? (locale === "es" ? "Entrada estimada. Configura la ventana del modelo en Ajustes de inferencia." : "Estimated input. Set the model context window in Inference settings.")
+    : (locale === "es" ? "Entrada estimada de la última solicitud. Puedes ajustar el contexto en las opciones del modelo." : "Estimated input for the latest request. You can adjust the context in model settings.");
+  const compactTokens = (tokens: number) => tokens >= 1000 ? `${(tokens / 1000).toFixed(tokens >= 100000 ? 0 : 1)}k` : String(tokens);
   const compactLabel = locale === "es" ? "Umbral de compactación" : "Compaction threshold";
   useEffect(() => {
     if (!wsMenuOpen) return;
@@ -2894,14 +2899,15 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                   </button>
 
                   {compactPopoverOpen && (
-                    <div className="compact-popover">
-                      <div className="context-card">
-                        <div className="sheet-row-top">
-                          <strong>{contextLabel}</strong>
-                          <span className="sheet-readout tabular-nums">
-                            {usage ? `≈ ${formatTokens(usage.used_tokens)}` : "—"}
-                            {effectiveMaxTokens > 0 && ` / ${formatTokens(effectiveMaxTokens)}`} tokens
-                          </span>
+                    <div className="compact-popover cs-popover" role="dialog" aria-label={locale === "es" ? "Ajustes de la conversación" : "Conversation settings"}>
+                      <div className="cs-title">{locale === "es" ? "Ajustes de la conversación" : "Conversation settings"}</div>
+
+                      <section className="cs-section" data-level={contextLevel} title={contextHint}>
+                        <div className="cs-section-label">{contextLabel}</div>
+                        <div className="cs-usage tabular-nums">
+                          <span className="cs-usage-num">{usage ? formatTokens(usage.used_tokens) : "—"}</span>
+                          {effectiveMaxTokens > 0 && <span className="cs-usage-max">/ {formatTokens(effectiveMaxTokens)} tokens</span>}
+                          {effectiveMaxTokens > 0 && usage && <span className="cs-usage-pct">{Math.round(usedPct)}%</span>}
                         </div>
                         <div className="context-track" aria-hidden="true">
                           <span className="context-fill" style={{ width: `${Math.min(100, usedPct)}%` }} />
@@ -2909,71 +2915,63 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                             <span className="context-marker" style={{ left: `${compactPct}%` }} />
                           )}
                         </div>
-                        <p className="context-hint">
-                          {cloudContext
-                            ? (locale === "es" ? "Entrada estimada. Configura la ventana del modelo en Ajustes de inferencia." : "Estimated input. Set the model context window in Inference settings.")
-                            : localApiModel
-                              ? (locale === "es" ? "Entrada estimada de la última solicitud. Puedes ajustar el presupuesto de contexto en las opciones del modelo." : "Estimated input for the latest request. You can set the context budget in model settings.")
-                              : (locale === "es" ? "Entrada estimada de la última solicitud. Puedes ajustar las peticiones simultáneas y el contexto por petición en las opciones del modelo." : "Estimated input for the latest request. You can adjust parallel requests and the context per request in model settings.")}
-                        </p>
-                      </div>
-                      {effectiveMaxTokens > 0 && (
-                        <div className="context-card">
-                          <div className="sheet-row-top">
-                            <label className="sheet-label" htmlFor="session-compaction">{compactLabel}</label>
-                            <span className="sheet-readout tabular-nums">{Math.round(compactPct)}%</span>
-                          </div>
-                          <input
-                            id="session-compaction"
-                            className="context-threshold-slider"
-                            type="range"
-                            min={1}
-                            max={effectiveMaxTokens}
-                            step={1}
-                            value={Math.max(1, shownCompactTokens)}
-                            aria-valuetext={`${Math.round(compactPct)}% · ${formatTokens(shownCompactTokens)} tokens`}
-                            disabled={isCurrentRunning}
-                            onChange={(event) => setCompactDraft({ key: compactKey, tokens: event.currentTarget.valueAsNumber })}
-                            onPointerUp={(event) => commitCompactThreshold(event.currentTarget.valueAsNumber)}
-                            onKeyUp={(event) => commitCompactThreshold(event.currentTarget.valueAsNumber)}
-                            onBlur={(event) => commitCompactThreshold(event.currentTarget.valueAsNumber)}
-                          />
-                          <div className="context-threshold-footer">
-                            <span className="context-hint tabular-nums">{formatTokens(shownCompactTokens)} tokens</span>
-                            <button
-                              type="button"
-                              className={`sheet-pill-toggle ${inheritedCompact ? "active" : ""}`}
-                              aria-pressed={inheritedCompact}
+                        {effectiveMaxTokens > 0 && (
+                          <div className="cs-compact">
+                            <div className="cs-row">
+                              <label className="cs-row-title" htmlFor="session-compaction">{compactLabel}</label>
+                              <span className="cs-readout tabular-nums">{Math.round(compactPct)}% · {formatTokens(shownCompactTokens)}</span>
+                            </div>
+                            <input
+                              id="session-compaction"
+                              className="context-threshold-slider"
+                              type="range"
+                              min={1}
+                              max={effectiveMaxTokens}
+                              step={1}
+                              value={Math.max(1, shownCompactTokens)}
+                              aria-valuetext={`${Math.round(compactPct)}% · ${formatTokens(shownCompactTokens)} tokens`}
                               disabled={isCurrentRunning}
-                              onClick={() => {
-                                setCompactDraft(null);
-                                void persistSession({ ...sessionRef.current, compactAtTokens: 0 });
-                              }}
-                            >
-                              {modelDefaultCompact ? (locale === "es" ? "Del modelo" : "Model default") : "Auto · 75%"}
-                            </button>
+                              onChange={(event) => setCompactDraft({ key: compactKey, tokens: event.currentTarget.valueAsNumber })}
+                              onPointerUp={(event) => commitCompactThreshold(event.currentTarget.valueAsNumber)}
+                              onKeyUp={(event) => commitCompactThreshold(event.currentTarget.valueAsNumber)}
+                              onBlur={(event) => commitCompactThreshold(event.currentTarget.valueAsNumber)}
+                            />
+                            <div className="cs-row">
+                              <span className="cs-desc">{locale === "es" ? "Al llegar aquí se resume el historial." : "History is summarized when it reaches this point."}</span>
+                              <button
+                                type="button"
+                                className={`sheet-pill-toggle ${inheritedCompact ? "active" : ""}`}
+                                aria-pressed={inheritedCompact}
+                                disabled={isCurrentRunning}
+                                onClick={() => {
+                                  setCompactDraft(null);
+                                  void persistSession({ ...sessionRef.current, compactAtTokens: 0 });
+                                }}
+                              >
+                                {modelDefaultCompact ? (locale === "es" ? "Del modelo" : "Model default") : "Auto · 75%"}
+                              </button>
+                            </div>
                           </div>
-                        </div>
-                      )}
+                        )}
+                      </section>
 
-                      <div className="sheet-divider" />
-
-                      <label className="check-inline">
-                        <input
-                          type="checkbox"
-                          checked={session.useRag}
-                          onChange={(e) =>
-                            void persistSession({ ...session, useRag: e.target.checked })
-                          }
-                        />
-                        <span>
-                          {locale === "es" ? "Búsqueda en el proyecto (RAG)" : "Project search (RAG)"}
-                        </span>
-                      </label>
-
-                      <p className="context-hint">{locale === "es"
-                        ? "Añade un mapa del proyecto y permite buscar fragmentos relevantes en sus archivos."
-                        : "Adds a project map and lets the agent search for relevant snippets in its files."}</p>
+                      <section className="cs-section">
+                        <label className="cs-row cs-switch-row">
+                          <span className="cs-row-text">
+                            <span className="cs-row-title">{locale === "es" ? "Búsqueda en el proyecto (RAG)" : "Project search (RAG)"}</span>
+                            <span className="cs-desc">{locale === "es"
+                              ? "Añade un mapa del proyecto y permite buscar fragmentos relevantes en sus archivos."
+                              : "Adds a project map and lets the agent search for relevant snippets in its files."}</span>
+                          </span>
+                          <input
+                            type="checkbox"
+                            className="cs-switch"
+                            role="switch"
+                            checked={session.useRag}
+                            onChange={(e) => void persistSession({ ...session, useRag: e.target.checked })}
+                          />
+                        </label>
+                      </section>
 
                       <AgentLimitSettings
                         key={session.id}
@@ -2986,18 +2984,20 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                       />
 
                       {skills.length > 0 && (
-                        <fieldset className="context-skills" aria-describedby="context-skills-help">
-                          <legend>{locale === "es" ? "Skills de la conversación" : "Conversation skills"}</legend>
-                          <p id="context-skills-help" className="context-hint">
-                            {locale === "es" ? "Marca las skills cuyas instrucciones quieres añadir al chat." : "Select the skills whose instructions you want to add to this chat."}
-                          </p>
-                          <div className="skills-checklist">
+                        <section className="cs-section">
+                          <div className="cs-section-label">{locale === "es" ? "Skills de la conversación" : "Conversation skills"}</div>
+                          <div className="cs-skills">
                             {skills.map((sk) => {
                               const checked = session.enabledSkills.includes(sk.path);
                               return (
-                                <label key={sk.path} className="check-inline">
+                                <label key={sk.path} className="cs-row cs-switch-row" title={sk.description}>
+                                  <span className="cs-row-title truncate-text">{sk.name === "architect-loopy"
+                                    ? locale === "es" ? "Guía antigua de arneses" : "Legacy harness guide"
+                                    : sk.name}</span>
                                   <input
                                     type="checkbox"
+                                    className="cs-switch"
+                                    role="switch"
                                     checked={checked}
                                     onChange={() => {
                                       const next = checked
@@ -3006,14 +3006,11 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                                       void persistSession({ ...session, enabledSkills: next });
                                     }}
                                   />
-                                  <span className="truncate-text" title={sk.description}>{sk.name === "architect-loopy"
-                                    ? locale === "es" ? "Guía antigua de arneses" : "Legacy harness guide"
-                                    : sk.name}</span>
                                 </label>
                               );
                             })}
                           </div>
-                        </fieldset>
+                        </section>
                       )}
                     </div>
                   )}
@@ -3022,6 +3019,7 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                 </div>
               </div>
             </div>
+              <div className="composer-meta-row">
               <div className="effort-pop-wrap composer-project-row" ref={wsMenuRef}>
                 <button
                   type="button"
@@ -3107,6 +3105,19 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
                     </button>
                   </div>
                 )}
+              </div>
+              {effectiveMaxTokens > 0 && (
+                <div className="composer-ctx-meter tabular-nums" data-level={contextLevel}
+                  title={`${contextLabel}: ${usage ? formatTokens(usage.used_tokens) : "—"} / ${formatTokens(effectiveMaxTokens)} tokens\n${contextHint}`}>
+                  <span className="composer-ctx-label">{contextLabel}</span>
+                  <span className="composer-ctx-bar" aria-hidden="true">
+                    <span className="context-fill" style={{ width: `${Math.min(100, usedPct)}%` }} />
+                    <span className="context-marker" style={{ left: `${compactPct}%` }} />
+                  </span>
+                  <span className="composer-ctx-num">{usage ? compactTokens(usage.used_tokens) : "—"} / {compactTokens(effectiveMaxTokens)}</span>
+                  {usage && <span className="composer-ctx-pct">{Math.round(usedPct)}%</span>}
+                </div>
+              )}
               </div>
             </div>
 
