@@ -13976,3 +13976,5 @@ button.log-node-link {
 
 .inbox-page { min-height: 100vh; display: flex; justify-content: center; padding: 24px 12px; box-sizing: border-box; background: var(--bg, #0b0c0d); color: var(--text); }
 .inbox-page .inbox-modal { width: 100%; max-width: 760px; height: fit-content; }
+
+.local-model-subtitle { color: var(--muted); font-size: 12px; font-weight: 500; }

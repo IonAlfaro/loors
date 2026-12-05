@@ -1448,6 +1448,12 @@ export function ModelsModal({
                                 : <span aria-hidden="true" />}
                               <div className="local-model-row-info">
                                 {index === 0 && <strong className="truncate-text" title={group.baseName}>{group.baseName}</strong>}
+                                {index > 0 && meta.isMmproj && (
+                                  <span className="local-model-subtitle truncate-text"
+                                    title={locale === "es" ? "Se usa junto al modelo para entender imágenes." : "Used with the model to understand images."}>
+                                    {locale === "es" ? "Proyector de visión" : "Vision projector"}
+                                  </span>
+                                )}
                                 <div className="local-model-row-meta">
                                   <code>{meta.quant}</code>
                                   <span className="tabular-nums">{sizeGb >= 1 ? `${sizeGb.toFixed(2)} GB` : `${file.size_mb} MB`}</span>
@@ -1465,9 +1471,11 @@ export function ModelsModal({
                                 )}
                                 {meta.isMmproj ? (
                                   // A vision projector is an add-on of a model, never a model to run on its own.
-                                  <span className="local-model-fit" title={locale === "es" ? "Se usa junto al modelo de su carpeta para entender imágenes." : "Used with the model in its folder to understand images."}>
-                                    {locale === "es" ? "Proyector de visión" : "Vision projector"}
-                                  </span>
+                                  index === 0 ? (
+                                    <span className="local-model-fit" title={locale === "es" ? "Se usa junto al modelo de su carpeta para entender imágenes." : "Used with the model in its folder to understand images."}>
+                                      {locale === "es" ? "Proyector de visión" : "Vision projector"}
+                                    </span>
+                                  ) : null
                                 ) : (
                                 <button type="button" className="btn-secondary local-model-select" aria-pressed={active}
                                   onClick={() => { if (!active) selectModel(file.path); }}>
