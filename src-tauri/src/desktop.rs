@@ -996,6 +996,15 @@ async fn reload_model_with_profile(
         .map_err(|e| format!("Model loaded, but profile was not saved: {e}"))
 }
 
+/// Reasoning levels the model's own chat template offers; `None` when it cannot be read.
+#[tauri::command]
+async fn get_reasoning_caps(model_path: String) -> Option<inference::reasoning_caps::ReasoningCaps> {
+    tokio::task::spawn_blocking(move || inference::reasoning_caps::for_model(std::path::Path::new(&model_path)))
+        .await
+        .ok()
+        .flatten()
+}
+
 #[tauri::command]
 async fn unload_model(app: AppHandle, engine: State<'_, EngineManager>) -> Result<(), String> {
     engine.llama.shutdown().await;
@@ -2449,6 +2458,7 @@ pub(crate) fn run() {
             architect_chat,
             stop_architect_chat,
             unload_model,
+            get_reasoning_caps,
             delete_local_model,
             get_model_profile,
             estimate_model_memory,

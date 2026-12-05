@@ -1,4 +1,4 @@
-import { isLocalProjector, NODE_BLUEPRINTS, type LoorsNodeKind } from "../types/graph";
+import { isLocalProjector, NODE_BLUEPRINTS, type LoorsNodeKind, type ReasoningEffort } from "../types/graph";
 ﻿import { useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
@@ -187,11 +187,11 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
   const [overrideModel, setOverrideModel] = useState("");
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const modelMenuRef = useRef<HTMLDivElement>(null);
-  const [reasoningEffort, setReasoningEffort] = useState<"off" | "low" | "medium" | "high">(() => {
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(() => {
     try {
       const saved = localStorage.getItem("loors_architect_effort");
-      if (saved === "off" || saved === "low" || saved === "medium" || saved === "high") {
-        return saved;
+      if (saved && ["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(saved)) {
+        return saved as ReasoningEffort;
       }
     } catch {
       // ignore

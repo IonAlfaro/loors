@@ -2,6 +2,7 @@ pub mod cloud;
 pub mod embeddings;
 pub mod llama_cpp;
 mod gguf_metadata;
+pub mod reasoning_caps;
 
 // Discovery-only cache. Runtime validation and memory estimation still read
 // the current GGUF metadata directly.

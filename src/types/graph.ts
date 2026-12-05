@@ -294,7 +294,7 @@ export type AppMode = "agent" | "harness";
 
 export type PermissionMode = "read_only" | "ask" | "auto_review" | "full_auto";
 
-export type ReasoningEffort = "off" | "low" | "medium" | "high";
+export type ReasoningEffort = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface CloudProviderConfig {
   id: string;
@@ -2116,7 +2116,7 @@ export function detectModelReasoningCaps(modelPath: string, locale: "en" | "es" 
     };
   }
   if (
-    /claude-(3-7|sonnet-4|opus-4|4)|gemini-2\.5|qwen[._ -]?[34]|qwq|deepseek[._ -]?(r1|v3\.1|v3\.2)|r1[._ -]?distill|glm[._ -]?(4\.[5-9]|z1|5)|thinking|reasoner|magistral|cogito|nemotron|seed-oss|kimi-k2|minimax-m1|phi-4-reasoning/.test(
+    /claude-(3-7|sonnet-4|opus-4|4|[a-z]+-?[5-9])|gpt-?5|grok-?[34]|gemini-(2\.5|[3-9])|qwen[._ -]?[34]|qwq|deepseek[._ -]?(r1|v3\.1|v3\.2)|r1[._ -]?distill|glm[._ -]?(4\.[5-9]|z1|5)|thinking|reasoner|magistral|cogito|nemotron|seed-oss|kimi-k2|minimax-m1|phi-4-reasoning/.test(
       name
     )
   ) {
