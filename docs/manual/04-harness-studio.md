@@ -46,6 +46,7 @@ Templates inside settings use `{{name}}`:
 | `{{custom_output}}`, `{{swarm_output}}`, `{{swarm_board}}` | Custom node; swarm result and transcript |
 | `{{run_id}}` | The run's id. Only replaced in document-node paths (`path`, `templatePath`, `pagesDir`, `pathA`/`pathB`) and `emlPath`, so each run keeps its own file |
 | `{{input.<name>}}` | An input from an Inbox launch ([chapter 9](09-operators.md)) |
+| `{{variant}}`, `{{branch_index}}`, `{{branch_total}}` | Inside an attempt of a [Parallel Map](05-node-reference.md#parallel-attempts): its variant text, its number (from 1) and how many attempts there are. Empty outside one |
 | `{{research:digest}}`, `{{research:open_claims}}`, `{{research:dead_ends}}` | The run's research store: a summary (open work first; `{{research:digest\|chars=2000}}` sets the size), the claims still open, the approaches already dropped. Empty until something is recorded. The store lives in `.loors/research/<campaign>/events.jsonl` in the entry node's workspace; set `researchCampaign` on the entry node to share one store between runs, otherwise each run has its own. Parallel branches share their run's store. |
 
 Conditions (`condition.expression`) accept `exit_code == 0`, `exit_code != 0`, `iteration <= 5` (also `<` and `>=`; there is no `>`), and `stdout|stderr|agent_output contains "TEXT"`. An expression that is not recognised behaves like `exit_code == 0`, so check the spelling.

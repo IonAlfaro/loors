@@ -122,7 +122,8 @@ pub fn repeat_safety(node: &GraphNode) -> RepeatSafety {
             "citation" | "none" => RepeatSafety::Repeatable,
             _ => unsafe_because("its checking command may have side effects"),
         },
-        "subgraph" | "parallel_fanout" | "swarm" | "custom" => {
+        "select" => RepeatSafety::Repeatable,
+        "subgraph" | "parallel_fanout" | "parallel_map" | "swarm" | "custom" => {
             unsafe_because("it runs other nodes whose effects are not tracked")
         }
         other => unsafe_because(&format!("unknown node kind '{other}'")),

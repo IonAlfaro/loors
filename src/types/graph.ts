@@ -15,6 +15,8 @@ export type LoorsNodeKind =
   | "json_validator"
   | "verifier"
   | "research_state"
+  | "parallel_map"
+  | "select"
   | "data_transform"
   | "create_excel"
   | "create_csv"
@@ -1691,6 +1693,44 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
       kind: "claim",
       key: "",
       text: "{{agent_output}}",
+    },
+  },
+  parallel_map: {
+    kind: "parallel_map",
+    label: "Parallel Map",
+    category: "Control",
+    accent: "#38bdf8",
+    description: "Lanza N intentos en paralelo de los pasos conectados a 'each' (cada uno con su variante y su presupuesto) y recoge los resultados para un nodo Select.",
+    inputs: [{ id: "exec", label: "exec", kind: "exec" }],
+    outputs: [
+      { id: "each", label: "each", kind: "retry" },
+      { id: "merged", label: "merged", kind: "true" },
+    ],
+    defaultConfig: {
+      count: 3,
+      variants: "",
+      maxConcurrency: 2,
+      useWorktrees: false,
+      branchMaxLlmCalls: 0,
+      branchMaxSeconds: 0,
+      resultTemplate: "{{agent_output}}",
+    },
+  },
+  select: {
+    kind: "select",
+    label: "Select",
+    category: "Control",
+    accent: "#facc15",
+    description: "Elige entre los intentos de un Parallel Map: el mejor puntuado, el primero que pasa, o los junta. Nunca elige un intento con trampa.",
+    inputs: [{ id: "exec", label: "exec", kind: "exec" }],
+    outputs: [
+      { id: "exec", label: "exec", kind: "exec" },
+      { id: "none", label: "none", kind: "false" },
+    ],
+    defaultConfig: {
+      strategy: "best_score",
+      requirePass: true,
+      dedupe: true,
     },
   },
   output: {

@@ -13,6 +13,8 @@ Every node has a `kind`, a title and a `config` object. Ports are listed as `in 
 | `loop_guard` | `exec`, `feedback` → `retry`, `exhausted` | `maxIterations` (0 = unbounded, the default), `feedbackTemplate` | Bounds cycles |
 | `verifier` | `exec` → `pass`, `fail`, `cheat` | `phase` (`check` default, `baseline`), `runner` (`command` default, `rerun`, `citation`, `none`), `command`, `dockerImage`, `timeoutSec`, `expectExitCode`, `passScore`, `repeat`, `seed`, `agree`, `protectedPaths`, `forbiddenPatterns`, `scanPaths`, `mustContain`, `subjectTemplate`, `citationsSource`, `baselineGroup` | An independent check of the agent's work; see [Verifier](#verifier) |
 | `research_state` | `exec` → `exec` | `op` (`record` default, `digest`, `open_claims`, `dead_ends`), `kind`, `key`, `text`, `status`, `claim`, `stance`, `why`, `source`, `url`, `path`, `chars` | Writes to or reads from the run's research notebook; see [Research notes](#research-notes) |
+| `parallel_map` | `exec` → `each`, `merged` | `count` (3, up to 16), `variants`, `promptTemplate`, `maxConcurrency` (2, up to 8), `useWorktrees` (false), `branchMaxLlmCalls`, `branchMaxSeconds`, `resultTemplate` | Runs N attempts of the steps on `each` side by side; see [Parallel attempts](#parallel-attempts) |
+| `select` | `exec` → `exec`, `none` | `strategy` (`best_score` default, `first_pass`, `merge`), `requirePass` (true), `dedupe` (true) | Chooses among the attempts of a Parallel Map |
 | `for_each` | `exec` → `each`, `done` | `itemsSource` (default `{{agent_output}}`), `splitMode` (`auto`, `lines`, `json_array`), `maxItems` (0 = all) | Iterates a JSON list (or lines). Each pass sets `{{item}}`, `{{item_index}}` (from 1), `{{item_total}}` and the active prompt; leaves by `each`, then by `done` |
 | `parallel_fanout` | `exec` → `branch_a`, `branch_b`, `merged` | `useWorktrees` | Two parallel branches |
 | `subgraph` | `exec` → `ok`, `error` | `workflowPath`, `inputTemplate` | Runs another harness |
@@ -37,6 +39,27 @@ An agent told to loop until a check passes will sometimes make the check pass in
 A command may report a score by printing `SCORE: 0.8` or a last line of JSON, `{"score": 0.8, "diagnostics": ["one case fails"]}`. After the node, `{{custom_output}}` holds the verdict as JSON (`verdict`, `score`, `diagnostics`, `violations`, `runs`), `{{judge_reason}}` and `{{stderr}}` hold the reasons in words (ready to feed a [Loop Guard](04-harness-studio.md)), and the score is recorded in the research store as a `score`.
 
 Limits: without a baseline, only changes made while the verifier itself ran are caught (the verdict says so). A protected path or `scanPaths` entry may expand to at most 5000 files, and files are read up to 1 MiB for pattern searches. The verifier reports; it does not undo the agent's changes (use a [Git checkpoint](#models-skills-tools-and-knowledge) for that). Verifiers do not run in isolated (operator-launched) workflows. Under `loors-cli test`, a verifier is answered by a fixture (`{"passed": true}`, or `{"port": "cheat"}`).
+
+### Parallel attempts
+
+Research is mostly trying several things and keeping what works. A **Parallel Map** runs the steps connected to its `each` port several times at once, each time as an independent *attempt*, and leaves by `merged` when all have finished. A **Select** node then picks one.
+
+- **How many, and how they differ.** `count` attempts (1–16), or one attempt per line of `variants`. Every attempt gets its own context, so it sees `{{variant}}` (its line), `{{branch_index}}` (from 1) and `{{branch_total}}`; `promptTemplate` (default `{{current_prompt}}`, with the variant appended when there are variants) is what each attempt starts from. `maxConcurrency` (default 2) is how many run at the same time: a local model usually serves one request at a time, so more rarely helps.
+- **Budget per attempt.** `branchMaxLlmCalls` and `branchMaxSeconds` limit one attempt. An attempt that runs out ends as `exhausted` and the others carry on, unlike a Fan-Out, where an exhausted branch exhausts the run. The run-wide limits still apply to all attempts together.
+- **What attempts share.** The research notebook ([Research notes](#research-notes)): a dead end recorded by one attempt is seen by the others. The project folder is shared too unless `useWorktrees` gives each attempt a git worktree (the project must be a git repository; the changes of an attempt are kept only as a diff, and the worktree is removed afterwards). Without worktrees, make attempts write to their own subfolder, e.g. `attempt-{{branch_index}}/`, or they will overwrite each other.
+- **What an attempt returns.** Its *result* is `resultTemplate` (default `{{agent_output}}`) rendered against the attempt's final state, so `{{node:Writer}}` works; if that is empty, the last command output. Its *verdict* and *score* are those of the last [Verifier](#verifier) the attempt ran (`none` if it had none). End each attempt with a Verifier.
+
+**Select** chooses among the attempts. An attempt that cheated (verdict `cheat`), has no result, or was not completed never qualifies; with `requirePass` (the default) only attempts a verifier passed qualify. With `dedupe`, an attempt whose result repeats an earlier one (ignoring case and spacing) is ignored.
+
+| Strategy | Chooses |
+| :--- | :--- |
+| `best_score` | The highest score; ties go to the lowest number, and an attempt with no score ranks last |
+| `first_pass` | The lowest-numbered qualifying attempt |
+| `merge` | All qualifying attempts, joined under `=== Attempt N ===` headings in `{{current_prompt}}` and `{{agent_output}}`, for a later step to combine |
+
+The chosen result goes to `{{agent_output}}` and `{{node:<Select>}}`; `{{custom_output}}` describes the choice (`chosen`, `variant`, `verdict`, `score`, `eligible`, `duplicates_dropped`). If nothing qualifies, the node leaves by `none` with each attempt's outcome in `{{judge_reason}}` (feed it to a Loop Guard to try again), or stops the run with that text when `none` is not connected. After a Parallel Map, `{{custom_output}}` holds every attempt as JSON.
+
+Limits: attempts are not resumed individually after a restart (the whole Parallel Map repeats, so it is marked unsafe to resume unless you set `resumeSafe`); a Parallel Map inside an attempt nests up to four levels; there is no duplicate detection by meaning, only by text.
 
 ### Research notes
 
