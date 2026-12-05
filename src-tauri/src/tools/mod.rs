@@ -2232,7 +2232,74 @@ async fn bounded_web_text(mut response: reqwest::Response) -> Result<String, Str
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// User-editable identity for `fetch_url`, stored next to the other app settings.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WebFetchSettings {
+    /// Empty means the built-in browser-like User-Agent.
+    pub user_agent: String,
+    /// Extra request headers, one `Name: value` per line.
+    pub headers: String,
+}
+
+pub const DEFAULT_FETCH_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+fn web_fetch_settings_path() -> Option<std::path::PathBuf> {
+    dirs::data_local_dir().map(|dir| dir.join("loors").join("web_fetch.json"))
+}
+
+pub fn load_web_fetch_settings() -> WebFetchSettings {
+    web_fetch_settings_path()
+        .and_then(|path| std::fs::read(path).ok())
+        .filter(|raw| raw.len() <= 16 * 1024)
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn parse_fetch_headers(text: &str) -> Result<Vec<(reqwest::header::HeaderName, reqwest::header::HeaderValue)>, String> {
+    let mut out = Vec::new();
+    for (index, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+        let Some((name, value)) = line.split_once(':') else {
+            return Err(format!("Line {}: use the format Name: value.", index + 1));
+        };
+        let name = reqwest::header::HeaderName::from_bytes(name.trim().as_bytes())
+            .map_err(|_| format!("Line {}: invalid header name.", index + 1))?;
+        // These are owned by the HTTP client; overriding them breaks requests.
+        if matches!(name.as_str(), "host" | "content-length" | "transfer-encoding" | "connection" | "upgrade" | "te" | "trailer") {
+            return Err(format!("Line {}: the {} header cannot be set.", index + 1, name));
+        }
+        let value = reqwest::header::HeaderValue::from_str(value.trim())
+            .map_err(|_| format!("Line {}: invalid header value.", index + 1))?;
+        out.push((name, value));
+    }
+    if out.len() > 20 { return Err("At most 20 extra headers.".into()); }
+    Ok(out)
+}
+
+pub fn save_web_fetch_settings(settings: &WebFetchSettings) -> Result<(), String> {
+    use std::io::Write;
+    if settings.user_agent.len() > 512 || settings.headers.len() > 8 * 1024 {
+        return Err("The User-Agent or headers are too long.".into());
+    }
+    if !settings.user_agent.trim().is_empty() {
+        reqwest::header::HeaderValue::from_str(settings.user_agent.trim()).map_err(|_| "Invalid User-Agent.".to_string())?;
+    }
+    parse_fetch_headers(&settings.headers)?;
+    let path = web_fetch_settings_path().ok_or("Application data directory unavailable")?;
+    let dir = path.parent().ok_or("Invalid settings path")?;
+    std::fs::create_dir_all(dir).map_err(|_| "Cannot create settings directory")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| "Cannot write web settings")?;
+    let clean = WebFetchSettings { user_agent: settings.user_agent.trim().into(), headers: settings.headers.clone() };
+    tmp.write_all(serde_json::to_string(&clean).map_err(|_| "Cannot write web settings")?.as_bytes())
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(|_| "Cannot write web settings")?;
+    tmp.persist(&path).map_err(|_| "Cannot save web settings")?;
+    Ok(())
+}
+
 async fn fetch_clean_text(raw_url: &str) -> Result<String, String> {
+    let custom = load_web_fetch_settings();
+    let extra_headers = parse_fetch_headers(&custom.headers).unwrap_or_default();
     let url = match reqwest::Url::parse(raw_url) {
         Ok(u) if matches!(u.scheme(), "http" | "https") && u.username().is_empty() && u.password().is_none() => u,
         _ => return Err("Error: invalid public HTTP URL".into()),
@@ -2252,14 +2319,25 @@ async fn fetch_clean_text(raw_url: &str) -> Result<String, String> {
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .resolve_to_addrs(dns_host, &addresses)
-        .user_agent("Loors/0.1")
+        .user_agent(if custom.user_agent.is_empty() { DEFAULT_FETCH_USER_AGENT } else { custom.user_agent.as_str() })
         .timeout(std::time::Duration::from_secs(20))
         .build() else { return Err("Error initializing HTTP client".into()); };
-    let resp = match client.get(url).send().await {
+    let mut request = client.get(url)
+        .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en;q=0.9,es;q=0.8");
+    for (name, value) in extra_headers { request = request.header(name, value); }
+    let resp = match request.send().await {
         Ok(r) => r,
         Err(_) => return Err("Error: HTTP request failed".into()),
     };
-    if !resp.status().is_success() { return Err(format!("Error: HTTP {}", resp.status())); }
+    if !resp.status().is_success() {
+        let status = resp.status();
+        // Tell the model not to burn rounds retrying a site that refuses automated reads.
+        let hint = if matches!(status.as_u16(), 401 | 403 | 429) {
+            " - the site blocks automated fetches; do not retry this URL, use another source or web_search"
+        } else { "" };
+        return Err(format!("Error: HTTP {status}{hint}"));
+    }
     let raw = match bounded_web_text(resp).await {
         Ok(s) => s,
         Err(e) => return Err(format!("Error: {e}")),
@@ -3147,3 +3225,20 @@ mod tool_input_security_tests {
 
  pub(crate) use bg_tasks::cancel_session_bg_tasks;
  pub(crate) use scheduler::cancel_session_scheduled_tasks;
+
+#[cfg(test)]
+mod web_fetch_settings_tests {
+    use super::*;
+
+    #[test]
+    fn extra_headers_are_validated() {
+        assert_eq!(parse_fetch_headers("").unwrap().len(), 0);
+        let ok = parse_fetch_headers("Referer: https://www.google.com/\n\nX-Test:  1 ").unwrap();
+        assert_eq!(ok.len(), 2);
+        assert_eq!(ok[1].1, "1");
+        assert!(parse_fetch_headers("no colon").is_err());
+        assert!(parse_fetch_headers("Host: evil.example").is_err());
+        assert!(parse_fetch_headers("Bad Name: x").is_err());
+        assert!(parse_fetch_headers("X: a\u{7f}b").is_err());
+    }
+}

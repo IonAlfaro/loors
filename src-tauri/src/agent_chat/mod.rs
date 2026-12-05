@@ -2157,6 +2157,18 @@ fn is_image_attachment(path: &str) -> bool {
 #[serde(rename_all = "snake_case")]
 enum PlanTaskStatus { Pending, InProgress, Done, Failed }
 
+/// After a response ran out of tokens, retry with less reasoning. Only ever lowers the
+/// configured level: unset or unrecognised settings (models without reasoning, cloud
+/// defaults) are left exactly as the user configured them.
+fn step_down_reasoning(configured: Option<&str>, steps: u32) -> Option<String> {
+    const LEVELS: [&str; 4] = ["high", "medium", "low", "off"];
+    let Some(level) = crate::inference::normalize_reasoning_effort(configured) else {
+        return configured.map(str::to_owned);
+    };
+    let index = LEVELS.iter().position(|l| *l == level).unwrap_or(LEVELS.len() - 1);
+    Some(LEVELS[(index + steps as usize).min(LEVELS.len() - 1)].to_owned())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PlanTask {
     id: String,
@@ -2186,7 +2198,7 @@ impl ExecutionPlan {
                     .collect();
                 if !missing.is_empty() {
                     return Err(format!(
-                        "Every task needs `acceptance`: a non-empty array of observable criteria saying what proves it done; missing or empty on: {}.                          Decide the criteria and resend the full plan, e.g. {{\"tasks\":[{{\"id\":\"a\",\"title\":\"...\",\"acceptance\":[\"what proves it done\"],\"status\":\"in_progress\"}}]}}.",
+                        "Every task needs `acceptance`: a non-empty array of observable criteria saying what proves it done; missing or empty on: {}. Decide the criteria and resend the full plan, e.g. {{\"tasks\":[{{\"id\":\"a\",\"title\":\"...\",\"acceptance\":[\"what proves it done\"],\"status\":\"in_progress\"}}]}}.",
                         missing.join(", ")
                     ));
                 }
@@ -2464,6 +2476,16 @@ mod harness_plan_tests {
         updated.validate_transition(&previous).unwrap();
         assert_eq!(updated.tasks.len(), 3);
         assert_eq!(updated.next_ready().unwrap().id, "ship");
+    }
+
+    #[test]
+    fn reasoning_only_steps_down_and_respects_unset() {
+        assert_eq!(step_down_reasoning(None, 2), None);
+        assert_eq!(step_down_reasoning(Some("custom"), 1).as_deref(), Some("custom"));
+        assert_eq!(step_down_reasoning(Some("high"), 0).as_deref(), Some("high"));
+        assert_eq!(step_down_reasoning(Some("high"), 1).as_deref(), Some("medium"));
+        assert_eq!(step_down_reasoning(Some("medium"), 5).as_deref(), Some("off"));
+        assert_eq!(step_down_reasoning(Some("off"), 2).as_deref(), Some("off"));
     }
 
     #[test]
@@ -3740,6 +3762,8 @@ where
     let mut replans = 0usize;
     let mut last_call_sig = String::new();
     let mut repeat_count: u32 = 0;
+    // A response that ran out of tokens without output (reasoning loop) is retried with less reasoning and a firmer repeat penalty.
+    let mut degenerate_retries: u32 = 0;
     // A turn is only completed after an explicit non-truncated final response.
     let mut execution = ExecutionState::new(max_steps);
     let mut plan_reminders = 0usize;
@@ -3947,9 +3971,11 @@ where
                 None
             },
             min_p: Some(profile.min_p),
-            repeat_penalty: Some(profile.repeat_penalty),
-            seed: Some(profile.seed),
-            reasoning_effort: session.reasoning_effort.clone(),
+            repeat_penalty: Some(if degenerate_retries > 0 {
+                profile.repeat_penalty.max(1.1) + 0.05 * degenerate_retries as f32
+            } else { profile.repeat_penalty }),
+            seed: Some(if profile.seed >= 0 { profile.seed.wrapping_add(degenerate_retries as i64) } else { profile.seed }),
+            reasoning_effort: step_down_reasoning(session.reasoning_effort.as_deref(), degenerate_retries),
         };
 
         let inference_start = Instant::now();
@@ -4088,6 +4114,7 @@ where
         }
         let output_truncated = resp.finish_reason.as_deref() == Some("length");
         let mut tool_calls = if output_truncated { Vec::new() } else { resp.tool_calls.clone() };
+        if !output_truncated && !resp.content.trim().is_empty() || !tool_calls.is_empty() { degenerate_retries = 0; }
         if !output_truncated && tool_calls.is_empty() && resp.content.contains("<tool_call>") {
             tool_calls = parse_inline_tool_calls(&resp.content);
         }
@@ -4113,6 +4140,7 @@ where
                 || resp.content.trim().is_empty();
             if truncated && _step < max_steps && repeat_count < 3 {
                 repeat_count += 1;
+                degenerate_retries += 1;
                 if !resp.content.trim().is_empty() {
                     llm_messages.push(ChatMessage {
                         role: "assistant".to_string(),
