@@ -14,6 +14,5 @@
 !src-tauri/src/**
 !docs/manual/
 !docs/manual/**
-!docs/headless-enterprise.md
 src-tauri/target/
 src-tauri/gen/

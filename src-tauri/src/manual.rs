@@ -1,6 +1,6 @@
 //! The product manual, built into the binary so the AI Architect can read it on any install
 //! (desktop, CLI or container) without the repository being present. The chapters are the
-//! Markdown files under `docs/manual/` plus the long-form operations guide.
+//! Markdown files under `docs/manual/`.
 
 const TOPICS: &[(&str, &str, &str)] = &[
     ("index", "Manual index and reading paths", include_str!("../../docs/manual/README.md")),
@@ -19,7 +19,7 @@ const TOPICS: &[(&str, &str, &str)] = &[
     ("configuration", "Files, folders, environment variables, ports", include_str!("../../docs/manual/13-configuration-reference.md")),
     ("troubleshooting", "Symptoms, causes and fixes", include_str!("../../docs/manual/14-troubleshooting.md")),
     ("feature-map", "Every capability: where, how to enable, status, limits", include_str!("../../docs/manual/15-feature-map.md")),
-    ("headless-enterprise", "Long-form headless CLI, RBAC, observability and deployment guide", include_str!("../../docs/headless-enterprise.md")),
+    ("headless-enterprise", "Long-form headless CLI, RBAC, observability and deployment guide", include_str!("../../docs/manual/16-headless-deployment.md")),
 ];
 
 /// Longest answer returned for one call, so a tool result never floods a model's context.

@@ -13,7 +13,7 @@ Every capability in the enterprise release line: where to find it, how to enable
 | Usage, cost and budgets | `get_run_usage`, `get_usage_summary`, `set_budget` | [11](11-testing-and-operations.md#usage-cost-and-budgets) |
 | OpenTelemetry traces and replay | `LOORS_OTLP_*` | [11](11-testing-and-operations.md#tracing-opentelemetry) |
 | Prometheus metrics | `GET /metrics` | [11](11-testing-and-operations.md#metrics) |
-| Hyper HTTP gateway | `serve`, health ports, webhook listeners | [Headless guide](../headless-enterprise.md#http-transport) |
+| Hyper HTTP gateway | `serve`, health ports, webhook listeners | [Headless guide](16-headless-deployment.md#http-transport) |
 
 ## Models
 

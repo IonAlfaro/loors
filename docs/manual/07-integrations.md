@@ -87,4 +87,4 @@ The `database` node runs one SQL statement against SQLite (bundled; a file insid
 - Limits: `maxRows` (default 200, cap 10 000), 1 MiB of results, `timeoutSeconds` (default 30, max 600). Isolated Workflow mode rejects this node. Treat database text as untrusted input for any agent that reads it.
 - After a human gate, a write-mode `database` node can log who decided, when and why using the `{{gate_*}}` variables.
 
-Full engine-by-engine detail: [Headless guide, Database node](../headless-enterprise.md#database-node-database).
+Full engine-by-engine detail: [Headless guide, Database node](16-headless-deployment.md#database-node-database).
