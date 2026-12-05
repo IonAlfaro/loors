@@ -15,6 +15,7 @@ export type LoorsNodeKind =
   | "json_validator"
   | "verifier"
   | "research_state"
+  | "kernel"
   | "parallel_map"
   | "select"
   | "data_transform"
@@ -1693,6 +1694,27 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
       kind: "claim",
       key: "",
       text: "{{agent_output}}",
+    },
+  },
+  kernel: {
+    kind: "kernel",
+    label: "Python Kernel",
+    category: "Control",
+    accent: "#f59e0b",
+    description: "Ejecuta Python en una sesión que conserva sus variables entre pasos (cálculos largos, datos, simulaciones). En Docker sin red, o en esta máquina si lo permites.",
+    inputs: [{ id: "exec", label: "exec", kind: "exec" }],
+    outputs: [
+      { id: "ok", label: "ok", kind: "true" },
+      { id: "error", label: "error", kind: "false" },
+    ],
+    defaultConfig: {
+      session: "default",
+      code: "",
+      dockerImage: "python:3.12-slim",
+      allowHost: false,
+      network: false,
+      timeoutSec: 120,
+      reset: false,
     },
   },
   parallel_map: {

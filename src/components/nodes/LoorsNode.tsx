@@ -88,6 +88,8 @@ export function NodeIcon({ kind }: { kind: LoorsNodeKind }) {
       return <ShieldCheck {...props} />;
     case "research_state":
       return <BookOpen {...props} />;
+    case "kernel":
+      return <Terminal {...props} />;
     case "data_transform":
       return <Filter {...props} />;
     case "create_excel":
