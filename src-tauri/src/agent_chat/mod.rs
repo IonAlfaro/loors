@@ -2177,7 +2177,21 @@ struct ExecutionPlan {
 impl ExecutionPlan {
     fn from_update(args: &Value, previous: Option<&Self>) -> Result<Self, String> {
         let Some(previous) = previous else {
-            return serde_json::from_value(args.clone()).map_err(|err| format!("Invalid plan: {err}"));
+            // Make the model think of real criteria; name the offending tasks so one retry fixes it.
+            if let Some(tasks) = args.get("tasks").and_then(Value::as_array) {
+                let missing: Vec<String> = tasks.iter().enumerate()
+                    .filter(|(_, t)| !t.get("acceptance").and_then(Value::as_array)
+                        .is_some_and(|a| a.iter().any(|c| c.as_str().is_some_and(|c| !c.trim().is_empty()))))
+                    .map(|(i, t)| t.get("id").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| format!("#{}", i + 1)))
+                    .collect();
+                if !missing.is_empty() {
+                    return Err(format!(
+                        "Every task needs `acceptance`: a non-empty array of observable criteria saying what proves it done; missing or empty on: {}.                          Decide the criteria and resend the full plan, e.g. {{\"tasks\":[{{\"id\":\"a\",\"title\":\"...\",\"acceptance\":[\"what proves it done\"],\"status\":\"in_progress\"}}]}}.",
+                        missing.join(", ")
+                    ));
+                }
+            }
+            return serde_json::from_value(args.clone()).map_err(|err| err.to_string());
         };
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -3387,7 +3401,7 @@ where
         "type": "function",
         "function": {
             "name": "set_execution_plan",
-            "description": "Create a plan with all tasks pending, each with a title and acceptance criteria. For status changes send only the changed tasks with id, status and evidence for done tasks. Existing scope and other tasks are preserved.",
+            "description": "Create a plan: every task MUST include id, title, acceptance (non-empty array of strings) and status. For status changes send only the changed tasks with id, status and evidence for done tasks. Existing scope and other tasks are preserved.",
             "parameters": {
                 "type": "object",
                 "properties": {
