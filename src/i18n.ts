@@ -379,6 +379,7 @@ const NODE_DESCRIPTIONS_EN: Record<LoorsNodeKind, string> = {
   for_each: "Iterates over a JSON array or lines, emitting {{item}} to 'each' and finishing via 'done'.",
   json_validator: "Extracts and validates strict JSON and required keys, routing to 'valid' or 'invalid'.",
   parallel_map: "Runs N attempts of the connected steps in parallel, each with its own variant and budget, and collects the results for a Select node.",
+  kernel: "Runs Python in a session that keeps its variables between steps, for long calculations and data work. Isolated in Docker with no network, or on this machine if you allow it.",
   select: "Chooses among the attempts of a Parallel Map: best score, first to pass, or merged. Never picks an attempt that cheated.",
   research_state: "Writes to or reads from the run's shared research notebook: claims, evidence, dead ends and questions.",
   verifier: "Checks the agent's work independently (command, repeated run or citations) and catches cheating; routes to 'pass', 'fail' or 'cheat'.",
@@ -512,6 +513,10 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
   select: {
     en: "Place after a Parallel Map. 'best_score' picks the highest score among attempts that passed their verifier; 'first_pass' the lowest-numbered one that passed; 'merge' joins them all for a later step to combine. The chosen result goes to {{agent_output}}. If nothing qualifies, the 'none' port is taken with the reasons in {{judge_reason}}.",
     es: "Colócalo tras un Parallel Map. 'best_score' elige la mejor puntuación entre los intentos que pasaron su verificador; 'first_pass' el de número más bajo que pasó; 'merge' los junta todos para que un paso posterior los combine. El resultado elegido va a {{agent_output}}. Si ninguno cumple, sale por 'none' con los motivos en {{judge_reason}}.",
+  },
+  kernel: {
+    en: "Code runs in a Python session that stays alive for the whole run: variables set by one Kernel node are there in the next (use the same session name). Output goes to {{stdout}}; an exception leaves by 'error' with the traceback in {{stderr}} and the session keeps its variables. By default it runs in Docker with no network and a memory limit; without an image you must tick 'Run on this machine'. If the code overruns the time limit the session is stopped and its variables are lost. A run that restarts after a crash starts with empty sessions.",
+    es: "El código corre en una sesión de Python que sigue viva todo el run: las variables de un nodo Kernel están en el siguiente (usa el mismo nombre de sesión). La salida va a {{stdout}}; una excepción sale por 'error' con el traceback en {{stderr}} y la sesión conserva sus variables. Por defecto corre en Docker sin red y con límite de memoria; sin imagen hay que marcar 'Ejecutar en esta máquina'. Si el código pasa del tiempo límite la sesión se detiene y se pierden sus variables. Un run que se reanuda tras un fallo empieza con las sesiones vacías.",
   },
   research_state: {
     en: "Choose 'record' to write an entry (give it a key so a repeated run updates it instead of duplicating it) or 'digest' to read a summary into {{custom_output}}. Every node can also read the notebook with {{research:digest}}, and agents can use the research_record and research_recall tools.",

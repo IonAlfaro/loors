@@ -13,6 +13,7 @@ Every node has a `kind`, a title and a `config` object. Ports are listed as `in 
 | `loop_guard` | `exec`, `feedback` → `retry`, `exhausted` | `maxIterations` (0 = unbounded, the default), `feedbackTemplate` | Bounds cycles |
 | `verifier` | `exec` → `pass`, `fail`, `cheat` | `phase` (`check` default, `baseline`), `runner` (`command` default, `rerun`, `citation`, `none`), `command`, `dockerImage`, `timeoutSec`, `expectExitCode`, `passScore`, `repeat`, `seed`, `agree`, `protectedPaths`, `forbiddenPatterns`, `scanPaths`, `mustContain`, `subjectTemplate`, `citationsSource`, `baselineGroup` | An independent check of the agent's work; see [Verifier](#verifier) |
 | `research_state` | `exec` → `exec` | `op` (`record` default, `digest`, `open_claims`, `dead_ends`), `kind`, `key`, `text`, `status`, `claim`, `stance`, `why`, `source`, `url`, `path`, `chars` | Writes to or reads from the run's research notebook; see [Research notes](#research-notes) |
+| `kernel` | `exec` → `ok`, `error` | `code`, `session` (`default`), `dockerImage`, `allowHost` (false), `network` (false), `memory` (`1g`), `cpus` (`2`), `timeoutSec` (120, up to 3600), `reset`, `interpreter` | Python in a session that keeps its variables; see [Python kernel](#python-kernel) |
 | `parallel_map` | `exec` → `each`, `merged` | `count` (3, up to 16), `variants`, `promptTemplate`, `maxConcurrency` (2, up to 8), `useWorktrees` (false), `branchMaxLlmCalls`, `branchMaxSeconds`, `resultTemplate` | Runs N attempts of the steps on `each` side by side; see [Parallel attempts](#parallel-attempts) |
 | `select` | `exec` → `exec`, `none` | `strategy` (`best_score` default, `first_pass`, `merge`), `requirePass` (true), `dedupe` (true) | Chooses among the attempts of a Parallel Map |
 | `for_each` | `exec` → `each`, `done` | `itemsSource` (default `{{agent_output}}`), `splitMode` (`auto`, `lines`, `json_array`), `maxItems` (0 = all) | Iterates a JSON list (or lines). Each pass sets `{{item}}`, `{{item_index}}` (from 1), `{{item_total}}` and the active prompt; leaves by `each`, then by `done` |
@@ -60,6 +61,16 @@ Research is mostly trying several things and keeping what works. A **Parallel Ma
 The chosen result goes to `{{agent_output}}` and `{{node:<Select>}}`; `{{custom_output}}` describes the choice (`chosen`, `variant`, `verdict`, `score`, `eligible`, `duplicates_dropped`). If nothing qualifies, the node leaves by `none` with each attempt's outcome in `{{judge_reason}}` (feed it to a Loop Guard to try again), or stops the run with that text when `none` is not connected. After a Parallel Map, `{{custom_output}}` holds every attempt as JSON.
 
 Limits: attempts are not resumed individually after a restart (the whole Parallel Map repeats, so it is marked unsafe to resume unless you set `resumeSafe`); a Parallel Map inside an attempt nests up to four levels; there is no duplicate detection by meaning, only by text.
+
+### Python kernel
+
+For calculations that build on each other (a simulation, a data set loaded once and explored many times) the **Python Kernel** node runs code in a session that stays alive for the whole run. Variables, imports and loaded data set by one Kernel node are there in the next one that uses the same `session` name; different names are separate interpreters. Parallel attempts of a [Parallel Map](#parallel-attempts) share the run's sessions, so give each attempt its own session name (e.g. `attempt-{{branch_index}}`).
+
+- **Where it runs.** With a `dockerImage` (default `python:3.12-slim`) in a throwaway container with the project mounted at `/workspace`, no network (`network: true` allows it) and limits of `memory` and `cpus`. Without an image it runs on this machine, without isolation, and only if `allowHost` is true; otherwise the run fails with a message saying so. Isolated (operator) runs do not allow the node at all.
+- **Result.** What the code prints goes to `{{stdout}}` (and `{{custom_output}}`), what it writes to stderr to `{{stderr}}`. An exception leaves by `error` with the traceback in `{{stderr}}`, and the session keeps its variables, so a following step can fix and retry. Output is cut at 64 000 characters.
+- **Time limit.** `timeoutSec` bounds each execution. When it is exceeded, or the process dies, the node leaves by `error`, the session is stopped and its variables are gone; the next execution starts a fresh one. `reset: true` does the same on purpose. Stopping the run kills every session.
+- **Resuming.** Sessions live in memory. A run resumed after a restart starts with empty sessions, so the node is never resumed automatically; design long computations to save results to files in the project.
+- **Limits.** Python only. A request must finish before the next one starts (one at a time per session). A long job cannot be started and polled later; it blocks its node until `timeoutSec`.
 
 ### Research notes
 
