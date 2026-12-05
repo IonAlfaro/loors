@@ -517,7 +517,9 @@ export function ModelsModal({
 
     const folderOf = (path: string) => path.replace(/\\/g, "/").split("/").slice(0, -1).join("/");
     // Models first, so a vision projector can join the model that sits in its folder.
-    const ordered = [...localModels].sort((a, b) => Number(a.is_projector) - Number(b.is_projector));
+    const isProjectorFile = (f: LocalModelFile) =>
+      parseGgufMetadata(f.path, f.size_mb * 1024 * 1024, f.architecture, f.is_projector).isMmproj;
+    const ordered = [...localModels].sort((a, b) => Number(isProjectorFile(a)) - Number(isProjectorFile(b)));
     for (const file of ordered) {
       const meta = parseGgufMetadata(file.path, file.size_mb * 1024 * 1024, file.architecture, file.is_projector);
       if (meta.isMmproj) {
