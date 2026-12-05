@@ -368,7 +368,7 @@ const eccResearch: HarnessTemplate = {
     node("done", "output", "Research complete", 9, { labelTemplate: "Best result:\n{{agent_output}}\n\nReport: {{node:pdf}}" }),
   ],
   edges: [
-    edge("input", "setup"), edge("setup", "baseline"), edge("baseline", "attempts", "pass"),
+    edge("input", "setup"), edge("setup", "baseline", "ok"), edge("baseline", "attempts", "pass"),
     edge("attempts", "work", "each"), modelFor("work"), edge("work", "check"),
     edge("attempts", "pick", "merged"),
     edge("pick", "notes", "exec"), edge("pick", "stuck", "none"),
