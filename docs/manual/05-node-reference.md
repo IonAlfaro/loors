@@ -83,7 +83,7 @@ For calculations that build on each other (a simulation, a data set loaded once 
 
 ### Research notes
 
-Long investigations need memory that is more than a text file. Every run has a **research notebook** (a log in `.loors/research/<campaign>/events.jsonl`, readable and versionable) shared by all its nodes and parallel branches. It holds **claims** (hypotheses, `open`, `supported` or `refuted`), **evidence** for a claim (`supports`, `refutes`, `neutral`), **sources**, **dead ends** (what was tried, and why it was dropped) and **questions** (`open` or `answered`). The same entry key written again updates the entry and writes nothing if nothing changed, so a repeated node or a resumed run does not duplicate anything. Set `researchCampaign` on the entry node to keep one notebook across runs.
+Long investigations need memory that is more than a text file. Every harness has a **research notebook** (a log in `.loors/research/<campaign>/events.jsonl`, readable and versionable; the campaign is the harness name unless the entry node's `researchCampaign` says otherwise, so running the harness again continues it) shared by all its nodes, parallel branches and runs. It holds **claims** (hypotheses, `open`, `supported` or `refuted`), **evidence** for a claim (`supports`, `refutes`, `neutral`), **sources**, **dead ends** (what was tried, and why it was dropped) and **questions** (`open` or `answered`). The same entry key written again updates the entry and writes nothing if nothing changed, so a repeated node or a resumed run does not duplicate anything. Set `researchCampaign` on the entry node to keep one notebook across runs.
 
 Three ways to use it:
 

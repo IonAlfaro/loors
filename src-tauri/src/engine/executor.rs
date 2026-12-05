@@ -691,7 +691,9 @@ fn execute_graph_inner(
             let entry = graph.nodes.iter().find(|n| matches!(n.data.kind.as_str(), "task_input" | "trigger"))?;
             let dir = super::research_store::campaign_dir(
                 &config_str(entry, "workspace", "."),
-                &config_str(entry, "researchCampaign", ""),
+                // The notebook belongs to the harness, not to one run: pressing Run again continues
+                // from what the previous runs recorded (claims, dead ends, scores, sources).
+                &config_str(entry, "researchCampaign", &graph.name),
                 &run_id,
             );
             Some(Arc::new(super::research_store::Store::new(dir)))

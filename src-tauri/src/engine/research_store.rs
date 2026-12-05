@@ -579,7 +579,8 @@ pub fn scope<F: Future>(store: Arc<Store>, future: F) -> impl Future<Output = F:
 }
 
 /// Where a run keeps its store: `<workspace>/.loors/research/<campaign>`. The campaign is the
-/// entry node's `researchCampaign` (so several runs can build on one store) or the run id.
+/// entry node's `researchCampaign`, else the harness name (so every run of a harness builds on the
+/// same store); the run id is only the last resort for a harness without a name.
 /// The path is absolute, because a branch working in a temporary worktree must reach the same folder.
 pub fn campaign_dir(workspace: &str, campaign: &str, run_id: &str) -> PathBuf {
     let clean = |raw: &str| -> String {
