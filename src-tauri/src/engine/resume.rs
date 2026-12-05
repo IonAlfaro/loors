@@ -372,7 +372,7 @@ mod tests {
         let ws = tempfile::tempdir().unwrap();
         let g = graph("notify", ws.path());
         store_interrupted(&store, "mail", &g, None);
-        let refused = plan(&store, "mail", ResumePolicy::Safe).err().expect("unsafe node under `safe`");
+        let refused = plan(&store, "mail", ResumePolicy::Safe).expect_err("unsafe node under `safe`");
         assert!(refused.contains("Needs a person") && refused.contains("notification"), "{refused}");
         assert!(plan(&store, "mail", ResumePolicy::All).is_ok());
     }
@@ -719,6 +719,6 @@ mod tests {
         assert!(gate.escalated_ms.is_some() && gate.reminded_ms.is_some());
         assert!(!store.mark_gate_sla("g", "reminder").unwrap());
         store.decide_gate("g", true, None, None, None).unwrap();
-        assert!(store.mark_gate_sla("nope", "reminder").unwrap() == false);
+        assert!(!store.mark_gate_sla("nope", "reminder").unwrap());
     }
 }

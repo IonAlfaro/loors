@@ -166,8 +166,10 @@ fn as_text(value: &Value) -> String {
     }
 }
 
+type HitFields<'a> = (Vec<&'a Value>, fn(&Value) -> Option<f64>, fn(&Value) -> &Value);
+
 pub fn parse_hits(c: &Collection, response: &Value) -> Vec<Hit> {
-    let (items, score_of, doc_of): (Vec<&Value>, fn(&Value) -> Option<f64>, fn(&Value) -> &Value) = match c.provider.as_str() {
+    let (items, score_of, doc_of): HitFields<'_> = match c.provider.as_str() {
         "meilisearch" => (
             response.get("hits").and_then(Value::as_array).map(|a| a.iter().collect()).unwrap_or_default(),
             |h| h.get("_rankingScore").and_then(Value::as_f64),

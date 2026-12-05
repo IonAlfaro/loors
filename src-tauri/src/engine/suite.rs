@@ -272,13 +272,15 @@ fn read_json(path: &Path) -> Result<Value, String> {
     serde_json::from_str(&raw).map_err(|e| format!("{} is not valid JSON: {e}", path.display()))
 }
 
+type PrepareGraph<'a> = dyn Fn(&mut WorkflowGraph, Option<&str>, Option<&str>) + Sync + 'a;
+
 /// Runs one case. `base` is the suite file's folder.
 pub async fn run_case(
     suite: &Suite,
     case: &Case,
     base: &Path,
     load: &(dyn Fn(&str) -> Result<WorkflowGraph, String> + Sync),
-    prepare: &(dyn Fn(&mut WorkflowGraph, Option<&str>, Option<&str>) + Sync),
+    prepare: &PrepareGraph<'_>,
 ) -> CaseResult {
     let started = Instant::now();
     let fail = |failures: Vec<String>, calls: usize| CaseResult { name: case.name.clone(), failures, millis: started.elapsed().as_millis(), calls };

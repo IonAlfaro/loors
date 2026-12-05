@@ -2256,24 +2256,27 @@ pub fn load_web_fetch_settings() -> WebFetchSettings {
         .unwrap_or_default()
 }
 
-fn parse_fetch_headers(text: &str) -> Result<Vec<(reqwest::header::HeaderName, reqwest::header::HeaderValue)>, String> {
-    let mut out = Vec::new();
+fn parse_fetch_headers(text: &str) -> Result<reqwest::header::HeaderMap, String> {
+    use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, ACCEPT_LANGUAGE};
+
+    let mut headers = HeaderMap::new();
     for (index, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
         let Some((name, value)) = line.split_once(':') else {
             return Err(format!("Line {}: use the format Name: value.", index + 1));
         };
-        let name = reqwest::header::HeaderName::from_bytes(name.trim().as_bytes())
+        let name = HeaderName::from_bytes(name.trim().as_bytes())
             .map_err(|_| format!("Line {}: invalid header name.", index + 1))?;
-        // These are owned by the HTTP client; overriding them breaks requests.
-        if matches!(name.as_str(), "host" | "content-length" | "transfer-encoding" | "connection" | "upgrade" | "te" | "trailer") {
-            return Err(format!("Line {}: the {} header cannot be set.", index + 1, name));
+        // These preferences apply to every origin, including URLs selected by the agent.
+        if name != ACCEPT && name != ACCEPT_LANGUAGE {
+            return Err(format!("Line {}: only Accept and Accept-Language are supported.", index + 1));
         }
-        let value = reqwest::header::HeaderValue::from_str(value.trim())
+        let value = HeaderValue::from_str(value.trim())
             .map_err(|_| format!("Line {}: invalid header value.", index + 1))?;
-        out.push((name, value));
+        if headers.insert(name, value).is_some() {
+            return Err(format!("Line {}: duplicate header.", index + 1));
+        }
     }
-    if out.len() > 20 { return Err("At most 20 extra headers.".into()); }
-    Ok(out)
+    Ok(headers)
 }
 
 pub fn save_web_fetch_settings(settings: &WebFetchSettings) -> Result<(), String> {
@@ -2297,9 +2300,18 @@ pub fn save_web_fetch_settings(settings: &WebFetchSettings) -> Result<(), String
     Ok(())
 }
 
+fn web_fetch_headers(settings: &WebFetchSettings) -> reqwest::header::HeaderMap {
+    let mut headers = parse_fetch_headers(&settings.headers).unwrap_or_default();
+    headers.entry(reqwest::header::ACCEPT).or_insert(reqwest::header::HeaderValue::from_static(
+        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    ));
+    headers.entry(reqwest::header::ACCEPT_LANGUAGE)
+        .or_insert(reqwest::header::HeaderValue::from_static("en-US,en;q=0.9,es;q=0.8"));
+    headers
+}
+
 async fn fetch_clean_text(raw_url: &str) -> Result<String, String> {
     let custom = load_web_fetch_settings();
-    let extra_headers = parse_fetch_headers(&custom.headers).unwrap_or_default();
     let url = match reqwest::Url::parse(raw_url) {
         Ok(u) if matches!(u.scheme(), "http" | "https") && u.username().is_empty() && u.password().is_none() => u,
         _ => return Err("Error: invalid public HTTP URL".into()),
@@ -2322,11 +2334,7 @@ async fn fetch_clean_text(raw_url: &str) -> Result<String, String> {
         .user_agent(if custom.user_agent.is_empty() { DEFAULT_FETCH_USER_AGENT } else { custom.user_agent.as_str() })
         .timeout(std::time::Duration::from_secs(20))
         .build() else { return Err("Error initializing HTTP client".into()); };
-    let mut request = client.get(url)
-        .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-        .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en;q=0.9,es;q=0.8");
-    for (name, value) in extra_headers { request = request.header(name, value); }
-    let resp = match request.send().await {
+    let resp = match client.get(url).headers(web_fetch_headers(&custom)).send().await {
         Ok(r) => r,
         Err(_) => return Err("Error: HTTP request failed".into()),
     };
@@ -3231,14 +3239,32 @@ mod web_fetch_settings_tests {
     use super::*;
 
     #[test]
+    fn only_public_preferences_reach_outgoing_requests() {
+        let mut settings = WebFetchSettings {
+            headers: "Accept-Language: es".into(),
+            ..Default::default()
+        };
+        let headers = web_fetch_headers(&settings);
+        assert_eq!(headers["accept-language"], "es");
+        assert_eq!(headers.get_all("accept-language").iter().count(), 1);
+        assert!(headers.contains_key("accept"));
+
+        settings.headers = "Authorization: old-value".into();
+        assert_eq!(web_fetch_headers(&settings), web_fetch_headers(&WebFetchSettings::default()));
+    }
+
+    #[test]
     fn extra_headers_are_validated() {
         assert_eq!(parse_fetch_headers("").unwrap().len(), 0);
-        let ok = parse_fetch_headers("Referer: https://www.google.com/\n\nX-Test:  1 ").unwrap();
-        assert_eq!(ok.len(), 2);
-        assert_eq!(ok[1].1, "1");
+        let ok = parse_fetch_headers("Accept: text/plain\n\naccept-language: es").unwrap();
+        assert_eq!(ok["accept-language"], "es");
+        for name in ["Authorization", "COOKIE", "X-Api-Key", "Proxy-Authorization", "Referer"] {
+            assert!(parse_fetch_headers(&format!("Accept: text/plain\n{name}: private")).is_err());
+        }
+        assert!(parse_fetch_headers("Accept: text/plain\naccept: text/html").is_err());
         assert!(parse_fetch_headers("no colon").is_err());
         assert!(parse_fetch_headers("Host: evil.example").is_err());
         assert!(parse_fetch_headers("Bad Name: x").is_err());
-        assert!(parse_fetch_headers("X: a\u{7f}b").is_err());
+        assert!(parse_fetch_headers("Accept: a\u{7f}b").is_err());
     }
 }

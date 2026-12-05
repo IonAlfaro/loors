@@ -582,6 +582,8 @@ fn trigger_concurrency(graph: &WorkflowGraph, default_concurrency: ConcurrencyPo
     Ok((concurrency, max_concurrent))
 }
 
+type QueuedWorkflow = (WorkflowGraph, Option<String>);
+
 struct ServiceRuntime {
     id: String,
     workflow_name: String,
@@ -597,7 +599,7 @@ struct ServiceRuntime {
     failed_runs: Arc<AtomicU64>,
     last_triggered_at: Arc<Mutex<Option<u64>>>,
     run_seq: Arc<AtomicU64>,
-    queue_tx: Mutex<Option<mpsc::Sender<(WorkflowGraph, Option<String>)>>>,
+    queue_tx: Mutex<Option<mpsc::Sender<QueuedWorkflow>>>,
     /// How many times a failed run is tried before its event goes to the dead-letter queue.
     max_attempts: u32,
     parallel_sem: Option<Arc<Semaphore>>,
@@ -1428,8 +1430,7 @@ impl TriggerManager {
             let guard = self.services.lock().ok()?;
             let runtime = guard.get(service_id)?;
             let slot = runtime.endpoint.lock().ok()?;
-            let endpoint = slot.clone()?;
-            endpoint
+            slot.clone()?
         };
         // Both services accept their classic path; the router always uses the first.
         let path = if self.trigger_type_of(service_id).as_deref() == Some("email_webhook") { "/email" } else { "/trigger" };

@@ -105,7 +105,7 @@ struct HttpTransport {
 }
 
 enum Transport {
-    Stdio(StdioTransport),
+    Stdio(Box<StdioTransport>),
     Http(HttpTransport),
 }
 
@@ -128,7 +128,7 @@ impl McpSession {
             return Err("MCP server launch disabled by isolated tools policy".into());
         }
         let transport = if config.url.trim().is_empty() {
-            Transport::Stdio(Self::spawn_stdio(config, workspace).await?)
+            Transport::Stdio(Box::new(Self::spawn_stdio(config, workspace).await?))
         } else {
             Transport::Http(Self::prepare_http(config).await?)
         };

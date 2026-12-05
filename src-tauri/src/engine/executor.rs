@@ -603,23 +603,6 @@ pub async fn execute_graph(
     execute_graph_with_depth(run_id, graph, backend, llama, gate_slot, cancel, emit, 0, None, None).await
 }
 
-/// Continues an interrupted run from `checkpoint`, keeping its `run_id`. The caller must pass the
-/// graph the run started with (its hash is in the checkpoint) and decide whether repeating the
-/// checkpoint's next node is acceptable (see `engine::resume`).
-#[allow(clippy::too_many_arguments)]
-pub fn resume_graph(
-    run_id: String,
-    graph: WorkflowGraph,
-    backend: RuntimeBackendKind,
-    llama: LlamaCppManager,
-    gate_slot: GateSlot,
-    cancel: Arc<AtomicBool>,
-    emit: EventEmitter,
-    checkpoint: RunCheckpoint,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKind> + Send>> {
-    execute_graph_inner(run_id, graph, backend, llama, gate_slot, cancel, emit, 0, None, None, Some(checkpoint))
-}
-
 #[allow(clippy::too_many_arguments)]
 fn execute_graph_with_depth(
     run_id: String,
@@ -1046,7 +1029,6 @@ enum NodeStepOutcome {
     Finish(RunOutcomeKind, String),
 }
 
-#[allow(clippy::too_many_arguments)]
 /// Runs one node, unless a test or rehearsal policy (see `engine::effects`) answers for it.
 #[allow(clippy::too_many_arguments)]
 async fn run_node(
@@ -2673,7 +2655,7 @@ async fn run_node_live(
                             // An answer can also arrive through the history (another process, or the
                             // API while this run was not the one holding the gate).
                             ticks = ticks.wrapping_add(1);
-                            if ticks % 8 == 0 {
+                            if ticks.is_multiple_of(8) {
                                 if let Some(Ok(Some(gate))) = crate::runstore::with_current(|store| store.get_gate(&request_id)) {
                                     if let (true, Some(approved)) = (gate.status == "decided", gate.approved) {
                                         break Ok(Ok(HumanDecision {
@@ -6333,9 +6315,11 @@ mod tests {
             };
             let node = &graph.nodes[0];
             let nodes = HashMap::from([(node.id.clone(), node)]);
-            let mut ctx = ExecutionContext::default();
-            ctx.last_exit_code = exit_code;
-            ctx.last_stderr = "fixture error".into();
+            let mut ctx = ExecutionContext {
+                last_exit_code: exit_code,
+                last_stderr: "fixture error".into(),
+                ..ExecutionContext::default()
+            };
             for expected in ports {
                 let result = run_node("node-ports", node, &graph, &nodes, &RuntimeBackendKind::Cpu,
                     &llama, &gate, 0, &mut ctx, &cancel, &emit).await;
