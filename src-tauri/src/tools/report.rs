@@ -292,6 +292,14 @@ async fn write_pdf(staged: &mut NamedTempFile, report: &Report) -> Result<(), St
             diagnostic()
         ));
     }
+    // Some launchers (Edge on Windows) exit before the browser process they started has written
+    // the file, so wait for it to appear instead of trusting the exit.
+    let deadline = std::time::Instant::now() + Duration::from_secs(45);
+    while !pdf.exists() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    // Let a still-running writer finish before reading.
+    tokio::time::sleep(Duration::from_millis(300)).await;
     let bytes = tokio::fs::read(&pdf)
         .await
         .map_err(|error| format!("El navegador no produjo el PDF ({status}): {error}. {}", diagnostic()))?;
