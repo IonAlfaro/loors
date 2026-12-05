@@ -1012,6 +1012,15 @@ fn execute_graph_inner(
                 }
             }
             NodeStepOutcome::Finish(outcome, summary) => {
+                // An attempt of a parallel branch that stops here (a verifier that said `fail` with no
+                // port wired, say) still tells its parent what it had, notably the verdict and score.
+                if depth > 0 && !matches!(outcome, RunOutcomeKind::Cancelled) {
+                    if let Some(slot) = &resume_slot {
+                        if let Ok(mut saved) = slot.lock() {
+                            *saved = Some(LastRunSnapshot::from_ctx(&ctx));
+                        }
+                    }
+                }
                 let node_status = match outcome {
                     RunOutcomeKind::Completed => NodeStatusKind::Success,
                     RunOutcomeKind::Exhausted => NodeStatusKind::Paused,

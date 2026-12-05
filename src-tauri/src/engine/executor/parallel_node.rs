@@ -577,6 +577,16 @@ mod parallel_map_tests {
     }
 
     #[tokio::test]
+    async fn an_attempt_that_stopped_at_a_failing_verifier_still_reports_its_verdict() {
+        let ws = tempfile::tempdir().unwrap();
+        let mut g = graph(ws.path(), "best_score", "bad", check_command());
+        g.nodes.iter_mut().find(|n| n.id == "nothing").unwrap().data.config.insert("labelTemplate".into(), json!("{{judge_reason}}"));
+        let (outcome, summary) = run(g, "map-verdict").await;
+        assert!(matches!(outcome, RunOutcomeKind::Completed), "{outcome:?} {summary}");
+        assert!(summary.contains("failed / fail"), "the verdict of the failed attempt reaches Select: {summary}");
+    }
+
+    #[tokio::test]
     async fn when_no_attempt_passes_the_none_port_is_taken() {
         let ws = tempfile::tempdir().unwrap();
         let (outcome, summary) = run(graph(ws.path(), "best_score", "bad\nbad", check_command()), "map-none").await;
