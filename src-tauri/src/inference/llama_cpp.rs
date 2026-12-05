@@ -1771,8 +1771,12 @@ impl LlamaCppManager {
         };
 
         let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
-        let send_fut = authenticate_local(local_client()?.post(&url), api_key.as_deref()).json(&body).send();
-        let resp = if let Some(flag) = cancel {
+        let post = |body: &Value| {
+            let send_fut = authenticate_local(local_client()?.post(&url), api_key.as_deref()).json(body).send();
+            Ok::<_, String>(send_fut)
+        };
+        let send_fut = post(&body)?;
+        let mut resp = if let Some(flag) = cancel {
             tokio::select! {
                 r = send_fut => r.map_err(|e| format!("Error conectando con llama-server embebido: {e}"))?,
                 _ = wait_until_cancelled(flag) => {
@@ -1790,7 +1794,28 @@ impl LlamaCppManager {
             let err_body = wait_or_cancel(tokio::time::timeout(
                 Duration::from_secs(5), bounded_http_error(resp)), cancel).await?
                 .unwrap_or_else(|_| "Error response body timed out".to_owned());
-            return Err(format!("llama-server returned HTTP {status}: {err_body}"));
+            if !rejects_reasoning_effort(status.as_u16(), &err_body, &body) {
+                return Err(format!("llama-server returned HTTP {status}: {err_body}"));
+            }
+            // The chat template has its own effort levels (Qwen4: low, high, xhigh). The thinking
+            // budget still bounds the reasoning, so repeat the request without the level.
+            if let Some(map) = body.as_object_mut() { map.remove("reasoning_effort"); }
+            let retry = post(&body)?;
+            resp = if let Some(flag) = cancel {
+                tokio::select! {
+                    r = retry => r.map_err(|e| format!("Error conectando con llama-server embebido: {e}"))?,
+                    _ = wait_until_cancelled(flag) => return Err("__CANCELLED__".to_string()),
+                }
+            } else {
+                retry.await.map_err(|e| format!("Error conectando con llama-server embebido: {e}"))?
+            };
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let err_body = wait_or_cancel(tokio::time::timeout(
+                    Duration::from_secs(5), bounded_http_error(resp)), cancel).await?
+                    .unwrap_or_else(|_| "Error response body timed out".to_owned());
+                return Err(format!("llama-server returned HTTP {status}: {err_body}"));
+            }
         }
 
         let mut stream = resp.bytes_stream();
@@ -2173,6 +2198,14 @@ fn required_context_permits(capacity: u32, prompt: Option<u32>, output: Option<u
         (Some(prompt), Some(output)) => prompt.saturating_add(output).min(capacity).max(1),
         _ => capacity,
     })
+}
+
+/// llama-server refuses an effort level the model's chat template does not define.
+fn rejects_reasoning_effort(status: u16, error: &str, body: &Value) -> bool {
+    status == 400
+        && body.get("reasoning_effort").is_some()
+        && error.contains("reasoning_effort")
+        && error.contains("not supported by the chat template")
 }
 
 fn apply_reasoning_options(body: &mut Value, effort: Option<&str>) {
@@ -3372,6 +3405,16 @@ mod tests {
         assert_eq!(agent.port, workflow.port);
         drop((agent, workflow));
         manager.shutdown().await;
+    }
+
+    #[test]
+    fn an_effort_level_the_chat_template_lacks_is_detected_so_it_can_be_dropped() {
+        let msg = r#"{"error":{"code":400,"message":"reasoning_effort \"medium\" is not supported by the chat template, supported levels: low, high, xhigh"}}"#;
+        let with = json!({"reasoning_effort":"medium","reasoning_budget":4096});
+        assert!(rejects_reasoning_effort(400, msg, &with));
+        assert!(!rejects_reasoning_effort(500, msg, &with));
+        assert!(!rejects_reasoning_effort(400, msg, &json!({"reasoning_budget":4096})));
+        assert!(!rejects_reasoning_effort(400, "context length exceeded", &with));
     }
 
     #[test]
