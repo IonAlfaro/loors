@@ -114,7 +114,9 @@ pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<
     if !root.is_dir() { return Err("Workspace must be a directory".into()); }
     let mut map = registry().lock().map_err(|_| "Background registry unavailable")?;
     map.retain(|_, rec| rec.running.load(Ordering::SeqCst) || rec.started_at.elapsed() < Duration::from_secs(3600));
-    if map.len() >= 32 { return Err("Background task limit reached".into()); }
+    if map.values().filter(|rec| rec.running.load(Ordering::SeqCst)).count() >= 32 {
+        return Err("Background task limit reached".into());
+    }
     
     let cmd = super::commands::shell_command(&root, trimmed)?;
     #[cfg(windows)]

@@ -61,11 +61,9 @@ async fn render_with(program: &str, workspace: &str, pdf: &str, out_dir: &str, d
     }
     let target = super::resolve_safe_path(workspace, out_dir)?;
     std::fs::create_dir_all(&target).map_err(|e| format!("Cannot create the pages folder: {e}"))?;
-    // Pages from an earlier render of another document must not be mistaken for this one's.
-    for stale in rendered_pages(&target) {
-        let _ = std::fs::remove_file(stale);
-    }
-    let args = build_args(dpi, first, last, &source, &target.join("page"));
+    let staging = tempfile::Builder::new().prefix(".render-").tempdir_in(&target)
+        .map_err(|e| format!("Cannot prepare a pages folder: {e}"))?;
+    let args = build_args(dpi, first, last, &source, &staging.path().join("page"));
     let mut command = tokio::process::Command::new(program);
     command.args(&args).kill_on_drop(true).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
     #[cfg(windows)]
@@ -86,13 +84,14 @@ async fn render_with(program: &str, workspace: &str, pdf: &str, out_dir: &str, d
         return Err(format!("pdftoppm could not render the PDF: {why}"));
     }
     let root = super::resolve_safe_path(workspace, ".")?;
-    let pages: Vec<String> = rendered_pages(&target)
+    let pages: Vec<String> = rendered_pages(staging.path())
         .into_iter()
         .map(|p| p.strip_prefix(&root).unwrap_or(&p).to_string_lossy().replace('\\', "/"))
         .collect();
     if pages.is_empty() {
         return Err("No pages were rendered (is the page range inside the document?)".into());
     }
+    let _ = staging.keep();
     Ok(pages)
 }
 
@@ -130,9 +129,12 @@ mod tests {
         let ws = tempfile::tempdir().unwrap();
         std::fs::write(ws.path().join("a.pdf"), "%PDF-1.4").unwrap();
         std::fs::write(ws.path().join("a.txt"), "x").unwrap();
+        std::fs::create_dir_all(ws.path().join("pages")).unwrap();
+        std::fs::write(ws.path().join("pages/page-1.png"), "previous render").unwrap();
         let root = ws.path().to_str().unwrap();
         let err = render_with("loors-no-such-renderer", root, "a.pdf", "pages", 150, 0, 0).await.unwrap_err();
         assert!(err.contains("poppler-utils") && err.contains("was not found"), "{err}");
+        assert_eq!(std::fs::read(ws.path().join("pages/page-1.png")).unwrap(), b"previous render");
         assert!(render_with("x", root, "a.txt", "pages", 150, 0, 0).await.unwrap_err().contains(".pdf"));
         assert!(render_with("x", root, "../a.pdf", "pages", 150, 0, 0).await.is_err());
         assert!(render_with("x", root, "a.pdf", "../pages", 150, 0, 0).await.is_err());

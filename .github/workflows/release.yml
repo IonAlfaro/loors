@@ -42,6 +42,18 @@ jobs:
             fi
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Require successful CI for this commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          checks=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs" --jq '[.check_runs[] | select(.name == "CI") | .conclusion] | length')
+          test "$checks" -gt 0 || { echo "No completed CI check found for $GITHUB_SHA"; exit 1; }
+          gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs" --jq '[.check_runs[] | select(.name == "CI") | .conclusion] | all(. == "success")' | grep -qx true || {
+            echo "CI has not passed on the commit being released"
+            exit 1
+          }
 
       # Installers embed LOORS_UPDATE_PUBKEY and refuse unsigned updates, so a
       # release without the matching signing key would strand every user.

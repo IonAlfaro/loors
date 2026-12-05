@@ -5165,6 +5165,9 @@ fn validate_graph_connections(
     }
     let mut config_bytes = 0usize;
     for node in &graph.nodes {
+        if !known_workflow_node_kind(&node.data.kind) {
+            return Err(format!("Workflow node '{}' has unknown type '{}'.", node.data.title, node.data.kind));
+        }
         isolated_workflow_node_policy(node)?;
         if node.data.kind == "database"
             && crate::db::query_has_template(&config_str(node, "query", ""))
@@ -5201,6 +5204,17 @@ fn validate_graph_connections(
         }
     }
     Ok(())
+}
+
+fn known_workflow_node_kind(kind: &str) -> bool {
+    matches!(kind,
+        "task_input" | "trigger" | "workspace" | "local_model" | "skill" | "mcp_server"
+        | "agent" | "shell" | "condition" | "loop_guard" | "for_each" | "json_validator"
+        | "data_transform" | "create_excel" | "create_csv" | "create_word" | "create_pdf"
+        | "read_document" | "compare_documents" | "git_checkpoint" | "context_compactor"
+        | "human_gate" | "memory_file" | "knowledge_rag" | "llm_judge" | "llm_dispatcher"
+        | "email" | "http_request" | "database" | "parallel_fanout" | "swarm"
+        | "subgraph" | "custom" | "notify" | "output")
 }
 
 fn find_next_node(edges: &[GraphEdge], source_id: &str, source_handle: &str) -> Option<String> {
@@ -7997,6 +8011,22 @@ mod tests {
             edges: vec![],
         };
         assert!(validate_workflow_graph(&graph).is_err());
+    }
+
+    #[test]
+    fn unknown_node_kind_is_rejected_before_execution() {
+        let graph = WorkflowGraph {
+            name: "unknown-node".into(),
+            nodes: vec![GraphNode {
+                id: "unknown".into(),
+                data: GraphNodeData { kind: "newer_node".into(), title: "Newer node".into(), config: HashMap::new() },
+            }],
+            edges: vec![],
+        };
+        let error = validate_workflow_graph(&graph).unwrap_err();
+        assert!(error.contains("Newer node") && error.contains("newer_node"), "{error}");
+        assert!(known_workflow_node_kind("workspace"));
+        assert!(!known_workflow_node_kind("newer_node"));
     }
 
     #[tokio::test]
