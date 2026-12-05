@@ -397,8 +397,49 @@ impl ExecutionContext {
                 out = out.replace(&pat, v);
             }
         }
-        out
+        expand_research(out)
     }
+}
+
+/// `{{research:digest}}`, `{{research:open_claims}}` and `{{research:dead_ends}}` read the run's
+/// research store (see `engine::research_store`). Outside a run, or before anything was
+/// recorded, they are empty. `digest` takes a size: `{{research:digest|chars=2000}}`.
+fn expand_research(mut text: String) -> String {
+    use super::research_store::{current, DEFAULT_DIGEST_CHARS};
+    const PREFIX: &str = "{{research:";
+    if !text.contains(PREFIX) {
+        return text;
+    }
+    let store = current();
+    let mut from = 0;
+    while let Some(rel) = text[from..].find(PREFIX) {
+        let start = from + rel;
+        let after = start + PREFIX.len();
+        let Some(len) = text[after..].find("}}") else { break };
+        let spec = text[after..after + len].to_string();
+        let (name, option) = spec.split_once('|').map_or((spec.as_str(), ""), |(n, o)| (n, o));
+        let chars = option
+            .trim()
+            .strip_prefix("chars=")
+            .and_then(|n| n.trim().parse::<usize>().ok())
+            .unwrap_or(DEFAULT_DIGEST_CHARS);
+        let replacement = match (name.trim(), &store) {
+            ("digest", Some(s)) => Some(s.digest(chars)),
+            ("open_claims", Some(s)) => Some(s.open_claims()),
+            ("dead_ends", Some(s)) => Some(s.dead_ends()),
+            ("digest" | "open_claims" | "dead_ends", None) => Some(String::new()),
+            _ => None,
+        };
+        match replacement {
+            Some(value) => {
+                text.replace_range(start..after + len + 2, &value);
+                from = start + value.len();
+            }
+            // Not one of ours: leave it and keep looking after it.
+            None => from = after + len + 2,
+        }
+    }
+    text
 }
 
 /// Name a `---` heading refers to: the text after `topic:` up to `|`
@@ -623,5 +664,30 @@ mod checkpoint_tests {
         cp.ctx.node_outputs.insert("big".into(), "é".repeat(2_000_000));
         let restored = RunCheckpoint::from_json(&cp.to_json().unwrap()).unwrap();
         assert_eq!(restored.ctx.node_outputs["big"].chars().count(), 2_000_000);
+    }
+}
+
+#[cfg(test)]
+mod research_template_tests {
+    use super::*;
+    use crate::engine::research_store::{scope, Kind, Store};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn research_variables_read_the_runs_store_and_are_empty_without_one() {
+        let ctx = ExecutionContext { initial_prompt: "goal".into(), ..Default::default() };
+        let template = "{{prompt}} | {{research:open_claims}} | {{research:dead_ends}} | {{research:digest|chars=40}} | {{research:other}}";
+        assert_eq!(ctx.render_template(template), "goal |  |  |  | {{research:other}}", "no store: empty, unknown names untouched");
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::new(dir.path().join("r")));
+        let fields = |v: serde_json::Value| v.as_object().cloned().unwrap();
+        store.upsert(Kind::Claim, "c1", "n", fields(serde_json::json!({"text": "primes"}))).unwrap();
+        store.upsert(Kind::DeadEnd, "d1", "n", fields(serde_json::json!({"text": "sieve", "why": "slow"}))).unwrap();
+        let out = scope(store, async { ctx.render_template(template) }).await;
+        assert!(out.starts_with("goal | - [c1] primes (open, 0 evidence) | - [d1] sieve — why: slow | "), "{out}");
+        assert!(out.ends_with("| {{research:other}}"), "{out}");
+        let digest = out.split(" | ").nth(3).unwrap();
+        assert!(digest.chars().count() <= 40, "chars= limits the digest: {digest:?}");
     }
 }

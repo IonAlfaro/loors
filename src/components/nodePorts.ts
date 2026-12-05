@@ -65,7 +65,10 @@ export function getPortLabel(port: PortSpec, locale: "en" | "es", nodeKind?: Loo
     merged: ["Merged", "Unión"],
     fallback: ["Fallback / Other", "Otra / Fallback"],
   };
-  const label = nodeKind === "llm_judge" && port.id === "pass" ? ["Passed", "Aprobado"]
+  const label = nodeKind === "verifier" && port.id === "pass" ? ["Verified", "Verificado"]
+    : nodeKind === "verifier" && port.id === "fail" ? ["Not verified", "No verificado"]
+    : nodeKind === "verifier" && port.id === "cheat" ? ["Rule broken", "Regla rota"]
+    : nodeKind === "llm_judge" && port.id === "pass" ? ["Passed", "Aprobado"]
     : nodeKind === "llm_judge" && port.id === "fail" ? ["Failed", "No aprobado"]
     : labels[port.id];
   return label?.[locale === "es" ? 1 : 0] ?? port.label;

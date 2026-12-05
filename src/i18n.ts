@@ -378,6 +378,7 @@ const NODE_DESCRIPTIONS_EN: Record<LoorsNodeKind, string> = {
   loop_guard: "Controls maximum loop iterations and injects feedback back into the agent.",
   for_each: "Iterates over a JSON array or lines, emitting {{item}} to 'each' and finishing via 'done'.",
   json_validator: "Extracts and validates strict JSON and required keys, routing to 'valid' or 'invalid'.",
+  verifier: "Checks the agent's work independently (command, repeated run or citations) and catches cheating; routes to 'pass', 'fail' or 'cheat'.",
   data_transform: "Extracts a JSON value and selects or renames fields in an object or each element of an array.",
   create_excel: "Writes an array of JSON objects to an .xlsx workbook.",
   create_csv: "Writes an array of JSON objects to a comma-separated CSV file.",
@@ -500,6 +501,10 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
   json_validator: {
     en: "Set expected JSON type and comma-separated required keys. Wire 'valid' to continue and 'invalid' to a Loop Guard for automatic repair.",
     es: "Define el tipo JSON esperado y las claves obligatorias separadas por comas. Conecta 'valid' para seguir e 'invalid' a un Loop Guard para auto-reparación.",
+  },
+  verifier: {
+    en: "Put a 'baseline' Verifier before the agent to protect files (tests, specs), and a 'check' Verifier after it. 'pass' continues; 'fail' means the work is not good enough; 'cheat' means a rule was broken (a protected file changed, a forbidden pattern appeared, a quote is not on the page). Wire 'fail' and 'cheat' to a Loop Guard to retry with the reasons in {{judge_reason}}.",
+    es: "Pon un Verifier en fase 'baseline' antes del agente para proteger ficheros (tests, especificaciones) y otro en 'check' después. 'pass' continúa; 'fail' significa que el trabajo no es suficiente; 'cheat' que se rompió una regla (cambió un fichero protegido, apareció un patrón prohibido, una cita no está en la página). Conecta 'fail' y 'cheat' a un Loop Guard para reintentar con los motivos en {{judge_reason}}.",
   },
   git_checkpoint: {
     en: "Choose 'diff' to inspect changes, 'snapshot' to save a commit before edits, or 'revert' to roll back on failure.",
