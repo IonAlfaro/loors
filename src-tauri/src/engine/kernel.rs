@@ -142,7 +142,9 @@ fn command_for(launch: &Launch, marker: &str) -> Result<Command, String> {
         cmd.arg("--memory").arg(&launch.memory).arg("--cpus").arg(&launch.cpus);
         cmd.arg("-v").arg(format!("{host}:/workspace")).arg("-w").arg("/workspace");
         cmd.arg(launch.docker_image.trim());
-        cmd.arg("python");
+        // Inside the image the interpreter is the configured one, else `python3`, which every
+        // Python-bearing image has (Debian/Ubuntu ones ship no bare `python`).
+        cmd.arg(if launch.interpreter.trim().is_empty() { "python3" } else { launch.interpreter.trim() });
     }
     cmd.arg("-u").arg("-c").arg(BOOT).arg(marker);
     cmd.env("PYTHONIOENCODING", "utf-8").env("PYTHONDONTWRITEBYTECODE", "1");
@@ -404,6 +406,9 @@ mod tests {
         let offline = args(&l);
         assert!(offline.windows(2).any(|w| w[0] == "--network" && w[1] == "none"), "{offline:?}");
         assert!(offline.windows(2).any(|w| w[0] == "--memory" && w[1] == "1g"));
+        assert!(offline.contains(&"python3".to_string()), "{offline:?}");
+        l.interpreter = "python3.11".into();
+        assert!(args(&l).contains(&"python3.11".to_string()));
         l.network = true;
         assert!(!args(&l).contains(&"--network".to_string()));
     }
