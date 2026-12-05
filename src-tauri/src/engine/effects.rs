@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex};
 /// Node kinds whose work reaches outside the run.
 pub const KINDS: &[&str] = &[
     "agent", "llm_judge", "llm_dispatcher", "shell", "custom", "git_checkpoint", "email", "notify", "database",
-    "http_request", "human_gate", "create_excel", "create_csv", "create_word", "create_pdf", "verifier", "kernel",
+    "http_request", "human_gate", "create_excel", "create_csv", "create_word", "create_pdf", "verifier", "kernel", "knowledge_ingest",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,7 +130,7 @@ fn default_port(kind: &str, fixture: &Value) -> String {
         "human_gate" => if flag("approved").unwrap_or(true) { "approved" } else { "rejected" },
         "llm_judge" | "verifier" => if flag("passed").unwrap_or(true) { "pass" } else { "fail" },
         "llm_dispatcher" => return fixture.get("route").and_then(Value::as_str).unwrap_or("fallback").to_string(),
-        "email" | "notify" | "database" | "http_request" | "kernel" => "ok",
+        "email" | "notify" | "database" | "http_request" | "kernel" | "knowledge_ingest" => "ok",
         _ => "exec",
     }
     .to_string()
@@ -171,7 +171,7 @@ fn apply(node: &GraphNode, ctx: &mut ExecutionContext, fixture: &Value) -> Strin
             ctx.last_stderr = text(fixture.get("stderr"));
             ctx.last_exit_code = Some(fixture.get("exit_code").and_then(Value::as_i64).unwrap_or(0) as i32);
         }
-        "custom" | "verifier" => ctx.last_custom_output = output,
+        "custom" | "verifier" | "knowledge_ingest" => ctx.last_custom_output = output,
         "http_request" => {
             ctx.last_http_response = output;
             ctx.last_http_status = Some(fixture.get("status").and_then(Value::as_u64).unwrap_or(200) as u16);

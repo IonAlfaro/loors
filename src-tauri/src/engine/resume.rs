@@ -123,6 +123,8 @@ pub fn repeat_safety(node: &GraphNode) -> RepeatSafety {
             _ => unsafe_because("its checking command may have side effects"),
         },
         "select" => RepeatSafety::Repeatable,
+        // Same address, same file and key: a second ingestion changes nothing.
+        "knowledge_ingest" => RepeatSafety::Repeatable,
         "kernel" => unsafe_because("its session's variables are lost when the run restarts"),
         "subgraph" | "parallel_fanout" | "parallel_map" | "swarm" | "custom" => {
             unsafe_because("it runs other nodes whose effects are not tracked")

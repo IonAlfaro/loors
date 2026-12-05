@@ -9,6 +9,7 @@ pub mod gate_audit;
 pub mod gate_channels;
 pub mod gate_form;
 pub mod gate_sla;
+pub mod ingest;
 pub mod kernel;
 pub mod research_store;
 pub mod resume;
