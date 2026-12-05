@@ -52,6 +52,7 @@ export function getPortLabel(port: PortSpec, locale: "en" | "es", nodeKind?: Loo
     true: ["True", "Verdadero"],
     false: ["False", "Falso"],
     exhausted: ["Limit reached", "Límite alcanzado"],
+    stalled: ["Stalled", "Estancado"],
     approved: ["Approved", "Aprobado"],
     rejected: ["Returned with feedback", "Devuelto con comentarios"],
     ok: ["Success", "Éxito"],

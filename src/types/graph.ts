@@ -1234,9 +1234,12 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     outputs: [
       { id: "retry", label: "retry", kind: "retry" },
       { id: "exhausted", label: "max_hit", kind: "false" },
+      { id: "stalled", label: "stalled", kind: "false" },
     ],
     defaultConfig: {
       maxIterations: 5,
+      stagnationWindow: 0,
+      minImprovement: 0,
       feedbackTemplate: "Los tests fallaron. Corrige el código usando este error:\n{{stderr}}",
     },
   },
