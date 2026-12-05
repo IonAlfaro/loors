@@ -10,6 +10,8 @@ interface Props {
   sessionId: string;
   active: boolean;
   continuation: boolean;
+  /** call id -> id of the message that issued it, when steps were merged into one block. */
+  callOwners?: Record<string, string>;
   deferred: boolean;
   locale: string;
   modelPath: string;
@@ -24,7 +26,7 @@ interface Props {
   onUndo: (messageId: string, callId: string) => void;
 }
 
-export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, sessionId, active, continuation, deferred, locale, modelPath, thinkingOpen, copied, modelLoadProgress, expandedTools, savedShots, onCopy, onToggleThinking, onToggleTool, onUndo }: Props) {
+export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, sessionId, active, continuation, callOwners, deferred, locale, modelPath, thinkingOpen, copied, modelLoadProgress, expandedTools, savedShots, onCopy, onToggleThinking, onToggleTool, onUndo }: Props) {
   const historyStyle: CSSProperties | undefined = deferred ? { contentVisibility: "auto", containIntrinsicSize: "auto 160px" } : undefined;
                 const isLastMsg = active;
                 const hasMetrics = [msg.tokensPerSecond, msg.promptTokens, msg.prefillMs, msg.generationMs, msg.inferenceMs].some(value => value != null);
@@ -40,6 +42,41 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, 
                   ? modelPath.split("::").slice(2).join("::")
                   : modelPath.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || (es ? "Agente Loors" : "Loors Agent");
                 const seconds = (ms: number) => (ms < 10_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms / 1000)} s`);
+
+                const toolsNode = msg.toolCalls.length > 0 ? (
+
+                      <ToolCallGroup
+                        collapseSuccessful
+                        calls={msg.toolCalls}
+                        expandedTools={expandedTools}
+                        onToggleTool={(id, next) =>
+                          onToggleTool(id, next)
+                        }
+                        extras={(call) => ({
+                          shotB64: call.screenshotPath
+                            ? savedShots[call.screenshotPath]
+                            : undefined,
+                          onUndo: () => void onUndo(callOwners?.[call.id] ?? msg.id, call.id),
+                          onDownload: async (path) => {
+                            const base64 = await invoke<string>("read_generated_document", {
+                              sessionId,
+                              messageId: callOwners?.[call.id] ?? msg.id,
+                              callId: call.id,
+                            });
+                            const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+                            const url = URL.createObjectURL(new Blob([bytes]));
+                            const link = document.createElement("a");
+                            link.href = url;
+                            link.download = path.split(/[\\/]/).pop() || "document";
+                            document.body.append(link);
+                            link.click();
+                            link.remove();
+                            setTimeout(() => URL.revokeObjectURL(url), 1000);
+                          },
+                        })}
+                      />
+                    
+                ) : null;
 
                 return (
                   <div style={historyStyle} className={`agent-assistant-row${continuation ? " agent-assistant-continuation" : ""}`}>
@@ -83,6 +120,8 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, 
                       />
                     )}
 
+                    {callOwners && toolsNode}
+
                     {msg.content ? (
                       <div className="agent-assistant-body">
                         <MarkdownContent text={msg.content} streaming={active && isLastMsg && !msg.toolCalls.length} />
@@ -103,38 +142,7 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, 
                         )
                       )
                     )}
-                    {msg.toolCalls.length > 0 && (
-                      <ToolCallGroup
-                        collapseSuccessful
-                        calls={msg.toolCalls}
-                        expandedTools={expandedTools}
-                        onToggleTool={(id, next) =>
-                          onToggleTool(id, next)
-                        }
-                        extras={(call) => ({
-                          shotB64: call.screenshotPath
-                            ? savedShots[call.screenshotPath]
-                            : undefined,
-                          onUndo: () => void onUndo(msg.id, call.id),
-                          onDownload: async (path) => {
-                            const base64 = await invoke<string>("read_generated_document", {
-                              sessionId,
-                              messageId: msg.id,
-                              callId: call.id,
-                            });
-                            const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
-                            const url = URL.createObjectURL(new Blob([bytes]));
-                            const link = document.createElement("a");
-                            link.href = url;
-                            link.download = path.split(/[\\/]/).pop() || "document";
-                            document.body.append(link);
-                            link.click();
-                            link.remove();
-                            setTimeout(() => URL.revokeObjectURL(url), 1000);
-                          },
-                        })}
-                      />
-                    )}
+                    {!callOwners && toolsNode}
 
                   </div>
                 );
