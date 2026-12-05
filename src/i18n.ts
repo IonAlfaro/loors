@@ -379,6 +379,7 @@ const NODE_DESCRIPTIONS_EN: Record<LoorsNodeKind, string> = {
   for_each: "Iterates over a JSON array or lines, emitting {{item}} to 'each' and finishing via 'done'.",
   json_validator: "Extracts and validates strict JSON and required keys, routing to 'valid' or 'invalid'.",
   parallel_map: "Runs N attempts of the connected steps in parallel, each with its own variant and budget, and collects the results for a Select node.",
+  knowledge_ingest: "Saves web pages (or project files) as text with their origin, notes them as sources in the research notebook and refreshes the knowledge index.",
   kernel: "Runs Python in a session that keeps its variables between steps, for long calculations and data work. Isolated in Docker with no network, or on this machine if you allow it.",
   select: "Chooses among the attempts of a Parallel Map: best score, first to pass, or merged. Never picks an attempt that cheated.",
   research_state: "Writes to or reads from the run's shared research notebook: claims, evidence, dead ends and questions.",
@@ -513,6 +514,10 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
   select: {
     en: "Place after a Parallel Map. 'best_score' picks the highest score among attempts that passed their verifier; 'first_pass' the lowest-numbered one that passed; 'merge' joins them all for a later step to combine. The chosen result goes to {{agent_output}}. If nothing qualifies, the 'none' port is taken with the reasons in {{judge_reason}}.",
     es: "Colócalo tras un Parallel Map. 'best_score' elige la mejor puntuación entre los intentos que pasaron su verificador; 'first_pass' el de número más bajo que pasó; 'merge' los junta todos para que un paso posterior los combine. El resultado elegido va a {{agent_output}}. Si ninguno cumple, sale por 'none' con los motivos en {{judge_reason}}.",
+  },
+  knowledge_ingest: {
+    en: "One web address or project file per line (supports {{variables}}). Each page is saved as text in the folder with its address, date and a hash, and noted as a source in the research notebook; repeating the node changes nothing if the page is the same. Add a Knowledge node pointing at the same folder to search what was ingested. Addresses on private networks are refused unless you allow them. The node leaves by 'error' only if no source could be ingested; the output ({{custom_output}}) lists what was saved and what failed.",
+    es: "Una dirección web o fichero del proyecto por línea (admite {{variables}}). Cada página se guarda como texto en la carpeta con su dirección, fecha y un hash, y se anota como fuente en el cuaderno de investigación; repetir el nodo no cambia nada si la página es la misma. Añade un nodo Knowledge apuntando a la misma carpeta para buscar lo ingerido. Las direcciones de redes privadas se rechazan salvo que las permitas. Sale por 'error' solo si no se pudo ingerir ninguna fuente; la salida ({{custom_output}}) lista lo guardado y lo que falló.",
   },
   kernel: {
     en: "Code runs in a Python session that stays alive for the whole run: variables set by one Kernel node are there in the next (use the same session name). Output goes to {{stdout}}; an exception leaves by 'error' with the traceback in {{stderr}} and the session keeps its variables. By default it runs in Docker with no network and a memory limit; without an image you must tick 'Run on this machine'. If the code overruns the time limit the session is stopped and its variables are lost. A run that restarts after a crash starts with empty sessions.",

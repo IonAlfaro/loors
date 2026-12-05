@@ -13,6 +13,7 @@ Every node has a `kind`, a title and a `config` object. Ports are listed as `in 
 | `loop_guard` | `exec`, `feedback` → `retry`, `exhausted` | `maxIterations` (0 = unbounded, the default), `feedbackTemplate` | Bounds cycles |
 | `verifier` | `exec` → `pass`, `fail`, `cheat` | `phase` (`check` default, `baseline`), `runner` (`command` default, `rerun`, `citation`, `none`), `command`, `dockerImage`, `timeoutSec`, `expectExitCode`, `passScore`, `repeat`, `seed`, `agree`, `protectedPaths`, `forbiddenPatterns`, `scanPaths`, `mustContain`, `subjectTemplate`, `citationsSource`, `baselineGroup` | An independent check of the agent's work; see [Verifier](#verifier) |
 | `research_state` | `exec` → `exec` | `op` (`record` default, `digest`, `open_claims`, `dead_ends`), `kind`, `key`, `text`, `status`, `claim`, `stance`, `why`, `source`, `url`, `path`, `chars` | Writes to or reads from the run's research notebook; see [Research notes](#research-notes) |
+| `knowledge_ingest` | `exec` → `ok`, `error` | `sources` (one web address or project file per line), `folder` (`.loors/sources`), `index` (true), `allowPrivateNetwork` (false) | Saves pages as text with their origin and notes them as sources; see [Knowledge ingest](#knowledge-ingest) |
 | `kernel` | `exec` → `ok`, `error` | `code`, `session` (`default`), `dockerImage`, `allowHost` (false), `network` (false), `memory` (`1g`), `cpus` (`2`), `timeoutSec` (120, up to 3600), `reset`, `interpreter` | Python in a session that keeps its variables; see [Python kernel](#python-kernel) |
 | `parallel_map` | `exec` → `each`, `merged` | `count` (3, up to 16), `variants`, `promptTemplate`, `maxConcurrency` (2, up to 8), `useWorktrees` (false), `branchMaxLlmCalls`, `branchMaxSeconds`, `resultTemplate` | Runs N attempts of the steps on `each` side by side; see [Parallel attempts](#parallel-attempts) |
 | `select` | `exec` → `exec`, `none` | `strategy` (`best_score` default, `first_pass`, `merge`), `requirePass` (true), `dedupe` (true) | Chooses among the attempts of a Parallel Map |
@@ -61,6 +62,14 @@ Research is mostly trying several things and keeping what works. A **Parallel Ma
 The chosen result goes to `{{agent_output}}` and `{{node:<Select>}}`; `{{custom_output}}` describes the choice (`chosen`, `variant`, `verdict`, `score`, `eligible`, `duplicates_dropped`). If nothing qualifies, the node leaves by `none` with each attempt's outcome in `{{judge_reason}}` (feed it to a Loop Guard to try again), or stops the run with that text when `none` is not connected. After a Parallel Map, `{{custom_output}}` holds every attempt as JSON.
 
 Limits: attempts are not resumed individually after a restart (the whole Parallel Map repeats, so it is marked unsafe to resume unless you set `resumeSafe`); a Parallel Map inside an attempt nests up to four levels; there is no duplicate detection by meaning, only by text.
+
+### Knowledge ingest
+
+Research needs outside material with a trail back to where it came from. **Knowledge Ingest** takes one web address or project file per line (`{{variables}}` allowed, up to 50 per run). Each page is fetched with the same protections as the verifier's citation check (private addresses refused unless `allowPrivateNetwork`, every redirect re-checked, 8 MiB limit), turned into text and saved as `<folder>/<id>.md` with a header giving its address, title, date and a hash of the text. The page is noted in the [research notebook](#research-notes) as a `source` whose key comes from its address, so repeating the node updates the same entry and, if the page has not changed, the same file. Project files are noted as sources without being copied.
+
+With `index` on, the knowledge index is refreshed over the folder; add a `knowledge_rag` node whose `subpath` is the same folder to search what was ingested ([chapter 10](10-documents-and-data.md#knowledge-local-and-external)). The output in `{{custom_output}}` is JSON listing what was `ingested` (path, key, size, hash, whether it changed) and what `failed` with the reason. The node leaves by `error` only when nothing could be ingested.
+
+Limits: web pages only as HTML text (no PDF download, no login or JavaScript pages); no embeddings model is chosen here (the Knowledge node does that); fetching is not recorded for `http_request` nodes. For arXiv, OEIS or literature databases, add an MCP server node and pass what it returns to an agent; no presets are bundled yet.
 
 ### Python kernel
 

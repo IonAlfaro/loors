@@ -100,7 +100,7 @@ pub fn paths_of(value: Option<&Value>) -> Vec<String> {
 
 /// Resolves `rel` inside `root`: no absolute paths, no `..`, and an existing path may not leave
 /// the root through a link. A path that does not exist yet is allowed (it may be created).
-fn resolve_inside(root: &Path, rel: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve_inside(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let rel_path = Path::new(rel);
     if rel_path.is_absolute()
         || rel_path.components().any(|c| matches!(c, Component::ParentDir | Component::Prefix(_) | Component::RootDir))
@@ -451,7 +451,7 @@ pub fn quote_in_page(page: &str, quote: &str) -> bool {
     wanted.chars().count() >= MIN_QUOTE_CHARS && page.contains(&wanted)
 }
 
-async fn fetch_page(url: &str, allow_private: bool) -> Result<String, String> {
+pub(crate) async fn fetch_page(url: &str, allow_private: bool) -> Result<String, String> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("loors-verifier/0.1")

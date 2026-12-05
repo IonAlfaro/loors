@@ -16,6 +16,7 @@ export type LoorsNodeKind =
   | "verifier"
   | "research_state"
   | "kernel"
+  | "knowledge_ingest"
   | "parallel_map"
   | "select"
   | "data_transform"
@@ -1694,6 +1695,24 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
       kind: "claim",
       key: "",
       text: "{{agent_output}}",
+    },
+  },
+  knowledge_ingest: {
+    kind: "knowledge_ingest",
+    label: "Knowledge Ingest",
+    category: "Control",
+    accent: "#34d399",
+    description: "Descarga páginas web (o toma ficheros del proyecto), las guarda como texto con su origen y fecha, las anota como fuentes del cuaderno de investigación y reindexa el conocimiento.",
+    inputs: [{ id: "exec", label: "exec", kind: "exec" }],
+    outputs: [
+      { id: "ok", label: "ok", kind: "true" },
+      { id: "error", label: "error", kind: "false" },
+    ],
+    defaultConfig: {
+      sources: "",
+      folder: ".loors/sources",
+      index: true,
+      allowPrivateNetwork: false,
     },
   },
   kernel: {
