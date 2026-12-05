@@ -10,7 +10,9 @@ Press **+** next to the tabs:
 - **Start from a template**: each card shows its steps and what it produces.
 - **Basic harness**: *Task → Agent → Output*.
 
-Built-in templates: **Fix a failing check** (Git project + verification command → check results and a diff to approve after up to three repair attempts), **Invoices to Excel and PDF**, **Inspect a binary** and **Review a repository with a swarm**.
+Built-in templates: **Fix a failing check** (Git project + verification command → check results and a diff to approve after up to three repair attempts), **Invoices to Excel and PDF**, **Inspect a binary**, **Review a repository with a swarm** and **Research loop**.
+
+**Research loop** wires the research pieces together: a baseline verifier protects the checks (`tests` by default), a Parallel Map runs three attempts at once (each agent reads and writes the shared notebook and works in its own `attempt-N/` folder), a verifier checks every attempt, and Select keeps the best verified one. If none passes, a Loop Guard starts another round with the notebook's dead ends in the prompt; when the scores stop improving it pauses at a Human Gate for you to decide; at the end a Research Notes node turns the notebook into a PDF report. Before running it, set the command of the *Check the result* verifier (a test command, or a script that prints `SCORE: n`) and the protected folder if yours is not `tests`.
 
 The right panel shows a **setup checklist** (project folder, task, model). **Run** tells you how many items are missing.
 
