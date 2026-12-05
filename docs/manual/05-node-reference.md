@@ -10,13 +10,90 @@ Every node has a `kind`, a title and a `config` object. Ports are listed as `in 
 | `trigger` | → `exec`, `payload` | `triggerType` (`webhook`, `cron`, `interval`, `telegram`, `email`, `slack`), `payloadTemplate`, overlap policy | See [Triggers](#trigger-settings) |
 | `output` | `exec` → (no outputs) | `label` | Ends a path with a labelled result |
 | `condition` | `exec` → `true`, `false` | `expression` | Syntax in [chapter 4](04-harness-studio.md#variables). An expression Loors does not recognise behaves like `exit_code == 0` |
-| `loop_guard` | `exec`, `feedback` → `retry`, `exhausted` | `maxIterations` (0 = unbounded, the default), `feedbackTemplate` | Bounds cycles |
+| `loop_guard` | `exec`, `feedback` → `retry`, `exhausted`, `stalled` | `maxIterations` (0 = unbounded, the default), `feedbackTemplate`, `stagnationWindow` (0 = off), `minImprovement` (0) | Bounds cycles. With `stagnationWindow` N it also stops a loop that has stopped improving: when the best of the last N verifier scores does not beat the best before them by more than `minImprovement`, it leaves by `stalled` (reason in `{{judge_reason}}`), or ends the run as exhausted if `stalled` is not wired. Needs more than N scores; scores come from the run or campaign's research store, so with a shared `researchCampaign` earlier runs count. Wire `stalled` to a [Human Gate](08-human-gates.md) to let a person decide |
+| `verifier` | `exec` → `pass`, `fail`, `cheat` | `phase` (`check` default, `baseline`), `runner` (`command` default, `rerun`, `citation`, `none`), `command`, `dockerImage`, `timeoutSec`, `expectExitCode`, `passScore`, `repeat`, `seed`, `agree`, `protectedPaths`, `forbiddenPatterns`, `scanPaths`, `mustContain`, `subjectTemplate`, `citationsSource`, `baselineGroup` | An independent check of the agent's work; see [Verifier](#verifier) |
+| `research_state` | `exec` → `exec` | `op` (`record` default, `digest`, `open_claims`, `dead_ends`, `report`), `title`, `kind`, `key`, `text`, `status`, `claim`, `stance`, `why`, `source`, `url`, `path`, `chars` | Writes to or reads from the run's research notebook; see [Research notes](#research-notes) |
+| `knowledge_ingest` | `exec` → `ok`, `error` | `sources` (one web address or project file per line), `folder` (`.loors/sources`), `index` (true), `allowPrivateNetwork` (false) | Saves pages as text with their origin and notes them as sources; see [Knowledge ingest](#knowledge-ingest) |
+| `kernel` | `exec` → `ok`, `error` | `code`, `session` (`default`), `dockerImage`, `allowHost` (false), `network` (false), `memory` (`1g`), `cpus` (`2`), `timeoutSec` (120, up to 3600), `reset`, `interpreter` | Python in a session that keeps its variables; see [Python kernel](#python-kernel) |
+| `parallel_map` | `exec` → `each`, `merged` | `count` (3, up to 16), `variants`, `promptTemplate`, `maxConcurrency` (2, up to 8), `useWorktrees` (false), `branchMaxLlmCalls`, `branchMaxSeconds`, `resultTemplate` | Runs N attempts of the steps on `each` side by side; see [Parallel attempts](#parallel-attempts) |
+| `select` | `exec` → `exec`, `none` | `strategy` (`best_score` default, `first_pass`, `merge`), `requirePass` (true), `dedupe` (true) | Chooses among the attempts of a Parallel Map |
 | `for_each` | `exec` → `each`, `done` | `itemsSource` (default `{{agent_output}}`), `splitMode` (`auto`, `lines`, `json_array`), `maxItems` (0 = all) | Iterates a JSON list (or lines). Each pass sets `{{item}}`, `{{item_index}}` (from 1), `{{item_total}}` and the active prompt; leaves by `each`, then by `done` |
 | `parallel_fanout` | `exec` → `branch_a`, `branch_b`, `merged` | `useWorktrees` | Two parallel branches |
 | `subgraph` | `exec` → `ok`, `error` | `workflowPath`, `inputTemplate` | Runs another harness |
 | `custom` | `exec`, `model_ref` → `ok`, `error` | `customNodeId`, `runner` (`shell`, `prompt`, `http`), templates, `branchOnExit` | Your own node; a prompt runner accepts `outputSchema` |
 
 **Operator keys** (on the entry `task_input` or `trigger`): `publishedForOperators` (bool), `description`, `inputSchema` (JSON Schema text), `artifacts` (file patterns to keep). See [chapter 9](09-operators.md).
+
+### Verifier
+
+An agent told to loop until a check passes will sometimes make the check pass instead of doing the work: edit the test, leave a placeholder, quote a page that does not say it. The Verifier separates **what the agent may change** from **what judges it**, and routes by three ports: `pass`, `fail` (not good enough) and `cheat` (a rule was broken). A cheat always wins over a pass, and if `cheat` has no edge it leaves by `fail`; with neither wired, the run stops with the reasons.
+
+1. Put a Verifier with `phase: baseline` and `protectedPaths` (tests, specifications, reference data) **before** the agent. It records a hash of every file there in the run's research store ([chapter 4](04-harness-studio.md#variables)); recording it twice keeps the first.
+2. Put a Verifier with `phase: check` **after** the agent. It compares the protected files with the baseline (a change, a deletion or a new file is a `cheat`), searches the agent's output and `scanPaths` for `forbiddenPatterns` (regular expressions, one per line; a match is a `cheat`), and then runs its `runner`:
+
+| Runner | What it does | Passes when |
+| :--- | :--- | :--- |
+| `command` | Runs `command` (optionally in `dockerImage`, which runs without network) | The exit code is `expectExitCode` (0) and, if `passScore` is set, the printed score reaches it |
+| `rerun` | Runs `command` `repeat` times (2–10); `{{verify_run}}` and `{{verify_seed}}` change per run | Every run passes and, per `agree` (`stdout` default, `score`, `none`), they give the same result |
+| `citation` | Reads a JSON list `[{"url": "...", "quote": "..."}]` from `citationsSource` (default `{{agent_output}}`), fetches each page with the same network guard as the HTTP node, and looks for the quote | Every quote is on its page. A quote that is not there is a `cheat`; a page that cannot be fetched, or a quote under 12 characters, is a `fail` |
+| `none` | Only the rules | `mustContain` text is present |
+
+A command may report a score by printing `SCORE: 0.8` or a last line of JSON, `{"score": 0.8, "diagnostics": ["one case fails"]}`. After the node, `{{custom_output}}` holds the verdict as JSON (`verdict`, `score`, `diagnostics`, `violations`, `runs`), `{{judge_reason}}` and `{{stderr}}` hold the reasons in words (ready to feed a [Loop Guard](04-harness-studio.md)), and the score is recorded in the research store as a `score`.
+
+Limits: without a baseline, only changes made while the verifier itself ran are caught (the verdict says so). A protected path or `scanPaths` entry may expand to at most 5000 files, and files are read up to 1 MiB for pattern searches. The verifier reports; it does not undo the agent's changes (use a [Git checkpoint](#models-skills-tools-and-knowledge) for that). Verifiers do not run in isolated (operator-launched) workflows. Under `loors-cli test`, a verifier is answered by a fixture (`{"passed": true}`, or `{"port": "cheat"}`).
+
+### Parallel attempts
+
+Research is mostly trying several things and keeping what works. A **Parallel Map** runs the steps connected to its `each` port several times at once, each time as an independent *attempt*, and leaves by `merged` when all have finished. A **Select** node then picks one.
+
+- **How many, and how they differ.** `count` attempts (1–16), or one attempt per line of `variants`. Every attempt gets its own context, so it sees `{{variant}}` (its line), `{{branch_index}}` (from 1) and `{{branch_total}}`; `promptTemplate` (default `{{current_prompt}}`, with the variant appended when there are variants) is what each attempt starts from. `maxConcurrency` (default 2) is how many run at the same time: a local model usually serves one request at a time, so more rarely helps.
+- **Budget per attempt.** `branchMaxLlmCalls` and `branchMaxSeconds` limit one attempt. An attempt that runs out ends as `exhausted` and the others carry on, unlike a Fan-Out, where an exhausted branch exhausts the run. The run-wide limits still apply to all attempts together.
+- **What attempts share.** The research notebook ([Research notes](#research-notes)): a dead end recorded by one attempt is seen by the others. The project folder is shared too unless `useWorktrees` gives each attempt a git worktree (the project must be a git repository; the changes of an attempt are kept only as a diff, and the worktree is removed afterwards). Without worktrees, make attempts write to their own subfolder, e.g. `attempt-{{branch_index}}/`, or they will overwrite each other.
+- **What an attempt returns.** Its *result* is `resultTemplate` (default `{{agent_output}}`) rendered against the attempt's final state, so `{{node:Writer}}` works; if that is empty, the last command output. Its *verdict* and *score* are those of the last [Verifier](#verifier) the attempt ran (`none` if it had none). End each attempt with a Verifier.
+
+**Select** chooses among the attempts. An attempt that cheated (verdict `cheat`), has no result, or was not completed never qualifies; with `requirePass` (the default) only attempts a verifier passed qualify. With `dedupe`, an attempt whose result repeats an earlier one (ignoring case and spacing) is ignored.
+
+| Strategy | Chooses |
+| :--- | :--- |
+| `best_score` | The highest score; ties go to the lowest number, and an attempt with no score ranks last |
+| `first_pass` | The lowest-numbered qualifying attempt |
+| `merge` | All qualifying attempts, joined under `=== Attempt N ===` headings in `{{current_prompt}}` and `{{agent_output}}`, for a later step to combine |
+
+The chosen result goes to `{{agent_output}}` and `{{node:<Select>}}`; `{{custom_output}}` describes the choice (`chosen`, `variant`, `verdict`, `score`, `eligible`, `duplicates_dropped`). If nothing qualifies, the node leaves by `none` with each attempt's outcome in `{{judge_reason}}` (feed it to a Loop Guard to try again), or stops the run with that text when `none` is not connected. After a Parallel Map, `{{custom_output}}` holds every attempt as JSON.
+
+Limits: attempts are not resumed individually after a restart (the whole Parallel Map repeats, so it is marked unsafe to resume unless you set `resumeSafe`); a Parallel Map inside an attempt nests up to four levels; there is no duplicate detection by meaning, only by text.
+
+### Knowledge ingest
+
+Research needs outside material with a trail back to where it came from. **Knowledge Ingest** takes one web address or project file per line (`{{variables}}` allowed, up to 50 per run). Each page is fetched with the same protections as the verifier's citation check (private addresses refused unless `allowPrivateNetwork`, every redirect re-checked, 8 MiB limit), turned into text and saved as `<folder>/<id>.md` with a header giving its address, title, date and a hash of the text. The page is noted in the [research notebook](#research-notes) as a `source` whose key comes from its address, so repeating the node updates the same entry and, if the page has not changed, the same file. Project files are noted as sources without being copied.
+
+With `index` on, the knowledge index is refreshed over the folder; add a `knowledge_rag` node whose `subpath` is the same folder to search what was ingested ([chapter 10](10-documents-and-data.md#knowledge-local-and-external)). The output in `{{custom_output}}` is JSON listing what was `ingested` (path, key, size, hash, whether it changed) and what `failed` with the reason. The node leaves by `error` only when nothing could be ingested.
+
+Limits: web pages only as HTML text (no PDF download, no login or JavaScript pages); no embeddings model is chosen here (the Knowledge node does that); fetching is not recorded for `http_request` nodes. For arXiv, OEIS or literature databases, add an MCP server node and pass what it returns to an agent; no presets are bundled yet.
+
+### Python kernel
+
+For calculations that build on each other (a simulation, a data set loaded once and explored many times) the **Python Kernel** node runs code in a session that stays alive for the whole run. Variables, imports and loaded data set by one Kernel node are there in the next one that uses the same `session` name; different names are separate interpreters. Parallel attempts of a [Parallel Map](#parallel-attempts) share the run's sessions, so give each attempt its own session name (e.g. `attempt-{{branch_index}}`).
+
+- **Where it runs.** With a `dockerImage` (default `python:3.12-slim`) in a throwaway container with the project mounted at `/workspace`, no network (`network: true` allows it) and limits of `memory` and `cpus`. Without an image it runs on this machine, without isolation, and only if `allowHost` is true; otherwise the run fails with a message saying so. Isolated (operator) runs do not allow the node at all.
+- **Result.** What the code prints goes to `{{stdout}}` (and `{{custom_output}}`), what it writes to stderr to `{{stderr}}`. An exception leaves by `error` with the traceback in `{{stderr}}`, and the session keeps its variables, so a following step can fix and retry. Output is cut at 64 000 characters.
+- **Time limit.** `timeoutSec` bounds each execution. When it is exceeded, or the process dies, the node leaves by `error`, the session is stopped and its variables are gone; the next execution starts a fresh one. `reset: true` does the same on purpose. Stopping the run kills every session.
+- **Resuming.** Sessions live in memory. A run resumed after a restart starts with empty sessions, so the node is never resumed automatically; design long computations to save results to files in the project.
+- **Limits.** Python only. A request must finish before the next one starts (one at a time per session). A long job cannot be started and polled later; it blocks its node until `timeoutSec`.
+
+### Research notes
+
+Long investigations need memory that is more than a text file. Every run has a **research notebook** (a log in `.loors/research/<campaign>/events.jsonl`, readable and versionable) shared by all its nodes and parallel branches. It holds **claims** (hypotheses, `open`, `supported` or `refuted`), **evidence** for a claim (`supports`, `refutes`, `neutral`), **sources**, **dead ends** (what was tried, and why it was dropped) and **questions** (`open` or `answered`). The same entry key written again updates the entry and writes nothing if nothing changed, so a repeated node or a resumed run does not duplicate anything. Set `researchCampaign` on the entry node to keep one notebook across runs.
+
+Three ways to use it:
+
+- **Research Notes node.** `op: record` writes an entry (`kind`, `key`, `text`, and `claim`/`stance`/`why`/`url` as the kind needs; all settings accept `{{variables}}`). `digest`, `open_claims` and `dead_ends` read it into `{{custom_output}}`. A bad setting, such as a claim with no text, stops the run with the reason.
+- **Variables** in any template: `{{research:digest}}` (open claims first, then dead ends, open questions, recent scores, settled claims; `{{research:digest|chars=2000}}` sets the size), `{{research:open_claims}}`, `{{research:dead_ends}}`.
+- **Agent tools** `research_record` and `research_recall`, added to an `agent` node's `tools`, so the agent keeps its own notes while it works and reads what other branches found.
+
+- **Report.** `op: report` turns the whole notebook into a report (summary, claims with their evidence count, evidence, sources with hashes, dead ends, open questions, scores) in `{{custom_output}}`, in the shape the Create Word and Create PDF nodes take as their source: set their source to `{{node:<the Research Notes node>}}`.
+
+Scores are written only by [verifiers](#verifier). `research_record` and the node refuse to write scores or keys starting with `baseline:`, and the file tools (`write_file`, `edit_file`, `delete_file`) refuse any path under `.loors/research`, so an agent cannot forge its own grade. A command run with `run_cmd` could still change the file: for an adversarial setting, do not give the agent `run_cmd`, or run it in a Docker sandbox that does not mount the notebook. Entries are limited to 64 KiB, and the whole log is read on every use, which is fine for thousands of entries, not millions.
 
 ## Models, skills, tools and knowledge
 

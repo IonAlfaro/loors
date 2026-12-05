@@ -52,6 +52,7 @@ export function getPortLabel(port: PortSpec, locale: "en" | "es", nodeKind?: Loo
     true: ["True", "Verdadero"],
     false: ["False", "Falso"],
     exhausted: ["Limit reached", "Límite alcanzado"],
+    stalled: ["Stalled", "Estancado"],
     approved: ["Approved", "Aprobado"],
     rejected: ["Returned with feedback", "Devuelto con comentarios"],
     ok: ["Success", "Éxito"],
@@ -65,7 +66,14 @@ export function getPortLabel(port: PortSpec, locale: "en" | "es", nodeKind?: Loo
     merged: ["Merged", "Unión"],
     fallback: ["Fallback / Other", "Otra / Fallback"],
   };
-  const label = nodeKind === "llm_judge" && port.id === "pass" ? ["Passed", "Aprobado"]
+  const label = nodeKind === "parallel_map" && port.id === "each" ? ["Each attempt", "Cada intento"]
+    : nodeKind === "parallel_map" && port.id === "merged" ? ["All attempts done", "Intentos terminados"]
+    : nodeKind === "select" && port.id === "exec" ? ["Chosen", "Elegido"]
+    : nodeKind === "select" && port.id === "none" ? ["None qualified", "Ninguno cumple"]
+    : nodeKind === "verifier" && port.id === "pass" ? ["Verified", "Verificado"]
+    : nodeKind === "verifier" && port.id === "fail" ? ["Not verified", "No verificado"]
+    : nodeKind === "verifier" && port.id === "cheat" ? ["Rule broken", "Regla rota"]
+    : nodeKind === "llm_judge" && port.id === "pass" ? ["Passed", "Aprobado"]
     : nodeKind === "llm_judge" && port.id === "fail" ? ["Failed", "No aprobado"]
     : labels[port.id];
   return label?.[locale === "es" ? 1 : 0] ?? port.label;

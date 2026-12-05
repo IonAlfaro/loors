@@ -70,7 +70,20 @@ Every capability in the enterprise release line: where to find it, how to enable
 | Capability | Where / how | Details |
 | :--- | :--- | :--- |
 | `loors-cli test` with fixtures, cassettes, JUnit | Suite JSON | [11](11-testing-and-operations.md#testing-workflows) |
+| `loors-cli eval`: repetitions, models, pass@k, cost | Eval JSON | [11](11-testing-and-operations.md#measuring-a-harness-with-eval) |
 | `loors-cli dry-run` | Command | [11](11-testing-and-operations.md#testing-workflows) |
+
+## Research harnesses
+
+| Capability | Where / how | Details |
+| :--- | :--- | :--- |
+| Shared research store (claims, evidence, dead ends, scores) | Automatic per run; `researchCampaign` on the entry node shares one between runs; `{{research:digest}}` | [4](04-harness-studio.md#variables) |
+| Independent check with `pass` / `fail` / `cheat` | `verifier` node | [5](05-node-reference.md#verifier) |
+| Several attempts at once, then pick the best verified one | `parallel_map` + `select` nodes; `{{variant}}`, `{{branch_index}}` | [5](05-node-reference.md#parallel-attempts) |
+| Outside sources saved as text with origin, noted in the notebook and indexed | `knowledge_ingest` node | [5](05-node-reference.md#knowledge-ingest) |
+| Python that keeps its variables between steps, isolated in Docker with no network | `kernel` node | [5](05-node-reference.md#python-kernel) |
+| A report of the notebook as Word / PDF (claims, evidence, sources, dead ends) | `research_state` with `op: report` → `create_word` / `create_pdf` | [5](05-node-reference.md#research-notes) |
+| Notes a node or an agent can write and read | `research_state` node; agent tools `research_record` / `research_recall` | [5](05-node-reference.md#research-notes) |
 
 ## Verification status
 
@@ -90,6 +103,6 @@ Every capability in the enterprise release line: where to find it, how to enable
 - **Operators**: no launcher filter, no stop, no file upload input.
 - **Artifacts**: no automatic cleanup; whole-file downloads only.
 - **Templates**: no images, `{{#if}}`, nested loops or Excel row loops.
-- **Testing**: sub-workflows and parallel branches not intercepted; no `eval`.
+- **Testing**: swarm workers not intercepted and sub-workflows unverified (the branches of a fan-out are intercepted); `eval` runs sequentially and has no judge-model assertions.
 - **Knowledge**: no ingestion, per-document permissions, pgvector or PII filter on retrieved text.
 - **Operations**: no orderly stop that keeps waiting runs; no work calendars for cron; Control Tower panel views and budget alert views not built.

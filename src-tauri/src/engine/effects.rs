@@ -16,9 +16,10 @@
 //! "passed": true, "route": "name", "feedback": "..."}`. Everything is optional; the port
 //! defaults to the node's usual success port.
 //!
-//! Limits: nodes inside sub-workflows or parallel branches that the engine runs on other
-//! tasks do not see the policy, so they run live; keep those out of tests, or test the
-//! sub-workflow on its own.
+//! Limits: the policy lives in a task-local, so it reaches every node the engine runs inside the
+//! run's own task, including the branches of a `parallel_fanout` (see the test in `suite`). Nodes
+//! the engine moves to another task (a `swarm`'s workers) do not see it and run live; keep those
+//! out of tests. Sub-workflows have not been checked.
 use super::types::{ExecutionContext, GraphNode};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -29,7 +30,7 @@ use std::sync::{Arc, Mutex};
 /// Node kinds whose work reaches outside the run.
 pub const KINDS: &[&str] = &[
     "agent", "llm_judge", "llm_dispatcher", "shell", "custom", "git_checkpoint", "email", "notify", "database",
-    "http_request", "human_gate", "create_excel", "create_csv", "create_word", "create_pdf",
+    "http_request", "human_gate", "create_excel", "create_csv", "create_word", "create_pdf", "verifier", "kernel", "knowledge_ingest",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,9 +128,9 @@ fn default_port(kind: &str, fixture: &Value) -> String {
     let flag = |key: &str| fixture.get(key).and_then(Value::as_bool);
     match kind {
         "human_gate" => if flag("approved").unwrap_or(true) { "approved" } else { "rejected" },
-        "llm_judge" => if flag("passed").unwrap_or(true) { "pass" } else { "fail" },
+        "llm_judge" | "verifier" => if flag("passed").unwrap_or(true) { "pass" } else { "fail" },
         "llm_dispatcher" => return fixture.get("route").and_then(Value::as_str).unwrap_or("fallback").to_string(),
-        "email" | "notify" | "database" | "http_request" => "ok",
+        "email" | "notify" | "database" | "http_request" | "kernel" | "knowledge_ingest" => "ok",
         _ => "exec",
     }
     .to_string()
@@ -165,12 +166,12 @@ fn apply(node: &GraphNode, ctx: &mut ExecutionContext, fixture: &Value) -> Strin
     ctx.node_outputs.insert(node.data.title.clone(), output.clone());
     match kind {
         "agent" => ctx.last_agent_output = output,
-        "shell" => {
+        "shell" | "kernel" => {
             ctx.last_stdout = output;
             ctx.last_stderr = text(fixture.get("stderr"));
             ctx.last_exit_code = Some(fixture.get("exit_code").and_then(Value::as_i64).unwrap_or(0) as i32);
         }
-        "custom" => ctx.last_custom_output = output,
+        "custom" | "verifier" | "knowledge_ingest" => ctx.last_custom_output = output,
         "http_request" => {
             ctx.last_http_response = output;
             ctx.last_http_status = Some(fixture.get("status").and_then(Value::as_u64).unwrap_or(200) as u16);

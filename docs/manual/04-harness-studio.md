@@ -10,7 +10,9 @@ Press **+** next to the tabs:
 - **Start from a template**: each card shows its steps and what it produces.
 - **Basic harness**: *Task → Agent → Output*.
 
-Built-in templates: **Fix a failing check** (Git project + verification command → check results and a diff to approve after up to three repair attempts), **Invoices to Excel and PDF**, **Inspect a binary** and **Review a repository with a swarm**.
+Built-in templates: **Fix a failing check** (Git project + verification command → check results and a diff to approve after up to three repair attempts), **Invoices to Excel and PDF**, **Inspect a binary**, **Review a repository with a swarm** and **Research loop**.
+
+**Research loop** wires the research pieces together: a baseline verifier protects the checks (`tests` by default), a Parallel Map runs three attempts at once (each agent reads and writes the shared notebook and works in its own `attempt-N/` folder), a verifier checks every attempt, and Select keeps the best verified one. If none passes, a Loop Guard starts another round with the notebook's dead ends in the prompt; when the scores stop improving it pauses at a Human Gate for you to decide; at the end a Research Notes node turns the notebook into a PDF report. Before running it, set the command of the *Check the result* verifier (a test command, or a script that prints `SCORE: n`) and the protected folder if yours is not `tests`.
 
 The right panel shows a **setup checklist** (project folder, task, model). **Run** tells you how many items are missing.
 
@@ -46,6 +48,8 @@ Templates inside settings use `{{name}}`:
 | `{{custom_output}}`, `{{swarm_output}}`, `{{swarm_board}}` | Custom node; swarm result and transcript |
 | `{{run_id}}` | The run's id. Only replaced in document-node paths (`path`, `templatePath`, `pagesDir`, `pathA`/`pathB`) and `emlPath`, so each run keeps its own file |
 | `{{input.<name>}}` | An input from an Inbox launch ([chapter 9](09-operators.md)) |
+| `{{variant}}`, `{{branch_index}}`, `{{branch_total}}` | Inside an attempt of a [Parallel Map](05-node-reference.md#parallel-attempts): its variant text, its number (from 1) and how many attempts there are. Empty outside one |
+| `{{research:digest}}`, `{{research:open_claims}}`, `{{research:dead_ends}}` | The run's research store: a summary (open work first; `{{research:digest\|chars=2000}}` sets the size), the claims still open, the approaches already dropped. Empty until something is recorded. The store lives in `.loors/research/<campaign>/events.jsonl` in the entry node's workspace; set `researchCampaign` on the entry node to share one store between runs, otherwise each run has its own. Parallel branches share their run's store. |
 
 Conditions (`condition.expression`) accept `exit_code == 0`, `exit_code != 0`, `iteration <= 5` (also `<` and `>=`; there is no `>`), and `stdout|stderr|agent_output contains "TEXT"`. An expression that is not recognised behaves like `exit_code == 0`, so check the spelling.
 

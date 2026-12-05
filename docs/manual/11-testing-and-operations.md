@@ -23,7 +23,22 @@ Paths are relative to the suite; nodes are named by id or title.
 - **Cassettes**: a case with `"mode": "record"` and a `cassette` path runs live (real model, real effects — use a safe setup) and saves what every effect node produced; cases with a `cassette` and the default `mock` mode replay it, with the case's own `mocks` taking precedence.
 - **Dry run**: `loors-cli dry-run <file> -p "<prompt>"` walks the workflow with effect nodes returning empty results and prints each call it *would* make with variables filled in. Case mode `dryrun` does the same in a suite.
 
-Not covered: nodes in sub-workflows and parallel branches run on other tasks and are not intercepted; `memory_file`, `knowledge_rag`, `read_document` run for real (give the suite a throw-away `workspace`); no `eval` command yet (model matrix, repetitions, judge assertions, cost report).
+Not covered: nodes run by a `swarm` (its workers run on other tasks) are not intercepted, and sub-workflows have not been verified; the two branches of a `parallel_fanout` are intercepted like any other node; `memory_file`, `knowledge_rag`, `read_document` run for real (give the suite a throw-away `workspace`).
+
+### Measuring a harness with `eval`
+
+`loors-cli test` checks the wiring with fixtures. To find out how *good* a harness is, `loors-cli eval <eval.json> [--out report.json] [--min-pass-rate 0.8]` runs it **for real** (models, commands and requests are not mocked, so it costs what a normal run costs), several times for each task and model:
+
+```json
+{ "name": "Prime search", "workflow": "research.loors.json", "workspace": "fixture",
+  "repetitions": 5, "models": ["model-a", "local.gguf"],
+  "tasks": [{ "name": "twelve primes", "prompt": "Find 12 primes above 1000",
+             "expect": { "outcome": "completed", "output": { "contains": "1009" } } }] }
+```
+
+`expect` takes the same checks as a test case. `workspace` is a folder copied afresh for every run, so runs cannot disturb each other. `models` is optional (the workflow's own model is used); each entry overrides the model of the workflow's local-model and swarm nodes, as `loors-cli run --model` does. The report gives, per model and task, the runs passed, **pass@1** and **pass@n** (the chance that at least one of `k` runs passes, estimated without bias from the `n` runs), average seconds, tokens and cost in USD (from the run history; `n/a` if it is not available), plus a sample of the failures. With `--min-pass-rate` the command exits 1 when the overall pass rate is lower, to gate a CI job.
+
+Limits: runs are sequential; a judge-model assertion is not available (use a `verifier` or `llm_judge` inside the harness and check the outcome); a run that sends e-mail, writes to a database or calls an API does so for real, so evaluate harnesses that only touch their workspace.
 
 ## Run history
 

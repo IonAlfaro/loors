@@ -162,6 +162,14 @@ const TOOL_GROUPS: { titleEn: string; titleEs: string; tools: { id: string; labe
     ],
   },
   {
+    titleEn: "Research notebook",
+    titleEs: "Cuaderno de investigación",
+    tools: [
+      { id: "research_record", label: "research_record" },
+      { id: "research_recall", label: "research_recall" },
+    ],
+  },
+  {
     titleEn: "Security & Reverse Engineering (Ghidra / Binary / Debug)",
     titleEs: "Ingeniería Pro y Ciberseguridad (Ghidra / Binary / Debug)",
     tools: [
@@ -225,7 +233,7 @@ const TOOL_PRESETS: Record<string, string[]> = {
     "fetch_url",
     "git_diff",
   ],
-  Research: ["web_search", "fetch_url", "browser_action", "read_file", "write_file"],
+  Research: ["web_search", "fetch_url", "browser_action", "read_file", "write_file", "research_record", "research_recall"],
   Full: TOOL_GROUPS.flatMap((g) => g.tools.map((t) => t.id)),
 };
 
@@ -2153,6 +2161,19 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 }
               />
             </label>
+            <label className="field">
+              <span>{L("Stop when scores stall (number of scores, 0 = off)", "Parar si las puntuaciones se estancan (nº de puntuaciones, 0 = no)")}</span>
+              <input type="number" min={0} max={1000} value={Number(cfg.stagnationWindow ?? 0)}
+                onChange={(e) => updateNodeConfig(node.id, { stagnationWindow: Math.max(0, Number(e.target.value)) })} />
+              <small>{L("Compares the last scores written by Verifiers with the best before them. Wire the 'stalled' port to a Human Gate or an Output; with nothing wired the run ends.", "Compara las últimas puntuaciones de los Verifiers con la mejor anterior. Conecta el puerto 'stalled' a un Human Gate o un Output; sin conectar, el run termina.")}</small>
+            </label>
+            {Number(cfg.stagnationWindow ?? 0) > 0 && (
+              <label className="field">
+                <span>{L("Improvement that counts", "Mejora mínima que cuenta")}</span>
+                <input type="number" step="0.01" min={0} value={Number(cfg.minImprovement ?? 0)}
+                  onChange={(e) => updateNodeConfig(node.id, { minImprovement: Math.max(0, Number(e.target.value)) })} />
+              </label>
+            )}
           </>
         )}
 
@@ -4360,6 +4381,311 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
               <button type="button" className="var-chip" onClick={() => updateFields([...fields, { pointer: "", name: "" }])}>
                 {L("Add field", "Añadir campo")}
               </button>
+            </>
+          );
+        })()}
+
+        {node.data.kind === "parallel_map" && (
+          <>
+            <label className="field">
+              <span>{L("Number of attempts (1-16)", "Número de intentos (1-16)")}</span>
+              <input type="number" min={1} max={16} value={Number(cfg.count ?? 3)}
+                onChange={(e) => updateNodeConfig(node.id, { count: Number(e.target.value) })} />
+            </label>
+            <label className="field">
+              <span>{L("Variants (optional, one per line)", "Variantes (opcional, una por línea)")}</span>
+              <textarea rows={3} value={String(cfg.variants ?? "")}
+                placeholder={L("Prove it by induction\nSearch for a counterexample", "Demostrarlo por inducción\nBuscar un contraejemplo")}
+                onChange={(e) => updateNodeConfig(node.id, { variants: e.target.value })} />
+              <small>{L("With variants there is one attempt per line, and each sees its line as {{variant}}. Every attempt also sees {{branch_index}} and {{branch_total}}.", "Con variantes hay un intento por línea, y cada uno ve su línea como {{variant}}. Todos ven también {{branch_index}} y {{branch_total}}.")}</small>
+            </label>
+            <label className="field">
+              <span>{L("Concurrency (1-8)", "Concurrencia (1-8)")}</span>
+              <input type="number" min={1} max={8} value={Number(cfg.maxConcurrency ?? 2)}
+                onChange={(e) => updateNodeConfig(node.id, { maxConcurrency: Number(e.target.value) })} />
+              <small>{L("Attempts running at the same time. A local model usually serves one at a time, so more than 2 rarely helps.", "Intentos a la vez. Un modelo local suele atender uno cada vez, así que más de 2 rara vez ayuda.")}</small>
+            </label>
+            <label className="field">
+              <span>{L("Model calls per attempt (0 = no limit)", "Llamadas al modelo por intento (0 = sin límite)")}</span>
+              <input type="number" min={0} value={Number(cfg.branchMaxLlmCalls ?? 0)}
+                onChange={(e) => updateNodeConfig(node.id, { branchMaxLlmCalls: Number(e.target.value) })} />
+            </label>
+            <label className="field">
+              <span>{L("Seconds per attempt (0 = no limit)", "Segundos por intento (0 = sin límite)")}</span>
+              <input type="number" min={0} value={Number(cfg.branchMaxSeconds ?? 0)}
+                onChange={(e) => updateNodeConfig(node.id, { branchMaxSeconds: Number(e.target.value) })} />
+              <small>{L("An attempt that runs out of budget ends as 'exhausted'; the others carry on.", "Un intento que agota su presupuesto termina como 'exhausted'; los demás siguen.")}</small>
+            </label>
+            <label className="field">
+              <span>{L("Result of an attempt", "Resultado de un intento")}</span>
+              <input type="text" value={String(cfg.resultTemplate ?? "{{agent_output}}")}
+                onChange={(e) => updateNodeConfig(node.id, { resultTemplate: e.target.value })} />
+              <small>{L("Read from the attempt's final state, e.g. {{node:Writer}}.", "Se lee del estado final del intento, p. ej. {{node:Redactor}}.")}</small>
+            </label>
+            <label className="check-inline">
+              <input type="checkbox" checked={cfg.useWorktrees === true}
+                onChange={(e) => updateNodeConfig(node.id, { useWorktrees: e.target.checked })} />
+              <span>{L("Give each attempt its own git worktree (the project must be a git repository; changes are only kept as a diff)", "Dar a cada intento su propio worktree de git (el proyecto debe ser un repositorio; los cambios solo se conservan como diff)")}</span>
+            </label>
+          </>
+        )}
+
+        {node.data.kind === "select" && (
+          <>
+            <label className="field">
+              <span>{L("Strategy", "Estrategia")}</span>
+              <select value={String(cfg.strategy ?? "best_score")} onChange={(e) => updateNodeConfig(node.id, { strategy: e.target.value })}>
+                <option value="best_score">{L("Best score", "Mejor puntuación")}</option>
+                <option value="first_pass">{L("First that passed", "El primero que pasó")}</option>
+                <option value="merge">{L("Merge all that qualify", "Juntar todos los que cumplen")}</option>
+              </select>
+            </label>
+            <label className="check-inline">
+              <input type="checkbox" checked={cfg.requirePass !== false}
+                onChange={(e) => updateNodeConfig(node.id, { requirePass: e.target.checked })} />
+              <span>{L("Only attempts that passed a Verifier", "Solo intentos que pasaron un Verifier")}</span>
+              <small>{L("Off: any finished attempt may be chosen (never one that cheated).", "Desactivado: puede elegirse cualquier intento terminado (nunca uno con trampa).")}</small>
+            </label>
+            <label className="check-inline">
+              <input type="checkbox" checked={cfg.dedupe !== false}
+                onChange={(e) => updateNodeConfig(node.id, { dedupe: e.target.checked })} />
+              <span>{L("Ignore attempts that repeat an earlier result", "Ignorar intentos que repiten un resultado anterior")}</span>
+            </label>
+          </>
+        )}
+
+        {node.data.kind === "research_state" && (() => {
+          const op = String(cfg.op ?? "record");
+          const kind = String(cfg.kind ?? "claim");
+          const field = (key: string, label: string, hint?: string, placeholder?: string) => (
+            <label className="field">
+              <span>{label}</span>
+              <input type="text" placeholder={placeholder} value={String(cfg[key] ?? "")}
+                onChange={(e) => updateNodeConfig(node.id, { [key]: e.target.value })} />
+              {hint && <small>{hint}</small>}
+            </label>
+          );
+          return (
+            <>
+              <label className="field">
+                <span>{L("Action", "Acción")}</span>
+                <select value={op} onChange={(e) => updateNodeConfig(node.id, { op: e.target.value })}>
+                  <option value="record">{L("Record an entry", "Guardar una entrada")}</option>
+                  <option value="digest">{L("Read a summary", "Leer un resumen")}</option>
+                  <option value="open_claims">{L("Read the open claims", "Leer las hipótesis abiertas")}</option>
+                  <option value="dead_ends">{L("Read the dead ends", "Leer los callejones sin salida")}</option>
+                  <option value="report">{L("Write a report (for Word / PDF)", "Generar un informe (para Word / PDF)")}</option>
+                </select>
+                <small>{L("What you read lands in {{custom_output}}.", "Lo que leas queda en {{custom_output}}.")}</small>
+              </label>
+              {op === "report" && field("title", L("Report title", "Título del informe"), L("Use it as the source of a Create Word or Create PDF node.", "Úsalo como origen de un nodo Create Word o Create PDF."), "Research report")}
+              {op === "digest" && field("chars", L("Size limit (characters)", "Límite de tamaño (caracteres)"), undefined, "6000")}
+              {op === "record" && (
+                <>
+                  <label className="field">
+                    <span>{L("What to record", "Qué guardar")}</span>
+                    <select value={kind} onChange={(e) => updateNodeConfig(node.id, { kind: e.target.value })}>
+                      <option value="claim">{L("Claim (hypothesis)", "Hipótesis")}</option>
+                      <option value="evidence">{L("Evidence", "Evidencia")}</option>
+                      <option value="source">{L("Source", "Fuente")}</option>
+                      <option value="dead_end">{L("Dead end", "Callejón sin salida")}</option>
+                      <option value="question">{L("Open question", "Pregunta abierta")}</option>
+                    </select>
+                  </label>
+                  {field("key", L("Key", "Clave"),
+                    L("Name of the entry. With the same key a repeated run updates it; with no key every run adds a new one.", "Nombre de la entrada. Con la misma clave, repetir el run la actualiza; sin clave cada run añade una nueva."), "c1")}
+                  {kind !== "source" && field("text", L("Text", "Texto"), undefined, "{{agent_output}}")}
+                  {(kind === "claim" || kind === "question") && field("status", L("Status (optional)", "Estado (opcional)"),
+                    kind === "claim" ? L("open, supported or refuted", "open, supported o refuted") : L("open or answered", "open o answered"))}
+                  {kind === "evidence" && (
+                    <>
+                      {field("claim", L("Claim it is about", "Hipótesis a la que se refiere"), undefined, "c1")}
+                      {field("stance", L("Stance (optional)", "Postura (opcional)"), L("supports, refutes or neutral", "supports, refutes o neutral"))}
+                      {field("source", L("Source (optional)", "Fuente (opcional)"))}
+                    </>
+                  )}
+                  {kind === "dead_end" && field("why", L("Why it was dropped", "Por qué se descartó"))}
+                  {kind === "source" && (
+                    <>
+                      {field("url", "URL")}
+                      {field("path", L("or file in the project", "o fichero del proyecto"))}
+                    </>
+                  )}
+                </>
+              )}
+            </>
+          );
+        })()}
+
+        {node.data.kind === "knowledge_ingest" && (
+          <>
+            <label className="field">
+              <span>{L("Sources (one per line)", "Fuentes (una por línea)")}</span>
+              <textarea rows={6} value={String(cfg.sources ?? "")} placeholder="https://arxiv.org/abs/..."
+                onChange={(e) => updateNodeConfig(node.id, { sources: e.target.value })} />
+              <small>{L("Web addresses or files of the project.", "Direcciones web o ficheros del proyecto.")}</small>
+            </label>
+            <label className="field">
+              <span>{L("Save in folder", "Guardar en la carpeta")}</span>
+              <input type="text" value={String(cfg.folder ?? ".loors/sources")}
+                onChange={(e) => updateNodeConfig(node.id, { folder: e.target.value })} />
+              <small>{L("Point a Knowledge node's sub-folder here to search it.", "Apunta aquí la subcarpeta de un nodo Knowledge para buscar en ello.")}</small>
+            </label>
+            <label className="check-inline">
+              <input type="checkbox" checked={cfg.index !== false}
+                onChange={(e) => updateNodeConfig(node.id, { index: e.target.checked })} />
+              <span>{L("Refresh the knowledge index afterwards", "Actualizar el índice de conocimiento después")}</span>
+            </label>
+            <label className="check-inline">
+              <input type="checkbox" checked={cfg.allowPrivateNetwork === true}
+                onChange={(e) => updateNodeConfig(node.id, { allowPrivateNetwork: e.target.checked })} />
+              <span>{L("Allow addresses on private networks", "Permitir direcciones de redes privadas")}</span>
+            </label>
+          </>
+        )}
+
+        {node.data.kind === "kernel" && (
+          <>
+            <label className="field">
+              <span>{L("Python code", "Código Python")}</span>
+              <textarea rows={8} value={String(cfg.code ?? "")} placeholder="print(len(primes))"
+                onChange={(e) => updateNodeConfig(node.id, { code: e.target.value })} />
+              <small>{L("Supports {{variables}}. What it prints lands in {{stdout}}.", "Admite {{variables}}. Lo que imprima queda en {{stdout}}.")}</small>
+            </label>
+            <label className="field">
+              <span>{L("Session name", "Nombre de sesión")}</span>
+              <input type="text" value={String(cfg.session ?? "default")}
+                onChange={(e) => updateNodeConfig(node.id, { session: e.target.value })} />
+              <small>{L("Nodes with the same name share variables.", "Los nodos con el mismo nombre comparten variables.")}</small>
+            </label>
+            <label className="field">
+              <span>{L("Docker image", "Imagen de Docker")}</span>
+              <input type="text" value={String(cfg.dockerImage ?? "")} placeholder="python:3.12-slim"
+                onChange={(e) => updateNodeConfig(node.id, { dockerImage: e.target.value })} />
+              <small>{L("Runs in a throwaway container with no network and the project mounted. Leave empty to run on this machine.", "Corre en un contenedor desechable sin red y con el proyecto montado. Déjalo vacío para ejecutar en esta máquina.")}</small>
+            </label>
+            {!String(cfg.dockerImage ?? "").trim() && (
+              <label className="check-inline">
+                <input type="checkbox" checked={cfg.allowHost === true}
+                  onChange={(e) => updateNodeConfig(node.id, { allowHost: e.target.checked })} />
+                <span>{L("Run on this machine, without isolation", "Ejecutar en esta máquina, sin aislamiento")}</span>
+              </label>
+            )}
+            {String(cfg.dockerImage ?? "").trim() && (
+              <label className="check-inline">
+                <input type="checkbox" checked={cfg.network === true}
+                  onChange={(e) => updateNodeConfig(node.id, { network: e.target.checked })} />
+                <span>{L("Allow network access", "Permitir acceso a la red")}</span>
+              </label>
+            )}
+            <label className="field">
+              <span>{L("Time limit per run (seconds)", "Tiempo límite por ejecución (segundos)")}</span>
+              <input type="number" min={1} max={3600} value={Number(cfg.timeoutSec ?? 120)}
+                onChange={(e) => updateNodeConfig(node.id, { timeoutSec: Number(e.target.value) })} />
+            </label>
+            <label className="check-inline">
+              <input type="checkbox" checked={cfg.reset === true}
+                onChange={(e) => updateNodeConfig(node.id, { reset: e.target.checked })} />
+              <span>{L("Start the session afresh before running", "Reiniciar la sesión antes de ejecutar")}</span>
+            </label>
+          </>
+        )}
+
+        {node.data.kind === "verifier" && (() => {
+          const runner = String(cfg.runner ?? "command");
+          const phase = String(cfg.phase ?? "check");
+          const text = (key: string, label: string, rows: number, hint?: string, placeholder?: string) => (
+            <label className="field">
+              <span>{label}</span>
+              <textarea rows={rows} placeholder={placeholder} value={String(cfg[key] ?? "")}
+                onChange={(e) => updateNodeConfig(node.id, { [key]: e.target.value })} />
+              {hint && <small>{hint}</small>}
+            </label>
+          );
+          return (
+            <>
+              <label className="field">
+                <span>{L("Phase", "Fase")}</span>
+                <select value={phase} onChange={(e) => updateNodeConfig(node.id, { phase: e.target.value })}>
+                  <option value="check">{L("Check (after the agent)", "Comprobar (después del agente)")}</option>
+                  <option value="baseline">{L("Baseline (before the agent)", "Línea base (antes del agente)")}</option>
+                </select>
+                <small>{phase === "baseline"
+                  ? L("Records what the protected files look like now. Put it before the agent; a later Check compares against it.", "Guarda cómo están ahora los ficheros protegidos. Ponlo antes del agente; una comprobación posterior los compara con esto.")
+                  : L("Runs the check and gives a verdict: pass, fail or cheat.", "Ejecuta la comprobación y da un veredicto: pass, fail o cheat.")}</small>
+              </label>
+              {text("protectedPaths", L("Protected files or folders", "Ficheros o carpetas protegidos"), 2,
+                L("One per line or comma-separated, relative to the project. If the agent changes, deletes or adds anything there, the verdict is 'cheat'.", "Uno por línea o separados por comas, relativos al proyecto. Si el agente cambia, borra o añade algo ahí, el veredicto es 'cheat'."), "tests\nspec.md")}
+              {phase === "check" && (
+                <>
+                  <label className="field">
+                    <span>{L("How to check", "Cómo comprobar")}</span>
+                    <select value={runner} onChange={(e) => updateNodeConfig(node.id, { runner: e.target.value })}>
+                      <option value="command">{L("Run a command", "Ejecutar un comando")}</option>
+                      <option value="rerun">{L("Run it several times and compare", "Ejecutarlo varias veces y comparar")}</option>
+                      <option value="citation">{L("Check that quotes are on their pages", "Comprobar que las citas están en sus páginas")}</option>
+                      <option value="none">{L("Only the rules below", "Solo las reglas de abajo")}</option>
+                    </select>
+                  </label>
+                  {(runner === "command" || runner === "rerun") && (
+                    <>
+                      <label className="field">
+                        <span>{L("Command", "Comando")}</span>
+                        <input type="text" value={String(cfg.command ?? "")}
+                          onChange={(e) => updateNodeConfig(node.id, { command: e.target.value })} />
+                        <small>{L("Passes when it exits with 0. It may print `SCORE: 0.8` or a last JSON line {\"score\":0.8,\"diagnostics\":[...]}. Use {{verify_seed}} to vary a seed between runs.", "Pasa si termina con 0. Puede imprimir `SCORE: 0.8` o una última línea JSON {\"score\":0.8,\"diagnostics\":[...]}. Usa {{verify_seed}} para variar una semilla entre ejecuciones.")}</small>
+                      </label>
+                      <label className="field">
+                        <span>Docker Image</span>
+                        <input type="text" value={String(cfg.dockerImage ?? "")}
+                          placeholder={L("Empty = local host · with an image it runs without network", "Vacío = host local · con imagen corre sin red")}
+                          onChange={(e) => updateNodeConfig(node.id, { dockerImage: e.target.value })} />
+                      </label>
+                      <label className="field">
+                        <span>{L("Minimum score (optional)", "Puntuación mínima (opcional)")}</span>
+                        <input type="number" step="any" value={String(cfg.passScore ?? "")}
+                          onChange={(e) => updateNodeConfig(node.id, { passScore: e.target.value === "" ? "" : Number(e.target.value) })} />
+                      </label>
+                    </>
+                  )}
+                  {runner === "rerun" && (
+                    <>
+                      <label className="field">
+                        <span>{L("Times to run (2-10)", "Veces que se ejecuta (2-10)")}</span>
+                        <input type="number" min={2} max={10} value={Number(cfg.repeat ?? 3)}
+                          onChange={(e) => updateNodeConfig(node.id, { repeat: Number(e.target.value) })} />
+                      </label>
+                      <label className="field">
+                        <span>{L("The runs must agree on", "Las ejecuciones deben coincidir en")}</span>
+                        <select value={String(cfg.agree ?? "stdout")} onChange={(e) => updateNodeConfig(node.id, { agree: e.target.value })}>
+                          <option value="stdout">{L("Output", "Salida")}</option>
+                          <option value="score">{L("Score", "Puntuación")}</option>
+                          <option value="none">{L("Nothing (all must pass)", "Nada (todas deben pasar)")}</option>
+                        </select>
+                      </label>
+                    </>
+                  )}
+                  {runner === "citation" && (
+                    <label className="field">
+                      <span>{L("Citations (JSON list)", "Citas (lista JSON)")}</span>
+                      <input type="text" value={String(cfg.citationsSource ?? "{{agent_output}}")}
+                        onChange={(e) => updateNodeConfig(node.id, { citationsSource: e.target.value })} />
+                      <small>{L("Each item needs a url and a quote of at least 12 characters, e.g. [{\"url\":\"https://…\",\"quote\":\"…\"}]. The page is fetched and the quote must be in it.", "Cada elemento necesita url y una cita de al menos 12 caracteres, p. ej. [{\"url\":\"https://…\",\"quote\":\"…\"}]. Se descarga la página y la cita debe estar en ella.")}</small>
+                    </label>
+                  )}
+                  {text("forbiddenPatterns", L("Forbidden patterns (regular expressions)", "Patrones prohibidos (expresiones regulares)"), 2,
+                    L("One per line. Searched in the agent's output and in the files below. A match is a 'cheat'.", "Uno por línea. Se buscan en la salida del agente y en los ficheros de abajo. Si aparece uno, es 'cheat'."), "\\bsorry\\b\nassert\\s+True")}
+                  {text("scanPaths", L("Files to search for those patterns", "Ficheros donde buscar esos patrones"), 2)}
+                  {text("mustContain", L("Text the output must contain", "Texto que debe contener la salida"), 2,
+                    L("One per line. Missing text is a 'fail'.", "Uno por línea. Si falta, es 'fail'."))}
+                  <label className="field">
+                    <span>{L("What to inspect", "Qué inspeccionar")}</span>
+                    <input type="text" value={String(cfg.subjectTemplate ?? "{{agent_output}}")}
+                      onChange={(e) => updateNodeConfig(node.id, { subjectTemplate: e.target.value })} />
+                    <VarInserter onInsert={(tok) => updateNodeConfig(node.id, { subjectTemplate: tok })} />
+                  </label>
+                </>
+              )}
             </>
           );
         })()}

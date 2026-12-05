@@ -1017,6 +1017,57 @@ pub async fn run_test_suite(suite_path: &str, junit_path: Option<&str>, only: Op
     i32::from(failed > 0)
 }
 
+/// `loors-cli eval`: runs a workflow for real, several times per task and model, and reports pass
+/// rate, pass@k, cost and time. Returns 1 for a bad spec or when the overall pass rate is below
+/// `min_pass_rate` (so a CI job can gate on it), 0 otherwise.
+pub async fn run_eval(spec_path: &str, out_path: Option<&str>, min_pass_rate: Option<f64>) -> i32 {
+    use crate::engine::eval;
+    let path = std::path::Path::new(spec_path);
+    let spec = match std::fs::read_to_string(path).map_err(|e| format!("cannot read {spec_path}: {e}")).and_then(|raw| eval::parse_spec(&raw)) {
+        Ok(spec) => spec,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return 1;
+        }
+    };
+    let base = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    let load = |reference: &str| load_workflow_graph(reference);
+    let prepare = |graph: &mut WorkflowGraph, workspace: Option<&str>, prompt: Option<&str>, model: Option<&str>| {
+        apply_workflow_overrides(graph, workspace, prompt, model, None, None);
+    };
+    let progress = |record: &eval::RunRecord| {
+        let model = if record.model.is_empty() { String::new() } else { format!("{} / ", record.model) };
+        println!("{}  {model}{} ({} ms)", if record.passed { "PASS" } else { "FAIL" }, record.task, record.millis);
+    };
+    let records = match eval::run(&spec, &base, &load, &prepare, &progress).await {
+        Ok(records) => records,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return 1;
+        }
+    };
+    flush_run_history();
+    let cells = eval::summarise(&records);
+    println!("
+{}", eval::report_text(&cells));
+    let report = eval::report_json(&spec, &cells);
+    if let Some(out) = out_path {
+        if let Err(err) = std::fs::write(out, serde_json::to_string_pretty(&report).unwrap_or_default()) {
+            eprintln!("error: cannot write {out}: {err}");
+            return 1;
+        }
+    }
+    let rate = report["passRate"].as_f64().unwrap_or(0.0);
+    println!("{} run(s), pass rate {:.0}%", report["runs"], rate * 100.0);
+    match min_pass_rate {
+        Some(min) if rate < min => {
+            eprintln!("error: pass rate {:.2} is below the required {min:.2}", rate);
+            1
+        }
+        _ => 0,
+    }
+}
+
 /// `loors-cli dry-run`: walks a workflow with nothing executed (every effectful node answers with
 /// an empty result or the given mocks) and prints what it would have done.
 pub async fn run_dry_run(workflow_ref: &str, prompt: Option<&str>, workspace: Option<&str>) -> i32 {

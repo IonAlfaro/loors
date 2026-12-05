@@ -378,6 +378,12 @@ const NODE_DESCRIPTIONS_EN: Record<LoorsNodeKind, string> = {
   loop_guard: "Controls maximum loop iterations and injects feedback back into the agent.",
   for_each: "Iterates over a JSON array or lines, emitting {{item}} to 'each' and finishing via 'done'.",
   json_validator: "Extracts and validates strict JSON and required keys, routing to 'valid' or 'invalid'.",
+  parallel_map: "Runs N attempts of the connected steps in parallel, each with its own variant and budget, and collects the results for a Select node.",
+  knowledge_ingest: "Saves web pages (or project files) as text with their origin, notes them as sources in the research notebook and refreshes the knowledge index.",
+  kernel: "Runs Python in a session that keeps its variables between steps, for long calculations and data work. Isolated in Docker with no network, or on this machine if you allow it.",
+  select: "Chooses among the attempts of a Parallel Map: best score, first to pass, or merged. Never picks an attempt that cheated.",
+  research_state: "Writes to or reads from the run's shared research notebook: claims, evidence, dead ends and questions.",
+  verifier: "Checks the agent's work independently (command, repeated run or citations) and catches cheating; routes to 'pass', 'fail' or 'cheat'.",
   data_transform: "Extracts a JSON value and selects or renames fields in an object or each element of an array.",
   create_excel: "Writes an array of JSON objects to an .xlsx workbook.",
   create_csv: "Writes an array of JSON objects to a comma-separated CSV file.",
@@ -462,8 +468,8 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
     es: "Elige Leer (IMAP + adjuntos), Enviar (SMTP) o Borrador (IMAP Drafts / .eml) para componer flujos de correo entrante y saliente.",
   },
   loop_guard: {
-    en: "Set max retries (0 = infinite), wire 'retry' BACK to your Agent's 'retry' port, and wire 'max_hit' to Output.",
-    es: "Define el máximo de reintentos (0 = infinito), conecta 'retry' HACIA ATRÁS al puerto 'retry' del Agent y 'max_hit' a Output.",
+    en: "Set max retries (0 = infinite), wire 'retry' BACK to your Agent's 'retry' port, and wire 'max_hit' to Output. With 'Stop when scores stall' the loop leaves by 'stalled' once the Verifiers stop improving (reason in {{judge_reason}}).",
+    es: "Define el máximo de reintentos (0 = infinito), conecta 'retry' HACIA ATRÁS al puerto 'retry' del Agent y 'max_hit' a Output. Con 'Parar si las puntuaciones se estancan' el bucle sale por 'stalled' cuando los Verifiers dejan de mejorar (motivo en {{judge_reason}}).",
   },
   for_each: {
     en: "Point Items source to a JSON array or lines (e.g. {{agent_output}}). Wire 'each' to your processing steps, loop back to this node's 'exec', and wire 'done' to finish.",
@@ -500,6 +506,30 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
   json_validator: {
     en: "Set expected JSON type and comma-separated required keys. Wire 'valid' to continue and 'invalid' to a Loop Guard for automatic repair.",
     es: "Define el tipo JSON esperado y las claves obligatorias separadas por comas. Conecta 'valid' para seguir e 'invalid' a un Loop Guard para auto-reparación.",
+  },
+  parallel_map: {
+    en: "Connect 'each' to the steps every attempt runs (they run side by side, 'Concurrency' at a time) and 'merged' to a Select node. Give it a number of attempts, or one variant per line to make each attempt try a different approach ({{variant}}, {{branch_index}}). Put a Verifier at the end of the attempt so Select can rank them. Attempts share the project folder unless you turn on worktrees: have each one write to its own subfolder (e.g. attempt-{{branch_index}}).",
+    es: "Conecta 'each' a los pasos que ejecuta cada intento (corren a la vez, tantos como 'Concurrencia') y 'merged' a un nodo Select. Indica cuántos intentos, o una variante por línea para que cada intento pruebe un enfoque distinto ({{variant}}, {{branch_index}}). Pon un Verifier al final del intento para que Select pueda ordenarlos. Los intentos comparten la carpeta del proyecto salvo que actives los worktrees: haz que cada uno escriba en su propia subcarpeta (p. ej. intento-{{branch_index}}).",
+  },
+  select: {
+    en: "Place after a Parallel Map. 'best_score' picks the highest score among attempts that passed their verifier; 'first_pass' the lowest-numbered one that passed; 'merge' joins them all for a later step to combine. The chosen result goes to {{agent_output}}. If nothing qualifies, the 'none' port is taken with the reasons in {{judge_reason}}.",
+    es: "Colócalo tras un Parallel Map. 'best_score' elige la mejor puntuación entre los intentos que pasaron su verificador; 'first_pass' el de número más bajo que pasó; 'merge' los junta todos para que un paso posterior los combine. El resultado elegido va a {{agent_output}}. Si ninguno cumple, sale por 'none' con los motivos en {{judge_reason}}.",
+  },
+  knowledge_ingest: {
+    en: "One web address or project file per line (supports {{variables}}). Each page is saved as text in the folder with its address, date and a hash, and noted as a source in the research notebook; repeating the node changes nothing if the page is the same. Add a Knowledge node pointing at the same folder to search what was ingested. Addresses on private networks are refused unless you allow them. The node leaves by 'error' only if no source could be ingested; the output ({{custom_output}}) lists what was saved and what failed.",
+    es: "Una dirección web o fichero del proyecto por línea (admite {{variables}}). Cada página se guarda como texto en la carpeta con su dirección, fecha y un hash, y se anota como fuente en el cuaderno de investigación; repetir el nodo no cambia nada si la página es la misma. Añade un nodo Knowledge apuntando a la misma carpeta para buscar lo ingerido. Las direcciones de redes privadas se rechazan salvo que las permitas. Sale por 'error' solo si no se pudo ingerir ninguna fuente; la salida ({{custom_output}}) lista lo guardado y lo que falló.",
+  },
+  kernel: {
+    en: "Code runs in a Python session that stays alive for the whole run: variables set by one Kernel node are there in the next (use the same session name). Output goes to {{stdout}}; an exception leaves by 'error' with the traceback in {{stderr}} and the session keeps its variables. By default it runs in Docker with no network and a memory limit; without an image you must tick 'Run on this machine'. If the code overruns the time limit the session is stopped and its variables are lost. A run that restarts after a crash starts with empty sessions.",
+    es: "El código corre en una sesión de Python que sigue viva todo el run: las variables de un nodo Kernel están en el siguiente (usa el mismo nombre de sesión). La salida va a {{stdout}}; una excepción sale por 'error' con el traceback en {{stderr}} y la sesión conserva sus variables. Por defecto corre en Docker sin red y con límite de memoria; sin imagen hay que marcar 'Ejecutar en esta máquina'. Si el código pasa del tiempo límite la sesión se detiene y se pierden sus variables. Un run que se reanuda tras un fallo empieza con las sesiones vacías.",
+  },
+  research_state: {
+    en: "Choose 'record' to write an entry (give it a key so a repeated run updates it instead of duplicating it) or 'digest' to read a summary into {{custom_output}}. Every node can also read the notebook with {{research:digest}}, and agents can use the research_record and research_recall tools.",
+    es: "Elige 'record' para escribir una entrada (dale una clave para que repetir el run la actualice en vez de duplicarla) o 'digest' para leer un resumen en {{custom_output}}. Cualquier nodo puede leer el cuaderno con {{research:digest}}, y los agentes pueden usar las herramientas research_record y research_recall.",
+  },
+  verifier: {
+    en: "Put a 'baseline' Verifier before the agent to protect files (tests, specs), and a 'check' Verifier after it. 'pass' continues; 'fail' means the work is not good enough; 'cheat' means a rule was broken (a protected file changed, a forbidden pattern appeared, a quote is not on the page). Wire 'fail' and 'cheat' to a Loop Guard to retry with the reasons in {{judge_reason}}.",
+    es: "Pon un Verifier en fase 'baseline' antes del agente para proteger ficheros (tests, especificaciones) y otro en 'check' después. 'pass' continúa; 'fail' significa que el trabajo no es suficiente; 'cheat' que se rompió una regla (cambió un fichero protegido, apareció un patrón prohibido, una cita no está en la página). Conecta 'fail' y 'cheat' a un Loop Guard para reintentar con los motivos en {{judge_reason}}.",
   },
   git_checkpoint: {
     en: "Choose 'diff' to inspect changes, 'snapshot' to save a commit before edits, or 'revert' to roll back on failure.",
