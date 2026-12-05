@@ -1799,6 +1799,12 @@ fn auto_review_may_decide(name: &str) -> bool {
     matches!(name, "run_cmd" | "run_bg_cmd")
 }
 
+/// "Always allow in this session" holds for ordinary tools and for terminal commands.
+/// Deletes, MCP, SQL, containers, browser and scheduling are asked every time.
+fn session_allowable(name: &str) -> bool {
+    !requires_explicit_approval(name) || auto_review_may_decide(name)
+}
+
 fn now_epoch_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -4450,7 +4456,7 @@ where
                     } else if reapproval || ((session.permission_mode == PermissionMode::Ask
                         || session.permission_mode == PermissionMode::AutoReview)
                         && tool_requires_permission(&tc.function.name)
-                        && (requires_explicit_approval(&tc.function.name) || !session.allowed_session_tools.contains(&tc.function.name)))
+                        && (!session_allowable(&tc.function.name) || !session.allowed_session_tools.contains(&tc.function.name)))
                     {
                         let mut needs_user_approval = true;
                         let mut summary = if reapproval {
@@ -4570,7 +4576,7 @@ where
                                 };
                             } else {
                                 if decision.always_allow_tool
-                                    && !requires_explicit_approval(&tc.function.name)
+                                    && session_allowable(&tc.function.name)
                                     && !session.allowed_session_tools.contains(&tc.function.name)
                                 {
                                     session.allowed_session_tools.push(tc.function.name.clone());
@@ -6920,5 +6926,17 @@ fn auto_review_decides_terminal_commands_but_never_destructive_or_external_tools
     for name in ["delete_file", "sql_query", "docker_exec", "browser_action", "mcp__x__y", "run_isolated_cmd", "schedule_task", "kill_bg_task"] {
         assert!(!auto_review_may_decide(name), "{name}");
         assert!(requires_explicit_approval(name));
+    }
+}
+
+
+#[cfg(test)]
+#[test]
+fn always_allow_covers_terminal_commands_but_not_destructive_or_external_tools() {
+    for name in ["run_cmd", "run_bg_cmd", "read_file", "write_file"] {
+        assert!(session_allowable(name), "{name}");
+    }
+    for name in ["delete_file", "sql_query", "docker_exec", "browser_action", "mcp__x__y", "run_isolated_cmd", "schedule_task", "kill_bg_task"] {
+        assert!(!session_allowable(name), "{name}");
     }
 }
