@@ -44,3 +44,5 @@ Thumbs.db
 # Signing keys must never be committed
 *.pem
 *.key
+
+__pycache__/
