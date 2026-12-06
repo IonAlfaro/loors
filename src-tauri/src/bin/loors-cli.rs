@@ -428,9 +428,44 @@ async fn cmd_run(args: &[String]) -> i32 {
         return 0;
     }
     if args.len() < 2 {
-        eprintln!("error: missing workflow path or library name.\nUsage: loors-cli run <workflow.loors.json|name> [options]");
+        eprintln!(
+            "error: missing workflow path or library name.\nUsage: loors-cli run <workflow.loors.json|name> [options]"
+        );
         return 1;
     }
+    match parse_run_args(args) {
+        Ok(RunArgs::Help) => {
+            print_help();
+            0
+        }
+        Ok(RunArgs::Run(options)) => run_workflow_headless(options).await,
+        Err(code) => code,
+    }
+}
+
+/// What the command line of `loors-cli run` asks for.
+enum RunArgs {
+    Help,
+    Run(HeadlessRunOptions),
+}
+
+/// The value after an option, or the error message and exit code when it is missing.
+fn option_value(args: &[String], i: usize) -> Result<&String, i32> {
+    args.get(i + 1).ok_or_else(|| {
+        eprintln!("error: missing value for {}", args[i]);
+        1
+    })
+}
+
+/// Prints the parse error and turns it into the exit code.
+fn reject<T>(result: Result<T, String>) -> Result<T, i32> {
+    result.map_err(|err| {
+        eprintln!("error: {err}");
+        1
+    })
+}
+
+fn parse_run_args(args: &[String]) -> Result<RunArgs, i32> {
     let mut workflow_ref: Option<String> = None;
     let mut workspace = None;
     let mut prompt = None;
@@ -446,98 +481,46 @@ async fn cmd_run(args: &[String]) -> i32 {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
-            "-h" | "--help" => {
-                print_help();
-                return 0;
-            }
+            "-h" | "--help" => return Ok(RunArgs::Help),
             "--workspace" | "-w" => {
-                let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: missing value for {}", args[i]);
-                    return 1;
-                };
-                workspace = Some(v.clone());
+                workspace = Some(option_value(args, i)?.clone());
                 i += 2;
             }
             "--prompt" | "-p" => {
-                let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: missing value for {}", args[i]);
-                    return 1;
-                };
-                prompt = Some(v.clone());
+                prompt = Some(option_value(args, i)?.clone());
                 i += 2;
             }
             "--model" | "-m" => {
-                let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: missing value for {}", args[i]);
-                    return 1;
-                };
-                model = Some(v.clone());
+                model = Some(option_value(args, i)?.clone());
                 i += 2;
             }
             "--backend" | "-b" => {
-                let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: missing value for {}", args[i]);
-                    return 1;
-                };
-                match parse_backend(v) {
-                    Ok(b) => backend = b,
-                    Err(err) => {
-                        eprintln!("error: {err}");
-                        return 1;
-                    }
-                }
+                backend = reject(parse_backend(option_value(args, i)?))?;
                 i += 2;
             }
             "--timeout" => {
-                let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: missing value for --timeout");
-                    return 1;
-                };
-                match parse_positive_u64("--timeout", v) {
-                    Ok(secs) => timeout_secs = Some(secs),
-                    Err(err) => {
-                        eprintln!("error: {err}");
-                        return 1;
-                    }
-                }
+                timeout_secs = Some(reject(parse_positive_u64(
+                    "--timeout",
+                    option_value(args, i)?,
+                ))?);
                 i += 2;
             }
             "--max-llm-calls" => {
-                let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: missing value for --max-llm-calls");
-                    return 1;
-                };
-                match parse_positive_u32("--max-llm-calls", v) {
-                    Ok(n) => max_llm_calls = Some(n),
-                    Err(err) => {
-                        eprintln!("error: {err}");
-                        return 1;
-                    }
-                }
+                max_llm_calls = Some(reject(parse_positive_u32(
+                    "--max-llm-calls",
+                    option_value(args, i)?,
+                ))?);
                 i += 2;
             }
             "--on-human-gate" => {
-                let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: missing value for --on-human-gate");
-                    return 1;
-                };
-                match HumanGatePolicy::parse(v) {
-                    Ok(p) => on_human_gate = p,
-                    Err(err) => {
-                        eprintln!("error: {err}");
-                        return 1;
-                    }
-                }
+                on_human_gate = reject(HumanGatePolicy::parse(option_value(args, i)?))?;
                 i += 2;
             }
             "--output" | "-o" => {
-                let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: missing value for {}", args[i]);
-                    return 1;
-                };
+                let v = option_value(args, i)?;
                 if v.trim().is_empty() {
                     eprintln!("error: --output path cannot be empty");
-                    return 1;
+                    return Err(1);
                 }
                 output_file = Some(PathBuf::from(v));
                 i += 2;
@@ -552,7 +535,7 @@ async fn cmd_run(args: &[String]) -> i32 {
             }
             option if option.starts_with('-') => {
                 eprintln!("error: unknown option '{option}'");
-                return 1;
+                return Err(1);
             }
             wf if workflow_ref.is_none() => {
                 workflow_ref = Some(wf.to_string());
@@ -560,17 +543,17 @@ async fn cmd_run(args: &[String]) -> i32 {
             }
             extra => {
                 eprintln!("error: unexpected positional argument '{extra}'");
-                return 1;
+                return Err(1);
             }
         }
     }
 
     let Some(workflow_ref) = workflow_ref else {
         eprintln!("error: missing workflow path or library name");
-        return 1;
+        return Err(1);
     };
 
-    run_workflow_headless(HeadlessRunOptions {
+    Ok(RunArgs::Run(HeadlessRunOptions {
         workflow_ref,
         workspace,
         prompt,
@@ -582,8 +565,7 @@ async fn cmd_run(args: &[String]) -> i32 {
         output_file,
         jsonl,
         quiet,
-    })
-    .await
+    }))
 }
 
 async fn cmd_test(args: &[String]) -> i32 {
@@ -782,129 +764,139 @@ async fn cmd_validate(args: &[String]) -> i32 {
 }
 
 async fn cmd_serve(args: &[String]) -> i32 {
-    let mut host = "127.0.0.1".to_string();
-    let mut port: u16 = 7700;
-    let mut token = std::env::var("LOORS_TOKEN")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let mut tokens_file = std::env::var("LOORS_TOKENS_FILE")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
-    let mut explicit_single_token = false;
-    let mut no_auth = false;
-    let mut explicit_dist: Option<PathBuf> = None;
+    let options = match parse_serve_args(args) {
+        Ok(ServeArgs::Help) => {
+            print_help();
+            return 0;
+        }
+        Ok(ServeArgs::Serve(options)) => options,
+        Err(code) => return code,
+    };
+    let config = match resolve_server_config(options) {
+        Ok(config) => config,
+        Err(code) => return code,
+    };
+    if let Err(err) = run_headless_server(config).await {
+        eprintln!("error: {err}");
+        return 1;
+    }
+    0
+}
+
+/// What the command line of `loors-cli serve` asks for.
+enum ServeArgs {
+    Help,
+    Serve(ServeOptions),
+}
+
+struct ServeOptions {
+    host: String,
+    port: u16,
+    token: Option<String>,
+    tokens_file: Option<PathBuf>,
+    explicit_single_token: bool,
+    no_auth: bool,
+    explicit_dist: Option<PathBuf>,
+}
+
+fn parse_serve_args(args: &[String]) -> Result<ServeArgs, i32> {
+    let mut options = ServeOptions {
+        host: "127.0.0.1".to_string(),
+        port: 7700,
+        token: std::env::var("LOORS_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        tokens_file: std::env::var("LOORS_TOKENS_FILE")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from),
+        explicit_single_token: false,
+        no_auth: false,
+        explicit_dist: None,
+    };
 
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
-            "-h" | "--help" => {
-                print_help();
-                return 0;
-            }
+            "-h" | "--help" => return Ok(ServeArgs::Help),
             "--host" => {
-                let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: missing value for --host");
-                    return 1;
-                };
-                host = v.clone();
+                options.host = option_value(args, i)?.clone();
                 i += 2;
             }
             "--port" | "-p" => {
-                let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: missing value for {}", args[i]);
-                    return 1;
-                };
-                match parse_port("--port", v) {
-                    Ok(p) => port = p,
-                    Err(err) => {
-                        eprintln!("error: {err}");
-                        return 1;
-                    }
-                }
+                options.port = reject(parse_port("--port", option_value(args, i)?))?;
                 i += 2;
             }
             "--token" | "-t" => {
-                let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: missing value for {}", args[i]);
-                    return 1;
-                };
-                token = Some(v.trim().to_string());
-                explicit_single_token = true;
+                options.token = Some(option_value(args, i)?.trim().to_string());
+                options.explicit_single_token = true;
                 i += 2;
             }
             "--token-file" => {
-                let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: missing value for --token-file");
-                    return 1;
-                };
-                match fs::read_to_string(v) {
-                    Ok(raw) => {
-                        let trimmed = raw.trim().to_string();
-                        if trimmed.is_empty() {
-                            eprintln!("error: token file '{v}' is empty");
-                            return 1;
-                        }
-                        token = Some(trimmed);
-                        explicit_single_token = true;
-                    }
-                    Err(err) => {
-                        eprintln!("error: failed to read --token-file '{v}': {err}");
-                        return 1;
-                    }
+                let v = option_value(args, i)?;
+                let raw = reject(
+                    fs::read_to_string(v)
+                        .map_err(|err| format!("failed to read --token-file '{v}': {err}")),
+                )?;
+                let trimmed = raw.trim().to_string();
+                if trimmed.is_empty() {
+                    eprintln!("error: token file '{v}' is empty");
+                    return Err(1);
                 }
+                options.token = Some(trimmed);
+                options.explicit_single_token = true;
                 i += 2;
             }
             "--tokens-file" => {
-                let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: missing value for --tokens-file");
-                    return 1;
-                };
-                tokens_file = Some(PathBuf::from(v));
+                options.tokens_file = Some(PathBuf::from(option_value(args, i)?));
                 i += 2;
             }
             "--dist" => {
-                let Some(v) = args.get(i + 1) else {
-                    eprintln!("error: missing value for --dist");
-                    return 1;
-                };
-                explicit_dist = Some(PathBuf::from(v));
+                options.explicit_dist = Some(PathBuf::from(option_value(args, i)?));
                 i += 2;
             }
             "--no-auth" => {
-                no_auth = true;
+                options.no_auth = true;
                 i += 1;
             }
             other => {
                 eprintln!("error: unknown option '{other}'");
-                return 1;
+                return Err(1);
             }
         }
     }
+    Ok(ServeArgs::Serve(options))
+}
 
+/// Settles how the server authenticates: no auth on loopback, one token, a tokens file, or a
+/// generated token when listening beyond loopback.
+fn resolve_server_config(options: ServeOptions) -> Result<HeadlessServerConfig, i32> {
+    let ServeOptions {
+        host,
+        port,
+        token,
+        tokens_file,
+        explicit_single_token,
+        no_auth,
+        explicit_dist,
+    } = options;
     let is_loopback = is_loopback_host(&host);
     if no_auth && !is_loopback {
         eprintln!(
             "error: --no-auth is only permitted on loopback addresses (127.0.0.1, localhost, ::1)"
         );
-        return 1;
+        return Err(1);
     }
     if explicit_single_token && tokens_file.is_some() {
         eprintln!("error: --tokens-file cannot be combined with --token or --token-file");
-        return 1;
+        return Err(1);
     }
-    let (effective_token, effective_tokens, token_auto_generated) = if no_auth {
+    let (token, tokens, token_auto_generated) = if no_auth {
         (None, Vec::new(), false)
     } else if let Some(ref path) = tokens_file {
-        match load_tokens_file(path) {
-            Ok(entries) => (None, entries, false),
-            Err(err) => {
-                eprintln!("error: {err}");
-                return 1;
-            }
-        }
+        (None, reject(load_tokens_file(path))?, false)
     } else if token.is_some() {
         (token, Vec::new(), false)
     } else if !is_loopback {
@@ -912,22 +904,14 @@ async fn cmd_serve(args: &[String]) -> i32 {
     } else {
         (None, Vec::new(), false)
     };
-
-    let dist_dir = resolve_dist_dir(explicit_dist);
-    if let Err(err) = run_headless_server(HeadlessServerConfig {
+    Ok(HeadlessServerConfig {
         host,
         port,
-        token: effective_token,
-        tokens: effective_tokens,
+        token,
+        tokens,
         token_auto_generated,
-        dist_dir,
+        dist_dir: resolve_dist_dir(explicit_dist),
     })
-    .await
-    {
-        eprintln!("error: {err}");
-        return 1;
-    }
-    0
 }
 
 async fn cmd_workflows(args: &[String]) -> i32 {
