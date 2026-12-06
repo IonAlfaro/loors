@@ -11,6 +11,13 @@ pub(super) enum StepFlow<T> {
     Return,
 }
 
+impl StepFlow<()> {
+    /// Whether a route has answered, so the request is done.
+    pub(super) fn ends_request(&self) -> bool {
+        !matches!(self, StepFlow::Next(()))
+    }
+}
+
 pub(super) async fn serve_health(
     can_keep_alive: &bool,
     out: &mut Reply,
