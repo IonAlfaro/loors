@@ -23,7 +23,7 @@ All paths are inside the data directory (`--data-dir`, `LOORS_DATA_DIR`, or the 
 
 ## Command line
 
-Global: `--data-dir <dir>`. `serve`: `--host`, `--port`, `--token`, `--token-file`, `--tokens-file`, `--no-auth` (loopback only), `--dist`. `up`/`daemon`: `--id`, `--dir`, `--concurrency`, `--max-concurrent`, `--health-host`, `--health-port`, `--jsonl`. `run`, `agent`, `validate`, `test`, `dry-run`: see [chapter 2](02-getting-started.md#the-cli) and `loors-cli help`.
+Global: `--data-dir <dir>`. `serve`: `--host`, `--port`, `--token`, `--token-file`, `--tokens-file`, `--no-auth` (loopback only), `--dist`. `up`/`daemon`: `--id`, `--dir`, `--concurrency`, `--max-concurrent`, `--run-now` (one immediate run at startup), `--health-host`, `--health-port`, `--jsonl`. `run`, `agent`, `validate`, `test`, `dry-run`: see [chapter 2](02-getting-started.md#the-cli) and `loors-cli help`.
 
 ## Environment variables
 
@@ -40,6 +40,7 @@ Global: `--data-dir <dir>`. `serve`: `--host`, `--port`, `--token`, `--token-fil
 | `LOORS_PUBLIC_URL` | Address people reach the server at (approval links) |
 | `LOORS_APPROVAL_LINK_SECRET` | Signing secret for approval links (32+ characters) |
 | `LOORS_AUDIT_LOG` | Audit log path, or `off` |
+| `LOORS_HEADLESS_AUTH_REQUIRED` | Set to `false` or `0` to serve without a token (default: a token is required). Only for a loopback address or a trusted network |
 | `LOORS_GATE_AUDIT_LOG` | Gate audit log path, or `off` |
 
 ### Runs, history and observability
@@ -51,6 +52,7 @@ Global: `--data-dir <dir>`. `serve`: `--host`, `--port`, `--token`, `--token-fil
 | `LOORS_RESUME_RUNS` | `safe` (default), `off`, `all` |
 | `LOORS_TRIGGER_MAX_ATTEMPTS` | Attempts per trigger event before dead letter (default 1) |
 | `LOORS_OTLP_ENDPOINT`, `LOORS_OTLP_HEADERS`, `LOORS_OTLP_SERVICE_NAME` | Trace export |
+| `LOORS_LOG_LEVEL` | `debug` turns on debug-level diagnostics in the desktop app |
 
 ### Models and privacy
 
@@ -58,6 +60,12 @@ Global: `--data-dir <dir>`. `serve`: `--host`, `--port`, `--token`, `--token-fil
 | :--- | :--- |
 | `LOORS_MODEL` | Default model for `loors-cli agent` (path or `cloud::provider::model`) |
 | `LOORS_MODEL_FALLBACKS` | Fallback chains, `a>b;c>d` |
+| `LOORS_AGENT_ITERATIONS` | Agent steps per turn (default 40, range 1–200) |
+| `LOORS_AGENT_TOTAL_INFERENCES` | Model calls per turn (default 100, range 1–1000) |
+| `LOORS_AGENT_VERIFIER_STEPS` | Steps the independent verifier of a task may take (default 6, range 1–20) |
+| `LOORS_AGENT_REVIEW_ATTEMPTS` | Independent-verification attempts per task before it is rejected (default 3, range 1–10) |
+| `LOORS_AGENT_IDENTICAL_RESULTS` | Identical tool results in a row before the loop treats the agent as stuck (default 4, range 2–20) |
+| `LOORS_AGENT_RECOVERY_ATTEMPTS` | Recovery attempts after stagnation or an early finish (default 2, range 0–10) |
 | `LOORS_PII_POLICY`, `LOORS_PII_CATEGORIES`, `LOORS_PII_ALLOW_PROVIDERS` | Personal-data redaction |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, … | Provider keys, auto-detected |
 
@@ -68,6 +76,9 @@ Global: `--data-dir <dir>`. `serve`: `--host`, `--port`, `--token`, `--token-fil
 | `LOORS_SHELL_ISOLATION` | `linux-standard`, `linux`, `linux-cgroup`, `macos-standard`, `macos`, `host` |
 | `LOORS_REQUIRE_ISOLATED_TOOLS`, `LOORS_ISOLATED_WORKSPACE` | Isolated Workflow mode and its project root |
 | `LOORS_SANDBOX_EXPOSE_HOME_SECRETS` | `1` disables Linux `$HOME` credential masking |
+| `LOORS_LINUX_SHELL_MEMORY_MIB` | Memory limit of an isolated Linux shell (default 4096, range 256–32768; an invalid value is an error, never a fallback to the host shell) |
+| `LOORS_WINDOWS_JOB_MEMORY_MIB` | Committed-memory limit of the Windows command sandbox (default 4096, range 256–32768) |
+| `LOORS_WINDOWS_JOB_CPU_PERCENT` | CPU cap of the Windows command sandbox (range 1–100) |
 | `LOORS_HTTP_ALLOW_PRIVATE`, `LOORS_HTTP_BLOCK_PRIVATE` | Allow / force-block private network targets |
 | `LOORS_DB_ALLOWED_HOSTS`, `LOORS_DB_REQUIRE_TLS`, `LOORS_DB_TLS_ACCEPT_INVALID_CERTS` | Database policy |
 | `LOORS_PDFTOPPM` | Path to `pdftoppm` (Poppler) for PDF page rendering |
