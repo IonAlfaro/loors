@@ -1,7 +1,9 @@
 use super::*;
 
 mod agent;
+mod basic;
 mod custom;
+mod data;
 mod git_checkpoint;
 mod human_gate;
 mod json_validator;
@@ -13,7 +15,9 @@ mod subgraph;
 mod swarm;
 
 pub(super) use agent::run_agent_node;
+pub(super) use basic::*;
 pub(super) use custom::run_custom_node;
+pub(super) use data::*;
 pub(super) use git_checkpoint::run_git_checkpoint_node;
 pub(super) use human_gate::run_human_gate_node;
 pub(super) use json_validator::run_json_validator_node;
