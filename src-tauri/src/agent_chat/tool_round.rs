@@ -228,8 +228,7 @@ where
                 "read_file" | "list_files" | "grep_search"
             )
         {
-            tool_message.push_str("
-[Output shortened. Use grep_search to find a symbol or phrase, then read only the matching line range. For directory listings, scope the path.]");
+            tool_message.push_str("\n[Output shortened. Use grep_search to find a symbol or phrase, then read only the matching line range. For directory listings, scope the path.]");
         }
         tool_message
     }

@@ -92,63 +92,13 @@ pub(super) fn completion_review_data(
     let mut successful_ids = HashMap::new();
     let record_limit = (char_budget / 700).clamp(2, 12);
     let preview_limit = (char_budget / 40).clamp(60, 300);
-    let mut selected: Vec<_> = (0..calls.len()).collect();
-    selected.sort_by_key(|&index| {
-        let call = calls[index];
-        let priority = if call.exit_code.is_some()
-            || matches!(call.name.as_str(), "run_cmd" | "run_isolated_cmd")
-        {
-            0
-        } else if call.status == crate::tools::ToolStatus::Failed.record_status()
-            || matches!(call.name.as_str(), "edit_file" | "write_file")
-        {
-            1
-        } else {
-            2
-        };
-        (priority, std::cmp::Reverse(index))
-    });
-    selected.truncate(record_limit);
-    selected.sort_unstable();
+    let selected = select_review_calls(&calls, record_limit);
     let receipts: Vec<_> = selected
         .into_iter()
         .map(|index| {
             let call = calls[index];
-            let effect = match call.name.as_str() {
-                "edit_file" | "write_file" | "delete_file" | "create_word" | "create_excel"
-                | "create_pdf" | "create_csv" => Some("mutation"),
-                "git_diff"
-                    if call
-                        .output_preview
-                        .lines()
-                        .any(|line| line.starts_with("@@ ")) =>
-                {
-                    Some("mutation")
-                }
-                "run_cmd" if call.successful_command() => Some("command"),
-                "run_cmd" => None,
-                name if READONLY_TOOLS.contains(&name)
-                    || matches!(
-                        name,
-                        "search_knowledge" | "knowledge_tree" | "spawn_subagent" | "spawn_swarm"
-                    ) =>
-                {
-                    None
-                }
-                _ => Some("other_action"),
-            };
-            let eligible = effect.is_some()
-                && call.status == "success"
-                && !call.undone
-                && !matches!(
-                    call.name.as_str(),
-                    "set_execution_plan"
-                        | "update_todo_list"
-                        | tool_catalog::ENABLE_TOOL
-                        | "ask_user"
-                        | "ask_question"
-                )
-                && (call.name != "run_cmd" || call.exit_code == Some(0));
+            let effect = call_effect(call);
+            let eligible = is_eligible_evidence(call, effect);
             // References are local to this review. A failed baseline remains
             // visible but cannot accidentally be cited as a successful action.
             let evidence_id = eligible.then(|| format!("r{}", index + 1));
@@ -191,6 +141,73 @@ pub(super) fn completion_review_data(
         }),
         successful_ids,
     )
+}
+
+/// The indexes of the tool calls worth showing the reviewer: commands and failures first, then
+/// the most recent, kept in their original order.
+fn select_review_calls(calls: &[&AgentToolCallRecord], record_limit: usize) -> Vec<usize> {
+    let mut selected: Vec<usize> = (0..calls.len()).collect();
+    selected.sort_by_key(|&index| {
+        let call = calls[index];
+        let priority = if call.exit_code.is_some()
+            || matches!(call.name.as_str(), "run_cmd" | "run_isolated_cmd")
+        {
+            0
+        } else if call.status == crate::tools::ToolStatus::Failed.record_status()
+            || matches!(call.name.as_str(), "edit_file" | "write_file")
+        {
+            1
+        } else {
+            2
+        };
+        (priority, std::cmp::Reverse(index))
+    });
+    selected.truncate(record_limit);
+    selected.sort_unstable();
+    selected
+}
+
+/// What kind of real-world effect a call had, if any: a mutation, a command or another action.
+fn call_effect(call: &AgentToolCallRecord) -> Option<&'static str> {
+    match call.name.as_str() {
+        "edit_file" | "write_file" | "delete_file" | "create_word" | "create_excel"
+        | "create_pdf" | "create_csv" => Some("mutation"),
+        "git_diff"
+            if call
+                .output_preview
+                .lines()
+                .any(|line| line.starts_with("@@ ")) =>
+        {
+            Some("mutation")
+        }
+        "run_cmd" if call.successful_command() => Some("command"),
+        "run_cmd" => None,
+        name if READONLY_TOOLS.contains(&name)
+            || matches!(
+                name,
+                "search_knowledge" | "knowledge_tree" | "spawn_subagent" | "spawn_swarm"
+            ) =>
+        {
+            None
+        }
+        _ => Some("other_action"),
+    }
+}
+
+/// Whether a call can be cited as proof that work was done.
+fn is_eligible_evidence(call: &AgentToolCallRecord, effect: Option<&str>) -> bool {
+    effect.is_some()
+        && call.status == "success"
+        && !call.undone
+        && !matches!(
+            call.name.as_str(),
+            "set_execution_plan"
+                | "update_todo_list"
+                | tool_catalog::ENABLE_TOOL
+                | "ask_user"
+                | "ask_question"
+        )
+        && (call.name != "run_cmd" || call.exit_code == Some(0))
 }
 
 #[cfg(test)]
