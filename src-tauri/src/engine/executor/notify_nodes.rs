@@ -44,7 +44,7 @@ pub(super) async fn run_notify_node(
                         log(
                             iter,
                             LogStreamKind::Stderr,
-                            "Notify Telegram omitido: falta botToken o chatId.".to_string(),
+                            "Notify Telegram skipped: botToken or chatId is missing.".to_string(),
                         );
                         return NodeStepOutcome::Continue("exec".to_string());
                     }
@@ -131,13 +131,13 @@ pub(super) async fn run_notify_node(
                                     log(
                                         iter,
                                         LogStreamKind::Stderr,
-                                        format!("Slack rechazó el mensaje: {reason}"),
+                                        format!("Slack rejected the message: {reason}"),
                                     );
                                 }
                                 Err(e) => log(
                                     iter,
                                     LogStreamKind::Stderr,
-                                    format!("Respuesta de Slack no válida: {e}"),
+                                    format!("Invalid Slack response: {e}"),
                                 ),
                             },
                             Err(e) => log(
@@ -150,7 +150,7 @@ pub(super) async fn run_notify_node(
                         log(
                             iter,
                             LogStreamKind::Stderr,
-                            "Notify Slack omitido: falta botToken + chatId o webhookUrl."
+                            "Notify Slack skipped: botToken + chatId or webhookUrl is missing."
                                 .to_string(),
                         );
                     } else if let Err(err) =
@@ -160,7 +160,7 @@ pub(super) async fn run_notify_node(
                         log(
                             iter,
                             LogStreamKind::Stderr,
-                            format!("Notify Slack bloqueado por política SSRF: {err}"),
+                            format!("Notify Slack blocked by the SSRF policy: {err}"),
                         );
                     } else {
                         match client
@@ -173,13 +173,13 @@ pub(super) async fn run_notify_node(
                                 log(
                                     iter,
                                     LogStreamKind::System,
-                                    "Notificación enviada a Slack Webhook.".to_string(),
+                                    "Notification sent to the Slack Webhook.".to_string(),
                                 );
                             }
                             Ok(r) => log(
                                 iter,
                                 LogStreamKind::Stderr,
-                                format!("Slack Webhook devolvió HTTP {}.", r.status()),
+                                format!("Slack Webhook returned HTTP {}.", r.status()),
                             ),
                             Err(e) => log(
                                 iter,
@@ -194,7 +194,7 @@ pub(super) async fn run_notify_node(
                         log(
                             iter,
                             LogStreamKind::Stderr,
-                            "Notify Discord omitido: falta webhookUrl.".to_string(),
+                            "Notify Discord skipped: webhookUrl is missing.".to_string(),
                         );
                     } else if let Err(err) =
                         validate_outbound_http_url(webhook_url.trim(), env_http_allow_private())
@@ -242,7 +242,7 @@ pub(super) async fn run_notify_node(
                         log(
                             iter,
                             LogStreamKind::Stderr,
-                            "Notify Webhook omitido: falta webhookUrl.".to_string(),
+                            "Notify Webhook skipped: webhookUrl is missing.".to_string(),
                         );
                     } else if let Err(err) =
                         validate_outbound_http_url(webhook_url.trim(), env_http_allow_private())
@@ -321,6 +321,6 @@ mod tests {
         assert!(logs
             .borrow()
             .iter()
-            .any(|(_, _, message)| message.contains("falta botToken o chatId")));
+            .any(|(_, _, message)| message.contains("botToken or chatId is missing")));
     }
 }

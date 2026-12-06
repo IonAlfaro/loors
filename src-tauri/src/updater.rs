@@ -61,7 +61,7 @@ pub fn save_update_repo(repo: &str) -> Result<(), String> {
         repo: repo.trim().to_string(),
     })
     .map_err(|e| e.to_string())?;
-    fs::write(path, json).map_err(|e| format!("No se pudo guardar updater.json: {e}"))
+    fs::write(path, json).map_err(|e| format!("Could not save updater.json: {e}"))
 }
 
 pub fn configured_update_repo() -> Option<String> {
@@ -206,7 +206,7 @@ pub async fn check_for_updates(repo_override: Option<String>) -> Result<UpdateCh
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
-        .map_err(|e| format!("No se pudo consultar GitHub Releases: {e}"))?;
+        .map_err(|e| format!("Could not query GitHub Releases: {e}"))?;
 
     if resp.status().as_u16() == 404 {
         return Err(format!(
@@ -280,7 +280,7 @@ where
         .asset_url
         .as_deref()
         .zip(release.asset_name.as_deref())
-        .ok_or_else(|| "No hay un instalador disponible para este sistema.".to_string())?;
+        .ok_or_else(|| "No installer is available for this system.".to_string())?;
     // Re-fetch trusted release metadata rather than trusting caller-supplied URLs or hashes.
     let trusted_repo = option_env!("LOORS_UPDATE_REPO").unwrap_or("IonAlfaro/loors");
     if !release.repo.eq_ignore_ascii_case(trusted_repo) {
@@ -385,7 +385,7 @@ where
     let directory = tempfile::Builder::new()
         .prefix("loors-update-")
         .tempdir()
-        .map_err(|e| format!("No se pudo crear carpeta temporal: {e}"))?;
+        .map_err(|e| format!("Could not create the temporary folder: {e}"))?;
     let dest = directory.path().join(&safe_name);
 
     on_progress(UpdateProgressEvent {
@@ -412,7 +412,7 @@ where
 
     let total_bytes = Some(expected_size);
     let mut file = fs::File::create_new(&dest)
-        .map_err(|e| format!("No se pudo crear {}: {e}", dest.display()))?;
+        .map_err(|e| format!("Could not create {}: {e}", dest.display()))?;
 
     let mut stream = resp.bytes_stream();
     let mut downloaded: u64 = 0;
@@ -543,7 +543,7 @@ pub fn launch_installer(installer_path: &Path) -> Result<bool, String> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
         let executable = std::env::current_exe()
-            .map_err(|e| format!("No se pudo localizar Loors para reiniciarlo: {e}"))?;
+            .map_err(|e| format!("Could not locate Loors to restart it: {e}"))?;
         let ps_script = r#"
             $ErrorActionPreference = 'Stop'
             $installer = $env:LOORS_UPDATE_INSTALLER
@@ -583,7 +583,7 @@ pub fn launch_installer(installer_path: &Path) -> Result<bool, String> {
             .env("LOORS_UPDATE_EXECUTABLE", executable)
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
-            .map_err(|e| format!("No se pudo lanzar el actualizador silencioso: {e}"))?;
+            .map_err(|e| format!("Could not launch the silent updater: {e}"))?;
         Ok(true)
     }
 
@@ -592,9 +592,9 @@ pub fn launch_installer(installer_path: &Path) -> Result<bool, String> {
         let status = std::process::Command::new("open")
             .arg(installer_path)
             .status()
-            .map_err(|e| format!("No se pudo abrir el DMG: {e}"))?;
+            .map_err(|e| format!("Could not open the DMG: {e}"))?;
         if !status.success() {
-            return Err(format!("No se pudo abrir el DMG: {status}"));
+            return Err(format!("Could not open the DMG: {status}"));
         }
         Ok(false)
     }
@@ -607,7 +607,7 @@ pub fn launch_installer(installer_path: &Path) -> Result<bool, String> {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("appimage"));
         if is_appimage {
             fs::set_permissions(installer_path, fs::Permissions::from_mode(0o755))
-                .map_err(|e| format!("No se pudo preparar el AppImage: {e}"))?;
+                .map_err(|e| format!("Could not prepare the AppImage: {e}"))?;
         }
         if let Some(current_appimage) = std::env::var_os("APPIMAGE").filter(|path| !path.is_empty())
         {
@@ -637,16 +637,16 @@ pub fn launch_installer(installer_path: &Path) -> Result<bool, String> {
             std::process::Command::new("xdg-open")
                 .arg(parent)
                 .spawn()
-                .map_err(|e| format!("No se pudo abrir la carpeta del instalador: {e}"))?;
+                .map_err(|e| format!("Could not open the installer folder: {e}"))?;
         }
         Ok(false)
     }
 }
 
-/// Calcula el hash SHA-256 de un archivo.
+/// Computes the SHA-256 hash of a file.
 pub fn compute_sha256(path: &Path) -> Result<String, String> {
-    let mut file = fs::File::open(path)
-        .map_err(|e| format!("No se pudo abrir el archivo para SHA-256: {e}"))?;
+    let mut file =
+        fs::File::open(path).map_err(|e| format!("Could not open the file for SHA-256: {e}"))?;
 
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 8192];
@@ -654,7 +654,7 @@ pub fn compute_sha256(path: &Path) -> Result<String, String> {
     loop {
         let bytes_read = file
             .read(&mut buffer)
-            .map_err(|e| format!("Error leyendo archivo para SHA-256: {e}"))?;
+            .map_err(|e| format!("Error reading the file for SHA-256: {e}"))?;
         if bytes_read == 0 {
             break;
         }

@@ -745,7 +745,7 @@ fn save_cloud_providers_unlocked(
 ) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
-            .map_err(|e| format!("No se pudo crear carpeta de proveedores: {e}"))?;
+            .map_err(|e| format!("Could not create the providers folder: {e}"))?;
     }
     match fs::symlink_metadata(path) {
         Ok(meta) if !meta.is_file() => {
@@ -1047,7 +1047,7 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
     let base_url = provider.base_url.trim().trim_end_matches('/');
     if base_url.is_empty() {
         return Err(format!(
-            "Introduce la URL base para '{}' antes de cargar los modelos.",
+            "Enter the base URL for '{}' before loading the models.",
             provider.name
         ));
     }
@@ -1090,7 +1090,7 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
     let resp = req
         .send()
         .await
-        .map_err(|e| format!("No se pudo conectar con {} ({url}): {e}", provider.name))?;
+        .map_err(|e| format!("Could not connect to {} ({url}): {e}", provider.name))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -1182,7 +1182,7 @@ pub async fn embed_texts_cloud(
     let base_url = provider.base_url.trim().trim_end_matches('/').to_string();
     if base_url.is_empty() {
         return Err(format!(
-            "El proveedor '{}' no tiene Base URL configurada.",
+            "Provider '{}' has no Base URL configured.",
             provider.name
         ));
     }
@@ -1391,7 +1391,7 @@ where
     let base_url = provider.base_url.trim().trim_end_matches('/').to_string();
     if base_url.is_empty() {
         return Err(format!(
-            "El proveedor '{}' no tiene Base URL configurada.",
+            "Provider '{}' has no Base URL configured.",
             provider.name
         ));
     }

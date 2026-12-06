@@ -241,9 +241,9 @@ fn extract_symbols(content: &str, ext: &str) -> Vec<String> {
 fn parse_page_marker(line: &str) -> Option<(String, usize)> {
     let t = line.trim();
     for (prefix, label) in [
-        ("--- [Página ", "Pág."),
+        ("--- [Page ", "Page"),
         ("## Slide ", "Slide"),
-        ("--- [Capítulo ", "Cap."),
+        ("--- [Chapter ", "Ch."),
     ] {
         if let Some(rest) = t.strip_prefix(prefix) {
             let digits = rest
@@ -492,7 +492,7 @@ pub fn build_or_update_index(
     };
     if !scan_root.exists() {
         return Err(format!(
-            "Ruta de conocimiento no existe: '{}'",
+            "Knowledge path does not exist: '{}'",
             scan_root.display()
         ));
     }
@@ -764,7 +764,7 @@ pub fn search_hybrid_with_vectors(
     }
 
     if rrf.is_empty() {
-        return format!("No se encontraron fragmentos relevantes para: '{}'.", query);
+        return format!("No relevant fragments found for: '{}'.", query);
     }
 
     let mut combined: Vec<(f64, usize)> = rrf.into_iter().map(|(idx, s)| (s, idx)).collect();
@@ -804,7 +804,7 @@ pub fn build_knowledge_tree(
         })
         .filter(|s| !s.is_empty() && s != ".");
 
-    let mut out = String::from("# Árbol de Conocimiento (Repo Map)\n");
+    let mut out = String::from("# Knowledge Tree (Repo Map)\n");
     let mut included = 0usize;
     let mut omitted = 0usize;
 
@@ -842,11 +842,11 @@ pub fn build_knowledge_tree(
 
     if omitted > 0 {
         out.push_str(&format!(
-            "... (+{omitted} archivos adicionales omitidos por límite de {max_chars} chars; usa search_knowledge o filtra por subcarpeta)\n"
+            "... (+{omitted} more files omitted because of the {max_chars}-char limit; use search_knowledge or filter by subfolder)\n"
         ));
     }
     if included == 0 {
-        return "No hay archivos indexados que coincidan con el filtro.".to_string();
+        return "No indexed files match the filter.".to_string();
     }
     out.trim_end().to_string()
 }
@@ -944,7 +944,7 @@ pub async fn query_knowledge_with_embeddings(
                 query_vec.as_deref(),
                 chunk_vecs.as_ref(),
             );
-            format!("{tree}\n\n# Fragmentos RAG más relevantes\n{rag}")
+            format!("{tree}\n\n# Most relevant RAG fragments\n{rag}")
         }
     };
 
@@ -1057,7 +1057,7 @@ mod tests {
         // Also verify numeric entity or UTF-8 page-marked text
         fs::write(
             dir.path().join("anexo_normativo.txt"),
-            "--- [Página 7] ---\nArtículo 15. Confidencialidad\nLas partes guardarán secreto durante cinco años.\n",
+            "--- [Page 7] ---\nArtículo 15. Confidencialidad\nLas partes guardarán secreto durante cinco años.\n",
         )
         .unwrap();
 
@@ -1077,7 +1077,7 @@ mod tests {
         assert_eq!(stats.total_files, 2);
         assert!(out.contains("contrato_marco.docx"), "got: {out}");
         assert!(out.contains("anexo_normativo.txt"), "got: {out}");
-        assert!(out.contains("[Pág. 7"), "expected page citation in: {out}");
+        assert!(out.contains("[Page 7"), "expected page citation in: {out}");
         assert!(
             out.contains("Artículo 15"),
             "expected article citation in: {out}"
@@ -1110,7 +1110,7 @@ mod tests {
                             "Cláusula 1: El horario de apertura del local será de 9 a 20h.",
                         ),
                         length: 12,
-                        page_label: Some("Pág. 1".into()),
+                        page_label: Some("Page 1".into()),
                         section_label: Some("Cláusula 1".into()),
                     },
                     RagChunk {
@@ -1122,7 +1122,7 @@ mod tests {
                             "Cláusula 9: Facultad de desistimiento anticipado del arrendatario.",
                         ),
                         length: 9,
-                        page_label: Some("Pág. 4".into()),
+                        page_label: Some("Page 4".into()),
                         section_label: Some("Cláusula 9".into()),
                     },
                 ],
@@ -1143,6 +1143,6 @@ mod tests {
 
         let res = search_hybrid_with_vectors(&index, q, 1, 2000, Some(&q_vec), Some(&chunk_vecs));
         assert!(res.contains("desistimiento anticipado"), "got: {res}");
-        assert!(res.contains("Pág. 4"), "got: {res}");
+        assert!(res.contains("Page 4"), "got: {res}");
     }
 }

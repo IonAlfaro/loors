@@ -18,7 +18,7 @@ where
     if url.trim().is_empty() {
         return NodeStepOutcome::Finish(
             RunOutcomeKind::Failed,
-            "HTTP Connector sin URL configurada.".to_string(),
+            "HTTP Connector has no URL configured.".to_string(),
         );
     }
 
@@ -58,7 +58,7 @@ where
     let Ok(client) = client else {
         return NodeStepOutcome::Finish(
             RunOutcomeKind::Failed,
-            "No se pudo inicializar el cliente HTTP.".to_string(),
+            "Could not initialise the HTTP client.".to_string(),
         );
     };
 

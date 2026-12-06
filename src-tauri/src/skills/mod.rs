@@ -210,7 +210,7 @@ pub fn load_skill_file(path: &Path) -> Result<LoadedSkill, String> {
         return Err("Use the workspace-scoped skill loader in isolated mode".into());
     }
     let raw = fs::read_to_string(path)
-        .map_err(|e| format!("No se pudo leer SKILL.md '{}': {e}", path.display()))?;
+        .map_err(|e| format!("Could not read SKILL.md '{}': {e}", path.display()))?;
     let fallback_name = path
         .parent()
         .and_then(|p| p.file_name())

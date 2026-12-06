@@ -412,7 +412,7 @@ pub(super) async fn web_search_ddg(query: &str) -> Result<String, String> {
         }
     }
 
-    Ok(format!("Sin resultados web disponibles para '{query}'."))
+    Ok(format!("No web results available for '{query}'."))
 }
 
 #[cfg(test)]

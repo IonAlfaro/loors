@@ -38,22 +38,22 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio::process::Command;
 
-/// Estado de una herramienta después de su ejecución.
+/// Status of a tool after it has run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolStatus {
-    /// La herramienta se ejecutó correctamente.
+    /// The tool ran successfully.
     Success,
-    /// La herramienta encontró un error (parámetros, archivo no encontrado, etc.).
+    /// The tool hit an error (parameters, file not found, etc.).
     Failed,
-    /// La herramienta fue denegada por políticas de permisos.
+    /// The tool was denied by the permission policy.
     Denied,
-    /// La herramienta fue cancelada explícitamente.
+    /// The tool was cancelled explicitly.
     Cancelled,
-    /// La herramienta excedió el tiempo límite.
+    /// The tool exceeded its time limit.
     Timeout,
 }
 
-/// Resultado tipado de una herramienta.
+/// Typed result of a tool.
 #[derive(Debug, Clone)]
 pub struct ToolResult {
     pub status: ToolStatus,
@@ -203,11 +203,13 @@ pub(crate) fn resolve_safe_path(workspace: &str, rel: &str) -> Result<PathBuf, S
     let base = workspace_root(workspace)?;
     let rel_path = Path::new(rel);
     if rel_path.has_root() || matches!(rel_path.components().next(), Some(Component::Prefix(_))) {
-        return Err("Solo se permiten rutas relativas dentro del workspace.".to_string());
+        return Err("Only relative paths inside the workspace are allowed.".to_string());
     }
     for comp in rel_path.components() {
         if matches!(comp, Component::ParentDir) {
-            return Err("Ruta rechazada: no se permite salir del workspace con '..'.".to_string());
+            return Err(
+                "Path rejected: leaving the workspace with '..' is not allowed.".to_string(),
+            );
         }
     }
     let root = base.canonicalize().map_err(|err| err.to_string())?;
@@ -221,7 +223,7 @@ pub(crate) fn resolve_safe_path(workspace: &str, rel: &str) -> Result<PathBuf, S
             Ok(_) => {
                 resolved = resolved.canonicalize().map_err(|err| err.to_string())?;
                 if !resolved.starts_with(&root) {
-                    return Err("Ruta rechazada: el destino queda fuera del workspace.".into());
+                    return Err("Path rejected: the destination is outside the workspace.".into());
                 }
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -469,13 +471,13 @@ pub fn compute_compact_diff(
         diff.push_str(&format!("- {l}\n"));
     }
     if removed > 40 {
-        diff.push_str(&format!("- ... (+{} líneas eliminadas)\n", removed - 40));
+        diff.push_str(&format!("- ... (+{} lines removed)\n", removed - 40));
     }
     for l in new_lines[prefix..new_mid_end].iter().take(40) {
         diff.push_str(&format!("+ {l}\n"));
     }
     if added > 40 {
-        diff.push_str(&format!("+ ... (+{} líneas añadidas)\n", added - 40));
+        diff.push_str(&format!("+ ... (+{} lines added)\n", added - 40));
     }
     for l in &new_lines[new_mid_end..ctx_new_end] {
         if ctx_old_end > old_mid_end || !l.is_empty() {
@@ -652,10 +654,8 @@ pub(crate) async fn execute_tool_result_cancellable(
     let execute = dispatch::execute_tool_typed(workspace, name, args);
     let result = if let Some(flag) = cancel {
         if flag.load(Ordering::SeqCst) {
-            return ToolResult::cancelled(format!(
-                "Herramienta '{name}' cancelada por el usuario."
-            ))
-            .elapsed(start);
+            return ToolResult::cancelled(format!("Tool '{name}' cancelled by the user."))
+                .elapsed(start);
         }
         tokio::select! {
             biased;
@@ -664,7 +664,7 @@ pub(crate) async fn execute_tool_result_cancellable(
                 while !flag.load(Ordering::SeqCst) {
                     tokio::time::sleep(std::time::Duration::from_millis(90)).await;
                 }
-            } => ToolResult::cancelled(format!("Herramienta '{name}' cancelada; comprueba el estado antes de reintentar.")),
+            } => ToolResult::cancelled(format!("Tool '{name}' cancelled; check the state before retrying.")),
         }
     } else {
         execute.await
@@ -675,7 +675,7 @@ pub(crate) async fn execute_tool_result_cancellable(
 fn typed_read(result: Result<String, String>) -> ToolResult {
     match result {
         Ok(output) => ToolResult::success(output),
-        Err(error) if error.starts_with("Ruta rechazada:") => ToolResult::denied(error),
+        Err(error) if error.starts_with("Path rejected:") => ToolResult::denied(error),
         Err(error) => ToolResult::failed(error),
     }
 }
@@ -826,25 +826,25 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         let root = workspace.path().to_str().unwrap();
         let args = json!({
-            "path": "datos.csv",
-            "columns": ["nombre", "nota", "total"],
+            "path": "data.csv",
+            "columns": ["name", "note", "total"],
             "rows": [
-                {"total": 42, "nombre": "Revisión, Q4", "nota": "Dijo \"sí\"\nDespués"},
-                {"nombre": "Vacío", "total": null}
+                {"total": 42, "name": "Résumé, Q4", "note": "Said \"yes\"\nAfter"},
+                {"name": "Empty", "total": null}
             ]
         });
         let result = execute_tool(root, "create_csv", &args).await;
         assert_eq!(
             serde_json::from_str::<Value>(&result).unwrap(),
-            json!({"path": "datos.csv"})
+            json!({"path": "data.csv"})
         );
-        let path = workspace.path().join("datos.csv");
+        let path = workspace.path().join("data.csv");
         assert_eq!(
             docs::read_document_or_text(&path).await.unwrap(),
-            "nombre,nota,total\r\n\"Revisión, Q4\",\"Dijo \"\"sí\"\"\nDespués\",42\r\nVacío,\"\",\"\"\r\n"
+            "name,note,total\r\n\"Résumé, Q4\",\"Said \"\"yes\"\"\nAfter\",42\r\nEmpty,\"\",\"\"\r\n"
         );
-        let read = execute_tool(root, "read_file", &json!({ "path": "datos.csv" })).await;
-        assert!(read.contains("\"Revisión, Q4\""));
+        let read = execute_tool(root, "read_file", &json!({ "path": "data.csv" })).await;
+        assert!(read.contains("\"Résumé, Q4\""));
     }
 
     #[tokio::test]
@@ -852,30 +852,30 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         let root = workspace.path().to_str().unwrap();
         let report = json!({
-            "title": "Informe de producción",
+            "title": "Production report",
             "sections": [{
                 "heading": "Resultados",
-                "paragraphs": ["Revisión & control."],
-                "table": { "headers": ["Métrica", "Valor"], "rows": [["Total", "42"]] }
+                "paragraphs": ["Résumé & control."],
+                "table": { "headers": ["Metric", "Value"], "rows": [["Total", "42"]] }
             }]
         });
         for (tool, args, expected) in [
             (
                 "create_excel",
                 json!({
-                    "path": "datos.xlsx",
+                    "path": "data.xlsx",
                     "rows": [
-                        {"id": 42, "title": "Revisión & control.", "active": true},
+                        {"id": 42, "title": "Résumé & control.", "active": true},
                         {"id": 43, "title": "=1+1"}
                     ],
                     "columns": ["title", "id", "active"]
                 }),
-                "Revisión & control.",
+                "Résumé & control.",
             ),
             (
                 "create_word",
                 json!({ "path": "informe.docx", "content": report }),
-                "Informe de producción",
+                "Production report",
             ),
         ] {
             let path = args["path"].as_str().unwrap();
@@ -892,7 +892,7 @@ mod tests {
             let duplicate = execute_tool(root, tool, &args).await;
             assert!(serde_json::from_str::<Value>(&duplicate).unwrap()["error"].is_string());
         }
-        let file = fs::File::open(workspace.path().join("datos.xlsx")).unwrap();
+        let file = fs::File::open(workspace.path().join("data.xlsx")).unwrap();
         let mut zip = zip::ZipArchive::new(file).unwrap();
         let mut xml = String::new();
         std::io::Read::read_to_string(
@@ -916,11 +916,11 @@ mod tests {
             &json!({
                 "path": "informe.pdf",
                 "content": {
-                    "title": "Informe de producción",
+                    "title": "Production report",
                     "sections": [{
                         "heading": "Resultados",
-                        "paragraphs": ["Revisión & control."],
-                        "table": { "headers": ["Métrica", "Valor"], "rows": [["Total", "42"]] }
+                        "paragraphs": ["Résumé & control."],
+                        "table": { "headers": ["Metric", "Value"], "rows": [["Total", "42"]] }
                     }]
                 }
             }),
@@ -932,8 +932,8 @@ mod tests {
             "{result}"
         );
         let read = execute_tool(root, "read_file", &json!({"path": "informe.pdf"})).await;
-        assert!(read.contains("Informe de producción"), "{read}");
-        assert!(read.contains("Revisión & control."), "{read}");
+        assert!(read.contains("Production report"), "{read}");
+        assert!(read.contains("Résumé & control."), "{read}");
         assert!(read.contains("42"), "{read}");
     }
 
@@ -1261,7 +1261,7 @@ mod tests {
             &json!({ "path": "hello.txt", "content": "line1\nline2\nline3\n" }),
         )
         .await;
-        assert!(write_res.contains("escrito"));
+        assert!(write_res.contains("written"));
 
         let edit_res = execute_tool(
             &ws,
@@ -1269,7 +1269,7 @@ mod tests {
             &json!({ "path": "hello.txt", "old_text": "line2", "new_text": "line2_edited" }),
         )
         .await;
-        assert!(edit_res.contains("editado"));
+        assert!(edit_res.contains("edited"));
         assert!(edit_res.contains("2 | line2_edited"));
 
         let read_res = execute_tool(
@@ -1287,7 +1287,7 @@ mod tests {
             &json!({ "path": "hello.txt", "start_line": 3, "end_line": 1 }),
         )
         .await;
-        assert!(inverted_res.contains("Mostrando") || inverted_res.is_empty());
+        assert!(inverted_res.contains("Showing") || inverted_res.is_empty());
 
         let grep_res = execute_tool(&ws, "grep_search", &json!({ "pattern": "edited" })).await;
         assert!(grep_res.contains("hello.txt:2:"));
@@ -1300,7 +1300,7 @@ mod tests {
             &json!({ "path": "win.txt", "old_text": "beta", "new_text": "  beta_fixed" }),
         )
         .await;
-        assert!(crlf_edit.contains("editado"));
+        assert!(crlf_edit.contains("edited"));
         let after = fs::read_to_string(dir.join("win.txt")).unwrap();
         assert!(after.contains("\r\n"));
         let (diff, add, rem) = compute_compact_diff(Some("a\nb\nc"), Some("a\nb2\nc"), "win.txt");

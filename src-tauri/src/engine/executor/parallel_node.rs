@@ -426,15 +426,15 @@ pub(super) async fn run_fanout_node(
         });
         async move {
             let Some(spec) = spec else {
-                return (None, format!("=== Rama {label} ===\n(no conectada)"));
+                return (None, format!("=== Branch {label} ===\n(not connected)"));
             };
             let branch =
                 run_branch_graph(spec, graph, backend, llama, gate_slot, cancel, emit, depth).await;
             if let Some(note) = branch.note {
-                return (None, format!("=== Rama {label} ===\n{note}"));
+                return (None, format!("=== Branch {label} ===\n{note}"));
             }
             let report = format!(
-                "=== Rama {label} (outcome: {:?}) ===\nLogs:\n{}\nDiff:\n{}",
+                "=== Branch {label} (outcome: {:?}) ===\nLogs:\n{}\nDiff:\n{}",
                 branch.outcome,
                 truncate(&branch.logs, 1500),
                 truncate(&branch.diff, 2000)
@@ -447,7 +447,7 @@ pub(super) async fn run_fanout_node(
         iter,
         LogStreamKind::System,
         format!(
-            "Parallel Fan-Out: ejecutando Rama A y Rama B en paralelo (git worktrees = {use_worktrees})..."
+            "Parallel Fan-Out: running Branch A and Branch B in parallel (git worktrees = {use_worktrees})..."
         ),
     );
 
@@ -462,12 +462,12 @@ pub(super) async fn run_fanout_node(
     let merged_report = format!("{res_a}\n\n{res_b}");
     ctx.last_custom_output = merged_report.clone();
     ctx.current_prompt = format!(
-        "Compara los resultados de las dos ramas ejecutadas en paralelo y elige o sintetiza la mejor solución:\n\n{merged_report}"
+        "Compare the results of the two branches that ran in parallel and choose or synthesise the best solution:\n\n{merged_report}"
     );
     log(
         iter,
         LogStreamKind::System,
-        "Parallel Fan-Out completado. Resultados combinados disponibles en {{custom_output}} y {{current_prompt}}.".into(),
+        "Parallel Fan-Out finished. Combined results available in {{custom_output}} y {{current_prompt}}.".into(),
     );
     NodeStepOutcome::Continue("merged".to_string())
 }

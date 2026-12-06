@@ -51,7 +51,7 @@ pub(super) async fn prepare(
         std::env::temp_dir().join(format!("loors-delivery-{}-{nonce}", std::process::id()));
     let path = directory
         .to_str()
-        .ok_or("La ruta del workspace temporal no es UTF-8.")?;
+        .ok_or("The temporary workspace path is not UTF-8.")?;
     git(workspace, &["worktree", "add", "-b", &branch, path, &base]).await?;
     Ok(DeliveryBranch {
         workspace: directory,
@@ -81,7 +81,7 @@ pub(super) async fn publish(delivery: &DeliveryBranch) -> Result<String, String>
         || delivery.base != git(workspace, &["rev-parse", "HEAD^"]).await?
     {
         return Err(format!(
-            "El commit {commit} difiere de los cambios preparados. Revisa el worktree."
+            "Commit {commit} differs from the staged changes. Review the worktree."
         ));
     }
 
@@ -90,7 +90,7 @@ pub(super) async fn publish(delivery: &DeliveryBranch) -> Result<String, String>
         .await
         .map_err(|err| format!("Commit local {commit} creado. {err}"))?;
     Ok(format!(
-        "Rama {} publicada en {} con el commit {commit}. Worktree: {}",
+        "Branch {} published to {} with commit {commit}. Worktree: {}",
         delivery.branch,
         delivery.remote,
         workspace.display()
@@ -110,7 +110,7 @@ async fn git(workspace: &Path, args: &[&str]) -> Result<String, String> {
     let output = tokio::time::timeout(Duration::from_secs(120), command.output())
         .await
         .map_err(|_| format!("git {action} timed out."))?
-        .map_err(|err| format!("No se pudo ejecutar git {action}: {err}"))?;
+        .map_err(|err| format!("Could not run git {action}: {err}"))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     } else {

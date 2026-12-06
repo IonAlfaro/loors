@@ -2,7 +2,7 @@
 
 ## Reading documents
 
-`read_document` reads a workspace-relative `.pdf` (page markers; automatic OCR fallback), `.docx`, `.odt`, `.xlsx`, `.pptx`, `.epub`, `.csv`, `.txt`, `.md` or image (`.png`, `.jpg`, via OCR). `startPage`/`endPage` (0 = all) limit PDFs. `compare_documents` produces a structured redline diff of two documents. `knowledge_rag` indexes the same formats with exact citations (`[Pág. N · Sección]`) and hybrid BM25 + embeddings search.
+`read_document` reads a workspace-relative `.pdf` (page markers; automatic OCR fallback), `.docx`, `.odt`, `.xlsx`, `.pptx`, `.epub`, `.csv`, `.txt`, `.md` or image (`.png`, `.jpg`, via OCR). `startPage`/`endPage` (0 = all) limit PDFs. `compare_documents` produces a structured redline diff of two documents. `knowledge_rag` indexes the same formats with exact citations (`[Page N · Section]`) and hybrid BM25 + embeddings search.
 
 ## Writing documents
 

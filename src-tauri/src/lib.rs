@@ -253,7 +253,7 @@ pub(crate) fn save_workflow_to_library_blocking(
     create_only: Option<bool>,
 ) -> Result<String, String> {
     let dir = workflows_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("No se pudo crear carpeta workflows: {e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("Could not create the workflows folder: {e}"))?;
     let safe_name: String = name
         .chars()
         .map(|c| {
@@ -515,7 +515,7 @@ pub(crate) fn stage_uploaded_file_blocking(name: String, bytes: Vec<u8>) -> Resu
     }
     let uploads_dir = loors_data_dir().join("uploads");
     fs::create_dir_all(&uploads_dir)
-        .map_err(|e| format!("No se pudo crear carpeta uploads: {e}"))?;
+        .map_err(|e| format!("Could not create the uploads folder: {e}"))?;
     let base_name = Path::new(name.trim())
         .file_name()
         .and_then(|n| n.to_str())
@@ -536,7 +536,7 @@ pub(crate) fn stage_uploaded_file_blocking(name: String, bytes: Vec<u8>) -> Resu
         .unwrap_or_default()
         .as_millis();
     let dest = uploads_dir.join(format!("{stamp}_{safe}"));
-    fs::write(&dest, bytes).map_err(|e| format!("No se pudo guardar archivo adjunto: {e}"))?;
+    fs::write(&dest, bytes).map_err(|e| format!("Could not save the attached file: {e}"))?;
     Ok(dest.to_string_lossy().to_string())
 }
 
@@ -557,10 +557,10 @@ pub(crate) fn local_model_delete_targets(path: &str) -> Result<Vec<PathBuf>, Str
         .map(|e| e.eq_ignore_ascii_case("gguf"))
         .unwrap_or(false);
     if !is_gguf {
-        return Err("Solo se pueden eliminar archivos .gguf locales.".to_string());
+        return Err("Only local .gguf files can be deleted.".to_string());
     }
     if !target.exists() {
-        return Err("El archivo del modelo no existe en disco.".to_string());
+        return Err("The model file does not exist on disk.".to_string());
     }
     if !fs::symlink_metadata(target)
         .map_err(|e| e.to_string())?
@@ -621,10 +621,7 @@ pub(crate) async fn find_workspace_files(
     if result.status.record_status() != "success" {
         return Err(result.error.unwrap_or(result.output));
     }
-    if result
-        .output
-        .starts_with("No se encontraron archivos que coincidan")
-    {
+    if result.output.starts_with("No files found matching") {
         return Ok(Vec::new());
     }
     Ok(result
@@ -681,13 +678,13 @@ pub(crate) async fn read_generated_document(
     let rel_path = call
         .file_path
         .as_deref()
-        .ok_or("Falta la ruta del documento.")?;
+        .ok_or("The document path is missing.")?;
     let path = tools::resolve_safe_path(&session.workspace, rel_path)?;
     let metadata = tokio::fs::metadata(&path)
         .await
         .map_err(|err| err.to_string())?;
     if !metadata.is_file() {
-        return Err("La ruta no corresponde a un archivo.".into());
+        return Err("The path is not a file.".into());
     }
     let bytes = tokio::fs::read(path).await.map_err(|err| err.to_string())?;
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes))

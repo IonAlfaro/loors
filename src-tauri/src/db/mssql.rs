@@ -58,9 +58,7 @@ fn config_from_url(url: &Url) -> Result<Config, String> {
     config.application_name("Loors");
     let user = percent_decode(url.username());
     if user.is_empty() {
-        return Err(
-            "La URL de SQL Server necesita usuario y contraseña (autenticación SQL).".into(),
-        );
+        return Err("The SQL Server URL needs a user and a password (SQL authentication).".into());
     }
     config.authentication(AuthMethod::sql_server(
         user,
@@ -200,7 +198,7 @@ pub async fn run(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
     .map_err(|_| "Tiempo agotado conectando a SQL Server.".to_string())?
     .map_err(|e| {
         format!(
-            "No se pudo conectar a SQL Server: {}",
+            "Could not connect to SQL Server: {}",
             redact(&e.to_string(), url)
         )
     })?;
@@ -211,24 +209,24 @@ pub async fn run(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
     )
     .await
     .map_err(|_| "Tiempo agotado en el login de SQL Server.".to_string())?
-    .map_err(|e| format!("No se pudo conectar a SQL Server: {}", describe(&e, url)))?;
+    .map_err(|e| format!("Could not connect to SQL Server: {}", describe(&e, url)))?;
 
     let err = |what: &str, e: tiberius::error::Error| format!("{what}: {}", describe(&e, url));
     let lock_ms = req.timeout.as_millis().max(1000);
     client
         .simple_query(format!("SET LOCK_TIMEOUT {lock_ms}"))
         .await
-        .map_err(|e| err("No se pudo configurar la sesión", e))?
+        .map_err(|e| err("Could not configure the session", e))?
         .into_results()
         .await
-        .map_err(|e| err("No se pudo configurar la sesión", e))?;
+        .map_err(|e| err("Could not configure the session", e))?;
     client
         .simple_query("BEGIN TRANSACTION")
         .await
-        .map_err(|e| err("No se pudo abrir la transacción", e))?
+        .map_err(|e| err("Could not open the transaction", e))?
         .into_results()
         .await
-        .map_err(|e| err("No se pudo abrir la transacción", e))?;
+        .map_err(|e| err("Could not open the transaction", e))?;
 
     let outcome = run_query(&mut client, req, url, &sql, max_rows).await;
     // Read mode never keeps anything; write mode keeps it only when the statement succeeded.
@@ -243,7 +241,7 @@ pub async fn run(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
     };
     let result = outcome?;
     if req.write {
-        ended.map_err(|e| err("No se pudo confirmar", e))?;
+        ended.map_err(|e| err("Could not commit", e))?;
     }
     Ok(result)
 }
@@ -299,10 +297,10 @@ async fn run_query(
         let counted = client
             .simple_query("SELECT @@ROWCOUNT AS n")
             .await
-            .map_err(|e| err("Error leyendo el resultado", e))?
+            .map_err(|e| err("Error reading the result", e))?
             .into_first_result()
             .await
-            .map_err(|e| err("Error leyendo el resultado", e))?;
+            .map_err(|e| err("Error reading the result", e))?;
         counted
             .first()
             .and_then(|r| r.get::<i32, _>(0))
@@ -311,7 +309,7 @@ async fn run_query(
         None
     };
     if columns.is_empty() && !req.write {
-        return Err("En modo lectura solo se permiten consultas que devuelven filas.".into());
+        return Err("In read mode only queries that return rows are allowed.".into());
     }
     Ok(DbResult {
         columns,

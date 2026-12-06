@@ -24,7 +24,7 @@ pub(super) async fn run_database_node(
                 let parsed: Value = serde_json::from_str(raw_params.trim())
                     .map_err(|e| format!("paramsTemplate is not a valid JSON array: {e}"))?;
                 let Value::Array(items) = parsed else {
-                    return Err("paramsTemplate debe ser un array JSON, p. ej. [\"{{agent_output}}\", 5]".into());
+                    return Err("paramsTemplate must be a JSON array, e.g. [\"{{agent_output}}\", 5]".into());
                 };
                 let params: Vec<Value> = items
                     .into_iter()

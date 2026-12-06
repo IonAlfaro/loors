@@ -39,7 +39,7 @@ pub(crate) async fn create_report(
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case(format))
     {
-        return Err(format!("La ruta de salida debe terminar en .{format}."));
+        return Err(format!("The output path must end in .{format}."));
     }
     let report: Report =
         serde_json::from_value(content).map_err(|error| format!("Invalid report JSON: {error}"))?;
@@ -54,16 +54,16 @@ pub(crate) async fn create_report(
                 .iter()
                 .any(|row| row.len() != table.headers.len())
         {
-            return Err("Cada tabla necesita encabezados y filas del mismo ancho.".into());
+            return Err("Each table needs headers and rows of the same width.".into());
         }
     }
 
     let target = super::resolve_safe_path(workspace, path)?;
     let parent = target
         .parent()
-        .ok_or("La ruta necesita un directorio padre.")?;
+        .ok_or("The path needs a parent directory.")?;
     std::fs::create_dir_all(parent)
-        .map_err(|error| format!("No se pudo crear la carpeta de destino: {error}"))?;
+        .map_err(|error| format!("Could not create the destination folder: {error}"))?;
     let mut staged = NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
     match format {
         "docx" => {
@@ -73,14 +73,14 @@ pub(crate) async fn create_report(
             })
             .await
             .map_err(|error| error.to_string())?
-            .map_err(|error| format!("No se pudo generar Word: {error}"))?;
+            .map_err(|error| format!("Could not generate Word: {error}"))?;
         }
         "pdf" => write_pdf(&mut staged, &report).await?,
         _ => return Err(format!("Formato de informe no admitido: {format}.")),
     }
     staged
         .persist_noclobber(&target)
-        .map_err(|error| format!("No se pudo guardar el informe: {}", error.error))?;
+        .map_err(|error| format!("Could not save the report: {}", error.error))?;
     Ok(path.to_owned())
 }
 
@@ -263,7 +263,7 @@ async fn write_pdf(staged: &mut NamedTempFile, report: &Report) -> Result<(), St
     // Chromium subprocesses can keep inherited pipes open after the launcher exits.
     let mut child = command
         .spawn()
-        .map_err(|error| format!("No se pudo iniciar el navegador para exportar PDF: {error}"))?;
+        .map_err(|error| format!("Could not start the browser to export PDF: {error}"))?;
     drop(command);
     let diagnostic = || {
         let stderr_bytes = std::fs::read(&stderr_path).unwrap_or_default();
@@ -286,7 +286,7 @@ async fn write_pdf(staged: &mut NamedTempFile, report: &Report) -> Result<(), St
     let status = tokio::time::timeout(Duration::from_secs(45), child.wait())
         .await
         .map_err(|_| format!("Timed out generating the PDF. {}", diagnostic()))?
-        .map_err(|error| format!("No se pudo esperar al navegador para exportar PDF: {error}"))?;
+        .map_err(|error| format!("Could not wait for the browser to export PDF: {error}"))?;
     if !status.success() {
         return Err(format!(
             "El navegador no pudo generar el PDF ({status}). {}",

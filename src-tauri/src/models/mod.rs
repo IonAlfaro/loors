@@ -624,7 +624,7 @@ async fn list_hf_raw_gguf_files(repo_id: &str, revision: &str) -> Result<Vec<HfG
             .get(url.clone())
             .send()
             .await
-            .map_err(|e| format!("Error listando archivos de '{repo_id}': {e}"))?
+            .map_err(|e| format!("Error listing files of '{repo_id}': {e}"))?
             .error_for_status()
             .map_err(|e| format!("Error HTTP listando '{repo_id}': {e}"))?;
         let next = response
@@ -869,7 +869,7 @@ where
             let files = list_hf_raw_gguf_files(repo_id, &revision).await?;
             Ok::<_, String>((revision, files))
         } => result,
-        _ = wait_for_download_cancel(&cancel) => Err("Descarga cancelada por el usuario.".into()),
+        _ = wait_for_download_cancel(&cancel) => Err("Download cancelled by the user.".into()),
     };
     let (revision, files) = match metadata {
         Ok(value) => value,
@@ -922,9 +922,9 @@ where
                     speed_bps: None,
                     saved_path: None,
                     stage: "cancelled".into(),
-                    message: "Descarga cancelada por el usuario.".into(),
+                    message: "Download cancelled by the user.".into(),
                 });
-                return Err("Descarga cancelada por el usuario.".into());
+                return Err("Download cancelled by the user.".into());
             }
             let path = download_single_gguf(
                 repo_id,
@@ -1015,7 +1015,7 @@ async fn verify_cached_gguf(
     let mut read = 0u64;
     loop {
         if cancel.load(Ordering::SeqCst) {
-            return Err("Descarga cancelada por el usuario.".into());
+            return Err("Download cancelled by the user.".into());
         }
         let n = file.read(&mut buffer).await.map_err(|e| e.to_string())?;
         if n == 0 {
@@ -1096,7 +1096,7 @@ async fn resume_gguf_response(
             .header(reqwest::header::RANGE, format!("bytes={offset}-"))
             .header(reqwest::header::ACCEPT_ENCODING, "identity")
             .send() => response.map_err(|e| format!("Error resuming GGUF: {e}"))?,
-        _ = wait_for_download_cancel(cancel) => return Err("Descarga cancelada por el usuario.".into()),
+        _ = wait_for_download_cancel(cancel) => return Err("Download cancelled by the user.".into()),
     };
     let identity_encoding = response
         .headers()
@@ -1365,7 +1365,7 @@ async fn hash_partial(
     let mut buf = vec![0u8; 1024 * 1024];
     loop {
         if cancel.load(Ordering::SeqCst) {
-            return Err("Descarga cancelada por el usuario.".into());
+            return Err("Download cancelled by the user.".into());
         }
         let len = reader.read(&mut buf).await.map_err(|e| e.to_string())?;
         if len == 0 {
@@ -1520,7 +1520,7 @@ where
             stage: "cancelled".into(),
             message: format!("Descarga cancelada: {filename}"),
         });
-        return Err("Descarga cancelada por el usuario.".to_string());
+        return Err("Download cancelled by the user.".to_string());
     }
 
     if let (Some(size), Some(hash)) = (expected_size, expected_hash) {
@@ -1594,7 +1594,7 @@ where
             {
                 staging.file.sync_all().map_err(|e| e.to_string())?;
                 if cancel.load(Ordering::SeqCst) {
-                    return Err("Descarga cancelada por el usuario.".into());
+                    return Err("Download cancelled by the user.".into());
                 }
                 staging.publish(&final_path)?;
                 let path = final_path.to_string_lossy().to_string();
@@ -1683,7 +1683,7 @@ where
         if restart {
             use std::io::{Seek, SeekFrom};
             if cancel.load(Ordering::SeqCst) {
-                return Err("Descarga cancelada por el usuario.".into());
+                return Err("Download cancelled by the user.".into());
             }
             staging
                 .file
@@ -1713,7 +1713,7 @@ where
             let response = tokio::select! {
                 response = client.get(url.clone()).header(reqwest::header::ACCEPT_ENCODING, "identity").send() => response,
                 _ = wait_for_download_cancel(&cancel) => {
-                    return Err("Descarga cancelada por el usuario.".into());
+                    return Err("Download cancelled by the user.".into());
                 }
             };
             let transient = match &response {
@@ -1740,7 +1740,7 @@ where
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {},
                 _ = wait_for_download_cancel(&cancel) => {
-                    return Err("Descarga cancelada por el usuario.".into());
+                    return Err("Download cancelled by the user.".into());
                 }
             }
             attempt += 1;
@@ -1853,9 +1853,9 @@ where
                     speed_bps: None,
                     saved_path: None,
                     stage: "cancelled".into(),
-                    message: "Descarga cancelada por el usuario.".into(),
+                    message: "Download cancelled by the user.".into(),
                 });
-                return Err("Descarga cancelada por el usuario.".into());
+                return Err("Download cancelled by the user.".into());
             }
             if stream.is_none() {
                 let size = expected_size.ok_or("Missing GGUF size to resume")?;
@@ -1891,9 +1891,9 @@ where
                     repo_id: repo_id.to_owned(), filename: filename.to_owned(),
                     downloaded_bytes: downloaded, total_bytes: total, percent: None,
                     speed_bps: None, saved_path: None, stage: "cancelled".into(),
-                    message: "Descarga cancelada por el usuario.".into(),
+                    message: "Download cancelled by the user.".into(),
                 });
-                return Err("Descarga cancelada por el usuario.".into());
+                return Err("Download cancelled by the user.".into());
             }
             // Pause requested while waiting for data: handled at the top of the loop.
             _ = wait_for_download_pause(&pause) => continue,
@@ -1910,7 +1910,7 @@ where
                 stage: "cancelled".into(),
                 message: format!("Descarga cancelada: {filename}"),
             });
-            return Err("Descarga cancelada por el usuario.".to_string());
+            return Err("Download cancelled by the user.".to_string());
         }
 
         // Resume only verified, immutable LFS objects with known lengths.
@@ -1931,7 +1931,7 @@ where
                     });
                     tokio::select! {
                         _ = tokio::time::sleep(std::time::Duration::from_secs(resume_attempts as u64)) => {},
-                        _ = wait_for_download_cancel(&cancel) => return Err("Descarga cancelada por el usuario.".into()),
+                        _ = wait_for_download_cancel(&cancel) => return Err("Download cancelled by the user.".into()),
                     }
                     let (response, _) =
                         resume_gguf_response(&client, &url, downloaded, size, &cancel, false)
@@ -1945,7 +1945,7 @@ where
             None => break,
             Some(Ok(b)) => b,
             Some(Err(e)) => {
-                let msg = format!("Error leyendo descarga del modelo: {e}");
+                let msg = format!("Error reading the model download: {e}");
                 on_progress(ModelDownloadEvent {
                     repo_id: repo_id.to_string(),
                     filename: filename.to_string(),
@@ -2038,7 +2038,7 @@ where
     {
         let cancelled = cancel.load(Ordering::SeqCst);
         let message = if cancelled {
-            "Descarga cancelada por el usuario."
+            "Download cancelled by the user."
         } else {
             "Incomplete GGUF download"
         };
@@ -2085,11 +2085,11 @@ where
         .sync_all()
         .map_err(|e| format!("Error syncing GGUF: {e}"))?;
     if cancel.load(Ordering::SeqCst) {
-        return Err("Descarga cancelada por el usuario.".into());
+        return Err("Download cancelled by the user.".into());
     }
     staging
         .publish(&final_path)
-        .map_err(|e| format!("Error finalizando archivo GGUF: {e}"))?;
+        .map_err(|e| format!("Error finalising the GGUF file: {e}"))?;
 
     let final_str = final_path.to_string_lossy().to_string();
     on_progress(ModelDownloadEvent {

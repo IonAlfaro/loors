@@ -14,6 +14,24 @@ pub(crate) fn node(kind: &str) -> Option<&'static Map<String, Value>> {
     contract().get("nodes")?.get(kind)?.as_object()
 }
 
+/// Every node kind of the contract, in the contract's order.
+pub(crate) fn kinds() -> Vec<&'static str> {
+    contract()
+        .get("nodes")
+        .and_then(Value::as_object)
+        .map(|nodes| nodes.keys().map(String::as_str).collect())
+        .unwrap_or_default()
+}
+
+/// The port names of one side (`"inputs"` or `"outputs"`) of a node kind.
+pub(crate) fn ports(kind: &str, direction: &str) -> Vec<&'static str> {
+    node(kind)
+        .and_then(|spec| spec.get(direction))
+        .and_then(Value::as_array)
+        .map(|ports| ports.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default()
+}
+
 pub(crate) fn known_node(kind: &str) -> bool {
     node(kind).is_some()
 }

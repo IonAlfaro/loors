@@ -68,7 +68,7 @@ pub(super) async fn run_email_node(
                         let from = ctx.render_template(&expand_env_vars(&config_str(node, "from", ""))).trim().to_string();
                         let to = parse_email_list(&ctx.render_template(&expand_env_vars(&config_str(node, "to", ""))));
                         let cc = parse_email_list(&ctx.render_template(&expand_env_vars(&config_str(node, "cc", ""))));
-                        let subject = ctx.render_template(&config_str(node, "subject", "(sin asunto)"));
+                        let subject = ctx.render_template(&config_str(node, "subject", "(no subject)"));
                         let body = ctx.render_template(&config_str(node, "bodyTemplate", "{{agent_output}}"));
                         let html = node.data.config.get("html").and_then(Value::as_bool).unwrap_or(false);
                         let in_reply_to = {
@@ -121,7 +121,7 @@ pub(super) async fn run_email_node(
                             let eml_rel = config_str(node, "emlPath", "").replace("{{run_id}}", run_id);
                             let eml_rel = ctx.render_template(&eml_rel).trim().to_string();
                             if imap_host.is_empty() && eml_rel.is_empty() {
-                                return Err("El modo borrador requiere configurar IMAP (Drafts) o una ruta .eml en el workspace.".into());
+                                return Err("Draft mode requires configuring IMAP (Drafts) or an .eml path in the workspace.".into());
                             }
                             let mut saved_eml: Option<String> = None;
                             if !eml_rel.is_empty() {

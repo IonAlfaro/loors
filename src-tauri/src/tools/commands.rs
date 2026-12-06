@@ -1,6 +1,6 @@
 //! Module for command execution and related tools.
-//! Extrae las funciones de run_cmd, debug_crash, differential_test, sql_query y docker_exec
-//! del módulo principal tools/mod.rs para reducir su tamaño.
+//! Extracts the run_cmd, debug_crash, differential_test, sql_query and docker_exec functions
+//! of the main tools/mod.rs module to reduce its size.
 
 use serde_json::{json, Value};
 use tokio::process::Command;
@@ -1303,14 +1303,14 @@ pub async fn run_debug_crash(
             result
         }
         Ok(Err(e)) => {
-            let output = json!({ "crash_detected": false, "error": format!("No se pudo ejecutar: {e}") }).to_string();
-            ToolResult::from_io_error("No se pudo ejecutar", e).with_output(output)
+            let output = json!({ "crash_detected": false, "error": format!("Could not run: {e}") }).to_string();
+            ToolResult::from_io_error("Could not run", e).with_output(output)
         },
         Err(_) => ToolResult::timeout(format!("Timeout tras {timeout_sec}s")).with_output(json!({ "crash_detected": false, "timeout": true, "error": format!("Timeout tras {timeout_sec}s") }).to_string()),
     }
 }
 
-/// Ejecuta una prueba diferencial comparando dos comandos.
+/// Runs a differential test comparing two commands.
 pub async fn run_differential_test(workspace: &str, cmd_a: &str, cmd_b: &str) -> super::ToolResult {
     use super::{ToolResult, ToolStatus};
     let run_one = |command_str: &str| {
@@ -1386,7 +1386,7 @@ pub async fn run_differential_test(workspace: &str, cmd_a: &str, cmd_b: &str) ->
     }
 }
 
-/// Ejecuta una consulta SQL en el motor especificado.
+/// Runs a SQL query on the given engine.
 pub async fn run_sql_query(
     workspace: &str,
     engine: &str,

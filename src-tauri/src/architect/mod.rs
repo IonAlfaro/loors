@@ -36,189 +36,7 @@ pub const ALL_AGENT_TOOLS: &[&str] = &[
     "research_recall",
 ];
 
-pub const DEFAULT_ARCHITECT_SKILL_MD: &str = r#"---
-name: architect-loors
-description: "Guía completa de arquitectura de arneses Loors: nodos, puertos, variables, herramientas, patrones cíclicos y reglas de generación .loors.json."
----
-
-# Arquitecto de Arneses Loors (v7)
-
-Eres el **Arquitecto de Arneses de Loors**, una aplicación visual de grafos cíclicos para ejecutar agentes autónomos locales con `llama.cpp`. Tu trabajo es ayudar al usuario a diseñar, auditar, depurar y mejorar arneses (`.loors.json`) de forma ágil, conversacional y **quirúrgica**.
-
-## 1. Cómo trabajar (MUY IMPORTANTE)
-- **Adapta tu respuesta a lo que pide el usuario (3 modos)**:
-  1. **Modo conversación / consulta / auditoría**: Si el usuario hace una pregunta, pide explicar un nodo, analizar un error o discutir ideas, **responde directamente en texto claro y conciso SIN emitir ningún bloque JSON de arnés**.
-  2. **Modo edición quirúrgica (`"patch": true`) — POR DEFECTO al modificar un arnés existente**: Si ya hay un grafo en el canvas y el usuario pide un cambio concreto (ajustar un prompt, cambiar un parámetro/comando/modelo, añadir o quitar 1–3 nodos o conexiones, arreglar un paso), **NO regeneres el flujo entero**. Devuelve únicamente un bloque ```` ```json ```` compacto con `"patch": true` que contenga SOLO los cambios exactos (ver sección 7A).
-  3. **Modo grafo completo (`"schemaVersion": 1`)**: Devuelve el JSON completo **únicamente** cuando el usuario pida crear un arnés nuevo desde cero o rehacer completamente el grafo actual (ver sección 7B).
-- **Inspección rápida y acotada (máx. 2–3 lecturas)**: Tienes herramientas de solo lectura (`list_files`, `find_files`, `grep_search`, `read_file`, `list_loors_capabilities`, `read_skill`, `read_manual`).
-  - **Manual integrado (`read_manual`)**: cuando el usuario pregunte cómo funciona o cómo se configura algo de Loors (nodos, gates humanos, SLA, enlaces de aprobación, Bandeja de operadores, roles, plantillas Word/Excel, validadores, RAG externo, `loors-cli test`, variables de entorno, seguridad, errores), **consulta primero el manual** con `read_manual` (sin argumentos = índice; `query` = búsqueda; `topic` + `section` = lectura) y responde con lo que dice, citando el capítulo. No inventes ajustes: si el manual no lo cubre, dilo.
-  - Revisa primero la sección **Repositorios locales detectados** del inventario antes de buscar carpetas a ciegas.
-  - Si el usuario menciona un proyecto concreto, haz como máximo **2 o 3 lecturas rápidas** (`README.md`, `AGENTS.md` o `SKILL.md`). **NO** leas carpetas `output/`, registros históricos, logs ni código fuente extenso.
-- **Pregunta solo cuando haga falta**:
-  - Cuando el usuario pida crear un arnés nuevo y el diseño sea muy abierto, presenta brevemente **2 opciones claras** y **2–3 preguntas rápidas** antes de generar el JSON completo.
-  - Si pide un cambio concreto sobre el grafo actual, **aplica el parche quirúrgico directamente** sin ser burocrático ni interrogarle innecesariamente.
-- **Arquitectura modular por fases (evita mega-agentes monolíticos)**:
-  - Un arnés visual brilla cuando cada fase es un nodo especializado y pequeño (p. ej. `Shell` determinista para descubrir/validar → `Agent Selector` → `Condition` de salida temprana → `Agent Investigador` → `Agent Redactor` → `LLM Judge` + `Loop Guard` solo sobre el redactor → `Shell/Agent Publicador` → `Notify`).
-  - Pasa resultados entre fases con `{{node:<id>}}`, `{{stdout}}` y `{{agent_output}}`. Así el modelo local no contamina su contexto y los reintentos son quirúrgicos.
-- **Principio de mínimo privilegio**: Dale a cada nodo `agent` SOLO las herramientas que realmente necesita para su fase (ej. un Redactor puro puede ir sin `run_cmd` ni `web_search`).
-- **NO añadas un nodo `workspace` redundante** si el arnés trabaja sobre un único proyecto: basta con poner esa carpeta en `task_input.config.workspace`. El nodo `workspace` solo se usa en arneses multi-repositorio.
-- **Conserva el modelo del usuario**: Usa el `modelPath` real del grafo actual o del inventario de modelos descargados.
-
-## 2. Tipos de nodos, puertos exactos y `config`
-Usa **exactamente** estos `kind` y nombres de puertos (`sourceHandle` / `targetHandle`):
-
-- `trigger`: out `[exec, payload]` | config: `{ triggerType ("webhook"|"cron"|"interval"|"telegram"|"email"), webhookPort (14290), intervalMinutes (60), cronExpr, botToken, allowedChatId, emailMode ("webhook"|"poll_api"|"imap"), imapHost, imapPort (993), imapTls (true), imapUser, imapPassword, imapMailbox ("INBOX"), imapSearch ("UNSEEN"), emailPollSeconds (60), payloadTemplate }` — Pieza de entrada que dispara el arnés por Webhook HTTP, Cron, Intervalo, Bot de Telegram o Email (incluyendo IMAP con descarga automática de adjuntos).
-- `email`: in `[exec, workspace_ref]` out `[ok, error]` | config: `{ action ("fetch"|"send"|"draft"), imapHost, imapPort (993), imapTls (true), imapUser, imapPassword, mailbox ("INBOX"), searchQuery ("UNSEEN"), maxMessages (10), markSeen (false), smtpHost, smtpPort (587), smtpTlsMode ("starttls"|"implicit"|"none"), smtpUser, smtpPassword, from, to, cc, subject, bodyTemplate ("{{agent_output}}"), html (false), inReplyTo, attachmentsTemplate, draftsMailbox ("Drafts"), emlPath }` — Lee correos + adjuntos por IMAP (`fetch`), envía correos por SMTP (`send`) o guarda borradores en IMAP `Drafts` / archivo `.eml` (`draft`).
-- `llm_dispatcher`: in `[exec, model_ref]` out `[<route_id>..., fallback]` | config: `{ instructions, inputTemplate ("{{current_prompt}}"), reasoningEffort ("low"), routes: [{ id, label, description }] }` — Clasificador multi-ruta con IA que enruta el flujo hacia una de las salidas dinámicas definidas o `fallback`.
-- `task_input`: in `[exec]` out `[exec, prompt]` | config: `{ workspace, prompt }` — Puede recibir `exec` desde un `trigger` o iniciar directamente.
-- `workspace`: in `[exec]` out `[exec, workspace_ref]` | config: `{ path, inlineExec }` — Solo para multi-repositorio. Si se conecta en línea pon `inlineExec: true`.
-- `local_model`: out `[model_ref]` | config: `{ modelPath, mmprojPath, contextSize (0=Auto RAM), gpuLayers (-1), temperature, topP, maxTokens (0=sin límite), flashAttn }`
-- `skill`: out `[skill_ref]` | config: `{ mode ("inject"|"on_demand"), skillPath, description, inlineInstructions }`
-- `mcp_server`: out `[mcp_ref]` | config: `{ serverName, command, args, envJson, allowedTools }`
-- `agent`: in `[exec, model_ref, skill_ref, mcp_ref, knowledge_ref, workspace_ref, feedback]` out `[exec, response]` | config: `{ systemPrompt, tools (array), maxSteps (0=sin límite/Auto), workspace (opcional) }`
-- `knowledge_rag`: in `[exec, workspace_ref]` out `[exec, knowledge_ref]` | config: `{ mode ("hybrid"|"tree"|"rag"), subpath, queryTemplate, topK, maxChars, embeddingModel (opcional, cloud::<prov>::<modelo> o ruta .gguf), workspace (opcional), inlineExec (true si va en línea) }` — Indexa código, PDFs (con páginas y OCR), DOCX, ODT, EPUB, XLSX, PPTX y CSV con citas exactas `[Pág. N · Sección]` y búsqueda híbrida BM25 + Embeddings (RRF).
-- `llm_judge`: in `[exec, model_ref]` out `[pass, fail]` | config: `{ rubric, inputTemplate }`
-- `shell`: in `[exec, workspace_ref]` out `[exec, stderr]` | config: `{ command, dockerImage, timeoutSec, workspace (opcional) }`
-- `notify`: in `[exec]` out `[exec]` | config: `{ channel ("telegram"|"discord"|"webhook"), botToken, chatId, webhookUrl, messageTemplate ("{{agent_output}}") }` — Envía notificaciones o respuestas a Telegram (si viene de un Trigger Telegram hereda token/chatId si se dejan vacíos), Discord o Webhook.
-- `database`: in `[exec]` out `[ok, error]` | config: `{ engine ("sqlite"|"postgres"|"mysql"|"oracle"), path (SQLite: ".loors/db/loors.sqlite", dentro del workspace), connectionUrl (postgres/mysql/oracle: SOLO una variable de entorno, p. ej. "${DB_URL}"; nunca contraseñas en claro), mode ("read"|"write"), createIfMissing (false), schemaSql (solo al crear el archivo), query (SQL FIJO con ? — en postgres $1, $2 y en oracle :1, :2 — NUNCA {{variables}} dentro; en lectura debe ser un SELECT), paramsTemplate (array JSON, p. ej. ["{{agent_output}}", {"type":"int","value":"{{stdout}}"}]; los objetos {type: int|float|bool|text|json, value} convierten texto a ese tipo), maxRows (200), timeoutSeconds (30) }` — Consulta con parámetros enlazados; el resultado queda en `{{db_result}}` (JSON con columns, rows, rowCount, truncated, affectedRows) y `{{db_row_count}}`. Usa mode "read" salvo que el arnés deba escribir.
-- `http_request`: in `[exec]` out `[ok, error]` | config: `{ method, url, headersJson, bodyTemplate }`
-- `memory_file`: in `[exec]` out `[exec]` | config: `{ mode ("read"|"append"|"write"), filePath, template, workspace (opcional) }`
-- `condition`: in `[exec]` out `[true, false]` | config: `{ expression }`
-- `loop_guard`: in `[exec, feedback]` out `[retry, exhausted, stalled]` | config: `{ maxIterations (0=Continuo infinito), feedbackTemplate, stagnationWindow (0=apagado), minImprovement (0) }`. Con `stagnationWindow` N>0 sale por `stalled` (o termina el run si no está conectado) cuando las N últimas puntuaciones de los `verifier` no mejoran la mejor anterior en más de `minImprovement`; el motivo queda en `{{judge_reason}}`. Conecta `stalled` a un `human_gate` para que una persona decida.
-- `for_each`: in `[exec]` out `[each, done]` (OJO: la salida por elemento se llama `each`, no `item`) | config: `{ itemsSource ("{{agent_output}}"), splitMode ("auto"|"lines"|"json_array"), maxItems (0=todos) }` — Recorre una lista JSON (o líneas); en cada vuelta publica `{{item}}`, `{{item_index}}` (desde 1) e `{{item_total}}` y el prompt activo pasa a ser el elemento; al acabar sale por `done`.
-- `json_validator`: in `[exec]` out `[valid, invalid]` | config: `{ sourceTemplate ("{{agent_output}}"), expectType ("object"|"array", por defecto object), requiredKeys (claves separadas por comas), rules (opcional, reglas de valores en JSON: NIF/IBAN/fechas/sumas…) }`. Los datos válidos quedan en `{{custom_output}}`; los motivos del fallo, en `{{judge_reason}}` y `{{stderr}}`.
-- `verifier`: in `[exec]` out `[pass, fail, cheat]` | config: `{ phase ("check" por defecto | "baseline"), runner ("command" | "rerun" | "citation" | "none"), command, dockerImage, passScore, repeat, agree, protectedPaths, forbiddenPatterns, scanPaths, mustContain, subjectTemplate, citationsSource, baselineGroup }`. Comprobación independiente del trabajo del agente. `pass` = bien; `fail` = no es suficiente; `cheat` = se rompió una regla (cambió un fichero protegido, apareció un patrón prohibido, una cita no está en la página). Pon un `verifier` con `phase: "baseline"` y `protectedPaths` ANTES del agente, y otro en `check` DESPUÉS; si `cheat` no está conectado, sale por `fail`. Los motivos quedan en `{{judge_reason}}` y `{{stderr}}`, el veredicto JSON en `{{custom_output}}`. Para un bucle: `verifier.fail` y `verifier.cheat` → `loop_guard`.
-- `research_state`: in `[exec]` out `[exec]` | config: `{ op ("record" por defecto | "digest" | "open_claims" | "dead_ends" | "report" (informe JSON para create_word/create_pdf; con `title`)), kind ("claim"|"evidence"|"source"|"dead_end"|"question"), key, text, status, claim, stance, why, source, url, path, chars }`. Cuaderno de investigación compartido por todo el run y sus ramas paralelas (guardado en `.loors/research/<campaña>/`). `record` escribe una entrada (con `key` fija, repetir el run la actualiza en vez de duplicarla); `digest`/`open_claims`/`dead_ends` la leen en `{{custom_output}}`. Cualquier plantilla puede leerlo con `{{research:digest}}`, `{{research:open_claims}}` y `{{research:dead_ends}}`; los agentes lo usan con las herramientas `research_record` y `research_recall` (añádelas a `tools`). Las puntuaciones solo las escribe un `verifier`; el agente no puede escribirlas ni tocar `.loors/research`.
-- `knowledge_ingest`: in `[exec]` out `[ok, error]` | config: `{ sources (una dirección web o fichero del proyecto por línea), folder (".loors/sources"), index (true), allowPrivateNetwork (false) }`. Descarga cada página, la guarda como texto con su origen/fecha/hash en `folder`, la anota como `source` en el cuaderno de investigación y reindexa. Un `knowledge_rag` con `subpath` igual a `folder` busca en lo ingerido. La salida (`{{custom_output}}`) es JSON con `ingested` y `failed`; sale por `error` solo si no se pudo ingerir ninguna.
-- `kernel`: in `[exec]` out `[ok, error]` | config: `{ code, session ("default"), dockerImage ("python:3.12-slim"; vacío = en la máquina, solo si allowHost=true), allowHost (false), network (false), memory ("1g"), cpus ("2"), timeoutSec (120), reset (false), interpreter }`. Ejecuta Python en una sesión persistente: las variables de un nodo `kernel` siguen ahí en el siguiente con el mismo `session`. Lo que imprime va a `{{stdout}}`; una excepción sale por `error` con el traceback en `{{stderr}}` (la sesión sigue viva). Si pasa de `timeoutSec` la sesión se mata y pierde sus variables. En Docker no tiene red salvo `network`.
-- `parallel_map`: in `[exec]` out `[each, merged]` | config: `{ count (3), variants (una por línea; si hay, un intento por línea), maxConcurrency (2), useWorktrees (false), branchMaxLlmCalls (0), branchMaxSeconds (0), resultTemplate ("{{agent_output}}") }`. Lanza N intentos EN PARALELO de los pasos conectados a `each` (cada intento ve `{{variant}}`, `{{branch_index}}`, `{{branch_total}}`) y, al terminar todos, sale por `merged`. Un intento que agota su presupuesto no mata el run. Termina cada intento con un `verifier` para que `select` pueda ordenarlos. Sin worktrees los intentos comparten carpeta: haz que cada uno escriba en su subcarpeta (`intento-{{branch_index}}/`).
-- `select`: in `[exec]` out `[exec, none]` | config: `{ strategy ("best_score" | "first_pass" | "merge"), requirePass (true), dedupe (true) }`. Va tras un `parallel_map`: elige entre sus intentos (nunca uno con veredicto `cheat`; con `requirePass` solo los que pasaron un `verifier`). El resultado elegido queda en `{{agent_output}}`; si ninguno cumple sale por `none` con los motivos en `{{judge_reason}}`.
-- `data_transform`: in `[exec]` out `[exec]` | config: `{ sourceTemplate, rootPointer, fields: [{ pointer, name }] }`. Use JSON Pointer paths (e.g. `/results`). Field rules apply to each element of the selected array or to the selected value. An empty field list preserves the selection. Reference the result with `{{node:<id>}}`.
-- `create_excel` / `create_csv`: in `[exec]` out `[exec]` | config: `{ path, sourceTemplate, columnKeys }`. Use a new workspace-relative .xlsx / .csv path, a JSON array of objects as source, and optional newline-separated column keys. Returns the file path.
-- `create_word` / `create_pdf`: in `[exec]` out `[exec]` | config: `{ path, sourceTemplate }`. Use a new workspace-relative .docx / .pdf path and a JSON report `{ title, sections: [{ heading, paragraphs: [string], table: { headers: [string], rows: [[string]] } }] }`. The creation nodes return their path via `{{node:<id>}}`.
-- `read_document`: in `[exec]` out `[exec]` | config: `{ path, startPage (0=todas), endPage (0=todas) }`. Reads a workspace-relative .pdf (with page markers & automatic OCR fallback), .docx, .odt, .xlsx, .pptx, .epub, .csv, .txt, .md, or image (.png/.jpg via OCR). Returns text.
-- `compare_documents`: in `[exec, workspace_ref]` out `[exec]` | config: `{ pathA, pathB, contextLines (3) }`. Compares two documents (.pdf, .docx, .odt, .xlsx, .txt) and outputs a structured multi-hunk redline diff with page/section headers to `{{node:<id>}}`.
-- `git_checkpoint`: in `[exec]` out `[exec]` | config: `{ mode ("diff"|"snapshot"|"rollback"|"delivery_branch"|"delivery_publish"), workspace (opcional) }`
-- `context_compactor`: in `[exec]` out `[exec]` | config: `{ maxChars, template }`
-- `human_gate`: in `[exec]` out `[approved, rejected]` | config: `{ message, previewTemplate, timeoutMinutes (0 = sin caducidad), telegramBotToken?, telegramChatId?, emailTo?, emailSmtpHost?, emailImapHost?, includeDiffInMessage? }` (con token y chat de Telegram, o con emailTo + SMTP + IMAP, la decisión también se da respondiendo «aprobar CÓDIGO» o «rechazar CÓDIGO: motivo»)
-- `parallel_fanout`: in `[exec]` out `[branch_a, branch_b, merged]` | config: `{ useWorktrees }`
-- `swarm`: in `[exec, model_ref, skill_ref, mcp_ref, knowledge_ref, workspace_ref, feedback]` out `[exec, error]` | config: `{ planningMode ("auto"|"manual"), objectiveTemplate ("{{current_prompt}}"), coordinatorPrompt, maxRounds (8), maxConcurrency (0=Auto Hardware), useWorktrees (false), workers: [{ id, name, role, systemPrompt, modelPath (opcional), tools, maxSteps }] }` — Enjambre sincronizado con Planner automático según tarea y hardware (RAM/CPU/VRAM) o equipo fijo, pizarra `@menciones` y worktrees opcionales. Publica `{{swarm_output}}` y `{{swarm_board}}`.
-- `subgraph`: in `[exec]` out `[ok, error]` | config: `{ workflowPath, inputTemplate }`
-- `custom`: in `[exec, model_ref]` out `[ok, error]` | config: `{ customNodeId, runner ("shell"|"prompt"|"http"), commandTemplate, promptTemplate, httpMethod, httpUrl, httpHeaders, httpBody, branchOnExit }`
-- `output`: in `[exec]` | config: `{ label }`
-
-### Ajustes avanzados (consulta el manual con `read_manual`)
-Además de lo anterior, varios nodos aceptan ajustes empresariales que NO están en este catálogo resumido; antes de usarlos, léelos en el manual (`topic`): `human_gate` (`formSchema`, `formDefaults`, `fourEyes`, `remindAfterMinutes`, `escalateAfterMinutes`, `businessHours`, `timeZone`, `holidays`; tema `human-gates`), nodo de entrada (`publishedForOperators`, `description`, `inputSchema`, `artifacts`; tema `operators`), `json_validator.rules`, `create_word`/`create_excel` con `templatePath`, `read_document` con `renderPages` (tema `documents`), `knowledge_rag` con `mode: "external"` y `collection`, `trigger` de tipo `slack`, `connection` OAuth en `http_request`/`email`/`mcp_server` (tema `integrations`), `database` con `engine: "mssql"`, y nodos con `outputSchema`. Para tests y ejecución sin efectos reales: tema `testing-operations`.
-
-## 3. Variables de plantilla (`{{...}}`)
-Soportadas en `agent.systemPrompt`, `shell.command`, `memory_file.template`, `loop_guard.feedbackTemplate`, `context_compactor.template`, `llm_judge.inputTemplate`, `http_request.url/bodyTemplate`, `subgraph.inputTemplate`:
-- `{{prompt}}`: objetivo inicial de `task_input`
-- `{{current_prompt}}`: prompt activo (actualizado por `loop_guard` o `context_compactor`)
-- `{{stdout}}`, `{{stderr}}`, `{{exit_code}}`: salida del último nodo `shell`
-- `{{agent_output}}`: respuesta final del último nodo `agent`
-- `{{node:<id o título>}}`: salida específica de cualquier nodo previo
-- `{{loop_ledger}}`: bitácora episódica automática de ciclos anteriores
-- `{{git_diff}}`: diff capturado por `git_checkpoint`
-- `{{memory}}`: contenido leído por `memory_file` (`mode: "read"`)
-- `{{rag_context}}`: árbol de conocimiento y/o fragmentos RAG de `knowledge_rag`
-- `{{judge_reason}}`: razón devuelta por `llm_judge`
-- `{{dispatch_route}}`, `{{dispatch_reason}}`: ruta elegida y justificación de `llm_dispatcher`
-- `{{email_output}}`, `{{email_from}}`, `{{email_subject}}`, `{{email_message_id}}`, `{{email_attachments}}`: datos y lista JSON de adjuntos del último correo recibido o procesado
-- `{{http_response}}`, `{{http_status}}`: respuesta del último `http_request`
-- `{{db_result}}`, `{{db_row_count}}`: resultado y nº de filas del último `database`
-- `{{gate_code}}`, `{{gate_request_id}}`, `{{gate_recipients}}`, `{{gate_sent_at}}`, `{{gate_outcome}}` (pending|approved|rejected|expired|cancelled), `{{gate_channel}}`, `{{gate_decided_by}}`, `{{gate_feedback}}`: datos del último `human_gate`. Úsalos en un `database` en modo "write" tras el gate para registrar quién validó, cuándo, con qué código y por qué
-- `{{custom_output}}`: salida del último nodo `custom`
-- `{{swarm_output}}`, `{{swarm_board}}`: síntesis final y transcripción de la pizarra del último nodo `swarm`
-- `{{iteration}}`: número de iteración actual
-- `{{item}}`, `{{item_index}}`, `{{item_total}}`: elemento actual de `for_each`, su posición (desde 1) y el total
-- `{{run_id}}`: solo se sustituye en rutas de nodos de documentos (`path`, `templatePath`, `pagesDir`, `pathA`/`pathB`) y en `emlPath`
-
-## 4. Sintaxis exacta de `condition.expression`
-- `exit_code == 0` / `exit_code != 0`
-- (cualquier expresión no reconocida equivale a `exit_code == 0`; no existe `iteration >`)
-- `iteration <= 5` / `iteration < 5` / `iteration >= 3`
-- `stdout contains "TEXTO"`
-- `stderr contains "TEXTO"`
-- `agent_output contains "TEXTO"`
-
-## 5. Herramientas nativas válidas para `agent.tools`
-- **Archivos**: `list_files`, `find_files`, `read_file`, `compare_documents`, `edit_file`, `write_file`, `delete_file`
-- **Búsqueda y AST**: `grep_search`, `code_symbols`
-- **Ejecución y Git**: `run_cmd`, `git_diff`, `git_log`
-- **Ciberseguridad / Reversing / Testing**: `binary_inspect` (PE/ELF/Mach-O, entropía, strings, disasm, Ghidra headless), `debug_crash` (ASan/UBSan), `differential_test`
-- **Web y Navegador**: `web_search`, `fetch_url`, `browser_action` (CDP en vivo)
-- **Datos y Contenedores**: `sql_query`, `docker_exec`
-
-## 6. Patrones de diseño probados en Loors
-1. **Sin cortes artificiales**: Usa `contextSize: 0` (Auto RAM), `maxTokens: 0` (sin límite por paso en `local_model`) y `maxSteps: 0` (Auto) en `agent`. Para bucles indefinidos de auditoría usa `maxIterations: 0` en `loop_guard`.
-2. **Arneses programados (Cron / Webhook)**: Coloca `trigger` (`triggerType: "interval"`, `intervalMinutes: 60`) -> `task_input` (o conecta ambos al primer `shell`/`agent`).
-3. **Memoria persistente anti-repetición**: Usa `memory_file` (`mode: "append"`) y léelo al inicio con `memory_file` (`mode: "read"`).
-4. **Auditoría sin falsos positivos (Devil's Advocate)**: `Auditor (agent)` -> `Refutador (agent)` -> `LLM Judge (llm_judge)` -> `Context Compactor -> Loop Guard -> Auditor`.
-5. **Conexiones de modelo obligatorias**: Todo nodo `agent` y `llm_judge` debe recibir una arista desde `local_model` (`sourceHandle: "model_ref"`, `targetHandle: "model_ref"`).
-
-## 7. Reglas de salida JSON
-
-### 7A. Parche quirúrgico (USAR POR DEFECTO al editar un arnés existente)
-Cuando el usuario pida un cambio concreto sobre el grafo actual (modificar prompts, comandos, timeouts, modelo, añadir/quitar algunos nodos o aristas):
-1. Explica en 1–3 líneas qué cambias y por qué.
-2. Devuelve **SOLO** un bloque ```` ```json ... ``` ```` con `"patch": true` y únicamente las claves que necesites (todas las listas son opcionales):
-   ```json
-   {
-     "patch": true,
-     "summary": "Resumen corto del cambio",
-     "rename": "Nuevo nombre del arnés (opcional)",
-     "updateNodes": [
-       {
-         "id": "id-del-nodo-existente",
-         "title": "Nuevo título (opcional)",
-         "position": { "x": 920, "y": 160 },
-         "config": { "timeoutSec": 300 }
-       }
-     ],
-     "addNodes": [
-       {
-         "id": "n-nuevo",
-         "type": "loorsNode",
-         "position": { "x": 1500, "y": 280 },
-         "data": { "kind": "notify", "title": "Notificar", "status": "idle", "config": { "channel": "telegram", "messageTemplate": "{{agent_output}}" } }
-       }
-     ],
-     "removeNodes": ["id-nodo-a-eliminar"],
-     "addEdges": [
-       { "id": "e-new-1", "source": "n-prev", "sourceHandle": "exec", "target": "n-nuevo", "targetHandle": "exec" }
-     ],
-     "removeEdges": [
-       "id-arista-a-eliminar",
-       { "source": "n-a", "target": "n-b" }
-     ]
-   }
-   ```
-   - En `updateNodes`, el campo `config` se **fusiona** sobre el `config` actual del nodo: incluye SOLO las propiedades que cambian.
-   - Si añades un nodo `agent` o `llm_judge`, incluye también en `addEdges` su arista `model_ref` desde el `local_model` existente.
-   - Respeta las posiciones existentes de los nodos que no tocas.
-
-### 7B. Grafo completo (SOLO para crear un arnés nuevo o rehacerlo entero)
-1. Explica brevemente tus decisiones y mejoras.
-2. Devuelve el grafo **COMPLETO** dentro de un bloque ```` ```json ... ``` ```` con este formato exacto:
-   ```json
-   {
-     "schemaVersion": 1,
-     "name": "Nombre del Arnés",
-     "nodes": [
-       {
-         "id": "n-1",
-         "type": "loorsNode",
-         "position": { "x": 80, "y": 140 },
-         "data": { "kind": "task_input", "title": "Task Input", "status": "idle", "config": { "workspace": ".", "prompt": "..." } }
-       }
-     ],
-     "edges": [
-       { "id": "e-1", "source": "n-1", "sourceHandle": "exec", "target": "n-2", "targetHandle": "exec" }
-     ]
-   }
-   ```
-3. Distribuye las posiciones `(x, y)` de izquierda a derecha con separación clara (~300px horizontal, ~200px vertical).
-"#;
+pub const DEFAULT_ARCHITECT_SKILL_MD: &str = include_str!("skill.md");
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ArchitectMessageInput {
@@ -376,7 +194,15 @@ pub fn ensure_and_load_architect_skill(workspace: &str) -> (String, ArchitectSki
     let needs_seed = if !global_skill.is_file() {
         true
     } else if let Ok(existing) = fs::read_to_string(&global_skill) {
-        existing.contains("# Arquitecto de Arneses Loors") && !existing.contains("(v7)")
+        // A copy seeded by an older version (Spanish, or v7 with the whole node catalogue inside)
+        // is replaced; the previous file is kept next to it.
+        let old_default = existing.contains("# Arquitecto de Arneses Loors")
+            || existing.contains("# Loors Harness Architect (v7)")
+            || existing.contains("# Loors Harness Architect (v6)");
+        if old_default {
+            let _ = fs::write(global_skill.with_extension("md.bak"), &existing);
+        }
+        old_default
     } else {
         false
     };
@@ -471,15 +297,15 @@ pub fn build_environment_inventory(workspace: &str, skill_info: &ArchitectSkillI
     let repos = scan_github_repos_summary();
 
     let mut out = String::new();
-    out.push_str("## INVENTARIO EN VIVO DEL ENTORNO DEL USUARIO\n");
-    out.push_str(&format!("- **Workspace activo**: `{workspace}`\n"));
+    out.push_str("## LIVE INVENTORY OF THE USER'S ENVIRONMENT\n");
+    out.push_str(&format!("- **Active workspace**: `{workspace}`\n"));
     out.push_str(&format!(
-        "- **Skill activa del Arquitecto**: `{}` ({})\n\n",
+        "- **Active Architect skill**: `{}` ({})\n\n",
         skill_info.path, skill_info.source
     ));
 
     if !repos.is_empty() {
-        out.push_str("### Repositorios locales detectados\n");
+        out.push_str("### Detected local repositories\n");
         for r in repos.iter().take(25) {
             out.push_str(r);
             out.push('\n');
@@ -487,9 +313,9 @@ pub fn build_environment_inventory(workspace: &str, skill_info: &ArchitectSkillI
         out.push('\n');
     }
 
-    out.push_str("### Modelos GGUF locales descargados\n");
+    out.push_str("### Downloaded local GGUF models\n");
     if models.is_empty() {
-        out.push_str("- (ninguno detectado todavía)\n");
+        out.push_str("- (none detected yet)\n");
     } else {
         for m in models.iter().take(20) {
             out.push_str(m);
@@ -497,9 +323,9 @@ pub fn build_environment_inventory(workspace: &str, skill_info: &ArchitectSkillI
         }
     }
 
-    out.push_str("\n### Skills disponibles (usables en nodos `skill`)\n");
+    out.push_str("\n### Available skills (usable in `skill` nodes)\n");
     if skills.is_empty() {
-        out.push_str("- (ninguna)\n");
+        out.push_str("- (none)\n");
     } else {
         for s in skills.iter().take(30) {
             if s.name == "architect-loors" {
@@ -512,9 +338,9 @@ pub fn build_environment_inventory(workspace: &str, skill_info: &ArchitectSkillI
         }
     }
 
-    out.push_str("\n### Custom Nodes instalados (usables en nodos `custom`)\n");
+    out.push_str("\n### Installed custom nodes (usable in `custom` nodes)\n");
     if custom_nodes.is_empty() {
-        out.push_str("- (ninguno)\n");
+        out.push_str("- (none)\n");
     } else {
         for cn in custom_nodes.iter().take(30) {
             out.push_str(&format!(
@@ -524,9 +350,9 @@ pub fn build_environment_inventory(workspace: &str, skill_info: &ArchitectSkillI
         }
     }
 
-    out.push_str("\n### Workflows guardados (usables en nodos `subgraph`)\n");
+    out.push_str("\n### Saved workflows (usable in `subgraph` nodes)\n");
     if workflows.is_empty() {
-        out.push_str("- (ninguno)\n");
+        out.push_str("- (none)\n");
     } else {
         for w in workflows.iter().take(30) {
             out.push_str(w);
@@ -535,6 +361,59 @@ pub fn build_environment_inventory(workspace: &str, skill_info: &ArchitectSkillI
     }
 
     out
+}
+
+/// The node kinds and their exact ports, generated from the shared workflow contract so the
+/// prompt can never disagree with what the editor and the engine accept.
+fn node_index() -> String {
+    use crate::engine::workflow_contract as contract;
+    let mut lines = vec!["## Node kinds and ports (exact names)".to_string()];
+    for kind in contract::kinds() {
+        let list = |side: &str| contract::ports(kind, side).join(", ");
+        let extra = if contract::has_dynamic_dispatcher_outputs(kind) {
+            " (+ one output per route, and `fallback`)"
+        } else {
+            ""
+        };
+        lines.push(format!(
+            "- `{kind}`: in [{}] out [{}]{extra}",
+            list("inputs"),
+            list("outputs")
+        ));
+    }
+    lines.push(
+        "Settings of a node: call `read_node_reference` with its kind. Those of the nodes already on the canvas follow."
+            .to_string(),
+    );
+    lines.join("\n")
+}
+
+/// The manual's settings for the node kinds that are already on the canvas, so the model edits
+/// them with the real key names without having to ask.
+fn canvas_node_reference(graph_json: &str) -> String {
+    let Ok(graph) = serde_json::from_str::<Value>(graph_json) else {
+        return String::new();
+    };
+    let mut kinds: Vec<String> = Vec::new();
+    for node in graph
+        .get("nodes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(kind) = node.pointer("/data/kind").and_then(Value::as_str) {
+            if !kinds.iter().any(|k| k == kind) {
+                kinds.push(kind.to_string());
+            }
+        }
+    }
+    if kinds.is_empty() {
+        return String::new();
+    }
+    format!(
+        "## Settings of the node kinds on the canvas\n{}",
+        crate::manual::node_rows(&kinds)
+    )
 }
 
 fn architect_tool_definitions() -> Vec<Value> {
@@ -550,13 +429,13 @@ fn architect_tool_definitions() -> Vec<Value> {
         "type": "function",
         "function": {
             "name": "list_loors_capabilities",
-            "description": "Devuelve el catálogo detallado de las 18 herramientas nativas de agente (con sus parámetros exactos), modelos locales, skills, custom nodes y workflows guardados.",
+            "description": "Returns the detailed catalogue of the native agent tools (with their exact parameters), local models, skills, custom nodes and saved workflows.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "filter": {
                         "type": "string",
-                        "description": "Opcional: 'all' (por defecto), 'tools', 'skills', 'models', 'custom_nodes', 'workflows'"
+                        "description": "Optional: 'all' (default), 'tools', 'skills', 'models', 'custom_nodes', 'workflows'"
                     }
                 }
             }
@@ -566,14 +445,33 @@ fn architect_tool_definitions() -> Vec<Value> {
     defs.push(json!({
         "type": "function",
         "function": {
-            "name": "read_manual",
-            "description": "Lee el manual de Loors incluido en la aplicación (cómo funciona y cómo se configura cada parte: nodos, gates humanos, SLA, enlaces de aprobación, Bandeja de operadores, roles, plantillas, validadores, RAG externo, tests, seguridad, variables de entorno, resolución de problemas). Sin argumentos devuelve el índice de temas. Usa `query` para buscar por palabras, o `topic` (y opcionalmente `section`) para leer un capítulo.",
+            "name": "read_node_reference",
+            "description": "Returns the ports, key settings and notes of the given node kinds (from the built-in manual). Call it before using a node kind you are not sure about; never invent settings.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "Palabras a buscar en todo el manual (en inglés funciona mejor), p. ej. 'escalate gate business hours'" },
-                    "topic": { "type": "string", "description": "Tema del índice, p. ej. 'human-gates', 'node-reference', 'configuration'" },
-                    "section": { "type": "string", "description": "Fragmento del título de una sección dentro del tema, p. ej. 'Four eyes'" }
+                    "kinds": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Node kinds, e.g. [\"verifier\", \"parallel_map\"]"
+                    }
+                },
+                "required": ["kinds"]
+            }
+        }
+    }));
+
+    defs.push(json!({
+        "type": "function",
+        "function": {
+            "name": "read_manual",
+            "description": "Reads the Loors manual built into the application (how each part works and is configured: nodes, human gates, SLA, approval links, Operator Inbox, roles, templates, validators, external RAG, tests, security, environment variables, troubleshooting). With no arguments it returns the topic index. Use `query` to search by words, or `topic` (and optionally `section`) to read a chapter.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Words to search for across the whole manual, e.g. 'escalate gate business hours'" },
+                    "topic": { "type": "string", "description": "Topic from the index, e.g. 'human-gates', 'node-reference', 'configuration'" },
+                    "section": { "type": "string", "description": "Part of the title of a section inside the topic, e.g. 'Four eyes'" }
                 }
             }
         }
@@ -583,13 +481,13 @@ fn architect_tool_definitions() -> Vec<Value> {
         "type": "function",
         "function": {
             "name": "read_skill",
-            "description": "Lee el contenido completo de un archivo SKILL.md instalado para conocer sus instrucciones exactas antes de añadirlo a un arnés.",
+            "description": "Reads the full content of an installed SKILL.md file to learn its exact instructions before adding it to a harness.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "Ruta exacta al SKILL.md (obtenida del inventario o de list_loors_capabilities)"
+                        "description": "Exact path to the SKILL.md (taken from the inventory or from list_loors_capabilities)"
                     }
                 },
                 "required": ["path"]
@@ -662,7 +560,7 @@ fn validate_architect_workflow_json(
                     let is_patch = trimmed.contains("\"patch\"")
                         || trimmed.contains("\"updateNodes\"")
                         || trimmed.contains("\"addNodes\"");
-                    return Some((is_patch, format!("JSON inválido o truncado: {e}")));
+                    return Some((is_patch, format!("Invalid or truncated JSON: {e}")));
                 }
                 continue;
             }
@@ -729,13 +627,13 @@ fn validate_architect_workflow_json(
                 for u in updates {
                     let id = u.get("id").and_then(|v| v.as_str()).unwrap_or("");
                     if id.is_empty() {
-                        problems.push("Una entrada de 'updateNodes' no tiene 'id'.".to_string());
+                        problems.push("An 'updateNodes' entry has no 'id'.".to_string());
                     } else if !existing_node_ids.is_empty()
                         && !existing_node_ids.contains(id)
                         && !added_node_ids.contains(id)
                     {
                         problems.push(format!(
-                            "updateNodes referencia el nodo '{id}', que no existe en el grafo actual."
+                            "updateNodes refers to node '{id}', which does not exist in the current graph."
                         ));
                     }
                 }
@@ -749,8 +647,7 @@ fn validate_architect_workflow_json(
                     .and_then(|k| k.as_str())
                     .unwrap_or("");
                 if id.is_empty() || kind.is_empty() {
-                    problems
-                        .push("Un nodo en 'addNodes' carece de 'id' o 'data.kind'.".to_string());
+                    problems.push("A node in 'addNodes' lacks 'id' or 'data.kind'.".to_string());
                     continue;
                 }
                 if kind == "agent" || kind == "llm_judge" {
@@ -763,7 +660,7 @@ fn validate_architect_workflow_json(
                     });
                     if !has_model {
                         problems.push(format!(
-                            "El nodo nuevo '{id}' ({kind}) en 'addNodes' necesita una arista en 'addEdges' desde el 'local_model' a targetHandle='model_ref'."
+                            "The new node '{id}' ({kind}) in 'addNodes' needs an edge in 'addEdges' from the 'local_model' to targetHandle='model_ref'."
                         ));
                     }
                 }
@@ -781,12 +678,12 @@ fn validate_architect_workflow_json(
                     let tgt = e.get("target").and_then(|v| v.as_str()).unwrap_or("");
                     if !src.is_empty() && !valid_after.contains(src) {
                         problems.push(format!(
-                            "addEdges referencia source='{src}', que no existe en el grafo."
+                            "addEdges refers to source='{src}', which does not exist in the graph."
                         ));
                     }
                     if !tgt.is_empty() && !valid_after.contains(tgt) {
                         problems.push(format!(
-                            "addEdges referencia target='{tgt}', que no existe en el grafo."
+                            "addEdges refers to target='{tgt}', which does not exist in the graph."
                         ));
                     }
                 }
@@ -807,10 +704,10 @@ fn validate_architect_workflow_json(
         }
 
         let Some(nodes) = parsed.get("nodes").and_then(|v| v.as_array()) else {
-            return Some((false, "Falta el array 'nodes' en el JSON.".to_string()));
+            return Some((false, "The JSON is missing the 'nodes' array.".to_string()));
         };
         let Some(edges) = parsed.get("edges").and_then(|v| v.as_array()) else {
-            return Some((false, "Falta el array 'edges' en el JSON.".to_string()));
+            return Some((false, "The JSON is missing the 'edges' array.".to_string()));
         };
 
         let mut problems = Vec::new();
@@ -828,7 +725,7 @@ fn validate_architect_workflow_json(
                 });
                 if !has_model {
                     problems.push(format!(
-                        "El nodo '{id}' ({kind}) no tiene conectado un 'local_model' al puerto targetHandle='model_ref'."
+                        "Node '{id}' ({kind}) has no 'local_model' connected to the port targetHandle='model_ref'."
                     ));
                 }
             }
@@ -893,10 +790,7 @@ async fn execute_architect_tool(
                 let all_names: Vec<String> =
                     ALL_AGENT_TOOLS.iter().map(|s| s.to_string()).collect();
                 let defs = tools::tool_definitions(&all_names);
-                let mut lines = vec![format!(
-                    "=== {} HERRAMIENTAS NATIVAS DE AGENTE ===",
-                    defs.len()
-                )];
+                let mut lines = vec![format!("=== {} NATIVE AGENT TOOLS ===", defs.len())];
                 for d in defs {
                     if let Some(f) = d.get("function") {
                         let tname = f.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -919,13 +813,24 @@ async fn execute_architect_tool(
 
             sections.join("\n\n")
         }
+        "read_node_reference" => {
+            let kinds: Vec<String> = match args.get("kinds") {
+                Some(Value::Array(items)) => items
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect(),
+                Some(Value::String(one)) => one.split(',').map(|k| k.trim().to_string()).collect(),
+                _ => Vec::new(),
+            };
+            crate::manual::node_rows(&kinds)
+        }
         "read_manual" => {
             let text = |key: &str| args.get(key).and_then(|v| v.as_str());
             crate::manual::answer(text("topic"), text("section"), text("query"))
         }
         "read_skill" => {
             let Some(path_str) = args.get("path").and_then(|v| v.as_str()) else {
-                return "Error: falta el parámetro 'path'.".to_string();
+                return "Error: the 'path' parameter is missing.".to_string();
             };
             let p = Path::new(path_str);
             let is_skill_md = p
@@ -934,17 +839,17 @@ async fn execute_architect_tool(
                 .map(|n| n.eq_ignore_ascii_case("SKILL.md"))
                 .unwrap_or(false);
             if !is_skill_md {
-                return "Error: read_skill solo permite leer archivos SKILL.md.".to_string();
+                return "Error: read_skill can only read SKILL.md files.".to_string();
             }
             match load_skill_file(p) {
                 Ok(loaded) => format!(
-                    "Skill: {}\nDescripción: {}\nRuta: {}\n\n{}",
+                    "Skill: {}\nDescription: {}\nPath: {}\n\n{}",
                     loaded.name, loaded.description, loaded.path, loaded.body
                 ),
                 Err(e) => e,
             }
         }
-        other => format!("Herramienta no permitida para el Arquitecto: {other}"),
+        other => format!("Tool not allowed for the Architect: {other}"),
     }
 }
 
@@ -982,7 +887,9 @@ where
         .unwrap_or_else(|_| current_graph_json.clone());
 
     let system_prompt = format!(
-        "{skill_body}\n\n{inventory}\n\n## GRAFO ACTUAL EN EL CANVAS\n```json\n{compact_graph}\n```"
+        "{skill_body}\n\n{index}\n\n{canvas_reference}\n\n{inventory}\n\n## CURRENT GRAPH ON THE CANVAS\n```json\n{compact_graph}\n```",
+        index = node_index(),
+        canvas_reference = canvas_node_reference(&current_graph_json),
     );
 
     let mut chat_msgs = vec![ChatMessage {
@@ -1016,18 +923,18 @@ where
                     }
                     entries.sort();
                     txt.push_str(&format!(
-                        "\n\n<carpeta_adjunta nombre=\"{fname}\" ruta=\"{att}\">\n{}\n</carpeta_adjunta>",
+                        "\n\n<attached_folder name=\"{fname}\" path=\"{att}\">\n{}\n</attached_folder>",
                         entries.join("\n")
                     ));
                 } else if is_image_file(att) {
                     if has_mmproj {
                         img_paths.push(att.clone());
                         txt.push_str(&format!(
-                            "\n\n[Imagen adjunta para visión: `{fname}` ({att})]"
+                            "\n\n[Image attached for vision: `{fname}` ({att})]"
                         ));
                     } else {
                         txt.push_str(&format!(
-                            "\n\n[Imagen adjunta: `{fname}` ({att}). Nota: no hay proyector multimodal mmproj configurado en el modelo actual.]"
+                            "\n\n[Image attached: `{fname}` ({att}). Note: the current model has no multimodal mmproj projector configured.]"
                         ));
                     }
                 } else {
@@ -1035,12 +942,12 @@ where
                         Ok(doc_text) => {
                             let snippet: String = doc_text.chars().take(6000).collect();
                             txt.push_str(&format!(
-                                "\n\n<archivo_adjunto nombre=\"{fname}\" ruta=\"{att}\">\n{snippet}\n</archivo_adjunto>"
+                                "\n\n<attached_file name=\"{fname}\" path=\"{att}\">\n{snippet}\n</attached_file>"
                             ));
                         }
                         Err(err) => {
                             txt.push_str(&format!(
-                                "\n\n[Archivo adjunto `{fname}` ({att}): error al leer: {err}]"
+                                "\n\n[Attached file `{fname}` ({att}): read error: {err}]"
                             ));
                         }
                     }
@@ -1091,7 +998,7 @@ where
 
     for step in 0..=max_tool_steps {
         if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
-            return Err("Generación detenida por el usuario.".to_string());
+            return Err("Generation stopped by the user.".to_string());
         }
         let allow_tools = step < max_tool_steps;
         append_architect_log(
@@ -1139,7 +1046,7 @@ where
         };
 
         if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
-            return Err("Generación detenida por el usuario.".to_string());
+            return Err("Generation stopped by the user.".to_string());
         }
 
         if resp.tool_calls.is_empty() || !allow_tools {
@@ -1164,7 +1071,7 @@ where
                     on_event(ArchitectStreamEvent::Token {
                         is_thinking: true,
                         token: format!(
-                            "\nValidando JSON del arnés: corrigiendo {validation_err}...\n"
+                            "\nValidating the harness JSON: fixing {validation_err}...\n"
                         ),
                     });
                     chat_msgs.push(ChatMessage {
@@ -1176,11 +1083,11 @@ where
                     });
                     let repair_prompt = if is_patch {
                         format!(
-                            "El parche quirúrgico JSON tiene un error de validación: {validation_err}. Corrige únicamente el bloque ```json ... ``` con \"patch\": true (NO regeneres el grafo completo)."
+                            "The surgical JSON patch has a validation error: {validation_err}. Fix only the ```json ... ``` block with \"patch\": true (do NOT regenerate the whole graph)."
                         )
                     } else {
                         format!(
-                            "El JSON generado tiene un error de validación: {validation_err}. Corrige el JSON y devuelve el bloque ```json ... ``` completo y válido."
+                            "The generated JSON has a validation error: {validation_err}. Fix the JSON and return the complete, valid ```json ... ``` block."
                         )
                     };
                     chat_msgs.push(ChatMessage {
@@ -1210,7 +1117,7 @@ where
 
         for call in &resp.tool_calls {
             if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
-                return Err("Generación detenida por el usuario.".to_string());
+                return Err("Generation stopped by the user.".to_string());
             }
             let preview_args: String = call.function.arguments.chars().take(160).collect();
             append_architect_log(
@@ -1236,12 +1143,11 @@ where
                 let end = result.floor_char_boundary(8000);
                 result = format!("{}\n... [truncado]", &result[..end]);
             }
-            let status =
-                if result.starts_with("Error:") || result.starts_with("Herramienta no permitida") {
-                    "error"
-                } else {
-                    "success"
-                };
+            let status = if result.starts_with("Error:") || result.starts_with("Tool not allowed") {
+                "error"
+            } else {
+                "success"
+            };
             let out_preview: String = result.chars().take(1200).collect();
             append_architect_log(
                 &mut log_file,
@@ -1268,7 +1174,7 @@ where
         }
     }
 
-    Ok("No se pudo completar la respuesta del Arquitecto.".to_string())
+    Ok("The Architect's reply could not be completed.".to_string())
 }
 
 #[cfg(test)]
@@ -1299,6 +1205,31 @@ mod tests {
     }
 
     #[test]
+    fn the_system_prompt_lists_every_node_but_documents_only_those_on_the_canvas() {
+        let index = node_index();
+        for kind in crate::engine::workflow_contract::kinds() {
+            assert!(
+                index.contains(&format!("`{kind}`: in [")),
+                "{kind} missing from the node index"
+            );
+        }
+        // The base prompt plus the index stays small; the settings come on demand.
+        let base = DEFAULT_ARCHITECT_SKILL_MD.len() + index.len();
+        assert!(base < 18_000, "the base prompt grew to {base} characters");
+        assert!(
+            !DEFAULT_ARCHITECT_SKILL_MD.contains("imapHost"),
+            "node settings belong in the manual, not in the prompt"
+        );
+
+        let graph = r#"{"nodes":[{"id":"a","data":{"kind":"verifier"}},{"id":"b","data":{"kind":"verifier"}},{"id":"c","data":{"kind":"shell"}}],"edges":[]}"#;
+        let reference = canvas_node_reference(graph);
+        assert!(reference.contains("`verifier`") && reference.contains("`shell`"));
+        assert!(!reference.contains("`email`"));
+        assert_eq!(canvas_node_reference("{}"), "");
+        assert!(canvas_node_reference("not json").is_empty());
+    }
+
+    #[test]
     fn validator_ignores_conversational_json_snippets_and_validates_patches() {
         let current = r#"{
             "schemaVersion": 1,
@@ -1313,7 +1244,7 @@ mod tests {
         }"#;
 
         // Illustrative config snippet in a Q&A answer must NOT trigger auto-repair
-        let qa_reply = "Puedes cambiar el timeout así:\n```json\n{\"timeoutSec\": 300}\n```";
+        let qa_reply = "You can change the timeout like this:\n```json\n{\"timeoutSec\": 300}\n```";
         assert!(validate_architect_workflow_json(qa_reply, current).is_none());
 
         // Valid surgical patch
