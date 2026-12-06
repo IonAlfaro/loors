@@ -184,7 +184,7 @@ fn default_port(kind: &str, fixture: &Value) -> String {
                 .unwrap_or("fallback")
                 .to_string()
         }
-        "email" | "notify" | "database" | "http_request" | "kernel" | "knowledge_ingest" => "ok",
+        "email" | "database" | "http_request" | "kernel" | "knowledge_ingest" => "ok",
         _ => "exec",
     }
     .to_string()
