@@ -149,6 +149,7 @@ pub fn mocks_from_cassette(cassette: &Value) -> Result<Map<String, Value>, Strin
 fn is_effect(node: &GraphNode) -> bool {
     let kind = node.data.kind.as_str();
     KINDS.contains(&kind)
+        || super::document_nodes::renders_pages(node)
         || (kind == "knowledge_rag"
             && node.data.config.get("mode").and_then(Value::as_str) == Some("external"))
 }
@@ -181,7 +182,7 @@ fn default_port(kind: &str, fixture: &Value) -> String {
                 .unwrap_or("fallback")
                 .to_string()
         }
-        "email" | "notify" | "database" | "http_request" => "ok",
+        "email" | "database" | "http_request" => "ok",
         _ => "exec",
     }
     .to_string()
@@ -431,12 +432,12 @@ mod tests {
         let policy = EffectPolicy::new(Mode::DryRun, &Map::new());
         policy.scope(async {
             let mut ctx = ExecutionContext::default();
-            for (id, kind, port) in [("a", "agent", "exec"), ("m", "email", "ok"), ("j", "llm_judge", "pass"), ("g", "human_gate", "approved"), ("d", "llm_dispatcher", "fallback")] {
+            for (id, kind, port) in [("a", "agent", "exec"), ("m", "email", "ok"), ("n", "notify", "exec"), ("j", "llm_judge", "pass"), ("g", "human_gate", "approved"), ("d", "llm_dispatcher", "fallback")] {
                 assert!(matches!(before(&node(id, kind, json!({"to": "x@y.z"})), &mut ctx), Some(Intercept::Port(p)) if p == port), "{kind}");
             }
         }).await;
         let calls = policy.calls();
-        assert_eq!(calls.len(), 5);
+        assert_eq!(calls.len(), 6);
         assert!(calls.iter().all(|c| !c.from_fixture));
         assert_eq!(calls[1].summary["to"], json!("x@y.z"));
     }

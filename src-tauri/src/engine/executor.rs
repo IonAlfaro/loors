@@ -2,15 +2,14 @@ use crate::engine::types::{
     EngineEvent, ExecutionContext, GraphEdge, GraphNode, HumanDecision, LogStreamKind,
     NodeStatusKind, RunCheckpoint, RunOutcomeKind, WorkflowGraph,
 };
+use crate::engine::workflow_contract;
 use crate::hardware::RuntimeBackendKind;
 use crate::inference::llama_cpp::LlamaCppManager;
 use crate::inference::{
     resolve_image_path, resolve_load_config_with_profile, ChatMessage, ChatRequest, ToolCall,
     ToolCallFunction,
 };
-use crate::knowledge::{
-    build_knowledge_tree, build_or_update_index, KnowledgeIndex,
-};
+use crate::knowledge::{build_knowledge_tree, build_or_update_index, KnowledgeIndex};
 use crate::mcp::{mcp_prefixed_tool_name, McpServerConfig, McpSession};
 use crate::runtime::find_installed_binary;
 use crate::skills::{load_skill_file, LoadedSkill};
@@ -26,6 +25,11 @@ use tokio::sync::oneshot;
 
 const MAX_SAFETY_STEPS: u32 = 50_000;
 
+mod integrations;
+mod email_nodes;
+mod database_nodes;
+mod notify_nodes;
+
 pub type GateSlot = Arc<Mutex<Option<(String, oneshot::Sender<HumanDecision>)>>>;
 pub type EventEmitter = Arc<dyn Fn(EngineEvent) + Send + Sync>;
 
@@ -40,17 +44,32 @@ fn live_instructions_queue() -> &'static Mutex<HashMap<String, LiveQueue>> {
 }
 
 pub fn push_live_instruction(text: String) -> Result<(), String> {
-    if text.trim().is_empty() || text.len() > 16384 { return Err("Invalid live instruction size".into()); }
-    let queues = live_instructions_queue().lock().map_err(|_| "Instruction lock poisoned")?;
-    if queues.len() != 1 { return Err("Live instruction requires exactly one active workflow".into()); }
-    let mut queue = queues.values().next().ok_or("No active workflow")?.lock().map_err(|_| "Instruction queue poisoned")?;
-    if queue.len() >= 64 { return Err("Live instruction queue full".into()); }
+    if text.trim().is_empty() || text.len() > 16384 {
+        return Err("Invalid live instruction size".into());
+    }
+    let queues = live_instructions_queue()
+        .lock()
+        .map_err(|_| "Instruction lock poisoned")?;
+    if queues.len() != 1 {
+        return Err("Live instruction requires exactly one active workflow".into());
+    }
+    let mut queue = queues
+        .values()
+        .next()
+        .ok_or("No active workflow")?
+        .lock()
+        .map_err(|_| "Instruction queue poisoned")?;
+    if queue.len() >= 64 {
+        return Err("Live instruction queue full".into());
+    }
     queue.push(text);
     Ok(())
 }
 
 fn drain_live_instructions(run_id: &str) -> Vec<String> {
-    live_instructions_queue().lock().ok()
+    live_instructions_queue()
+        .lock()
+        .ok()
         .and_then(|queues| queues.get(run_id).cloned())
         .and_then(|queue| queue.lock().ok().map(|mut q| std::mem::take(&mut *q)))
         .unwrap_or_default()
@@ -59,7 +78,9 @@ fn drain_live_instructions(run_id: &str) -> Vec<String> {
 struct LiveQueueGuard(String);
 impl Drop for LiveQueueGuard {
     fn drop(&mut self) {
-        if let Ok(mut queues) = live_instructions_queue().lock() { queues.remove(&self.0); }
+        if let Ok(mut queues) = live_instructions_queue().lock() {
+            queues.remove(&self.0);
+        }
     }
 }
 
@@ -69,7 +90,11 @@ struct ActiveRun {
 }
 
 type ResumeSlot = Arc<Mutex<Option<LastRunSnapshot>>>;
-struct ResumeEntry { fingerprint: [u8; 32], created: std::time::Instant, slot: ResumeSlot }
+struct ResumeEntry {
+    fingerprint: [u8; 32],
+    created: std::time::Instant,
+    slot: ResumeSlot,
+}
 
 #[derive(Clone)]
 pub struct EngineManager {
@@ -216,21 +241,28 @@ tokio::task_local! {
 }
 
 pub(super) fn reserve_run_llm_call() -> Result<(), String> {
-    RUN_LLM_BUDGET.try_with(|budget| {
-        if budget.limit == 0 {
-            return Ok(());
-        }
-        let mut remaining = budget.remaining.lock().map_err(|_| LLM_BUDGET_EXHAUSTED)?;
-        *remaining = remaining.checked_sub(1).ok_or(LLM_BUDGET_EXHAUSTED)?;
-        Ok(())
-    }).unwrap_or(Ok(())).map_err(str::to_string)
+    RUN_LLM_BUDGET
+        .try_with(|budget| {
+            if budget.limit == 0 {
+                return Ok(());
+            }
+            let mut remaining = budget.remaining.lock().map_err(|_| LLM_BUDGET_EXHAUSTED)?;
+            *remaining = remaining.checked_sub(1).ok_or(LLM_BUDGET_EXHAUSTED)?;
+            Ok(())
+        })
+        .unwrap_or(Ok(()))
+        .map_err(str::to_string)
 }
 
 /// Calls left in the run-wide model call budget; `None` when the run has no such limit
 /// (or when called outside a run). Stored in checkpoints so a resumed run keeps its budget.
 pub(super) fn run_llm_budget_remaining() -> Option<u64> {
     RUN_LLM_BUDGET
-        .try_with(|budget| (budget.limit > 0).then(|| budget.remaining.lock().map(|r| *r as u64).ok()).flatten())
+        .try_with(|budget| {
+            (budget.limit > 0)
+                .then(|| budget.remaining.lock().map(|r| *r as u64).ok())
+                .flatten()
+        })
         .ok()
         .flatten()
 }
@@ -238,8 +270,12 @@ pub(super) fn run_llm_budget_remaining() -> Option<u64> {
 /// SHA-256 of the graph's canonical JSON. Identifies the exact workflow a run started with.
 pub(super) fn graph_fingerprint(graph: &WorkflowGraph) -> Result<[u8; 32], String> {
     use sha2::{Digest, Sha256};
-    let value = serde_json::to_value(graph).map_err(|_| "Cannot fingerprint workflow".to_string())?;
-    Ok(Sha256::digest(serde_json::to_vec(&value).map_err(|_| "Cannot fingerprint workflow".to_string())?).into())
+    let value =
+        serde_json::to_value(graph).map_err(|_| "Cannot fingerprint workflow".to_string())?;
+    Ok(Sha256::digest(
+        serde_json::to_vec(&value).map_err(|_| "Cannot fingerprint workflow".to_string())?,
+    )
+    .into())
 }
 
 /// Hands the run's state to the history store so the run can be resumed from this point.
@@ -271,11 +307,16 @@ fn reserve_llm_call(ctx: &mut ExecutionContext) -> Result<(), NodeStepOutcome> {
     if ctx.max_llm_calls > 0 && ctx.llm_call_count >= ctx.max_llm_calls {
         return Err(NodeStepOutcome::Finish(
             RunOutcomeKind::Exhausted,
-            format!("Run budget reached: {}/{} LLM calls.", ctx.llm_call_count, ctx.max_llm_calls),
+            format!(
+                "Run budget reached: {}/{} LLM calls.",
+                ctx.llm_call_count, ctx.max_llm_calls
+            ),
         ));
     }
-    reserve_run_llm_call().map_err(|message| NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, message))?;
-    crate::runstore::check_budgets().map_err(|message| NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, message))?;
+    reserve_run_llm_call()
+        .map_err(|message| NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, message))?;
+    crate::runstore::check_budgets()
+        .map_err(|message| NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, message))?;
     ctx.llm_call_count += 1;
     Ok(())
 }
@@ -293,10 +334,7 @@ fn format_duration_ms(ms: u128) -> String {
 
 impl EngineManager {
     pub fn is_running(&self) -> bool {
-        self.runs
-            .lock()
-            .map(|m| !m.is_empty())
-            .unwrap_or(false)
+        self.runs.lock().map(|m| !m.is_empty()).unwrap_or(false)
     }
 
     pub fn start_run<F>(
@@ -352,7 +390,14 @@ impl EngineManager {
     where
         F: Fn(EngineEvent) + Send + Sync + 'static,
     {
-        self.start_run_inner(tab_id, graph, backend, None, Some((run_id, checkpoint)), emit)
+        self.start_run_inner(
+            tab_id,
+            graph,
+            backend,
+            None,
+            Some((run_id, checkpoint)),
+            emit,
+        )
     }
 
     fn start_run_inner<F>(
@@ -372,9 +417,13 @@ impl EngineManager {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "default".to_string());
 
-        let nodes: HashMap<String, &GraphNode> = graph.nodes.iter().map(|n| (n.id.clone(), n)).collect();
+        let nodes: HashMap<String, &GraphNode> =
+            graph.nodes.iter().map(|n| (n.id.clone(), n)).collect();
         validate_graph_connections(&graph, &nodes)?;
-        if start_node_id.as_deref().is_some_and(|id| !id.trim().is_empty() && !nodes.contains_key(id.trim())) {
+        if start_node_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty() && !nodes.contains_key(id.trim()))
+        {
             return Err("Requested start node does not exist".into());
         }
         let fingerprint = graph_fingerprint(&graph)?;
@@ -399,16 +448,34 @@ impl EngineManager {
                 let mut cache = self.resume.lock().map_err(|_| "Resume cache poisoned")?;
                 cache.retain(|_, entry| entry.created.elapsed().as_secs() < 1800);
                 if start_node_id.is_some() && !had_active_run {
-                    if let Some(entry) = cache.get(&tab_key).filter(|entry| entry.fingerprint == fingerprint) {
+                    if let Some(entry) = cache
+                        .get(&tab_key)
+                        .filter(|entry| entry.fingerprint == fingerprint)
+                    {
                         if let Ok(mut old) = entry.slot.lock() {
-                            if let Ok(mut new) = resume_slot.lock() { *new = old.take(); }
+                            if let Ok(mut new) = resume_slot.lock() {
+                                *new = old.take();
+                            }
                         }
                     }
                 }
                 if cache.len() >= 16 && !cache.contains_key(&tab_key) {
-                    if let Some(key) = cache.iter().min_by_key(|(_, e)| e.created).map(|(k, _)| k.clone()) { cache.remove(&key); }
+                    if let Some(key) = cache
+                        .iter()
+                        .min_by_key(|(_, e)| e.created)
+                        .map(|(k, _)| k.clone())
+                    {
+                        cache.remove(&key);
+                    }
                 }
-                cache.insert(tab_key.clone(), ResumeEntry { fingerprint, created: std::time::Instant::now(), slot: resume_slot.clone() });
+                cache.insert(
+                    tab_key.clone(),
+                    ResumeEntry {
+                        fingerprint,
+                        created: std::time::Instant::now(),
+                        slot: resume_slot.clone(),
+                    },
+                );
             }
             guard.insert(
                 tab_key.clone(),
@@ -419,14 +486,16 @@ impl EngineManager {
             );
         }
 
-
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
         let (run_id, checkpoint) = match resume {
             Some((run_id, checkpoint)) => (run_id, Some(checkpoint)),
-            None => (format!("run-{now_ms}-{}", crate::headless::generate_random_token()), None),
+            None => (
+                format!("run-{now_ms}-{}", crate::headless::generate_random_token()),
+                None,
+            ),
         };
         let run_id_clone = run_id.clone();
         let llama = self.llama.clone();
@@ -567,7 +636,9 @@ impl EngineManager {
                 .pending_gate
                 .lock()
                 .map_err(|_| "Gate lock poisoned".to_string())?;
-            if gate.as_ref().map(|(id, _)| id.as_str()) != Some(decision.request_id.as_str()) { return Err("Human Gate request mismatch".into()); }
+            if gate.as_ref().map(|(id, _)| id.as_str()) != Some(decision.request_id.as_str()) {
+                return Err("Human Gate request mismatch".into());
+            }
             let Some((_, tx)) = gate.take() else {
                 return Err("No Human Gate is waiting for a response.".to_string());
             };
@@ -576,13 +647,19 @@ impl EngineManager {
                 .map_err(|_| "El Human Gate ya no estaba activo.".to_string());
         }
         if guard.len() != 1 {
-            return Err("Human Gate requires an explicit tab when multiple workflows are active".into());
+            return Err(
+                "Human Gate requires an explicit tab when multiple workflows are active".into(),
+            );
         }
         for run in guard.values() {
             if let Ok(mut gate) = run.pending_gate.lock() {
-                if gate.as_ref().map(|(id, _)| id.as_str()) != Some(decision.request_id.as_str()) { continue; }
+                if gate.as_ref().map(|(id, _)| id.as_str()) != Some(decision.request_id.as_str()) {
+                    continue;
+                }
                 if let Some((_, tx)) = gate.take() {
-                    return tx.send(decision).map_err(|_| "Human Gate is no longer active".into());
+                    return tx
+                        .send(decision)
+                        .map_err(|_| "Human Gate is no longer active".into());
                 }
             }
         }
@@ -600,7 +677,10 @@ pub async fn execute_graph(
     cancel: Arc<AtomicBool>,
     emit: EventEmitter,
 ) -> RunOutcomeKind {
-    execute_graph_with_depth(run_id, graph, backend, llama, gate_slot, cancel, emit, 0, None, None).await
+    execute_graph_with_depth(
+        run_id, graph, backend, llama, gate_slot, cancel, emit, 0, None, None,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -616,7 +696,19 @@ fn execute_graph_with_depth(
     start_node_id: Option<String>,
     resume_slot: Option<ResumeSlot>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKind> + Send>> {
-    execute_graph_inner(run_id, graph, backend, llama, gate_slot, cancel, emit, depth, start_node_id, resume_slot, None)
+    execute_graph_inner(
+        run_id,
+        graph,
+        backend,
+        llama,
+        gate_slot,
+        cancel,
+        emit,
+        depth,
+        start_node_id,
+        resume_slot,
+        None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -634,7 +726,9 @@ fn execute_graph_inner(
     checkpoint: Option<RunCheckpoint>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKind> + Send>> {
     let root_budget = (depth == 0).then(|| {
-        let limit = graph.nodes.iter()
+        let limit = graph
+            .nodes
+            .iter()
             .find(|node| matches!(node.data.kind.as_str(), "task_input" | "trigger"))
             .map_or(0, |node| config_u64(node, "maxLlmCalls", 0) as usize);
         // A resumed run keeps the calls it had left, so a restart cannot be used to reset the budget.
@@ -642,193 +736,230 @@ fn execute_graph_inner(
             .as_ref()
             .and_then(|cp| cp.llm_budget_remaining)
             .map_or(limit, |left| (left as usize).min(limit));
-        Arc::new(RunLlmBudget { limit, remaining: Mutex::new(remaining) })
+        Arc::new(RunLlmBudget {
+            limit,
+            remaining: Mutex::new(remaining),
+        })
     });
     let usage_run_id = run_id.clone();
     // Files the run should keep (entry node `artifacts`), collected once it ends.
     let keep_files = (depth == 0)
         .then(|| {
-            let entry = graph.nodes.iter().find(|n| matches!(n.data.kind.as_str(), "task_input" | "trigger"))?;
+            let entry = graph
+                .nodes
+                .iter()
+                .find(|n| matches!(n.data.kind.as_str(), "task_input" | "trigger"))?;
             let patterns = super::artifacts::parse_patterns(&config_str(entry, "artifacts", ""));
-            (!patterns.is_empty()).then(|| (patterns, config_str(entry, "workspace", "."), run_id.clone(), std::time::SystemTime::now()))
+            (!patterns.is_empty()).then(|| {
+                (
+                    patterns,
+                    config_str(entry, "workspace", "."),
+                    run_id.clone(),
+                    std::time::SystemTime::now(),
+                )
+            })
         })
         .flatten();
     let run_inner = async move {
-    let _live_guard = if depth == 0 {
-        if let Ok(mut queues) = live_instructions_queue().lock() {
-            queues.insert(run_id.clone(), Arc::new(Mutex::new(Vec::new())));
-        }
-        Some(LiveQueueGuard(run_id.clone()))
-    } else { None };
-    match &checkpoint {
-        Some(cp) => emit(EngineEvent::RunResumed {
-            run_id: run_id.clone(),
-            workflow_name: graph.name.clone(),
-            from_node: cp.next_node.clone(),
-            step: cp.steps,
-        }),
-        None => emit(EngineEvent::RunStarted {
-            run_id: run_id.clone(),
-            workflow_name: graph.name.clone(),
-        }),
-    }
-
-    let node_map: HashMap<String, &GraphNode> =
-        graph.nodes.iter().map(|n| (n.id.clone(), n)).collect();
-    if let Err(summary) = validate_graph_connections(&graph, &node_map) {
-        emit(EngineEvent::RunFinished {
-            run_id,
-            outcome: RunOutcomeKind::Failed,
-            total_iterations: 0,
-            summary,
-        });
-        return RunOutcomeKind::Failed;
-    }
-
-    let requested_start = start_node_id
-        .as_deref()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .and_then(|id| node_map.get(id).copied());
-
-    if start_node_id.as_deref().is_some_and(|id| !id.trim().is_empty()) && requested_start.is_none() {
-        emit(EngineEvent::RunFinished { run_id, outcome: RunOutcomeKind::Failed, total_iterations: 0, summary: "Requested start node does not exist".into() });
-        return RunOutcomeKind::Failed;
-    }
-    let start_node = if let Some(cp) = &checkpoint {
-        cp.next_node.as_deref().and_then(|id| node_map.get(id).copied())
-    } else {
-        requested_start
-            .or_else(|| graph.nodes.iter().find(|n| n.data.kind == "trigger"))
-            .or_else(|| graph.nodes.iter().find(|n| n.data.kind == "task_input"))
-            .or_else(|| graph.nodes.first())
-    };
-
-    let Some(start) = start_node else {
-        emit(EngineEvent::RunFinished {
-            run_id,
-            outcome: RunOutcomeKind::Failed,
-            total_iterations: 0,
-            summary: if checkpoint.is_some() {
-                "The checkpoint points at a node that does not exist in the graph.".to_string()
-            } else {
-                "The graph has no nodes.".to_string()
-            },
-        });
-        return RunOutcomeKind::Failed;
-    };
-
-    let mut ctx = match &checkpoint {
-        Some(cp) => cp.ctx.clone(),
-        None => ExecutionContext { iteration: 1, ..Default::default() },
-    };
-    if checkpoint.is_some() && !ctx.workspace.is_empty() && !Path::new(&ctx.workspace).is_dir() {
-        emit(EngineEvent::RunFinished {
-            run_id,
-            outcome: RunOutcomeKind::Failed,
-            total_iterations: ctx.iteration,
-            summary: "The working folder of the interrupted run is no longer available.".into(),
-        });
-        return RunOutcomeKind::Failed;
-    }
-
-    // Read global run budget from task_input or trigger node (a resumed run already carries it)
-    if let Some(entry_node) = graph
-        .nodes
-        .iter()
-        .find(|n| (n.data.kind == "task_input" || n.data.kind == "trigger") && checkpoint.is_none())
-    {
-        ctx.max_llm_calls = config_u64(entry_node, "maxLlmCalls", 0) as usize;
-        let explicit_secs = config_u64(entry_node, "maxRunSeconds", 0);
-        ctx.max_run_secs = if explicit_secs > 0 {
-            explicit_secs
-        } else {
-            config_u64(entry_node, "maxRunMinutes", 0).saturating_mul(60)
-        };
-        if requested_start.is_some() {
-            ctx.workspace = config_str(entry_node, "workspace", ".");
-            let p = config_str(entry_node, "prompt", "");
-            if !p.is_empty() {
-                ctx.initial_prompt = p.clone();
-                ctx.current_prompt = p;
+        let _live_guard = if depth == 0 {
+            if let Ok(mut queues) = live_instructions_queue().lock() {
+                queues.insert(run_id.clone(), Arc::new(Mutex::new(Vec::new())));
             }
+            Some(LiveQueueGuard(run_id.clone()))
+        } else {
+            None
+        };
+        match &checkpoint {
+            Some(cp) => emit(EngineEvent::RunResumed {
+                run_id: run_id.clone(),
+                workflow_name: graph.name.clone(),
+                from_node: cp.next_node.clone(),
+                step: cp.steps,
+            }),
+            None => emit(EngineEvent::RunStarted {
+                run_id: run_id.clone(),
+                workflow_name: graph.name.clone(),
+            }),
         }
-    }
 
-    if requested_start.is_some() {
-        if let Some(slot) = &resume_slot {
-            if let Ok(snapshot) = slot.lock() {
-                if let Some(snapshot) = snapshot.as_ref() {
-                    if !snapshot.workspace.is_empty() && !Path::new(&snapshot.workspace).is_dir() {
-                        emit(EngineEvent::RunFinished {
-                            run_id,
-                            outcome: RunOutcomeKind::Failed,
-                            total_iterations: 0,
-                            summary: "The saved working folder is no longer available.".into(),
-                        });
-                        return RunOutcomeKind::Failed;
-                    }
-                    snapshot.hydrate_into(&mut ctx);
+        let node_map: HashMap<String, &GraphNode> =
+            graph.nodes.iter().map(|n| (n.id.clone(), n)).collect();
+        if let Err(summary) = validate_graph_connections(&graph, &node_map) {
+            emit(EngineEvent::RunFinished {
+                run_id,
+                outcome: RunOutcomeKind::Failed,
+                total_iterations: 0,
+                summary,
+            });
+            return RunOutcomeKind::Failed;
+        }
+
+        let requested_start = start_node_id
+            .as_deref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .and_then(|id| node_map.get(id).copied());
+
+        if start_node_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty())
+            && requested_start.is_none()
+        {
+            emit(EngineEvent::RunFinished {
+                run_id,
+                outcome: RunOutcomeKind::Failed,
+                total_iterations: 0,
+                summary: "Requested start node does not exist".into(),
+            });
+            return RunOutcomeKind::Failed;
+        }
+        let start_node = if let Some(cp) = &checkpoint {
+            cp.next_node
+                .as_deref()
+                .and_then(|id| node_map.get(id).copied())
+        } else {
+            requested_start
+                .or_else(|| graph.nodes.iter().find(|n| n.data.kind == "trigger"))
+                .or_else(|| graph.nodes.iter().find(|n| n.data.kind == "task_input"))
+                .or_else(|| graph.nodes.first())
+        };
+
+        let Some(start) = start_node else {
+            emit(EngineEvent::RunFinished {
+                run_id,
+                outcome: RunOutcomeKind::Failed,
+                total_iterations: 0,
+                summary: if checkpoint.is_some() {
+                    "The checkpoint points at a node that does not exist in the graph.".to_string()
+                } else {
+                    "The graph has no nodes.".to_string()
+                },
+            });
+            return RunOutcomeKind::Failed;
+        };
+
+        let mut ctx = match &checkpoint {
+            Some(cp) => cp.ctx.clone(),
+            None => ExecutionContext {
+                iteration: 1,
+                ..Default::default()
+            },
+        };
+        if checkpoint.is_some() && !ctx.workspace.is_empty() && !Path::new(&ctx.workspace).is_dir()
+        {
+            emit(EngineEvent::RunFinished {
+                run_id,
+                outcome: RunOutcomeKind::Failed,
+                total_iterations: ctx.iteration,
+                summary: "The working folder of the interrupted run is no longer available.".into(),
+            });
+            return RunOutcomeKind::Failed;
+        }
+
+        // Read global run budget from task_input or trigger node (a resumed run already carries it)
+        if let Some(entry_node) = graph.nodes.iter().find(|n| {
+            (n.data.kind == "task_input" || n.data.kind == "trigger") && checkpoint.is_none()
+        }) {
+            ctx.max_llm_calls = config_u64(entry_node, "maxLlmCalls", 0) as usize;
+            let explicit_secs = config_u64(entry_node, "maxRunSeconds", 0);
+            ctx.max_run_secs = if explicit_secs > 0 {
+                explicit_secs
+            } else {
+                config_u64(entry_node, "maxRunMinutes", 0).saturating_mul(60)
+            };
+            if requested_start.is_some() {
+                ctx.workspace = config_str(entry_node, "workspace", ".");
+                let p = config_str(entry_node, "prompt", "");
+                if !p.is_empty() {
+                    ctx.initial_prompt = p.clone();
+                    ctx.current_prompt = p;
                 }
             }
         }
-    }
 
-    // A resumed run keeps counting the time it had already used, so a restart does not reset `maxRunSeconds`.
-    let run_started = {
-        let now = tokio::time::Instant::now();
-        checkpoint
-            .as_ref()
-            .and_then(|cp| now.checked_sub(std::time::Duration::from_millis(cp.elapsed_ms)))
-            .unwrap_or(now)
-    };
-    let run_deadline = (ctx.max_run_secs > 0)
-        .then(|| run_started.checked_add(std::time::Duration::from_secs(ctx.max_run_secs)))
-        .flatten();
-    let mut current_id: Option<String> = Some(start.id.clone());
-    let mut safety_steps: u32 = checkpoint.as_ref().map_or(0, |cp| cp.steps);
-
-    // Only top-level runs are checkpointed: a sub-harness or a worker re-runs with its parent.
-    let checkpoint_hash: Option<String> = if depth == 0 && crate::runstore::enabled() {
-        match (graph_fingerprint(&graph), serde_json::to_string(&graph)) {
-            (Ok(hash), Ok(json)) => {
-                let hash = hex::encode(hash);
-                crate::runstore::record_graph(&run_id, &hash, json);
-                write_checkpoint(&run_id, &hash, &ctx, Some(&start.id), safety_steps, run_started);
-                Some(hash)
+        if requested_start.is_some() {
+            if let Some(slot) = &resume_slot {
+                if let Ok(snapshot) = slot.lock() {
+                    if let Some(snapshot) = snapshot.as_ref() {
+                        if !snapshot.workspace.is_empty()
+                            && !Path::new(&snapshot.workspace).is_dir()
+                        {
+                            emit(EngineEvent::RunFinished {
+                                run_id,
+                                outcome: RunOutcomeKind::Failed,
+                                total_iterations: 0,
+                                summary: "The saved working folder is no longer available.".into(),
+                            });
+                            return RunOutcomeKind::Failed;
+                        }
+                        snapshot.hydrate_into(&mut ctx);
+                    }
+                }
             }
-            _ => None,
-        }
-    } else {
-        None
-    };
-
-    while let Some(node_id) = current_id {
-        if cancel.load(Ordering::SeqCst) {
-            emit(EngineEvent::RunFinished {
-                run_id,
-                outcome: RunOutcomeKind::Cancelled,
-                total_iterations: ctx.iteration,
-                summary: "Run stopped by the user.".to_string(),
-            });
-            return RunOutcomeKind::Cancelled;
         }
 
-        if ctx.max_run_secs > 0 && run_started.elapsed().as_secs() >= ctx.max_run_secs {
-            let mins = ctx.max_run_secs / 60;
-            let msg = format!("Run budget timeout reached ({mins} min).");
-            emit(EngineEvent::RunFinished {
-                run_id,
-                outcome: RunOutcomeKind::Exhausted,
-                total_iterations: ctx.iteration,
-                summary: msg,
-            });
-            return RunOutcomeKind::Exhausted;
-        }
+        // A resumed run keeps counting the time it had already used, so a restart does not reset `maxRunSeconds`.
+        let run_started = {
+            let now = tokio::time::Instant::now();
+            checkpoint
+                .as_ref()
+                .and_then(|cp| now.checked_sub(std::time::Duration::from_millis(cp.elapsed_ms)))
+                .unwrap_or(now)
+        };
+        let run_deadline = (ctx.max_run_secs > 0)
+            .then(|| run_started.checked_add(std::time::Duration::from_secs(ctx.max_run_secs)))
+            .flatten();
+        let mut current_id: Option<String> = Some(start.id.clone());
+        let mut safety_steps: u32 = checkpoint.as_ref().map_or(0, |cp| cp.steps);
 
-        safety_steps += 1;
-        if safety_steps > MAX_SAFETY_STEPS {
-            emit(EngineEvent::RunFinished {
+        // Only top-level runs are checkpointed: a sub-harness or a worker re-runs with its parent.
+        let checkpoint_hash: Option<String> = if depth == 0 && crate::runstore::enabled() {
+            match (graph_fingerprint(&graph), serde_json::to_string(&graph)) {
+                (Ok(hash), Ok(json)) => {
+                    let hash = hex::encode(hash);
+                    crate::runstore::record_graph(&run_id, &hash, json);
+                    write_checkpoint(
+                        &run_id,
+                        &hash,
+                        &ctx,
+                        Some(&start.id),
+                        safety_steps,
+                        run_started,
+                    );
+                    Some(hash)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        while let Some(node_id) = current_id {
+            if cancel.load(Ordering::SeqCst) {
+                emit(EngineEvent::RunFinished {
+                    run_id,
+                    outcome: RunOutcomeKind::Cancelled,
+                    total_iterations: ctx.iteration,
+                    summary: "Run stopped by the user.".to_string(),
+                });
+                return RunOutcomeKind::Cancelled;
+            }
+
+            if ctx.max_run_secs > 0 && run_started.elapsed().as_secs() >= ctx.max_run_secs {
+                let mins = ctx.max_run_secs / 60;
+                let msg = format!("Run budget timeout reached ({mins} min).");
+                emit(EngineEvent::RunFinished {
+                    run_id,
+                    outcome: RunOutcomeKind::Exhausted,
+                    total_iterations: ctx.iteration,
+                    summary: msg,
+                });
+                return RunOutcomeKind::Exhausted;
+            }
+
+            safety_steps += 1;
+            if safety_steps > MAX_SAFETY_STEPS {
+                emit(EngineEvent::RunFinished {
                 run_id,
                 outcome: RunOutcomeKind::Failed,
                 total_iterations: ctx.iteration,
@@ -836,182 +967,209 @@ fn execute_graph_inner(
                     "Safety limit reached ({MAX_SAFETY_STEPS} steps). Use a Loop Guard node to control cycles."
                 ),
             });
-            return RunOutcomeKind::Failed;
-        }
-
-        let Some(node) = node_map.get(&node_id).copied() else {
-            emit(EngineEvent::RunFinished {
-                run_id,
-                outcome: RunOutcomeKind::Failed,
-                total_iterations: ctx.iteration,
-                summary: format!("Nodo no encontrado: {node_id}"),
-            });
-            return RunOutcomeKind::Failed;
-        };
-
-        emit(EngineEvent::NodeStatus {
-            run_id: run_id.clone(),
-            node_id: node.id.clone(),
-            status: NodeStatusKind::Running,
-            iteration: ctx.iteration,
-            message: None,
-        });
-
-        crate::runstore::set_current_node(&node.id);
-        let step_iteration = ctx.iteration;
-        let node_started = std::time::Instant::now();
-        let step = run_node(
-            &run_id,
-            node,
-            &graph,
-            &node_map,
-            &backend,
-            &llama,
-            &gate_slot,
-            depth,
-            &mut ctx,
-            &cancel,
-            &emit,
-        );
-        let step_result = if let Some(run_deadline) = run_deadline {
-            match tokio::time::timeout_at(run_deadline, step).await {
-                Ok(result) => result,
-                Err(_) => {
-                    if let Ok(mut gate) = gate_slot.lock() {
-                        gate.take();
-                    }
-                    NodeStepOutcome::Finish(
-                        RunOutcomeKind::Exhausted,
-                        "Run budget timeout reached.".into(),
-                    )
-                }
+                return RunOutcomeKind::Failed;
             }
-        } else {
-            step.await
-        };
-        let elapsed_label = format_duration_ms(node_started.elapsed().as_millis());
 
-        // A node that fails but has an `error` edge hands the failure to that branch, so one
-        // bad item in a loop does not end the whole run. Budget exhaustion and cancellation still end it.
-        let step_result = match step_result {
-            NodeStepOutcome::Finish(RunOutcomeKind::Failed, message)
-                if find_next_node(&graph.edges, &node.id, "error").is_some() =>
-            {
-                ctx.last_stderr = message;
-                NodeStepOutcome::Continue("error".to_string())
-            }
-            // An agent whose final answer was cut off is a failure of that item, not of the run.
-            // Only that explicit local outcome is routed: every run-wide budget or timeout
-            // exhaustion (LLM calls, tokens, time) keeps ending the run.
-            NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, message)
-                if message == AGENT_SYNTHESIS_TRUNCATED
-                    && find_next_node(&graph.edges, &node.id, "error").is_some() =>
-            {
-                ctx.last_stderr = message;
-                NodeStepOutcome::Continue("error".to_string())
-            }
-            other => other,
-        };
-
-        match step_result {
-            NodeStepOutcome::Continue(out_port) => {
-                record_node_output(&mut ctx, node);
-                let value = match node.data.kind.as_str() {
-                    "agent" => Some(("response", ctx.last_agent_output.as_str())),
-                    "shell" => Some(("stderr", ctx.last_stderr.as_str())),
-                    "email" => Some((out_port.as_str(), ctx.last_email_output.as_str())),
-                    "data_transform" | "llm_dispatcher" | "compare_documents" => ctx.node_outputs.get(&node.id).map(|value| (out_port.as_str(), value.as_str())),
-                    "create_excel" | "create_csv" | "create_word" | "create_pdf" | "read_document" => {
-                        ctx.node_outputs.get(&node.id).map(|value| ("exec", value.as_str()))
-                    }
-                    _ => None,
-                };
-                const PREVIEW_CHARS: usize = 2000;
-                let (value_preview, value_truncated) = value.map_or((None, false), |(_, text)| {
-                    let mut chars = text.chars();
-                    let preview = chars.by_ref().take(PREVIEW_CHARS).collect();
-                    (Some(preview), chars.next().is_some())
-                });
-                emit(EngineEvent::NodeResult {
-                    run_id: run_id.clone(),
-                    node_id: node.id.clone(),
-                    status: NodeStatusKind::Success,
-                    iteration: step_iteration,
-                    step: safety_steps,
-                    out_port: Some(out_port.clone()),
-                    value_port: value.map(|(port, _)| port.into()),
-                    value_preview,
-                    value_truncated,
-                });
-                emit(EngineEvent::NodeStatus {
-                    run_id: run_id.clone(),
-                    node_id: node.id.clone(),
-                    status: NodeStatusKind::Success,
-                    iteration: ctx.iteration,
-                    message: Some(elapsed_label),
-                });
-                if !cancel.load(Ordering::SeqCst) {
-                    if let Some(slot) = &resume_slot {
-                        if let Ok(mut saved) = slot.lock() {
-                            let size = ctx.node_outputs.iter().fold(0usize, |n,(k,v)| n.saturating_add(k.len()).saturating_add(v.len()));
-                            let extra = [&ctx.workspace,&ctx.last_agent_output,&ctx.last_stdout,&ctx.last_stderr,&ctx.last_custom_output,&ctx.last_http_response,&ctx.last_memory,&ctx.last_rag_context,&ctx.last_git_diff,&ctx.last_judge_reason,&ctx.current_item].iter().fold(0usize, |n,v| n.saturating_add(v.len()));
-                            *saved = if size.saturating_add(extra) <= 4 * 1024 * 1024 { Some(LastRunSnapshot::from_ctx(&ctx)) } else { None };
-                        }
-                    }
-                }
-                current_id = find_next_node(&graph.edges, &node.id, &out_port);
-                if let Some(hash) = &checkpoint_hash {
-                    write_checkpoint(&run_id, hash, &ctx, current_id.as_deref(), safety_steps, run_started);
-                }
-            }
-            NodeStepOutcome::Finish(outcome, summary) => {
-                let node_status = match outcome {
-                    RunOutcomeKind::Completed => NodeStatusKind::Success,
-                    RunOutcomeKind::Exhausted => NodeStatusKind::Paused,
-                    RunOutcomeKind::Failed | RunOutcomeKind::Cancelled => NodeStatusKind::Error,
-                };
-                emit(EngineEvent::NodeResult {
-                    run_id: run_id.clone(),
-                    node_id: node.id.clone(),
-                    status: node_status.clone(),
-                    iteration: step_iteration,
-                    step: safety_steps,
-                    out_port: None,
-                    value_port: None,
-                    value_preview: None,
-                    value_truncated: false,
-                });
-                emit(EngineEvent::NodeStatus {
-                    run_id: run_id.clone(),
-                    node_id: node.id.clone(),
-                    status: node_status,
-                    iteration: ctx.iteration,
-                    message: Some(summary.clone()),
-                });
+            let Some(node) = node_map.get(&node_id).copied() else {
                 emit(EngineEvent::RunFinished {
                     run_id,
-                    outcome: outcome.clone(),
+                    outcome: RunOutcomeKind::Failed,
                     total_iterations: ctx.iteration,
-                    summary,
+                    summary: format!("Nodo no encontrado: {node_id}"),
                 });
-                return outcome;
+                return RunOutcomeKind::Failed;
+            };
+
+            emit(EngineEvent::NodeStatus {
+                run_id: run_id.clone(),
+                node_id: node.id.clone(),
+                status: NodeStatusKind::Running,
+                iteration: ctx.iteration,
+                message: None,
+            });
+
+            crate::runstore::set_current_node(&node.id);
+            let step_iteration = ctx.iteration;
+            let node_started = std::time::Instant::now();
+            let step = run_node(
+                &run_id, node, &graph, &node_map, &backend, &llama, &gate_slot, depth, &mut ctx,
+                &cancel, &emit,
+            );
+            let step_result = if let Some(run_deadline) = run_deadline {
+                match tokio::time::timeout_at(run_deadline, step).await {
+                    Ok(result) => result,
+                    Err(_) => {
+                        if let Ok(mut gate) = gate_slot.lock() {
+                            gate.take();
+                        }
+                        NodeStepOutcome::Finish(
+                            RunOutcomeKind::Exhausted,
+                            "Run budget timeout reached.".into(),
+                        )
+                    }
+                }
+            } else {
+                step.await
+            };
+            let elapsed_label = format_duration_ms(node_started.elapsed().as_millis());
+
+            // A node that fails but has an `error` edge hands the failure to that branch, so one
+            // bad item in a loop does not end the whole run. Budget exhaustion and cancellation still end it.
+            let step_result = match step_result {
+                NodeStepOutcome::Finish(RunOutcomeKind::Failed, message)
+                    if find_next_node(&graph.edges, &node.id, "error").is_some() =>
+                {
+                    ctx.last_stderr = message;
+                    NodeStepOutcome::Continue("error".to_string())
+                }
+                // An agent whose final answer was cut off is a failure of that item, not of the run.
+                // Only that explicit local outcome is routed: every run-wide budget or timeout
+                // exhaustion (LLM calls, tokens, time) keeps ending the run.
+                NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, message)
+                    if message == AGENT_SYNTHESIS_TRUNCATED
+                        && find_next_node(&graph.edges, &node.id, "error").is_some() =>
+                {
+                    ctx.last_stderr = message;
+                    NodeStepOutcome::Continue("error".to_string())
+                }
+                other => other,
+            };
+
+            match step_result {
+                NodeStepOutcome::Continue(out_port) => {
+                    record_node_output(&mut ctx, node);
+                    let value = match node.data.kind.as_str() {
+                        "agent" => Some(("response", ctx.last_agent_output.as_str())),
+                        "shell" => Some(("stderr", ctx.last_stderr.as_str())),
+                        "email" => Some((out_port.as_str(), ctx.last_email_output.as_str())),
+                        "data_transform" | "llm_dispatcher" | "compare_documents" => ctx
+                            .node_outputs
+                            .get(&node.id)
+                            .map(|value| (out_port.as_str(), value.as_str())),
+                        "create_excel" | "create_csv" | "create_word" | "create_pdf"
+                        | "read_document" => ctx
+                            .node_outputs
+                            .get(&node.id)
+                            .map(|value| ("exec", value.as_str())),
+                        _ => None,
+                    };
+                    const PREVIEW_CHARS: usize = 2000;
+                    let (value_preview, value_truncated) =
+                        value.map_or((None, false), |(_, text)| {
+                            let mut chars = text.chars();
+                            let preview = chars.by_ref().take(PREVIEW_CHARS).collect();
+                            (Some(preview), chars.next().is_some())
+                        });
+                    emit(EngineEvent::NodeResult {
+                        run_id: run_id.clone(),
+                        node_id: node.id.clone(),
+                        status: NodeStatusKind::Success,
+                        iteration: step_iteration,
+                        step: safety_steps,
+                        out_port: Some(out_port.clone()),
+                        value_port: value.map(|(port, _)| port.into()),
+                        value_preview,
+                        value_truncated,
+                    });
+                    emit(EngineEvent::NodeStatus {
+                        run_id: run_id.clone(),
+                        node_id: node.id.clone(),
+                        status: NodeStatusKind::Success,
+                        iteration: ctx.iteration,
+                        message: Some(elapsed_label),
+                    });
+                    if !cancel.load(Ordering::SeqCst) {
+                        if let Some(slot) = &resume_slot {
+                            if let Ok(mut saved) = slot.lock() {
+                                let size = ctx.node_outputs.iter().fold(0usize, |n, (k, v)| {
+                                    n.saturating_add(k.len()).saturating_add(v.len())
+                                });
+                                let extra = [
+                                    &ctx.workspace,
+                                    &ctx.last_agent_output,
+                                    &ctx.last_stdout,
+                                    &ctx.last_stderr,
+                                    &ctx.last_custom_output,
+                                    &ctx.last_http_response,
+                                    &ctx.last_memory,
+                                    &ctx.last_rag_context,
+                                    &ctx.last_git_diff,
+                                    &ctx.last_judge_reason,
+                                    &ctx.current_item,
+                                ]
+                                .iter()
+                                .fold(0usize, |n, v| n.saturating_add(v.len()));
+                                *saved = if size.saturating_add(extra) <= 4 * 1024 * 1024 {
+                                    Some(LastRunSnapshot::from_ctx(&ctx))
+                                } else {
+                                    None
+                                };
+                            }
+                        }
+                    }
+                    current_id = find_next_node(&graph.edges, &node.id, &out_port);
+                    if let Some(hash) = &checkpoint_hash {
+                        write_checkpoint(
+                            &run_id,
+                            hash,
+                            &ctx,
+                            current_id.as_deref(),
+                            safety_steps,
+                            run_started,
+                        );
+                    }
+                }
+                NodeStepOutcome::Finish(outcome, summary) => {
+                    let node_status = match outcome {
+                        RunOutcomeKind::Completed => NodeStatusKind::Success,
+                        RunOutcomeKind::Exhausted => NodeStatusKind::Paused,
+                        RunOutcomeKind::Failed | RunOutcomeKind::Cancelled => NodeStatusKind::Error,
+                    };
+                    emit(EngineEvent::NodeResult {
+                        run_id: run_id.clone(),
+                        node_id: node.id.clone(),
+                        status: node_status.clone(),
+                        iteration: step_iteration,
+                        step: safety_steps,
+                        out_port: None,
+                        value_port: None,
+                        value_preview: None,
+                        value_truncated: false,
+                    });
+                    emit(EngineEvent::NodeStatus {
+                        run_id: run_id.clone(),
+                        node_id: node.id.clone(),
+                        status: node_status,
+                        iteration: ctx.iteration,
+                        message: Some(summary.clone()),
+                    });
+                    emit(EngineEvent::RunFinished {
+                        run_id,
+                        outcome: outcome.clone(),
+                        total_iterations: ctx.iteration,
+                        summary,
+                    });
+                    return outcome;
+                }
             }
         }
-    }
 
-    emit(EngineEvent::RunFinished {
-        run_id,
-        outcome: RunOutcomeKind::Completed,
-        total_iterations: ctx.iteration,
-        summary: format!("Flow finished in {} iteration(s).", ctx.iteration),
-    });
-    RunOutcomeKind::Completed
+        emit(EngineEvent::RunFinished {
+            run_id,
+            outcome: RunOutcomeKind::Completed,
+            total_iterations: ctx.iteration,
+            summary: format!("Flow finished in {} iteration(s).", ctx.iteration),
+        });
+        RunOutcomeKind::Completed
     };
     let run = async move {
         let outcome = run_inner.await;
         if let Some((patterns, workspace, id, since)) = keep_files {
             let base = super::artifacts::base();
-            let kept = tokio::task::spawn_blocking(move || super::artifacts::collect(&base, &id, &workspace, &patterns, since)).await;
+            let kept = tokio::task::spawn_blocking(move || {
+                super::artifacts::collect(&base, &id, &workspace, &patterns, since)
+            })
+            .await;
             if let Ok(Err(err)) = kept {
                 eprintln!("[artifacts] {err}");
             }
@@ -1019,7 +1177,9 @@ fn execute_graph_inner(
         outcome
     };
     match root_budget {
-        Some(budget) => Box::pin(RUN_LLM_BUDGET.scope(budget, crate::runstore::with_run_scope(usage_run_id, run))),
+        Some(budget) => Box::pin(
+            RUN_LLM_BUDGET.scope(budget, crate::runstore::with_run_scope(usage_run_id, run)),
+        ),
         None => Box::pin(run),
     }
 }
@@ -1052,14 +1212,22 @@ async fn run_node(
                 node_title: node.data.title.clone(),
                 iteration: ctx.iteration,
                 stream: LogStreamKind::System,
-                text: format!("[test] '{}' answered by a fixture ({port}).", node.data.title),
+                text: format!(
+                    "[test] '{}' answered by a fixture ({port}).",
+                    node.data.title
+                ),
             });
             return NodeStepOutcome::Continue(port);
         }
-        Some(super::effects::Intercept::Fail(reason)) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, reason),
+        Some(super::effects::Intercept::Fail(reason)) => {
+            return NodeStepOutcome::Finish(RunOutcomeKind::Failed, reason)
+        }
         None => {}
     }
-    let outcome = run_node_live(run_id, node, graph, node_map, backend, llama, gate_slot, depth, ctx, cancel, emit).await;
+    let outcome = run_node_live(
+        run_id, node, graph, node_map, backend, llama, gate_slot, depth, ctx, cancel, emit,
+    )
+    .await;
     if let NodeStepOutcome::Continue(port) = &outcome {
         super::effects::after(node, ctx, Some(port));
     }
@@ -1108,13 +1276,21 @@ async fn run_node_live(
                 ctx.current_prompt = payload.clone();
             }
             let e_from = config_str(node, "lastEmailFrom", "");
-            if !e_from.is_empty() { ctx.last_email_from = e_from; }
+            if !e_from.is_empty() {
+                ctx.last_email_from = e_from;
+            }
             let e_subj = config_str(node, "lastEmailSubject", "");
-            if !e_subj.is_empty() { ctx.last_email_subject = e_subj; }
+            if !e_subj.is_empty() {
+                ctx.last_email_subject = e_subj;
+            }
             let e_mid = config_str(node, "lastEmailMessageId", "");
-            if !e_mid.is_empty() { ctx.last_email_message_id = e_mid; }
+            if !e_mid.is_empty() {
+                ctx.last_email_message_id = e_mid;
+            }
             let e_att = config_str(node, "lastEmailAttachments", "");
-            if !e_att.is_empty() { ctx.last_email_attachments = e_att; }
+            if !e_att.is_empty() {
+                ctx.last_email_attachments = e_att;
+            }
             log(
                 ctx.iteration,
                 LogStreamKind::System,
@@ -1187,7 +1363,13 @@ async fn run_node_live(
                     let (load_cfg_opt, model_profile, context_size, has_mmproj, rt_version) =
                         if is_cloud {
                             let prof = crate::inference::ModelTuningProfile::default();
-                            (None, prof, if raw_ctx > 0 { raw_ctx } else { 128_000 }, true, "Cloud API".to_string())
+                            (
+                                None,
+                                prof,
+                                if raw_ctx > 0 { raw_ctx } else { 128_000 },
+                                true,
+                                "Cloud API".to_string(),
+                            )
                         } else {
                             let rt = installed_runtime.unwrap();
                             let (cfg, prof) = resolve_load_config_with_profile(
@@ -1200,7 +1382,8 @@ async fn run_node_live(
                             let mm = cfg.mmproj_path.is_some();
                             (Some(cfg), prof, ctx_sz, mm, rt.version)
                         };
-                    let temperature = config_f32(model_node, "temperature", model_profile.temperature);
+                    let temperature =
+                        config_f32(model_node, "temperature", model_profile.temperature);
                     let top_p = Some(config_f32(model_node, "topP", model_profile.top_p));
                     let max_tokens_raw = config_u64(model_node, "maxTokens", 0) as u32;
                     let max_tokens = if max_tokens_raw > 0 {
@@ -1232,10 +1415,13 @@ async fn run_node_live(
                                     .to_string()
                             });
                         let checked = allowed_dir.and_then(|allowed_path| {
-                            let ws_canon = std::fs::canonicalize(&node_ws)
-                                .map_err(|_| "Agent workspace directory is unavailable".to_string())?;
-                            let allowed_canon = std::fs::canonicalize(&allowed_path)
-                                .map_err(|_| "LOORS_ISOLATED_WORKSPACE is unavailable".to_string())?;
+                            let ws_canon = std::fs::canonicalize(&node_ws).map_err(|_| {
+                                "Agent workspace directory is unavailable".to_string()
+                            })?;
+                            let allowed_canon =
+                                std::fs::canonicalize(&allowed_path).map_err(|_| {
+                                    "LOORS_ISOLATED_WORKSPACE is unavailable".to_string()
+                                })?;
                             isolated_workflow_workspace(&ws_canon, &allowed_canon)
                         });
                         if let Err(err) = checked {
@@ -1255,18 +1441,19 @@ async fn run_node_live(
                         let mode = config_str(sn, "mode", "inject");
                         let skill_path = config_str(sn, "skillPath", "");
                         let inline_body = config_str(sn, "inlineInstructions", "");
-                        let loaded = if !skill_path.trim().is_empty() && Path::new(&skill_path).exists() {
-                            load_skill_file(Path::new(&skill_path)).ok()
-                        } else if !inline_body.trim().is_empty() {
-                            Some(LoadedSkill {
-                                name: sn.data.title.clone(),
-                                description: config_str(sn, "description", "Skill inline"),
-                                body: inline_body,
-                                path: "inline".to_string(),
-                            })
-                        } else {
-                            None
-                        };
+                        let loaded =
+                            if !skill_path.trim().is_empty() && Path::new(&skill_path).exists() {
+                                load_skill_file(Path::new(&skill_path)).ok()
+                            } else if !inline_body.trim().is_empty() {
+                                Some(LoadedSkill {
+                                    name: sn.data.title.clone(),
+                                    description: config_str(sn, "description", "Skill inline"),
+                                    body: inline_body,
+                                    path: "inline".to_string(),
+                                })
+                            } else {
+                                None
+                            };
 
                         if let Some(sk) = loaded {
                             if mode == "on_demand" {
@@ -1325,12 +1512,7 @@ async fn run_node_live(
                     let knowledge_nodes = if isolated_mode {
                         Vec::new()
                     } else {
-                        find_connected_nodes_by_handle(
-                            graph,
-                            node_map,
-                            &node.id,
-                            "knowledge_ref",
-                        )
+                        find_connected_nodes_by_handle(graph, node_map, &node.id, "knowledge_ref")
                     };
                     let mut knowledge_index: Option<KnowledgeIndex> = None;
                     let mut knowledge_max_chars: usize = 6000;
@@ -1402,10 +1584,7 @@ async fn run_node_live(
                         log(
                             iter,
                             LogStreamKind::System,
-                            format!(
-                                "Conectando servidor MCP '{}'...",
-                                mcp_cfg.name
-                            ),
+                            format!("Conectando servidor MCP '{}'...", mcp_cfg.name),
                         );
                         match McpSession::connect(&mcp_cfg, &node_ws).await {
                             Ok(mut session) => {
@@ -1418,7 +1597,14 @@ async fn run_node_live(
                                                 &session.server_name,
                                                 &t.name,
                                             );
-                                            if mcp_routes.contains_key(&prefixed) || tool_defs.iter().any(|d| d["function"]["name"].as_str() == Some(prefixed.as_str())) { continue; }
+                                            if mcp_routes.contains_key(&prefixed)
+                                                || tool_defs.iter().any(|d| {
+                                                    d["function"]["name"].as_str()
+                                                        == Some(prefixed.as_str())
+                                                })
+                                            {
+                                                continue;
+                                            }
                                             tool_defs.push(serde_json::json!({
                                                 "type": "function",
                                                 "function": {
@@ -1558,7 +1744,11 @@ async fn run_node_live(
                     let mut repeat_call_count: u32 = 0;
 
                     let compact_budget = if port.is_some() {
-                        local_compaction_threshold(context_size, model_profile.compact_at_tokens, max_tokens)
+                        local_compaction_threshold(
+                            context_size,
+                            model_profile.compact_at_tokens,
+                            max_tokens,
+                        )
                     } else {
                         compaction_threshold(context_size, model_profile.compact_at_tokens)
                     };
@@ -1585,7 +1775,10 @@ async fn run_node_live(
                                 LogStreamKind::System,
                                 format!("💬 Instrucción en vivo del usuario: {inst}"),
                             );
-                            ctx.current_prompt = format!("{}\n\n[Instrucción del usuario]: {}", ctx.current_prompt, inst);
+                            ctx.current_prompt = format!(
+                                "{}\n\n[Instrucción del usuario]: {}",
+                                ctx.current_prompt, inst
+                            );
                             messages.push(ChatMessage {
                                 role: "user".into(),
                                 content: Some(format!(
@@ -1606,20 +1799,29 @@ async fn run_node_live(
                         let mut req_messages = messages.clone();
                         crate::agent_chat::context::deduplicate_file_reads(&mut req_messages);
                         let compacted = if port.is_some() {
-                            compact_local_agent_messages(&mut req_messages, tool_bytes, compact_budget)
+                            compact_local_agent_messages(
+                                &mut req_messages,
+                                tool_bytes,
+                                compact_budget,
+                            )
                         } else {
                             compact_agent_messages(&mut req_messages, tool_bytes, compact_budget)
                         };
                         if compacted {
                             if port.is_some() {
-                                compact_local_agent_messages(&mut messages, tool_bytes, compact_budget);
+                                compact_local_agent_messages(
+                                    &mut messages,
+                                    tool_bytes,
+                                    compact_budget,
+                                );
                             } else {
                                 compact_agent_messages(&mut messages, tool_bytes, compact_budget);
                             }
                             log(
                                 iter,
                                 LogStreamKind::System,
-                                "Automatic context compaction applied to avoid exceeding ctx_size.".to_string(),
+                                "Automatic context compaction applied to avoid exceeding ctx_size."
+                                    .to_string(),
                             );
                         }
 
@@ -1636,7 +1838,9 @@ async fn run_node_live(
                             message: Some(format!("{step_tag}: pensando...")),
                         });
 
-                        if let Err(outcome) = reserve_llm_call(ctx) { return outcome; }
+                        if let Err(outcome) = reserve_llm_call(ctx) {
+                            return outcome;
+                        }
 
                         let agent_req = ChatRequest {
                             messages: req_messages,
@@ -1710,10 +1914,18 @@ async fn run_node_live(
                         };
                         let chat_res = if let Some(p) = port {
                             let retry_req = agent_req.clone();
-                            let first = llama.chat_stream(p, agent_req, Some(cancel), &mut handle_tok).await;
+                            let first = llama
+                                .chat_stream(p, agent_req, Some(cancel), &mut handle_tok)
+                                .await;
                             match first {
-                                Err(ref err) if err.contains("Failed to parse tool call arguments as JSON") => {
-                                    let bumped_rp = (retry_req.repeat_penalty.unwrap_or(1.0) + 0.10).clamp(1.08, 1.18);
+                                Err(ref err)
+                                    if err.contains(
+                                        "Failed to parse tool call arguments as JSON",
+                                    ) =>
+                                {
+                                    let bumped_rp = (retry_req.repeat_penalty.unwrap_or(1.0)
+                                        + 0.10)
+                                        .clamp(1.08, 1.18);
                                     let bumped_temp = retry_req.temperature.max(0.55);
                                     log(
                                         iter,
@@ -1725,8 +1937,12 @@ async fn run_node_live(
                                     let mut adjusted = retry_req;
                                     adjusted.repeat_penalty = Some(bumped_rp);
                                     adjusted.temperature = bumped_temp;
-                                    if let Err(outcome) = reserve_llm_call(ctx) { return outcome; }
-                                    llama.chat_stream(p, adjusted, Some(cancel), &mut handle_tok).await
+                                    if let Err(outcome) = reserve_llm_call(ctx) {
+                                        return outcome;
+                                    }
+                                    llama
+                                        .chat_stream(p, adjusted, Some(cancel), &mut handle_tok)
+                                        .await
                                 }
                                 other => other,
                             }
@@ -1754,29 +1970,47 @@ async fn run_node_live(
                         };
 
                         if !thinking_line.trim().is_empty() {
-                            log(iter, LogStreamKind::Thinking, thinking_line.trim().to_string());
+                            log(
+                                iter,
+                                LogStreamKind::Thinking,
+                                thinking_line.trim().to_string(),
+                            );
                         }
                         if !token_line.trim().is_empty() {
                             log(iter, LogStreamKind::Agent, token_line.trim().to_string());
                         }
 
                         let truncated = resp.finish_reason.as_deref() == Some("length");
-                        let mut effective_tool_calls = if truncated { Vec::new() } else { resp.tool_calls.clone() };
-                        if !truncated && effective_tool_calls.is_empty() && resp.content.contains("<tool_call>") {
+                        let mut effective_tool_calls = if truncated {
+                            Vec::new()
+                        } else {
+                            resp.tool_calls.clone()
+                        };
+                        if !truncated
+                            && effective_tool_calls.is_empty()
+                            && resp.content.contains("<tool_call>")
+                        {
                             let rescued = parse_inline_tool_calls(&resp.content);
                             if !rescued.is_empty() {
                                 log(
                                     iter,
                                     LogStreamKind::System,
-                                    format!("Auto-repair: recovered {} <tool_call> calls from text.", rescued.len()),
+                                    format!(
+                                        "Auto-repair: recovered {} <tool_call> calls from text.",
+                                        rescued.len()
+                                    ),
                                 );
                                 effective_tool_calls = rescued;
                             }
                         }
 
                         if effective_tool_calls.is_empty() {
-                            let truncated = truncated || resp.content.trim().is_empty()
-                                || matches!(resp.finish_reason.as_deref(), Some("tool_calls" | "function_call"));
+                            let truncated = truncated
+                                || resp.content.trim().is_empty()
+                                || matches!(
+                                    resp.finish_reason.as_deref(),
+                                    Some("tool_calls" | "function_call")
+                                );
                             if truncated && step < max_steps && repeat_call_count < 3 {
                                 repeat_call_count += 1;
                                 log(
@@ -1808,7 +2042,8 @@ async fn run_node_live(
                             if truncated {
                                 return NodeStepOutcome::Finish(
                                     RunOutcomeKind::Exhausted,
-                                    "The agent exhausted its retries without a complete response.".into(),
+                                    "The agent exhausted its retries without a complete response."
+                                        .into(),
                                 );
                             }
                             final_output = resp.content;
@@ -1870,7 +2105,9 @@ async fn run_node_live(
                                 format!("Tool call -> {}", tc.function.name),
                             );
 
-                            if cancel.load(std::sync::atomic::Ordering::SeqCst) { break; }
+                            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                                break;
+                            }
                             let parsed_res = if tc.function.arguments.trim().is_empty() {
                                 Ok(serde_json::json!({}))
                             } else {
@@ -1947,7 +2184,12 @@ async fn run_node_live(
                             log(
                                 iter,
                                 LogStreamKind::Stdout,
-                                format!("Tool {}: {} ({} bytes)", tc.function.name, result.status.record_status(), result.output.len()),
+                                format!(
+                                    "Tool {}: {} ({} bytes)",
+                                    tc.function.name,
+                                    result.status.record_status(),
+                                    result.output.len()
+                                ),
                             );
                             let result = result.into_model_message();
                             messages.push(ChatMessage {
@@ -2022,9 +2264,13 @@ async fn run_node_live(
                             seed,
                             reasoning_effort: opt_config_str(node, "reasoningEffort"),
                         };
-                        if let Err(outcome) = reserve_llm_call(ctx) { return outcome; }
+                        if let Err(outcome) = reserve_llm_call(ctx) {
+                            return outcome;
+                        }
                         let synth_res = if let Some(p) = port {
-                            llama.chat_stream(p, synth_req, Some(cancel), |_, _| {}).await
+                            llama
+                                .chat_stream(p, synth_req, Some(cancel), |_, _| {})
+                                .await
                         } else {
                             crate::inference::cloud::chat_stream_cloud(
                                 &model_path,
@@ -2036,17 +2282,37 @@ async fn run_node_live(
                         };
                         match synth_res {
                             Ok(resp) if resp.finish_reason.as_deref() == Some("length") => {
-                                return NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, AGENT_SYNTHESIS_TRUNCATED.into());
+                                return NodeStepOutcome::Finish(
+                                    RunOutcomeKind::Exhausted,
+                                    AGENT_SYNTHESIS_TRUNCATED.into(),
+                                );
                             }
-                            Ok(resp) if !resp.content.trim().is_empty() && resp.tool_calls.is_empty()
-                                && !matches!(resp.finish_reason.as_deref(), Some("tool_calls" | "function_call")) =>
+                            Ok(resp)
+                                if !resp.content.trim().is_empty()
+                                    && resp.tool_calls.is_empty()
+                                    && !matches!(
+                                        resp.finish_reason.as_deref(),
+                                        Some("tool_calls" | "function_call")
+                                    ) =>
                             {
                                 final_output = resp.content;
                                 log(iter, LogStreamKind::Agent, truncate(&final_output, 800));
                             }
-                            Ok(_) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, "Final synthesis is invalid or empty.".into()),
-                            Err(err) if err == "__CANCELLED__" => return NodeStepOutcome::Finish(RunOutcomeKind::Cancelled, "Final synthesis cancelled.".into()),
-                            Err(err) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, err),
+                            Ok(_) => {
+                                return NodeStepOutcome::Finish(
+                                    RunOutcomeKind::Failed,
+                                    "Final synthesis is invalid or empty.".into(),
+                                )
+                            }
+                            Err(err) if err == "__CANCELLED__" => {
+                                return NodeStepOutcome::Finish(
+                                    RunOutcomeKind::Cancelled,
+                                    "Final synthesis cancelled.".into(),
+                                )
+                            }
+                            Err(err) => {
+                                return NodeStepOutcome::Finish(RunOutcomeKind::Failed, err)
+                            }
                         }
                     }
 
@@ -2164,8 +2430,8 @@ async fn run_node_live(
         }
 
         "condition" => {
-            let expr = config_str(node, "expression", "exit_code == 0");
-            let passed = evaluate_condition(&expr, ctx);
+            let expr = super::control_flow_nodes::condition_expression(node);
+            let passed = super::control_flow_nodes::evaluate_condition(&expr, ctx);
             log(
                 ctx.iteration,
                 LogStreamKind::System,
@@ -2177,56 +2443,29 @@ async fn run_node_live(
             NodeStepOutcome::Continue(if passed { "true" } else { "false" }.to_string())
         }
 
-        "loop_guard" => {
-            let max_iterations = config_u64(node, "maxIterations", 0) as u32;
-            let infinite_loop = max_iterations == 0;
-            let template = config_str(
-                node,
-                "feedbackTemplate",
-                "Intento anterior fallido:\n{{stderr}}",
-            );
-
-            let count = ctx.loop_counts.entry(node.id.clone()).or_insert(0);
-            *count += 1;
-            let attempts_so_far = *count;
-
-            ctx.loop_ledger.push(format!(
-                "- Ciclo #{}: Judge={} | Resumen={}",
-                ctx.iteration,
-                truncate(&ctx.last_judge_reason, 120),
-                truncate(&ctx.last_agent_output, 160)
-            ));
-            if ctx.loop_ledger.len() > 25 {
-                ctx.loop_ledger.remove(0);
-            }
-
-            if infinite_loop || attempts_so_far < max_iterations {
-                ctx.iteration = attempts_so_far + 1;
-                let feedback = ctx.render_template(&template);
-                ctx.current_prompt = feedback.clone();
-
+        "loop_guard" => match super::control_flow_nodes::advance_loop_guard(node, ctx) {
+            super::control_flow_nodes::LoopGuardProgress::Retry {
+                max_iterations,
+                infinite_loop,
+                iteration,
+            } => {
                 emit(EngineEvent::IterationChanged {
                     run_id: run_id.to_string(),
-                    iteration: ctx.iteration,
+                    iteration,
                     max_iterations,
                 });
                 log(
-                    ctx.iteration,
+                    iteration,
                     LogStreamKind::System,
                     if infinite_loop {
-                        format!(
-                            "Continuous cycle #{}: advancing to the next autonomous cycle.",
-                            ctx.iteration
-                        )
+                        format!("Continuous cycle #{iteration}: advancing to the next autonomous cycle.")
                     } else {
-                        format!(
-                            "Retrying loop: iteration {}/{} — injecting feedback.",
-                            ctx.iteration, max_iterations
-                        )
+                        format!("Retrying loop: iteration {iteration}/{max_iterations} — injecting feedback.")
                     },
                 );
                 NodeStepOutcome::Continue("retry".to_string())
-            } else {
+            }
+            super::control_flow_nodes::LoopGuardProgress::Exhausted { max_iterations } => {
                 let msg = format!(
                     "Loop Guard exhausted: reached the maximum of {max_iterations} iterations."
                 );
@@ -2242,7 +2481,7 @@ async fn run_node_live(
                     NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, summary)
                 }
             }
-        }
+        },
 
         "git_checkpoint" => {
             let mode = config_str(node, "mode", "diff");
@@ -2300,7 +2539,10 @@ async fn run_node_live(
                     log(
                         iter,
                         LogStreamKind::System,
-                        format!("Git Rollback: restaurando cambios no confirmados en '{}'...", node_ws),
+                        format!(
+                            "Git Rollback: restaurando cambios no confirmados en '{}'...",
+                            node_ws
+                        ),
                     );
                     let out = run_git(&node_ws, &["checkout", "--", "."]).await;
                     log(iter, LogStreamKind::System, out);
@@ -2315,7 +2557,11 @@ async fn run_node_live(
                     } else {
                         format!("snapshot {}", hash.trim())
                     };
-                    log(iter, LogStreamKind::System, format!("Git Checkpoint: {label}"));
+                    log(
+                        iter,
+                        LogStreamKind::System,
+                        format!("Git Checkpoint: {label}"),
+                    );
                 }
                 _ => {
                     let diff = capture_git_diff(&node_ws).await;
@@ -2373,20 +2619,40 @@ async fn run_node_live(
                 }
             };
 
-            let form_schema = match super::gate_form::parse_schema(&config_str(node, "formSchema", "")) {
-                Ok(schema) => schema,
-                Err(err) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, format!("Human Gate: {err}")),
-            };
-            let form_initial = form_schema
-                .as_ref()
-                .and_then(|_| super::gate_form::parse_initial(&ctx.render_template(&config_str(node, "formDefaults", ""))));
-            let four_eyes = node.data.config.get("fourEyes").and_then(Value::as_bool).unwrap_or(false);
+            let form_schema =
+                match super::gate_form::parse_schema(&config_str(node, "formSchema", "")) {
+                    Ok(schema) => schema,
+                    Err(err) => {
+                        return NodeStepOutcome::Finish(
+                            RunOutcomeKind::Failed,
+                            format!("Human Gate: {err}"),
+                        )
+                    }
+                };
+            let form_initial = form_schema.as_ref().and_then(|_| {
+                super::gate_form::parse_initial(&ctx.render_template(&config_str(
+                    node,
+                    "formDefaults",
+                    "",
+                )))
+            });
+            let four_eyes = node
+                .data
+                .config
+                .get("fourEyes")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let sla = match super::gate_sla::GateSla::from_config(
                 |key| node.data.config.get(key).and_then(Value::as_f64),
                 |key| expand_env_vars(&config_str(node, key, "")),
             ) {
                 Ok(sla) => sla,
-                Err(err) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, format!("Human Gate: {err}")),
+                Err(err) => {
+                    return NodeStepOutcome::Finish(
+                        RunOutcomeKind::Failed,
+                        format!("Human Gate: {err}"),
+                    )
+                }
             };
 
             let telegram_cfg = super::gate_channels::TelegramGateConfig::from_values(
@@ -2401,7 +2667,9 @@ async fn run_node_live(
             let email_cfg = gate_email_config(node);
             let sla_mail = email_cfg.clone();
             // Chat and email replies carry no form data, so a gate with a form is answered in the panel.
-            let (telegram_cfg, email_cfg) = if form_schema.is_some() && (telegram_cfg.is_some() || email_cfg.is_some()) {
+            let (telegram_cfg, email_cfg) = if form_schema.is_some()
+                && (telegram_cfg.is_some() || email_cfg.is_some())
+            {
                 log(iter, LogStreamKind::System, "Human Gate con formulario: se responde en el panel; Telegram y correo no se usan.".to_string());
                 (None, None)
             } else {
@@ -2417,7 +2685,12 @@ async fn run_node_live(
             // The gate is stored before anybody is told about it. After a restart the same node of
             // the same run finds its gate again: same request id, same absolute deadline, and the
             // decision if one was made while the process was down.
-            let now_ms = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+            let now_ms = || {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64
+            };
             let fresh_request_id = crate::headless::generate_random_token();
             let stored_gate = crate::runstore::gate_open(&crate::runstore::NewGate {
                 request_id: fresh_request_id.clone(),
@@ -2433,7 +2706,11 @@ async fn run_node_live(
                 form_initial: form_initial.clone(),
                 four_eyes,
                 // With a working calendar the expiry is counted in working time too.
-                deadline_ms: sla.calendar.as_ref().filter(|_| timeout_mins > 0).map(|c| c.add_working_seconds(now_ms(), timeout_mins.saturating_mul(60))),
+                deadline_ms: sla
+                    .calendar
+                    .as_ref()
+                    .filter(|_| timeout_mins > 0)
+                    .map(|c| c.add_working_seconds(now_ms(), timeout_mins.saturating_mul(60))),
             })
             .and_then(|res| match res {
                 Ok(gate) => Some(gate),
@@ -2442,25 +2719,36 @@ async fn run_node_live(
                     None
                 }
             });
-            let request_id = stored_gate.as_ref().map(|g| g.request_id.clone()).unwrap_or(fresh_request_id);
+            let request_id = stored_gate
+                .as_ref()
+                .map(|g| g.request_id.clone())
+                .unwrap_or(fresh_request_id);
             let deadline_ms: Option<u64> = match &stored_gate {
                 Some(gate) => gate.deadline_ms,
-                None => (timeout_mins > 0).then(|| now_ms().saturating_add(timeout_mins.saturating_mul(60_000))),
+                None => (timeout_mins > 0)
+                    .then(|| now_ms().saturating_add(timeout_mins.saturating_mul(60_000))),
             };
             // Waiting itself uses the runtime clock; only the stored deadline is wall-clock time.
             // Approval links need this server's public address and a signing secret, and a gate
             // without a form (a form can only be filled in in the panel).
             let link_base = {
                 let configured = expand_env_vars(&config_str(node, "approvalLinkBaseUrl", ""));
-                if configured.trim().is_empty() { std::env::var("LOORS_PUBLIC_URL").unwrap_or_default() } else { configured }
+                if configured.trim().is_empty() {
+                    std::env::var("LOORS_PUBLIC_URL").unwrap_or_default()
+                } else {
+                    configured
+                }
             };
-            let link_plan = (form_schema.is_none() && !link_base.trim().is_empty() && super::approval_links::secret().is_some())
-                .then(|| super::gate_channels::LinkPlan {
-                    base_url: link_base.trim().to_string(),
-                    expires_ms: deadline_ms.unwrap_or_else(|| now_ms().saturating_add(24 * 3_600_000)),
-                });
+            let link_plan = (form_schema.is_none()
+                && !link_base.trim().is_empty()
+                && super::approval_links::secret().is_some())
+            .then(|| super::gate_channels::LinkPlan {
+                base_url: link_base.trim().to_string(),
+                expires_ms: deadline_ms.unwrap_or_else(|| now_ms().saturating_add(24 * 3_600_000)),
+            });
             let wait_deadline = deadline_ms.map(|d| {
-                tokio::time::Instant::now() + std::time::Duration::from_millis(d.saturating_sub(now_ms()))
+                tokio::time::Instant::now()
+                    + std::time::Duration::from_millis(d.saturating_sub(now_ms()))
             });
             let predecided: Option<HumanDecision> = stored_gate
                 .as_ref()
@@ -2479,7 +2767,10 @@ async fn run_node_live(
             if predecided.is_none() {
                 if let Ok(mut slot) = gate_slot.lock() {
                     if slot.is_some() {
-                        return NodeStepOutcome::Finish(RunOutcomeKind::Failed, "Another Human Gate is already pending".into());
+                        return NodeStepOutcome::Finish(
+                            RunOutcomeKind::Failed,
+                            "Another Human Gate is already pending".into(),
+                        );
                     }
                     *slot = Some((request_id.clone(), tx));
                 }
@@ -2497,7 +2788,10 @@ async fn run_node_live(
             ctx.last_gate_code = super::gate_channels::short_code(&request_id);
             ctx.last_gate_request_id = request_id.clone();
             ctx.last_gate_sent_at = super::gate_audit::iso_utc(
-                SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs(),
             );
             ctx.last_gate_recipients = {
                 let mut r: Vec<String> = Vec::new();
@@ -2516,19 +2810,25 @@ async fn run_node_live(
             ctx.last_gate_data.clear();
             ctx.last_gate_diff.clear();
             if predecided.is_none() {
-            emit(EngineEvent::HumanGateWaiting {
-                request_id: request_id.clone(),
-                run_id: run_id.to_string(),
-                node_id: node.id.clone(),
-                node_title: node.data.title.clone(),
-                iteration: iter,
-                message: prompt_msg.clone(),
-                git_diff: preview_content.clone(),
-                external_channels,
-                form_schema: stored_gate.as_ref().and_then(|g| g.form_schema.clone()).or_else(|| form_schema.clone()),
-                form_initial: stored_gate.as_ref().and_then(|g| g.form_initial.clone()).or_else(|| form_initial.clone()),
-                four_eyes,
-            });
+                emit(EngineEvent::HumanGateWaiting {
+                    request_id: request_id.clone(),
+                    run_id: run_id.to_string(),
+                    node_id: node.id.clone(),
+                    node_title: node.data.title.clone(),
+                    iteration: iter,
+                    message: prompt_msg.clone(),
+                    git_diff: preview_content.clone(),
+                    external_channels,
+                    form_schema: stored_gate
+                        .as_ref()
+                        .and_then(|g| g.form_schema.clone())
+                        .or_else(|| form_schema.clone()),
+                    form_initial: stored_gate
+                        .as_ref()
+                        .and_then(|g| g.form_initial.clone())
+                        .or_else(|| form_initial.clone()),
+                    four_eyes,
+                });
             }
             log(
                 iter,
@@ -2591,10 +2891,18 @@ async fn run_node_live(
                 let mut ticks: u32 = 0;
                 // Service levels are measured from when the gate was first opened, so a restart
                 // neither repeats a notice that went out nor forgets one that is overdue.
-                let created_ms = stored_gate.as_ref().map(|g| g.created_ms).unwrap_or_else(now_ms);
-                let (remind_at, escalate_at) = (sla.remind_at(created_ms), sla.escalate_at(created_ms));
-                let mut reminded = stored_gate.as_ref().is_some_and(|g| g.reminded_ms.is_some());
-                let mut escalated = stored_gate.as_ref().is_some_and(|g| g.escalated_ms.is_some());
+                let created_ms = stored_gate
+                    .as_ref()
+                    .map(|g| g.created_ms)
+                    .unwrap_or_else(now_ms);
+                let (remind_at, escalate_at) =
+                    (sla.remind_at(created_ms), sla.escalate_at(created_ms));
+                let mut reminded = stored_gate
+                    .as_ref()
+                    .is_some_and(|g| g.reminded_ms.is_some());
+                let mut escalated = stored_gate
+                    .as_ref()
+                    .is_some_and(|g| g.escalated_ms.is_some());
                 loop {
                     tokio::select! {
                         res = &mut rx => break Ok(res),
@@ -2674,7 +2982,9 @@ async fn run_node_live(
                 }
             };
             if let Ok(mut slot) = gate_slot.lock() {
-                if slot.as_ref().map(|(id, _)| id.as_str()) == Some(request_id.as_str()) { slot.take(); }
+                if slot.as_ref().map(|(id, _)| id.as_str()) == Some(request_id.as_str()) {
+                    slot.take();
+                }
             }
             if predecided.is_none() {
                 emit(EngineEvent::HumanGateResolved {
@@ -2686,8 +2996,14 @@ async fn run_node_live(
             let (gate_data_text, gate_diff_text) = match &response {
                 Ok(Ok(d)) if d.approved && d.data.is_some() => {
                     let data = d.data.clone().unwrap_or(Value::Null);
-                    let initial = stored_gate.as_ref().and_then(|g| g.form_initial.clone()).or_else(|| form_initial.clone());
-                    (Some(data.to_string()), Some(super::gate_form::diff(initial.as_ref(), &data).to_string()))
+                    let initial = stored_gate
+                        .as_ref()
+                        .and_then(|g| g.form_initial.clone())
+                        .or_else(|| form_initial.clone());
+                    (
+                        Some(data.to_string()),
+                        Some(super::gate_form::diff(initial.as_ref(), &data).to_string()),
+                    )
                 }
                 _ => (None, None),
             };
@@ -2715,7 +3031,14 @@ async fn run_node_live(
                 Ok(Ok(_)) => "rejected".to_string(),
             };
             if let Ok(Ok(d)) = &response {
-                crate::runstore::gate_decide(&request_id, d.approved, d.feedback.as_deref(), d.channel.as_deref(), d.decided_by.as_deref(), d.data.as_ref());
+                crate::runstore::gate_decide(
+                    &request_id,
+                    d.approved,
+                    d.feedback.as_deref(),
+                    d.channel.as_deref(),
+                    d.decided_by.as_deref(),
+                    d.data.as_ref(),
+                );
             }
             crate::runstore::gate_close(&request_id, &ctx.last_gate_outcome);
             if let Ok(Ok(d)) = &response {
@@ -2728,22 +3051,42 @@ async fn run_node_live(
             match response {
                 Err("expired") => {
                     audit("expired", None);
-                    NodeStepOutcome::Finish(RunOutcomeKind::Cancelled, "Human Gate approval expired".into())
+                    NodeStepOutcome::Finish(
+                        RunOutcomeKind::Cancelled,
+                        "Human Gate approval expired".into(),
+                    )
                 }
                 Err(_) => {
                     audit("cancelled", None);
-                    NodeStepOutcome::Finish(RunOutcomeKind::Cancelled, "Human Gate cancelado.".into())
+                    NodeStepOutcome::Finish(
+                        RunOutcomeKind::Cancelled,
+                        "Human Gate cancelado.".into(),
+                    )
                 }
                 Ok(Ok(decision)) => {
-                    let who = decision.decided_by.clone().unwrap_or_else(|| "desconocido".to_string());
-                    audit(if decision.approved { "approved" } else { "rejected" }, Some(&decision));
+                    let who = decision
+                        .decided_by
+                        .clone()
+                        .unwrap_or_else(|| "desconocido".to_string());
+                    audit(
+                        if decision.approved {
+                            "approved"
+                        } else {
+                            "rejected"
+                        },
+                        Some(&decision),
+                    );
                     if decision.approved {
-                        log(iter, LogStreamKind::System, format!("Human Gate: APROBADO por {who}."));
+                        log(
+                            iter,
+                            LogStreamKind::System,
+                            format!("Human Gate: APROBADO por {who}."),
+                        );
                         NodeStepOutcome::Continue("approved".to_string())
                     } else {
-                        let fb = decision
-                            .feedback
-                            .unwrap_or_else(|| "El usuario solicitó ajustes en los cambios.".to_string());
+                        let fb = decision.feedback.unwrap_or_else(|| {
+                            "El usuario solicitó ajustes en los cambios.".to_string()
+                        });
                         ctx.current_prompt = format!(
                             "Feedback humano (iteración {iter}):\n{fb}\n\nObjetivo original:\n{}",
                             ctx.initial_prompt
@@ -2751,7 +3094,10 @@ async fn run_node_live(
                         log(
                             iter,
                             LogStreamKind::System,
-                            format!("Human Gate: RECHAZADO por {who} con feedback -> {}", truncate(&fb, 180)),
+                            format!(
+                                "Human Gate: RECHAZADO por {who} con feedback -> {}",
+                                truncate(&fb, 180)
+                            ),
                         );
                         NodeStepOutcome::Continue("rejected".to_string())
                     }
@@ -2767,13 +3113,23 @@ async fn run_node_live(
             // The company's own search service, declared by the administrator in rag-collections.json.
             let iter = ctx.iteration;
             let name = config_str(node, "collection", "");
-            let query = ctx.render_template(&config_str(node, "queryTemplate", "{{current_prompt}}"));
+            let query =
+                ctx.render_template(&config_str(node, "queryTemplate", "{{current_prompt}}"));
             let principal = crate::runstore::with_current(|store| store.run_starter(run_id))
                 .and_then(Result::ok)
                 .flatten()
                 .unwrap_or_else(|| "local".to_string());
             let found = match crate::knowledge::external::load_collection(name.trim()) {
-                Ok(collection) => crate::knowledge::external::search(&collection, &principal, &query, config_u64(node, "topK", 5) as usize, config_u64(node, "maxChars", 6000) as usize).await,
+                Ok(collection) => {
+                    crate::knowledge::external::search(
+                        &collection,
+                        &principal,
+                        &query,
+                        config_u64(node, "topK", 5) as usize,
+                        config_u64(node, "maxChars", 6000) as usize,
+                    )
+                    .await
+                }
                 Err(err) => Err(err),
             };
             match found {
@@ -2802,7 +3158,8 @@ async fn run_node_live(
                     embedding_model = config_str(model_node, "modelPath", "");
                 }
             }
-            let llama_bin = find_installed_binary(backend.clone()).map(|rt| PathBuf::from(rt.binary_path));
+            let llama_bin =
+                find_installed_binary(backend.clone()).map(|rt| PathBuf::from(rt.binary_path));
             let node_ws = effective_workspace(graph, node_map, node, ctx);
             let iter = ctx.iteration;
 
@@ -2991,7 +3348,13 @@ async fn run_node_live(
                             LogStreamKind::System,
                             format!("LLM Judge evaluando con '{}'...", model_path),
                         );
-                        (llama.lease_for_request(load_cfg, Some(cancel)).await.map(Some), prof)
+                        (
+                            llama
+                                .lease_for_request(load_cfg, Some(cancel))
+                                .await
+                                .map(Some),
+                            prof,
+                        )
                     };
 
                     match port_res {
@@ -3025,9 +3388,13 @@ async fn run_node_live(
                                 reasoning_effort: opt_config_str(node, "reasoningEffort")
                                     .or_else(|| Some("low".to_string())),
                             };
-                            if let Err(outcome) = reserve_llm_call(ctx) { return outcome; }
+                            if let Err(outcome) = reserve_llm_call(ctx) {
+                                return outcome;
+                            }
                             let judge_res = if let Some(lease) = port_opt.as_ref() {
-                                llama.chat_stream(lease.port, req, Some(cancel), |_, _| {}).await
+                                llama
+                                    .chat_stream(lease.port, req, Some(cancel), |_, _| {})
+                                    .await
                             } else {
                                 crate::inference::cloud::chat_stream_cloud(
                                     &model_path,
@@ -3114,7 +3481,14 @@ async fn run_node_live(
             }
 
             let (port_res, model_profile) = if is_cloud {
-                log(iter, LogStreamKind::System, format!("LLM Dispatcher clasificando con Cloud/API '{}'...", model_path));
+                log(
+                    iter,
+                    LogStreamKind::System,
+                    format!(
+                        "LLM Dispatcher clasificando con Cloud/API '{}'...",
+                        model_path
+                    ),
+                );
                 (Ok(None), crate::inference::ModelTuningProfile::default())
             } else {
                 let rt = installed_runtime.unwrap();
@@ -3125,8 +3499,18 @@ async fn run_node_live(
                     if raw_ctx > 0 { Some(raw_ctx) } else { None },
                     opt_config_str(model_node, "mmprojPath"),
                 );
-                log(iter, LogStreamKind::System, format!("LLM Dispatcher clasificando con '{}'...", model_path));
-                (llama.lease_for_request(load_cfg, Some(cancel)).await.map(Some), prof)
+                log(
+                    iter,
+                    LogStreamKind::System,
+                    format!("LLM Dispatcher clasificando con '{}'...", model_path),
+                );
+                (
+                    llama
+                        .lease_for_request(load_cfg, Some(cancel))
+                        .await
+                        .map(Some),
+                    prof,
+                )
             };
 
             let port_opt = match port_res {
@@ -3136,7 +3520,10 @@ async fn run_node_live(
 
             let mut route_lines = String::new();
             for r in &routes {
-                route_lines.push_str(&format!("- \"{}\": {} — {}\n", r.id, r.label, r.description));
+                route_lines.push_str(&format!(
+                    "- \"{}\": {} — {}\n",
+                    r.id, r.label, r.description
+                ));
             }
             route_lines.push_str("- \"fallback\": Solo si ninguna ruta anterior encaja.\n");
 
@@ -3169,11 +3556,21 @@ async fn run_node_live(
                 reasoning_effort: opt_config_str(node, "reasoningEffort")
                     .or_else(|| Some("low".to_string())),
             };
-            if let Err(outcome) = reserve_llm_call(ctx) { return outcome; }
+            if let Err(outcome) = reserve_llm_call(ctx) {
+                return outcome;
+            }
             let disp_res = if let Some(lease) = port_opt.as_ref() {
-                llama.chat_stream(lease.port, req, Some(cancel), |_, _| {}).await
+                llama
+                    .chat_stream(lease.port, req, Some(cancel), |_, _| {})
+                    .await
             } else {
-                crate::inference::cloud::chat_stream_cloud(&model_path, req, Some(cancel), |_, _| {}).await
+                crate::inference::cloud::chat_stream_cloud(
+                    &model_path,
+                    req,
+                    Some(cancel),
+                    |_, _| {},
+                )
+                .await
             };
 
             let (chosen_route, reason) = match disp_res {
@@ -3200,9 +3597,12 @@ async fn run_node_live(
             let summary_json = serde_json::json!({
                 "route": chosen_route,
                 "reason": reason,
-            }).to_string();
-            ctx.node_outputs.insert(node.id.clone(), summary_json.clone());
-            ctx.node_outputs.insert(node.data.title.clone(), summary_json);
+            })
+            .to_string();
+            ctx.node_outputs
+                .insert(node.id.clone(), summary_json.clone());
+            ctx.node_outputs
+                .insert(node.data.title.clone(), summary_json);
 
             log(
                 iter,
@@ -3214,638 +3614,24 @@ async fn run_node_live(
             } else if chosen_route != "fallback"
                 && find_next_node(&graph.edges, &node.id, "fallback").is_some()
             {
-                log(iter, LogStreamKind::System, format!("Ruta '{chosen_route}' sin salida conectada; usando 'fallback'."));
+                log(
+                    iter,
+                    LogStreamKind::System,
+                    format!("Ruta '{chosen_route}' sin salida conectada; usando 'fallback'."),
+                );
                 NodeStepOutcome::Continue("fallback".to_string())
             } else {
                 NodeStepOutcome::Continue(chosen_route)
             }
         }
 
-        "email" => {
-            let action = config_str(node, "action", "send").to_ascii_lowercase();
-            let iter = ctx.iteration;
-            let workspace = effective_workspace(graph, node_map, node, ctx);
+        "email" => email_nodes::run_email_node(run_id, node, graph, node_map, ctx, &log).await,
 
-            let email_res: Result<NodeStepOutcome, String> = async {
-                match action.as_str() {
-                    "fetch" => {
-                        let imap = crate::email::ImapConfig {
-                            host: expand_env_vars(&config_str(node, "imapHost", "")).trim().to_string(),
-                            port: email_port(node, "imapPort", 993)?,
-                            tls: node.data.config.get("imapTls").and_then(Value::as_bool).unwrap_or(true),
-                            username: expand_env_vars(&config_str(node, "imapUser", "")).trim().to_string(),
-                            password: expand_env_vars(&config_str(node, "imapPassword", "")),
-                            connection: config_str(node, "connection", "").trim().to_string(),
-                        };
-                        let mailbox = config_str(node, "mailbox", "INBOX");
-                        let search_query = ctx.render_template(&config_str(node, "searchQuery", "UNSEEN"));
-                        let max_msgs = config_u64(node, "maxMessages", 10) as usize;
-                        let mark_seen = node.data.config.get("markSeen").and_then(Value::as_bool).unwrap_or(false);
-                        let attach_dir = Path::new(&workspace).join(".loors").join("email").join(run_id);
+        "notify" => notify_nodes::run_notify_node(node, graph, ctx, &log).await,
 
-                        let messages = crate::email::fetch_imap_messages(
-                            &imap,
-                            &mailbox,
-                            &search_query,
-                            max_msgs,
-                            mark_seen,
-                            &attach_dir,
-                            Path::new(&workspace),
-                            None,
-                            |_, _| true,
-                        ).await?;
-                        ctx.last_email_from.clear();
-                        ctx.last_email_subject.clear();
-                        ctx.last_email_message_id.clear();
-                        ctx.last_email_attachments = "[]".into();
-                        if let Some(first) = messages.first() {
-                            ctx.last_email_from = first.from.clone();
-                            ctx.last_email_subject = first.subject.clone();
-                            ctx.last_email_message_id = first.message_id.clone();
-                            ctx.last_email_attachments = serde_json::to_string(&first.attachments)
-                                .unwrap_or_else(|_| "[]".to_string());
-                        }
-                        let json_out = serde_json::to_string(&messages).unwrap_or_else(|_| "[]".to_string());
-                        ctx.last_email_output = json_out.clone();
-                        ctx.node_outputs.insert(node.id.clone(), json_out.clone());
-                        ctx.node_outputs.insert(node.data.title.clone(), json_out);
-                        log(
-                            iter,
-                            LogStreamKind::System,
-                            format!("Email Fetch: {} message(s) read from '{}'.", messages.len(), mailbox),
-                        );
-                        Ok(NodeStepOutcome::Continue("ok".to_string()))
-                    }
-                    "draft" | "send" => {
-                        let from = ctx.render_template(&expand_env_vars(&config_str(node, "from", ""))).trim().to_string();
-                        let to = parse_email_list(&ctx.render_template(&expand_env_vars(&config_str(node, "to", ""))));
-                        let cc = parse_email_list(&ctx.render_template(&expand_env_vars(&config_str(node, "cc", ""))));
-                        let subject = ctx.render_template(&config_str(node, "subject", "(sin asunto)"));
-                        let body = ctx.render_template(&config_str(node, "bodyTemplate", "{{agent_output}}"));
-                        let html = node.data.config.get("html").and_then(Value::as_bool).unwrap_or(false);
-                        let in_reply_to = {
-                            let r = ctx.render_template(&config_str(node, "inReplyTo", ""));
-                            if r.trim().is_empty() { None } else { Some(r.trim().to_string()) }
-                        };
-                        let att_raw = ctx.render_template(&config_str(node, "attachmentsTemplate", ""));
-                        let attachment_paths = parse_attachment_paths(&att_raw, &workspace)?;
+        "database" => database_nodes::run_database_node(node, graph, node_map, ctx, &log).await,
 
-                        let outbound = crate::email::OutboundEmail {
-                            from: if from.is_empty() {
-                                expand_env_vars(&config_str(node, "smtpUser", &config_str(node, "imapUser", "loors@localhost")))
-                            } else {
-                                from
-                            },
-                            to: to.clone(),
-                            cc,
-                            subject: subject.clone(),
-                            body,
-                            html,
-                            in_reply_to,
-                            attachment_paths: attachment_paths.clone(),
-                        };
-                        let raw_rfc5322 = crate::email::build_rfc5322_email(&outbound)?;
-
-                        if action == "send" {
-                            let smtp = crate::email::SmtpConfig {
-                                host: expand_env_vars(&config_str(node, "smtpHost", "")).trim().to_string(),
-                                port: email_port(node, "smtpPort", 587)?,
-                                tls_mode: config_str(node, "smtpTlsMode", "starttls"),
-                                username: expand_env_vars(&config_str(node, "smtpUser", "")).trim().to_string(),
-                                password: expand_env_vars(&config_str(node, "smtpPassword", "")),
-                                connection: config_str(node, "connection", "").trim().to_string(),
-                            };
-                            let smtp_resp = crate::email::send_smtp_email(&smtp, &outbound, &raw_rfc5322).await?;
-                            let out = serde_json::json!({
-                                "status": "sent",
-                                "to": to,
-                                "subject": subject,
-                                "attachments": attachment_paths.len(),
-                                "server": smtp_resp,
-                            }).to_string();
-                            ctx.last_email_output = out.clone();
-                            ctx.node_outputs.insert(node.id.clone(), out.clone());
-                            ctx.node_outputs.insert(node.data.title.clone(), out);
-                            log(iter, LogStreamKind::System, format!("Email enviado a {}", to.join(", ")));
-                            Ok(NodeStepOutcome::Continue("ok".to_string()))
-                        } else {
-                            let imap_host = expand_env_vars(&config_str(node, "imapHost", "")).trim().to_string();
-                            let eml_rel = config_str(node, "emlPath", "").replace("{{run_id}}", run_id);
-                            let eml_rel = ctx.render_template(&eml_rel).trim().to_string();
-                            if imap_host.is_empty() && eml_rel.is_empty() {
-                                return Err("El modo borrador requiere configurar IMAP (Drafts) o una ruta .eml en el workspace.".into());
-                            }
-                            let mut saved_eml: Option<String> = None;
-                            if !eml_rel.is_empty() {
-                                let target = crate::tools::resolve_safe_path(&workspace, &eml_rel)?;
-                                if let Some(parent) = target.parent() {
-                                    let _ = std::fs::create_dir_all(parent);
-                                }
-                                std::fs::write(&target, &raw_rfc5322)
-                                    .map_err(|e| format!("Error guardando borrador .eml: {e}"))?;
-                                saved_eml = Some(eml_rel.clone());
-                            }
-                            let drafts_mailbox = config_str(node, "draftsMailbox", "Drafts");
-                            if !imap_host.is_empty() {
-                                let imap = crate::email::ImapConfig {
-                                    host: imap_host,
-                                    port: email_port(node, "imapPort", 993)?,
-                                    tls: node.data.config.get("imapTls").and_then(Value::as_bool).unwrap_or(true),
-                                    username: expand_env_vars(&config_str(node, "imapUser", "")).trim().to_string(),
-                                    password: expand_env_vars(&config_str(node, "imapPassword", "")),
-                                    connection: config_str(node, "connection", "").trim().to_string(),
-                                };
-                                crate::email::append_imap_draft(&imap, &drafts_mailbox, &raw_rfc5322).await?;
-                            }
-                            let out = serde_json::json!({
-                                "status": "draft",
-                                "to": to,
-                                "subject": subject,
-                                "mailbox": drafts_mailbox,
-                                "eml_path": saved_eml,
-                            }).to_string();
-                            ctx.last_email_output = out.clone();
-                            ctx.node_outputs.insert(node.id.clone(), out.clone());
-                            ctx.node_outputs.insert(node.data.title.clone(), out);
-                            log(
-                                iter,
-                                LogStreamKind::System,
-                                format!("Borrador guardado (mailbox='{}', eml={:?}).", drafts_mailbox, saved_eml),
-                            );
-                            Ok(NodeStepOutcome::Continue("ok".to_string()))
-                        }
-                    }
-                    other => Err(format!("Unsupported email action: '{other}' (use fetch, send or draft).")),
-                }
-            }.await;
-
-            match email_res {
-                Ok(outcome) => outcome,
-                Err(msg) => {
-                    ctx.last_email_output = msg.clone();
-                    ctx.last_stderr = msg.clone();
-                    log(iter, LogStreamKind::Stderr, msg.clone());
-                    if find_next_node(&graph.edges, &node.id, "error").is_some() {
-                        NodeStepOutcome::Continue("error".to_string())
-                    } else {
-                        NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg)
-                    }
-                }
-            }
-        }
-
-        "notify" => {
-            let channel = config_str(node, "channel", "telegram");
-            let bot_token = expand_env_vars(&config_str(node, "botToken", ""));
-            let chat_id = expand_env_vars(&config_str(node, "chatId", ""));
-            let webhook_url = expand_env_vars(&config_str(node, "webhookUrl", ""));
-            let msg_tpl = config_str(node, "messageTemplate", "{{agent_output}}");
-            let rendered_msg = ctx.render_template(&msg_tpl);
-            let message = if rendered_msg.trim().is_empty() {
-                "Loors harness run finished.".to_string()
-            } else {
-                rendered_msg
-            };
-            let iter = ctx.iteration;
-
-            let client = match reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .user_agent("loors-studio/0.1")
-                .timeout(Duration::from_secs(20))
-                .build()
-            {
-                Ok(c) => c,
-                Err(e) => {
-                    log(iter, LogStreamKind::Stderr, format!("Error cliente HTTP: {e}"));
-                    return NodeStepOutcome::Continue("exec".to_string());
-                }
-            };
-
-            match channel.as_str() {
-                "telegram" => {
-                    if bot_token.trim().is_empty() || chat_id.trim().is_empty() {
-                        log(
-                            iter,
-                            LogStreamKind::Stderr,
-                            "Notify Telegram omitido: falta botToken o chatId.".to_string(),
-                        );
-                        return NodeStepOutcome::Continue("exec".to_string());
-                    }
-                    let url = format!("https://api.telegram.org/bot{}/sendMessage", bot_token.trim());
-                    // Split into <= 3900 char chunks to respect Telegram's 4096 char limit
-                    let chars: Vec<char> = message.chars().collect();
-                    let mut sent_ok = true;
-                    for chunk in chars.chunks(3900) {
-                        let part: String = chunk.iter().collect();
-                        let res = client
-                            .post(&url)
-                            .json(&serde_json::json!({
-                                "chat_id": chat_id.trim(),
-                                "text": part,
-                                "disable_web_page_preview": false
-                            }))
-                            .send()
-                            .await;
-                        match res {
-                            Ok(r) if r.status().is_success() => {}
-                            Ok(r) => {
-                                let status = r.status();
-                                let body = r.text().await.unwrap_or_default();
-                                log(
-                                    iter,
-                                    LogStreamKind::Stderr,
-                                    format!("Telegram returned HTTP {status}: {}", truncate(&body, 220)),
-                                );
-                                sent_ok = false;
-                            }
-                            Err(e) => {
-                                log(iter, LogStreamKind::Stderr, format!("Error enviando a Telegram: {e}"));
-                                sent_ok = false;
-                            }
-                        }
-                    }
-                    if sent_ok {
-                        log(
-                            iter,
-                            LogStreamKind::System,
-                            format!("Mensaje enviado a Telegram (chat_id={}).", chat_id.trim()),
-                        );
-                    }
-                }
-                "slack" => {
-                    // Bot token + channel posts into a channel or thread; a webhook URL is the simple fallback.
-                    let thread_ts = config_str(node, "threadTs", "");
-                    if !bot_token.trim().is_empty() && !chat_id.trim().is_empty() {
-                        let mut body = serde_json::json!({ "channel": chat_id.trim(), "text": truncate(&message, 39_000) });
-                        if !thread_ts.trim().is_empty() {
-                            body["thread_ts"] = serde_json::json!(thread_ts.trim());
-                        }
-                        let url = format!("{}/chat.postMessage", crate::triggers::slack_api_base());
-                        match client.post(&url).bearer_auth(bot_token.trim()).json(&body).send().await {
-                            Ok(r) => match r.json::<serde_json::Value>().await {
-                                Ok(v) if v.get("ok").and_then(|o| o.as_bool()) == Some(true) => {
-                                    log(iter, LogStreamKind::System, format!("Mensaje enviado a Slack ({}).", chat_id.trim()));
-                                }
-                                Ok(v) => {
-                                    let reason = v.get("error").and_then(|e| e.as_str()).unwrap_or("error desconocido");
-                                    log(iter, LogStreamKind::Stderr, format!("Slack rechazó el mensaje: {reason}"));
-                                }
-                                Err(e) => log(iter, LogStreamKind::Stderr, format!("Respuesta de Slack no válida: {e}")),
-                            },
-                            Err(e) => log(iter, LogStreamKind::Stderr, format!("Error enviando a Slack: {e}")),
-                        }
-                    } else if webhook_url.trim().is_empty() {
-                        log(iter, LogStreamKind::Stderr, "Notify Slack omitido: falta botToken + chatId o webhookUrl.".to_string());
-                    } else if let Err(err) = validate_outbound_http_url(webhook_url.trim(), env_http_allow_private()).await {
-                        log(iter, LogStreamKind::Stderr, format!("Notify Slack bloqueado por política SSRF: {err}"));
-                    } else {
-                        match client.post(webhook_url.trim()).json(&serde_json::json!({ "text": truncate(&message, 39_000) })).send().await {
-                            Ok(r) if r.status().is_success() => {
-                                log(iter, LogStreamKind::System, "Notificación enviada a Slack Webhook.".to_string());
-                            }
-                            Ok(r) => log(iter, LogStreamKind::Stderr, format!("Slack Webhook devolvió HTTP {}.", r.status())),
-                            Err(e) => log(iter, LogStreamKind::Stderr, format!("Error enviando a Slack: {e}")),
-                        }
-                    }
-                }
-                "discord" => {
-                    if webhook_url.trim().is_empty() {
-                        log(iter, LogStreamKind::Stderr, "Notify Discord omitido: falta webhookUrl.".to_string());
-                    } else if let Err(err) = validate_outbound_http_url(webhook_url.trim(), env_http_allow_private()).await {
-                        log(iter, LogStreamKind::Stderr, format!("Notify Discord blocked by SSRF policy: {err}"));
-                    } else {
-                        let content = truncate(&message, 1950);
-                        match client
-                            .post(webhook_url.trim())
-                            .json(&serde_json::json!({ "content": content }))
-                            .send()
-                            .await
-                        {
-                            Ok(r) if r.status().is_success() => {
-                                log(iter, LogStreamKind::System, "Notification sent to Discord Webhook.".to_string());
-                            }
-                            Ok(r) => {
-                                log(iter, LogStreamKind::Stderr, format!("Discord Webhook returned HTTP {}.", r.status()));
-                            }
-                            Err(e) => {
-                                log(iter, LogStreamKind::Stderr, format!("Error enviando a Discord: {e}"));
-                            }
-                        }
-                    }
-                }
-                _ => {
-                    if webhook_url.trim().is_empty() {
-                        log(iter, LogStreamKind::Stderr, "Notify Webhook omitido: falta webhookUrl.".to_string());
-                    } else if let Err(err) = validate_outbound_http_url(webhook_url.trim(), env_http_allow_private()).await {
-                        log(iter, LogStreamKind::Stderr, format!("Notify Webhook blocked by SSRF policy: {err}"));
-                    } else {
-                        match client
-                            .post(webhook_url.trim())
-                            .json(&serde_json::json!({
-                                "workflow": graph.name,
-                                "iteration": iter,
-                                "message": message
-                            }))
-                            .send()
-                            .await
-                        {
-                            Ok(r) if r.status().is_success() => {
-                                log(iter, LogStreamKind::System, "Notification sent to Webhook.".to_string());
-                            }
-                            Ok(r) => {
-                                log(iter, LogStreamKind::Stderr, format!("Webhook returned HTTP {}.", r.status()));
-                            }
-                            Err(e) => {
-                                log(iter, LogStreamKind::Stderr, format!("Error enviando al Webhook: {e}"));
-                            }
-                        }
-                    }
-                }
-            }
-            NodeStepOutcome::Continue("exec".to_string())
-        }
-
-        "database" => {
-            let iter = ctx.iteration;
-            let workspace = effective_workspace(graph, node_map, node, ctx);
-            let started = std::time::Instant::now();
-            let db_res: Result<crate::db::DbResult, String> = async {
-                let engine = crate::db::Engine::parse(&config_str(node, "engine", "sqlite"))?;
-                let query = config_str(node, "query", "");
-                if crate::db::query_has_template(&query) {
-                    return Err("The query does not accept {{variables}}: use parameters (?) and paramsTemplate.".into());
-                }
-                // Parse the parameter list first, then render each string on its own so
-                // a value can never change the JSON structure or reach the SQL text.
-                let raw_params = config_str(node, "paramsTemplate", "[]");
-                let parsed: Value = serde_json::from_str(raw_params.trim())
-                    .map_err(|e| format!("paramsTemplate is not a valid JSON array: {e}"))?;
-                let Value::Array(items) = parsed else {
-                    return Err("paramsTemplate debe ser un array JSON, p. ej. [\"{{agent_output}}\", 5]".into());
-                };
-                let params: Vec<Value> = items
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, v)| db_param(ctx, i, v))
-                    .collect::<Result<_, _>>()?;
-                let (path, url) = if engine == crate::db::Engine::Sqlite {
-                    let rel = Some(config_str(node, "path", ""))
-                        .map(|p| p.trim().to_string())
-                        .filter(|p| !p.is_empty())
-                        .unwrap_or_else(|| ".loors/db/loors.sqlite".to_string());
-                    (crate::tools::resolve_safe_path(&workspace, &rel)?, String::new())
-                } else {
-                    // Only ${ENV} is expanded: the URL (and its password) never goes through templates.
-                    (
-                        std::path::PathBuf::new(),
-                        expand_env_vars(&config_str(node, "connectionUrl", "")).trim().to_string(),
-                    )
-                };
-                let write = config_str(node, "mode", "read").eq_ignore_ascii_case("write");
-                crate::db::execute(crate::db::DbRequest {
-                    engine,
-                    url,
-                    path,
-                    write,
-                    create_if_missing: node
-                        .data
-                        .config
-                        .get("createIfMissing")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    schema_sql: config_str(node, "schemaSql", ""),
-                    query,
-                    params,
-                    max_rows: config_u64(node, "maxRows", 200) as usize,
-                    timeout: Duration::from_secs(config_u64(node, "timeoutSeconds", 30).clamp(1, 600)),
-                })
-                .await
-            }
-            .await;
-            match db_res {
-                Ok(result) => {
-                    ctx.last_db_row_count = result.rows.len();
-                    ctx.last_db_result = result.to_json();
-                    log(
-                        iter,
-                        LogStreamKind::System,
-                        format!(
-                            "Database ({}): {} fila(s){}{} en {} ms.",
-                            config_str(node, "engine", "sqlite"),
-                            result.rows.len(),
-                            result
-                                .affected_rows
-                                .map(|n| format!(", {n} afectada(s)"))
-                                .unwrap_or_default(),
-                            if result.truncated { " (truncado)" } else { "" },
-                            started.elapsed().as_millis()
-                        ),
-                    );
-                    NodeStepOutcome::Continue("ok".to_string())
-                }
-                Err(err) => {
-                    ctx.last_db_row_count = 0;
-                    ctx.last_db_result = serde_json::json!({ "error": err }).to_string();
-                    log(iter, LogStreamKind::Stderr, format!("Database: {err}"));
-                    NodeStepOutcome::Continue("error".to_string())
-                }
-            }
-        }
-
-        "http_request" => {
-            let method = config_str(node, "method", "GET").to_uppercase();
-            let raw_url = config_str(node, "url", "");
-            let url = expand_env_vars(&ctx.render_template(&raw_url));
-            let headers_raw = config_str(node, "headersJson", "{}");
-            let body_tpl = config_str(node, "bodyTemplate", "");
-            let iter = ctx.iteration;
-
-            if url.trim().is_empty() {
-                return NodeStepOutcome::Finish(
-                    RunOutcomeKind::Failed,
-                    "HTTP Connector sin URL configurada.".to_string(),
-                );
-            }
-
-            let force_block_private = std::env::var("LOORS_HTTP_BLOCK_PRIVATE")
-                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-            let node_allow_private = node
-                .data
-                .config
-                .get("allowPrivateNetwork")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let allow_private =
-                !force_block_private && (env_http_allow_private() || node_allow_private);
-
-            let initial_url = match validate_outbound_http_url(&url, allow_private).await {
-                Ok(u) => u,
-                Err(err) => {
-                    let msg = format!("Error HTTP (SSRF bloqueado): {err}");
-                    ctx.last_http_status = None;
-                    ctx.last_http_response = msg.clone();
-                    log(iter, LogStreamKind::Stderr, msg);
-                    return NodeStepOutcome::Continue("error".to_string());
-                }
-            };
-
-            log(
-                iter,
-                LogStreamKind::System,
-                format!("HTTP {method} {initial_url}"),
-            );
-
-            let client = reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .user_agent("loors-studio/0.1")
-                .timeout(Duration::from_secs(30))
-                .build();
-
-            let Ok(client) = client else {
-                return NodeStepOutcome::Finish(
-                    RunOutcomeKind::Failed,
-                    "No se pudo inicializar el cliente HTTP.".to_string(),
-                );
-            };
-
-            let req_method = reqwest::Method::from_bytes(method.as_bytes())
-                .unwrap_or(reqwest::Method::GET);
-            let expanded_headers = expand_env_vars(&ctx.render_template(&headers_raw));
-            let parsed_headers: Vec<(String, String)> =
-                if let Ok(serde_json::Value::Object(map)) =
-                    serde_json::from_str::<serde_json::Value>(&expanded_headers)
-                {
-                    map.into_iter()
-                        .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-            let rendered_body =
-                if !body_tpl.trim().is_empty() && method != "GET" && method != "HEAD" {
-                    Some(ctx.render_template(&body_tpl))
-                } else {
-                    None
-                };
-
-            // A connection supplies the Authorization header (OAuth token kept server-side).
-            let connection = opt_config_str(node, "connection").map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
-            let mut token_retried = false;
-            let mut current_url = initial_url;
-            let mut current_method = req_method;
-            let mut current_body = rendered_body;
-            let mut hops = 0usize;
-            const MAX_REDIRECT_HOPS: usize = 5;
-            const MAX_HTTP_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
-
-            let outcome = loop {
-                let mut req = client.request(current_method.clone(), current_url.clone());
-                for (k, v) in &parsed_headers {
-                    if (hops > 0 || connection.is_some()) && k.eq_ignore_ascii_case("authorization") {
-                        continue;
-                    }
-                    req = req.header(k.as_str(), v.as_str());
-                }
-                if let Some(id) = &connection {
-                    match crate::connections::authorization_for(id, &current_url).await {
-                        Ok(Some(value)) => {
-                            req = req.header("Authorization", value);
-                        }
-                        // After a redirect to another host the token stays home.
-                        Ok(None) if hops > 0 => {}
-                        Ok(None) => {
-                            break Err(format!("Connection '{id}' is not allowed to send its token to {}", current_url.host_str().unwrap_or("this host")));
-                        }
-                        Err(err) => break Err(err),
-                    }
-                }
-                if let Some(ref b) = current_body {
-                    req = req.header("Content-Type", "application/json").body(b.clone());
-                }
-                match req.send().await {
-                    Ok(mut resp) => {
-                        let status = resp.status().as_u16();
-                        if matches!(status, 301 | 302 | 303 | 307 | 308) {
-                            if hops >= MAX_REDIRECT_HOPS {
-                                break Err("Too many HTTP redirects".to_string());
-                            }
-                            let Some(loc) = resp
-                                .headers()
-                                .get(reqwest::header::LOCATION)
-                                .and_then(|v| v.to_str().ok())
-                            else {
-                                break Ok((status, false, String::new()));
-                            };
-                            let next_url = match current_url.join(loc) {
-                                Ok(u) => u,
-                                Err(_) => break Err("Invalid HTTP redirect target".to_string()),
-                            };
-                            if let Err(err) =
-                                validate_outbound_http_url(next_url.as_str(), allow_private).await
-                            {
-                                break Err(format!("Redirect blocked by SSRF policy: {err}"));
-                            }
-                            if status == 303
-                                || (matches!(status, 301 | 302)
-                                    && current_method == reqwest::Method::POST)
-                            {
-                                current_method = reqwest::Method::GET;
-                                current_body = None;
-                            }
-                            current_url = next_url;
-                            hops += 1;
-                            continue;
-                        }
-                        if status == 401 && !token_retried {
-                            if let Some(id) = &connection {
-                                // The provider rejected the token: get a fresh one and try once more.
-                                token_retried = true;
-                                crate::connections::invalidate(id).await;
-                                continue;
-                            }
-                        }
-                        let ok = resp.status().is_success();
-                        let mut bytes = Vec::new();
-                        let mut overflow = false;
-                        while let Ok(Some(chunk)) = resp.chunk().await {
-                            if bytes.len().saturating_add(chunk.len()) > MAX_HTTP_RESPONSE_BYTES {
-                                overflow = true;
-                                break;
-                            }
-                            bytes.extend_from_slice(&chunk);
-                        }
-                        if overflow {
-                            break Err("HTTP response exceeds 8 MiB limit".to_string());
-                        }
-                        let text = String::from_utf8_lossy(&bytes).to_string();
-                        break Ok((status, ok, text));
-                    }
-                    Err(err) => break Err(format!("Error HTTP: {err}")),
-                }
-            };
-
-            match outcome {
-                Ok((status, ok, text)) => {
-                    ctx.last_http_status = Some(status);
-                    ctx.last_http_response = text.clone();
-                    if ok && ctx.current_prompt.trim().is_empty() {
-                        ctx.current_prompt = text.clone();
-                    }
-                    log(
-                        iter,
-                        LogStreamKind::Stdout,
-                        format!("HTTP {status} ({} bytes): {}", text.len(), truncate(&text, 220)),
-                    );
-                    NodeStepOutcome::Continue(if ok { "ok" } else { "error" }.to_string())
-                }
-                Err(msg) => {
-                    ctx.last_http_status = None;
-                    ctx.last_http_response = msg.clone();
-                    log(iter, LogStreamKind::Stderr, msg);
-                    NodeStepOutcome::Continue("error".to_string())
-                }
-            }
-        }
+        "http_request" => integrations::http_request(node, ctx, &log).await,
 
         "custom" => {
             let runner = config_str(node, "runner", "shell");
@@ -3867,7 +3653,9 @@ async fn run_node_live(
                     if let Some(model_node) = connected_model {
                         let model_path = config_str(model_node, "modelPath", "");
                         let is_cloud = crate::inference::cloud::is_cloud_model(&model_path);
-                        if is_cloud || (installed_runtime.is_some() && Path::new(&model_path).exists()) {
+                        if is_cloud
+                            || (installed_runtime.is_some() && Path::new(&model_path).exists())
+                        {
                             let (port_res, model_profile) = if is_cloud {
                                 (Ok(None), crate::inference::ModelTuningProfile::default())
                             } else {
@@ -3879,22 +3667,42 @@ async fn run_node_live(
                                     if raw_ctx > 0 { Some(raw_ctx) } else { None },
                                     opt_config_str(model_node, "mmprojPath"),
                                 );
-                                (llama.lease_for_request(load_cfg, Some(cancel)).await.map(Some), prof)
+                                (
+                                    llama
+                                        .lease_for_request(load_cfg, Some(cancel))
+                                        .await
+                                        .map(Some),
+                                    prof,
+                                )
                             };
-                            let temperature = config_f32(model_node, "temperature", model_profile.temperature);
+                            let temperature =
+                                config_f32(model_node, "temperature", model_profile.temperature);
                             match port_res {
                                 Ok(port_opt) => {
-                                    let output_schema = match opt_config_str(node, "outputSchema").filter(|s| !s.trim().is_empty()) {
+                                    let output_schema = match opt_config_str(node, "outputSchema")
+                                        .filter(|s| !s.trim().is_empty())
+                                    {
                                         None => None,
-                                        Some(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
-                                            Ok(schema) => Some(schema),
-                                            Err(err) => {
-                                                log(iter, LogStreamKind::Stderr, format!("outputSchema is not valid JSON: {err}"));
-                                                return NodeStepOutcome::Continue("error".to_string());
+                                        Some(raw) => {
+                                            match serde_json::from_str::<serde_json::Value>(&raw) {
+                                                Ok(schema) => Some(schema),
+                                                Err(err) => {
+                                                    log(
+                                                        iter,
+                                                        LogStreamKind::Stderr,
+                                                        format!(
+                                                            "outputSchema is not valid JSON: {err}"
+                                                        ),
+                                                    );
+                                                    return NodeStepOutcome::Continue(
+                                                        "error".to_string(),
+                                                    );
+                                                }
                                             }
-                                        },
+                                        }
                                     };
-                                    let max_repairs = config_u64(node, "schemaRepairAttempts", 2).min(5) as usize;
+                                    let max_repairs =
+                                        config_u64(node, "schemaRepairAttempts", 2).min(5) as usize;
                                     let first_prompt = match &output_schema {
                                         Some(schema) => format!(
                                             "{rendered}\n\nAnswer with only a JSON value that satisfies this JSON Schema, with no text around it:\n{schema}"
@@ -3915,16 +3723,32 @@ async fn run_node_live(
                                             messages: conversation.clone(),
                                             tools: Vec::new(),
                                             temperature,
-                                            top_p: Some(config_f32(model_node, "topP", model_profile.top_p)),
+                                            top_p: Some(config_f32(
+                                                model_node,
+                                                "topP",
+                                                model_profile.top_p,
+                                            )),
                                             max_tokens: None,
                                             min_p: Some(model_profile.min_p),
                                             repeat_penalty: Some(model_profile.repeat_penalty),
                                             seed: Some(model_profile.seed),
-                                            reasoning_effort: opt_config_str(node, "reasoningEffort"),
+                                            reasoning_effort: opt_config_str(
+                                                node,
+                                                "reasoningEffort",
+                                            ),
                                         };
-                                        if let Err(outcome) = reserve_llm_call(ctx) { return outcome; }
+                                        if let Err(outcome) = reserve_llm_call(ctx) {
+                                            return outcome;
+                                        }
                                         let answer = if let Some(lease) = port_opt.as_ref() {
-                                            llama.chat_stream(lease.port, req, Some(cancel), |_, _| {}).await
+                                            llama
+                                                .chat_stream(
+                                                    lease.port,
+                                                    req,
+                                                    Some(cancel),
+                                                    |_, _| {},
+                                                )
+                                                .await
                                         } else {
                                             crate::inference::cloud::chat_stream_cloud(
                                                 &model_path,
@@ -3934,12 +3758,19 @@ async fn run_node_live(
                                             )
                                             .await
                                         };
-                                        let Some(schema) = output_schema.as_ref() else { break answer };
+                                        let Some(schema) = output_schema.as_ref() else {
+                                            break answer;
+                                        };
                                         let Ok(mut resp) = answer else { break answer };
-                                        let problems = match crate::schema_check::extract_json(&resp.content) {
-                                            None => vec!["the answer is not valid JSON".to_string()],
+                                        let problems = match crate::schema_check::extract_json(
+                                            &resp.content,
+                                        ) {
+                                            None => {
+                                                vec!["the answer is not valid JSON".to_string()]
+                                            }
                                             Some(value) => {
-                                                let problems = crate::schema_check::validate(schema, &value);
+                                                let problems =
+                                                    crate::schema_check::validate(schema, &value);
                                                 if problems.is_empty() {
                                                     resp.content = value.to_string();
                                                     break Ok(resp);
@@ -3983,7 +3814,8 @@ async fn run_node_live(
                                         Err(err) if err == "__CANCELLED__" => {
                                             return NodeStepOutcome::Finish(
                                                 RunOutcomeKind::Cancelled,
-                                                "Custom Prompt detenido por el usuario.".to_string(),
+                                                "Custom Prompt detenido por el usuario."
+                                                    .to_string(),
                                             );
                                         }
                                         Err(err) => {
@@ -4020,12 +3852,13 @@ async fn run_node_live(
                         ctx,
                         node,
                     ));
-                    let body = render_with_node_fields(
-                        &config_str(node, "httpBody", ""),
-                        ctx,
-                        node,
+                    let body =
+                        render_with_node_fields(&config_str(node, "httpBody", ""), ctx, node);
+                    log(
+                        iter,
+                        LogStreamKind::System,
+                        format!("Custom HTTP {method} {url}"),
                     );
-                    log(iter, LogStreamKind::System, format!("Custom HTTP {method} {url}"));
 
                     let Ok(client) = reqwest::Client::builder()
                         .user_agent("loors-studio/0.1")
@@ -4075,11 +3908,19 @@ async fn run_node_live(
                     let cmd_tpl = config_str(node, "commandTemplate", "");
                     let cmd_str = render_with_node_fields(&cmd_tpl, ctx, node);
                     if cmd_str.trim().is_empty() {
-                        log(iter, LogStreamKind::Stderr, "Custom node sin comando.".into());
+                        log(
+                            iter,
+                            LogStreamKind::Stderr,
+                            "Custom node sin comando.".into(),
+                        );
                         return NodeStepOutcome::Continue("error".to_string());
                     }
                     let node_ws = effective_workspace(graph, node_map, node, ctx);
-                    log(iter, LogStreamKind::System, format!("Custom CLI en '{node_ws}': $ {cmd_str}"));
+                    log(
+                        iter,
+                        LogStreamKind::System,
+                        format!("Custom CLI en '{node_ws}': $ {cmd_str}"),
+                    );
                     match run_shell_command(&cmd_str, &node_ws, 120, cancel, |s, line| {
                         log(iter, s, line);
                     })
@@ -4135,12 +3976,20 @@ async fn run_node_live(
                 let root = std::fs::canonicalize(&ctx.workspace)?;
                 let candidate = root.join(&wf_path).canonicalize()?;
                 if !candidate.starts_with(&root) || !candidate.is_file() {
-                    return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "Subworkflow outside workspace"));
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "Subworkflow outside workspace",
+                    ));
                 }
                 let mut raw = String::new();
-                std::fs::File::open(candidate)?.take(4 * 1024 * 1024 + 1).read_to_string(&mut raw)?;
+                std::fs::File::open(candidate)?
+                    .take(4 * 1024 * 1024 + 1)
+                    .read_to_string(&mut raw)?;
                 if raw.len() > 4 * 1024 * 1024 {
-                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Subworkflow exceeds size limit"));
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "Subworkflow exceeds size limit",
+                    ));
                 }
                 Ok(raw)
             })() {
@@ -4169,7 +4018,11 @@ async fn run_node_live(
 
             // Inject parent's rendered prompt and workspace into sub-harness task_input
             let injected_prompt = ctx.render_template(&input_tpl);
-            if let Some(sub_in) = sub_graph.nodes.iter_mut().find(|n| n.data.kind == "task_input") {
+            if let Some(sub_in) = sub_graph
+                .nodes
+                .iter_mut()
+                .find(|n| n.data.kind == "task_input")
+            {
                 sub_in.data.config.insert(
                     "prompt".to_string(),
                     serde_json::Value::String(injected_prompt),
@@ -4185,10 +4038,18 @@ async fn run_node_live(
             log(
                 iter,
                 LogStreamKind::System,
-                format!("Running sub-harness '{}' (level {})...", sub_graph.name, depth + 1),
+                format!(
+                    "Running sub-harness '{}' (level {})...",
+                    sub_graph.name,
+                    depth + 1
+                ),
             );
 
-            let sub_run_id = format!("{run_id}-sub{}-{}", depth + 1, crate::headless::generate_random_token());
+            let sub_run_id = format!(
+                "{run_id}-sub{}-{}",
+                depth + 1,
+                crate::headless::generate_random_token()
+            );
             let sub_emit = emit.clone();
             let sub_emitter: EventEmitter = Arc::new(move |ev| {
                 // Forward logs and human gates from sub-harness, keep parent run lifecycle clean
@@ -4214,9 +4075,16 @@ async fn run_node_live(
             .await;
 
             match sub_outcome {
-                RunOutcomeKind::Exhausted => NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, "Sub-harness exhausted.".into()),
+                RunOutcomeKind::Exhausted => NodeStepOutcome::Finish(
+                    RunOutcomeKind::Exhausted,
+                    "Sub-harness exhausted.".into(),
+                ),
                 RunOutcomeKind::Completed => {
-                    log(iter, LogStreamKind::System, "Sub-harness completed successfully.".into());
+                    log(
+                        iter,
+                        LogStreamKind::System,
+                        "Sub-harness completed successfully.".into(),
+                    );
                     NodeStepOutcome::Continue("ok".to_string())
                 }
                 RunOutcomeKind::Cancelled => NodeStepOutcome::Finish(
@@ -4237,7 +4105,11 @@ async fn run_node_live(
         "parallel_fanout" => {
             let iter = ctx.iteration;
             if depth >= 4 {
-                log(iter, LogStreamKind::Stderr, "Maximum parallelism depth reached.".into());
+                log(
+                    iter,
+                    LogStreamKind::Stderr,
+                    "Maximum parallelism depth reached.".into(),
+                );
                 return NodeStepOutcome::Continue("merged".to_string());
             }
 
@@ -4274,9 +4146,14 @@ async fn run_node_live(
                             .duration_since(UNIX_EPOCH)
                             .unwrap_or_default()
                             .as_millis();
-                        let wt = std::env::temp_dir().join(format!("loors-wt-{label}-{ts}-{}", crate::headless::generate_random_token()));
+                        let wt = std::env::temp_dir().join(format!(
+                            "loors-wt-{label}-{ts}-{}",
+                            crate::headless::generate_random_token()
+                        ));
                         let wt_str = wt.to_string_lossy().to_string();
-                        let out = run_git(&ws_orig, &["worktree", "add", "--detach", &wt_str, "HEAD"]).await;
+                        let out =
+                            run_git(&ws_orig, &["worktree", "add", "--detach", &wt_str, "HEAD"])
+                                .await;
                         if wt.exists() {
                             worktree_dir = Some(wt);
                             wt_str
@@ -4291,9 +4168,14 @@ async fn run_node_live(
                     let mut sub_graph = graph_clone;
                     // Replace task_input so execution starts from this branch target
                     sub_graph.nodes.retain(|n| n.data.kind != "task_input");
-                    let retained: HashSet<_> = sub_graph.nodes.iter().map(|node| node.id.as_str()).collect();
+                    let retained: HashSet<_> = sub_graph
+                        .nodes
+                        .iter()
+                        .map(|node| node.id.as_str())
+                        .collect();
                     sub_graph.edges.retain(|edge| {
-                        retained.contains(edge.source.as_str()) && retained.contains(edge.target.as_str())
+                        retained.contains(edge.source.as_str())
+                            && retained.contains(edge.target.as_str())
                     });
                     let synthetic_id = format!("__fanout_in_{label}");
                     sub_graph.nodes.push(GraphNode {
@@ -4318,13 +4200,27 @@ async fn run_node_live(
                     let branch_logs = Arc::new(Mutex::new(Vec::<String>::new()));
                     let logs_ref = branch_logs.clone();
                     let sub_emitter: EventEmitter = Arc::new(move |ev| {
-                        if let EngineEvent::NodeLog { ref node_title, ref text, .. } = ev {
+                        if let EngineEvent::NodeLog {
+                            ref node_title,
+                            ref text,
+                            ..
+                        } = ev
+                        {
                             if let Ok(mut buf) = logs_ref.lock() {
-                                if buf.len() >= 32 { buf.remove(0); }
-                                buf.push(format!("[{}] {}", truncate(node_title, 128), truncate(text, 2048)));
+                                if buf.len() >= 32 {
+                                    buf.remove(0);
+                                }
+                                buf.push(format!(
+                                    "[{}] {}",
+                                    truncate(node_title, 128),
+                                    truncate(text, 2048)
+                                ));
                             }
                         }
-                        if matches!(ev, EngineEvent::NodeLog { .. } | EngineEvent::HumanGateWaiting { .. }) {
+                        if matches!(
+                            ev,
+                            EngineEvent::NodeLog { .. } | EngineEvent::HumanGateWaiting { .. }
+                        ) {
                             emit_clone(ev);
                         }
                     });
@@ -4351,13 +4247,24 @@ async fn run_node_live(
 
                     if let Some(ref wt) = worktree_dir {
                         let wt_str = wt.to_string_lossy().to_string();
-                        let _ = run_git(&ws_orig, &["worktree", "remove", "--force", &wt_str]).await;
+                        let _ =
+                            run_git(&ws_orig, &["worktree", "remove", "--force", &wt_str]).await;
                         let _ = std::fs::remove_dir_all(wt);
                     }
 
                     let summary_logs = branch_logs
                         .lock()
-                        .map(|b| b.iter().rev().take(8).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"))
+                        .map(|b| {
+                            b.iter()
+                                .rev()
+                                .take(8)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .into_iter()
+                                .rev()
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        })
                         .unwrap_or_default();
 
                     let report = format!(
@@ -4380,8 +4287,14 @@ async fn run_node_live(
 
             let ((outcome_a, res_a), (outcome_b, res_b)) =
                 tokio::join!(run_branch("A", branch_a), run_branch("B", branch_b));
-            if [outcome_a, outcome_b].into_iter().any(|outcome| matches!(outcome, Some(RunOutcomeKind::Exhausted))) {
-                return NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, format!("{res_a}\n\n{res_b}"));
+            if [outcome_a, outcome_b]
+                .into_iter()
+                .any(|outcome| matches!(outcome, Some(RunOutcomeKind::Exhausted)))
+            {
+                return NodeStepOutcome::Finish(
+                    RunOutcomeKind::Exhausted,
+                    format!("{res_a}\n\n{res_b}"),
+                );
             }
             let merged_report = format!("{res_a}\n\n{res_b}");
             ctx.last_custom_output = merged_report.clone();
@@ -4440,7 +4353,10 @@ async fn run_node_live(
                 if find_next_node(&graph.edges, &node.id, "error").is_some() {
                     return NodeStepOutcome::Continue("error".to_string());
                 }
-                return NodeStepOutcome::Finish(RunOutcomeKind::Failed, ctx.last_swarm_output.clone());
+                return NodeStepOutcome::Finish(
+                    RunOutcomeKind::Failed,
+                    ctx.last_swarm_output.clone(),
+                );
             }
 
             let defaults = if let Some(m) = connected_model {
@@ -4544,10 +4460,15 @@ async fn run_node_live(
                     } else if find_next_node(&graph.edges, &node.id, "error").is_some() {
                         NodeStepOutcome::Continue("error".to_string())
                     } else {
-                        NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, ctx.last_swarm_output.clone())
+                        NodeStepOutcome::Finish(
+                            RunOutcomeKind::Exhausted,
+                            ctx.last_swarm_output.clone(),
+                        )
                     }
                 }
-                Err(err) if err == LLM_BUDGET_EXHAUSTED => NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, err),
+                Err(err) if err == LLM_BUDGET_EXHAUSTED => {
+                    NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, err)
+                }
                 Err(err) if err == "__CANCELLED__" => NodeStepOutcome::Finish(
                     RunOutcomeKind::Cancelled,
                     "Run stopped immediately by the user.".to_string(),
@@ -4566,113 +4487,33 @@ async fn run_node_live(
 
         "for_each" => {
             let iter = ctx.iteration;
-            if !ctx.for_each_queues.contains_key(&node.id) {
-                let raw_src = config_str(node, "itemsSource", "{{agent_output}}");
-                let rendered = ctx.render_template(&raw_src);
-                let split_mode = config_str(node, "splitMode", "auto");
-                let max_items = config_u64(node, "maxItems", 0) as usize;
-                let mut items = parse_for_each_items(&rendered, &split_mode);
-                if max_items > 0 && items.len() > max_items {
-                    items.truncate(max_items);
+            match super::control_flow_nodes::advance_for_each(node, ctx) {
+                super::control_flow_nodes::ForEachProgress::Item {
+                    index,
+                    total,
+                    value,
+                } => {
+                    log(
+                        iter,
+                        LogStreamKind::System,
+                        format!("For Each [{index}/{total}]: {}", truncate(&value, 160)),
+                    );
+                    NodeStepOutcome::Continue("each".to_string())
                 }
-                ctx.for_each_queues.insert(node.id.clone(), items);
-                ctx.for_each_index.insert(node.id.clone(), 0);
-            }
-
-            let idx = *ctx.for_each_index.get(&node.id).unwrap_or(&0);
-            let total = ctx
-                .for_each_queues
-                .get(&node.id)
-                .map(|q| q.len())
-                .unwrap_or(0);
-
-            if idx < total {
-                let item = ctx.for_each_queues[&node.id][idx].clone();
-                ctx.for_each_index.insert(node.id.clone(), idx + 1);
-                ctx.current_item = item.clone();
-                ctx.current_item_index = idx + 1;
-                ctx.current_item_total = total;
-                ctx.current_prompt = item.clone();
-                log(
-                    iter,
-                    LogStreamKind::System,
-                    format!("For Each [{}/{total}]: {}", idx + 1, truncate(&item, 160)),
-                );
-                NodeStepOutcome::Continue("each".to_string())
-            } else {
-                ctx.for_each_queues.remove(&node.id);
-                ctx.for_each_index.remove(&node.id);
-                log(
-                    iter,
-                    LogStreamKind::System,
-                    format!("For Each completed ({total} items)."),
-                );
-                NodeStepOutcome::Continue("done".to_string())
+                super::control_flow_nodes::ForEachProgress::Done { total } => {
+                    log(
+                        iter,
+                        LogStreamKind::System,
+                        format!("For Each completed ({total} items)."),
+                    );
+                    NodeStepOutcome::Continue("done".to_string())
+                }
             }
         }
 
         "create_excel" | "create_csv" | "create_word" | "create_pdf" | "read_document" => {
             let workspace = effective_workspace(graph, node_map, node, ctx);
-            let path_template = config_str(node, "path", "").replace("{{run_id}}", run_id);
-            let path = ctx.render_template(&path_template);
-            let kind = node.data.kind.as_str();
-            let result = async {
-                if kind == "read_document" {
-                    let supported = Path::new(&path).extension().is_some_and(|ext| {
-                        [
-                            "docx", "odt", "xlsx", "pptx", "epub", "pdf", "csv", "txt", "md",
-                            "png", "jpg", "jpeg", "webp", "bmp", "tiff", "tif",
-                        ]
-                        .iter()
-                        .any(|format| ext.eq_ignore_ascii_case(format))
-                    });
-                    if !supported {
-                        return Err("Formato no soportado en Leer Documento (usa .pdf, .docx, .odt, .xlsx, .pptx, .epub, .csv, .txt, .md o imagen).".into());
-                    }
-                    // Page images for a vision model: the output is a JSON list of image paths, which
-                    // a For Each node can walk, passing `{{item}}` as the next node's image.
-                    if node.data.config.get("renderPages").and_then(Value::as_bool) == Some(true) {
-                        let out_dir = ctx.render_template(&config_str(node, "pagesDir", ".loors/pages/{{run_id}}").replace("{{run_id}}", run_id));
-                        let pages = crate::tools::pdf_pages::render_pdf_pages(
-                            &workspace, &path, out_dir.trim(), config_u64(node, "dpi", 150) as u32,
-                            config_u64(node, "startPage", 0) as usize, config_u64(node, "endPage", 0) as usize,
-                        ).await?;
-                        return Ok(serde_json::json!(pages).to_string());
-                    }
-                    let input = crate::tools::resolve_safe_path(&workspace, &path)?;
-                    let full_text = crate::tools::docs::read_document_or_text(&input).await?;
-                    let sp = config_u64(node, "startPage", 0);
-                    let ep = config_u64(node, "endPage", 0);
-                    return Ok(crate::tools::docs::slice_document_pages(
-                        &full_text,
-                        (sp > 0).then_some(sp as usize),
-                        (ep > 0).then_some(ep as usize),
-                    ));
-                }
-                let source = ctx.render_template(&config_str(node, "sourceTemplate", "{{agent_output}}"));
-                // With a template, the document is the designer's own file with the values filled in.
-                let template = ctx.render_template(&config_str(node, "templatePath", "").replace("{{run_id}}", run_id));
-                if matches!(kind, "create_word" | "create_excel") && !template.trim().is_empty() {
-                    let data = parse_json_output(&source, "object")?;
-                    let allow_missing = node.data.config.get("allowMissing").and_then(Value::as_bool) == Some(true);
-                    return crate::tools::templates::fill_template(&workspace, template.trim(), &path, data, allow_missing).await;
-                }
-                if matches!(kind, "create_excel" | "create_csv") {
-                    let rows = parse_json_output(&source, "array")?;
-                    let columns: Vec<&str> = node.data.config.get("columnKeys")
-                        .and_then(Value::as_str).unwrap_or_default()
-                        .lines().map(str::trim).filter(|column| !column.is_empty()).collect();
-                    use crate::tools::spreadsheet::{create_table, TableFormat};
-                    let format = if kind == "create_csv" { TableFormat::Csv } else { TableFormat::Excel };
-                    create_table(
-                        &workspace, &path, rows, Some(serde_json::json!(columns)), format,
-                    ).await
-                } else {
-                    let content = parse_json_output(&source, "object")?;
-                    let format = if kind == "create_word" { "docx" } else { "pdf" };
-                    crate::tools::report::create_report(&workspace, &path, format, content).await
-                }
-            }.await;
+            let result = super::document_nodes::execute(node, &workspace, run_id, ctx).await;
             match result {
                 Ok(output) => {
                     ctx.node_outputs.insert(node.id.clone(), output.clone());
@@ -4688,8 +4529,10 @@ async fn run_node_live(
 
         "compare_documents" => {
             let workspace = effective_workspace(graph, node_map, node, ctx);
-            let path_a = ctx.render_template(&config_str(node, "pathA", "").replace("{{run_id}}", run_id));
-            let path_b = ctx.render_template(&config_str(node, "pathB", "").replace("{{run_id}}", run_id));
+            let path_a =
+                ctx.render_template(&config_str(node, "pathA", "").replace("{{run_id}}", run_id));
+            let path_b =
+                ctx.render_template(&config_str(node, "pathB", "").replace("{{run_id}}", run_id));
             let context_lines = config_u64(node, "contextLines", 3) as usize;
             let iter = ctx.iteration;
             match crate::tools::docs::compare_documents_in_workspace(
@@ -4762,24 +4605,35 @@ async fn run_node_live(
             // Deterministic checks on the values (tax ids, IBANs, totals...) run after the shape check.
             let rules = match super::data_rules::parse_rules(&config_str(node, "rules", "")) {
                 Ok(rules) => rules,
-                Err(err) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, format!("Invalid validation rules: {err}")),
+                Err(err) => {
+                    return NodeStepOutcome::Finish(
+                        RunOutcomeKind::Failed,
+                        format!("Invalid validation rules: {err}"),
+                    )
+                }
             };
-            let checked = validate_json_output(&rendered, &expect_type, &required_keys).and_then(|clean| {
-                if rules.is_empty() {
-                    return Ok(clean);
-                }
-                let data: serde_json::Value = serde_json::from_str(&clean).unwrap_or(serde_json::Value::Null);
-                let failures = super::data_rules::evaluate(&data, &rules);
-                if failures.is_empty() {
-                    Ok(clean)
-                } else {
-                    // The data stays available ({{custom_output}}) so a reviewer can see and fix it.
-                    ctx.last_custom_output = clean.clone();
-                    ctx.node_outputs.insert(node.id.clone(), clean);
-                    Err(format!("{} check(s) failed:
-{}", failures.len(), super::data_rules::describe(&failures)))
-                }
-            });
+            let checked =
+                validate_json_output(&rendered, &expect_type, &required_keys).and_then(|clean| {
+                    if rules.is_empty() {
+                        return Ok(clean);
+                    }
+                    let data: serde_json::Value =
+                        serde_json::from_str(&clean).unwrap_or(serde_json::Value::Null);
+                    let failures = super::data_rules::evaluate(&data, &rules);
+                    if failures.is_empty() {
+                        Ok(clean)
+                    } else {
+                        // The data stays available ({{custom_output}}) so a reviewer can see and fix it.
+                        ctx.last_custom_output = clean.clone();
+                        ctx.node_outputs.insert(node.id.clone(), clean);
+                        Err(format!(
+                            "{} check(s) failed:
+{}",
+                            failures.len(),
+                            super::data_rules::describe(&failures)
+                        ))
+                    }
+                });
             match checked {
                 Ok(clean_json) => {
                     ctx.last_custom_output = clean_json.clone();
@@ -4794,7 +4648,11 @@ async fn run_node_live(
                 Err(err_msg) => {
                     ctx.last_stderr = err_msg.clone();
                     ctx.last_judge_reason = err_msg.clone();
-                    log(iter, LogStreamKind::Stderr, format!("JSON invalid: {err_msg}"));
+                    log(
+                        iter,
+                        LogStreamKind::Stderr,
+                        format!("JSON invalid: {err_msg}"),
+                    );
                     if find_next_node(&graph.edges, &node.id, "invalid").is_some() {
                         NodeStepOutcome::Continue("invalid".to_string())
                     } else {
@@ -4845,25 +4703,38 @@ where
     if cancel.load(Ordering::SeqCst) {
         return Err(ShellRunError::Cancelled);
     }
-    let workspace_path = if workspace.trim().is_empty() { "." } else { workspace };
-    let root = Path::new(workspace_path).canonicalize()
+    let workspace_path = if workspace.trim().is_empty() {
+        "."
+    } else {
+        workspace
+    };
+    let root = Path::new(workspace_path)
+        .canonicalize()
         .map_err(|_| ShellRunError::Failed("Invalid workflow workspace".into()))?;
     if !root.is_dir() {
-        return Err(ShellRunError::Failed("Workflow workspace is not a directory".into()));
+        return Err(ShellRunError::Failed(
+            "Workflow workspace is not a directory".into(),
+        ));
     }
     if crate::tools::commands::isolated_tools_required() {
-        let configured = std::env::var_os("LOORS_ISOLATED_WORKSPACE")
-            .ok_or_else(|| ShellRunError::Failed("LOORS_ISOLATED_WORKSPACE is required for isolated workflow shell nodes".into()))?;
+        let configured = std::env::var_os("LOORS_ISOLATED_WORKSPACE").ok_or_else(|| {
+            ShellRunError::Failed(
+                "LOORS_ISOLATED_WORKSPACE is required for isolated workflow shell nodes".into(),
+            )
+        })?;
         let configured = std::path::PathBuf::from(configured);
         if !configured.is_absolute() {
-            return Err(ShellRunError::Failed("LOORS_ISOLATED_WORKSPACE must be absolute".into()));
+            return Err(ShellRunError::Failed(
+                "LOORS_ISOLATED_WORKSPACE must be absolute".into(),
+            ));
         }
-        let allowed = configured.canonicalize()
+        let allowed = configured
+            .canonicalize()
             .map_err(|_| ShellRunError::Failed("Invalid operator-authorized workspace".into()))?;
         isolated_workflow_workspace(&root, &allowed).map_err(ShellRunError::Failed)?;
     }
-    let mut cmd = crate::tools::commands::shell_command(&root, command_str)
-        .map_err(ShellRunError::Failed)?;
+    let mut cmd =
+        crate::tools::commands::shell_command(&root, command_str).map_err(ShellRunError::Failed)?;
     let output = crate::tools::commands::bounded_output(&mut cmd, timeout_sec.clamp(1, 900));
     tokio::pin!(output);
     let result = loop {
@@ -4875,14 +4746,18 @@ where
                 }
             }
         }
-    }.map_err(|e| ShellRunError::Failed(format!("Workflow command failed: {e}")))?;
+    }
+    .map_err(|e| ShellRunError::Failed(format!("Workflow command failed: {e}")))?;
     if cancel.load(Ordering::SeqCst) {
         return Err(ShellRunError::Cancelled);
     }
     let stdout = String::from_utf8_lossy(&result.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
     // Keep event output bounded as well as the captured process output.
-    for (stream, text) in [(LogStreamKind::Stdout, &stdout), (LogStreamKind::Stderr, &stderr)] {
+    for (stream, text) in [
+        (LogStreamKind::Stdout, &stdout),
+        (LogStreamKind::Stderr, &stderr),
+    ] {
         for line in text.lines().take(256) {
             on_line(stream.clone(), truncate(line, 2048));
         }
@@ -4891,51 +4766,6 @@ where
         }
     }
     Ok((result.status.code().unwrap_or(-1), stdout, stderr))
-}
-
-pub fn evaluate_condition(expr: &str, ctx: &ExecutionContext) -> bool {
-    let trimmed = expr.trim();
-    let code = ctx.last_exit_code.unwrap_or(-1);
-
-    if let Some(rhs) = trimmed.strip_prefix("exit_code ==") {
-        if let Ok(expected) = rhs.trim().parse::<i32>() {
-            return code == expected;
-        }
-    }
-    if let Some(rhs) = trimmed.strip_prefix("exit_code !=") {
-        if let Ok(expected) = rhs.trim().parse::<i32>() {
-            return code != expected;
-        }
-    }
-    if let Some(rhs) = trimmed.strip_prefix("iteration <=") {
-        if let Ok(expected) = rhs.trim().parse::<u32>() {
-            return ctx.iteration <= expected;
-        }
-    }
-    if let Some(rhs) = trimmed.strip_prefix("iteration <") {
-        if let Ok(expected) = rhs.trim().parse::<u32>() {
-            return ctx.iteration < expected;
-        }
-    }
-    if let Some(rhs) = trimmed.strip_prefix("iteration >=") {
-        if let Ok(expected) = rhs.trim().parse::<u32>() {
-            return ctx.iteration >= expected;
-        }
-    }
-    if let Some(rhs) = trimmed.strip_prefix("stdout contains") {
-        let needle = rhs.trim().trim_matches('"').trim_matches('\'');
-        return ctx.last_stdout.contains(needle);
-    }
-    if let Some(rhs) = trimmed.strip_prefix("stderr contains") {
-        let needle = rhs.trim().trim_matches('"').trim_matches('\'');
-        return ctx.last_stderr.contains(needle);
-    }
-    if let Some(rhs) = trimmed.strip_prefix("agent_output contains") {
-        let needle = rhs.trim().trim_matches('"').trim_matches('\'');
-        return ctx.last_agent_output.contains(needle);
-    }
-
-    code == 0
 }
 
 pub(crate) fn env_http_allow_private_pub() -> bool {
@@ -4985,8 +4815,8 @@ pub(crate) async fn validate_outbound_http_url(
     raw_url: &str,
     allow_private: bool,
 ) -> Result<reqwest::Url, String> {
-    let url = reqwest::Url::parse(raw_url.trim())
-        .map_err(|_| "Invalid outbound HTTP URL".to_string())?;
+    let url =
+        reqwest::Url::parse(raw_url.trim()).map_err(|_| "Invalid outbound HTTP URL".to_string())?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err(format!("Unsupported URL scheme '{}'", url.scheme()));
     }
@@ -5078,7 +4908,10 @@ fn isolated_workflow_node_policy(node: &GraphNode) -> Result<(), String> {
         return Ok(());
     }
     if !isolated_workflow_node_allowed(&node.data.kind) {
-        return Err(format!("Workflow node '{}' disabled by isolated tools policy", node.data.kind));
+        return Err(format!(
+            "Workflow node '{}' disabled by isolated tools policy",
+            node.data.kind
+        ));
     }
     if node.data.kind == "shell" && !config_str(node, "dockerImage", "").trim().is_empty() {
         return Err("Docker shell nodes are disabled by isolated tools policy".into());
@@ -5087,13 +4920,19 @@ fn isolated_workflow_node_policy(node: &GraphNode) -> Result<(), String> {
 }
 
 fn isolated_workflow_workspace(root: &Path, allowed: &Path) -> Result<(), String> {
-    if !allowed.is_absolute() || allowed.parent().is_none() || !allowed.is_dir()
-        || dirs::home_dir().and_then(|p| p.canonicalize().ok())
-            .is_some_and(|home| home.starts_with(allowed)) {
+    if !allowed.is_absolute()
+        || allowed.parent().is_none()
+        || !allowed.is_dir()
+        || dirs::home_dir()
+            .and_then(|p| p.canonicalize().ok())
+            .is_some_and(|home| home.starts_with(allowed))
+    {
         return Err("LOORS_ISOLATED_WORKSPACE must identify a specific project directory".into());
     }
     if !root.starts_with(allowed) {
-        return Err("Workflow workspace is outside the operator-authorized project directory".into());
+        return Err(
+            "Workflow workspace is outside the operator-authorized project directory".into(),
+        );
     }
     Ok(())
 }
@@ -5101,12 +4940,36 @@ fn isolated_workflow_workspace(root: &Path, allowed: &Path) -> Result<(), String
 #[cfg(test)]
 #[test]
 fn isolated_workflow_policy_rejects_unreviewed_nodes_and_workspace_escape() {
-    for kind in ["custom", "http_request", "database", "email", "git_checkpoint", "human_gate",
-        "notify", "parallel_fanout", "subgraph", "swarm", "memory_file",
-        "mcp_server", "skill", "knowledge_rag", "unknown"] {
-        assert!(!isolated_workflow_node_allowed(kind), "should reject {kind}");
+    for kind in [
+        "custom",
+        "http_request",
+        "database",
+        "email",
+        "git_checkpoint",
+        "human_gate",
+        "notify",
+        "parallel_fanout",
+        "subgraph",
+        "swarm",
+        "memory_file",
+        "mcp_server",
+        "skill",
+        "knowledge_rag",
+        "unknown",
+    ] {
+        assert!(
+            !isolated_workflow_node_allowed(kind),
+            "should reject {kind}"
+        );
     }
-    for kind in ["shell", "data_transform", "local_model", "agent", "llm_judge", "llm_dispatcher"] {
+    for kind in [
+        "shell",
+        "data_transform",
+        "local_model",
+        "agent",
+        "llm_judge",
+        "llm_dispatcher",
+    ] {
         assert!(isolated_workflow_node_allowed(kind), "should allow {kind}");
     }
     assert!(isolated_agent_tool_allowed("read_file"));
@@ -5147,13 +5010,31 @@ async fn ssrf_guard_blocks_private_loopback_imds_and_bad_schemes() {
             "expected SSRF guard to block {blocked}"
         );
     }
-    assert!(validate_outbound_http_url("http://127.0.0.1:8080/ok", true).await.is_ok());
-    assert!(validate_outbound_http_url("https://93.184.216.34/", false).await.is_ok());
+    assert!(validate_outbound_http_url("http://127.0.0.1:8080/ok", true)
+        .await
+        .is_ok());
+    assert!(validate_outbound_http_url("https://93.184.216.34/", false)
+        .await
+        .is_ok());
 }
 
 pub(crate) fn validate_workflow_graph(graph: &WorkflowGraph) -> Result<(), String> {
-    let nodes: HashMap<String, &GraphNode> = graph.nodes.iter().map(|n| (n.id.clone(), n)).collect();
+    let nodes: HashMap<String, &GraphNode> =
+        graph.nodes.iter().map(|n| (n.id.clone(), n)).collect();
     validate_graph_connections(graph, &nodes)
+}
+
+fn contract_port_exists(kind: &str, direction: &str, port: &str, node: &GraphNode) -> bool {
+    if workflow_contract::static_port_exists(kind, direction, port) {
+        return true;
+    }
+    if direction == "outputs" && workflow_contract::has_dynamic_dispatcher_outputs(kind) {
+        return port == "fallback"
+            || parse_dispatcher_routes(node.data.config.get("routes"))
+                .iter()
+                .any(|route| route.id == port);
+    }
+    false
 }
 
 fn validate_graph_connections(
@@ -5165,8 +5046,11 @@ fn validate_graph_connections(
     }
     let mut config_bytes = 0usize;
     for node in &graph.nodes {
-        if !known_workflow_node_kind(&node.data.kind) {
-            return Err(format!("Workflow node '{}' has unknown type '{}'.", node.data.title, node.data.kind));
+        if !workflow_contract::known_node(&node.data.kind) {
+            return Err(format!(
+                "Workflow node '{}' has unknown type '{}'.",
+                node.data.title, node.data.kind
+            ));
         }
         isolated_workflow_node_policy(node)?;
         if node.data.kind == "database"
@@ -5180,7 +5064,8 @@ fn validate_graph_connections(
         if node.id.is_empty() || node.id.len() > 256 || node.id.chars().any(char::is_control) {
             return Err("Invalid workflow node identifier".into());
         }
-        let bytes = serde_json::to_vec(&node.data.config).map_err(|_| "Invalid workflow configuration")?;
+        let bytes =
+            serde_json::to_vec(&node.data.config).map_err(|_| "Invalid workflow configuration")?;
         config_bytes = config_bytes.saturating_add(bytes.len());
         if config_bytes > 4 * 1024 * 1024 {
             return Err("Workflow configuration exceeds size limit".into());
@@ -5190,31 +5075,47 @@ fn validate_graph_connections(
         return Err("El grafo contiene IDs de nodo duplicados.".into());
     }
     let mut flow_outputs = HashSet::new();
+    let mut edge_ids = HashSet::new();
     for edge in &graph.edges {
         if !nodes.contains_key(&edge.source) || !nodes.contains_key(&edge.target) {
-            return Err(format!("Invalid connection: {} → {}", edge.source, edge.target));
+            return Err(format!(
+                "Invalid connection: {} → {}",
+                edge.source, edge.target
+            ));
         }
+        if edge.id.is_empty() || !edge_ids.insert(edge.id.as_str()) {
+            return Err(format!(
+                "Invalid or duplicate connection identifier '{}'.",
+                edge.id
+            ));
+        }
+        let source_node = nodes[&edge.source];
+        let target_node = nodes[&edge.target];
         let source = edge.source_handle.as_deref().unwrap_or("exec");
         let target = edge.target_handle.as_deref().unwrap_or("exec");
+        if !contract_port_exists(&source_node.data.kind, "outputs", source, source_node) {
+            return Err(format!(
+                "Connection uses unknown output port '{source}' on node '{}'.",
+                source_node.data.title
+            ));
+        }
+        if !contract_port_exists(&target_node.data.kind, "inputs", target, target_node) {
+            return Err(format!(
+                "Connection uses unknown input port '{target}' on node '{}'.",
+                target_node.data.title
+            ));
+        }
         if (source.ends_with("_ref") || target.ends_with("_ref")) && source != target {
             return Err(format!("Puertos incompatibles: {source} → {target}"));
         }
         if !source.ends_with("_ref") && !flow_outputs.insert((edge.source.as_str(), source)) {
-            return Err(format!("El puerto '{source}' de '{}' tiene varias salidas.", edge.source));
+            return Err(format!(
+                "El puerto '{source}' de '{}' tiene varias salidas.",
+                edge.source
+            ));
         }
     }
     Ok(())
-}
-
-fn known_workflow_node_kind(kind: &str) -> bool {
-    matches!(kind,
-        "task_input" | "trigger" | "workspace" | "local_model" | "skill" | "mcp_server"
-        | "agent" | "shell" | "condition" | "loop_guard" | "for_each" | "json_validator"
-        | "data_transform" | "create_excel" | "create_csv" | "create_word" | "create_pdf"
-        | "read_document" | "compare_documents" | "git_checkpoint" | "context_compactor"
-        | "human_gate" | "memory_file" | "knowledge_rag" | "llm_judge" | "llm_dispatcher"
-        | "email" | "http_request" | "database" | "parallel_fanout" | "swarm"
-        | "subgraph" | "custom" | "notify" | "output")
 }
 
 fn find_next_node(edges: &[GraphEdge], source_id: &str, source_handle: &str) -> Option<String> {
@@ -5235,9 +5136,10 @@ fn find_connected_model_node<'a>(
     node_map: &HashMap<String, &'a GraphNode>,
     agent_id: &str,
 ) -> Option<&'a GraphNode> {
-    let edge = graph.edges.iter().find(|e| {
-        e.target == agent_id && e.target_handle.as_deref() == Some("model_ref")
-    })?;
+    let edge = graph
+        .edges
+        .iter()
+        .find(|e| e.target == agent_id && e.target_handle.as_deref() == Some("model_ref"))?;
     node_map.get(&edge.source).copied()
 }
 
@@ -5259,13 +5161,10 @@ fn mcp_config_from_node(node: &GraphNode) -> McpServerConfig {
     let name = config_str(node, "serverName", &node.data.title);
     let command = config_str(node, "command", "");
     let args_raw = config_str(node, "args", "");
-    let args: Vec<String> = args_raw
-        .split_whitespace()
-        .map(|s| s.to_string())
-        .collect();
+    let args: Vec<String> = args_raw.split_whitespace().map(|s| s.to_string()).collect();
     let env_raw = config_str(node, "envJson", "{}");
-    let env: HashMap<String, String> = serde_json::from_str::<HashMap<String, String>>(&env_raw)
-        .unwrap_or_default();
+    let env: HashMap<String, String> =
+        serde_json::from_str::<HashMap<String, String>>(&env_raw).unwrap_or_default();
     let allowed_raw = config_str(node, "allowedTools", "");
     let allowed_tools: Vec<String> = allowed_raw
         .split(',')
@@ -5281,8 +5180,18 @@ fn mcp_config_from_node(node: &GraphNode) -> McpServerConfig {
         allowed_tools,
         url: config_str(node, "url", "").trim().to_string(),
         connection: config_str(node, "connection", "").trim().to_string(),
-        headers: serde_json::from_str::<HashMap<String, String>>(&config_str(node, "headersJson", "{}")).unwrap_or_default(),
-        allow_private_network: node.data.config.get("allowPrivateNetwork").and_then(Value::as_bool).unwrap_or(false),
+        headers: serde_json::from_str::<HashMap<String, String>>(&config_str(
+            node,
+            "headersJson",
+            "{}",
+        ))
+        .unwrap_or_default(),
+        allow_private_network: node
+            .data
+            .config
+            .get("allowPrivateNetwork")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     }
 }
 
@@ -5361,7 +5270,11 @@ fn config_str_list(node: &GraphNode, key: &str) -> Vec<String> {
 
 pub async fn capture_git_diff(workspace: &str) -> String {
     // Outside a repository git prints its usage text; that is noise, not a diff.
-    if run_git(workspace, &["rev-parse", "--is-inside-work-tree"]).await.trim() != "true" {
+    if run_git(workspace, &["rev-parse", "--is-inside-work-tree"])
+        .await
+        .trim()
+        != "true"
+    {
         return String::new();
     }
     let diff = run_git(workspace, &["diff", "--no-color"]).await;
@@ -5412,7 +5325,10 @@ fn resolve_workspace_file(workspace: &str, rel: &str) -> Result<std::path::PathB
 }
 
 fn judge_unavailable(reason: &str) -> NodeStepOutcome {
-    NodeStepOutcome::Finish(RunOutcomeKind::Failed, format!("Evaluation unavailable: {reason}."))
+    NodeStepOutcome::Finish(
+        RunOutcomeKind::Failed,
+        format!("Evaluation unavailable: {reason}."),
+    )
 }
 
 struct DispatcherRoute {
@@ -5443,7 +5359,9 @@ fn parse_dispatcher_routes(raw: Option<&Value>) -> Vec<DispatcherRoute> {
     let mut out = Vec::new();
     if let Some(Value::Array(arr)) = raw {
         for (idx, item) in arr.iter().enumerate() {
-            let Some(obj) = item.as_object() else { continue };
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
             let raw_id = obj.get("id").and_then(Value::as_str).unwrap_or("");
             let id = sanitize_route_id(raw_id, &format!("route_{}", idx + 1));
             let label = obj
@@ -5460,14 +5378,30 @@ fn parse_dispatcher_routes(raw: Option<&Value>) -> Vec<DispatcherRoute> {
                 .unwrap_or("")
                 .to_string();
             if !out.iter().any(|r: &DispatcherRoute| r.id == id) {
-                out.push(DispatcherRoute { id, label, description });
+                out.push(DispatcherRoute {
+                    id,
+                    label,
+                    description,
+                });
             }
         }
     }
     if out.is_empty() {
-        out.push(DispatcherRoute { id: "route_a".into(), label: "Route A".into(), description: "First option".into() });
-        out.push(DispatcherRoute { id: "route_b".into(), label: "Route B".into(), description: "Second option".into() });
-        out.push(DispatcherRoute { id: "route_c".into(), label: "Route C".into(), description: "Third option".into() });
+        out.push(DispatcherRoute {
+            id: "route_a".into(),
+            label: "Route A".into(),
+            description: "First option".into(),
+        });
+        out.push(DispatcherRoute {
+            id: "route_b".into(),
+            label: "Route B".into(),
+            description: "Second option".into(),
+        });
+        out.push(DispatcherRoute {
+            id: "route_c".into(),
+            label: "Route C".into(),
+            description: "Third option".into(),
+        });
     }
     out
 }
@@ -5503,12 +5437,19 @@ fn parse_dispatcher_verdict(raw: &str, routes: &[DispatcherRoute]) -> Option<(St
 
 fn email_port(node: &GraphNode, key: &str, default: u16) -> Result<u16, String> {
     let port = config_u64(node, key, u64::from(default));
-    u16::try_from(port).ok().filter(|p| *p > 0).ok_or_else(|| format!("{key}: puerto fuera de rango"))
+    u16::try_from(port)
+        .ok()
+        .filter(|p| *p > 0)
+        .ok_or_else(|| format!("{key}: puerto fuera de rango"))
 }
 
 /// Email channel of a Human Gate: needs recipients plus SMTP (send) and IMAP (read replies).
 fn gate_email_config(node: &GraphNode) -> Option<super::gate_channels::EmailGateConfig> {
-    let get = |key: &str| expand_env_vars(&config_str(node, key, "")).trim().to_string();
+    let get = |key: &str| {
+        expand_env_vars(&config_str(node, key, ""))
+            .trim()
+            .to_string()
+    };
     let to = parse_email_list(&get("emailTo"));
     let smtp_host = get("emailSmtpHost");
     let imap_host = get("emailImapHost");
@@ -5517,7 +5458,9 @@ fn gate_email_config(node: &GraphNode) -> Option<super::gate_channels::EmailGate
     }
     let smtp_user = get("emailSmtpUser");
     let smtp_password = expand_env_vars(&config_str(node, "emailSmtpPassword", ""));
-    let imap_user = Some(get("emailImapUser")).filter(|s| !s.is_empty()).unwrap_or_else(|| smtp_user.clone());
+    let imap_user = Some(get("emailImapUser"))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| smtp_user.clone());
     let imap_password = Some(expand_env_vars(&config_str(node, "emailImapPassword", "")))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| smtp_password.clone());
@@ -5527,7 +5470,9 @@ fn gate_email_config(node: &GraphNode) -> Option<super::gate_channels::EmailGate
             .filter(|p| *p > 0)
             .unwrap_or(default)
     };
-    let from = Some(get("emailFrom")).filter(|s| !s.is_empty()).unwrap_or_else(|| smtp_user.clone());
+    let from = Some(get("emailFrom"))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| smtp_user.clone());
     Some(super::gate_channels::EmailGateConfig {
         smtp: crate::email::SmtpConfig {
             host: smtp_host,
@@ -5542,7 +5487,12 @@ fn gate_email_config(node: &GraphNode) -> Option<super::gate_channels::EmailGate
         imap: crate::email::ImapConfig {
             host: imap_host,
             port: port("emailImapPort", 993),
-            tls: node.data.config.get("emailImapTls").and_then(Value::as_bool).unwrap_or(true),
+            tls: node
+                .data
+                .config
+                .get("emailImapTls")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
             username: imap_user,
             password: imap_password,
             connection: String::new(),
@@ -5566,16 +5516,24 @@ fn db_param(ctx: &ExecutionContext, index: usize, item: Value) -> Result<Value, 
     match item {
         Value::String(s) => Ok(Value::String(ctx.render_template(&s))),
         Value::Object(map) => {
-            let ty = map.get("type").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            let ty = map
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
             let raw = match map.get("value") {
                 Some(Value::String(s)) => ctx.render_template(s),
                 Some(Value::Null) | None => return Ok(Value::Null),
                 Some(other) => other.to_string(),
             };
             let text = raw.trim();
-            let bad = |what: &str| format!("Parameter {label}: «{}» is not {what}.", truncate(text, 40));
+            let bad =
+                |what: &str| format!("Parameter {label}: «{}» is not {what}.", truncate(text, 40));
             match ty.as_str() {
-                "int" | "integer" => text.parse::<i64>().map(Value::from).map_err(|_| bad("un entero")),
+                "int" | "integer" => text
+                    .parse::<i64>()
+                    .map(Value::from)
+                    .map_err(|_| bad("un entero")),
                 "float" | "number" | "double" => text
                     .parse::<f64>()
                     .ok()
@@ -5611,7 +5569,8 @@ fn parse_attachment_paths(raw: &str, workspace: &str) -> Result<Vec<std::path::P
         return Ok(Vec::new());
     }
     let items: Vec<String> = if trimmed.starts_with('[') {
-        serde_json::from_str::<Vec<String>>(trimmed).map_err(|e| format!("Invalid JSON list of attachments: {e}"))?
+        serde_json::from_str::<Vec<String>>(trimmed)
+            .map_err(|e| format!("Invalid JSON list of attachments: {e}"))?
     } else {
         trimmed
             .split(['\n', ',', ';'])
@@ -5639,7 +5598,8 @@ fn parse_judge_verdict(raw: &str, strict: bool) -> (bool, String) {
 
 fn structured_verdict(raw: &str, strict: bool) -> Option<(bool, String)> {
     let trimmed = raw.trim();
-    let candidate = trimmed.strip_prefix("```json")
+    let candidate = trimmed
+        .strip_prefix("```json")
         .and_then(|body| body.strip_suffix("```"))
         .unwrap_or(trimmed)
         .trim();
@@ -5687,7 +5647,9 @@ fn render_with_node_fields(template: &str, ctx: &ExecutionContext, node: &GraphN
 }
 
 fn prune_old_run_logs(dir: &Path, keep: usize) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return; };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut logs: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
         .flatten()
         .filter_map(|entry| {
@@ -5737,51 +5699,120 @@ fn write_event_to_log(
 ) {
     use std::io::Write;
     let line = match ev {
-        EngineEvent::RunResumed { run_id, from_node, step, .. } => {
-            format!("[RESUME] run={run_id} from={} step={step}
-", from_node.as_deref().unwrap_or("-"))
+        EngineEvent::RunResumed {
+            run_id,
+            from_node,
+            step,
+            ..
+        } => {
+            format!(
+                "[RESUME] run={run_id} from={} step={step}
+",
+                from_node.as_deref().unwrap_or("-")
+            )
         }
-        EngineEvent::RunStarted { run_id, workflow_name } => {
+        EngineEvent::RunStarted {
+            run_id,
+            workflow_name,
+        } => {
             format!("[START] run={run_id} workflow={workflow_name}\n")
         }
-        EngineEvent::NodeStatus { node_id, status, iteration, message, .. } => {
+        EngineEvent::NodeStatus {
+            node_id,
+            status,
+            iteration,
+            message,
+            ..
+        } => {
             format!(
                 "[STATUS #{iteration}] {node_id} => {:?}{}\n",
                 status,
-                message.as_deref().map(|m| format!(" ({m})")).unwrap_or_default()
+                message
+                    .as_deref()
+                    .map(|m| format!(" ({m})"))
+                    .unwrap_or_default()
             )
         }
         EngineEvent::NodeResult { .. } => return,
-        EngineEvent::NodeLog { node_title, iteration, stream, text, .. } => {
+        EngineEvent::NodeLog {
+            node_title,
+            iteration,
+            stream,
+            text,
+            ..
+        } => {
             format!("[#{iteration} | {node_title} | {:?}] {text}\n", stream)
         }
-        EngineEvent::IterationChanged { iteration, max_iterations, .. } => {
+        EngineEvent::IterationChanged {
+            iteration,
+            max_iterations,
+            ..
+        } => {
             format!("[ITER] {iteration}/{max_iterations}\n")
         }
-        EngineEvent::ModelState { loaded, model_name, context_size } => {
+        EngineEvent::ModelState {
+            loaded,
+            model_name,
+            context_size,
+        } => {
             format!("[MODEL] loaded={loaded} name={model_name:?} ctx={context_size:?}\n")
         }
-        EngineEvent::HumanGateWaiting { node_title, iteration, message, .. } => {
+        EngineEvent::HumanGateWaiting {
+            node_title,
+            iteration,
+            message,
+            ..
+        } => {
             format!("[HUMAN_GATE #{iteration}] {node_title}: {message}\n")
         }
         EngineEvent::HumanGateResolved { .. } => return,
-        EngineEvent::HumanGateSla { node_title, stage, .. } => {
-            format!("[HUMAN_GATE_SLA] {node_title}: {stage}
-")
+        EngineEvent::HumanGateSla {
+            node_title, stage, ..
+        } => {
+            format!(
+                "[HUMAN_GATE_SLA] {node_title}: {stage}
+"
+            )
         }
-        EngineEvent::SwarmAgentStatus { agent_id, status, summary, .. } => {
+        EngineEvent::SwarmAgentStatus {
+            agent_id,
+            status,
+            summary,
+            ..
+        } => {
             format!("[SWARM_STATUS @{agent_id}] {status} — {summary}\n")
         }
-        EngineEvent::SwarmBoardMessage { seq, from, mentions, content, .. } => {
+        EngineEvent::SwarmBoardMessage {
+            seq,
+            from,
+            mentions,
+            content,
+            ..
+        } => {
             let to = if mentions.is_empty() {
                 String::new()
             } else {
-                format!(" -> {}", mentions.iter().map(|m| format!("@{m}")).collect::<Vec<_>>().join(" "))
+                format!(
+                    " -> {}",
+                    mentions
+                        .iter()
+                        .map(|m| format!("@{m}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                )
             };
             format!("[SWARM_BOARD #{seq} @{from}{to}] {content}\n")
         }
-        EngineEvent::RunFinished { outcome, total_iterations, summary, .. } => {
-            format!("[FINISH] {:?} iters={total_iterations} — {summary}\n", outcome)
+        EngineEvent::RunFinished {
+            outcome,
+            total_iterations,
+            summary,
+            ..
+        } => {
+            format!(
+                "[FINISH] {:?} iters={total_iterations} — {summary}\n",
+                outcome
+            )
         }
     };
 
@@ -5807,10 +5838,14 @@ fn record_node_output(ctx: &mut ExecutionContext, node: &GraphNode) {
         "database" => Some(ctx.last_db_result.clone()),
         "custom" | "custom_node" | "json_validator" => Some(ctx.last_custom_output.clone()),
         "for_each" => Some(ctx.current_item.clone()),
-        "git_checkpoint" if !matches!(
-            config_str(node, "mode", "diff").as_str(),
-            "delivery_branch" | "delivery_publish"
-        ) => Some(ctx.last_git_diff.clone()),
+        "git_checkpoint"
+            if !matches!(
+                config_str(node, "mode", "diff").as_str(),
+                "delivery_branch" | "delivery_publish"
+            ) =>
+        {
+            Some(ctx.last_git_diff.clone())
+        }
         _ => None,
     };
     if let Some(v) = val {
@@ -5859,11 +5894,19 @@ pub fn compaction_threshold(context_size: u32, configured: u32) -> u32 {
 
 /// Leave room for a response even if the configured compaction trigger is
 /// the entire context. Match the interactive agent's conservative reserve.
-pub(crate) fn local_compaction_threshold(context_size: u32, configured: u32, output_limit: Option<u32>) -> u32 {
+pub(crate) fn local_compaction_threshold(
+    context_size: u32,
+    configured: u32,
+    output_limit: Option<u32>,
+) -> u32 {
     let threshold = compaction_threshold(context_size, configured);
-    if context_size == 0 { return threshold; }
+    if context_size == 0 {
+        return threshold;
+    }
     let quarter = (context_size / 4).max(1);
-    let reserve = output_limit.filter(|&n| n > 0).map_or(quarter, |n| n.min(quarter));
+    let reserve = output_limit
+        .filter(|&n| n > 0)
+        .map_or(quarter, |n| n.min(quarter));
     threshold.min(context_size.saturating_sub(reserve))
 }
 
@@ -5875,23 +5918,39 @@ pub fn chat_tool_bytes(tools: &[Value]) -> usize {
 }
 
 fn chat_prompt_bytes(messages: &[ChatMessage], tool_bytes: usize) -> usize {
-    tool_bytes + messages.iter().map(|message| {
-        let content = message.content.as_ref().map_or(0, String::len);
-        let calls = message.tool_calls.as_ref().map_or(0, |calls| {
-            calls.iter().map(|call| {
-                call.id.len() + call.function.name.len() + call.function.arguments.len() + 24
-            }).sum::<usize>()
-        });
-        // Allow for role markers and separators in the chat template.
-        16 + content + calls + message.tool_call_id.as_ref().map_or(0, String::len)
-    }).sum::<usize>()
+    tool_bytes
+        + messages
+            .iter()
+            .map(|message| {
+                let content = message.content.as_ref().map_or(0, String::len);
+                let calls = message.tool_calls.as_ref().map_or(0, |calls| {
+                    calls
+                        .iter()
+                        .map(|call| {
+                            call.id.len()
+                                + call.function.name.len()
+                                + call.function.arguments.len()
+                                + 24
+                        })
+                        .sum::<usize>()
+                });
+                // Allow for role markers and separators in the chat template.
+                16 + content + calls + message.tool_call_id.as_ref().map_or(0, String::len)
+            })
+            .sum::<usize>()
 }
 
 pub fn chat_prompt_tokens(messages: &[ChatMessage], tool_bytes: usize) -> usize {
-    chat_prompt_bytes(messages, tool_bytes).saturating_mul(10).div_ceil(26)
+    chat_prompt_bytes(messages, tool_bytes)
+        .saturating_mul(10)
+        .div_ceil(26)
 }
 
-pub fn compact_agent_messages(messages: &mut [ChatMessage], tool_bytes: usize, threshold: u32) -> bool {
+pub fn compact_agent_messages(
+    messages: &mut [ChatMessage],
+    tool_bytes: usize,
+    threshold: u32,
+) -> bool {
     compact_tool_outputs(messages, tool_bytes, threshold, |text| truncate(text, 180))
 }
 
@@ -5900,7 +5959,9 @@ pub(crate) fn compact_local_agent_messages(
     tool_bytes: usize,
     threshold: u32,
 ) -> bool {
-    compact_tool_outputs(messages, tool_bytes, threshold, |text| local_tool_preview(text, 180))
+    compact_tool_outputs(messages, tool_bytes, threshold, |text| {
+        local_tool_preview(text, 180)
+    })
 }
 
 pub(crate) fn local_tool_preview(text: &str, head_chars: usize) -> String {
@@ -5937,7 +5998,10 @@ fn compact_tool_outputs(
     // Preserve the initial prompt and recent conversation. Shorten recent tool output
     // only if older output alone could not bring the prompt below the trigger.
     for (candidates, budget) in [(older, target_budget), (recent, trigger_budget)] {
-        for msg in candidates.iter_mut().filter(|message| message.role == "tool") {
+        for msg in candidates
+            .iter_mut()
+            .filter(|message| message.role == "tool")
+        {
             if total_bytes <= budget {
                 break;
             }
@@ -5945,8 +6009,7 @@ fn compact_tool_outputs(
                 if text.contains("[salida de herramienta compactada]") {
                     continue;
                 }
-                let replacement =
-                    format!("{}\n[salida de herramienta compactada]", preview(text));
+                let replacement = format!("{}\n[salida de herramienta compactada]", preview(text));
                 if replacement.len() < text.len() {
                     total_bytes -= text.len() - replacement.len();
                     *text = replacement;
@@ -5970,38 +6033,7 @@ fn truncate(s: &str, max: usize) -> String {
     }
 }
 
-fn parse_for_each_items(raw: &str, split_mode: &str) -> Vec<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    if split_mode != "lines" {
-        if let (Some(start), Some(end)) = (trimmed.find('['), trimmed.rfind(']')) {
-            if end > start {
-                if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&trimmed[start..=end]) {
-                    return arr
-                        .into_iter()
-                        .map(|v| match v {
-                            Value::String(s) => s,
-                            other => other.to_string(),
-                        })
-                        .filter(|s| !s.trim().is_empty())
-                        .collect();
-                }
-            }
-        }
-        if split_mode == "json_array" {
-            return Vec::new();
-        }
-    }
-    trimmed
-        .lines()
-        .map(|l| l.trim().trim_start_matches("- ").trim_start_matches("* ").to_string())
-        .filter(|l| !l.is_empty())
-        .collect()
-}
-
-fn parse_json_output(raw: &str, expect_type: &str) -> Result<Value, String> {
+pub(crate) fn parse_json_output(raw: &str, expect_type: &str) -> Result<Value, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("Empty output — expected valid JSON.".to_string());
@@ -6009,13 +6041,25 @@ fn parse_json_output(raw: &str, expect_type: &str) -> Result<Value, String> {
     if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
         Ok(value)
     } else {
-        let obj_span = trimmed.find('{').zip(trimmed.rfind('}')).filter(|(s, e)| e > s);
-        let arr_span = trimmed.find('[').zip(trimmed.rfind(']')).filter(|(s, e)| e > s);
+        let obj_span = trimmed
+            .find('{')
+            .zip(trimmed.rfind('}'))
+            .filter(|(s, e)| e > s);
+        let arr_span = trimmed
+            .find('[')
+            .zip(trimmed.rfind(']'))
+            .filter(|(s, e)| e > s);
         let chosen = match expect_type {
             "array" => arr_span.or(obj_span),
             "object" => obj_span.or(arr_span),
             _ => match (obj_span, arr_span) {
-                (Some(o), Some(a)) => if o.0 <= a.0 { Some(o) } else { Some(a) },
+                (Some(o), Some(a)) => {
+                    if o.0 <= a.0 {
+                        Some(o)
+                    } else {
+                        Some(a)
+                    }
+                }
                 (Some(o), None) => Some(o),
                 (None, Some(a)) => Some(a),
                 (None, None) => None,
@@ -6058,7 +6102,10 @@ fn transform_json(raw: &str, root: &str, fields: Option<&Value>) -> Result<Strin
             return Err(format!("Duplicate output name {:?}.", field.name));
         }
         if !field.pointer.is_empty() && !field.pointer.starts_with('/') {
-            return Err(format!("Field path {:?} must start with '/'.", field.pointer));
+            return Err(format!(
+                "Field path {:?} must start with '/'.",
+                field.pointer
+            ));
         }
     }
 
@@ -6066,7 +6113,10 @@ fn transform_json(raw: &str, root: &str, fields: Option<&Value>) -> Result<Strin
         let mut output = serde_json::Map::new();
         for field in &fields {
             let value = value.pointer(&field.pointer).ok_or_else(|| {
-                format!("Field path {:?} was not found for {:?}.", field.pointer, field.name)
+                format!(
+                    "Field path {:?} was not found for {:?}.",
+                    field.pointer, field.name
+                )
             })?;
             output.insert(field.name.clone(), value.clone());
         }
@@ -6074,9 +6124,13 @@ fn transform_json(raw: &str, root: &str, fields: Option<&Value>) -> Result<Strin
     };
     let output = match selected {
         Value::Array(items) => Value::Array(
-            items.iter().enumerate().map(|(index, item)| {
-                project(item).map_err(|error| format!("Item {}: {error}", index + 1))
-            }).collect::<Result<Vec<_>, _>>()?,
+            items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    project(item).map_err(|error| format!("Item {}: {error}", index + 1))
+                })
+                .collect::<Result<Vec<_>, _>>()?,
         ),
         value => project(value)?,
     };
@@ -6111,7 +6165,10 @@ fn validate_json_output(
             .map(|k| k.as_str())
             .collect();
         if !missing.is_empty() {
-            return Err(format!("Missing required JSON keys: {}", missing.join(", ")));
+            return Err(format!(
+                "Missing required JSON keys: {}",
+                missing.join(", ")
+            ));
         }
     } else if !required_keys.is_empty() && expect_type == "object" {
         return Err("Expected JSON object with required keys.".to_string());
@@ -6149,7 +6206,12 @@ mod tests {
                 {"id":"reject","source":"gate","sourceHandle":"rejected","target":"rejected"}
             ]
         })).unwrap();
-        for (approved, expires) in [(Some(true), false), (Some(false), false), (None, false), (None, true)] {
+        for (approved, expires) in [
+            (Some(true), false),
+            (Some(false), false),
+            (None, false),
+            (None, true),
+        ] {
             let started = tokio::time::Instant::now();
             let slot: GateSlot = Arc::new(Mutex::new(None));
             let cancel = Arc::new(AtomicBool::new(false));
@@ -6159,17 +6221,29 @@ mod tests {
                 let cancel = cancel.clone();
                 let events = events.clone();
                 Arc::new(move |event| {
-                    if let EngineEvent::HumanGateWaiting { request_id, message, git_diff, .. } = &event {
+                    if let EngineEvent::HumanGateWaiting {
+                        request_id,
+                        message,
+                        git_diff,
+                        ..
+                    } = &event
+                    {
                         assert_eq!(message, "Review original goal");
                         assert_eq!(git_diff, "Preview original goal");
                         if let Some(approved) = approved {
                             let (id, reply) = slot.lock().unwrap().take().unwrap();
                             assert_eq!(&id, request_id);
-                            reply.send(HumanDecision {
-                                request_id: id, approved, feedback: Some("review feedback".into()),
-                                channel: Some("desktop".into()), decided_by: Some("fixture".into()),
-                                data: None,
-                            }).map_err(|_| "approval receiver dropped").unwrap();
+                            reply
+                                .send(HumanDecision {
+                                    request_id: id,
+                                    approved,
+                                    feedback: Some("review feedback".into()),
+                                    channel: Some("desktop".into()),
+                                    decided_by: Some("fixture".into()),
+                                    data: None,
+                                })
+                                .map_err(|_| "approval receiver dropped")
+                                .unwrap();
                         } else if !expires {
                             cancel.store(true, Ordering::SeqCst);
                         }
@@ -6178,35 +6252,63 @@ mod tests {
                 })
             };
             let limit = if expires { 65 } else { 5 };
-            let outcome = tokio::time::timeout(Duration::from_secs(limit), execute_graph(
-                format!("test-human-gate-{approved:?}-expiry-{expires}"), graph.clone(), RuntimeBackendKind::Cpu,
-                LlamaCppManager::new(), slot.clone(), cancel, emit,
-            )).await.expect("human gate did not resolve");
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(limit),
+                execute_graph(
+                    format!("test-human-gate-{approved:?}-expiry-{expires}"),
+                    graph.clone(),
+                    RuntimeBackendKind::Cpu,
+                    LlamaCppManager::new(),
+                    slot.clone(),
+                    cancel,
+                    emit,
+                ),
+            )
+            .await
+            .expect("human gate did not resolve");
             assert!(slot.lock().unwrap().is_none());
             let events = events.lock().unwrap();
-            let requests: Vec<_> = events.iter().filter_map(|event| match event {
-                EngineEvent::HumanGateWaiting { request_id, .. } => Some(request_id),
-                _ => None,
-            }).collect();
-            let resolutions: Vec<_> = events.iter().filter_map(|event| match event {
-                EngineEvent::HumanGateResolved { request_id, .. } => Some(request_id),
-                _ => None,
-            }).collect();
+            let requests: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    EngineEvent::HumanGateWaiting { request_id, .. } => Some(request_id),
+                    _ => None,
+                })
+                .collect();
+            let resolutions: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    EngineEvent::HumanGateResolved { request_id, .. } => Some(request_id),
+                    _ => None,
+                })
+                .collect();
             assert_eq!(requests.len(), 1);
             assert_eq!(requests, resolutions);
-            let summary = events.iter().find_map(|event| match event {
-                EngineEvent::RunFinished { summary, .. } => Some(summary),
-                _ => None,
-            }).expect("terminal event");
+            let summary = events
+                .iter()
+                .find_map(|event| match event {
+                    EngineEvent::RunFinished { summary, .. } => Some(summary),
+                    _ => None,
+                })
+                .expect("terminal event");
             match approved {
                 Some(true) => {
                     assert!(matches!(outcome, RunOutcomeKind::Completed));
-                    assert!(summary.starts_with("accepted approved review feedback"), "{summary}");
+                    assert!(
+                        summary.starts_with("accepted approved review feedback"),
+                        "{summary}"
+                    );
                 }
                 Some(false) => {
                     assert!(matches!(outcome, RunOutcomeKind::Completed));
-                    assert!(summary.starts_with("returned rejected review feedback"), "{summary}");
-                    assert!(summary.contains("Objetivo original:\noriginal goal"), "{summary}");
+                    assert!(
+                        summary.starts_with("returned rejected review feedback"),
+                        "{summary}"
+                    );
+                    assert!(
+                        summary.contains("Objetivo original:\noriginal goal"),
+                        "{summary}"
+                    );
                 }
                 None => {
                     assert!(matches!(outcome, RunOutcomeKind::Cancelled));
@@ -6253,10 +6355,18 @@ mod tests {
             let graph = WorkflowGraph {
                 name: "workspace-shell-routing".into(),
                 nodes: vec![
-                    node("input", "task_input", json!({"workspace": original.path(), "prompt":"fixture-prompt"})),
+                    node(
+                        "input",
+                        "task_input",
+                        json!({"workspace": original.path(), "prompt":"fixture-prompt"}),
+                    ),
                     node("workspace", "workspace", json!({"path":selected.path()})),
                     node("shell", "shell", json!({"command":command})),
-                    node("condition", "condition", json!({"expression":"exit_code == 0"})),
+                    node(
+                        "condition",
+                        "condition",
+                        json!({"expression":"exit_code == 0"}),
+                    ),
                     node("pass", "output", json!({"label":"pass"})),
                     node("fail", "output", json!({"label":"fail"})),
                 ],
@@ -6271,21 +6381,34 @@ mod tests {
             let summaries = Arc::new(Mutex::new(Vec::new()));
             let results = summaries.clone();
             let outcome = execute_graph(
-                format!("test-shell-route-{code}"), graph, RuntimeBackendKind::Cpu,
-                LlamaCppManager::new(), Arc::new(Mutex::new(None)),
-                Arc::new(AtomicBool::new(false)), Arc::new(move |event| {
+                format!("test-shell-route-{code}"),
+                graph,
+                RuntimeBackendKind::Cpu,
+                LlamaCppManager::new(),
+                Arc::new(Mutex::new(None)),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(move |event| {
                     if let EngineEvent::RunFinished { summary, .. } = event {
                         results.lock().unwrap().push(summary);
                     }
                 }),
-            ).await;
+            )
+            .await;
             assert!(matches!(outcome, RunOutcomeKind::Completed), "{outcome:?}");
             let summaries = summaries.lock().unwrap();
             assert_eq!(summaries.len(), 1);
             assert!(summaries[0].starts_with(expected), "{summaries:?}");
-            assert!(summaries[0].contains(&format!("Some({code})")), "{summaries:?}");
+            assert!(
+                summaries[0].contains(&format!("Some({code})")),
+                "{summaries:?}"
+            );
             assert!(!original.path().join(&marker).exists());
-            assert_eq!(std::fs::read_to_string(selected.path().join(marker)).unwrap().trim(), "fixture-prompt");
+            assert_eq!(
+                std::fs::read_to_string(selected.path().join(marker))
+                    .unwrap()
+                    .trim(),
+                "fixture-prompt"
+            );
         }
     }
 
@@ -6296,16 +6419,61 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let emit: EventEmitter = Arc::new(|_| {});
         let cases = [
-            ("condition", json!({"expression":"exit_code == 0"}), Some(0), vec!["true"]),
-            ("condition", json!({"expression":"exit_code == 0"}), Some(1), vec!["false"]),
-            ("loop_guard", json!({"maxIterations":2,"feedbackTemplate":"retry: {{stderr}}"}), None, vec!["retry","exhausted"]),
-            ("loop_guard", json!({"maxIterations":0}), None, vec!["retry","retry","retry"]),
-            ("for_each", json!({"itemsSource":"[\"uno\",\"dos\"]","maxItems":1}), None, vec!["each","done","each"]),
+            (
+                "condition",
+                json!({"expression":"exit_code == 0"}),
+                Some(0),
+                vec!["true"],
+            ),
+            (
+                "condition",
+                json!({"expression":"exit_code == 0"}),
+                Some(1),
+                vec!["false"],
+            ),
+            (
+                "loop_guard",
+                json!({"maxIterations":2,"feedbackTemplate":"retry: {{stderr}}"}),
+                None,
+                vec!["retry", "exhausted"],
+            ),
+            (
+                "loop_guard",
+                json!({"maxIterations":0}),
+                None,
+                vec!["retry", "retry", "retry"],
+            ),
+            (
+                "for_each",
+                json!({"itemsSource":"[\"uno\",\"dos\"]","maxItems":1}),
+                None,
+                vec!["each", "done", "each"],
+            ),
             ("for_each", json!({"itemsSource":"[]"}), None, vec!["done"]),
-            ("json_validator", json!({"sourceTemplate":"{\"id\":1}","requiredKeys":"id"}), None, vec!["valid"]),
-            ("json_validator", json!({"sourceTemplate":"{\"other\":1}","requiredKeys":"id"}), None, vec!["invalid"]),
-            ("json_validator", json!({"sourceTemplate":"[]","expectType":"object"}), None, vec!["invalid"]),
-            ("json_validator", json!({"sourceTemplate":"malformed"}), None, vec!["invalid"]),
+            (
+                "json_validator",
+                json!({"sourceTemplate":"{\"id\":1}","requiredKeys":"id"}),
+                None,
+                vec!["valid"],
+            ),
+            (
+                "json_validator",
+                json!({"sourceTemplate":"{\"other\":1}","requiredKeys":"id"}),
+                None,
+                vec!["invalid"],
+            ),
+            (
+                "json_validator",
+                json!({"sourceTemplate":"[]","expectType":"object"}),
+                None,
+                vec!["invalid"],
+            ),
+            (
+                "json_validator",
+                json!({"sourceTemplate":"malformed"}),
+                None,
+                vec!["invalid"],
+            ),
         ];
         for (kind, config, exit_code, ports) in cases {
             let node = GraphNode {
@@ -6319,13 +6487,16 @@ mod tests {
             let graph = WorkflowGraph {
                 name: kind.into(),
                 nodes: vec![node],
-                edges: ["invalid", "exhausted"].into_iter().map(|port| GraphEdge {
-                    id: port.into(),
-                    source: kind.into(),
-                    source_handle: Some(port.into()),
-                    target: "sink".into(),
-                    target_handle: None,
-                }).collect(),
+                edges: ["invalid", "exhausted"]
+                    .into_iter()
+                    .map(|port| GraphEdge {
+                        id: port.into(),
+                        source: kind.into(),
+                        source_handle: Some(port.into()),
+                        target: "sink".into(),
+                        target_handle: None,
+                    })
+                    .collect(),
             };
             let node = &graph.nodes[0];
             let nodes = HashMap::from([(node.id.clone(), node)]);
@@ -6335,8 +6506,20 @@ mod tests {
                 ..ExecutionContext::default()
             };
             for expected in ports {
-                let result = run_node("node-ports", node, &graph, &nodes, &RuntimeBackendKind::Cpu,
-                    &llama, &gate, 0, &mut ctx, &cancel, &emit).await;
+                let result = run_node(
+                    "node-ports",
+                    node,
+                    &graph,
+                    &nodes,
+                    &RuntimeBackendKind::Cpu,
+                    &llama,
+                    &gate,
+                    0,
+                    &mut ctx,
+                    &cancel,
+                    &emit,
+                )
+                .await;
                 let NodeStepOutcome::Continue(actual) = result else {
                     panic!("{kind} {config} finished instead of taking {expected}");
                 };
@@ -6351,7 +6534,10 @@ mod tests {
                     }
                     ("for_each", "done") => assert!(!ctx.for_each_queues.contains_key(kind)),
                     ("json_validator", "valid") => {
-                        assert_eq!(serde_json::from_str::<Value>(&ctx.node_outputs[kind]).unwrap(), json!({"id":1}));
+                        assert_eq!(
+                            serde_json::from_str::<Value>(&ctx.node_outputs[kind]).unwrap(),
+                            json!({"id":1})
+                        );
                     }
                     ("json_validator", "invalid") => {
                         assert_ne!(ctx.last_stderr, "fixture error");
@@ -6371,41 +6557,109 @@ mod tests {
         let emit: EventEmitter = Arc::new(|_| {});
         let rules = r#"[{"field":"nif","check":"spanish_id"},{"check":"sum","fields":["base","iva"],"equals":"total"}]"#;
         for (source, expected) in [
-            (r#"{"nif":"12345678Z","base":100,"iva":21,"total":121}"#, "valid"),
-            (r#"{"nif":"12345678A","base":100,"iva":21,"total":130}"#, "invalid"),
+            (
+                r#"{"nif":"12345678Z","base":100,"iva":21,"total":121}"#,
+                "valid",
+            ),
+            (
+                r#"{"nif":"12345678A","base":100,"iva":21,"total":130}"#,
+                "invalid",
+            ),
         ] {
             let node = GraphNode {
                 id: "v".into(),
                 data: GraphNodeData {
                     kind: "json_validator".into(),
                     title: "v".into(),
-                    config: serde_json::from_value(json!({"sourceTemplate": source, "rules": rules})).unwrap(),
+                    config: serde_json::from_value(
+                        json!({"sourceTemplate": source, "rules": rules}),
+                    )
+                    .unwrap(),
                 },
             };
             let graph = WorkflowGraph {
                 name: "v".into(),
                 nodes: vec![node],
-                edges: vec![GraphEdge { id: "e".into(), source: "v".into(), source_handle: Some("invalid".into()), target: "sink".into(), target_handle: None }],
+                edges: vec![GraphEdge {
+                    id: "e".into(),
+                    source: "v".into(),
+                    source_handle: Some("invalid".into()),
+                    target: "sink".into(),
+                    target_handle: None,
+                }],
             };
             let node = &graph.nodes[0];
             let nodes = HashMap::from([(node.id.clone(), node)]);
             let mut ctx = ExecutionContext::default();
-            let result = run_node("rules", node, &graph, &nodes, &RuntimeBackendKind::Cpu, &llama, &gate, 0, &mut ctx, &cancel, &emit).await;
-            let NodeStepOutcome::Continue(port) = result else { panic!("finished instead of routing") };
+            let result = run_node(
+                "rules",
+                node,
+                &graph,
+                &nodes,
+                &RuntimeBackendKind::Cpu,
+                &llama,
+                &gate,
+                0,
+                &mut ctx,
+                &cancel,
+                &emit,
+            )
+            .await;
+            let NodeStepOutcome::Continue(port) = result else {
+                panic!("finished instead of routing")
+            };
             assert_eq!(port, expected);
-            assert!(ctx.last_custom_output.contains("\"nif\""), "the data stays available to a reviewer");
+            assert!(
+                ctx.last_custom_output.contains("\"nif\""),
+                "the data stays available to a reviewer"
+            );
             if expected == "invalid" {
-                assert!(ctx.last_stderr.contains("2 check(s) failed") && ctx.last_stderr.contains("NIF") && ctx.last_stderr.contains("130.00"), "{}", ctx.last_stderr);
+                assert!(
+                    ctx.last_stderr.contains("2 check(s) failed")
+                        && ctx.last_stderr.contains("NIF")
+                        && ctx.last_stderr.contains("130.00"),
+                    "{}",
+                    ctx.last_stderr
+                );
             }
         }
         // Rules that cannot be read stop the run instead of silently checking nothing.
-        let node = GraphNode { id: "v".into(), data: GraphNodeData { kind: "json_validator".into(), title: "v".into(), config: serde_json::from_value(json!({"sourceTemplate": "{}", "rules": "[{\"check\":\"nope\"}]"})).unwrap() } };
-        let graph = WorkflowGraph { name: "v".into(), nodes: vec![node], edges: vec![] };
+        let node = GraphNode {
+            id: "v".into(),
+            data: GraphNodeData {
+                kind: "json_validator".into(),
+                title: "v".into(),
+                config: serde_json::from_value(
+                    json!({"sourceTemplate": "{}", "rules": "[{\"check\":\"nope\"}]"}),
+                )
+                .unwrap(),
+            },
+        };
+        let graph = WorkflowGraph {
+            name: "v".into(),
+            nodes: vec![node],
+            edges: vec![],
+        };
         let node = &graph.nodes[0];
         let nodes = HashMap::from([(node.id.clone(), node)]);
         let mut ctx = ExecutionContext::default();
-        let result = run_node("rules", node, &graph, &nodes, &RuntimeBackendKind::Cpu, &llama, &gate, 0, &mut ctx, &cancel, &emit).await;
-        assert!(matches!(result, NodeStepOutcome::Finish(RunOutcomeKind::Failed, ref m) if m.contains("unknown check")));
+        let result = run_node(
+            "rules",
+            node,
+            &graph,
+            &nodes,
+            &RuntimeBackendKind::Cpu,
+            &llama,
+            &gate,
+            0,
+            &mut ctx,
+            &cancel,
+            &emit,
+        )
+        .await;
+        assert!(
+            matches!(result, NodeStepOutcome::Finish(RunOutcomeKind::Failed, ref m) if m.contains("unknown check"))
+        );
     }
 
     #[tokio::test]
@@ -6422,15 +6676,35 @@ mod tests {
         let graph = WorkflowGraph {
             name: "Document round trip".into(),
             nodes: vec![
-                node("input", "task_input", json!({ "workspace": workspace.path() })),
-                node("excel", "create_excel", json!({
-                    "path": "datos-{{run_id}}.xlsx", "sourceTemplate": "[{\"total\":42}]"
-                })),
-                node("reader", "read_document", json!({ "path": "{{node:excel}}" })),
-                node("csv", "create_csv", json!({
-                    "path": "datos.csv", "sourceTemplate": "[{\"total\":42}]"
-                })),
-                node("csv_reader", "read_document", json!({ "path": "{{node:csv}}" })),
+                node(
+                    "input",
+                    "task_input",
+                    json!({ "workspace": workspace.path() }),
+                ),
+                node(
+                    "excel",
+                    "create_excel",
+                    json!({
+                        "path": "datos-{{run_id}}.xlsx", "sourceTemplate": "[{\"total\":42}]"
+                    }),
+                ),
+                node(
+                    "reader",
+                    "read_document",
+                    json!({ "path": "{{node:excel}}" }),
+                ),
+                node(
+                    "csv",
+                    "create_csv",
+                    json!({
+                        "path": "datos.csv", "sourceTemplate": "[{\"total\":42}]"
+                    }),
+                ),
+                node(
+                    "csv_reader",
+                    "read_document",
+                    json!({ "path": "{{node:csv}}" }),
+                ),
                 node("end", "output", json!({})),
             ],
             edges: [
@@ -6440,14 +6714,15 @@ mod tests {
                 ("csv", "csv_reader"),
                 ("csv_reader", "end"),
             ]
-                .into_iter()
-                .map(|(source, target)| GraphEdge {
-                    id: format!("{source}-{target}"),
-                    source: source.into(),
-                    source_handle: Some("exec".into()),
-                    target: target.into(),
-                    target_handle: Some("exec".into()),
-                }).collect(),
+            .into_iter()
+            .map(|(source, target)| GraphEdge {
+                id: format!("{source}-{target}"),
+                source: source.into(),
+                source_handle: Some("exec".into()),
+                target: target.into(),
+                target_handle: Some("exec".into()),
+            })
+            .collect(),
         };
         let events = Arc::new(Mutex::new(Vec::new()));
         let captured = events.clone();
@@ -6459,9 +6734,13 @@ mod tests {
             Arc::new(Mutex::new(None)),
             Arc::new(AtomicBool::new(false)),
             Arc::new(move |event| captured.lock().unwrap().push(event)),
-        ).await;
+        )
+        .await;
         assert!(matches!(outcome, RunOutcomeKind::Completed));
-        assert!(workspace.path().join("datos-document-nodes-test.xlsx").is_file());
+        assert!(workspace
+            .path()
+            .join("datos-document-nodes-test.xlsx")
+            .is_file());
         let events = events.lock().unwrap();
         assert!(events.iter().any(|event| matches!(event,
             EngineEvent::NodeResult { node_id, value_preview: Some(preview), .. }
@@ -6478,22 +6757,39 @@ mod tests {
         assert_eq!(parse_dispatcher_routes(None).len(), 3);
         assert_eq!(sanitize_route_id(" Sales /  EU ", "other"), "sales_eu");
         let routes = vec![
-            DispatcherRoute { id: "facturacion".into(), label: "Facturación".into(), description: "".into() },
-            DispatcherRoute { id: "soporte".into(), label: "Soporte Técnico".into(), description: "".into() },
+            DispatcherRoute {
+                id: "facturacion".into(),
+                label: "Facturación".into(),
+                description: "".into(),
+            },
+            DispatcherRoute {
+                id: "soporte".into(),
+                label: "Soporte Técnico".into(),
+                description: "".into(),
+            },
         ];
         assert_eq!(
-            parse_dispatcher_verdict(r#"{"route":"facturacion","reason":"Pide factura"}"#, &routes),
+            parse_dispatcher_verdict(
+                r#"{"route":"facturacion","reason":"Pide factura"}"#,
+                &routes
+            ),
             Some(("facturacion".into(), "Pide factura".into()))
         );
         assert_eq!(
-            parse_dispatcher_verdict(r#"{"route":"Soporte Técnico","reason":"Error login"}"#, &routes),
+            parse_dispatcher_verdict(
+                r#"{"route":"Soporte Técnico","reason":"Error login"}"#,
+                &routes
+            ),
             Some(("soporte".into(), "Error login".into()))
         );
         assert_eq!(
             parse_dispatcher_verdict(r#"{"route":"fallback","reason":"Otro tema"}"#, &routes),
             Some(("fallback".into(), "Otro tema".into()))
         );
-        assert_eq!(parse_dispatcher_verdict(r#"{"route":"inexistente","reason":"x"}"#, &routes), None);
+        assert_eq!(
+            parse_dispatcher_verdict(r#"{"route":"inexistente","reason":"x"}"#, &routes),
+            None
+        );
     }
 
     #[tokio::test]
@@ -6510,30 +6806,35 @@ mod tests {
         let graph = WorkflowGraph {
             name: "Email draft test".into(),
             nodes: vec![
-                node("input", "task_input", json!({ "workspace": workspace.path(), "prompt": "Hola cliente" })),
-                node("draft", "email", json!({
-                    "action": "draft",
-                    "from": "soporte@empresa.com",
-                    "to": "cliente@ejemplo.com",
-                    "subject": "Re: Tu consulta",
-                    "bodyTemplate": "{{prompt}}",
-                    "emlPath": ".loors/drafts/reply-{{run_id}}.eml"
-                })),
+                node(
+                    "input",
+                    "task_input",
+                    json!({ "workspace": workspace.path(), "prompt": "Hola cliente" }),
+                ),
+                node(
+                    "draft",
+                    "email",
+                    json!({
+                        "action": "draft",
+                        "from": "soporte@empresa.com",
+                        "to": "cliente@ejemplo.com",
+                        "subject": "Re: Tu consulta",
+                        "bodyTemplate": "{{prompt}}",
+                        "emlPath": ".loors/drafts/reply-{{run_id}}.eml"
+                    }),
+                ),
                 node("end", "output", json!({})),
             ],
-            edges: [
-                ("input", "exec", "draft"),
-                ("draft", "ok", "end"),
-            ]
-            .into_iter()
-            .map(|(source, sh, target)| GraphEdge {
-                id: format!("{source}-{target}"),
-                source: source.into(),
-                source_handle: Some(sh.into()),
-                target: target.into(),
-                target_handle: Some("exec".into()),
-            })
-            .collect(),
+            edges: [("input", "exec", "draft"), ("draft", "ok", "end")]
+                .into_iter()
+                .map(|(source, sh, target)| GraphEdge {
+                    id: format!("{source}-{target}"),
+                    source: source.into(),
+                    source_handle: Some(sh.into()),
+                    target: target.into(),
+                    target_handle: Some("exec".into()),
+                })
+                .collect(),
         };
         let outcome = execute_graph(
             "eml-test".into(),
@@ -6574,15 +6875,23 @@ mod tests {
             name: "Transform data".into(),
             nodes: vec![
                 node("input", "task_input", json!({})),
-                node("transform", "data_transform", json!({
-                    "sourceTemplate": r#"{"results":[{"id":42,"metadata":{"title":"Informe"}},{"id":43,"metadata":{"title":null}}]}"#,
-                    "rootPointer": "/results",
-                    "fields": [{ "pointer": "/metadata/title", "name": "label" }]
-                })),
-                node("iterate", "for_each", json!({
-                    "itemsSource": "{{node:transform}}",
-                    "splitMode": "json_array"
-                })),
+                node(
+                    "transform",
+                    "data_transform",
+                    json!({
+                        "sourceTemplate": r#"{"results":[{"id":42,"metadata":{"title":"Informe"}},{"id":43,"metadata":{"title":null}}]}"#,
+                        "rootPointer": "/results",
+                        "fields": [{ "pointer": "/metadata/title", "name": "label" }]
+                    }),
+                ),
+                node(
+                    "iterate",
+                    "for_each",
+                    json!({
+                        "itemsSource": "{{node:transform}}",
+                        "splitMode": "json_array"
+                    }),
+                ),
                 node("output", "output", json!({ "labelTemplate": "{{item}}" })),
             ],
             edges: vec![
@@ -6601,7 +6910,8 @@ mod tests {
             Arc::new(Mutex::new(None)),
             Arc::new(AtomicBool::new(false)),
             Arc::new(move |event| captured.lock().unwrap().push(event)),
-        ).await;
+        )
+        .await;
 
         assert!(matches!(outcome, RunOutcomeKind::Completed));
         let events = events.lock().unwrap();
@@ -6651,7 +6961,11 @@ mod tests {
             .into_iter()
             .map(|role| ChatMessage {
                 role: role.into(),
-                content: Some(if role == "tool" { "x".repeat(1000) } else { "keep".into() }),
+                content: Some(if role == "tool" {
+                    "x".repeat(1000)
+                } else {
+                    "keep".into()
+                }),
                 tool_calls: None,
                 tool_call_id: None,
                 image_paths: Vec::new(),
@@ -6684,24 +6998,18 @@ mod tests {
         assert!(compact_local_agent_messages(&mut local, 0, 500));
         let local_tokens = chat_prompt_tokens(&local, 0);
         assert!(local_tokens < 500);
-        assert!(!original[0].content.as_deref().unwrap().contains("error[E0308]"));
+        assert!(!original[0]
+            .content
+            .as_deref()
+            .unwrap()
+            .contains("error[E0308]"));
         let preview = local[0].content.as_deref().unwrap();
         assert!(preview.starts_with("exit_code: 1\n"));
         assert!(preview.contains("error[E0308]: tipos incompatibles"));
         assert_eq!(local[0].tool_call_id.as_deref(), Some("check-1"));
-        println!("estimated prompt tokens: before={before}, current={}, local={local_tokens}",
-            chat_prompt_tokens(&original, 0));
-    }
-
-    #[test]
-    fn parses_for_each_json_and_lines() {
-        assert_eq!(
-            parse_for_each_items("Here are items:\n```json\n[\"a\", \"b\", \"c\"]\n```", "auto"),
-            vec!["a", "b", "c"]
-        );
-        assert_eq!(
-            parse_for_each_items("- first\n- second\n", "lines"),
-            vec!["first", "second"]
+        println!(
+            "estimated prompt tokens: before={before}, current={}, local={local_tokens}",
+            chat_prompt_tokens(&original, 0)
         );
     }
 
@@ -6844,19 +7152,32 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_workers_share_the_run_call_limit() {
-        let budget = Arc::new(RunLlmBudget { limit: 1, remaining: Mutex::new(1) });
+        let budget = Arc::new(RunLlmBudget {
+            limit: 1,
+            remaining: Mutex::new(1),
+        });
         let (first, second) = tokio::join!(
             RUN_LLM_BUDGET.scope(budget.clone(), async { reserve_run_llm_call() }),
             RUN_LLM_BUDGET.scope(budget, async { reserve_run_llm_call() }),
         );
-        assert_eq!([first, second].iter().filter(|result| result.is_ok()).count(), 1);
+        assert_eq!(
+            [first, second]
+                .iter()
+                .filter(|result| result.is_ok())
+                .count(),
+            1
+        );
     }
 
     #[tokio::test]
     async fn a_spent_budget_stops_the_run_before_its_next_model_call() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
-        store.record(&EngineEvent::RunStarted { run_id: "run-b".into(), workflow_name: "wf".into() });
+        let store =
+            Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        store.record(&EngineEvent::RunStarted {
+            run_id: "run-b".into(),
+            workflow_name: "wf".into(),
+        });
         store.set_budget("global", "day", 1_000, 80).unwrap();
         crate::runstore::with_store(store.clone(), async {
             crate::runstore::with_run_scope("run-b".into(), async {
@@ -6866,7 +7187,9 @@ mod tests {
                 crate::runstore::record_usage("gpt-4o-mini", 1, 1, 1_000);
                 store.flush();
                 match reserve_llm_call(&mut ctx) {
-                    Err(NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, message)) => assert!(message.contains("Budget reached"), "{message}"),
+                    Err(NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, message)) => {
+                        assert!(message.contains("Budget reached"), "{message}")
+                    }
                     other => panic!("expected the budget to stop the run, got {}", other.is_ok()),
                 }
                 assert_eq!(ctx.llm_call_count, 1, "a refused call is not counted");
@@ -6878,16 +7201,33 @@ mod tests {
 
     #[tokio::test]
     async fn the_remaining_call_budget_can_be_read_for_checkpoints() {
-        assert_eq!(run_llm_budget_remaining(), None, "outside a run there is no budget");
-        let limited = Arc::new(RunLlmBudget { limit: 5, remaining: Mutex::new(5) });
-        let left = RUN_LLM_BUDGET.scope(limited, async {
-            reserve_run_llm_call().unwrap();
-            reserve_run_llm_call().unwrap();
-            run_llm_budget_remaining()
-        }).await;
+        assert_eq!(
+            run_llm_budget_remaining(),
+            None,
+            "outside a run there is no budget"
+        );
+        let limited = Arc::new(RunLlmBudget {
+            limit: 5,
+            remaining: Mutex::new(5),
+        });
+        let left = RUN_LLM_BUDGET
+            .scope(limited, async {
+                reserve_run_llm_call().unwrap();
+                reserve_run_llm_call().unwrap();
+                run_llm_budget_remaining()
+            })
+            .await;
         assert_eq!(left, Some(3));
-        let unlimited = Arc::new(RunLlmBudget { limit: 0, remaining: Mutex::new(0) });
-        assert_eq!(RUN_LLM_BUDGET.scope(unlimited, async { run_llm_budget_remaining() }).await, None);
+        let unlimited = Arc::new(RunLlmBudget {
+            limit: 0,
+            remaining: Mutex::new(0),
+        });
+        assert_eq!(
+            RUN_LLM_BUDGET
+                .scope(unlimited, async { run_llm_budget_remaining() })
+                .await,
+            None
+        );
     }
 
     fn checkpoint_graph(ws: &std::path::Path, tail: Value) -> WorkflowGraph {
@@ -6905,13 +7245,22 @@ mod tests {
         serde_json::from_value(graph).unwrap()
     }
 
-    async fn run_with_store(store: &Arc<crate::runstore::RunStore>, run_id: &str, graph: WorkflowGraph) -> RunOutcomeKind {
+    async fn run_with_store(
+        store: &Arc<crate::runstore::RunStore>,
+        run_id: &str,
+        graph: WorkflowGraph,
+    ) -> RunOutcomeKind {
         let emitter: EventEmitter = Arc::new(|event| crate::runstore::record_event(&event));
         let outcome = crate::runstore::with_store(
             store.clone(),
             execute_graph(
-                run_id.into(), graph, RuntimeBackendKind::Cpu, LlamaCppManager::new(),
-                Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(false)), emitter,
+                run_id.into(),
+                graph,
+                RuntimeBackendKind::Cpu,
+                LlamaCppManager::new(),
+                Arc::new(Mutex::new(None)),
+                Arc::new(AtomicBool::new(false)),
+                emitter,
             ),
         )
         .await;
@@ -6925,16 +7274,26 @@ mod tests {
         let ws = tempfile::tempdir().unwrap();
         let store = Arc::new(crate::runstore::RunStore::open(&db.path().join("loors.db")).unwrap());
         // The gate expires, which ends the run as cancelled while it waits at `next`.
-        let graph = checkpoint_graph(ws.path(), json!({"data":{"kind":"human_gate","title":"Review","config":{
-            "message":"ok?","previewTemplate":"x","timeoutMinutes":1
-        }}}));
+        let graph = checkpoint_graph(
+            ws.path(),
+            json!({"data":{"kind":"human_gate","title":"Review","config":{
+                "message":"ok?","previewTemplate":"x","timeoutMinutes":1
+            }}}),
+        );
         let hash = hex::encode(graph_fingerprint(&graph).unwrap());
 
         let outcome = run_with_store(&store, "run-stopped", graph.clone()).await;
         assert!(matches!(outcome, RunOutcomeKind::Cancelled), "{outcome:?}");
 
-        let cp = store.latest_checkpoint("run-stopped").unwrap().expect("a stopped run keeps its checkpoint");
-        assert_eq!(cp.next_node.as_deref(), Some("next"), "resume at the node that was about to run");
+        let cp = store
+            .latest_checkpoint("run-stopped")
+            .unwrap()
+            .expect("a stopped run keeps its checkpoint");
+        assert_eq!(
+            cp.next_node.as_deref(),
+            Some("next"),
+            "resume at the node that was about to run"
+        );
         assert_eq!(cp.steps, 1, "the task_input node had completed");
         assert_eq!(cp.graph_hash, hash);
         assert_eq!(cp.llm_budget_remaining, Some(7));
@@ -6944,7 +7303,11 @@ mod tests {
         let (stored_hash, stored_graph) = store.run_graph("run-stopped").unwrap().unwrap();
         assert_eq!(stored_hash, hash);
         let stored: WorkflowGraph = serde_json::from_str(&stored_graph).unwrap();
-        assert_eq!(hex::encode(graph_fingerprint(&stored).unwrap()), hash, "the stored graph is the one that ran");
+        assert_eq!(
+            hex::encode(graph_fingerprint(&stored).unwrap()),
+            hash,
+            "the stored graph is the one that ran"
+        );
     }
 
     #[tokio::test]
@@ -6952,23 +7315,37 @@ mod tests {
         let db = tempfile::tempdir().unwrap();
         let ws = tempfile::tempdir().unwrap();
         let store = Arc::new(crate::runstore::RunStore::open(&db.path().join("loors.db")).unwrap());
-        let graph = checkpoint_graph(ws.path(), json!({"data":{"kind":"output","title":"Done","config":{"label":"ok"}}}));
+        let graph = checkpoint_graph(
+            ws.path(),
+            json!({"data":{"kind":"output","title":"Done","config":{"label":"ok"}}}),
+        );
 
         let outcome = run_with_store(&store, "run-done", graph).await;
         assert!(matches!(outcome, RunOutcomeKind::Completed), "{outcome:?}");
         assert!(store.latest_checkpoint("run-done").unwrap().is_none());
         assert!(store.run_graph("run-done").unwrap().is_some());
-        assert_eq!(store.get_run("run-done").unwrap().unwrap().status, "completed");
+        assert_eq!(
+            store.get_run("run-done").unwrap().unwrap().status,
+            "completed"
+        );
     }
 
     #[tokio::test]
     async fn without_a_store_the_engine_writes_nothing_and_still_runs() {
         let ws = tempfile::tempdir().unwrap();
-        let graph = checkpoint_graph(ws.path(), json!({"data":{"kind":"output","title":"Done","config":{"label":"ok"}}}));
+        let graph = checkpoint_graph(
+            ws.path(),
+            json!({"data":{"kind":"output","title":"Done","config":{"label":"ok"}}}),
+        );
         let emitter: EventEmitter = Arc::new(|_| {});
         let outcome = execute_graph(
-            "run-nostore".into(), graph, RuntimeBackendKind::Cpu, LlamaCppManager::new(),
-            Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(false)), emitter,
+            "run-nostore".into(),
+            graph,
+            RuntimeBackendKind::Cpu,
+            LlamaCppManager::new(),
+            Arc::new(Mutex::new(None)),
+            Arc::new(AtomicBool::new(false)),
+            emitter,
         )
         .await;
         assert!(matches!(outcome, RunOutcomeKind::Completed), "{outcome:?}");
@@ -6982,7 +7359,8 @@ mod tests {
         assert!(ok);
         assert_eq!(reason, "Tests pasan y el diff es limpio");
 
-        let (ok2, reason2) = parse_judge_json("{\"decision\":\"fail\",\"reason\":\"Falta validar null\"}");
+        let (ok2, reason2) =
+            parse_judge_json("{\"decision\":\"fail\",\"reason\":\"Falta validar null\"}");
         assert!(!ok2);
         assert_eq!(reason2, "Falta validar null");
     }
@@ -7006,21 +7384,32 @@ mod tests {
     #[ignore]
     async fn e2e_webkit_qwen36_real_run() {
         let hw = crate::hardware::detect_hardware_profile();
-        println!("[E2E] Hardware: {:?} | Recommended: {:?}", hw.gpus, hw.recommended_backend);
+        println!(
+            "[E2E] Hardware: {:?} | Recommended: {:?}",
+            hw.gpus, hw.recommended_backend
+        );
 
         let rt = crate::runtime::get_runtime_status();
         println!("[E2E] Installed runtimes: {:?}", rt.installed);
         assert!(!rt.installed.is_empty(), "No llama.cpp runtime installed");
 
         let hf_repos = crate::models::search_hf_models("Qwen3.6-35B-A3B", None).await;
-        println!("[E2E] HF search Qwen3.6-35B-A3B => {:?}", hf_repos.as_ref().map(|v| v.len()));
+        println!(
+            "[E2E] HF search Qwen3.6-35B-A3B => {:?}",
+            hf_repos.as_ref().map(|v| v.len())
+        );
 
-        let model_path = std::env::var("LOORS_E2E_MODEL")
-            .expect("Set LOORS_E2E_MODEL to a local .gguf path before running this ignored E2E test");
-        assert!(Path::new(&model_path).exists(), "Model GGUF not found at {model_path}");
+        let model_path = std::env::var("LOORS_E2E_MODEL").expect(
+            "Set LOORS_E2E_MODEL to a local .gguf path before running this ignored E2E test",
+        );
+        assert!(
+            Path::new(&model_path).exists(),
+            "Model GGUF not found at {model_path}"
+        );
 
-        let ws = std::env::var("LOORS_E2E_WORKSPACE")
-            .expect("Set LOORS_E2E_WORKSPACE to a test repo directory before running this ignored E2E test");
+        let ws = std::env::var("LOORS_E2E_WORKSPACE").expect(
+            "Set LOORS_E2E_WORKSPACE to a test repo directory before running this ignored E2E test",
+        );
         assert!(Path::new(&ws).exists(), "E2E test workspace not found");
 
         let graph = WorkflowGraph {
@@ -7156,10 +7545,17 @@ mod tests {
 
         let llama = LlamaCppManager::new();
         let emitter: EventEmitter = Arc::new(|ev| match ev {
-            EngineEvent::NodeLog { node_title, stream, text, .. } => {
+            EngineEvent::NodeLog {
+                node_title,
+                stream,
+                text,
+                ..
+            } => {
                 println!("[{node_title} | {:?}] {text}", stream);
             }
-            EngineEvent::RunFinished { outcome, summary, .. } => {
+            EngineEvent::RunFinished {
+                outcome, summary, ..
+            } => {
                 println!("[FINISHED] {:?} — {summary}", outcome);
             }
             _ => {}
@@ -7192,7 +7588,9 @@ mod tests {
             println!("[AUDIT] Modelo ya descargado: {}", expected_path.display());
             expected_path.to_string_lossy().to_string()
         } else {
-            println!("[AUDIT] Descargando {repo_id}/{filename} con Loors models::download_hf_model...");
+            println!(
+                "[AUDIT] Descargando {repo_id}/{filename} con Loors models::download_hf_model..."
+            );
             let last_pct = std::sync::atomic::AtomicU32::new(0);
             let manager = crate::models::ModelDownloadManager::default();
             crate::models::run_managed_download(&manager, repo_id, filename, None, move |ev| {
@@ -7211,8 +7609,9 @@ mod tests {
         let auto_ctx = crate::inference::load_model_profile(&model_path).effective_context_size;
         println!("[AUDIT] Auto context size calculado para este equipo: {auto_ctx} tokens");
 
-        let ws = std::env::var("LOORS_E2E_WORKSPACE")
-            .expect("Set LOORS_E2E_WORKSPACE to a test repo directory before running this ignored E2E test");
+        let ws = std::env::var("LOORS_E2E_WORKSPACE").expect(
+            "Set LOORS_E2E_WORKSPACE to a test repo directory before running this ignored E2E test",
+        );
         let _ = std::fs::remove_dir_all(Path::new(&ws).join(".loors"));
 
         let graph = WorkflowGraph {
@@ -7365,14 +7764,38 @@ mod tests {
         let emitter: EventEmitter = Arc::new(move |ev| {
             write_event_to_log(&log_arc_clone, &ev);
             match &ev {
-                EngineEvent::ModelState { loaded, model_name, context_size } => {
-                    println!("[MODEL_STATE] loaded={loaded} name={model_name:?} ctx={context_size:?}");
+                EngineEvent::ModelState {
+                    loaded,
+                    model_name,
+                    context_size,
+                } => {
+                    println!(
+                        "[MODEL_STATE] loaded={loaded} name={model_name:?} ctx={context_size:?}"
+                    );
                 }
-                EngineEvent::NodeLog { node_title, iteration, stream, text, .. } => {
-                    println!("[#{iteration} | {node_title} | {:?}] {}", stream, truncate(text, 180));
+                EngineEvent::NodeLog {
+                    node_title,
+                    iteration,
+                    stream,
+                    text,
+                    ..
+                } => {
+                    println!(
+                        "[#{iteration} | {node_title} | {:?}] {}",
+                        stream,
+                        truncate(text, 180)
+                    );
                 }
-                EngineEvent::RunFinished { outcome, total_iterations, summary, .. } => {
-                    println!("[FINISHED] {:?} iters={total_iterations} — {summary}", outcome);
+                EngineEvent::RunFinished {
+                    outcome,
+                    total_iterations,
+                    summary,
+                    ..
+                } => {
+                    println!(
+                        "[FINISHED] {:?} iters={total_iterations} — {summary}",
+                        outcome
+                    );
                 }
                 _ => {}
             }
@@ -7397,7 +7820,8 @@ mod tests {
     #[test]
     fn renders_node_outputs_and_loop_ledger_and_rescues_inline_tool_calls() {
         let mut ctx = ExecutionContext::default();
-        ctx.node_outputs.insert("wk-auditor".into(), "Hallazgo en Foo.cpp:42".into());
+        ctx.node_outputs
+            .insert("wk-auditor".into(), "Hallazgo en Foo.cpp:42".into());
         ctx.loop_ledger.push("- Ciclo #1: PASS".into());
         let rendered = ctx.render_template("A={{node:wk-auditor}} | L={{loop_ledger}}");
         assert_eq!(rendered, "A=Hallazgo en Foo.cpp:42 | L=- Ciclo #1: PASS");
@@ -7497,7 +7921,10 @@ mod tests {
                         title: "Retry Guard".into(),
                         config: HashMap::from([
                             ("maxIterations".into(), json!(5)),
-                            ("feedbackTemplate".into(), json!("Retry {{item}}: {{stderr}}")),
+                            (
+                                "feedbackTemplate".into(),
+                                json!("Retry {{item}}: {{stderr}}"),
+                            ),
                         ]),
                     },
                 },
@@ -7523,15 +7950,69 @@ mod tests {
                 },
             ],
             edges: vec![
-                GraphEdge { id: "e1".into(), source: "in".into(), source_handle: Some("exec".into()), target: "gen".into(), target_handle: Some("exec".into()) },
-                GraphEdge { id: "e2".into(), source: "gen".into(), source_handle: Some("exec".into()), target: "each".into(), target_handle: Some("exec".into()) },
-                GraphEdge { id: "e3".into(), source: "each".into(), source_handle: Some("each".into()), target: "worker".into(), target_handle: Some("exec".into()) },
-                GraphEdge { id: "e4".into(), source: "each".into(), source_handle: Some("done".into()), target: "out".into(), target_handle: Some("exec".into()) },
-                GraphEdge { id: "e5".into(), source: "worker".into(), source_handle: Some("exec".into()), target: "val".into(), target_handle: Some("exec".into()) },
-                GraphEdge { id: "e6".into(), source: "val".into(), source_handle: Some("valid".into()), target: "mem".into(), target_handle: Some("exec".into()) },
-                GraphEdge { id: "e7".into(), source: "val".into(), source_handle: Some("invalid".into()), target: "guard".into(), target_handle: Some("exec".into()) },
-                GraphEdge { id: "e8".into(), source: "guard".into(), source_handle: Some("retry".into()), target: "worker".into(), target_handle: Some("exec".into()) },
-                GraphEdge { id: "e9".into(), source: "mem".into(), source_handle: Some("exec".into()), target: "each".into(), target_handle: Some("exec".into()) },
+                GraphEdge {
+                    id: "e1".into(),
+                    source: "in".into(),
+                    source_handle: Some("exec".into()),
+                    target: "gen".into(),
+                    target_handle: Some("exec".into()),
+                },
+                GraphEdge {
+                    id: "e2".into(),
+                    source: "gen".into(),
+                    source_handle: Some("exec".into()),
+                    target: "each".into(),
+                    target_handle: Some("exec".into()),
+                },
+                GraphEdge {
+                    id: "e3".into(),
+                    source: "each".into(),
+                    source_handle: Some("each".into()),
+                    target: "worker".into(),
+                    target_handle: Some("exec".into()),
+                },
+                GraphEdge {
+                    id: "e4".into(),
+                    source: "each".into(),
+                    source_handle: Some("done".into()),
+                    target: "out".into(),
+                    target_handle: Some("exec".into()),
+                },
+                GraphEdge {
+                    id: "e5".into(),
+                    source: "worker".into(),
+                    source_handle: Some("exec".into()),
+                    target: "val".into(),
+                    target_handle: Some("exec".into()),
+                },
+                GraphEdge {
+                    id: "e6".into(),
+                    source: "val".into(),
+                    source_handle: Some("valid".into()),
+                    target: "mem".into(),
+                    target_handle: Some("exec".into()),
+                },
+                GraphEdge {
+                    id: "e7".into(),
+                    source: "val".into(),
+                    source_handle: Some("invalid".into()),
+                    target: "guard".into(),
+                    target_handle: Some("exec".into()),
+                },
+                GraphEdge {
+                    id: "e8".into(),
+                    source: "guard".into(),
+                    source_handle: Some("retry".into()),
+                    target: "worker".into(),
+                    target_handle: Some("exec".into()),
+                },
+                GraphEdge {
+                    id: "e9".into(),
+                    source: "mem".into(),
+                    source_handle: Some("exec".into()),
+                    target: "each".into(),
+                    target_handle: Some("exec".into()),
+                },
             ],
         };
 
@@ -7575,14 +8056,25 @@ mod tests {
         let saw_invalid_log = recorded.iter().any(|ev| {
             matches!(ev, EngineEvent::NodeLog { node_id, text, .. } if node_id == "val" && text.contains("JSON invalid"))
         });
-        assert!(saw_invalid_log, "Expected json_validator to log an invalid JSON error for beta");
+        assert!(
+            saw_invalid_log,
+            "Expected json_validator to log an invalid JSON error for beta"
+        );
 
         // A retry reports the iteration that chose it, before the guard advances the counter.
-        let retry = recorded.iter().find_map(|event| match event {
-            EngineEvent::NodeResult { node_id, iteration, step, out_port: Some(port), .. }
-                if node_id == "guard" && port == "retry" => Some((*iteration, *step)),
-            _ => None,
-        }).expect("Expected a recorded retry decision");
+        let retry = recorded
+            .iter()
+            .find_map(|event| match event {
+                EngineEvent::NodeResult {
+                    node_id,
+                    iteration,
+                    step,
+                    out_port: Some(port),
+                    ..
+                } if node_id == "guard" && port == "retry" => Some((*iteration, *step)),
+                _ => None,
+            })
+            .expect("Expected a recorded retry decision");
         assert!(recorded.iter().any(|event| matches!(event,
             EngineEvent::NodeResult { node_id, iteration, step, .. }
                 if node_id == "worker" && *iteration == retry.0 + 1 && *step > retry.1
@@ -7597,7 +8089,9 @@ mod tests {
                     status: NodeStatusKind::Success,
                     message: Some(msg),
                     ..
-                } if msg.ends_with("ms") || msg.ends_with('s') => Some((node_id.clone(), msg.clone())),
+                } if msg.ends_with("ms") || msg.ends_with('s') => {
+                    Some((node_id.clone(), msg.clone()))
+                }
                 _ => None,
             })
             .collect();
@@ -7633,23 +8127,35 @@ mod tests {
         let graph = WorkflowGraph {
             name: "error-route-test".into(),
             nodes: vec![
-                node("in", "task_input", vec![
-                    ("workspace", json!(ws_str)),
-                    ("prompt", json!("lote-7")),
-                    ("maxLlmCalls", json!(5)),
-                    ("maxRunMinutes", json!(2)),
-                ]),
+                node(
+                    "in",
+                    "task_input",
+                    vec![
+                        ("workspace", json!(ws_str)),
+                        ("prompt", json!("lote-7")),
+                        ("maxLlmCalls", json!(5)),
+                        ("maxRunMinutes", json!(2)),
+                    ],
+                ),
                 // Leaves the workspace, so it fails with Finish(Failed) unless an error edge catches it.
-                node("bad", "memory_file", vec![
-                    ("mode", json!("append")),
-                    ("filePath", json!("../fuera.md")),
-                    ("template", json!("x")),
-                ]),
-                node("ok", "memory_file", vec![
-                    ("mode", json!("append")),
-                    ("filePath", json!("salida-{{prompt}}.md")),
-                    ("template", json!("fallo: {{stderr}}")),
-                ]),
+                node(
+                    "bad",
+                    "memory_file",
+                    vec![
+                        ("mode", json!("append")),
+                        ("filePath", json!("../fuera.md")),
+                        ("template", json!("x")),
+                    ],
+                ),
+                node(
+                    "ok",
+                    "memory_file",
+                    vec![
+                        ("mode", json!("append")),
+                        ("filePath", json!("salida-{{prompt}}.md")),
+                        ("template", json!("fallo: {{stderr}}")),
+                    ],
+                ),
                 node("out", "output", vec![("label", json!("fin"))]),
             ],
             edges: vec![
@@ -7659,7 +8165,9 @@ mod tests {
             ],
         };
         let mut unhandled = graph.clone();
-        unhandled.edges.retain(|edge| edge.source_handle.as_deref() != Some("error"));
+        unhandled
+            .edges
+            .retain(|edge| edge.source_handle.as_deref() != Some("error"));
         let outcome = execute_graph(
             "test-unhandled-node-error".into(),
             unhandled,
@@ -7686,7 +8194,10 @@ mod tests {
         assert!(matches!(outcome, RunOutcomeKind::Completed), "{outcome:?}");
         let written = std::fs::read_to_string(ws.path().join("salida-lote-7.md")).unwrap();
         assert!(written.starts_with("fallo: "), "{written}");
-        assert!(written.len() > "fallo: ".len(), "the failure message must reach {{stderr}}");
+        assert!(
+            written.len() > "fallo: ".len(),
+            "the failure message must reach {{stderr}}"
+        );
     }
 
     #[tokio::test]
@@ -7712,26 +8223,47 @@ mod tests {
         let graph = WorkflowGraph {
             name: "db-node-test".into(),
             nodes: vec![
-                node("in", "task_input", "Input", vec![
-                    ("workspace", json!(ws_str)),
-                    ("prompt", json!(evil)),
-                    ("maxLlmCalls", json!(5)),
-                    ("maxRunMinutes", json!(2)),
-                ]),
-                node("w", "database", "Guardar", vec![
-                    ("mode", json!("write")),
-                    ("createIfMissing", json!(true)),
-                    ("schemaSql", json!("CREATE TABLE notas (id INTEGER PRIMARY KEY, texto TEXT);")),
-                    ("query", json!("INSERT INTO notas (texto) VALUES (?)")),
-                    ("paramsTemplate", json!("[\"{{prompt}}\"]")),
-                ]),
-                node("r", "database", "Leer", vec![
-                    ("query", json!("SELECT texto FROM notas")),
-                ]),
-                node("bad", "database", "Falla", vec![
-                    ("path", json!(".loors/db/no-existe.sqlite")),
-                    ("query", json!("SELECT 1")),
-                ]),
+                node(
+                    "in",
+                    "task_input",
+                    "Input",
+                    vec![
+                        ("workspace", json!(ws_str)),
+                        ("prompt", json!(evil)),
+                        ("maxLlmCalls", json!(5)),
+                        ("maxRunMinutes", json!(2)),
+                    ],
+                ),
+                node(
+                    "w",
+                    "database",
+                    "Guardar",
+                    vec![
+                        ("mode", json!("write")),
+                        ("createIfMissing", json!(true)),
+                        (
+                            "schemaSql",
+                            json!("CREATE TABLE notas (id INTEGER PRIMARY KEY, texto TEXT);"),
+                        ),
+                        ("query", json!("INSERT INTO notas (texto) VALUES (?)")),
+                        ("paramsTemplate", json!("[\"{{prompt}}\"]")),
+                    ],
+                ),
+                node(
+                    "r",
+                    "database",
+                    "Leer",
+                    vec![("query", json!("SELECT texto FROM notas"))],
+                ),
+                node(
+                    "bad",
+                    "database",
+                    "Falla",
+                    vec![
+                        ("path", json!(".loors/db/no-existe.sqlite")),
+                        ("query", json!("SELECT 1")),
+                    ],
+                ),
                 node("out", "output", "Fin", vec![("label", json!("ok"))]),
             ],
             edges: vec![
@@ -7761,7 +8293,11 @@ mod tests {
             .unwrap()
             .iter()
             .filter_map(|ev| match ev {
-                EngineEvent::NodeResult { node_id, out_port: Some(p), .. } => Some((node_id.clone(), p.clone())),
+                EngineEvent::NodeResult {
+                    node_id,
+                    out_port: Some(p),
+                    ..
+                } => Some((node_id.clone(), p.clone())),
                 _ => None,
             })
             .collect();
@@ -7822,19 +8358,35 @@ mod tests {
         let graph = WorkflowGraph {
             name: "db-pg-env".into(),
             nodes: vec![
-                node("in", "task_input", "Input", vec![
-                    ("workspace", json!(ws.path().to_string_lossy())),
-                    ("prompt", json!("41")),
-                    ("maxLlmCalls", json!(5)),
-                    ("maxRunMinutes", json!(2)),
-                ]),
-                node("sel", "database", "Seleccionar", common(vec![
-                    ("query", json!("SELECT $1::int + 1 AS answer")),
-                    ("paramsTemplate", json!("[{\"type\":\"int\",\"value\":\"{{prompt}}\"}]")),
-                ])),
-                node("bad", "database", "Escribir en lectura", common(vec![
-                    ("query", json!("CREATE TEMP TABLE x (a int)")),
-                ])),
+                node(
+                    "in",
+                    "task_input",
+                    "Input",
+                    vec![
+                        ("workspace", json!(ws.path().to_string_lossy())),
+                        ("prompt", json!("41")),
+                        ("maxLlmCalls", json!(5)),
+                        ("maxRunMinutes", json!(2)),
+                    ],
+                ),
+                node(
+                    "sel",
+                    "database",
+                    "Seleccionar",
+                    common(vec![
+                        ("query", json!("SELECT $1::int + 1 AS answer")),
+                        (
+                            "paramsTemplate",
+                            json!("[{\"type\":\"int\",\"value\":\"{{prompt}}\"}]"),
+                        ),
+                    ]),
+                ),
+                node(
+                    "bad",
+                    "database",
+                    "Escribir en lectura",
+                    common(vec![("query", json!("CREATE TEMP TABLE x (a int)"))]),
+                ),
                 node("out", "output", "Fin", vec![("label", json!("ok"))]),
             ],
             edges: vec![
@@ -7861,15 +8413,25 @@ mod tests {
         let logs: Vec<String> = recorded
             .iter()
             .filter_map(|ev| match ev {
-                EngineEvent::NodeLog { node_id, text, .. } if node_id == "sel" => Some(text.clone()),
+                EngineEvent::NodeLog { node_id, text, .. } if node_id == "sel" => {
+                    Some(text.clone())
+                }
                 _ => None,
             })
             .collect();
-        assert!(logs.iter().any(|l| l.contains("Database (postgres): 1 fila")), "{logs:?}");
+        assert!(
+            logs.iter()
+                .any(|l| l.contains("Database (postgres): 1 fila")),
+            "{logs:?}"
+        );
         let ports: Vec<(String, String)> = recorded
             .iter()
             .filter_map(|ev| match ev {
-                EngineEvent::NodeResult { node_id, out_port: Some(p), .. } => Some((node_id.clone(), p.clone())),
+                EngineEvent::NodeResult {
+                    node_id,
+                    out_port: Some(p),
+                    ..
+                } => Some((node_id.clone(), p.clone())),
                 _ => None,
             })
             .collect();
@@ -7986,11 +8548,26 @@ mod tests {
         };
         let p = |v: Value| db_param(&ctx, 0, v);
         assert_eq!(p(json!("id={{agent_output}}")).unwrap(), json!("id=42"));
-        assert_eq!(p(json!({"type": "int", "value": "{{agent_output}}"})).unwrap(), json!(42));
-        assert_eq!(p(json!({"type": "float", "value": "2.5"})).unwrap(), json!(2.5));
-        assert_eq!(p(json!({"type": "bool", "value": "sí"})).unwrap(), json!(true));
-        assert_eq!(p(json!({"type": "json", "value": "{\"a\":1}"})).unwrap(), json!({"a": 1}));
-        assert_eq!(p(json!({"type": "int", "value": null})).unwrap(), Value::Null);
+        assert_eq!(
+            p(json!({"type": "int", "value": "{{agent_output}}"})).unwrap(),
+            json!(42)
+        );
+        assert_eq!(
+            p(json!({"type": "float", "value": "2.5"})).unwrap(),
+            json!(2.5)
+        );
+        assert_eq!(
+            p(json!({"type": "bool", "value": "sí"})).unwrap(),
+            json!(true)
+        );
+        assert_eq!(
+            p(json!({"type": "json", "value": "{\"a\":1}"})).unwrap(),
+            json!({"a": 1})
+        );
+        assert_eq!(
+            p(json!({"type": "int", "value": null})).unwrap(),
+            Value::Null
+        );
         assert_eq!(p(json!(7)).unwrap(), json!(7));
         assert!(p(json!({"type": "int", "value": "abc"})).is_err());
         assert!(p(json!({"type": "date", "value": "x"})).is_err());
@@ -8005,7 +8582,10 @@ mod tests {
                 data: GraphNodeData {
                     kind: "database".into(),
                     title: "DB".into(),
-                    config: HashMap::from([("query".into(), json!("SELECT * FROM t WHERE a = '{{agent_output}}'"))]),
+                    config: HashMap::from([(
+                        "query".into(),
+                        json!("SELECT * FROM t WHERE a = '{{agent_output}}'"),
+                    )]),
                 },
             }],
             edges: vec![],
@@ -8019,14 +8599,38 @@ mod tests {
             name: "unknown-node".into(),
             nodes: vec![GraphNode {
                 id: "unknown".into(),
-                data: GraphNodeData { kind: "newer_node".into(), title: "Newer node".into(), config: HashMap::new() },
+                data: GraphNodeData {
+                    kind: "newer_node".into(),
+                    title: "Newer node".into(),
+                    config: HashMap::new(),
+                },
             }],
             edges: vec![],
         };
         let error = validate_workflow_graph(&graph).unwrap_err();
-        assert!(error.contains("Newer node") && error.contains("newer_node"), "{error}");
-        assert!(known_workflow_node_kind("workspace"));
-        assert!(!known_workflow_node_kind("newer_node"));
+        assert!(
+            error.contains("Newer node") && error.contains("newer_node"),
+            "{error}"
+        );
+        assert!(workflow_contract::known_node("workspace"));
+        assert!(!workflow_contract::known_node("newer_node"));
+    }
+
+    #[test]
+    fn graph_contract_rejects_unknown_ports_and_accepts_dynamic_dispatcher_routes() {
+        let mut graph: WorkflowGraph = serde_json::from_value(json!({
+            "schemaVersion": 1,
+            "nodes": [
+                {"id":"dispatch","data":{"kind":"llm_dispatcher","title":"Dispatch","config":{"routes":[{"id":"support","label":"Support"}]}}},
+                {"id":"done","data":{"kind":"output","title":"Done","config":{}}}
+            ],
+            "edges": [{"id":"route","source":"dispatch","sourceHandle":"support","target":"done","targetHandle":"exec"}]
+        })).unwrap();
+        assert!(validate_workflow_graph(&graph).is_ok());
+        graph.edges[0].source_handle = Some("not_a_route".into());
+        assert!(validate_workflow_graph(&graph)
+            .unwrap_err()
+            .contains("unknown output port"));
     }
 
     #[tokio::test]
@@ -8089,9 +8693,27 @@ mod tests {
                 },
             ],
             edges: vec![
-                GraphEdge { id: "e1".into(), source: "in".into(), source_handle: Some("exec".into()), target: "gen".into(), target_handle: Some("exec".into()) },
-                GraphEdge { id: "e2".into(), source: "gen".into(), source_handle: Some("exec".into()), target: "val".into(), target_handle: Some("exec".into()) },
-                GraphEdge { id: "e3".into(), source: "val".into(), source_handle: Some("valid".into()), target: "out".into(), target_handle: Some("exec".into()) },
+                GraphEdge {
+                    id: "e1".into(),
+                    source: "in".into(),
+                    source_handle: Some("exec".into()),
+                    target: "gen".into(),
+                    target_handle: Some("exec".into()),
+                },
+                GraphEdge {
+                    id: "e2".into(),
+                    source: "gen".into(),
+                    source_handle: Some("exec".into()),
+                    target: "val".into(),
+                    target_handle: Some("exec".into()),
+                },
+                GraphEdge {
+                    id: "e3".into(),
+                    source: "val".into(),
+                    source_handle: Some("valid".into()),
+                    target: "out".into(),
+                    target_handle: Some("exec".into()),
+                },
             ],
         };
 
@@ -8142,8 +8764,14 @@ mod tests {
 
         assert!(matches!(outcome2, RunOutcomeKind::Completed));
         let executed = ran_nodes.lock().unwrap();
-        assert!(!executed.contains(&"in".to_string()), "Upstream 'in' should not run on resume");
-        assert!(!executed.contains(&"gen".to_string()), "Upstream 'gen' should not run on resume");
+        assert!(
+            !executed.contains(&"in".to_string()),
+            "Upstream 'in' should not run on resume"
+        );
+        assert!(
+            !executed.contains(&"gen".to_string()),
+            "Upstream 'gen' should not run on resume"
+        );
         assert_eq!(*executed, vec!["val".to_string(), "out".to_string()]);
 
         let _ = std::fs::remove_dir_all(&ws);
@@ -8190,8 +8818,20 @@ mod tests {
                 },
             ],
             edges: vec![
-                GraphEdge { id: "e1".into(), source: "in".into(), source_handle: Some("exec".into()), target: "slow".into(), target_handle: Some("exec".into()) },
-                GraphEdge { id: "e2".into(), source: "slow".into(), source_handle: Some("exec".into()), target: "out".into(), target_handle: Some("exec".into()) },
+                GraphEdge {
+                    id: "e1".into(),
+                    source: "in".into(),
+                    source_handle: Some("exec".into()),
+                    target: "slow".into(),
+                    target_handle: Some("exec".into()),
+                },
+                GraphEdge {
+                    id: "e2".into(),
+                    source: "slow".into(),
+                    source_handle: Some("exec".into()),
+                    target: "out".into(),
+                    target_handle: Some("exec".into()),
+                },
             ],
         };
 
@@ -8200,7 +8840,8 @@ mod tests {
         let sum_clone = finish_summary.clone();
         let success_clone = slow_step_succeeded.clone();
         let emitter: EventEmitter = Arc::new(move |ev| {
-            if matches!(&ev, EngineEvent::NodeStatus { node_id, status: NodeStatusKind::Success, .. } if node_id == "slow") {
+            if matches!(&ev, EngineEvent::NodeStatus { node_id, status: NodeStatusKind::Success, .. } if node_id == "slow")
+            {
                 success_clone.store(true, Ordering::SeqCst);
             }
             if let EngineEvent::RunFinished { summary, .. } = ev {
@@ -8222,7 +8863,10 @@ mod tests {
         assert!(matches!(outcome, RunOutcomeKind::Exhausted));
         assert!(!slow_step_succeeded.load(Ordering::SeqCst));
         assert!(
-            finish_summary.lock().unwrap().contains("Run budget timeout reached"),
+            finish_summary
+                .lock()
+                .unwrap()
+                .contains("Run budget timeout reached"),
             "Expected timeout message, got: {}",
             finish_summary.lock().unwrap()
         );
@@ -8241,16 +8885,26 @@ mod tests {
                 {"id":"2","source":"a","sourceHandle":"model_ref","target":"c","targetHandle":"model_ref"}
             ]
         })).unwrap();
-        let nodes = graph.nodes.iter().map(|node| (node.id.clone(), node)).collect();
+        let nodes = graph
+            .nodes
+            .iter()
+            .map(|node| (node.id.clone(), node))
+            .collect();
         assert!(validate_graph_connections(&graph, &nodes).is_ok());
         for edge in &mut graph.edges {
             edge.source_handle = Some("exec".into());
             edge.target_handle = Some("exec".into());
+            edge.source = "b".into();
+            edge.target = "c".into();
         }
-        assert!(validate_graph_connections(&graph, &nodes).unwrap_err().contains("varias salidas"));
+        assert!(validate_graph_connections(&graph, &nodes)
+            .unwrap_err()
+            .contains("varias salidas"));
         graph.edges.pop();
         graph.edges[0].target = "missing".into();
-        assert!(validate_graph_connections(&graph, &nodes).unwrap_err().contains("missing"));
+        assert!(validate_graph_connections(&graph, &nodes)
+            .unwrap_err()
+            .contains("missing"));
     }
 
     #[tokio::test]
@@ -8268,7 +8922,10 @@ mod tests {
                         kind: "task_input".into(),
                         title: "Input".into(),
                         config: HashMap::from([
-                            ("workspace".into(), json!(dir.path().to_string_lossy().to_string())),
+                            (
+                                "workspace".into(),
+                                json!(dir.path().to_string_lossy().to_string()),
+                            ),
                             ("prompt".into(), json!("Compara contratos")),
                         ]),
                     },
@@ -8295,8 +8952,20 @@ mod tests {
                 },
             ],
             edges: vec![
-                GraphEdge { id: "e1".into(), source: "in".into(), source_handle: Some("exec".into()), target: "cmp".into(), target_handle: Some("exec".into()) },
-                GraphEdge { id: "e2".into(), source: "cmp".into(), source_handle: Some("exec".into()), target: "out".into(), target_handle: Some("exec".into()) },
+                GraphEdge {
+                    id: "e1".into(),
+                    source: "in".into(),
+                    source_handle: Some("exec".into()),
+                    target: "cmp".into(),
+                    target_handle: Some("exec".into()),
+                },
+                GraphEdge {
+                    id: "e2".into(),
+                    source: "cmp".into(),
+                    source_handle: Some("exec".into()),
+                    target: "out".into(),
+                    target_handle: Some("exec".into()),
+                },
             ],
         };
 

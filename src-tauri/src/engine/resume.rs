@@ -77,19 +77,22 @@ pub fn repeat_safety(node: &GraphNode) -> RepeatSafety {
         };
     }
     let kind = node.data.kind.as_str();
+    let Some(spec) = super::workflow_contract::node(kind) else {
+        return RepeatSafety::Unsafe(format!("unknown node kind '{kind}' (node '{}')", node.data.title));
+    };
     let unsafe_because = |why: &str| RepeatSafety::Unsafe(format!("{why} (node '{}')", node.data.title));
+    match spec.get("resumePolicy").and_then(Value::as_str) {
+        Some("repeatable") => return RepeatSafety::Repeatable,
+        Some("unsafe") => {
+            let reason = spec.get("resumeReason").and_then(Value::as_str).unwrap_or("this node may have side effects");
+            return unsafe_because(reason);
+        }
+        Some("conditional") => {}
+        _ => return unsafe_because("the workflow contract has no valid resume policy for this node"),
+    }
     match kind {
-        // Reads, decisions and local transformations.
-        "trigger" | "task_input" | "workspace" | "local_model" | "skill" | "mcp_server" | "condition"
-        | "loop_guard" | "context_compactor" | "knowledge_rag" | "llm_judge" | "llm_dispatcher"
-        | "data_transform" | "json_validator" | "output" | "for_each" | "read_document"
-        | "compare_documents" => RepeatSafety::Repeatable,
-        // Regenerates the file from the same inputs.
-        "create_excel" | "create_csv" | "create_word" | "create_pdf" => RepeatSafety::Repeatable,
-        // Waiting again for the same decision; the people notified may get the message twice.
-        "human_gate" => RepeatSafety::Repeatable,
-        // Agent tools may write files or contact external services.
-        "agent" => unsafe_because("an agent may invoke tools with external side effects"),
+        "read_document" if super::document_nodes::renders_pages(node) => unsafe_because("rendering pages writes files"),
+        "read_document" => RepeatSafety::Repeatable,
         "memory_file" => match cfg_str(node, "mode", "read").as_str() {
             "append" => unsafe_because("appending to a file twice duplicates the text"),
             _ => RepeatSafety::Repeatable,
@@ -109,10 +112,7 @@ pub fn repeat_safety(node: &GraphNode) -> RepeatSafety {
         "email" => unsafe_because("an email could be sent or collected twice"),
         "notify" => unsafe_because("a notification could be sent twice"),
         "shell" => unsafe_because("a shell command may have side effects"),
-        "subgraph" | "parallel_fanout" | "swarm" | "custom" => {
-            unsafe_because("it runs other nodes whose effects are not tracked")
-        }
-        other => unsafe_because(&format!("unknown node kind '{other}'")),
+        _ => unsafe_because("a conditional resume policy was declared without an implementation"),
     }
 }
 
@@ -277,16 +277,30 @@ mod tests {
 
     #[test]
     fn reads_and_model_calls_are_safe_to_repeat_and_effects_are_not() {
-        for kind in ["task_input", "condition", "llm_judge", "output", "for_each", "knowledge_rag", "human_gate", "create_pdf", "read_document"] {
+        for kind in ["task_input", "condition", "llm_judge", "output", "for_each", "knowledge_rag", "human_gate", "read_document"] {
             assert!(is_safe(kind, json!({})), "{kind}");
         }
-        for kind in ["agent", "email", "notify", "shell", "subgraph", "swarm", "parallel_fanout", "custom", "something_new"] {
+        for kind in ["agent", "email", "notify", "shell", "subgraph", "swarm", "parallel_fanout", "custom", "create_excel", "create_csv", "create_word", "create_pdf", "something_new"] {
             assert!(!is_safe(kind, json!({})), "{kind}");
         }
     }
 
     #[test]
+    fn every_workflow_node_declares_a_resume_policy() {
+        let contract: Value = serde_json::from_str(include_str!("../../../src/types/workflow-contract.json")).unwrap();
+        let nodes = contract["nodes"].as_object().unwrap();
+        for (kind, spec) in nodes {
+            let policy = spec["resumePolicy"].as_str().unwrap_or("");
+            assert!(matches!(policy, "repeatable" | "unsafe" | "conditional"), "{kind} has no valid resume policy");
+            if policy == "conditional" {
+                assert!(matches!(kind.as_str(), "read_document" | "memory_file" | "git_checkpoint" | "http_request" | "database"), "{kind} needs conditional policy implementation");
+            }
+        }
+    }
+
+    #[test]
     fn the_node_configuration_changes_the_classification() {
+        assert!(!is_safe("read_document", json!({"renderPages":true})));
         assert!(is_safe("http_request", json!({})));
         assert!(is_safe("http_request", json!({"method": "get"})));
         assert!(!is_safe("http_request", json!({"method": "POST"})));
