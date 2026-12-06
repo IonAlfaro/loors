@@ -174,16 +174,71 @@ where
 {
     pub(super) async fn run_inference(
         &mut self,
-        _step: usize,
+        step: usize,
         assistant_msg_id: &str,
         request_messages: Vec<ChatMessage>,
         request_tools: &[Value],
         prompt_tokens: usize,
         session: &mut AgentSession,
     ) -> Result<StepFlow<crate::inference::ChatResponse>, String> {
-        let sid_clone = session.id.clone();
-        let mid_clone = assistant_msg_id.to_string();
-        let chat_req = ChatRequest {
+        let chat_req = self.chat_request(request_messages, request_tools, prompt_tokens, session);
+        let model_path = session.model_path.clone();
+        let session_id = session.id.clone();
+        let inference_start = Instant::now();
+        let mut sink = TokenSink {
+            session: &mut *session,
+            emit: &self.emit,
+            session_id,
+            message_id: assistant_msg_id.to_string(),
+            step,
+            started: inference_start,
+            first_token_ms: None,
+            step_started_content: true,
+        };
+        let chat_res = if let Some(p) = self.port {
+            self.llama
+                .chat_stream(p, chat_req, Some(&self.cancel), |is_thinking, tok| {
+                    sink.push(is_thinking, tok)
+                })
+                .await
+        } else {
+            crate::inference::cloud::chat_stream_cloud(
+                &model_path,
+                chat_req,
+                Some(&self.cancel),
+                |is_thinking, tok| sink.push(is_thinking, tok),
+            )
+            .await
+        };
+        let first_token_ms = sink.first_token_ms;
+
+        if let Some(last) = session.messages.last_mut() {
+            last.inference_ms = Some(inference_start.elapsed().as_millis() as u64);
+            last.first_token_ms = first_token_ms;
+        }
+        let resp = match chat_res {
+            result
+                if self.cancel.load(Ordering::SeqCst)
+                    || result.as_ref().is_err_and(|err| err == "__CANCELLED__") =>
+            {
+                self.execution.finish(TurnOutcome::Cancelled);
+                self.final_summary = "Stopped by the user.".to_string();
+                return Ok(StepFlow::Break);
+            }
+            Ok(r) => r,
+            Err(err) => return Ok(self.handle_chat_failure(err, step, request_tools, session)),
+        };
+        Ok(StepFlow::Next(resp))
+    }
+
+    fn chat_request(
+        &self,
+        request_messages: Vec<ChatMessage>,
+        request_tools: &[Value],
+        prompt_tokens: usize,
+        session: &AgentSession,
+    ) -> ChatRequest {
+        ChatRequest {
             messages: request_messages,
             tools: request_tools.to_vec(),
             temperature: self.profile.temperature,
@@ -217,148 +272,104 @@ where
                 session.reasoning_effort.as_deref(),
                 self.degenerate_retries,
             ),
-        };
-
-        let inference_start = Instant::now();
-        let mut first_token_ms = None;
-        let mut step_started_content = true;
-        let chat_res = if let Some(p) = self.port {
-            self.llama
-                .chat_stream(p, chat_req, Some(&self.cancel), |is_thinking, tok| {
-                    if !tok.is_empty() && first_token_ms.is_none() {
-                        first_token_ms = Some(inference_start.elapsed().as_millis() as u64);
-                    }
-                    if let Some(last) = session.messages.last_mut() {
-                        if is_thinking {
-                            last.thinking.push_str(tok);
-                        } else {
-                            if !last.content.is_empty()
-                                && !last.content.ends_with('\n')
-                                && !last.content.ends_with(' ')
-                                && _step > 1
-                                && step_started_content
-                            {
-                                last.content.push_str("\n\n");
-                                (self.emit)(AgentChatEvent::Token {
-                                    session_id: sid_clone.clone(),
-                                    message_id: mid_clone.clone(),
-                                    is_thinking: false,
-                                    token: "\n\n".to_string(),
-                                });
-                            }
-                            step_started_content = false;
-                            last.content.push_str(tok);
-                        }
-                    }
-                    (self.emit)(AgentChatEvent::Token {
-                        session_id: sid_clone.clone(),
-                        message_id: mid_clone.clone(),
-                        is_thinking,
-                        token: tok.to_string(),
-                    });
-                })
-                .await
-        } else {
-            crate::inference::cloud::chat_stream_cloud(
-                &session.model_path,
-                chat_req,
-                Some(&self.cancel),
-                |is_thinking, tok| {
-                    if !tok.is_empty() && first_token_ms.is_none() {
-                        first_token_ms = Some(inference_start.elapsed().as_millis() as u64);
-                    }
-                    if let Some(last) = session.messages.last_mut() {
-                        if is_thinking {
-                            last.thinking.push_str(tok);
-                        } else {
-                            if !last.content.is_empty()
-                                && !last.content.ends_with('\n')
-                                && !last.content.ends_with(' ')
-                                && _step > 1
-                                && step_started_content
-                            {
-                                last.content.push_str("\n\n");
-                                (self.emit)(AgentChatEvent::Token {
-                                    session_id: sid_clone.clone(),
-                                    message_id: mid_clone.clone(),
-                                    is_thinking: false,
-                                    token: "\n\n".to_string(),
-                                });
-                            }
-                            step_started_content = false;
-                            last.content.push_str(tok);
-                        }
-                    }
-                    (self.emit)(AgentChatEvent::Token {
-                        session_id: sid_clone.clone(),
-                        message_id: mid_clone.clone(),
-                        is_thinking,
-                        token: tok.to_string(),
-                    });
-                },
-            )
-            .await
-        };
-
-        if let Some(last) = session.messages.last_mut() {
-            last.inference_ms = Some(inference_start.elapsed().as_millis() as u64);
-            last.first_token_ms = first_token_ms;
         }
-        let resp = match chat_res {
-            result
-                if self.cancel.load(Ordering::SeqCst)
-                    || result.as_ref().is_err_and(|err| err == "__CANCELLED__") =>
+    }
+
+    /// A failed model call: reveal a rejected-but-permitted tool and retry, else end in error.
+    fn handle_chat_failure<R>(
+        &mut self,
+        err: String,
+        step: usize,
+        request_tools: &[Value],
+        session: &mut AgentSession,
+    ) -> StepFlow<R> {
+        if let Some(rejected) = crate::inference::llama_cpp::rejected_tool_name(&err) {
+            // Revealing a permitted hidden tool is bounded by the catalog
+            // size and is progress, so it does not consume the budget
+            // reserved for genuinely unknown tool names.
+            let loaded = rejected
+                .is_some_and(|name| self.tool_catalog.reveal_rejected_tool(request_tools, name));
+            if step < self.max_steps
+                && (loaded
+                    || self.rejected_tool_recoveries < self.state.budget.recovery_attempts.max(2))
+                && self.state.inference_count.load(Ordering::SeqCst)
+                    < self.state.budget.total_inferences
             {
-                self.execution.finish(TurnOutcome::Cancelled);
-                self.final_summary = "Stopped by the user.".to_string();
-                return Ok(StepFlow::Break);
+                if !loaded {
+                    self.rejected_tool_recoveries += 1;
+                }
+                let correction = if loaded {
+                    "A tool call was rejected because its definition had not been loaded. The tool is now available in the next request. Reissue it using the provided schema if still needed. No tool from the rejected response was executed."
+                } else {
+                    "A tool call was rejected because it was not offered. No tool from that response was executed. Use only the currently advertised functions, call enable_tools if advertised to load an available function, or explain the blocker. Do not invent tool names."
+                };
+                self.llm_messages.push(ChatMessage {
+                    role: "user".into(),
+                    content: Some(correction.into()),
+                    tool_calls: None,
+                    tool_call_id: None,
+                    image_paths: Vec::new(),
+                });
+                return StepFlow::Continue;
             }
-            Ok(r) => r,
-            Err(err) => {
-                if let Some(rejected) = crate::inference::llama_cpp::rejected_tool_name(&err) {
-                    // Revealing a permitted hidden tool is bounded by the catalog
-                    // size and is progress, so it does not consume the budget
-                    // reserved for genuinely unknown tool names.
-                    let loaded = rejected.is_some_and(|name| {
-                        self.tool_catalog.reveal_rejected_tool(request_tools, name)
+        }
+        self.execution.finish(TurnOutcome::Error);
+        self.final_summary = err.clone();
+        if let Some(last) = session.messages.last_mut() {
+            if !last.content.is_empty() {
+                last.content.push_str("\n\n");
+            }
+            last.content.push_str(&format!("Error: {err}"));
+        }
+        StepFlow::Break
+    }
+}
+
+/// Writes streamed tokens into the assistant message and forwards them to the UI.
+struct TokenSink<'s, E: Fn(AgentChatEvent)> {
+    session: &'s mut AgentSession,
+    emit: &'s E,
+    session_id: String,
+    message_id: String,
+    step: usize,
+    started: Instant,
+    first_token_ms: Option<u64>,
+    step_started_content: bool,
+}
+
+impl<E: Fn(AgentChatEvent)> TokenSink<'_, E> {
+    fn push(&mut self, is_thinking: bool, tok: &str) {
+        if !tok.is_empty() && self.first_token_ms.is_none() {
+            self.first_token_ms = Some(self.started.elapsed().as_millis() as u64);
+        }
+        if let Some(last) = self.session.messages.last_mut() {
+            if is_thinking {
+                last.thinking.push_str(tok);
+            } else {
+                if !last.content.is_empty()
+                    && !last.content.ends_with('\n')
+                    && !last.content.ends_with(' ')
+                    && self.step > 1
+                    && self.step_started_content
+                {
+                    last.content.push_str("\n\n");
+                    (self.emit)(AgentChatEvent::Token {
+                        session_id: self.session_id.clone(),
+                        message_id: self.message_id.clone(),
+                        is_thinking: false,
+                        token: "\n\n".to_string(),
                     });
-                    if _step < self.max_steps
-                        && (loaded
-                            || self.rejected_tool_recoveries
-                                < self.state.budget.recovery_attempts.max(2))
-                        && self.state.inference_count.load(Ordering::SeqCst)
-                            < self.state.budget.total_inferences
-                    {
-                        if !loaded {
-                            self.rejected_tool_recoveries += 1;
-                        }
-                        let correction = if loaded {
-                            "A tool call was rejected because its definition had not been loaded. The tool is now available in the next request. Reissue it using the provided schema if still needed. No tool from the rejected response was executed."
-                        } else {
-                            "A tool call was rejected because it was not offered. No tool from that response was executed. Use only the currently advertised functions, call enable_tools if advertised to load an available function, or explain the blocker. Do not invent tool names."
-                        };
-                        self.llm_messages.push(ChatMessage {
-                            role: "user".into(),
-                            content: Some(correction.into()),
-                            tool_calls: None,
-                            tool_call_id: None,
-                            image_paths: Vec::new(),
-                        });
-                        return Ok(StepFlow::Continue);
-                    }
                 }
-                self.execution.finish(TurnOutcome::Error);
-                self.final_summary = err.clone();
-                if let Some(last) = session.messages.last_mut() {
-                    if !last.content.is_empty() {
-                        last.content.push_str("\n\n");
-                    }
-                    last.content.push_str(&format!("Error: {err}"));
-                }
-                return Ok(StepFlow::Break);
+                self.step_started_content = false;
+                last.content.push_str(tok);
             }
-        };
-        Ok(StepFlow::Next(resp))
+        }
+        (self.emit)(AgentChatEvent::Token {
+            session_id: self.session_id.clone(),
+            message_id: self.message_id.clone(),
+            is_thinking,
+            token: tok.to_string(),
+        });
     }
 }
 
