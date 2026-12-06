@@ -177,7 +177,7 @@ Streaming support for **OpenAI**, **Anthropic** (including extended thinking and
 
 ## Headless CLI and web server
 
-`loors-cli` shares the desktop app's Rust engine. Build it with `--no-default-features` to run it without Tauri, GTK or WebKitGTK. The capabilities below are listed under **Unreleased** in the [changelog](CHANGELOG.md). Build from this checkout or use Docker to try them. The [Headless and Enterprise Guide](docs/headless-enterprise.md) covers standalone release archives, signature verification and deployment.
+`loors-cli` shares the desktop app's Rust engine. Build it with `--no-default-features` to run it without Tauri, GTK or WebKitGTK. The capabilities below are listed under **Unreleased** in the [changelog](CHANGELOG.md). Build from this checkout or use Docker to try them. The [Headless and Enterprise Guide](docs/manual/16-headless-deployment.md) covers standalone release archives, signature verification and deployment.
 
 | Use case | Command |
 | :--- | :--- |
@@ -244,9 +244,9 @@ docker compose up -d --build loors-server
 docker compose --profile daemon up -d --build
 ```
 
-For a shared deployment, use separate bearer tokens for each person or service and assign the minimum role they need. The `readonly` role can inspect status and metrics, `execute` can also stop runs and services, and `full` can start runs and access the full API. The server records protected requests in a JSONL audit log. See the [RBAC and audit setup](docs/headless-enterprise.md#multi-token-rbac---tokens-file).
+For a shared deployment, use separate bearer tokens for each person or service and assign the minimum role they need. The `readonly` role can inspect status and metrics, `execute` can also stop runs and services, and `full` can start runs and access the full API. The server records protected requests in a JSONL audit log. See the [RBAC and audit setup](docs/manual/16-headless-deployment.md#multi-token-rbac---tokens-file).
 
-Shell nodes in `linux-standard` mode require working unprivileged user namespaces inside the container. See the [deployment guide](docs/headless-enterprise.md#container-deployment-docker--compose) for a preflight check.
+Shell nodes in `linux-standard` mode require working unprivileged user namespaces inside the container. See the [deployment guide](docs/manual/16-headless-deployment.md#container-deployment-docker--compose) for a preflight check.
 
 ## Keyboard shortcuts
 
@@ -334,7 +334,6 @@ loors/
 │   │   └── bin/loors-cli.rs      Headless CLI entry point
 │   └── tests/cli_e2e.rs          Subprocess E2E tests for `loors-cli`
 ├── docs/manual/                  The Loors Manual (also built into the AI Architect)
-├── docs/headless-enterprise.md   Enterprise CLI, RBAC, metrics & container guide
 ├── Dockerfile                    Multi-stage pure headless container build
 ├── docker-compose.yml            Reference headless server + daemon stack
 └── .github/workflows/            CI (desktop + headless) and signed multi-platform releases

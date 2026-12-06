@@ -489,7 +489,10 @@ export function ToolActivityRow({
   const isError = ["error", "rejected", "denied", "cancelled", "timeout"].includes(call.status);
   const isPending = call.status === "pending_review";
   const isUncertain = call.status === "uncertain";
-  const statusLabel = isUncertain ? (locale === "es" ? "Resultado sin confirmar" : "Outcome unconfirmed") : locale === "es"
+  // A command that ran and returned a code is a result (e.g. "already published"), not a tool failure.
+  const exitedWithCode = call.status === "error" && typeof call.exitCode === "number" && call.exitCode > 0;
+  const statusLabel = exitedWithCode ? (locale === "es" ? `Salió con código ${call.exitCode}` : `Exited with code ${call.exitCode}`)
+    : isUncertain ? (locale === "es" ? "Resultado sin confirmar" : "Outcome unconfirmed") : locale === "es"
     ? ({ success: "Correcto", error: "Error", rejected: "Rechazado", denied: "Permiso denegado", cancelled: "Cancelado", timeout: "Tiempo agotado", pending_review: "Pendiente de revisión", running: "En ejecución" } as Record<string, string>)[call.status] ?? call.status
     : ({ success: "Succeeded", error: "Failed", rejected: "Rejected", denied: "Permission denied", cancelled: "Cancelled", timeout: "Timed out", pending_review: "Pending review", running: "Running" } as Record<string, string>)[call.status] ?? call.status;
   const [downloading, setDownloading] = useState(false);

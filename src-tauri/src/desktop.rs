@@ -822,6 +822,20 @@ async fn get_shell_isolation() -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
+async fn get_web_fetch_settings() -> Result<tools::WebFetchSettings, String> {
+    tokio::task::spawn_blocking(tools::load_web_fetch_settings)
+        .await
+        .map_err(|_| "Settings worker failed".to_string())
+}
+
+#[tauri::command]
+async fn set_web_fetch_settings(settings: tools::WebFetchSettings) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || tools::save_web_fetch_settings(&settings))
+        .await
+        .map_err(|_| "Settings worker failed".to_string())?
+}
+
+#[tauri::command]
 async fn set_shell_isolation(mode: tools::commands::ShellIsolation) -> Result<(), String> {
     tokio::task::spawn_blocking(move || tools::commands::save_shell_isolation(mode))
         .await
@@ -2483,6 +2497,8 @@ pub(crate) fn run() {
             get_cloud_providers,
             get_shell_isolation,
             set_shell_isolation,
+            get_web_fetch_settings,
+            set_web_fetch_settings,
             export_agent_sessions,
             export_harness_file,
             import_agent_sessions,

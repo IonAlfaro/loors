@@ -27,7 +27,7 @@ export function AgentLimitSettings({ limits, disabled, onSave }: Props) {
   const language = locale === "es" ? 0 : 1;
 
   return (
-    <details className="context-skills agent-limit-settings">
+    <details className="cs-section cs-limits agent-limit-settings">
       <summary>{locale === "es" ? "Límites del agente" : "Agent limits"}</summary>
       <p className="context-hint">
         {locale === "es"
