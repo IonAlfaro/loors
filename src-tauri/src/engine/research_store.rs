@@ -469,7 +469,7 @@ fn fold(text: &str) -> State {
 fn newest_first<'a>(entries: impl Iterator<Item = &'a Entry>) -> impl Iterator<Item = &'a Entry> {
     let mut list: Vec<&Entry> = entries.collect();
     // Stable: entries changed in the same millisecond keep their creation order, newest last.
-    list.sort_by(|a, b| b.updated.cmp(&a.updated));
+    list.sort_by_key(|entry| std::cmp::Reverse(entry.updated));
     list.into_iter()
 }
 

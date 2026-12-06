@@ -146,6 +146,7 @@ The right panel then shows a **setup checklist** — project folder, task and mo
 | **Documents** | Read Document, Create Excel, Create CSV, Create Word, Create PDF |
 | **Context & resources** | Model (GGUF or API), Knowledge / RAG, Memory / State File, Workspace |
 | **Advanced** | Condition, Human Gate, Git Checkpoint, Context Compactor, HTTP Request, Notify, Skill, MCP Server, Parallel Fan-Out, Swarm, Subgraph |
+| **Research** | Verifier (independent check that catches cheating), Research Notes, Knowledge Ingest, Python Kernel, Parallel Map, Select |
 | **Custom** | Your own nodes, created from the palette |
 
 Harnesses can also set global run budgets (time and model calls), transform JSON with JSON Pointer paths, and write files with `{{run_id}}` in the path so each run keeps its own output.
@@ -158,6 +159,8 @@ Harnesses can also set global run budgets (time and model calls), transform JSON
 | **Invoices to Excel and PDF** | Invoice PDFs with selectable text and a tool-capable model | An Excel sheet with one row per file and a PDF with totals by currency and exceptions |
 | **Inspect a binary** | A local PE, ELF or Mach-O file | A PDF inventory of format, architecture, sections, symbols and relevant strings |
 | **Review a repository with a swarm** | A repository and an optional focus area | A prioritised PDF report with file references and the swarm board transcript |
+| **Research loop** | A question and a check an independent verifier can run | Parallel attempts that share one research notebook (claims, evidence, dead ends, scores); the loop stops when scores stall, and Run again continues the same notebook |
+| **Elliptic-curve research (toy ECDLP)** | Nothing: the task and checker are bundled | Attempts to solve discrete logarithms on toy curves, scored by a verifier that counts group operations |
 
 ### AI Architect
 
@@ -318,12 +321,13 @@ loors/
 │   ├── lib/                      Desktop/web transport, theme, harness readiness
 │   ├── store/useGraphStore.ts    Canvas, tabs, models and settings state
 │   ├── templates/harnesses.ts    Built-in harness templates
+│   ├── types/workflow-contract.json  Node ports and resume policies shared by Studio, CLI and engine
 │   └── i18n.ts                   English and Spanish strings
 ├── src-tauri/                    Rust backend (Tauri v2 desktop + pure headless CLI)
 │   ├── src/
 │   │   ├── agent_chat/           Agent loop, subagents, permissions, artifacts
 │   │   ├── architect/            AI Architect and its read-only workspace tools
-│   │   ├── engine/               Harness executor, SSRF guard, judges, loops, RAG, swarm
+│   │   ├── engine/               Harness executor, SSRF guard, judges, loops, RAG, swarm, research store, verifier, kernel
 │   │   ├── inference/            llama.cpp manager, streaming APIs, token/cost accounting
 │   │   ├── runtime/              GPU detection and llama.cpp installer
 │   │   ├── tools/                Files, shell sandbox, CDP browser, background tasks
