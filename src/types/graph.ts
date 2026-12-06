@@ -733,6 +733,7 @@ export function parseWorkflowJson(raw: string): LoorsWorkflowFile {
     const id = typeof node.id === "string" ? node.id : "";
     const kind = data.kind;
     const title = data.title.trim() ? data.title : id || `#${index + 1}`;
+    // eslint-disable-next-line no-control-regex -- control characters are exactly what is rejected
     if (!id || id.length > 256 || /[\u0000-\u001f\u007f-\u009f]/.test(id) || ids.has(id)) {
       throw new Error(uiSpanish() ? `Identificador inválido o duplicado en el nodo '${title}'.` : `Invalid or duplicate ID on node '${title}'.`);
     }
@@ -982,7 +983,7 @@ export function applyGraphPatch(
 
   // 3. Remove edges (explicit removals + edges attached to removed nodes)
   const removeSpecs = patch.removeEdges ?? [];
-  let nextEdges: LoorsFlowEdge[] = current.edges.filter((e) => {
+  const nextEdges: LoorsFlowEdge[] = current.edges.filter((e) => {
     if (removeNodeSet.has(e.source) || removeNodeSet.has(e.target)) {
       return false;
     }

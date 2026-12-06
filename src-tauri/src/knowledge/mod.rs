@@ -98,8 +98,9 @@ pub fn tokenize(text: &str) -> Vec<String> {
 
     let push_with_fold = |tok: String, dst: &mut Vec<String>| {
         let folded = fold_diacritics(&tok);
+        let differs = folded != tok;
         dst.push(tok);
-        if folded != *dst.last().unwrap() {
+        if differs {
             dst.push(folded);
         }
     };

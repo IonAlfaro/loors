@@ -1,5 +1,5 @@
 import { isLocalProjector, NODE_BLUEPRINTS, type LoorsNodeKind, type ReasoningEffort } from "../types/graph";
-﻿import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
   ArrowUpRight,

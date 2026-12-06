@@ -23,6 +23,8 @@ jobs:
       - run: npm ci
       - name: Run frontend contract and store regressions
         run: npm run test:frontend
+      - name: Lint (errors fail the build; hook-dependency warnings are tracked)
+        run: npm run lint
       - run: npm run build
       - name: TypeScript type check
         run: npx tsc --noEmit
