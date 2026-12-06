@@ -53,3 +53,10 @@ where
     pub(super) used_chars: usize,
     pub(super) work_mode: AgentWorkMode,
 }
+
+/// Outcome of a loop phase that may end or skip the current iteration.
+pub(super) enum StepFlow<T> {
+    Next(T),
+    Continue,
+    Break,
+}
