@@ -76,151 +76,158 @@ fn expand_equals_flags(raw: &[String]) -> Vec<String> {
     out
 }
 
+/// The value after a flag.
+fn flag_value<'a>(
+    args: &mut std::slice::Iter<'a, String>,
+    flag: &str,
+) -> Result<&'a String, String> {
+    args.next()
+        .ok_or_else(|| format!("Missing value for {flag}"))
+}
+
+/// A positive number within `max`, or the error naming the flag.
+fn bounded_number<T>(
+    value: &str,
+    range: std::ops::RangeInclusive<T>,
+    error: &str,
+) -> Result<T, String>
+where
+    T: std::str::FromStr + PartialOrd,
+{
+    value
+        .parse::<T>()
+        .ok()
+        .filter(|n| range.contains(n))
+        .ok_or_else(|| error.to_string())
+}
+
+fn parse_backend(value: &str) -> Result<String, String> {
+    let normalized = value.trim().to_ascii_lowercase();
+    if matches!(
+        normalized.as_str(),
+        "auto" | "cuda" | "vulkan" | "rocm" | "metal" | "cpu"
+    ) {
+        Ok(normalized)
+    } else {
+        Err(format!("Unknown backend '{value}'"))
+    }
+}
+
+fn parse_permission_mode(value: &str) -> Result<String, String> {
+    let normalized = value.trim().to_ascii_lowercase();
+    if matches!(
+        normalized.as_str(),
+        "read_only" | "ask" | "auto_review" | "full_auto"
+    ) {
+        Ok(normalized)
+    } else {
+        Err(format!(
+            "Unknown permission mode '{value}' (expected read_only, ask, auto_review, or full_auto)"
+        ))
+    }
+}
+
+fn parse_reasoning(value: &str) -> Result<String, String> {
+    let normalized = value.trim().to_ascii_lowercase();
+    if matches!(normalized.as_str(), "off" | "low" | "medium" | "high") {
+        Ok(normalized)
+    } else {
+        Err(format!(
+            "Unknown reasoning effort '{value}' (expected off, low, medium, or high)"
+        ))
+    }
+}
+
+fn parse_session_id(value: &str) -> Result<String, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(format!("Invalid session ID '{value}'"));
+    }
+    Ok(trimmed.to_string())
+}
+
 impl Options {
     fn parse(raw_args: &[String]) -> Result<Self, String> {
         let cwd = std::env::current_dir().map_err(|err| err.to_string())?;
         let expanded = expand_equals_flags(raw_args);
-        let mut workspace = cwd.clone();
-        let mut workspace_explicit = false;
-        let mut worktree = false;
-        let mut model = std::env::var("LOORS_MODEL").unwrap_or_default();
-        let mut model_explicit = false;
-        let mut backend = "auto".to_string();
-        let mut context = None;
-        let mut permission_mode = "ask".to_string();
-        let mut permission_explicit = false;
-        let mut reasoning = None;
-        let mut session_id = None;
-        let mut max_iterations = None;
-        let mut max_inferences = None;
-        let mut timeout_secs = None;
-        let mut jsonl = false;
-        let mut quiet = false;
+        let mut options = Options {
+            workspace: cwd.clone(),
+            workspace_explicit: false,
+            worktree: false,
+            model: std::env::var("LOORS_MODEL").unwrap_or_default(),
+            model_explicit: false,
+            backend: "auto".to_string(),
+            context: None,
+            permission_mode: "ask".to_string(),
+            permission_explicit: false,
+            reasoning: None,
+            session_id: None,
+            max_iterations: None,
+            max_inferences: None,
+            timeout_secs: None,
+            jsonl: false,
+            quiet: false,
+            prompt: String::new(),
+        };
         let mut prompt = None;
 
         let mut args = expanded.iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
-                "--worktree" => worktree = true,
-                "--jsonl" | "--json" => jsonl = true,
-                "--quiet" | "-q" => quiet = true,
+                "--worktree" => options.worktree = true,
+                "--jsonl" | "--json" => options.jsonl = true,
+                "--quiet" | "-q" => options.quiet = true,
                 "--workspace" | "-w" => {
-                    let value = args
-                        .next()
-                        .ok_or_else(|| format!("Missing value for {arg}"))?;
-                    workspace = cwd.join(value);
-                    workspace_explicit = true;
+                    options.workspace = cwd.join(flag_value(&mut args, arg)?);
+                    options.workspace_explicit = true;
                 }
                 "--model" | "-m" => {
-                    let value = args
-                        .next()
-                        .ok_or_else(|| format!("Missing value for {arg}"))?;
-                    model = value.clone();
-                    model_explicit = true;
+                    options.model = flag_value(&mut args, arg)?.clone();
+                    options.model_explicit = true;
                 }
-                "--backend" | "-b" => {
-                    let value = args
-                        .next()
-                        .ok_or_else(|| format!("Missing value for {arg}"))?;
-                    let normalized = value.trim().to_ascii_lowercase();
-                    if !matches!(
-                        normalized.as_str(),
-                        "auto" | "cuda" | "vulkan" | "rocm" | "metal" | "cpu"
-                    ) {
-                        return Err(format!("Unknown backend '{value}'"));
-                    }
-                    backend = normalized;
-                }
+                "--backend" | "-b" => options.backend = parse_backend(flag_value(&mut args, arg)?)?,
                 "--context" | "-c" => {
-                    let value = args
-                        .next()
-                        .ok_or_else(|| format!("Missing value for {arg}"))?;
-                    context = Some(
-                        value
-                            .parse::<u32>()
-                            .ok()
-                            .filter(|n| *n > 0)
-                            .ok_or("--context requires a positive number of tokens")?,
-                    );
+                    options.context = Some(bounded_number(
+                        flag_value(&mut args, arg)?,
+                        1..=u32::MAX,
+                        "--context requires a positive number of tokens",
+                    )?);
                 }
                 "--permission-mode" | "-p" => {
-                    let value = args
-                        .next()
-                        .ok_or_else(|| format!("Missing value for {arg}"))?;
-                    let normalized = value.trim().to_ascii_lowercase();
-                    if !matches!(
-                        normalized.as_str(),
-                        "read_only" | "ask" | "auto_review" | "full_auto"
-                    ) {
-                        return Err(format!(
-                            "Unknown permission mode '{value}' (expected read_only, ask, auto_review, or full_auto)"
-                        ));
-                    }
-                    permission_mode = normalized;
-                    permission_explicit = true;
+                    options.permission_mode = parse_permission_mode(flag_value(&mut args, arg)?)?;
+                    options.permission_explicit = true;
                 }
                 "--reasoning" => {
-                    let value = args
-                        .next()
-                        .ok_or_else(|| format!("Missing value for {arg}"))?;
-                    let normalized = value.trim().to_ascii_lowercase();
-                    if !matches!(normalized.as_str(), "off" | "low" | "medium" | "high") {
-                        return Err(format!(
-                            "Unknown reasoning effort '{value}' (expected off, low, medium, or high)"
-                        ));
-                    }
-                    reasoning = Some(normalized);
+                    options.reasoning = Some(parse_reasoning(flag_value(&mut args, arg)?)?)
                 }
                 "--session" | "-s" => {
-                    let value = args
-                        .next()
-                        .ok_or_else(|| format!("Missing value for {arg}"))?;
-                    let trimmed = value.trim();
-                    if trimmed.is_empty()
-                        || trimmed.len() > 128
-                        || !trimmed
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                    {
-                        return Err(format!("Invalid session ID '{value}'"));
-                    }
-                    session_id = Some(trimmed.to_string());
+                    options.session_id = Some(parse_session_id(flag_value(&mut args, arg)?)?)
                 }
                 "--max-iterations" => {
-                    let value = args
-                        .next()
-                        .ok_or_else(|| format!("Missing value for {arg}"))?;
-                    max_iterations = Some(
-                        value
-                            .parse::<usize>()
-                            .ok()
-                            .filter(|&n| (1..=200).contains(&n))
-                            .ok_or("--max-iterations requires an integer between 1 and 200")?,
-                    );
+                    options.max_iterations = Some(bounded_number(
+                        flag_value(&mut args, arg)?,
+                        1..=200,
+                        "--max-iterations requires an integer between 1 and 200",
+                    )?);
                 }
                 "--max-inferences" => {
-                    let value = args
-                        .next()
-                        .ok_or_else(|| format!("Missing value for {arg}"))?;
-                    max_inferences = Some(
-                        value
-                            .parse::<usize>()
-                            .ok()
-                            .filter(|&n| (1..=1000).contains(&n))
-                            .ok_or("--max-inferences requires an integer between 1 and 1000")?,
-                    );
+                    options.max_inferences = Some(bounded_number(
+                        flag_value(&mut args, arg)?,
+                        1..=1000,
+                        "--max-inferences requires an integer between 1 and 1000",
+                    )?);
                 }
                 "--timeout" => {
-                    let value = args
-                        .next()
-                        .ok_or_else(|| format!("Missing value for {arg}"))?;
-                    timeout_secs = Some(
-                        value
-                            .parse::<u64>()
-                            .ok()
-                            .filter(|n| *n > 0)
-                            .ok_or("--timeout requires a positive number of seconds")?,
-                    );
+                    options.timeout_secs = Some(bounded_number(
+                        flag_value(&mut args, arg)?,
+                        1..=u64::MAX,
+                        "--timeout requires a positive number of seconds",
+                    )?);
                 }
                 "--" => {
                     let value = args.next().ok_or("Missing prompt after '--'")?;
@@ -237,58 +244,44 @@ impl Options {
             }
         }
 
-        let prompt = prompt
+        options.prompt = prompt
             .filter(|s| !s.trim().is_empty())
             .ok_or("A prompt is required")?;
+        options.check_against(&cwd)?;
+        Ok(options)
+    }
 
-        if session_id.is_some() && worktree {
+    /// Cross-flag rules, then the model file and workspace folder must exist.
+    fn check_against(&mut self, cwd: &Path) -> Result<(), String> {
+        if self.session_id.is_some() && self.worktree {
             return Err("--worktree cannot be combined with --session".into());
         }
 
-        if session_id.is_none() || model_explicit {
-            if model.trim().is_empty() {
+        if self.session_id.is_none() || self.model_explicit {
+            if self.model.trim().is_empty() {
                 return Err(
                     "Select a model with --model or LOORS_MODEL. See loors-cli models.".into(),
                 );
             }
-            if !model.starts_with("cloud::") {
-                let path = cwd.join(&model);
+            if !self.model.starts_with("cloud::") {
+                let path = cwd.join(&self.model);
                 if !path.is_file() {
                     return Err(format!("Model file not found: {}", path.display()));
                 }
-                model = path
+                self.model = path
                     .to_str()
                     .ok_or("Model path must be valid UTF-8")?
                     .to_string();
             }
         }
 
-        if (session_id.is_none() || workspace_explicit) && !workspace.is_dir() {
+        if (self.session_id.is_none() || self.workspace_explicit) && !self.workspace.is_dir() {
             return Err(format!(
                 "Workspace directory not found: {}",
-                workspace.display()
+                self.workspace.display()
             ));
         }
-
-        Ok(Self {
-            workspace,
-            workspace_explicit,
-            worktree,
-            model,
-            model_explicit,
-            backend,
-            context,
-            permission_mode,
-            permission_explicit,
-            reasoning,
-            session_id,
-            max_iterations,
-            max_inferences,
-            timeout_secs,
-            jsonl,
-            quiet,
-            prompt,
-        })
+        Ok(())
     }
 }
 
