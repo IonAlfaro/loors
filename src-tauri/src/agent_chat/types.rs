@@ -1,0 +1,595 @@
+use super::*;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+#[derive(Default)]
+pub enum PermissionMode {
+    ReadOnly,
+    #[default]
+    Ask,
+    AutoReview,
+    FullAuto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionDecision {
+    pub request_id: String,
+    pub approved: bool,
+    #[serde(default)]
+    pub always_allow_tool: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionDecision {
+    pub request_id: String,
+    pub answers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentToolCallRecord {
+    pub id: String,
+    pub name: String,
+    pub args_json: String,
+    pub status: String,
+    pub output_preview: String,
+    pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub file_path: Option<String>,
+    #[serde(default)]
+    pub previous_content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_expected_state: Option<String>,
+    #[serde(default)]
+    pub file_existed: bool,
+    #[serde(default)]
+    pub diff_preview: Option<String>,
+    #[serde(default)]
+    pub added_lines: usize,
+    #[serde(default)]
+    pub removed_lines: usize,
+    #[serde(default)]
+    pub screenshot_path: Option<String>,
+    #[serde(default)]
+    pub cursor_x: Option<f64>,
+    #[serde(default)]
+    pub cursor_y: Option<f64>,
+    #[serde(default)]
+    pub undone: bool,
+}
+
+impl AgentToolCallRecord {
+    pub(super) fn apply_tool_result(&mut self, result: ToolResult) -> String {
+        self.status = result.status.record_status().into();
+        self.exit_code = result.exit_code;
+        self.duration_ms = result.duration_ms;
+        result.into_message()
+    }
+
+    pub(super) fn successful_command(&self) -> bool {
+        self.name == "run_cmd" && self.status == "success" && self.exit_code == Some(0)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentChatMessage {
+    pub id: String,
+    pub role: String,
+    pub content: String,
+    #[serde(default)]
+    pub thinking: String,
+    #[serde(default)]
+    pub attachments: Vec<String>,
+    #[serde(default)]
+    pub tool_calls: Vec<AgentToolCallRecord>,
+    pub timestamp: u64,
+    #[serde(default)]
+    pub inference_ms: Option<u64>,
+    #[serde(default)]
+    pub first_token_ms: Option<u64>,
+    #[serde(default)]
+    pub tokens_per_second: Option<f64>,
+    #[serde(default)]
+    pub prefill_ms: Option<f64>,
+    #[serde(default)]
+    pub generation_ms: Option<f64>,
+    #[serde(default)]
+    pub prompt_tokens: Option<u64>,
+    #[serde(default)]
+    pub context_capacity: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSession {
+    pub id: String,
+    pub title: String,
+    pub workspace: String,
+    pub model_path: String,
+    #[serde(default)]
+    pub permission_mode: PermissionMode,
+    #[serde(default = "default_true")]
+    pub use_rag: bool,
+    #[serde(default)]
+    pub compact_at_tokens: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_limits: Option<AgentLimits>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub enabled_skills: Vec<String>,
+    #[serde(default)]
+    pub pinned_files: Vec<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub allowed_session_tools: Vec<String>,
+    #[serde(default)]
+    pub messages: Vec<AgentChatMessage>,
+    #[serde(default)]
+    pub execution_checkpoint: Option<serde_json::Value>,
+    #[serde(default)]
+    pub updated_at: u64,
+    #[serde(default)]
+    pub revision: u64,
+}
+
+pub(super) fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSessionSummary {
+    pub id: String,
+    pub title: String,
+    pub workspace: String,
+    pub updated_at: u64,
+    pub message_count: usize,
+    pub recovery_available: bool,
+    pub permission_mode: PermissionMode,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTodoItem {
+    pub title: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AgentChatEvent {
+    Token {
+        session_id: String,
+        message_id: String,
+        is_thinking: bool,
+        token: String,
+    },
+    HarnessProgress {
+        session_id: String,
+        task_title: Option<String>,
+        phase: String,
+        inferences: usize,
+        inference_limit: usize,
+    },
+    TodoUpdated {
+        session_id: String,
+        items: Vec<AgentTodoItem>,
+    },
+    ToolStarted {
+        session_id: String,
+        message_id: String,
+        call: AgentToolCallRecord,
+    },
+    ToolFinished {
+        session_id: String,
+        message_id: String,
+        call: AgentToolCallRecord,
+    },
+    PermissionRequested {
+        request_id: String,
+        session_id: String,
+        message_id: String,
+        call_id: String,
+        tool_name: String,
+        summary: String,
+        preview: String,
+    },
+    QuestionRequested {
+        session_id: String,
+        call_id: String,
+        request_id: String,
+        question: String,
+        options: Vec<String>,
+        allow_multiple: bool,
+    },
+    ArtifactUpdated {
+        session_id: String,
+        title: String,
+        path: String,
+        kind: String,
+        content: String,
+    },
+    ContextUsage {
+        session_id: String,
+        model_path: String,
+        used_tokens: usize,
+        max_tokens: u32,
+        compact_at_tokens: u32,
+    },
+    TurnFinished {
+        session_id: String,
+        status: String,
+        context_used_chars: usize,
+        context_max_tokens: u32,
+        summary: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceMemoryFileInfo {
+    pub name: String,
+    pub rel_path: String,
+    pub content: String,
+    pub size_bytes: usize,
+}
+
+#[derive(Default)]
+pub struct AgentChatState {
+    pub(super) turns: Mutex<HashMap<String, Arc<AgentTurnState>>>,
+    #[cfg(windows)]
+    pub(crate) isolated_reviews: crate::tools::commands::pending_review::Registry,
+    pub(super) reviewing_sessions: Mutex<HashSet<String>>,
+    #[cfg(windows)]
+    pub(super) desktop_isolated_enabled: bool,
+    #[cfg(test)]
+    pub(super) benchmark: Option<local_model_benchmark::BenchmarkConfig>,
+}
+
+impl AgentChatState {
+    // The headless server uses Default and must not open native dialogs
+    // or advertise the desktop-only isolated review tool.
+    pub(crate) fn desktop() -> Self {
+        // Only mutated by the Windows isolated-execution path.
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut state = Self::default();
+        #[cfg(windows)]
+        {
+            state.desktop_isolated_enabled = true;
+        }
+        state
+    }
+
+    #[cfg(windows)]
+    pub(super) fn register_isolated_changes(
+        &self,
+        session: &str,
+        turn: &AgentTurnState,
+        pending: crate::tools::commands::PendingAppContainerLifecycle,
+    ) -> Result<usize, String> {
+        let turns = self.turns.lock().map_err(|_| "Agent lock poisoned")?;
+        if !self.desktop_isolated_enabled
+            || turn.cancel.load(Ordering::Acquire)
+            || !turns
+                .get(session)
+                .is_some_and(|active| std::ptr::eq(active.as_ref(), turn))
+        {
+            return Err("Isolated execution cancelled or expired".into());
+        }
+        self.isolated_reviews
+            .register_lifecycle(session, pending)
+            .map(|items| items.len())
+            .map_err(|_| "Unable to register isolated changes".into())
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.turns.lock().map_or(true, |turns| !turns.is_empty())
+    }
+
+    pub(super) fn begin_turn(
+        &self,
+        id: &str,
+        budget: HarnessBudget,
+    ) -> Result<Arc<AgentTurnState>, String> {
+        let mut turns = self.turns.lock().map_err(|_| "Agent lock poisoned")?;
+        if turns.contains_key(id) {
+            return Err("This conversation already has an active turn.".into());
+        }
+        // A new turn must not inherit write proposals from an older turn,
+        // or overlap a native review/write in this conversation.
+        if self
+            .reviewing_sessions
+            .lock()
+            .map_err(|_| "Session reservation lock poisoned")?
+            .contains(id)
+        {
+            return Err("Finish modifying this conversation before starting another turn.".into());
+        }
+        #[cfg(windows)]
+        let receipt = self.isolated_reviews.take_receipt(id).map_err(|_| {
+            "Apply or reject the pending isolated changes before starting another turn."
+        })?;
+        let turn = Arc::new(AgentTurnState {
+            budget,
+            #[cfg(windows)]
+            isolated_receipt: Mutex::new(receipt),
+            ..Default::default()
+        });
+        turns.insert(id.to_owned(), turn.clone());
+        Ok(turn)
+    }
+
+    pub fn with_idle_session<T>(
+        &self,
+        id: &str,
+        operation: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.reserve_idle_session(id, operation)
+    }
+
+    // Reserve only this session. Do not hold the global turns mutex across
+    // a native confirmation dialog or a filesystem write.
+    #[cfg(windows)]
+    pub(crate) fn with_idle_review<T>(
+        &self,
+        id: &str,
+        operation: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.reserve_idle_session(id, operation)
+    }
+
+    pub(super) fn reserve_idle_session<T>(
+        &self,
+        id: &str,
+        operation: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        {
+            let turns = self.turns.lock().map_err(|_| "Agent lock poisoned")?;
+            if turns.contains_key(id) {
+                return Err("Conversation is running.".into());
+            }
+            let mut reviewing = self
+                .reviewing_sessions
+                .lock()
+                .map_err(|_| "Review lock poisoned")?;
+            if !reviewing.insert(id.to_owned()) {
+                return Err("Review already active.".into());
+            }
+        }
+        struct Reservation<'a> {
+            sessions: &'a Mutex<HashSet<String>>,
+            id: &'a str,
+        }
+        impl Drop for Reservation<'_> {
+            fn drop(&mut self) {
+                if let Ok(mut sessions) = self.sessions.lock() {
+                    sessions.remove(self.id);
+                }
+            }
+        }
+        let _reservation = Reservation {
+            sessions: &self.reviewing_sessions,
+            id,
+        };
+        operation()
+    }
+
+    pub fn stop_turn(&self, id: Option<&str>) {
+        if let Ok(turns) = self.turns.lock() {
+            #[cfg(windows)]
+            match id {
+                Some(session) => self.isolated_reviews.clear_session(session),
+                None => self.isolated_reviews.clear_all(),
+            }
+            for (session_id, turn) in turns.iter() {
+                if id.is_none() || id == Some(session_id.as_str()) {
+                    turn.cancel.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+    }
+
+    // Call while holding the idle-session gate when saved conversation
+    // state is replaced or deleted, so stale write reviews cannot survive.
+    pub(crate) fn invalidate_isolated_reviews(&self, id: &str) {
+        #[cfg(windows)]
+        self.isolated_reviews.clear_session(id);
+        #[cfg(not(windows))]
+        let _ = id;
+    }
+
+    pub(super) fn get_turn(&self, id: Option<&str>) -> Result<Arc<AgentTurnState>, String> {
+        let turns = self.turns.lock().map_err(|_| "Agent lock poisoned")?;
+        let turn = match id {
+            Some(id) => turns.get(id),
+            None if turns.len() == 1 => turns.values().next(),
+            None => None,
+        };
+        turn.cloned()
+            .ok_or_else(|| "Specify an active conversation.".into())
+    }
+
+    pub fn resolve_question(
+        &self,
+        id: Option<&str>,
+        decision: QuestionDecision,
+    ) -> Result<(), String> {
+        self.get_turn(id)?.resolve_question(decision)
+    }
+
+    pub fn resolve_permission(
+        &self,
+        id: Option<&str>,
+        decision: PermissionDecision,
+    ) -> Result<(), String> {
+        self.get_turn(id)?.resolve_permission(decision)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentLimits {
+    pub(super) iterations: Option<usize>,
+    pub(super) total_inferences: Option<usize>,
+    pub(super) verifier_steps: Option<usize>,
+    pub(super) review_attempts: Option<usize>,
+    pub(super) identical_results: Option<usize>,
+    pub(super) recovery_attempts: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct HarnessBudget {
+    pub(super) iterations: usize,
+    pub(super) verifier_steps: usize,
+    pub(super) total_inferences: usize,
+    pub(super) review_attempts: usize,
+    pub(super) identical_results: usize,
+    pub(super) recovery_attempts: usize,
+}
+
+impl Default for HarnessBudget {
+    fn default() -> Self {
+        Self::resolve(AgentLimits::default())
+    }
+}
+
+impl HarnessBudget {
+    pub(super) fn resolve(limits: AgentLimits) -> Self {
+        fn read(value: Option<usize>, name: &str, default: usize, min: usize, max: usize) -> usize {
+            value
+                .or_else(|| {
+                    std::env::var(name)
+                        .ok()
+                        .and_then(|v| v.parse::<usize>().ok())
+                })
+                .unwrap_or(default)
+                .clamp(min, max)
+        }
+        Self {
+            iterations: read(limits.iterations, "LOORS_AGENT_ITERATIONS", 40, 1, 200),
+            total_inferences: read(
+                limits.total_inferences,
+                "LOORS_AGENT_TOTAL_INFERENCES",
+                100,
+                1,
+                1000,
+            ),
+            verifier_steps: read(
+                limits.verifier_steps,
+                "LOORS_AGENT_VERIFIER_STEPS",
+                6,
+                1,
+                20,
+            ),
+            review_attempts: read(
+                limits.review_attempts,
+                "LOORS_AGENT_REVIEW_ATTEMPTS",
+                3,
+                1,
+                10,
+            ),
+            identical_results: read(
+                limits.identical_results,
+                "LOORS_AGENT_IDENTICAL_RESULTS",
+                4,
+                2,
+                20,
+            ),
+            recovery_attempts: read(
+                limits.recovery_attempts,
+                "LOORS_AGENT_RECOVERY_ATTEMPTS",
+                2,
+                0,
+                10,
+            ),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct AgentTurnState {
+    pub(super) budget: HarnessBudget,
+    pub(super) inference_count: std::sync::atomic::AtomicUsize,
+    pub(super) subagent_parallelism: std::sync::atomic::AtomicUsize,
+    pub(super) context_capacity: std::sync::atomic::AtomicU32,
+    pub(super) reasoning_effort: Mutex<Option<String>>,
+    pub(super) execution_plan: Mutex<Option<ExecutionPlan>>,
+    pub(super) task_evidence: Mutex<HashMap<String, Vec<String>>>,
+    pub(super) task_failed_checks: Mutex<HashMap<String, std::collections::HashSet<String>>>,
+    pub(super) task_verification: Mutex<HashMap<String, bool>>,
+    pub(super) task_review_attempts: Mutex<HashMap<String, usize>>,
+    pub(super) cancel: Arc<AtomicBool>,
+    pub(super) pending_permission: Mutex<Option<(String, oneshot::Sender<PermissionDecision>)>>,
+    pub(super) pending_question: Mutex<Option<(String, oneshot::Sender<QuestionDecision>)>>,
+    #[cfg(windows)]
+    pub(super) isolated_receipt:
+        Mutex<Option<crate::tools::commands::pending_review::ReviewReceipt>>,
+}
+
+impl AgentTurnState {
+    pub(super) fn reserve_inference(&self) -> bool {
+        let mut used = self.inference_count.load(Ordering::SeqCst);
+        loop {
+            if used >= self.budget.total_inferences {
+                return false;
+            }
+            match self.inference_count.compare_exchange_weak(
+                used,
+                used + 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => used = actual,
+            }
+        }
+    }
+
+    pub fn resolve_question(&self, decision: QuestionDecision) -> Result<(), String> {
+        let mut slot = self
+            .pending_question
+            .lock()
+            .map_err(|_| "Question lock poisoned".to_string())?;
+        if slot
+            .as_ref()
+            .is_some_and(|(id, _)| id != &decision.request_id)
+        {
+            return Err("Question request ID mismatch".into());
+        }
+        let Some((_, tx)) = slot.take() else {
+            return Err("No pending question to answer.".to_string());
+        };
+        tx.send(decision)
+            .map_err(|_| "Question channel already closed.".to_string())
+    }
+
+    pub fn resolve_permission(&self, decision: PermissionDecision) -> Result<(), String> {
+        let mut perm = self
+            .pending_permission
+            .lock()
+            .map_err(|_| "Permission lock poisoned".to_string())?;
+        if perm
+            .as_ref()
+            .is_some_and(|(id, _)| id != &decision.request_id)
+        {
+            return Err("Permission request ID mismatch".into());
+        }
+        if let Some((_, tx)) = perm.take() {
+            tx.send(decision)
+                .map_err(|_| "Permission request expired".to_string())
+        } else {
+            Err("There is no pending permission request.".to_string())
+        }
+    }
+}
