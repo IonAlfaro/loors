@@ -301,23 +301,7 @@ where
 
     let owner_state = state;
     let state = turn.as_ref();
-    let original_request_id = session
-        .execution_checkpoint
-        .as_ref()
-        .filter(|_| resume_requested)
-        .and_then(|checkpoint| checkpoint["originalRequestId"].as_str())
-        .map(str::to_owned)
-        .or_else(|| {
-            session
-                .messages
-                .iter()
-                .rev()
-                .find(|message| {
-                    message.role == "user"
-                        && (!resume_requested || !is_resume_command(&message.content))
-                })
-                .map(|message| message.id.clone())
-        });
+    let original_request_id = original_request_id(&session, resume_requested);
     let (context_size, has_mmproj, profile, runtime) = resolve_turn_runtime(
         llama,
         binary_path,
@@ -347,54 +331,13 @@ where
         .reasoning_effort
         .lock()
         .map_err(|_| "Reasoning lock poisoned")? = session.reasoning_effort.clone();
-    session.messages.push(AgentChatMessage {
-        id: assistant_msg_id.clone(),
-        role: "assistant".to_string(),
-        content: String::new(),
-        thinking: String::new(),
-        attachments: Vec::new(),
-        tool_calls: Vec::new(),
-        timestamp: now_epoch_secs(),
-        inference_ms: None,
-        first_token_ms: None,
-        tokens_per_second: None,
-        prefill_ms: None,
-        generation_ms: None,
-        prompt_tokens: None,
-        context_capacity: None,
-    });
+    session
+        .messages
+        .push(new_assistant_message(assistant_msg_id.clone()));
     // Optional RAG index & Mini-Repo-Map (only when a real project workspace is linked)
     let has_workspace = !session.workspace.trim().is_empty() && session.workspace.trim() != ".";
     let mut rag_index: Option<KnowledgeIndex> = None;
-    let mut system_prompt = if has_workspace && !is_cloud {
-        format!(
-            "You are the Loors engineering agent. Workspace: {}. Permissions: {:?}.\n\
-             Verify code and paths by reading the files. Open documents with read_file.\n\
-             To look up current information use web_search or fetch_url; if you need to interact with a web page, enable browser_action with enable_tools.\n\
-             Reply in the language the user writes in, with verified paths, lines or links.",
-            session.workspace, session.permission_mode
-        )
-    } else if has_workspace {
-        format!(
-            "You are the Loors Engineering Agent, working directly on the user's project.\n\
-             Active workspace: `{}`\n\
-             Permission mode: {:?}\n\n\
-             WORKING RULES:\n\
-             - Always verify by reading real files before stating behaviours or paths.\n\
-             - If the user mentions a document (.pdf, .docx, .xlsx, .csv, .pptx, .epub), use `read_file` directly.\n\
-             - If asked to search the internet for prices, products, news or to browse a website, use `browser_action` (for example `action: \"goto\"` to `https://duckduckgo.com/?q=...` or `https://www.google.com/search?q=...` or to the target shop/site, followed by `snapshot` / `click` / `type` / `scroll`) so the user can watch your navigation and clicks live in the Browser panel on the right. You can also complement it with `web_search` or `fetch_url`.\n\
-             - Reply clearly and concisely, in the language the user writes in, with verified paths/lines or links.",
-            session.workspace, session.permission_mode
-        )
-    } else {
-        "You are the Loors Agent in a free conversation (no linked project).\n\
-         WORKING RULES:\n\
-         - Help directly with questions, analysis, writing, programming, attached documents or internet search.\n\
-         - If the user asks you to look up current information, prices, news or to browse a website, use `browser_action`, `web_search` or `fetch_url`.\n\
-         - If the user attaches files or images, analyse them directly.\n\
-         - Reply clearly and concisely, in the language the user writes in."
-            .to_string()
-    };
+    let mut system_prompt = base_system_prompt(&session, has_workspace, is_cloud);
 
     append_system_prompt_context(
         &mut system_prompt,
@@ -477,9 +420,6 @@ where
                 && (!strict_isolation || isolated_agent_tool_allowed(name, desktop_broker))
         })
     });
-    if strict_isolation {
-        base_system_prompt.push_str("\nStrict isolation is enabled. Use only advertised isolated tools. Unsupported host operations and MCP are unavailable; never bypass this policy through another tool. On Windows, run_isolated_cmd is the only supported command execution tool, and only on desktop.");
-    }
     #[cfg(test)]
     if benchmark.is_some_and(|config| config.reduced_tools) {
         tool_defs.retain(|tool| {
@@ -492,14 +432,12 @@ where
     let adaptive_tools = bounded_context && work_mode == AgentWorkMode::Agent;
     #[cfg(test)]
     let adaptive_tools = benchmark.map_or(adaptive_tools, |config| config.adaptive_tools);
-    if adaptive_tools {
-        base_system_prompt.push_str(tool_catalog::INSTRUCTIONS);
-    }
-    base_system_prompt.push_str("\nPrefer dedicated read-only tools for filesystem inspection: list_files for directories, find_files for filenames and extensions, read_file for text, and grep_search for content. Do not run shell commands for those operations. Use a shell only when the task actually requires execution. Never use another execution path to bypass a denied operation.");
-
-    if work_mode == AgentWorkMode::Agent {
-        base_system_prompt.push_str("\nIn Agent mode, when the user requests an action, execute the necessary advertised tools in this turn. Do not stop after announcing an intention to act. A final response should report actual results, ask a necessary question, or state the concrete blocker. Never bypass approvals or tool availability.");
-    }
+    append_policy_prompt(
+        &mut base_system_prompt,
+        strict_isolation,
+        adaptive_tools,
+        work_mode,
+    );
 
     let observed_results: HashMap<u64, usize> = HashMap::new();
     let failed_commands = HashSet::new();
@@ -518,19 +456,8 @@ where
     let rejected_tool_recoveries = 0usize;
     let premature_finish_recoveries = 0usize;
     let prompted_additional_check = false;
-    let command_verification = if resume_requested {
-        session
-            .execution_checkpoint
-            .as_ref()
-            .and_then(|checkpoint| checkpoint.get("commandVerification"))
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(|err| format!("Invalid checkpoint command verification: {err}"))?
-            .unwrap_or_default()
-    } else {
-        TurnCommandVerification::from_prompt(&trimmed_prompt)
-    };
+    let command_verification =
+        command_verification_for(&session, resume_requested, &trimmed_prompt)?;
     let mut initial_tools = Vec::new();
     if resume_requested {
         initial_tools.push("set_execution_plan");
@@ -630,41 +557,13 @@ where
             );
             break;
         }
-        (lp.emit)(AgentChatEvent::HarnessProgress {
-            session_id: session.id.clone(),
-            phase: "reasoning".into(),
-            task_title: lp.state.execution_plan.lock().ok().and_then(|slot| {
-                slot.as_ref().and_then(|plan| {
-                    plan.tasks
-                        .iter()
-                        .find(|task| task.status == PlanTaskStatus::InProgress)
-                        .map(|task| task.title.clone())
-                })
-            }),
-            inferences: lp.state.inference_count.load(Ordering::SeqCst),
-            inference_limit: lp.state.budget.total_inferences,
-        });
+        lp.emit_progress(&session.id);
         // Preserve each model iteration as its own chronological assistant message.
         let assistant_msg_id = if _step == 1 {
             assistant_msg_id.clone()
         } else {
             let id = format!("{}-{}", assistant_msg_id, _step);
-            session.messages.push(AgentChatMessage {
-                id: id.clone(),
-                role: "assistant".to_string(),
-                content: String::new(),
-                thinking: String::new(),
-                attachments: Vec::new(),
-                tool_calls: Vec::new(),
-                timestamp: now_epoch_secs(),
-                inference_ms: None,
-                first_token_ms: None,
-                tokens_per_second: None,
-                prefill_ms: None,
-                generation_ms: None,
-                prompt_tokens: None,
-                context_capacity: None,
-            });
+            session.messages.push(new_assistant_message(id.clone()));
             id
         };
 
@@ -741,17 +640,7 @@ where
             image_paths: Vec::new(),
         });
 
-        let sig: String = tool_calls
-            .iter()
-            .map(|c| format!("{}:{}", c.function.name, c.function.arguments))
-            .collect::<Vec<_>>()
-            .join("|");
-        if sig == lp.last_call_sig {
-            lp.repeat_count += 1;
-        } else {
-            lp.last_call_sig = sig;
-            lp.repeat_count = 1;
-        }
+        lp.note_call_signature(&tool_calls);
 
         lp.execution.execute_tools();
         let mut attach_shots: Vec<String> = Vec::new();
@@ -774,92 +663,12 @@ where
             }
         }
 
-        if lp.isolated_review_pending {
-            lp.execution.finish(TurnOutcome::Incomplete);
-            lp.final_summary = "Isolated changes are waiting for user review. No proposed changes have been applied. Apply or reject them in the review panel before continuing.".into();
+        if lp.settle_after_tools(attach_shots) {
             break;
         }
-
-        if let Some(summary) = lp.plan_blocker.take() {
-            lp.execution.finish(TurnOutcome::Incomplete);
-            lp.final_summary = summary;
-            break;
-        }
-        if !attach_shots.is_empty() {
-            lp.llm_messages.push(ChatMessage {
-                role: "user".to_string(),
-                content: Some("[Browser screenshot attached for visual inspection]".to_string()),
-                tool_calls: None,
-                tool_call_id: None,
-                image_paths: attach_shots,
-            });
-        }
-
-        if lp.repeat_count >= 3 {
-            lp.llm_messages.push(ChatMessage {
-                role: "user".to_string(),
-                content: Some(
-                    "Notice: you repeated the same tool call 3 times in a row. Change approach or conclude your answer now."
-                        .to_string(),
-                ),
-                tool_calls: None,
-                tool_call_id: None,
-                image_paths: Vec::new(),
-            });
-            lp.repeat_count = 0;
-        }
     }
 
-    if lp.cancel.load(Ordering::SeqCst) && lp.execution.outcome() == TurnOutcome::StepLimit {
-        lp.execution.finish(TurnOutcome::Cancelled);
-        lp.final_summary = "Stopped by the user.".to_string();
-    }
-    if lp.execution.outcome() == TurnOutcome::StepLimit
-        || lp.execution.outcome() == TurnOutcome::Incomplete
-    {
-        if let Some(last) = session.messages.last_mut() {
-            last.content
-                .push_str(&format!("\n\n[Agent: {}]", lp.final_summary));
-        }
-    }
-
-    // Persist the terminal outcome with the existing plan checkpoint.
-    if let Some(checkpoint) = session
-        .execution_checkpoint
-        .as_mut()
-        .and_then(Value::as_object_mut)
-    {
-        checkpoint.insert(
-            "telemetry".into(),
-            json!({
-                "iterations": lp.execution.iterations,
-                "iterationLimit": lp.state.budget.iterations,
-                "inferences": lp.state.inference_count.load(Ordering::SeqCst),
-                "inferenceLimit": lp.state.budget.total_inferences,
-                "recoveries": lp.replans,
-                "recoveryLimit": lp.state.budget.recovery_attempts,
-            }),
-        );
-        checkpoint.insert(
-            "outcome".into(),
-            json!({
-                "status": lp.execution.outcome().as_str(),
-                "summary": &lp.final_summary,
-                "inferences": lp.state.inference_count.load(Ordering::SeqCst),
-                "inferenceLimit": lp.state.budget.total_inferences,
-            }),
-        );
-    }
-    session.updated_at = now_epoch_secs();
-    save_session_in(&lp.dir, &mut session)?;
-
-    (lp.emit)(AgentChatEvent::TurnFinished {
-        session_id: session.id.clone(),
-        status: lp.execution.outcome().as_str().to_string(),
-        context_used_chars: lp.used_chars,
-        context_max_tokens: lp.context_size,
-        summary: lp.final_summary,
-    });
+    lp.conclude(&mut session)?;
 
     Ok(session)
 }

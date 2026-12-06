@@ -1083,3 +1083,123 @@ pub(super) async fn append_system_prompt_context(
     }
     Ok(())
 }
+
+/// The first lines of the system prompt, by whether a project is linked and the model is hosted.
+pub(super) fn base_system_prompt(
+    session: &AgentSession,
+    has_workspace: bool,
+    is_cloud: bool,
+) -> String {
+    if has_workspace && !is_cloud {
+        format!(
+            "You are the Loors engineering agent. Workspace: {}. Permissions: {:?}.\n\
+             Verify code and paths by reading the files. Open documents with read_file.\n\
+             To look up current information use web_search or fetch_url; if you need to interact with a web page, enable browser_action with enable_tools.\n\
+             Reply in the language the user writes in, with verified paths, lines or links.",
+            session.workspace, session.permission_mode
+        )
+    } else if has_workspace {
+        format!(
+            "You are the Loors Engineering Agent, working directly on the user's project.\n\
+             Active workspace: `{}`\n\
+             Permission mode: {:?}\n\n\
+             WORKING RULES:\n\
+             - Always verify by reading real files before stating behaviours or paths.\n\
+             - If the user mentions a document (.pdf, .docx, .xlsx, .csv, .pptx, .epub), use `read_file` directly.\n\
+             - If asked to search the internet for prices, products, news or to browse a website, use `browser_action` (for example `action: \"goto\"` to `https://duckduckgo.com/?q=...` or `https://www.google.com/search?q=...` or to the target shop/site, followed by `snapshot` / `click` / `type` / `scroll`) so the user can watch your navigation and clicks live in the Browser panel on the right. You can also complement it with `web_search` or `fetch_url`.\n\
+             - Reply clearly and concisely, in the language the user writes in, with verified paths/lines or links.",
+            session.workspace, session.permission_mode
+        )
+    } else {
+        "You are the Loors Agent in a free conversation (no linked project).\n\
+         WORKING RULES:\n\
+         - Help directly with questions, analysis, writing, programming, attached documents or internet search.\n\
+         - If the user asks you to look up current information, prices, news or to browse a website, use `browser_action`, `web_search` or `fetch_url`.\n\
+         - If the user attaches files or images, analyse them directly.\n\
+         - Reply clearly and concisely, in the language the user writes in."
+            .to_string()
+    }
+}
+
+/// The user message the turn answers: the one a resumed plan started from, else the latest
+/// one that is not itself a resume command.
+pub(super) fn original_request_id(
+    session: &AgentSession,
+    resume_requested: bool,
+) -> Option<String> {
+    session
+        .execution_checkpoint
+        .as_ref()
+        .filter(|_| resume_requested)
+        .and_then(|checkpoint| checkpoint["originalRequestId"].as_str())
+        .map(str::to_owned)
+        .or_else(|| {
+            session
+                .messages
+                .iter()
+                .rev()
+                .find(|message| {
+                    message.role == "user"
+                        && (!resume_requested || !is_resume_command(&message.content))
+                })
+                .map(|message| message.id.clone())
+        })
+}
+
+/// The commands the turn must run: the ones a resumed plan still owes, else those the prompt names.
+pub(super) fn command_verification_for(
+    session: &AgentSession,
+    resume_requested: bool,
+    prompt: &str,
+) -> Result<TurnCommandVerification, String> {
+    if !resume_requested {
+        return Ok(TurnCommandVerification::from_prompt(prompt));
+    }
+    Ok(session
+        .execution_checkpoint
+        .as_ref()
+        .and_then(|checkpoint| checkpoint.get("commandVerification"))
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|err| format!("Invalid checkpoint command verification: {err}"))?
+        .unwrap_or_default())
+}
+
+/// The fixed rules appended to the frozen system prompt.
+pub(super) fn append_policy_prompt(
+    prompt: &mut String,
+    strict_isolation: bool,
+    adaptive_tools: bool,
+    work_mode: AgentWorkMode,
+) {
+    if strict_isolation {
+        prompt.push_str("\nStrict isolation is enabled. Use only advertised isolated tools. Unsupported host operations and MCP are unavailable; never bypass this policy through another tool. On Windows, run_isolated_cmd is the only supported command execution tool, and only on desktop.");
+    }
+    if adaptive_tools {
+        prompt.push_str(tool_catalog::INSTRUCTIONS);
+    }
+    prompt.push_str("\nPrefer dedicated read-only tools for filesystem inspection: list_files for directories, find_files for filenames and extensions, read_file for text, and grep_search for content. Do not run shell commands for those operations. Use a shell only when the task actually requires execution. Never use another execution path to bypass a denied operation.");
+    if work_mode == AgentWorkMode::Agent {
+        prompt.push_str("\nIn Agent mode, when the user requests an action, execute the necessary advertised tools in this turn. Do not stop after announcing an intention to act. A final response should report actual results, ask a necessary question, or state the concrete blocker. Never bypass approvals or tool availability.");
+    }
+}
+
+pub(super) fn new_assistant_message(id: String) -> AgentChatMessage {
+    AgentChatMessage {
+        id,
+        role: "assistant".to_string(),
+        content: String::new(),
+        thinking: String::new(),
+        attachments: Vec::new(),
+        tool_calls: Vec::new(),
+        timestamp: now_epoch_secs(),
+        inference_ms: None,
+        first_token_ms: None,
+        tokens_per_second: None,
+        prefill_ms: None,
+        generation_ms: None,
+        prompt_tokens: None,
+        context_capacity: None,
+    }
+}
