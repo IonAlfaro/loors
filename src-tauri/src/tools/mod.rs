@@ -818,7 +818,7 @@ mod tests {
             ("git_diff", json!({"path":"../escape"})),
             ("fetch_url", json!({"url":"file:///etc/passwd"})),
             ("web_search", json!({})),
-            ("browser_action", json!({})),
+            // `browser_action` with no arguments is a valid snapshot, so it is not malformed input.
             ("code_symbols", json!({})),
             ("git_log", json!({})),
             ("debug_crash", json!({})),

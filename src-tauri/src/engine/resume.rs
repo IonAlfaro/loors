@@ -313,7 +313,7 @@ mod tests {
             let policy = spec["resumePolicy"].as_str().unwrap_or("");
             assert!(matches!(policy, "repeatable" | "unsafe" | "conditional"), "{kind} has no valid resume policy");
             if policy == "conditional" {
-                assert!(matches!(kind.as_str(), "read_document" | "memory_file" | "git_checkpoint" | "http_request" | "database"), "{kind} needs conditional policy implementation");
+                assert!(matches!(kind.as_str(), "read_document" | "memory_file" | "git_checkpoint" | "http_request" | "database" | "research_state" | "verifier"), "{kind} needs conditional policy implementation");
             }
         }
     }
