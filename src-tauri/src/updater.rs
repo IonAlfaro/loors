@@ -281,6 +281,99 @@ where
         .as_deref()
         .zip(release.asset_name.as_deref())
         .ok_or_else(|| "No installer is available for this system.".to_string())?;
+    let TrustedAsset {
+        expected_sha256,
+        expected_size,
+        signature_url,
+    } = verify_release_metadata(release, asset_url, asset_name).await?;
+
+    let safe_name = safe_installer_name(asset_name)?;
+
+    let directory = tempfile::Builder::new()
+        .prefix("loors-update-")
+        .tempdir()
+        .map_err(|e| format!("Could not create the temporary folder: {e}"))?;
+    let dest = directory.path().join(&safe_name);
+
+    on_progress(UpdateProgressEvent {
+        stage: "connecting".to_string(),
+        downloaded_bytes: 0,
+        total_bytes: None,
+        percent: Some(0),
+        message: format!("Downloading {safe_name}…"),
+    });
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(600))
+        .user_agent(format!("Loors-Desktop/{}", current_app_version()))
+        .build()
+        .map_err(|e| format!("Could not create the HTTP client: {e}"))?;
+
+    let resp = client
+        .get(asset_url)
+        .send()
+        .await
+        .map_err(|e| format!("Error downloading update: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("HTTP error downloading update: {e}"))?;
+
+    let total_bytes = Some(expected_size);
+    let mut file = fs::File::create_new(&dest)
+        .map_err(|e| format!("Could not create {}: {e}", dest.display()))?;
+    let downloaded =
+        stream_to_file(resp, &mut file, &safe_name, expected_size, &mut on_progress).await?;
+
+    let actual_sha256 =
+        compute_sha256(&dest).map_err(|e| format!("Error calculating installer SHA-256: {e}"))?;
+    if actual_sha256 != expected_sha256 {
+        return Err("Installer SHA-256 verification failed".into());
+    }
+    if let (Some(url), Some(public_key)) = (signature_url, update_public_key()?) {
+        let signature = client
+            .get(&url)
+            .send()
+            .await
+            .and_then(|response| response.error_for_status())
+            .map_err(|e| format!("Error downloading update signature: {e}"))?
+            .bytes()
+            .await
+            .map_err(|e| format!("Error downloading update signature: {e}"))?;
+        let installer = fs::read(&dest).map_err(|e| format!("Error reading installer: {e}"))?;
+        verify_update_signature(&public_key, &installer, &signature)?;
+    }
+
+    file.sync_all()
+        .map_err(|e| format!("Could not save the installer: {e}"))?;
+    drop(file);
+
+    on_progress(UpdateProgressEvent {
+        stage: "installing".to_string(),
+        downloaded_bytes: downloaded,
+        total_bytes,
+        percent: Some(100),
+        message: "Starting the installer…".to_string(),
+    });
+
+    Ok(DownloadedInstaller {
+        directory,
+        path: dest,
+    })
+}
+
+/// What the trusted release metadata says about the installer being downloaded.
+struct TrustedAsset {
+    expected_sha256: String,
+    expected_size: u64,
+    signature_url: Option<String>,
+}
+
+/// Re-fetches the release from the trusted repository and checks it matches what the caller
+/// was shown, so the download never relies on caller-supplied URLs or hashes.
+async fn verify_release_metadata(
+    release: &UpdateCheckResult,
+    asset_url: &str,
+    asset_name: &str,
+) -> Result<TrustedAsset, String> {
     // Re-fetch trusted release metadata rather than trusting caller-supplied URLs or hashes.
     let trusted_repo = option_env!("LOORS_UPDATE_REPO").unwrap_or("IonAlfaro/loors");
     if !release.repo.eq_ignore_ascii_case(trusted_repo) {
@@ -367,7 +460,15 @@ where
             Some(url.to_owned())
         }
     };
+    Ok(TrustedAsset {
+        expected_sha256,
+        expected_size,
+        signature_url,
+    })
+}
 
+/// The installer's file name with anything but letters, digits and `.-_` replaced.
+fn safe_installer_name(asset_name: &str) -> Result<String, String> {
     let safe_name: String = asset_name
         .chars()
         .map(|c| {
@@ -381,39 +482,21 @@ where
     if safe_name.is_empty() || matches!(safe_name.as_str(), "." | "..") {
         return Err("Invalid installer name.".to_string());
     }
+    Ok(safe_name)
+}
 
-    let directory = tempfile::Builder::new()
-        .prefix("loors-update-")
-        .tempdir()
-        .map_err(|e| format!("Could not create the temporary folder: {e}"))?;
-    let dest = directory.path().join(&safe_name);
-
-    on_progress(UpdateProgressEvent {
-        stage: "connecting".to_string(),
-        downloaded_bytes: 0,
-        total_bytes: None,
-        percent: Some(0),
-        message: format!("Downloading {safe_name}…"),
-    });
-
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(600))
-        .user_agent(format!("Loors-Desktop/{}", current_app_version()))
-        .build()
-        .map_err(|e| format!("Could not create the HTTP client: {e}"))?;
-
-    let resp = client
-        .get(asset_url)
-        .send()
-        .await
-        .map_err(|e| format!("Error downloading update: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("HTTP error downloading update: {e}"))?;
-
+/// Writes the response body to `file`, reporting progress, and returns the bytes written.
+async fn stream_to_file<F>(
+    resp: reqwest::Response,
+    file: &mut fs::File,
+    safe_name: &str,
+    expected_size: u64,
+    on_progress: &mut F,
+) -> Result<u64, String>
+where
+    F: FnMut(UpdateProgressEvent),
+{
     let total_bytes = Some(expected_size);
-    let mut file = fs::File::create_new(&dest)
-        .map_err(|e| format!("Could not create {}: {e}", dest.display()))?;
-
     let mut stream = resp.bytes_stream();
     let mut downloaded: u64 = 0;
     let mut last_reported_bytes = 0;
@@ -452,42 +535,7 @@ where
     if downloaded == 0 || total_bytes.is_some_and(|size| size != downloaded) {
         return Err("The downloaded installer size does not match the expected size.".into());
     }
-
-    let actual_sha256 =
-        compute_sha256(&dest).map_err(|e| format!("Error calculating installer SHA-256: {e}"))?;
-    if actual_sha256 != expected_sha256 {
-        return Err("Installer SHA-256 verification failed".into());
-    }
-    if let (Some(url), Some(public_key)) = (signature_url, update_public_key()?) {
-        let signature = client
-            .get(&url)
-            .send()
-            .await
-            .and_then(|response| response.error_for_status())
-            .map_err(|e| format!("Error downloading update signature: {e}"))?
-            .bytes()
-            .await
-            .map_err(|e| format!("Error downloading update signature: {e}"))?;
-        let installer = fs::read(&dest).map_err(|e| format!("Error reading installer: {e}"))?;
-        verify_update_signature(&public_key, &installer, &signature)?;
-    }
-
-    file.sync_all()
-        .map_err(|e| format!("Could not save the installer: {e}"))?;
-    drop(file);
-
-    on_progress(UpdateProgressEvent {
-        stage: "installing".to_string(),
-        downloaded_bytes: downloaded,
-        total_bytes,
-        percent: Some(100),
-        message: "Starting the installer…".to_string(),
-    });
-
-    Ok(DownloadedInstaller {
-        directory,
-        path: dest,
-    })
+    Ok(downloaded)
 }
 
 /// Ed25519 public key (base64, 32 raw bytes) of the release signing key,
