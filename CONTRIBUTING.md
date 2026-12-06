@@ -36,7 +36,9 @@ cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml
 2. Add unit tests for new Rust engine, inference, or tool logic.
 3. Ensure `npm run build` and `cargo test` pass with zero warnings.
 4. Keep UI strings localized in both English (`en`) and Spanish (`es`) in `src/i18n.ts` (English is the default).
-5. Avoid adding unnecessary external dependencies when standard library or existing crates/APIs suffice.
+5. Write backend text (error messages, tool results, prompts, logs) in English only; Spanish belongs in the UI translation (`src/i18n.ts`). The few exceptions are the bilingual native dialogs and the replies the app recognises (`aprobar`, `rechazar`).
+6. Run `cargo fmt` before committing; CI fails on unformatted Rust.
+7. Avoid adding unnecessary external dependencies when standard library or existing crates/APIs suffice.
 
 ## Reporting Issues
 Use the [Bug Report](.github/ISSUE_TEMPLATE/bug_report.md) or [Feature Request](.github/ISSUE_TEMPLATE/feature_request.md) templates and include your OS, GPU/backend (or API provider), and reproduction steps.

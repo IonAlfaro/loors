@@ -79,4 +79,4 @@ A `trigger` node makes a harness start on its own (cron, interval, webhook, Tele
 
 ## The AI Architect
 
-The Architect tab next to the Inspector designs and edits harnesses with you. It can read your workspace with read-only tools, propose a whole graph or a surgical patch, and show each proposal as a list of changes you apply (and undo) with one click. It also has this manual built in: ask it how any feature works and it reads the matching chapter first.
+The Architect tab next to the Inspector designs and edits harnesses with you. It can read your workspace with read-only tools, propose a whole graph or a surgical patch, and show each proposal as a list of changes you apply (and undo) with one click. It also has this manual built in: ask it how any feature works and it reads the matching chapter first. Its prompt stays small: it lists every node kind in one line each and documents in full only the kinds already on your canvas; for any other kind it calls `read_node_reference`, which returns that kind's row of the node reference (ports and configuration) from this manual.
