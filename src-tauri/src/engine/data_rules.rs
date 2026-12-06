@@ -365,10 +365,10 @@ fn check_one(data: &Value, rule: &Value) -> Option<Failure> {
     let value = value.unwrap_or(&Value::Null);
     match check {
         "required" => None,
-        "spanish_id" => (!(valid_nif(&text) || valid_nie(&text) || valid_cif(&text))).then(|| ()).and_then(|_| fail(format!("{field} is not a valid NIF, NIE or CIF"))),
-        "nif" => (!valid_nif(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid NIF"))),
-        "nie" => (!valid_nie(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid NIE"))),
-        "cif" => (!valid_cif(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid CIF"))),
+        "spanish_id" => (!(valid_nif(&text) || valid_nie(&text) || valid_cif(&text))).then_some(()).and_then(|_| fail(format!("{field} is not a valid NIF, NIE or CIF"))),
+        "nif" => (!valid_nif(&text)).then_some(()).and_then(|_| fail(format!("{field} is not a valid NIF"))),
+        "nie" => (!valid_nie(&text)).then_some(()).and_then(|_| fail(format!("{field} is not a valid NIE"))),
+        "cif" => (!valid_cif(&text)).then_some(()).and_then(|_| fail(format!("{field} is not a valid CIF"))),
         "tax_id" => {
             let country = rule.get("country").and_then(Value::as_str).unwrap_or("");
             match valid_tax_id(country, &text) {
@@ -384,21 +384,21 @@ fn check_one(data: &Value, rule: &Value) -> Option<Failure> {
                 Err(why) => fail(format!("{field}: {why}")),
             }
         }
-        "ssn" => (!valid_ssn(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid SSN"))),
-        "ein" => (!valid_ein(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid EIN"))),
-        "us_routing" => (!valid_us_routing(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid ABA routing number"))),
-        "us_zip" => (!valid_us_zip(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid ZIP code"))),
-        "us_phone" => (!valid_us_phone(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid US phone number"))),
-        "us_state" => (!valid_us_state(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a US state code"))),
-        "iban" => (!valid_iban(&text)).then(|| ()).and_then(|_| fail(format!("{field} is not a valid IBAN"))),
-        "luhn" => (!valid_luhn(&text)).then(|| ()).and_then(|_| fail(format!("{field} does not pass the Luhn check"))),
-        "number" => parse_number(value).is_none().then(|| ()).and_then(|_| fail(format!("{field} is not a number"))),
+        "ssn" => (!valid_ssn(&text)).then_some(()).and_then(|_| fail(format!("{field} is not a valid SSN"))),
+        "ein" => (!valid_ein(&text)).then_some(()).and_then(|_| fail(format!("{field} is not a valid EIN"))),
+        "us_routing" => (!valid_us_routing(&text)).then_some(()).and_then(|_| fail(format!("{field} is not a valid ABA routing number"))),
+        "us_zip" => (!valid_us_zip(&text)).then_some(()).and_then(|_| fail(format!("{field} is not a valid ZIP code"))),
+        "us_phone" => (!valid_us_phone(&text)).then_some(()).and_then(|_| fail(format!("{field} is not a valid US phone number"))),
+        "us_state" => (!valid_us_state(&text)).then_some(()).and_then(|_| fail(format!("{field} is not a US state code"))),
+        "iban" => (!valid_iban(&text)).then_some(()).and_then(|_| fail(format!("{field} is not a valid IBAN"))),
+        "luhn" => (!valid_luhn(&text)).then_some(()).and_then(|_| fail(format!("{field} does not pass the Luhn check"))),
+        "number" => parse_number(value).is_none().then_some(()).and_then(|_| fail(format!("{field} is not a number"))),
         "range" => match parse_number(value) {
             None => fail(format!("{field} is not a number")),
             Some(n) => {
                 let below = rule.get("min").and_then(Value::as_f64).is_some_and(|min| n < min);
                 let above = rule.get("max").and_then(Value::as_f64).is_some_and(|max| n > max);
-                (below || above).then(|| ()).and_then(|_| fail(format!("{field} ({n}) is outside the allowed range")))
+                (below || above).then_some(()).and_then(|_| fail(format!("{field} ({n}) is outside the allowed range")))
             }
         },
         "date" => {
@@ -409,7 +409,7 @@ fn check_one(data: &Value, rule: &Value) -> Option<Failure> {
                     let bound = |key: &str| rule.get(key).and_then(Value::as_str).and_then(|d| parse_date(d, "iso")).map(sortable);
                     let early = bound("min").is_some_and(|min| sortable(date) < min);
                     let late = bound("max").is_some_and(|max| sortable(date) > max);
-                    (early || late).then(|| ()).and_then(|_| fail(format!("{field} ({text}) is outside the allowed dates")))
+                    (early || late).then_some(()).and_then(|_| fail(format!("{field} ({text}) is outside the allowed dates")))
                 }
             }
         }
@@ -417,16 +417,16 @@ fn check_one(data: &Value, rule: &Value) -> Option<Failure> {
             let pattern = rule.get("pattern").and_then(Value::as_str).unwrap_or("");
             match regex::RegexBuilder::new(pattern).size_limit(1 << 20).build() {
                 Err(_) => fail(format!("{field}: the pattern is not a valid regular expression")),
-                Ok(re) => (!re.is_match(&text)).then(|| ()).and_then(|_| fail(format!("{field} does not match the expected format"))),
+                Ok(re) => (!re.is_match(&text)).then_some(()).and_then(|_| fail(format!("{field} does not match the expected format"))),
             }
         }
         "enum" => {
             let allowed: Vec<String> = rule.get("values").and_then(Value::as_array).map(|a| a.iter().map(text_of).collect()).unwrap_or_default();
-            (!allowed.iter().any(|a| a.eq_ignore_ascii_case(&text))).then(|| ()).and_then(|_| fail(format!("{field} must be one of: {}", allowed.join(", "))))
+            (!allowed.iter().any(|a| a.eq_ignore_ascii_case(&text))).then_some(()).and_then(|_| fail(format!("{field} must be one of: {}", allowed.join(", "))))
         }
         "email" => {
             let ok = text.split_once('@').is_some_and(|(l, d)| !l.is_empty() && d.contains('.') && !d.starts_with('.') && !d.ends_with('.') && !text.contains(char::is_whitespace));
-            (!ok).then(|| ()).and_then(|_| fail(format!("{field} is not an e-mail address")))
+            (!ok).then_some(()).and_then(|_| fail(format!("{field} is not an e-mail address")))
         }
         _ => None,
     }

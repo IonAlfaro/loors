@@ -1,0 +1,207 @@
+import type { StateCreator } from "zustand";
+import { NODE_BLUEPRINTS, type LoorsFlowEdge, type LoorsFlowNode } from "../types/graph.ts";
+import { graphDocumentHistory } from "./graphCanvasSlice.ts";
+import { snapshotActiveTab, type HarnessTabState } from "./harnessRunState.ts";
+import type { GraphStoreState } from "./useGraphStore";
+
+type HarnessTabsActions = Pick<GraphStoreState, "createHarnessTab" | "switchHarnessTab" | "closeHarnessTab">;
+
+function makeHarnessTabId(): string {
+  return `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+}
+
+function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record;
+  const { [key]: _removed, ...rest } = record;
+  return rest;
+}
+
+export const createHarnessTabsSlice: StateCreator<GraphStoreState, [], [], HarnessTabsActions> = (set, get) => ({  createHarnessTab: () => {
+    const s = get();
+    const savedActive = snapshotActiveTab(s);
+    const updatedTabs = s.harnessTabs.map((t) =>
+      t.id === s.activeHarnessTabId ? savedActive : t
+    );
+    const activeModel = s.activeModelPath.trim();
+    const shortModelTitle =
+      activeModel.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || "Local Model (GGUF)";
+    const newId = makeHarnessTabId();
+    const newNodes: LoorsFlowNode[] = [
+      {
+        id: "in-1",
+        type: "loorsNode",
+        position: { x: 40, y: 160 },
+        data: {
+          kind: "task_input",
+          title: "Task Input",
+          status: "idle",
+          config: { ...NODE_BLUEPRINTS.task_input.defaultConfig },
+        },
+      },
+      {
+        id: "model-1",
+        type: "loorsNode",
+        position: { x: 40, y: 360 },
+        data: {
+          kind: "local_model",
+          title: shortModelTitle,
+          status: "idle",
+          config: {
+            ...NODE_BLUEPRINTS.local_model.defaultConfig,
+            ...(activeModel ? { modelPath: activeModel } : {}),
+          },
+        },
+      },
+      {
+        id: "agent-1",
+        type: "loorsNode",
+        position: { x: 360, y: 160 },
+        data: {
+          kind: "agent",
+          title: "Agent",
+          status: "idle",
+          config: { ...NODE_BLUEPRINTS.agent.defaultConfig },
+        },
+      },
+      {
+        id: "out-1",
+        type: "loorsNode",
+        position: { x: 680, y: 160 },
+        data: {
+          kind: "output",
+          title: "Output",
+          status: "idle",
+          config: { ...NODE_BLUEPRINTS.output.defaultConfig },
+        },
+      },
+    ];
+    const newEdges: LoorsFlowEdge[] = [
+      { id: "e-1", source: "in-1", sourceHandle: "exec", target: "agent-1", targetHandle: "exec" },
+      { id: "e-m", source: "model-1", sourceHandle: "model_ref", target: "agent-1", targetHandle: "model_ref", style: { stroke: "#a855f7", strokeDasharray: "5 4" } },
+      { id: "e-2", source: "agent-1", sourceHandle: "exec", target: "out-1", targetHandle: "exec" },
+    ];
+    const newTab: HarnessTabState = {
+      id: newId,
+      workflowName: `harness-${updatedTabs.length + 1}`,
+      savedLibraryName: null,
+      dirty: false,
+      nodes: newNodes,
+      edges: newEdges,
+      selectedNodeId: null,
+      runStatus: "idle",
+      activeRunId: null,
+      nodeResults: {},
+      currentIteration: 0,
+      maxIterations: null,
+      runSummary: null,
+      activeActivity: null,
+      logs: [],
+      pendingGate: null,
+    };
+    set({
+      harnessTabs: [...updatedTabs, newTab],
+      activeHarnessTabId: newId,
+      savedLibraryName: null,
+      dirty: false,
+      workflowName: newTab.workflowName,
+      nodes: newTab.nodes,
+      edges: newTab.edges,
+      selectedNodeId: null,
+      runStatus: "idle",
+      activeRunId: null,
+      nodeResults: {},
+      currentIteration: 0,
+      maxIterations: null,
+      runSummary: null,
+      activeActivity: null,
+      logs: [],
+      pendingGate: null,
+    });
+  },
+
+  switchHarnessTab: (tabId) => {
+    const s = get();
+    if (tabId === s.activeHarnessTabId) return;
+    const savedActive = snapshotActiveTab(s);
+    const syncedTabs = s.harnessTabs.map((t) =>
+      t.id === s.activeHarnessTabId ? savedActive : t
+    );
+    const target = syncedTabs.find((t) => t.id === tabId);
+    if (!target) return;
+    const selectedSwarmRun = s.swarmLatestRunByTab[target.id] ?? target.activeRunId ?? "";
+    const selectedSwarm = s.swarmByTab[target.id]?.[selectedSwarmRun];
+    set({
+      harnessTabs: syncedTabs,
+      activeHarnessTabId: target.id,
+      savedLibraryName: target.savedLibraryName,
+      dirty: target.dirty,
+      workflowName: target.workflowName,
+      nodes: target.nodes,
+      edges: target.edges,
+      selectedNodeId: target.selectedNodeId,
+      runStatus: target.runStatus,
+      activeRunId: target.activeRunId,
+      nodeResults: target.nodeResults,
+      currentIteration: target.currentIteration,
+      maxIterations: target.maxIterations,
+      runSummary: target.runSummary,
+      activeActivity: target.activeActivity,
+      logs: target.logs,
+      pendingGate: target.pendingGate,
+      swarmAgents: selectedSwarm?.agents ?? {},
+      swarmMessages: selectedSwarm?.messages ?? [],
+    });
+  },
+
+  closeHarnessTab: (tabId) => {
+    // The editor always needs a tab: closing the last one opens a blank
+    // harness first, then closes the requested tab as a background tab.
+    if (get().harnessTabs.length <= 1) {
+      if (!get().harnessTabs.some((t) => t.id === tabId)) return;
+      get().createHarnessTab();
+    }
+    const s = get();
+    const savedActive = snapshotActiveTab(s);
+    const syncedTabs = s.harnessTabs.map((t) =>
+      t.id === s.activeHarnessTabId ? savedActive : t
+    );
+    const idx = syncedTabs.findIndex((t) => t.id === tabId);
+    if (idx === -1) return;
+    graphDocumentHistory.delete(tabId);
+    const remaining = syncedTabs.filter((t) => t.id !== tabId);
+    const cloudReviewByTab = withoutKey(s.cloudReviewByTab, tabId);
+    const swarmByTab = withoutKey(s.swarmByTab, tabId);
+    const swarmLatestRunByTab = withoutKey(s.swarmLatestRunByTab, tabId);
+    if (tabId !== s.activeHarnessTabId) {
+      set({ harnessTabs: remaining, cloudReviewByTab, swarmByTab, swarmLatestRunByTab });
+      return;
+    }
+    const next = remaining[Math.max(0, idx - 1)] ?? remaining[0];
+    const nextSwarmRun = swarmLatestRunByTab[next.id] ?? next.activeRunId ?? "";
+    const nextSwarm = swarmByTab[next.id]?.[nextSwarmRun];
+    set({
+      cloudReviewByTab,
+      swarmByTab,
+      swarmLatestRunByTab,
+      harnessTabs: remaining,
+      activeHarnessTabId: next.id,
+      savedLibraryName: next.savedLibraryName,
+      dirty: next.dirty,
+      workflowName: next.workflowName,
+      nodes: next.nodes,
+      edges: next.edges,
+      selectedNodeId: next.selectedNodeId,
+      runStatus: next.runStatus,
+      activeRunId: next.activeRunId,
+      nodeResults: next.nodeResults,
+      currentIteration: next.currentIteration,
+      maxIterations: next.maxIterations,
+      runSummary: next.runSummary,
+      activeActivity: next.activeActivity,
+      logs: next.logs,
+      pendingGate: next.pendingGate,
+      swarmAgents: nextSwarm?.agents ?? {},
+      swarmMessages: nextSwarm?.messages ?? [],
+    });
+  },
+});

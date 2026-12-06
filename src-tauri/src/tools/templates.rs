@@ -176,8 +176,8 @@ fn merge_split_placeholders(xml: &str) -> String {
                 let keep_head = segments[first][..s - starts[first]].to_string();
                 let keep_tail = segments[last][e - starts[last]..].to_string();
                 segments[first] = format!("{keep_head}{}", &joined[s..e]);
-                for k in first + 1..last {
-                    segments[k].clear();
+                for segment in &mut segments[first + 1..last] {
+                    segment.clear();
                 }
                 segments[last] = keep_tail;
             }

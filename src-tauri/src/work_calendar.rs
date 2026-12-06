@@ -88,6 +88,7 @@ impl WorkCalendar {
     }
 
     /// Working seconds between two instants.
+    #[cfg(test)]
     pub fn working_seconds_between(&self, from_ms: u64, to_ms: u64) -> u64 {
         if to_ms <= from_ms {
             return 0;

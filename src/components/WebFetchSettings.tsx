@@ -13,12 +13,15 @@ export function WebFetchSettings({ onNotice }: { onNotice: (message: string) => 
   const [draft, setDraft] = useState<Settings>({ userAgent: "", headers: "" });
   const [busy, setBusy] = useState(false);
 
+  const [loadFailed, setLoadFailed] = useState(false);
+
   useEffect(() => {
     invoke<Settings>("get_web_fetch_settings")
       .then((value) => { setSaved(value); setDraft(value); })
-      .catch(() => setSaved(null));
+      .catch(() => setLoadFailed(true));
   }, []);
 
+  if (loadFailed) return <p role="alert">{es ? "No se pudieron cargar los ajustes de lectura web." : "Could not load web fetch settings."}</p>;
   if (saved === null) return null;
   const dirty = draft.userAgent !== saved.userAgent || draft.headers !== saved.headers;
 
@@ -57,11 +60,11 @@ export function WebFetchSettings({ onNotice }: { onNotice: (message: string) => 
         />
       </label>
       <label>
-        <span>{es ? "Cabeceras adicionales (una por línea: Nombre: valor)" : "Extra headers (one per line: Name: value)"}</span>
+        <span>{es ? "Cabeceras para todos los sitios (Accept y Accept-Language, una por línea)" : "Headers for all sites (Accept and Accept-Language, one per line)"}</span>
         <textarea
           rows={3}
           value={draft.headers}
-          placeholder={"Referer: https://www.google.com/"}
+          placeholder={"Accept-Language: es"}
           maxLength={8192}
           spellCheck={false}
           disabled={busy}

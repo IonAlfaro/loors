@@ -223,7 +223,7 @@ fn archive_installed(base: &Path, backend: &RuntimeBackendKind) -> Result<(), St
         .filter(|entry| entry.path().is_dir())
         .map(|entry| (build_number(&entry.file_name().to_string_lossy()).unwrap_or(0), entry.path()))
         .collect();
-    kept.sort_by(|a, b| b.0.cmp(&a.0));
+    kept.sort_by_key(|item| std::cmp::Reverse(item.0));
     for (_, path) in kept.into_iter().skip(KEPT_VERSIONS) {
         let _ = fs::remove_dir_all(path);
     }
@@ -244,7 +244,7 @@ pub fn list_runtime_versions() -> Vec<RuntimeVersion> {
                     .then(|| RuntimeVersion { backend: kind.clone(), version: name, binary_path: info.binary_path, active: false })
             })
             .collect();
-        archived.sort_by(|a, b| build_number(&b.version).cmp(&build_number(&a.version)));
+        archived.sort_by_key(|item| std::cmp::Reverse(build_number(&item.version)));
         versions.extend(archived);
     }
     versions
@@ -361,7 +361,7 @@ where
         total_bytes: None,
         percent: None,
         message: if spanish { format!(
-            "Checking the latest official llama.cpp release for {}...",
+            "Buscando la última versión oficial de llama.cpp para {}...",
             backend_key(&backend)
         ) } else { format!(
             "Checking the latest official llama.cpp release for {}...",
