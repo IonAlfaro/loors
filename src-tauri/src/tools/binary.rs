@@ -19,7 +19,12 @@ fn shannon_entropy(data: &[u8]) -> f64 {
     ent
 }
 
-fn extract_printable_strings(bytes: &[u8], min_len: usize, filter: Option<&str>, max_items: usize) -> Vec<String> {
+fn extract_printable_strings(
+    bytes: &[u8],
+    min_len: usize,
+    filter: Option<&str>,
+    max_items: usize,
+) -> Vec<String> {
     let mut out = Vec::new();
     let filter_low = filter.map(|f| f.to_lowercase());
     let mut cur = String::new();
@@ -75,11 +80,13 @@ fn parse_binary_header_summary(bytes: &[u8]) -> String {
     );
 
     if bytes.starts_with(b"MZ") && bytes.len() >= 0x40 {
-        let pe_off = u32::from_le_bytes([bytes[0x3C], bytes[0x3D], bytes[0x3E], bytes[0x3F]]) as usize;
+        let pe_off =
+            u32::from_le_bytes([bytes[0x3C], bytes[0x3D], bytes[0x3E], bytes[0x3F]]) as usize;
         if pe_off + 24 <= bytes.len() && &bytes[pe_off..pe_off + 4] == b"PE\0\0" {
             let machine = u16::from_le_bytes([bytes[pe_off + 4], bytes[pe_off + 5]]);
             let num_sections = u16::from_le_bytes([bytes[pe_off + 6], bytes[pe_off + 7]]) as usize;
-            let opt_hdr_size = u16::from_le_bytes([bytes[pe_off + 20], bytes[pe_off + 21]]) as usize;
+            let opt_hdr_size =
+                u16::from_le_bytes([bytes[pe_off + 20], bytes[pe_off + 21]]) as usize;
             let characteristics = u16::from_le_bytes([bytes[pe_off + 22], bytes[pe_off + 23]]);
             let arch = match machine {
                 0x8664 => "x86_64 (AMD64)",
@@ -142,11 +149,36 @@ fn parse_binary_header_summary(bytes: &[u8]) -> String {
                 let name = String::from_utf8_lossy(name_raw)
                     .trim_end_matches('\0')
                     .to_string();
-                let vsize = u32::from_le_bytes([bytes[off + 8], bytes[off + 9], bytes[off + 10], bytes[off + 11]]);
-                let vrva = u32::from_le_bytes([bytes[off + 12], bytes[off + 13], bytes[off + 14], bytes[off + 15]]);
-                let raw_size = u32::from_le_bytes([bytes[off + 16], bytes[off + 17], bytes[off + 18], bytes[off + 19]]) as usize;
-                let raw_ptr = u32::from_le_bytes([bytes[off + 20], bytes[off + 21], bytes[off + 22], bytes[off + 23]]) as usize;
-                let flags = u32::from_le_bytes([bytes[off + 36], bytes[off + 37], bytes[off + 38], bytes[off + 39]]);
+                let vsize = u32::from_le_bytes([
+                    bytes[off + 8],
+                    bytes[off + 9],
+                    bytes[off + 10],
+                    bytes[off + 11],
+                ]);
+                let vrva = u32::from_le_bytes([
+                    bytes[off + 12],
+                    bytes[off + 13],
+                    bytes[off + 14],
+                    bytes[off + 15],
+                ]);
+                let raw_size = u32::from_le_bytes([
+                    bytes[off + 16],
+                    bytes[off + 17],
+                    bytes[off + 18],
+                    bytes[off + 19],
+                ]) as usize;
+                let raw_ptr = u32::from_le_bytes([
+                    bytes[off + 20],
+                    bytes[off + 21],
+                    bytes[off + 22],
+                    bytes[off + 23],
+                ]) as usize;
+                let flags = u32::from_le_bytes([
+                    bytes[off + 36],
+                    bytes[off + 37],
+                    bytes[off + 38],
+                    bytes[off + 39],
+                ]);
                 let r = if (flags & 0x40000000) != 0 { "R" } else { "-" };
                 let w = if (flags & 0x80000000) != 0 { "W" } else { "-" };
                 let x = if (flags & 0x20000000) != 0 { "X" } else { "-" };
@@ -176,7 +208,11 @@ fn parse_binary_header_summary(bytes: &[u8]) -> String {
             2 => "ELF64",
             _ => "ELF",
         };
-        let endian = if bytes[5] == 1 { "Little-Endian" } else { "Big-Endian" };
+        let endian = if bytes[5] == 1 {
+            "Little-Endian"
+        } else {
+            "Big-Endian"
+        };
         let machine = u16::from_le_bytes([bytes[18], bytes[19]]);
         let arch = match machine {
             0x3E => "x86_64",
@@ -234,9 +270,11 @@ fn parse_binary_header_summary(bytes: &[u8]) -> String {
             || val.contains("memcpy")
             || val.contains("strcpy")
             || val.contains("sprintf"))
-            && apis_or_urls.len() < 40 && !apis_or_urls.contains(&val.to_string()) {
-                apis_or_urls.push(val.to_string());
-            }
+            && apis_or_urls.len() < 40
+            && !apis_or_urls.contains(&val.to_string())
+        {
+            apis_or_urls.push(val.to_string());
+        }
     }
 
     if !dlls_or_libs.is_empty() {
@@ -276,20 +314,35 @@ pub(super) async fn run_binary_inspect(
         }
     };
     if !target.exists() {
-        return ToolResult::failed(format!("Archivo binario no encontrado: '{}'", target.display()));
+        return ToolResult::failed(format!(
+            "Archivo binario no encontrado: '{}'",
+            target.display()
+        ));
     }
 
     let bytes = match (|| -> std::io::Result<Vec<u8>> {
         use std::io::Read;
         let file = fs::File::open(&target)?;
-        if !file.metadata()?.is_file() { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Not a regular file")); }
+        if !file.metadata()?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Not a regular file",
+            ));
+        }
         let mut bytes = Vec::new();
         file.take(32 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
-        if bytes.len() > 32 * 1024 * 1024 { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Binary exceeds 32 MiB limit")); }
+        if bytes.len() > 32 * 1024 * 1024 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Binary exceeds 32 MiB limit",
+            ));
+        }
         Ok(bytes)
     })() {
         Ok(b) => b,
-        Err(e) => return ToolResult::failed(format!("Error leyendo binario '{}': {e}", target.display())),
+        Err(e) => {
+            return ToolResult::failed(format!("Error leyendo binario '{}': {e}", target.display()))
+        }
     };
 
     let target_str = target.to_string_lossy().to_string();
@@ -333,7 +386,9 @@ pub(super) async fn run_binary_inspect(
                             }
                         }
                         let snippet: String = text.lines().take(220).collect::<Vec<_>>().join("\n");
-                        return ToolResult::success(format!("DESENSAMBLADO ({bin}, primeras 220 líneas):\n{snippet}"));
+                        return ToolResult::success(format!(
+                            "DESENSAMBLADO ({bin}, primeras 220 líneas):\n{snippet}"
+                        ));
                     }
                 }
             }

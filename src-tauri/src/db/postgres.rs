@@ -68,9 +68,17 @@ pub(super) fn to_param(index: usize, ty: &Type, v: &Value) -> Result<BoxedParam,
         }};
     }
     if *ty == Type::INT2 {
-        typed!(i16, num_i64(v).and_then(|i| i16::try_from(i).ok()), "smallint")
+        typed!(
+            i16,
+            num_i64(v).and_then(|i| i16::try_from(i).ok()),
+            "smallint"
+        )
     } else if *ty == Type::INT4 {
-        typed!(i32, num_i64(v).and_then(|i| i32::try_from(i).ok()), "integer")
+        typed!(
+            i32,
+            num_i64(v).and_then(|i| i32::try_from(i).ok()),
+            "integer"
+        )
     } else if *ty == Type::INT8 {
         typed!(i64, num_i64(v), "bigint")
     } else if *ty == Type::FLOAT4 {
@@ -155,7 +163,9 @@ async fn run_on(
     let err = |what: &str, e: tokio_postgres::Error| format!("{what}: {}", describe(&e, url));
     let ms = req.timeout.as_millis().max(1000);
     client
-        .batch_execute(&format!("SET statement_timeout = {ms}; SET lock_timeout = {ms}"))
+        .batch_execute(&format!(
+            "SET statement_timeout = {ms}; SET lock_timeout = {ms}"
+        ))
         .await
         .map_err(|e| err("Could not set the time limit", e))?;
 
@@ -170,28 +180,32 @@ async fn run_on(
             .map_err(|e| err("No se pudo activar el modo solo lectura", e))?;
     }
 
-    let plain = tx
-        .prepare(sql)
-        .await
-        .map_err(|e| err("Invalid SQL", e))?;
+    let plain = tx.prepare(sql).await.map_err(|e| err("Invalid SQL", e))?;
     if plain.columns().is_empty() {
         if !req.write {
             return Err("En modo lectura solo se permiten consultas que devuelven filas.".into());
         }
         let params = build_params(plain.params(), &req.params)?;
-        let refs: Vec<&(dyn ToSql + Sync)> = params.iter().map(|p| &**p as &(dyn ToSql + Sync)).collect();
+        let refs: Vec<&(dyn ToSql + Sync)> =
+            params.iter().map(|p| &**p as &(dyn ToSql + Sync)).collect();
         let affected = tx
             .execute(&plain, &refs)
             .await
             .map_err(|e| err("Error ejecutando SQL", e))?;
-        tx.commit().await.map_err(|e| err("No se pudo confirmar", e))?;
+        tx.commit()
+            .await
+            .map_err(|e| err("No se pudo confirmar", e))?;
         return Ok(DbResult {
             affected_rows: Some(affected as usize),
             ..DbResult::default()
         });
     }
 
-    let columns: Vec<String> = plain.columns().iter().map(|c| c.name().to_string()).collect();
+    let columns: Vec<String> = plain
+        .columns()
+        .iter()
+        .map(|c| c.name().to_string())
+        .collect();
     // The statement is embedded as a CTE; the newlines keep a trailing `--` comment from
     // swallowing the closing parenthesis.
     let wrapped_sql = format!(
@@ -203,7 +217,8 @@ async fn run_on(
         .await
         .map_err(|e| err("Invalid SQL", e))?;
     let params = build_params(wrapped.params(), &req.params)?;
-    let refs: Vec<&(dyn ToSql + Sync)> = params.iter().map(|p| &**p as &(dyn ToSql + Sync)).collect();
+    let refs: Vec<&(dyn ToSql + Sync)> =
+        params.iter().map(|p| &**p as &(dyn ToSql + Sync)).collect();
     let rows = tx
         .query(&wrapped, &refs)
         .await
@@ -228,7 +243,9 @@ async fn run_on(
         out.push(item);
     }
     if req.write {
-        tx.commit().await.map_err(|e| err("No se pudo confirmar", e))?;
+        tx.commit()
+            .await
+            .map_err(|e| err("No se pudo confirmar", e))?;
     } else {
         let _ = tx.rollback().await;
     }
@@ -279,7 +296,9 @@ mod tests {
     fn unsupported_types_explain_how_to_cast() {
         let msg = to_param(1, &Type::NUMERIC, &json!("1.5")).err().unwrap();
         assert!(msg.contains("$2::text::numeric"), "{msg}");
-        let msg = to_param(0, &Type::TIMESTAMPTZ, &json!("2026-01-01")).err().unwrap();
+        let msg = to_param(0, &Type::TIMESTAMPTZ, &json!("2026-01-01"))
+            .err()
+            .unwrap();
         assert!(msg.contains("$1::text::timestamptz"), "{msg}");
     }
 

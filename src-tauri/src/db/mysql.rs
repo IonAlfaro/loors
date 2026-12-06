@@ -73,7 +73,9 @@ async fn run_on(
     let err = |what: &str, e: mysql_async::Error| format!("{what}: {}", describe(&e, url));
     let ms = req.timeout.as_millis().max(1000);
     // MySQL uses milliseconds, MariaDB seconds; whichever the server lacks is ignored.
-    let _ = conn.query_drop(format!("SET SESSION max_execution_time = {ms}")).await;
+    let _ = conn
+        .query_drop(format!("SET SESSION max_execution_time = {ms}"))
+        .await;
     let _ = conn
         .query_drop(format!("SET SESSION max_statement_time = {}", ms / 1000))
         .await;
@@ -110,7 +112,11 @@ async fn run_on(
         });
     }
 
-    let columns: Vec<String> = plain.columns().iter().map(|c| c.name_str().to_string()).collect();
+    let columns: Vec<String> = plain
+        .columns()
+        .iter()
+        .map(|c| c.name_str().to_string())
+        .collect();
     let wrapped_sql = wrap_for_json(sql, &columns, max_rows + 1);
     let wrapped = conn
         .prep(&wrapped_sql)
@@ -185,7 +191,10 @@ mod tests {
     fn json_values_become_mysql_values() {
         assert_eq!(to_value(&Value::Null), mysql_async::Value::NULL);
         assert_eq!(to_value(&serde_json::json!(5)), mysql_async::Value::Int(5));
-        assert_eq!(to_value(&serde_json::json!(true)), mysql_async::Value::Int(1));
+        assert_eq!(
+            to_value(&serde_json::json!(true)),
+            mysql_async::Value::Int(1)
+        );
         assert_eq!(
             to_value(&serde_json::json!("x")),
             mysql_async::Value::Bytes(b"x".to_vec())

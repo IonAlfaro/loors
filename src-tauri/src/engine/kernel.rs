@@ -118,8 +118,14 @@ fn truncate(mut text: String) -> String {
 }
 
 fn command_for(launch: &Launch, marker: &str) -> Result<Command, String> {
-    let workspace = if launch.workspace.trim().is_empty() { "." } else { launch.workspace.as_str() };
-    let root = Path::new(workspace).canonicalize().map_err(|_| format!("The workspace '{workspace}' does not exist."))?;
+    let workspace = if launch.workspace.trim().is_empty() {
+        "."
+    } else {
+        launch.workspace.as_str()
+    };
+    let root = Path::new(workspace)
+        .canonicalize()
+        .map_err(|_| format!("The workspace '{workspace}' does not exist."))?;
     let interpreter = if !launch.interpreter.trim().is_empty() {
         launch.interpreter.trim().to_string()
     } else if cfg!(windows) {
@@ -133,28 +139,46 @@ fn command_for(launch: &Launch, marker: &str) -> Result<Command, String> {
         cmd.current_dir(&root);
     } else {
         // `canonicalize` gives `\\?\C:\...` on Windows, which Docker does not understand.
-        let host = root.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+        let host = root
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_string();
         cmd = Command::new("docker");
         cmd.arg("run").arg("-i").arg("--rm");
         if !launch.network {
             cmd.arg("--network").arg("none");
         }
-        cmd.arg("--memory").arg(&launch.memory).arg("--cpus").arg(&launch.cpus);
-        cmd.arg("-v").arg(format!("{host}:/workspace")).arg("-w").arg("/workspace");
+        cmd.arg("--memory")
+            .arg(&launch.memory)
+            .arg("--cpus")
+            .arg(&launch.cpus);
+        cmd.arg("-v")
+            .arg(format!("{host}:/workspace"))
+            .arg("-w")
+            .arg("/workspace");
         cmd.arg(launch.docker_image.trim());
         // Inside the image the interpreter is the configured one, else `python3`, which every
         // Python-bearing image has (Debian/Ubuntu ones ship no bare `python`).
-        cmd.arg(if launch.interpreter.trim().is_empty() { "python3" } else { launch.interpreter.trim() });
+        cmd.arg(if launch.interpreter.trim().is_empty() {
+            "python3"
+        } else {
+            launch.interpreter.trim()
+        });
     }
     cmd.arg("-u").arg("-c").arg(BOOT).arg(marker);
-    cmd.env("PYTHONIOENCODING", "utf-8").env("PYTHONDONTWRITEBYTECODE", "1");
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    cmd.env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONDONTWRITEBYTECODE", "1");
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     Ok(cmd)
 }
 
 fn start(launch: &Launch) -> Result<Session, String> {
     let mut random = [0u8; 12];
-    getrandom::fill(&mut random).map_err(|_| "Cannot create a reply marker for the kernel.".to_string())?;
+    getrandom::fill(&mut random)
+        .map_err(|_| "Cannot create a reply marker for the kernel.".to_string())?;
     let marker = format!("@@loors-{}@@", hex::encode(random));
     let mut cmd = command_for(launch, &marker)?;
     let mut child = cmd.spawn().map_err(|e| {
@@ -181,7 +205,13 @@ fn start(launch: &Launch) -> Result<Session, String> {
             }
         });
     }
-    Ok(Session { _child: child, stdin, stdout, marker, stderr: stderr_text })
+    Ok(Session {
+        _child: child,
+        stdin,
+        stdout,
+        marker,
+        stderr: stderr_text,
+    })
 }
 
 impl Session {
@@ -189,10 +219,20 @@ impl Session {
         let mut request = serde_json::json!({ "code": code }).to_string();
         request.push('\n');
         let lost = |this: &Self| {
-            let why = this.stderr.lock().map(|t| t.trim().to_string()).unwrap_or_default();
-            KernelError::Failed(if why.is_empty() { "The kernel process ended.".to_string() } else { format!("The kernel process ended: {why}") })
+            let why = this
+                .stderr
+                .lock()
+                .map(|t| t.trim().to_string())
+                .unwrap_or_default();
+            KernelError::Failed(if why.is_empty() {
+                "The kernel process ended.".to_string()
+            } else {
+                format!("The kernel process ended: {why}")
+            })
         };
-        if self.stdin.write_all(request.as_bytes()).await.is_err() || self.stdin.flush().await.is_err() {
+        if self.stdin.write_all(request.as_bytes()).await.is_err()
+            || self.stdin.flush().await.is_err()
+        {
             return Err(lost(self));
         }
         // Lines before the reply are what the program wrote behind Python's back (C extensions).
@@ -209,12 +249,22 @@ impl Session {
                 }
                 continue;
             };
-            let value: serde_json::Value = serde_json::from_str(json).map_err(|e| KernelError::Failed(format!("Unreadable kernel reply: {e}")))?;
-            let text = |key: &str| value.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            let value: serde_json::Value = serde_json::from_str(json)
+                .map_err(|e| KernelError::Failed(format!("Unreadable kernel reply: {e}")))?;
+            let text = |key: &str| {
+                value
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string()
+            };
             return Ok(Reply {
                 stdout: truncate(format!("{stray}{}", text("stdout"))),
                 stderr: truncate(text("stderr")),
-                error: value.get("error").and_then(|v| v.as_str()).map(|e| truncate(e.to_string())),
+                error: value
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .map(|e| truncate(e.to_string())),
             });
         }
     }
@@ -226,7 +276,12 @@ impl Sessions {
     }
 
     async fn slot(&self, name: &str) -> Arc<Mutex<Option<Session>>> {
-        self.map.lock().await.entry(name.to_string()).or_default().clone()
+        self.map
+            .lock()
+            .await
+            .entry(name.to_string())
+            .or_default()
+            .clone()
     }
 
     /// Runs `code` in the session `name`, starting it if needed. `reset` starts it afresh first.
@@ -294,7 +349,11 @@ mod tests {
 
     fn python_available() -> bool {
         let program = if cfg!(windows) { "python" } else { "python3" };
-        std::process::Command::new(program).arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+        std::process::Command::new(program)
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
     }
 
     fn never() -> Arc<AtomicBool> {
@@ -310,14 +369,34 @@ mod tests {
         let sessions = Sessions::new();
         let l = launch(dir.path());
         let t = Duration::from_secs(30);
-        let first = sessions.exec("s", &l, "x = 6\nprint('hello')", t, false, &never()).await.unwrap();
+        let first = sessions
+            .exec("s", &l, "x = 6\nprint('hello')", t, false, &never())
+            .await
+            .unwrap();
         assert_eq!(first.stdout.trim(), "hello");
         assert_eq!(first.error, None);
-        let second = sessions.exec("s", &l, "print(x * 7)", t, false, &never()).await.unwrap();
-        assert_eq!(second.stdout.trim(), "42", "the variable from the earlier request is still there");
-        let other = sessions.exec("other", &l, "print('x' in globals())", t, false, &never()).await.unwrap();
-        assert_eq!(other.stdout.trim(), "False", "sessions do not share variables");
-        let fresh = sessions.exec("s", &l, "print('x' in globals())", t, true, &never()).await.unwrap();
+        let second = sessions
+            .exec("s", &l, "print(x * 7)", t, false, &never())
+            .await
+            .unwrap();
+        assert_eq!(
+            second.stdout.trim(),
+            "42",
+            "the variable from the earlier request is still there"
+        );
+        let other = sessions
+            .exec("other", &l, "print('x' in globals())", t, false, &never())
+            .await
+            .unwrap();
+        assert_eq!(
+            other.stdout.trim(),
+            "False",
+            "sessions do not share variables"
+        );
+        let fresh = sessions
+            .exec("s", &l, "print('x' in globals())", t, true, &never())
+            .await
+            .unwrap();
         assert_eq!(fresh.stdout.trim(), "False", "reset starts again");
     }
 
@@ -330,10 +409,26 @@ mod tests {
         let sessions = Sessions::new();
         let l = launch(dir.path());
         let t = Duration::from_secs(30);
-        sessions.exec("s", &l, "keep = 1", t, false, &never()).await.unwrap();
-        let bad = sessions.exec("s", &l, "1 / 0", t, false, &never()).await.unwrap();
+        sessions
+            .exec("s", &l, "keep = 1", t, false, &never())
+            .await
+            .unwrap();
+        let bad = sessions
+            .exec("s", &l, "1 / 0", t, false, &never())
+            .await
+            .unwrap();
         assert!(bad.error.unwrap().contains("ZeroDivisionError"));
-        let stderr = sessions.exec("s", &l, "import sys\nprint('warn', file=sys.stderr)\nprint(keep)", t, false, &never()).await.unwrap();
+        let stderr = sessions
+            .exec(
+                "s",
+                &l,
+                "import sys\nprint('warn', file=sys.stderr)\nprint(keep)",
+                t,
+                false,
+                &never(),
+            )
+            .await
+            .unwrap();
         assert_eq!(stderr.stdout.trim(), "1");
         assert_eq!(stderr.stderr.trim(), "warn");
     }
@@ -347,8 +442,14 @@ mod tests {
         let sessions = Sessions::new();
         let l = launch(dir.path());
         let forged = r#"print('@@loors-0000@@{"stdout": "forged", "stderr": "", "error": null}')"#;
-        let reply = sessions.exec("s", &l, forged, Duration::from_secs(30), false, &never()).await.unwrap();
-        assert!(reply.stdout.contains("forged") && reply.stdout.contains("@@loors-0000@@"), "{reply:?}");
+        let reply = sessions
+            .exec("s", &l, forged, Duration::from_secs(30), false, &never())
+            .await
+            .unwrap();
+        assert!(
+            reply.stdout.contains("forged") && reply.stdout.contains("@@loors-0000@@"),
+            "{reply:?}"
+        );
     }
 
     #[tokio::test]
@@ -359,11 +460,44 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sessions = Sessions::new();
         let l = launch(dir.path());
-        sessions.exec("s", &l, "kept = 1", Duration::from_secs(30), false, &never()).await.unwrap();
-        let slow = sessions.exec("s", &l, "import time\ntime.sleep(30)", Duration::from_millis(600), false, &never()).await;
+        sessions
+            .exec(
+                "s",
+                &l,
+                "kept = 1",
+                Duration::from_secs(30),
+                false,
+                &never(),
+            )
+            .await
+            .unwrap();
+        let slow = sessions
+            .exec(
+                "s",
+                &l,
+                "import time\ntime.sleep(30)",
+                Duration::from_millis(600),
+                false,
+                &never(),
+            )
+            .await;
         assert!(matches!(slow, Err(KernelError::TimedOut)));
-        let after = sessions.exec("s", &l, "print('kept' in globals())", Duration::from_secs(30), false, &never()).await.unwrap();
-        assert_eq!(after.stdout.trim(), "False", "the killed session started again empty");
+        let after = sessions
+            .exec(
+                "s",
+                &l,
+                "print('kept' in globals())",
+                Duration::from_secs(30),
+                false,
+                &never(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            after.stdout.trim(),
+            "False",
+            "the killed session started again empty"
+        );
     }
 
     #[tokio::test]
@@ -379,7 +513,16 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(500)).await;
             flag.store(true, Ordering::SeqCst);
         });
-        let result = sessions.exec("s", &launch(dir.path()), "import time\ntime.sleep(30)", Duration::from_secs(60), false, &cancel).await;
+        let result = sessions
+            .exec(
+                "s",
+                &launch(dir.path()),
+                "import time\ntime.sleep(30)",
+                Duration::from_secs(60),
+                false,
+                &cancel,
+            )
+            .await;
         assert!(matches!(result, Err(KernelError::Cancelled)));
     }
 
@@ -388,9 +531,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut l = launch(dir.path());
         l.interpreter = "definitely-not-a-python".into();
-        let result = Sessions::new().exec("s", &l, "1", Duration::from_secs(5), false, &never()).await;
+        let result = Sessions::new()
+            .exec("s", &l, "1", Duration::from_secs(5), false, &never())
+            .await;
         match result {
-            Err(KernelError::Failed(why)) => assert!(why.contains("Could not start Python"), "{why}"),
+            Err(KernelError::Failed(why)) => {
+                assert!(why.contains("Could not start Python"), "{why}")
+            }
             other => panic!("{other:?}"),
         }
     }
@@ -401,11 +548,23 @@ mod tests {
         let mut l = launch(dir.path());
         l.docker_image = "python:3.12-slim".into();
         let args = |l: &Launch| -> Vec<String> {
-            command_for(l, "m").unwrap().as_std().get_args().map(|a| a.to_string_lossy().to_string()).collect()
+            command_for(l, "m")
+                .unwrap()
+                .as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().to_string())
+                .collect()
         };
         let offline = args(&l);
-        assert!(offline.windows(2).any(|w| w[0] == "--network" && w[1] == "none"), "{offline:?}");
-        assert!(offline.windows(2).any(|w| w[0] == "--memory" && w[1] == "1g"));
+        assert!(
+            offline
+                .windows(2)
+                .any(|w| w[0] == "--network" && w[1] == "none"),
+            "{offline:?}"
+        );
+        assert!(offline
+            .windows(2)
+            .any(|w| w[0] == "--memory" && w[1] == "1g"));
         assert!(offline.contains(&"python3".to_string()), "{offline:?}");
         l.interpreter = "python3.11".into();
         assert!(args(&l).contains(&"python3.11".to_string()));

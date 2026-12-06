@@ -5,19 +5,21 @@ mod files;
 #[allow(unused_imports)] // Public to the rest of the crate for secure workspace reads.
 pub(crate) use files::{isolated_list_paths, isolated_read_text_with_limit};
 mod web;
-#[allow(unused_imports)] // Public settings API is consumed by the desktop feature.
-pub use web::{load_web_fetch_settings, save_web_fetch_settings, WebFetchSettings, DEFAULT_FETCH_USER_AGENT};
 pub use catalog::tool_definitions;
+#[allow(unused_imports)] // Public settings API is consumed by the desktop feature.
+pub use web::{
+    load_web_fetch_settings, save_web_fetch_settings, WebFetchSettings, DEFAULT_FETCH_USER_AGENT,
+};
 mod binary;
 mod browser;
 pub mod commands;
 pub mod docs;
-pub mod scheduler;
+pub(crate) mod pdf_pages;
 pub(crate) mod report;
+pub(crate) mod research;
+pub mod scheduler;
 pub(crate) mod spreadsheet;
 pub(crate) mod templates;
-pub(crate) mod pdf_pages;
-pub(crate) mod research;
 
 pub use bg_tasks::{get_bg_task_status, kill_bg_task, start_bg_task};
 #[cfg(feature = "desktop")]
@@ -75,17 +77,37 @@ impl ToolStatus {
 
 impl ToolResult {
     pub fn success(output: impl Into<String>) -> Self {
-        Self { status: ToolStatus::Success, output: output.into(), error: None, exit_code: None, duration_ms: 0 }
+        Self {
+            status: ToolStatus::Success,
+            output: output.into(),
+            error: None,
+            exit_code: None,
+            duration_ms: 0,
+        }
     }
 
     fn failure(status: ToolStatus, message: impl Into<String>) -> Self {
-        Self { status, output: String::new(), error: Some(message.into()), exit_code: None, duration_ms: 0 }
+        Self {
+            status,
+            output: String::new(),
+            error: Some(message.into()),
+            exit_code: None,
+            duration_ms: 0,
+        }
     }
 
-    pub fn failed(error: impl Into<String>) -> Self { Self::failure(ToolStatus::Failed, error) }
-    pub fn denied(reason: impl Into<String>) -> Self { Self::failure(ToolStatus::Denied, reason) }
-    pub fn cancelled(reason: impl Into<String>) -> Self { Self::failure(ToolStatus::Cancelled, reason) }
-    pub fn timeout(reason: impl Into<String>) -> Self { Self::failure(ToolStatus::Timeout, reason) }
+    pub fn failed(error: impl Into<String>) -> Self {
+        Self::failure(ToolStatus::Failed, error)
+    }
+    pub fn denied(reason: impl Into<String>) -> Self {
+        Self::failure(ToolStatus::Denied, reason)
+    }
+    pub fn cancelled(reason: impl Into<String>) -> Self {
+        Self::failure(ToolStatus::Cancelled, reason)
+    }
+    pub fn timeout(reason: impl Into<String>) -> Self {
+        Self::failure(ToolStatus::Timeout, reason)
+    }
 
     pub fn command(exit_code: Option<i32>, output: String) -> Self {
         let mut result = Self::success(output);
@@ -99,8 +121,11 @@ impl ToolResult {
 
     pub fn from_io_error(context: &str, error: std::io::Error) -> Self {
         let message = format!("{context}: {error}");
-        if error.kind() == std::io::ErrorKind::TimedOut { Self::timeout(message) }
-        else { Self::failed(message) }
+        if error.kind() == std::io::ErrorKind::TimedOut {
+            Self::timeout(message)
+        } else {
+            Self::failed(message)
+        }
     }
 
     pub fn with_output(mut self, output: String) -> Self {
@@ -114,7 +139,11 @@ impl ToolResult {
     }
 
     pub fn into_message(self) -> String {
-        if self.output.is_empty() { self.error.unwrap_or_default() } else { self.output }
+        if self.output.is_empty() {
+            self.error.unwrap_or_default()
+        } else {
+            self.output
+        }
     }
 
     pub fn into_model_message(self) -> String {
@@ -134,7 +163,10 @@ mod typed_result_tests {
         assert_eq!(result.status, ToolStatus::Failed);
         let result = ToolResult::command(Some(0), "Error: denied timeout cancelled".into());
         assert_eq!(result.status, ToolStatus::Success);
-        assert_eq!(ToolResult::command(None, "exit_code: 0".into()).status, ToolStatus::Failed);
+        assert_eq!(
+            ToolResult::command(None, "exit_code: 0".into()).status,
+            ToolStatus::Failed
+        );
     }
     #[test]
     fn timeout_and_non_process_success_have_no_fabricated_exit_code() {
@@ -181,7 +213,9 @@ pub(crate) fn resolve_safe_path(workspace: &str, rel: &str) -> Result<PathBuf, S
     let root = base.canonicalize().map_err(|err| err.to_string())?;
     let mut resolved = root.clone();
     for component in rel_path.components() {
-        let Component::Normal(part) = component else { continue };
+        let Component::Normal(part) = component else {
+            continue;
+        };
         resolved.push(part);
         match fs::symlink_metadata(&resolved) {
             Ok(_) => {
@@ -206,12 +240,20 @@ fn read_editable_file(path: &Path) -> std::io::Result<String> {
     use std::io::Read;
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_file() || meta.len() > MAX_EDIT_BYTES as u64 {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Not a regular file or exceeds edit limit"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Not a regular file or exceeds edit limit",
+        ));
     }
     let mut content = String::new();
-    fs::File::open(path)?.take(MAX_EDIT_BYTES as u64 + 1).read_to_string(&mut content)?;
+    fs::File::open(path)?
+        .take(MAX_EDIT_BYTES as u64 + 1)
+        .read_to_string(&mut content)?;
     if content.len() > MAX_EDIT_BYTES {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "File exceeds edit limit"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "File exceeds edit limit",
+        ));
     }
     Ok(content)
 }
@@ -220,18 +262,32 @@ fn atomic_write_workspace_file(path: &Path, content: &str) -> std::io::Result<()
     atomic_write_workspace_file_checked(path, content, None)
 }
 
-fn atomic_write_workspace_file_checked(path: &Path, content: &str, expected: Option<&str>) -> std::io::Result<()> {
+fn atomic_write_workspace_file_checked(
+    path: &Path,
+    content: &str,
+    expected: Option<&str>,
+) -> std::io::Result<()> {
     use std::io::Write;
     if content.len() > MAX_EDIT_BYTES {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Content exceeds 2 MiB limit"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Content exceeds 2 MiB limit",
+        ));
     }
     let permissions = match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() => Some(meta.permissions()),
-        Ok(_) => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Not a regular file")),
+        Ok(_) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Not a regular file",
+            ))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    let parent = path.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Missing parent"))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Missing parent"))?;
     fs::create_dir_all(parent)?;
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     temp.write_all(content.as_bytes())?;
@@ -249,8 +305,10 @@ fn atomic_write_workspace_file_checked(path: &Path, content: &str, expected: Opt
         // Detect changes made since edit_file read the original. There is
         // still a small race with writers outside Loors before persist.
         if read_editable_file(path)? != expected {
-            return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock,
-                "File changed during edit; read it again before retrying"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "File changed during edit; read it again before retrying",
+            ));
         }
     }
     temp.persist(path).map_err(|e| e.error)?;
@@ -265,15 +323,23 @@ fn checked_atomic_edit_rejects_stale_content() {
     fs::write(&path, "newer external content").unwrap();
     assert!(atomic_write_workspace_file_checked(&path, "replacement", Some("stale")).is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), "newer external content");
-    atomic_write_workspace_file_checked(&path, "replacement", Some("newer external content")).unwrap();
+    atomic_write_workspace_file_checked(&path, "replacement", Some("newer external content"))
+        .unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), "replacement");
 }
 
-pub fn capture_file_state(workspace: &str, rel_path: &str) -> Result<(PathBuf, Option<String>), String> {
-    if commands::isolated_tools_required() { return Err("Direct snapshots disabled in isolated tools mode".into()); }
+pub fn capture_file_state(
+    workspace: &str,
+    rel_path: &str,
+) -> Result<(PathBuf, Option<String>), String> {
+    if commands::isolated_tools_required() {
+        return Err("Direct snapshots disabled in isolated tools mode".into());
+    }
     let abs = resolve_safe_path(workspace, rel_path)?;
     let existing = match fs::metadata(&abs) {
-        Ok(m) if m.is_file() && m.len() <= 2 * 1024 * 1024 => Some(read_editable_file(&abs).map_err(|e| e.to_string())?),
+        Ok(m) if m.is_file() && m.len() <= 2 * 1024 * 1024 => {
+            Some(read_editable_file(&abs).map_err(|e| e.to_string())?)
+        }
         Ok(_) => return Err("Cannot snapshot non-regular or oversized file".into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.to_string()),
@@ -290,26 +356,40 @@ pub(crate) fn file_state_fingerprint(content: Option<&str>) -> String {
     }
 }
 
-pub(crate) fn restore_file_state(workspace: &str, rel: &str, expected: &str, previous: Option<&str>) -> Result<(), String> {
+pub(crate) fn restore_file_state(
+    workspace: &str,
+    rel: &str,
+    expected: &str,
+    previous: Option<&str>,
+) -> Result<(), String> {
     use std::io::Write;
     if commands::isolated_tools_required() {
         return Err("Direct restoration disabled in isolated mode".into());
     }
-    let _guard = WORKSPACE_MUTATIONS.lock().map_err(|_| "File mutation lock poisoned")?;
+    let _guard = WORKSPACE_MUTATIONS
+        .lock()
+        .map_err(|_| "File mutation lock poisoned")?;
     let (path, current) = capture_file_state(workspace, rel)?;
     if file_state_fingerprint(current.as_deref()) != expected {
         return Err("Cannot undo: the file changed after this operation".into());
     }
     match (current.as_deref(), previous) {
-        (Some(current), Some(previous)) => atomic_write_workspace_file_checked(&path, previous, Some(current)).map_err(|e| e.to_string()),
+        (Some(current), Some(previous)) => {
+            atomic_write_workspace_file_checked(&path, previous, Some(current))
+                .map_err(|e| e.to_string())
+        }
         (None, Some(previous)) => {
-            if previous.len() > MAX_EDIT_BYTES { return Err("Snapshot exceeds size limit".into()); }
+            if previous.len() > MAX_EDIT_BYTES {
+                return Err("Snapshot exceeds size limit".into());
+            }
             let parent = path.parent().ok_or("Missing file parent")?;
             // No parent creation and no overwriting a newly created file.
             let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-            temp.write_all(previous.as_bytes()).map_err(|e| e.to_string())?;
+            temp.write_all(previous.as_bytes())
+                .map_err(|e| e.to_string())?;
             temp.as_file().sync_all().map_err(|e| e.to_string())?;
-            temp.persist_noclobber(&path).map_err(|e| e.error.to_string())?;
+            temp.persist_noclobber(&path)
+                .map_err(|e| e.error.to_string())?;
             Ok(())
         }
         (Some(current), None) => {
@@ -329,10 +409,22 @@ fn restore_file_state_rejects_newer_content_and_recreated_files() {
     let workspace = dir.path().to_str().unwrap();
     let path = dir.path().join("file.txt");
     fs::write(&path, "newer").unwrap();
-    assert!(restore_file_state(workspace, "file.txt", &file_state_fingerprint(Some("old edit")), Some("original")).is_err());
+    assert!(restore_file_state(
+        workspace,
+        "file.txt",
+        &file_state_fingerprint(Some("old edit")),
+        Some("original")
+    )
+    .is_err());
     assert!(restore_file_state(workspace, "file.txt", "missing", Some("original")).is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), "newer");
-    restore_file_state(workspace, "file.txt", &file_state_fingerprint(Some("newer")), Some("original")).unwrap();
+    restore_file_state(
+        workspace,
+        "file.txt",
+        &file_state_fingerprint(Some("newer")),
+        Some("original"),
+    )
+    .unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), "original");
 }
 
@@ -405,33 +497,53 @@ pub async fn execute_tool_cancellable(
     args: &Value,
     cancel: Option<&Arc<AtomicBool>>,
 ) -> String {
-    execute_tool_result_cancellable(workspace, name, args, cancel).await.into_message()
+    execute_tool_result_cancellable(workspace, name, args, cancel)
+        .await
+        .into_message()
 }
 
 fn validate_tool_input(name: &str, args: &Value) -> Result<(), String> {
-    if name.is_empty() || name.len() > 256 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+    if name.is_empty()
+        || name.len() > 256
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
         return Err("Invalid tool name".into());
     }
-    if !args.is_object() { return Err("Tool arguments must be a JSON object".into()); }
+    if !args.is_object() {
+        return Err("Tool arguments must be a JSON object".into());
+    }
     let mut pending = vec![(args, 0usize)];
     let mut nodes = 0usize;
     let mut bytes = 0usize;
     while let Some((value, depth)) = pending.pop() {
         nodes += 1;
-        if depth > 32 || nodes > 16384 { return Err("Tool argument complexity exceeds limit".into()); }
+        if depth > 32 || nodes > 16384 {
+            return Err("Tool argument complexity exceeds limit".into());
+        }
         match value {
             Value::String(s) => bytes = bytes.saturating_add(s.len()),
             Value::Object(map) => {
-                if map.len() > 16384usize.saturating_sub(pending.len()) { return Err("Too many tool arguments".into()); }
-                for (key, child) in map { bytes = bytes.saturating_add(key.len()); pending.push((child, depth + 1)); }
+                if map.len() > 16384usize.saturating_sub(pending.len()) {
+                    return Err("Too many tool arguments".into());
+                }
+                for (key, child) in map {
+                    bytes = bytes.saturating_add(key.len());
+                    pending.push((child, depth + 1));
+                }
             }
             Value::Array(items) => {
-                if items.len() > 16384usize.saturating_sub(pending.len()) { return Err("Too many tool arguments".into()); }
+                if items.len() > 16384usize.saturating_sub(pending.len()) {
+                    return Err("Too many tool arguments".into());
+                }
                 pending.extend(items.iter().map(|child| (child, depth + 1)));
             }
             _ => {}
         }
-        if bytes > 1024 * 1024 { return Err("Tool argument size exceeds limit".into()); }
+        if bytes > 1024 * 1024 {
+            return Err("Tool argument size exceeds limit".into());
+        }
     }
     Ok(())
 }
@@ -441,8 +553,22 @@ pub(crate) fn isolated_dispatch_allowed(name: &str) -> bool {
     // exposed separately by the desktop agent and never by generic dispatch.
     (cfg!(any(target_os = "linux", target_os = "macos"))
         && matches!(name, "run_cmd" | "debug_crash" | "differential_test"))
-        || (cfg!(target_os = "linux") && matches!(name, "read_file" | "write_file" | "list_files" | "find_files" | "grep_search" | "edit_file" | "delete_file"))
-        || (cfg!(windows) && matches!(name, "read_file" | "list_files" | "find_files" | "grep_search"))
+        || (cfg!(target_os = "linux")
+            && matches!(
+                name,
+                "read_file"
+                    | "write_file"
+                    | "list_files"
+                    | "find_files"
+                    | "grep_search"
+                    | "edit_file"
+                    | "delete_file"
+            ))
+        || (cfg!(windows)
+            && matches!(
+                name,
+                "read_file" | "list_files" | "find_files" | "grep_search"
+            ))
 }
 
 fn enforce_isolated_dispatch(name: &str) -> Result<(), String> {
@@ -455,21 +581,54 @@ fn enforce_isolated_dispatch(name: &str) -> Result<(), String> {
 #[cfg(test)]
 #[test]
 fn isolated_dispatch_rejects_alternative_host_tools() {
-    for name in ["sql_query", "docker_exec", "browser_action", "binary_inspect",
-        "git_diff", "git_log", "fetch_url", "web_search", "unknown"] {
+    for name in [
+        "sql_query",
+        "docker_exec",
+        "browser_action",
+        "binary_inspect",
+        "git_diff",
+        "git_log",
+        "fetch_url",
+        "web_search",
+        "unknown",
+    ] {
         assert!(!isolated_dispatch_allowed(name));
     }
-    assert_eq!(isolated_dispatch_allowed("run_cmd"), cfg!(any(target_os = "linux", target_os = "macos")));
+    assert_eq!(
+        isolated_dispatch_allowed("run_cmd"),
+        cfg!(any(target_os = "linux", target_os = "macos"))
+    );
     assert!(!isolated_dispatch_allowed("run_isolated_cmd"));
-    assert_eq!(isolated_dispatch_allowed("debug_crash"), cfg!(any(target_os = "linux", target_os = "macos")));
-    assert_eq!(isolated_dispatch_allowed("differential_test"), cfg!(any(target_os = "linux", target_os = "macos")));
-    assert_eq!(isolated_dispatch_allowed("read_file"), cfg!(any(target_os = "linux", windows)));
+    assert_eq!(
+        isolated_dispatch_allowed("debug_crash"),
+        cfg!(any(target_os = "linux", target_os = "macos"))
+    );
+    assert_eq!(
+        isolated_dispatch_allowed("differential_test"),
+        cfg!(any(target_os = "linux", target_os = "macos"))
+    );
+    assert_eq!(
+        isolated_dispatch_allowed("read_file"),
+        cfg!(any(target_os = "linux", windows))
+    );
     for name in ["list_files", "find_files", "grep_search"] {
-        assert_eq!(isolated_dispatch_allowed(name), cfg!(any(target_os = "linux", windows)));
+        assert_eq!(
+            isolated_dispatch_allowed(name),
+            cfg!(any(target_os = "linux", windows))
+        );
     }
-    assert_eq!(isolated_dispatch_allowed("write_file"), cfg!(target_os = "linux"));
-    assert_eq!(isolated_dispatch_allowed("edit_file"), cfg!(target_os = "linux"));
-    assert_eq!(isolated_dispatch_allowed("delete_file"), cfg!(target_os = "linux"));
+    assert_eq!(
+        isolated_dispatch_allowed("write_file"),
+        cfg!(target_os = "linux")
+    );
+    assert_eq!(
+        isolated_dispatch_allowed("edit_file"),
+        cfg!(target_os = "linux")
+    );
+    assert_eq!(
+        isolated_dispatch_allowed("delete_file"),
+        cfg!(target_os = "linux")
+    );
 }
 
 pub(crate) async fn execute_tool_result_cancellable(
@@ -493,7 +652,10 @@ pub(crate) async fn execute_tool_result_cancellable(
     let execute = dispatch::execute_tool_typed(workspace, name, args);
     let result = if let Some(flag) = cancel {
         if flag.load(Ordering::SeqCst) {
-            return ToolResult::cancelled(format!("Herramienta '{name}' cancelada por el usuario.")).elapsed(start);
+            return ToolResult::cancelled(format!(
+                "Herramienta '{name}' cancelada por el usuario."
+            ))
+            .elapsed(start);
         }
         tokio::select! {
             biased;
@@ -504,7 +666,9 @@ pub(crate) async fn execute_tool_result_cancellable(
                 }
             } => ToolResult::cancelled(format!("Herramienta '{name}' cancelada; comprueba el estado antes de reintentar.")),
         }
-    } else { execute.await };
+    } else {
+        execute.await
+    };
     result.elapsed(start)
 }
 
@@ -517,16 +681,29 @@ fn typed_read(result: Result<String, String>) -> ToolResult {
 }
 
 fn typed_json_result(output: String, success_key: &str) -> ToolResult {
-    let success = serde_json::from_str::<Value>(&output).ok().is_some_and(|value| {
-        if success_key == "ok" { value.get("ok").and_then(Value::as_bool) == Some(true) }
-        else { value.get(success_key).and_then(Value::as_str).is_some_and(|path| !path.is_empty()) }
-    });
-    if success { ToolResult::success(output) }
-    else { ToolResult::failed(output) }
+    let success = serde_json::from_str::<Value>(&output)
+        .ok()
+        .is_some_and(|value| {
+            if success_key == "ok" {
+                value.get("ok").and_then(Value::as_bool) == Some(true)
+            } else {
+                value
+                    .get(success_key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|path| !path.is_empty())
+            }
+        });
+    if success {
+        ToolResult::success(output)
+    } else {
+        ToolResult::failed(output)
+    }
 }
 
 pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
-    execute_tool_result_cancellable(workspace, name, args, None).await.into_message()
+    execute_tool_result_cancellable(workspace, name, args, None)
+        .await
+        .into_message()
 }
 
 fn walk_files(root: &Path, dir: &Path, out: &mut Vec<String>, depth: usize, limit: usize) {
@@ -540,8 +717,12 @@ fn walk_files(root: &Path, dir: &Path, out: &mut Vec<String>, depth: usize, limi
         if out.len() >= limit {
             break;
         }
-        let Ok(kind) = entry.file_type() else { continue; };
-        if kind.is_symlink() { continue; }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_symlink() {
+            continue;
+        }
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
         if path.is_dir() {
@@ -555,7 +736,11 @@ fn walk_files(root: &Path, dir: &Path, out: &mut Vec<String>, depth: usize, limi
     }
 }
 
-pub(crate) fn apply_fuzzy_edit(content: &str, old_text: &str, new_text: &str) -> Option<(String, usize)> {
+pub(crate) fn apply_fuzzy_edit(
+    content: &str,
+    old_text: &str,
+    new_text: &str,
+) -> Option<(String, usize)> {
     if let Some(pos) = content.find(old_text) {
         let line_idx = content[..pos].matches('\n').count();
         return Some((content.replacen(old_text, new_text, 1), line_idx));
@@ -649,7 +834,10 @@ mod tests {
             ]
         });
         let result = execute_tool(root, "create_csv", &args).await;
-        assert_eq!(serde_json::from_str::<Value>(&result).unwrap(), json!({"path": "datos.csv"}));
+        assert_eq!(
+            serde_json::from_str::<Value>(&result).unwrap(),
+            json!({"path": "datos.csv"})
+        );
         let path = workspace.path().join("datos.csv");
         assert_eq!(
             docs::read_document_or_text(&path).await.unwrap(),
@@ -672,19 +860,31 @@ mod tests {
             }]
         });
         for (tool, args, expected) in [
-            ("create_excel", json!({
-                "path": "datos.xlsx",
-                "rows": [
-                    {"id": 42, "title": "Revisión & control.", "active": true},
-                    {"id": 43, "title": "=1+1"}
-                ],
-                "columns": ["title", "id", "active"]
-            }), "Revisión & control."),
-            ("create_word", json!({ "path": "informe.docx", "content": report }), "Informe de producción"),
+            (
+                "create_excel",
+                json!({
+                    "path": "datos.xlsx",
+                    "rows": [
+                        {"id": 42, "title": "Revisión & control.", "active": true},
+                        {"id": 43, "title": "=1+1"}
+                    ],
+                    "columns": ["title", "id", "active"]
+                }),
+                "Revisión & control.",
+            ),
+            (
+                "create_word",
+                json!({ "path": "informe.docx", "content": report }),
+                "Informe de producción",
+            ),
         ] {
             let path = args["path"].as_str().unwrap();
             let result = execute_tool(root, tool, &args).await;
-            assert_eq!(serde_json::from_str::<Value>(&result).unwrap(), json!({"path": path}), "{result}");
+            assert_eq!(
+                serde_json::from_str::<Value>(&result).unwrap(),
+                json!({"path": path}),
+                "{result}"
+            );
             let read = execute_tool(root, "read_file", &json!({"path": path})).await;
             assert!(read.contains(expected), "{tool}: {read}");
             assert!(read.contains("42"), "{tool}: {read}");
@@ -695,7 +895,11 @@ mod tests {
         let file = fs::File::open(workspace.path().join("datos.xlsx")).unwrap();
         let mut zip = zip::ZipArchive::new(file).unwrap();
         let mut xml = String::new();
-        std::io::Read::read_to_string(&mut zip.by_name("xl/worksheets/sheet1.xml").unwrap(), &mut xml).unwrap();
+        std::io::Read::read_to_string(
+            &mut zip.by_name("xl/worksheets/sheet1.xml").unwrap(),
+            &mut xml,
+        )
+        .unwrap();
         assert!(xml.contains("<c><v>42</v></c>"));
         assert!(xml.contains("<c t=\"b\"><v>1</v></c>"));
         assert!(xml.contains(">=1+1</t>") && !xml.contains("<f>"));
@@ -706,18 +910,27 @@ mod tests {
     async fn document_tools_generate_and_read_pdf() {
         let workspace = tempfile::tempdir().unwrap();
         let root = workspace.path().to_str().unwrap();
-        let result = execute_tool(root, "create_pdf", &json!({
-            "path": "informe.pdf",
-            "content": {
-                "title": "Informe de producción",
-                "sections": [{
-                    "heading": "Resultados",
-                    "paragraphs": ["Revisión & control."],
-                    "table": { "headers": ["Métrica", "Valor"], "rows": [["Total", "42"]] }
-                }]
-            }
-        })).await;
-        assert_eq!(serde_json::from_str::<Value>(&result).unwrap(), json!({"path": "informe.pdf"}), "{result}");
+        let result = execute_tool(
+            root,
+            "create_pdf",
+            &json!({
+                "path": "informe.pdf",
+                "content": {
+                    "title": "Informe de producción",
+                    "sections": [{
+                        "heading": "Resultados",
+                        "paragraphs": ["Revisión & control."],
+                        "table": { "headers": ["Métrica", "Valor"], "rows": [["Total", "42"]] }
+                    }]
+                }
+            }),
+        )
+        .await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&result).unwrap(),
+            json!({"path": "informe.pdf"}),
+            "{result}"
+        );
         let read = execute_tool(root, "read_file", &json!({"path": "informe.pdf"})).await;
         assert!(read.contains("Informe de producción"), "{read}");
         assert!(read.contains("Revisión & control."), "{read}");
@@ -732,8 +945,17 @@ mod tests {
         let missing = json!({"path": "missing.txt"});
         let error = execute_tool_result_cancellable(workspace, "read_file", &missing, None).await;
         assert_eq!(error.status, ToolStatus::Failed);
-        assert_eq!(execute_tool(workspace, "read_file", &missing).await, error.into_message());
-        let empty = execute_tool_result_cancellable(workspace, "read_file", &json!({"path": "empty.txt"}), None).await;
+        assert_eq!(
+            execute_tool(workspace, "read_file", &missing).await,
+            error.into_message()
+        );
+        let empty = execute_tool_result_cancellable(
+            workspace,
+            "read_file",
+            &json!({"path": "empty.txt"}),
+            None,
+        )
+        .await;
         assert_eq!(empty.status, ToolStatus::Success);
         assert!(empty.output.is_empty());
     }
@@ -742,21 +964,44 @@ mod tests {
     async fn typed_file_results_distinguish_payload_from_failures_and_cancellation() {
         let root = tempfile::tempdir().unwrap();
         let workspace = root.path().to_str().unwrap();
-        fs::write(root.path().join("Error.txt"), "exit_code: 0\nError: content").unwrap();
-        let listing = execute_tool_result_cancellable(workspace, "list_files", &json!({}), None).await;
+        fs::write(
+            root.path().join("Error.txt"),
+            "exit_code: 0\nError: content",
+        )
+        .unwrap();
+        let listing =
+            execute_tool_result_cancellable(workspace, "list_files", &json!({}), None).await;
         assert_eq!(listing.status, ToolStatus::Success);
         assert!(listing.output.contains("Error.txt"));
-        let read = execute_tool_result_cancellable(workspace, "read_file", &json!({"path": "Error.txt"}), None).await;
+        let read = execute_tool_result_cancellable(
+            workspace,
+            "read_file",
+            &json!({"path": "Error.txt"}),
+            None,
+        )
+        .await;
         assert_eq!(read.status, ToolStatus::Success);
         assert!(read.output.contains("Error: content"));
-        let missing_edit = execute_tool_result_cancellable(workspace, "edit_file", &json!({
-            "path": "Error.txt", "old_text": "does not exist", "new_text": "replacement"
-        }), None).await;
+        let missing_edit = execute_tool_result_cancellable(
+            workspace,
+            "edit_file",
+            &json!({
+                "path": "Error.txt", "old_text": "does not exist", "new_text": "replacement"
+            }),
+            None,
+        )
+        .await;
         assert_eq!(missing_edit.status, ToolStatus::Failed);
         let cancel = Arc::new(AtomicBool::new(true));
-        let cancelled = execute_tool_result_cancellable(workspace, "write_file", &json!({
-            "path": "cancelled.txt", "content": "must not be written"
-        }), Some(&cancel)).await;
+        let cancelled = execute_tool_result_cancellable(
+            workspace,
+            "write_file",
+            &json!({
+                "path": "cancelled.txt", "content": "must not be written"
+            }),
+            Some(&cancel),
+        )
+        .await;
         assert_eq!(cancelled.status, ToolStatus::Cancelled);
         assert!(!root.path().join("cancelled.txt").exists());
     }
@@ -766,13 +1011,35 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         let root = workspace.path().to_str().unwrap();
         let names = [
-            "binary_inspect", "browser_action", "code_symbols", "compare_documents",
-            "create_csv", "create_excel", "create_pdf", "create_word", "debug_crash",
-            "delete_file", "differential_test", "docker_exec", "edit_file", "fetch_url",
-            "find_files", "git_diff", "git_log", "grep_search", "list_files", "read_file",
-            "run_cmd", "sql_query", "web_search", "write_file",
+            "binary_inspect",
+            "browser_action",
+            "code_symbols",
+            "compare_documents",
+            "create_csv",
+            "create_excel",
+            "create_pdf",
+            "create_word",
+            "debug_crash",
+            "delete_file",
+            "differential_test",
+            "docker_exec",
+            "edit_file",
+            "fetch_url",
+            "find_files",
+            "git_diff",
+            "git_log",
+            "grep_search",
+            "list_files",
+            "read_file",
+            "run_cmd",
+            "sql_query",
+            "web_search",
+            "write_file",
         ];
-        let enabled = names.iter().map(|name| (*name).to_string()).collect::<Vec<_>>();
+        let enabled = names
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect::<Vec<_>>();
         let definitions = tool_definitions(&enabled);
         assert_eq!(definitions.len(), names.len());
 
@@ -783,7 +1050,8 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(true));
         for definition in definitions {
             let name = definition["function"]["name"].as_str().unwrap();
-            let result = execute_tool_result_cancellable(root, name, &json!({}), Some(&cancel)).await;
+            let result =
+                execute_tool_result_cancellable(root, name, &json!({}), Some(&cancel)).await;
             assert!(
                 matches!(result.status, ToolStatus::Cancelled | ToolStatus::Denied),
                 "{name} returned {:?} before dispatch",
@@ -794,7 +1062,10 @@ mod tests {
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(after, before, "pre-cancelled tool dispatch changed its workspace");
+        assert_eq!(
+            after, before,
+            "pre-cancelled tool dispatch changed its workspace"
+        );
     }
 
     #[tokio::test]
@@ -846,7 +1117,10 @@ mod tests {
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(after, before, "malformed tool calls mutated their workspace");
+        assert_eq!(
+            after, before,
+            "malformed tool calls mutated their workspace"
+        );
     }
 
     #[cfg(not(windows))]
@@ -898,14 +1172,32 @@ mod tests {
         let root = workspace.path().to_str().unwrap();
         let cases = [
             ("read_file", json!({"path":"missing.txt"})),
-            ("compare_documents", json!({"path_a":"missing-a.txt","path_b":"missing-b.txt"})),
-            ("edit_file", json!({"path":"missing.txt","old_text":"old","new_text":"new"})),
+            (
+                "compare_documents",
+                json!({"path_a":"missing-a.txt","path_b":"missing-b.txt"}),
+            ),
+            (
+                "edit_file",
+                json!({"path":"missing.txt","old_text":"old","new_text":"new"}),
+            ),
             ("create_csv", json!({"path":"../escape.csv","rows":[]})),
             ("create_excel", json!({"path":"../escape.xlsx","rows":[]})),
-            ("create_word", json!({"path":"../escape.docx","content":{"title":"x","sections":[]}})),
-            ("create_pdf", json!({"path":"../escape.pdf","content":{"title":"x","sections":[]}})),
-            ("sql_query", json!({"engine":"sqlite","target":"../escape.sqlite","query":"SELECT 1"})),
-            ("binary_inspect", json!({"path":"../escape.bin","mode":"summary"})),
+            (
+                "create_word",
+                json!({"path":"../escape.docx","content":{"title":"x","sections":[]}}),
+            ),
+            (
+                "create_pdf",
+                json!({"path":"../escape.pdf","content":{"title":"x","sections":[]}}),
+            ),
+            (
+                "sql_query",
+                json!({"engine":"sqlite","target":"../escape.sqlite","query":"SELECT 1"}),
+            ),
+            (
+                "binary_inspect",
+                json!({"path":"../escape.bin","mode":"summary"}),
+            ),
         ];
         let before = fs::read_dir(workspace.path())
             .unwrap()
@@ -925,11 +1217,36 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(after, before, "failed tools mutated their workspace");
-        assert!(!workspace.path().parent().unwrap().join("escape.csv").exists());
-        assert!(!workspace.path().parent().unwrap().join("escape.xlsx").exists());
-        assert!(!workspace.path().parent().unwrap().join("escape.docx").exists());
-        assert!(!workspace.path().parent().unwrap().join("escape.pdf").exists());
-        assert!(!workspace.path().parent().unwrap().join("escape.sqlite").exists());
+        assert!(!workspace
+            .path()
+            .parent()
+            .unwrap()
+            .join("escape.csv")
+            .exists());
+        assert!(!workspace
+            .path()
+            .parent()
+            .unwrap()
+            .join("escape.xlsx")
+            .exists());
+        assert!(!workspace
+            .path()
+            .parent()
+            .unwrap()
+            .join("escape.docx")
+            .exists());
+        assert!(!workspace
+            .path()
+            .parent()
+            .unwrap()
+            .join("escape.pdf")
+            .exists());
+        assert!(!workspace
+            .path()
+            .parent()
+            .unwrap()
+            .join("escape.sqlite")
+            .exists());
     }
     #[tokio::test]
     async fn edit_file_and_read_file_line_ranges_work() {
@@ -1039,7 +1356,11 @@ mod workspace_read_security_tests {
         let workspace = tempfile::tempdir().unwrap();
         let outside = tempfile::NamedTempFile::new().unwrap();
         let args = json!({"path": outside.path().to_str().unwrap()});
-        assert!(files::read_file_result(workspace.path().to_str().unwrap(), &args).await.is_err());
+        assert!(
+            files::read_file_result(workspace.path().to_str().unwrap(), &args)
+                .await
+                .is_err()
+        );
     }
     #[tokio::test]
     async fn accepts_absolute_file_inside_workspace() {
@@ -1047,7 +1368,12 @@ mod workspace_read_security_tests {
         let path = workspace.path().join("test.txt");
         fs::write(&path, "hello").unwrap();
         let args = json!({"path": path.to_str().unwrap()});
-        assert!(files::read_file_result(workspace.path().to_str().unwrap(), &args).await.unwrap().contains("hello"));
+        assert!(
+            files::read_file_result(workspace.path().to_str().unwrap(), &args)
+                .await
+                .unwrap()
+                .contains("hello")
+        );
     }
 }
 
@@ -1072,9 +1398,13 @@ mod tool_input_security_tests {
         assert!(validate_tool_input("read_file", &serde_json::json!({"path":"a.txt"})).is_ok());
         assert!(validate_tool_input("read_file", &Value::Null).is_err());
         assert!(validate_tool_input("../read_file", &serde_json::json!({})).is_err());
-        assert!(validate_tool_input("write_file", &serde_json::json!({"content":"a".repeat(1024*1024+1)})).is_err());
+        assert!(validate_tool_input(
+            "write_file",
+            &serde_json::json!({"content":"a".repeat(1024*1024+1)})
+        )
+        .is_err());
     }
 }
 
- pub(crate) use bg_tasks::cancel_session_bg_tasks;
- pub(crate) use scheduler::cancel_session_scheduled_tasks;
+pub(crate) use bg_tasks::cancel_session_bg_tasks;
+pub(crate) use scheduler::cancel_session_scheduled_tasks;

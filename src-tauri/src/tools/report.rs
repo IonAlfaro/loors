@@ -41,8 +41,8 @@ pub(crate) async fn create_report(
     {
         return Err(format!("La ruta de salida debe terminar en .{format}."));
     }
-    let report: Report = serde_json::from_value(content)
-        .map_err(|error| format!("Invalid report JSON: {error}"))?;
+    let report: Report =
+        serde_json::from_value(content).map_err(|error| format!("Invalid report JSON: {error}"))?;
     for table in report
         .sections
         .iter()
@@ -62,7 +62,8 @@ pub(crate) async fn create_report(
     let parent = target
         .parent()
         .ok_or("La ruta necesita un directorio padre.")?;
-    std::fs::create_dir_all(parent).map_err(|error| format!("No se pudo crear la carpeta de destino: {error}"))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|error| format!("No se pudo crear la carpeta de destino: {error}"))?;
     let mut staged = NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
     match format {
         "docx" => {
@@ -300,9 +301,12 @@ async fn write_pdf(staged: &mut NamedTempFile, report: &Report) -> Result<(), St
     }
     // Let a still-running writer finish before reading.
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let bytes = tokio::fs::read(&pdf)
-        .await
-        .map_err(|error| format!("El navegador no produjo el PDF ({status}): {error}. {}", diagnostic()))?;
+    let bytes = tokio::fs::read(&pdf).await.map_err(|error| {
+        format!(
+            "El navegador no produjo el PDF ({status}): {error}. {}",
+            diagnostic()
+        )
+    })?;
     if !bytes.starts_with(b"%PDF-") {
         return Err("The browser did not produce a valid PDF.".into());
     }

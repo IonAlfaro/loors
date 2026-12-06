@@ -67,7 +67,10 @@ impl Reply {
         Self {
             status,
             headers: vec![
-                ("content-type".into(), "application/json; charset=utf-8".into()),
+                (
+                    "content-type".into(),
+                    "application/json; charset=utf-8".into(),
+                ),
                 ("cache-control".into(), "no-store".into()),
             ],
             body: ReplyBody::Full(serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec())),
@@ -78,14 +81,27 @@ impl Reply {
 
 impl Default for Reply {
     fn default() -> Self {
-        Self { status: 500, headers: Vec::new(), body: ReplyBody::Full(Vec::new()), close: true }
+        Self {
+            status: 500,
+            headers: Vec::new(),
+            body: ReplyBody::Full(Vec::new()),
+            close: true,
+        }
     }
 }
 
 type GwBody = BoxBody<Bytes, Infallible>;
 
 fn singleton_security_header(name: &str) -> bool {
-    matches!(name, "host" | "content-length" | "authorization" | "transfer-encoding" | "origin" | "sec-fetch-site")
+    matches!(
+        name,
+        "host"
+            | "content-length"
+            | "authorization"
+            | "transfer-encoding"
+            | "origin"
+            | "sec-fetch-site"
+    )
 }
 
 fn url_decode(s: &str) -> String {
@@ -95,7 +111,10 @@ fn url_decode(s: &str) -> String {
     while i < bytes.len() {
         match bytes[i] {
             b'%' if i + 2 < bytes.len() => {
-                if let Some(v) = std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                if let Some(v) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                    .ok()
+                    .and_then(|h| u8::from_str_radix(h, 16).ok())
+                {
                     out.push(v);
                     i += 3;
                     continue;
@@ -122,7 +141,9 @@ fn plain_reply(status: u16, message: &str) -> Reply {
 type RequestHead = (String, String, HashMap<String, String>);
 
 /// Headers, target and query checks that the handlers rely on. `Err` carries the status to answer with.
-pub(crate) fn parse_head(parts: &hyper::http::request::Parts) -> Result<RequestHead, (u16, &'static str)> {
+pub(crate) fn parse_head(
+    parts: &hyper::http::request::Parts,
+) -> Result<RequestHead, (u16, &'static str)> {
     let target = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("");
     if parts.uri.scheme().is_some() || parts.uri.authority().is_some() || !target.starts_with('/') {
         return Err((400, "Invalid request target"));
@@ -130,11 +151,17 @@ pub(crate) fn parse_head(parts: &hyper::http::request::Parts) -> Result<RequestH
     let mut headers: HashMap<String, String> = HashMap::new();
     for (name, value) in &parts.headers {
         let key = name.as_str().to_ascii_lowercase();
-        let val = value.to_str().map_err(|_| (400, "Invalid header value"))?.trim().to_string();
+        let val = value
+            .to_str()
+            .map_err(|_| (400, "Invalid header value"))?
+            .trim()
+            .to_string();
         match headers.get_mut(&key) {
             Some(_) if singleton_security_header(&key) => return Err((400, "Duplicate header")),
             Some(existing) => {
-                if existing.len().saturating_add(val.len()).saturating_add(2) > MAX_MERGED_HEADER_BYTES {
+                if existing.len().saturating_add(val.len()).saturating_add(2)
+                    > MAX_MERGED_HEADER_BYTES
+                {
                     return Err((431, "Header too large"));
                 }
                 existing.push_str(", ");
@@ -147,7 +174,8 @@ pub(crate) fn parse_head(parts: &hyper::http::request::Parts) -> Result<RequestH
     }
     // Both framings at once is how requests get smuggled past a proxy: refuse it outright.
     if headers.contains_key("transfer-encoding")
-        && (headers.contains_key("content-length") || !headers["transfer-encoding"].eq_ignore_ascii_case("chunked"))
+        && (headers.contains_key("content-length")
+            || !headers["transfer-encoding"].eq_ignore_ascii_case("chunked"))
     {
         return Err((400, "Ambiguous request framing"));
     }
@@ -165,8 +193,16 @@ pub(crate) fn parse_head(parts: &hyper::http::request::Parts) -> Result<RequestH
 
 fn keep_alive_requested(version: hyper::Version, headers: &HashMap<String, String>) -> bool {
     let connection = headers.get("connection").map(|s| s.to_ascii_lowercase());
-    let has = |token: &str| connection.as_deref().is_some_and(|v| v.split(',').any(|p| p.trim() == token));
-    if version == hyper::Version::HTTP_10 { has("keep-alive") } else { !has("close") }
+    let has = |token: &str| {
+        connection
+            .as_deref()
+            .is_some_and(|v| v.split(',').any(|p| p.trim() == token))
+    };
+    if version == hyper::Version::HTTP_10 {
+        has("keep-alive")
+    } else {
+        !has("close")
+    }
 }
 
 fn into_response(reply: Reply) -> Response<GwBody> {
@@ -181,12 +217,16 @@ fn into_response(reply: Reply) -> Response<GwBody> {
         ReplyBody::Full(bytes) => Full::new(Bytes::from(bytes)).boxed(),
         ReplyBody::Stream(rx) => {
             let frames = futures_util::stream::unfold(rx, |mut rx| async move {
-                rx.recv().await.map(|chunk| (Ok::<_, Infallible>(Frame::data(Bytes::from(chunk))), rx))
+                rx.recv()
+                    .await
+                    .map(|chunk| (Ok::<_, Infallible>(Frame::data(Bytes::from(chunk))), rx))
             });
             StreamBody::new(frames).boxed()
         }
     };
-    builder.body(body).unwrap_or_else(|_| Response::new(Full::new(Bytes::new()).boxed()))
+    builder
+        .body(body)
+        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new()).boxed()))
 }
 
 /// Serves HTTP/1.1 on one accepted connection until it closes, calling `handler` per request.
@@ -199,7 +239,11 @@ where
 }
 
 /// Like [`serve_connection`] with a smaller request body limit (413 beyond it).
-pub async fn serve_connection_limited<H, Fut>(stream: TcpStream, max_body: usize, handler: H) -> std::io::Result<()>
+pub async fn serve_connection_limited<H, Fut>(
+    stream: TcpStream,
+    max_body: usize,
+    handler: H,
+) -> std::io::Result<()>
 where
     H: Fn(ParsedRequest, ConnInfo) -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = Reply> + Send + 'static,
@@ -215,21 +259,41 @@ where
             let (parts, body) = request.into_parts();
             let (method, path, headers) = match parse_head(&parts) {
                 Ok(head) => head,
-                Err((status, message)) => return Ok::<_, Infallible>(into_response(plain_reply(status, message))),
+                Err((status, message)) => {
+                    return Ok::<_, Infallible>(into_response(plain_reply(status, message)))
+                }
             };
-            let declared: Option<usize> = headers.get("content-length").and_then(|v| v.parse().ok());
+            let declared: Option<usize> =
+                headers.get("content-length").and_then(|v| v.parse().ok());
             if declared.is_some_and(|n| n > max_body) {
                 return Ok(into_response(plain_reply(413, "Request body too large")));
             }
-            let collected = tokio::time::timeout(BODY_READ_TIMEOUT, Limited::new(body, max_body).collect()).await;
+            let collected =
+                tokio::time::timeout(BODY_READ_TIMEOUT, Limited::new(body, max_body).collect())
+                    .await;
             let body = match collected {
                 Ok(Ok(collected)) => collected.to_bytes().to_vec(),
                 Ok(Err(_)) => return Ok(into_response(plain_reply(413, "Request body rejected"))),
                 Err(_) => return Ok(into_response(plain_reply(408, "Request timed out"))),
             };
-            let can_keep_alive = keep_alive_requested(parts.version, &headers) && index + 1 < MAX_KEEP_ALIVE_REQUESTS;
-            let request = ParsedRequest { method, path, headers, body, keep_alive: can_keep_alive };
-            let reply = handler(request, ConnInfo { peer, local, can_keep_alive }).await;
+            let can_keep_alive = keep_alive_requested(parts.version, &headers)
+                && index + 1 < MAX_KEEP_ALIVE_REQUESTS;
+            let request = ParsedRequest {
+                method,
+                path,
+                headers,
+                body,
+                keep_alive: can_keep_alive,
+            };
+            let reply = handler(
+                request,
+                ConnInfo {
+                    peer,
+                    local,
+                    can_keep_alive,
+                },
+            )
+            .await;
             Ok(into_response(reply))
         }
     });

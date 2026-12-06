@@ -130,11 +130,16 @@ pub struct BrowserInteractResponse {
 
 fn validate_cdp_endpoint(raw: &str, expected_port: u16) -> Result<(), String> {
     let url = reqwest::Url::parse(raw).map_err(|_| "Invalid CDP endpoint")?;
-    if url.scheme() != "ws" || url.host_str() != Some("127.0.0.1")
-        || url.port() != Some(expected_port) || expected_port == 0
-        || !url.username().is_empty() || url.password().is_some()
-        || url.query().is_some() || url.fragment().is_some()
-        || !url.path().starts_with("/devtools/page/") {
+    if url.scheme() != "ws"
+        || url.host_str() != Some("127.0.0.1")
+        || url.port() != Some(expected_port)
+        || expected_port == 0
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.path().starts_with("/devtools/page/")
+    {
         return Err("Untrusted CDP endpoint".into());
     }
     Ok(())
@@ -337,7 +342,12 @@ async fn ensure_actor<'a>(
         .unwrap_or(false);
     if !alive {
         session.actor = None;
-        let actor = CdpActor::connect(session.ws_url.clone(), session_key.to_string(), session.port).await?;
+        let actor = CdpActor::connect(
+            session.ws_url.clone(),
+            session_key.to_string(),
+            session.port,
+        )
+        .await?;
         let _ = actor.call("Page.enable", json!({})).await;
         session.actor = Some(actor);
         return Ok((session.actor.as_mut().unwrap(), true));
@@ -367,10 +377,16 @@ impl PersistentBrowser {
         if self.detached {
             let actor = match self.actor.take() {
                 Some(a) => Some(a),
-                None => CdpActor::connect(self.ws_url.clone(), "shutdown".to_string(), self.port).await.ok(),
+                None => CdpActor::connect(self.ws_url.clone(), "shutdown".to_string(), self.port)
+                    .await
+                    .ok(),
             };
             if let Some(actor) = actor {
-                let _ = tokio::time::timeout(Duration::from_secs(2), actor.call("Browser.close", json!({}))).await;
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    actor.call("Browser.close", json!({})),
+                )
+                .await;
             }
         }
         self.actor = None;
@@ -502,7 +518,11 @@ async fn spawn_browser_with_profile(
         "about:blank",
     ])
     .stdout(Stdio::null())
-    .stderr(if cfg!(target_os = "linux") { Stdio::piped() } else { Stdio::null() })
+    .stderr(if cfg!(target_os = "linux") {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
     .kill_on_drop(true);
 
     let mut child = cmd
@@ -510,14 +530,16 @@ async fn spawn_browser_with_profile(
         .map_err(|e| format!("Failed to start browser ({}): {e}", browser_bin.display()))?;
 
     #[cfg(target_os = "linux")]
-    let stderr = child.stderr.take().map(|mut stream| tokio::spawn(async move {
-        use tokio::io::AsyncReadExt;
-        let mut prefix = Vec::new();
-        let _ = (&mut stream).take(8192).read_to_end(&mut prefix).await;
-        // Continue draining while Chrome runs so a full pipe cannot block it.
-        let _ = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await;
-        prefix
-    }));
+    let stderr = child.stderr.take().map(|mut stream| {
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let mut prefix = Vec::new();
+            let _ = (&mut stream).take(8192).read_to_end(&mut prefix).await;
+            // Continue draining while Chrome runs so a full pipe cannot block it.
+            let _ = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await;
+            prefix
+        })
+    });
 
     let (target_id, ws_url) = match wait_for_page_target_checked(port, Some(&mut child)).await {
         Ok(res) => res,
@@ -528,8 +550,12 @@ async fn spawn_browser_with_profile(
             }
             #[cfg(target_os = "linux")]
             if let Some(stderr) = stderr {
-                if let Ok(Ok(output)) = tokio::time::timeout(std::time::Duration::from_millis(250), stderr).await {
-                    if let Some(hint) = linux_browser_dependency_hint(&String::from_utf8_lossy(&output)) {
+                if let Ok(Ok(output)) =
+                    tokio::time::timeout(std::time::Duration::from_millis(250), stderr).await
+                {
+                    if let Some(hint) =
+                        linux_browser_dependency_hint(&String::from_utf8_lossy(&output))
+                    {
                         return Err(format!("{err} {hint}"));
                     }
                 }
@@ -563,9 +589,12 @@ fn linux_browser_dependency_hint(stderr: &str) -> Option<String> {
     let library = stderr.lines().find_map(|line| {
         let (_, diagnostic) = line.split_once("error while loading shared libraries: ")?;
         let (library, _) = diagnostic.split_once(": cannot open shared object file")?;
-        (!library.is_empty() && library.len() <= 128
-            && library.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._+-".contains(&byte)))
-            .then_some(library)
+        (!library.is_empty()
+            && library.len() <= 128
+            && library
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._+-".contains(&byte)))
+        .then_some(library)
     })?;
     let package = match library {
         "libasound.so.2" => "libasound2t64 (libasound2 on older Ubuntu/Debian)",
@@ -579,12 +608,20 @@ fn linux_browser_dependency_hint(stderr: &str) -> Option<String> {
 #[cfg(test)]
 #[test]
 fn linux_browser_dependency_hint_maps_loader_errors() {
-    let diagnostic = |library| format!(
+    let diagnostic = |library| {
+        format!(
         "chrome: error while loading shared libraries: {library}: cannot open shared object file: No such file or directory"
-    );
-    assert!(linux_browser_dependency_hint(&diagnostic("libasound.so.2")).unwrap().contains("libasound2t64"));
-    assert!(linux_browser_dependency_hint(&diagnostic("libnssutil3.so")).unwrap().contains("libnss3"));
-    assert!(linux_browser_dependency_hint(&diagnostic("libother.so")).unwrap().contains("libother.so"));
+    )
+    };
+    assert!(linux_browser_dependency_hint(&diagnostic("libasound.so.2"))
+        .unwrap()
+        .contains("libasound2t64"));
+    assert!(linux_browser_dependency_hint(&diagnostic("libnssutil3.so"))
+        .unwrap()
+        .contains("libnss3"));
+    assert!(linux_browser_dependency_hint(&diagnostic("libother.so"))
+        .unwrap()
+        .contains("libother.so"));
     assert!(linux_browser_dependency_hint("No usable sandbox").is_none());
     assert!(linux_browser_dependency_hint(&diagnostic("/private/file")).is_none());
 }
@@ -599,7 +636,9 @@ async fn start_persistent_browser(width: u32, height: u32) -> Result<PersistentB
     let port = pick_free_port()?;
     let (profile_dir, persistent_profile) = choose_profile_dir(port);
 
-    match spawn_browser_with_profile(&browser_bin, port, profile_dir, persistent_profile, vw, vh).await {
+    match spawn_browser_with_profile(&browser_bin, port, profile_dir, persistent_profile, vw, vh)
+        .await
+    {
         Ok(b) => Ok(b),
         Err(first_err) if persistent_profile => {
             // Persistent profile may be locked by an orphaned browser instance — fall back cleanly to an isolated temp profile
@@ -628,10 +667,18 @@ async fn list_cdp_tabs(port: u16, active_id: &str) -> Vec<BrowserTabInfo> {
         .filter(|p| p.get("type").and_then(|v| v.as_str()) == Some("page"))
         .filter_map(|p| {
             let id = p.get("id")?.as_str()?.to_string();
-            let url = p.get("url").and_then(|v| v.as_str()).unwrap_or("about:blank").to_string();
+            let url = p
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("about:blank")
+                .to_string();
             let raw_title = p.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
             let title = if raw_title.is_empty() || raw_title == "about:blank" {
-                if url == "about:blank" { "New Tab".to_string() } else { url.clone() }
+                if url == "about:blank" {
+                    "New Tab".to_string()
+                } else {
+                    url.clone()
+                }
             } else {
                 raw_title.to_string()
             };
@@ -693,7 +740,11 @@ async fn ensure_session_tab(
         .filter_map(|p| {
             let id = p.get("id")?.as_str()?.to_string();
             let ws = p.get("webSocketDebuggerUrl")?.as_str()?.to_string();
-            let url = p.get("url").and_then(|v| v.as_str()).unwrap_or("about:blank").to_string();
+            let url = p
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("about:blank")
+                .to_string();
             Some((id, (ws, url)))
         })
         .collect();
@@ -716,7 +767,9 @@ async fn ensure_session_tab(
                 session.active_target_id = preferred.clone();
                 session.ws_url = ws.clone();
                 session.current_url = url.clone();
-                session.session_active_tab.insert(session_key.to_string(), preferred);
+                session
+                    .session_active_tab
+                    .insert(session_key.to_string(), preferred);
                 return Ok(true);
             }
         }
@@ -790,7 +843,9 @@ async fn ensure_session_tab(
 
 /// Interactive human-controlled browser command sharing the exact same persistent
 /// Chromium CDP session and cookies as the AI agent's `browser_action` tool.
-pub async fn browser_interact(req: BrowserInteractRequest) -> Result<BrowserInteractResponse, String> {
+pub async fn browser_interact(
+    req: BrowserInteractRequest,
+) -> Result<BrowserInteractResponse, String> {
     let action = req.action.as_str();
     let session_key = req
         .session_id
@@ -916,10 +971,13 @@ pub async fn browser_interact(req: BrowserInteractRequest) -> Result<BrowserInte
                 let list_url = format!("http://127.0.0.1:{}/json/list", session.port);
                 if let Ok(resp) = client.get(&list_url).send().await {
                     if let Ok(pages) = resp.json::<Vec<Value>>().await {
-                        if let Some(found) = pages.into_iter().find(|p| {
-                            p.get("id").and_then(|v| v.as_str()) == Some(tid)
-                        }) {
-                            if let Some(ws) = found.get("webSocketDebuggerUrl").and_then(|v| v.as_str()) {
+                        if let Some(found) = pages
+                            .into_iter()
+                            .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(tid))
+                        {
+                            if let Some(ws) =
+                                found.get("webSocketDebuggerUrl").and_then(|v| v.as_str())
+                            {
                                 session.active_target_id = tid.to_string();
                                 session
                                     .session_active_tab
@@ -931,7 +989,10 @@ pub async fn browser_interact(req: BrowserInteractRequest) -> Result<BrowserInte
                                     .unwrap_or("about:blank")
                                     .to_string();
                                 let _ = client
-                                    .get(format!("http://127.0.0.1:{}/json/activate/{}", session.port, tid))
+                                    .get(format!(
+                                        "http://127.0.0.1:{}/json/activate/{}",
+                                        session.port, tid
+                                    ))
                                     .send()
                                     .await;
                             }
@@ -960,14 +1021,23 @@ pub async fn browser_interact(req: BrowserInteractRequest) -> Result<BrowserInte
                 let all_pages = list_cdp_tabs(session.port, &session.active_target_id).await;
                 if all_pages.len() > 1 {
                     let _ = client
-                        .get(format!("http://127.0.0.1:{}/json/close/{}", session.port, tid))
+                        .get(format!(
+                            "http://127.0.0.1:{}/json/close/{}",
+                            session.port, tid
+                        ))
                         .send()
                         .await;
                 } else if validate_cdp_endpoint(&session.ws_url, session.port).is_ok() {
                     if let Ok((mut cws, _)) = connect_async(&session.ws_url).await {
-                    let mut cid: u64 = 1;
-                    let _ = cdp_call(&mut cws, &mut cid, "Page.navigate", json!({ "url": "about:blank" })).await;
-                    session.current_url = "about:blank".to_string();
+                        let mut cid: u64 = 1;
+                        let _ = cdp_call(
+                            &mut cws,
+                            &mut cid,
+                            "Page.navigate",
+                            json!({ "url": "about:blank" }),
+                        )
+                        .await;
+                        session.current_url = "about:blank".to_string();
                     }
                 }
                 if let Some(owned) = session.session_tabs.get_mut(&session_key) {
@@ -1107,12 +1177,17 @@ pub async fn browser_interact(req: BrowserInteractRequest) -> Result<BrowserInte
             }
         }
         "reload" => {
-            let _ = actor.call("Page.reload", json!({ "ignoreCache": false })).await;
+            let _ = actor
+                .call("Page.reload", json!({ "ignoreCache": false }))
+                .await;
             tokio::time::sleep(Duration::from_millis(550)).await;
         }
         "back" | "forward" => {
             if let Ok(hist) = actor.call("Page.getNavigationHistory", json!({})).await {
-                let idx = hist.get("currentIndex").and_then(|v| v.as_i64()).unwrap_or(0);
+                let idx = hist
+                    .get("currentIndex")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
                 let entries = hist.get("entries").and_then(|v| v.as_array());
                 let target_idx = if action == "back" { idx - 1 } else { idx + 1 };
                 if let Some(entry_id) = entries
@@ -1215,12 +1290,23 @@ pub async fn browser_interact(req: BrowserInteractRequest) -> Result<BrowserInte
     } else {
         match actor.call("Page.getNavigationHistory", json!({})).await {
             Ok(hist) => {
-                let idx = hist.get("currentIndex").and_then(|v| v.as_i64()).unwrap_or(0);
+                let idx = hist
+                    .get("currentIndex")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
                 let entries = hist.get("entries").and_then(|v| v.as_array());
                 let len = entries.map(|a| a.len() as i64).unwrap_or(0);
                 let cur = entries.and_then(|a| a.get(idx as usize));
-                let u = cur.and_then(|e| e.get("url")).and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let t = cur.and_then(|e| e.get("title")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let u = cur
+                    .and_then(|e| e.get("url"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let t = cur
+                    .and_then(|e| e.get("title"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 (idx > 0, idx + 1 < len, u, t)
             }
             Err(_) => (false, false, String::new(), String::new()),
@@ -1295,7 +1381,10 @@ pub async fn browser_interact(req: BrowserInteractRequest) -> Result<BrowserInte
             )
             .await
         {
-            Ok(v) => v.get("data").and_then(|d| d.as_str()).map(|s| s.to_string()),
+            Ok(v) => v
+                .get("data")
+                .and_then(|d| d.as_str())
+                .map(|s| s.to_string()),
             Err(_) => {
                 drop_actor = true;
                 None
@@ -1316,7 +1405,11 @@ pub async fn browser_interact(req: BrowserInteractRequest) -> Result<BrowserInte
 
     Ok(BrowserInteractResponse {
         active: true,
-        url: if !hist_url.is_empty() { hist_url } else { session.current_url.clone() },
+        url: if !hist_url.is_empty() {
+            hist_url
+        } else {
+            session.current_url.clone()
+        },
         title: hist_title,
         can_go_back,
         can_go_forward,
@@ -1338,23 +1431,37 @@ static ALLOW_LOOPBACK_NAVIGATION_FOR_TESTS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 async fn validate_agent_navigation(raw: &str) -> Result<(), String> {
-    if raw == "about:blank" { return Ok(()); }
+    if raw == "about:blank" {
+        return Ok(());
+    }
     let url = reqwest::Url::parse(raw).map_err(|_| "Invalid browser URL")?;
     #[cfg(test)]
     if ALLOW_LOOPBACK_NAVIGATION_FOR_TESTS.load(std::sync::atomic::Ordering::SeqCst)
-        && url.scheme() == "http" && url.host_str() == Some("127.0.0.1") {
+        && url.scheme() == "http"
+        && url.host_str() == Some("127.0.0.1")
+    {
         return Ok(());
     }
-    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         return Err("Agent navigation requires HTTP(S) without embedded credentials".into());
     }
     let host = url.host_str().ok_or("Missing browser host")?;
     let port = url.port_or_known_default().ok_or("Missing browser port")?;
-    if !matches!(port, 80 | 443) { return Err("Agent navigation requires port 80 or 443".into()); }
+    if !matches!(port, 80 | 443) {
+        return Err("Agent navigation requires port 80 or 443".into());
+    }
     let host = host.trim_matches(&['[', ']'][..]);
-    let addresses = tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host, port)))
-        .await.map_err(|_| "Browser DNS timeout")?.map_err(|_| "Browser DNS resolution failed")?
-        .collect::<Vec<_>>();
+    let addresses = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    .map_err(|_| "Browser DNS timeout")?
+    .map_err(|_| "Browser DNS resolution failed")?
+    .collect::<Vec<_>>();
     if addresses.is_empty() || addresses.iter().any(|a| !super::web::public_web_ip(a.ip())) {
         return Err("Agent navigation to non-public destinations is blocked".into());
     }
@@ -1448,7 +1555,6 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
         browser.device_scale_factor = pref_dpr;
 
         *guard = Some(browser);
-
     }
 
     let session = guard.as_mut().unwrap();
@@ -1504,9 +1610,13 @@ async fn wait_for_page_target_checked(
             }
         }
         if let Ok(resp) = client.get(&list_url).send().await {
-            if !resp.status().is_success() { continue; }
+            if !resp.status().is_success() {
+                continue;
+            }
             if let Ok(raw) = super::web::bounded_web_text(resp).await {
-                let Ok(pages) = serde_json::from_str::<Vec<Value>>(&raw) else { continue; };
+                let Ok(pages) = serde_json::from_str::<Vec<Value>>(&raw) else {
+                    continue;
+                };
                 if let Some(found) = pages.iter().find_map(|p| {
                     if p.get("type").and_then(|v| v.as_str()) == Some("page") {
                         let id = p.get("id").and_then(|v| v.as_str())?.to_string();
@@ -1631,7 +1741,13 @@ async fn drive_cdp_action(
             || !same_url(&session.current_url, url);
         if should_nav {
             check_navigation(
-                cdp_call(&mut ws, &mut next_id, "Page.navigate", json!({ "url": url })).await?,
+                cdp_call(
+                    &mut ws,
+                    &mut next_id,
+                    "Page.navigate",
+                    json!({ "url": url }),
+                )
+                .await?,
             )?;
             tokio::time::sleep(Duration::from_millis(1300)).await;
             session.current_url = url.to_string();
@@ -1797,14 +1913,18 @@ async fn drive_cdp_action(
                 )
                 .await;
                 if action_error.is_none() {
-                    action_note = format!("{act_label} at ({cx}, {cy}) on {}", target_label.clone().unwrap_or_default());
+                    action_note = format!(
+                        "{act_label} at ({cx}, {cy}) on {}",
+                        target_label.clone().unwrap_or_default()
+                    );
                 }
             } else {
-                action_error = Some(loc
-                    .get("error")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Element not found")
-                    .to_string());
+                action_error = Some(
+                    loc.get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Element not found")
+                        .to_string(),
+                );
             }
         }
         "type" if !selector.is_empty() => {
@@ -1876,7 +1996,12 @@ async fn drive_cdp_action(
                 .await;
                 action_note = format!("Typed into {selector}");
             } else {
-                action_error = Some(v["error"].as_str().unwrap_or("Could not write into the control").to_string());
+                action_error = Some(
+                    v["error"]
+                        .as_str()
+                        .unwrap_or("Could not write into the control")
+                        .to_string(),
+                );
             }
         }
         "click" | "hover" | "type" => action_error = Some("A selector is required".to_string()),
@@ -1901,7 +2026,12 @@ async fn drive_cdp_action(
         "scroll" => {
             let step = if direction == "up" { -220 } else { 220 };
             for _ in 0..3 {
-                let _ = cdp_eval(&mut ws, &mut next_id, &format!("window.scrollBy(0, {step})")).await;
+                let _ = cdp_eval(
+                    &mut ws,
+                    &mut next_id,
+                    &format!("window.scrollBy(0, {step})"),
+                )
+                .await;
                 tokio::time::sleep(Duration::from_millis(120)).await;
                 emit_live_jpeg(
                     session_id,
@@ -1966,7 +2096,8 @@ async fn drive_cdp_action(
     })())"##;
 
     let snap_raw = cdp_eval(&mut ws, &mut next_id, snapshot_js).await?;
-    let snap: Value = serde_json::from_str(&snap_raw).unwrap_or_else(|_| json!({ "raw": snap_raw }));
+    let snap: Value =
+        serde_json::from_str(&snap_raw).unwrap_or_else(|_| json!({ "raw": snap_raw }));
 
     let final_url = snap
         .get("url")
@@ -1981,12 +2112,20 @@ async fn drive_cdp_action(
     let console_errors: Vec<String> = snap
         .get("console_errors")
         .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
         .unwrap_or_default();
     let network_errors: Vec<String> = snap
         .get("network_errors")
         .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
         .unwrap_or_default();
 
     session.current_url = final_url.clone();
@@ -2227,9 +2366,13 @@ where
         "params": params
     });
 
-    tokio::time::timeout(Duration::from_secs(5), ws.send(Message::Text(payload.to_string())))
-        .await.map_err(|_| "CDP send timeout".to_string())?
-        .map_err(|e| format!("Error enviando CDP '{method}': {e}"))?;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        ws.send(Message::Text(payload.to_string())),
+    )
+    .await
+    .map_err(|_| "CDP send timeout".to_string())?
+    .map_err(|e| format!("Error enviando CDP '{method}': {e}"))?;
 
     let fut = async {
         while let Some(msg) = ws.next().await {
@@ -2271,8 +2414,16 @@ fn find_portable_browser() -> Option<PathBuf> {
         "chrome-headless-shell"
     };
     let binary = find_binary_recursive(&root, target_name, 4)?;
-    if !fs::symlink_metadata(&binary).ok()?.is_file() { return None; }
-    if !binary.canonicalize().ok()?.starts_with(root.canonicalize().ok()?) { return None; }
+    if !fs::symlink_metadata(&binary).ok()?.is_file() {
+        return None;
+    }
+    if !binary
+        .canonicalize()
+        .ok()?
+        .starts_with(root.canonicalize().ok()?)
+    {
+        return None;
+    }
     Some(binary)
 }
 
@@ -2332,8 +2483,7 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
         .await
         .map_err(|e| format!("No se pudo consultar Chrome for Testing: {e}"))?
         .error_for_status()
-        .map_err(|e| format!("Error HTTP consultando Chrome for Testing: {e}"))?
-        ;
+        .map_err(|e| format!("Error HTTP consultando Chrome for Testing: {e}"))?;
     let meta: Value = serde_json::from_str(&super::web::bounded_web_text(meta_response).await?)
         .map_err(|e| format!("Invalid Chrome metadata: {e}"))?;
 
@@ -2341,18 +2491,21 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
         .pointer("/channels/Stable/downloads/chrome-headless-shell")
         .and_then(|v| v.as_array())
         .and_then(|arr| {
-            arr.iter().find(|item| {
-                item.get("platform").and_then(|p| p.as_str()) == Some(platform)
-            })
+            arr.iter()
+                .find(|item| item.get("platform").and_then(|p| p.as_str()) == Some(platform))
         })
         .and_then(|item| item.get("url").and_then(|u| u.as_str()))
-        .ok_or_else(|| {
-            format!("No chrome-headless-shell download found for '{platform}'.")
-        })?
+        .ok_or_else(|| format!("No chrome-headless-shell download found for '{platform}'."))?
         .to_string();
 
     let parsed = reqwest::Url::parse(&download_url).map_err(|_| "Invalid Chrome download URL")?;
-    if parsed.scheme() != "https" || parsed.host_str() != Some("storage.googleapis.com") || parsed.port_or_known_default() != Some(443) || !parsed.username().is_empty() || parsed.password().is_some() || !parsed.path().starts_with("/chrome-for-testing-public/") {
+    if parsed.scheme() != "https"
+        || parsed.host_str() != Some("storage.googleapis.com")
+        || parsed.port_or_known_default() != Some(443)
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || !parsed.path().starts_with("/chrome-for-testing-public/")
+    {
         return Err("Untrusted Chrome download URL".into());
     }
     let mut resp = client
@@ -2366,7 +2519,9 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
     const MAX_ZIP: usize = 256 * 1024 * 1024;
     let mut bytes = Vec::new();
     while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
-        if chunk.len() > MAX_ZIP - bytes.len() { return Err("Chrome archive exceeds 256 MiB".into()); }
+        if chunk.len() > MAX_ZIP - bytes.len() {
+            return Err("Chrome archive exceeds 256 MiB".into());
+        }
         bytes.extend_from_slice(&chunk);
     }
 
@@ -2375,12 +2530,17 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
         .map_err(|e| format!("No se pudo crear directorio {}: {e}", target_dir.display()))?;
 
     tokio::task::spawn_blocking(move || -> Result<(), String> {
-        let staging = tempfile::Builder::new().prefix(".chrome-stage-").tempdir_in(&target_dir).map_err(|e| e.to_string())?;
+        let staging = tempfile::Builder::new()
+            .prefix(".chrome-stage-")
+            .tempdir_in(&target_dir)
+            .map_err(|e| e.to_string())?;
         let dir_clone = staging.path();
         let cursor = std::io::Cursor::new(bytes);
         let mut archive = zip::ZipArchive::new(cursor)
             .map_err(|e| format!("Invalid chrome-headless-shell ZIP: {e}"))?;
-        if archive.len() > 4096 { return Err("Too many Chrome archive entries".into()); }
+        if archive.len() > 4096 {
+            return Err("Too many Chrome archive entries".into());
+        }
         let mut remaining = 1024u64 * 1024 * 1024;
         for i in 0..archive.len() {
             let mut file = archive
@@ -2389,8 +2549,16 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
             let Some(enclosed) = file.enclosed_name().map(|p| p.to_path_buf()) else {
                 return Err("Unsafe Chrome archive path".into());
             };
-            if file.unix_mode().map(|m| m & 0o170000 == 0o120000).unwrap_or(false) { return Err("Symlink in Chrome archive".into()); }
-            if file.size() > remaining { return Err("Chrome extraction limit exceeded".into()); }
+            if file
+                .unix_mode()
+                .map(|m| m & 0o170000 == 0o120000)
+                .unwrap_or(false)
+            {
+                return Err("Symlink in Chrome archive".into());
+            }
+            if file.size() > remaining {
+                return Err("Chrome extraction limit exceeded".into());
+            }
             let out_path = dir_clone.join(enclosed);
             if file.is_dir() {
                 fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
@@ -2398,33 +2566,47 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
                 if let Some(parent) = out_path.parent() {
                     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                 }
-                let mut outfile = fs::OpenOptions::new().write(true).create_new(true).open(&out_path)
+                let mut outfile = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&out_path)
                     .map_err(|e| format!("Error creando {}: {e}", out_path.display()))?;
-                let copied = std::io::copy(&mut std::io::Read::take(&mut file, remaining + 1), &mut outfile)
-                    .map_err(|e| format!("Error extrayendo {}: {e}", out_path.display()))?;
-                if copied > remaining { return Err("Chrome extraction limit exceeded".into()); }
+                let copied = std::io::copy(
+                    &mut std::io::Read::take(&mut file, remaining + 1),
+                    &mut outfile,
+                )
+                .map_err(|e| format!("Error extrayendo {}: {e}", out_path.display()))?;
+                if copied > remaining {
+                    return Err("Chrome extraction limit exceeded".into());
+                }
                 remaining -= copied;
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    let is_exec = file
-                        .unix_mode()
-                        .map(|m| (m & 0o111) != 0)
-                        .unwrap_or(false)
+                    let is_exec = file.unix_mode().map(|m| (m & 0o111) != 0).unwrap_or(false)
                         || out_path
                             .file_name()
                             .and_then(|s| s.to_str())
                             .map(|s| s == "chrome-headless-shell")
                             .unwrap_or(false);
                     if is_exec {
-                        fs::set_permissions(&out_path, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+                        fs::set_permissions(&out_path, fs::Permissions::from_mode(0o755))
+                            .map_err(|e| e.to_string())?;
                     }
                 }
             }
         }
-        let name = if cfg!(target_os = "windows") { "chrome-headless-shell.exe" } else { "chrome-headless-shell" };
-        let binary = find_binary_recursive(dir_clone, name, 4).ok_or("Chrome executable missing from archive")?;
-        if !fs::symlink_metadata(&binary).map_err(|e| e.to_string())?.is_file() {
+        let name = if cfg!(target_os = "windows") {
+            "chrome-headless-shell.exe"
+        } else {
+            "chrome-headless-shell"
+        };
+        let binary = find_binary_recursive(dir_clone, name, 4)
+            .ok_or("Chrome executable missing from archive")?;
+        if !fs::symlink_metadata(&binary)
+            .map_err(|e| e.to_string())?
+            .is_file()
+        {
             return Err("Invalid Chrome executable".into());
         }
         let destination = target_dir.join("complete-v1");
@@ -2481,7 +2663,10 @@ pub(super) fn find_system_browser() -> Option<PathBuf> {
 
 fn pick_free_port() -> Result<u16, String> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-    listener.local_addr().map(|a| a.port()).map_err(|e| e.to_string())
+    listener
+        .local_addr()
+        .map(|a| a.port())
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -2514,10 +2699,18 @@ mod tests {
     async fn agent_navigation_blocks_loopback_and_nonstandard_ports_by_default() {
         let _browser = BROWSER_TEST_LOCK.lock().await;
         assert!(!ALLOW_LOOPBACK_NAVIGATION_FOR_TESTS.load(Ordering::SeqCst));
-        assert!(validate_agent_navigation("http://127.0.0.1:8080/").await.is_err());
-        assert!(validate_agent_navigation("http://127.0.0.1/").await.is_err());
-        assert!(validate_agent_navigation("file:///C:/Windows/win.ini").await.is_err());
-        assert!(validate_agent_navigation("https://user:pw@example.com/").await.is_err());
+        assert!(validate_agent_navigation("http://127.0.0.1:8080/")
+            .await
+            .is_err());
+        assert!(validate_agent_navigation("http://127.0.0.1/")
+            .await
+            .is_err());
+        assert!(validate_agent_navigation("file:///C:/Windows/win.ini")
+            .await
+            .is_err());
+        assert!(validate_agent_navigation("https://user:pw@example.com/")
+            .await
+            .is_err());
         assert!(validate_agent_navigation("about:blank").await.is_ok());
     }
 
@@ -2529,7 +2722,9 @@ mod tests {
         }
     }
     impl Drop for LoopbackNavigationForTest {
-        fn drop(&mut self) { ALLOW_LOOPBACK_NAVIGATION_FOR_TESTS.store(false, Ordering::SeqCst); }
+        fn drop(&mut self) {
+            ALLOW_LOOPBACK_NAVIGATION_FOR_TESTS.store(false, Ordering::SeqCst);
+        }
     }
 
     #[tokio::test]
@@ -2598,7 +2793,9 @@ mod tests {
         );
         let shot1 = goto_val["screenshot"].as_str().unwrap_or("");
         assert!(
-            !shot1.is_empty() && Path::new(shot1).exists() && fs::metadata(shot1).unwrap().len() > 1000,
+            !shot1.is_empty()
+                && Path::new(shot1).exists()
+                && fs::metadata(shot1).unwrap().len() > 1000,
             "Expected valid PNG screenshot, got: {shot1}"
         );
 
@@ -2613,11 +2810,8 @@ mod tests {
         assert_eq!(type_val["ok"], true, "type failed: {type_raw}");
 
         // 3. Click #submit-btn and verify DOM updated + cursor coordinates returned
-        let click_raw = run_browser_action(
-            &ws_str,
-            &json!({ "action": "click", "selector": "[2]" }),
-        )
-        .await;
+        let click_raw =
+            run_browser_action(&ws_str, &json!({ "action": "click", "selector": "[2]" })).await;
         let click_val: Value = serde_json::from_str(&click_raw)
             .unwrap_or_else(|e| panic!("click returned non-JSON ({e}): {click_raw}"));
         assert_eq!(click_val["ok"], true, "click failed: {click_raw}");
@@ -2628,12 +2822,19 @@ mod tests {
         );
         let cx = click_val["cursor"]["x"].as_f64().unwrap_or(0.0);
         let cy = click_val["cursor"]["y"].as_f64().unwrap_or(0.0);
-        assert!(cx > 0.0 && cy > 0.0, "Expected positive cursor coords, got ({cx}, {cy})");
+        assert!(
+            cx > 0.0 && cy > 0.0,
+            "Expected positive cursor coords, got ({cx}, {cy})"
+        );
 
         for action in ["click", "type"] {
-            let result = run_browser_action(&ws_str, &json!({
-                "action": action, "selector": "#missing", "text": "Missing"
-            })).await;
+            let result = run_browser_action(
+                &ws_str,
+                &json!({
+                    "action": action, "selector": "#missing", "text": "Missing"
+                }),
+            )
+            .await;
             let result: Value = serde_json::from_str(&result).unwrap();
             assert_eq!(result["ok"], false, "{result}");
         }
@@ -2642,9 +2843,13 @@ mod tests {
             "action": "evaluate",
             "script": "const cover = document.createElement('div'); cover.style = 'position:fixed;inset:0;z-index:10'; document.body.append(cover);"
         })).await;
-        let blocked = run_browser_action(&ws_str, &json!({
-            "action": "click", "selector": "#submit-btn"
-        })).await;
+        let blocked = run_browser_action(
+            &ws_str,
+            &json!({
+                "action": "click", "selector": "#submit-btn"
+            }),
+        )
+        .await;
         let blocked: Value = serde_json::from_str(&blocked).unwrap();
         assert_eq!(blocked["ok"], false, "{blocked}");
         assert!(blocked["error"].as_str().unwrap().contains("covered"));
@@ -2658,7 +2863,10 @@ mod tests {
         .await;
         let failed: Value = serde_json::from_str(&failed).unwrap();
         assert_eq!(failed["ok"], false);
-        assert!(failed["error"].as_str().unwrap().contains("ERR_UNSAFE_PORT"));
+        assert!(failed["error"]
+            .as_str()
+            .unwrap()
+            .contains("ERR_UNSAFE_PORT"));
 
         let recovered = run_browser_action(&ws_str, &json!({ "action": "goto", "url": url })).await;
         let recovered: Value = serde_json::from_str(&recovered).unwrap();
@@ -2759,8 +2967,15 @@ mod tests {
         nav.url = Some(format!("http://127.0.0.1:{port}/"));
         let r1 = browser_interact(nav).await.expect("navigate page 1 failed");
         assert!(r1.active);
-        assert!(r1.url.contains(&format!("127.0.0.1:{port}")), "unexpected url: {}", r1.url);
-        assert!(r1.frame_base64.is_some(), "navigate should return initial frame");
+        assert!(
+            r1.url.contains(&format!("127.0.0.1:{port}")),
+            "unexpected url: {}",
+            r1.url
+        );
+        assert!(
+            r1.frame_base64.is_some(),
+            "navigate should return initial frame"
+        );
         assert_eq!(r1.tabs.len(), 1, "should have 1 tab for sess-e2e-1");
 
         // 2. Click exact coordinates of #btn (left: 40..200, top: 40..90 -> center 120, 65)
@@ -2786,7 +3001,9 @@ mod tests {
         let mut focus_inp = base_req("click");
         focus_inp.x = Some(120.0);
         focus_inp.y = Some(127.0);
-        let _ = browser_interact(focus_inp).await.expect("click #inp failed");
+        let _ = browser_interact(focus_inp)
+            .await
+            .expect("click #inp failed");
 
         let t_text = std::time::Instant::now();
         let mut txt = base_req("text");
@@ -2799,7 +3016,10 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         let frames_received = cast_frames.load(Ordering::Relaxed);
         eprintln!("[E2E] live screencast frames pushed: {frames_received}");
-        assert!(frames_received >= 1, "Expected live Page.startScreencast frames, got 0");
+        assert!(
+            frames_received >= 1,
+            "Expected live Page.startScreencast frames, got 0"
+        );
 
         {
             let guard = session_mutex().lock().await;
@@ -2811,9 +3031,20 @@ mod tests {
                 .unwrap();
             eprintln!("[E2E] DOM state after click+wheel+text: {state}");
             let v: Value = serde_json::from_str(&state).unwrap();
-            assert_eq!(v["clicks"].as_i64(), Some(1), "Click missed #btn! state={state}");
-            assert!(v["scrollY"].as_i64().unwrap_or(0) > 100, "Wheel did not scroll! state={state}");
-            assert_eq!(v["val"].as_str(), Some("Hello Screencast"), "Text input missed! state={state}");
+            assert_eq!(
+                v["clicks"].as_i64(),
+                Some(1),
+                "Click missed #btn! state={state}"
+            );
+            assert!(
+                v["scrollY"].as_i64().unwrap_or(0) > 100,
+                "Wheel did not scroll! state={state}"
+            );
+            assert_eq!(
+                v["val"].as_str(),
+                Some("Hello Screencast"),
+                "Text input missed! state={state}"
+            );
         }
 
         // 5. Navigate to /page2, then Back, then Forward
@@ -2821,10 +3052,19 @@ mod tests {
         nav2.url = Some(format!("http://127.0.0.1:{port}/page2"));
         let r2 = browser_interact(nav2).await.expect("navigate page2 failed");
         assert!(r2.url.contains("/page2"), "expected /page2, got {}", r2.url);
-        assert!(r2.can_go_back, "expected can_go_back after navigating to /page2");
+        assert!(
+            r2.can_go_back,
+            "expected can_go_back after navigating to /page2"
+        );
 
-        let r_back = browser_interact(base_req("back")).await.expect("back failed");
-        assert!(!r_back.url.contains("/page2"), "back did not return to page1: {}", r_back.url);
+        let r_back = browser_interact(base_req("back"))
+            .await
+            .expect("back failed");
+        assert!(
+            !r_back.url.contains("/page2"),
+            "back did not return to page1: {}",
+            r_back.url
+        );
 
         // 6. New tab (about:blank), then close tab
         let mut nt = base_req("new_tab");
@@ -2836,7 +3076,11 @@ mod tests {
         let mut ct = base_req("close_tab");
         ct.tab_id = Some(tab_to_close);
         let r_ct = browser_interact(ct).await.expect("close_tab failed");
-        assert_eq!(r_ct.tabs.len(), 1, "expected 1 tab after closing second tab");
+        assert_eq!(
+            r_ct.tabs.len(),
+            1,
+            "expected 1 tab after closing second tab"
+        );
 
         shutdown_browser().await;
         server_task.abort();
@@ -2849,7 +3093,11 @@ mod cdp_endpoint_security_tests {
     #[test]
     fn restricts_debugger_to_expected_local_port() {
         assert!(validate_cdp_endpoint("ws://127.0.0.1:9222/devtools/page/abc", 9222).is_ok());
-        for url in ["ws://example.com:9222/devtools/page/abc", "ws://127.0.0.1:9223/devtools/page/abc", "ws://127.0.0.1:9222/other"] {
+        for url in [
+            "ws://example.com:9222/devtools/page/abc",
+            "ws://127.0.0.1:9223/devtools/page/abc",
+            "ws://127.0.0.1:9222/other",
+        ] {
             assert!(validate_cdp_endpoint(url, 9222).is_err());
         }
     }

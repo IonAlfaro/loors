@@ -48,13 +48,34 @@ pub fn source_key(source: &str) -> String {
 /// which flattens and lower-cases it for comparing quotes).
 pub fn readable_text(html: &str) -> String {
     let mut text = html.to_string();
-    for pattern in [r"(?is)<script\b.*?</script>", r"(?is)<style\b.*?</style>", r"(?is)<!--.*?-->"] {
-        text = Regex::new(pattern).expect("static pattern").replace_all(&text, " ").into_owned();
+    for pattern in [
+        r"(?is)<script\b.*?</script>",
+        r"(?is)<style\b.*?</style>",
+        r"(?is)<!--.*?-->",
+    ] {
+        text = Regex::new(pattern)
+            .expect("static pattern")
+            .replace_all(&text, " ")
+            .into_owned();
     }
-    let breaks = Regex::new(r"(?i)</?(p|div|br|li|ul|ol|tr|h[1-6]|section|article|table|pre|blockquote)\b[^>]*>").expect("static pattern");
+    let breaks = Regex::new(
+        r"(?i)</?(p|div|br|li|ul|ol|tr|h[1-6]|section|article|table|pre|blockquote)\b[^>]*>",
+    )
+    .expect("static pattern");
     text = breaks.replace_all(&text, "\n").into_owned();
-    text = Regex::new(r"(?s)<[^>]*>").expect("static pattern").replace_all(&text, "").into_owned();
-    for (entity, plain) in [("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&apos;", "'")] {
+    text = Regex::new(r"(?s)<[^>]*>")
+        .expect("static pattern")
+        .replace_all(&text, "")
+        .into_owned();
+    for (entity, plain) in [
+        ("&nbsp;", " "),
+        ("&amp;", "&"),
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&#39;", "'"),
+        ("&apos;", "'"),
+    ] {
         text = text.replace(entity, plain);
     }
     let lines: Vec<String> = text
@@ -67,7 +88,12 @@ pub fn readable_text(html: &str) -> String {
 
 /// The title of a page, if it has one.
 pub fn page_title(html: &str) -> Option<String> {
-    let found = Regex::new(r"(?is)<title[^>]*>(.*?)</title>").ok()?.captures(html)?.get(1)?.as_str().to_string();
+    let found = Regex::new(r"(?is)<title[^>]*>(.*?)</title>")
+        .ok()?
+        .captures(html)?
+        .get(1)?
+        .as_str()
+        .to_string();
     let title = readable_text(&found).replace('\n', " ");
     (!title.is_empty()).then_some(title)
 }
@@ -78,7 +104,10 @@ pub fn document(source: &str, title: Option<&str>, fetched_at: &str, text: &str)
     if let Some(title) = title {
         out.push_str(&format!("title: {}\n", title.replace('\n', " ")));
     }
-    out.push_str(&format!("fetched_at: {fetched_at}\nsha256: {}\n---\n\n{text}\n", sha256_hex(text)));
+    out.push_str(&format!(
+        "fetched_at: {fetched_at}\nsha256: {}\n---\n\n{text}\n",
+        sha256_hex(text)
+    ));
     out
 }
 
@@ -91,14 +120,21 @@ pub fn clip(text: &str) -> String {
 }
 
 pub fn now_rfc3339() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    chrono::DateTime::from_timestamp(secs as i64, 0).map(|t| t.to_rfc3339()).unwrap_or_else(|| secs.to_string())
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    chrono::DateTime::from_timestamp(secs as i64, 0)
+        .map(|t| t.to_rfc3339())
+        .unwrap_or_else(|| secs.to_string())
 }
 
 /// The sha256 stored in an earlier ingestion of the same source, if the file exists.
 pub fn previous_hash(file: &Path) -> Option<String> {
     let text = std::fs::read_to_string(file).ok()?;
-    text.lines().take(8).find_map(|line| line.strip_prefix("sha256: ").map(|h| h.trim().to_string()))
+    text.lines()
+        .take(8)
+        .find_map(|line| line.strip_prefix("sha256: ").map(|h| h.trim().to_string()))
 }
 
 #[cfg(test)]
@@ -116,15 +152,25 @@ mod tests {
 
     #[test]
     fn a_source_has_one_key_whatever_its_spelling_around_the_edges() {
-        assert_eq!(source_key("https://a.org/x"), source_key("  https://a.org/x "));
+        assert_eq!(
+            source_key("https://a.org/x"),
+            source_key("  https://a.org/x ")
+        );
         assert_ne!(source_key("https://a.org/x"), source_key("https://a.org/y"));
         assert!(is_url("HTTPS://a.org") && !is_url("notes/a.md") && !is_url("ftp://a.org"));
     }
 
     #[test]
     fn the_saved_text_carries_where_it_came_from_and_can_be_compared_later() {
-        let doc = document("https://a.org/x", Some("A page"), "2026-12-05T00:00:00+00:00", "body text");
-        assert!(doc.starts_with("---\nsource: https://a.org/x\ntitle: A page\nfetched_at: 2026-12-05"));
+        let doc = document(
+            "https://a.org/x",
+            Some("A page"),
+            "2026-12-05T00:00:00+00:00",
+            "body text",
+        );
+        assert!(
+            doc.starts_with("---\nsource: https://a.org/x\ntitle: A page\nfetched_at: 2026-12-05")
+        );
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("s.md");
         std::fs::write(&file, &doc).unwrap();
@@ -136,7 +182,9 @@ mod tests {
     fn very_long_text_is_cut_and_says_so() {
         let long = "a".repeat(MAX_SOURCE_CHARS + 10);
         let clipped = clip(&long);
-        assert!(clipped.ends_with("characters]") && clipped.chars().count() < MAX_SOURCE_CHARS + 60);
+        assert!(
+            clipped.ends_with("characters]") && clipped.chars().count() < MAX_SOURCE_CHARS + 60
+        );
         assert_eq!(clip("short"), "short");
     }
 }

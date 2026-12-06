@@ -2,40 +2,40 @@
 
 mod agent_chat;
 mod architect;
-mod manual;
-mod notifications;
+mod connections;
 mod custom_nodes;
 mod db;
 #[cfg(feature = "desktop")]
 mod desktop;
+#[cfg(feature = "desktop")]
+mod diagnostics;
 mod email;
 mod engine;
+mod gateway;
 mod hardware;
 pub mod headless;
 mod inference;
+mod knowledge;
 #[cfg(target_os = "linux")]
 #[path = "agent_chat/linux_secret.rs"]
 mod linux_secret;
-mod knowledge;
+mod manual;
 mod mcp;
+mod models;
 #[cfg(any(windows, target_os = "macos"))]
 mod native_credentials;
-#[cfg(feature = "desktop")]
-mod diagnostics;
-mod models;
-mod otlp;
-mod connections;
-mod gateway;
-mod work_calendar;
+mod notifications;
 mod operator;
+mod otlp;
 mod pii;
-mod schema_check;
 mod runstore;
 mod runtime;
+mod schema_check;
 mod skills;
 mod tools;
 mod triggers;
 mod updater;
+mod work_calendar;
 
 // One-shot native broker protocol. The request is a single bounded argument,
 // not a listener or a blocking stdin stream. Never register it as Tauri IPC.
@@ -173,7 +173,10 @@ pub fn run_appcontainer_broker_request(argument: Option<&std::ffi::OsStr>) -> i3
     use appcontainer_broker_protocol::{parse, Operation};
     match argument.map(parse) {
         Some(Ok(Operation::SelfTest)) => run_appcontainer_broker_diagnostic(),
-        _ => write_broker_response(2, "{\"version\":1,\"ok\":false,\"error\":\"invalid_request\"}\n"),
+        _ => write_broker_response(
+            2,
+            "{\"version\":1,\"ok\":false,\"error\":\"invalid_request\"}\n",
+        ),
     }
 }
 
@@ -324,8 +327,8 @@ fn resolve_library_workflow_path_in(dir: &Path, path: &str) -> Result<PathBuf, S
     if !meta.is_file() {
         return Err("Workflow path must reference a regular file".into());
     }
-    let root = fs::canonicalize(dir)
-        .map_err(|_| "Workflow library directory unavailable".to_string())?;
+    let root =
+        fs::canonicalize(dir).map_err(|_| "Workflow library directory unavailable".to_string())?;
     let canonical =
         fs::canonicalize(candidate).map_err(|e| format!("Error resolviendo flujo: {e}"))?;
     if !canonical.starts_with(&root) {

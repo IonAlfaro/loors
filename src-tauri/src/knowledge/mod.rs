@@ -168,10 +168,12 @@ fn is_document_heading(line: &str) -> Option<String> {
             return Some(heading.chars().take(70).collect());
         }
     }
-    static HEADING: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(
+    static HEADING: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(
         r"(?i)^(?:art[íi]culo|cl[áa]usula|cap[íi]tulo|secci[óo]n|anexo|t[íi]tulo|disposici[óo]n|section|article|clause|chapter)\s+[0-9IVXLCDMivxlcdmªº.\-]+.*",
     )
-    .expect("valid section heading regex"));
+    .expect("valid section heading regex")
+    });
     if HEADING.is_match(t) {
         return Some(t.chars().take(70).collect());
     }
@@ -238,9 +240,16 @@ fn extract_symbols(content: &str, ext: &str) -> Vec<String> {
 
 fn parse_page_marker(line: &str) -> Option<(String, usize)> {
     let t = line.trim();
-    for (prefix, label) in [("--- [Página ", "Pág."), ("## Slide ", "Slide"), ("--- [Capítulo ", "Cap.")] {
+    for (prefix, label) in [
+        ("--- [Página ", "Pág."),
+        ("## Slide ", "Slide"),
+        ("--- [Capítulo ", "Cap."),
+    ] {
         if let Some(rest) = t.strip_prefix(prefix) {
-            let digits = rest.trim_end_matches(|c: char| !c.is_ascii_digit()).split(|c: char| !c.is_ascii_digit()).next()?;
+            let digits = rest
+                .trim_end_matches(|c: char| !c.is_ascii_digit())
+                .split(|c: char| !c.is_ascii_digit())
+                .next()?;
             return Some((label.into(), digits.parse().ok()?));
         }
     }
@@ -325,7 +334,9 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
             break;
         }
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if p.is_symlink() { continue; }
+        if p.is_symlink() {
+            continue;
+        }
         if p.is_dir() {
             if IGNORED_DIRS.iter().any(|d| d.eq_ignore_ascii_case(name)) {
                 continue;
@@ -342,7 +353,11 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
             if !is_doc && !is_text {
                 continue;
             }
-            let max_bytes = if is_doc { MAX_DOC_BYTES } else { MAX_FILE_BYTES };
+            let max_bytes = if is_doc {
+                MAX_DOC_BYTES
+            } else {
+                MAX_FILE_BYTES
+            };
             if let Ok(meta) = fs::metadata(&p) {
                 if meta.len() <= max_bytes && meta.len() > 0 {
                     out.push(p);
@@ -363,13 +378,20 @@ fn resolve_base(workspace: &str) -> PathBuf {
 // Restrictive mode deliberately builds a fresh, bounded in-memory index.
 // The legacy .loors cache is not trusted or written by this path.
 #[cfg(target_os = "linux")]
-fn build_isolated_index(workspace: &str, subpath: &str) -> Result<(KnowledgeIndex, IndexStats), String> {
+fn build_isolated_index(
+    workspace: &str,
+    subpath: &str,
+) -> Result<(KnowledgeIndex, IndexStats), String> {
     const FILE_LIMIT: usize = 128;
     const READ_LIMIT: u64 = 128 * 1024;
     const CONTENT_LIMIT: usize = 4 * 1024 * 1024;
     const CHUNK_LIMIT: usize = 1024;
     let root = crate::tools::workspace_root(workspace)?;
-    let start = Path::new(if subpath.trim().is_empty() { "." } else { subpath.trim() });
+    let start = Path::new(if subpath.trim().is_empty() {
+        "."
+    } else {
+        subpath.trim()
+    });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     let (names, _) = crate::tools::isolated_list_paths(&root, start, true, 1500)?;
     let mut files = Vec::new();
@@ -377,37 +399,74 @@ fn build_isolated_index(workspace: &str, subpath: &str) -> Result<(KnowledgeInde
     let mut total_chunks = 0usize;
     let mut attempts = 0usize;
     for name in names {
-        if attempts >= FILE_LIMIT || total_bytes >= CONTENT_LIMIT || total_chunks >= CHUNK_LIMIT
-            || std::time::Instant::now() >= deadline { break; }
+        if attempts >= FILE_LIMIT
+            || total_bytes >= CONTENT_LIMIT
+            || total_chunks >= CHUNK_LIMIT
+            || std::time::Instant::now() >= deadline
+        {
+            break;
+        }
         let relative = start.join(&name);
         if relative.components().any(|component| {
             let value = component.as_os_str().to_string_lossy();
             let lower = value.to_ascii_lowercase();
-            IGNORED_DIRS.iter().any(|dir| dir.eq_ignore_ascii_case(&lower))
-                || lower.starts_with(".env") || lower.starts_with('.')
-                && lower != "." || matches!(lower.as_str(), "credentials.json" | "secrets.json" | "secrets.yaml" | "secrets.yml")
-        }) { continue; }
-        let ext = relative.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        if !DEFAULT_EXTENSIONS.contains(&ext.as_str()) { continue; }
+            IGNORED_DIRS
+                .iter()
+                .any(|dir| dir.eq_ignore_ascii_case(&lower))
+                || lower.starts_with(".env")
+                || lower.starts_with('.') && lower != "."
+                || matches!(
+                    lower.as_str(),
+                    "credentials.json" | "secrets.json" | "secrets.yaml" | "secrets.yml"
+                )
+        }) {
+            continue;
+        }
+        let ext = relative
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !DEFAULT_EXTENSIONS.contains(&ext.as_str()) {
+            continue;
+        }
         attempts += 1;
         let allowance = READ_LIMIT.min((CONTENT_LIMIT - total_bytes) as u64);
-        let Ok(content) = crate::tools::isolated_read_text_with_limit(&root, &relative, allowance) else { continue; };
-        if content.is_empty() || content.contains('\0') { continue; }
+        let Ok(content) = crate::tools::isolated_read_text_with_limit(&root, &relative, allowance)
+        else {
+            continue;
+        };
+        if content.is_empty() || content.contains('\0') {
+            continue;
+        }
         total_bytes += content.len();
         // Limit line/token fanout before constructing the inverted index.
         let sample = content.lines().take(4000).collect::<Vec<_>>().join("\n");
-        let chunks = chunk_text(&sample).into_iter().take(CHUNK_LIMIT - total_chunks).collect::<Vec<_>>();
-        if chunks.is_empty() { continue; }
+        let chunks = chunk_text(&sample)
+            .into_iter()
+            .take(CHUNK_LIMIT - total_chunks)
+            .collect::<Vec<_>>();
+        if chunks.is_empty() {
+            continue;
+        }
         total_chunks += chunks.len();
         files.push(IndexedFile {
-            rel_path: relative.strip_prefix(".").unwrap_or(&relative).to_string_lossy().into_owned(),
+            rel_path: relative
+                .strip_prefix(".")
+                .unwrap_or(&relative)
+                .to_string_lossy()
+                .into_owned(),
             mtime_secs: 0,
             size: content.len() as u64,
             symbols: extract_symbols(&sample, &ext),
             chunks,
         });
     }
-    let stats = IndexStats { total_files: files.len(), reindexed_files: files.len(), total_chunks };
+    let stats = IndexStats {
+        total_files: files.len(),
+        reindexed_files: files.len(),
+        total_chunks,
+    };
     Ok((KnowledgeIndex { version: 1, files }, stats))
 }
 
@@ -417,9 +476,13 @@ pub fn build_or_update_index(
 ) -> Result<(KnowledgeIndex, IndexStats), String> {
     if crate::tools::commands::isolated_tools_required() {
         #[cfg(target_os = "linux")]
-        { return build_isolated_index(workspace, subpath); }
+        {
+            return build_isolated_index(workspace, subpath);
+        }
         #[cfg(not(target_os = "linux"))]
-        { return Err("Isolated knowledge indexing is unavailable on this platform".into()); }
+        {
+            return Err("Isolated knowledge indexing is unavailable on this platform".into());
+        }
     }
     let ws_root = crate::tools::resolve_safe_path(workspace, ".")?;
     let scan_root = if subpath.trim().is_empty() || subpath.trim() == "." {
@@ -511,7 +574,10 @@ pub fn build_or_update_index(
         });
     }
 
-    let index = KnowledgeIndex { version: INDEX_VERSION, files };
+    let index = KnowledgeIndex {
+        version: INDEX_VERSION,
+        files,
+    };
     if reindexed_files > 0 || !cache_path.exists() {
         if let Some(parent) = cache_path.parent() {
             let _ = fs::create_dir_all(parent);
@@ -659,7 +725,8 @@ pub fn search_hybrid_with_vectors(
             let chunk_grams = char_4grams(&chunk_keys);
             if !chunk_grams.is_empty() {
                 let overlap = query_grams.intersection(&chunk_grams).count() as f64;
-                let sim = overlap / (query_grams.len() as f64).sqrt() / (chunk_grams.len() as f64).sqrt();
+                let sim =
+                    overlap / (query_grams.len() as f64).sqrt() / (chunk_grams.len() as f64).sqrt();
                 if sim >= 0.22 {
                     ngram_scores.push((idx, sim));
                 }
@@ -719,12 +786,7 @@ pub fn search_hybrid_with_vectors(
     out.trim_end().to_string()
 }
 
-pub fn search_bm25(
-    index: &KnowledgeIndex,
-    query: &str,
-    top_k: usize,
-    max_chars: usize,
-) -> String {
+pub fn search_bm25(index: &KnowledgeIndex, query: &str, top_k: usize, max_chars: usize) -> String {
     search_hybrid_with_vectors(index, query, top_k, max_chars, None, None)
 }
 
@@ -734,7 +796,12 @@ pub fn build_knowledge_tree(
     max_chars: usize,
 ) -> String {
     let filter_norm = subpath_filter
-        .map(|s| s.trim().replace('\\', "/").trim_start_matches("./").to_string())
+        .map(|s| {
+            s.trim()
+                .replace('\\', "/")
+                .trim_start_matches("./")
+                .to_string()
+        })
         .filter(|s| !s.is_empty() && s != ".");
 
     let mut out = String::from("# Árbol de Conocimiento (Repo Map)\n");
@@ -785,16 +852,40 @@ pub fn build_knowledge_tree(
 }
 
 pub(crate) async fn knowledge_vectors(
-    index: &KnowledgeIndex, workspace: &str, query: &str, model: &str, llama_bin: Option<&Path>,
+    index: &KnowledgeIndex,
+    workspace: &str,
+    query: &str,
+    model: &str,
+    llama_bin: Option<&Path>,
 ) -> (Option<Vec<f32>>, Option<HashMap<String, Vec<f32>>>) {
     let query = query.trim();
-    if query.is_empty() || model.trim().is_empty() || crate::tools::commands::isolated_tools_required() {
+    if query.is_empty()
+        || model.trim().is_empty()
+        || crate::tools::commands::isolated_tools_required()
+    {
         return (None, None);
     }
     let mut texts = vec![query.to_owned()];
-    texts.extend(index.files.iter().flat_map(|f| f.chunks.iter().map(|c| c.text.clone())));
-    match crate::inference::embeddings::embed_with_workspace_cache(&resolve_base(workspace), model, llama_bin, &texts).await {
-        Ok(vectors) => (vectors.get(&crate::inference::embeddings::chunk_text_hash(query)).cloned(), Some(vectors)),
+    texts.extend(
+        index
+            .files
+            .iter()
+            .flat_map(|f| f.chunks.iter().map(|c| c.text.clone())),
+    );
+    match crate::inference::embeddings::embed_with_workspace_cache(
+        &resolve_base(workspace),
+        model,
+        llama_bin,
+        &texts,
+    )
+    .await
+    {
+        Ok(vectors) => (
+            vectors
+                .get(&crate::inference::embeddings::chunk_text_hash(query))
+                .cloned(),
+            Some(vectors),
+        ),
         Err(_) => (None, None),
     }
 }
@@ -823,8 +914,14 @@ pub async fn query_knowledge_with_embeddings(
         return Ok((build_knowledge_tree(&index, None, budget), stats));
     }
 
-    let (query_vec, chunk_vecs) = knowledge_vectors(&index, workspace, query,
-        embedding_model.unwrap_or_default(), llama_bin).await;
+    let (query_vec, chunk_vecs) = knowledge_vectors(
+        &index,
+        workspace,
+        query,
+        embedding_model.unwrap_or_default(),
+        llama_bin,
+    )
+    .await;
 
     let result = match mode {
         "rag" | "semantic" => search_hybrid_with_vectors(
@@ -869,7 +966,11 @@ mod tests {
         fs::write(root.join(".loors/rag-index.json"), "untrusted cache").unwrap();
         fs::write(root.join("local.rs"), "pub fn local_symbol() {}").unwrap();
         fs::write(root.join(".env.json"), "hidden token").unwrap();
-        fs::write(outside.path().join("external.rs"), "pub fn external_secret() {}").unwrap();
+        fs::write(
+            outside.path().join("external.rs"),
+            "pub fn external_secret() {}",
+        )
+        .unwrap();
         symlink(outside.path(), root.join("escape")).unwrap();
         symlink(outside.path().join("external.rs"), root.join("linked.rs")).unwrap();
         let canonical = root.canonicalize().unwrap();
@@ -877,7 +978,10 @@ mod tests {
         assert_eq!(stats.total_files, 1);
         assert_eq!(index.files[0].rel_path, "local.rs");
         assert!(search_bm25(&index, "local_symbol", 1, 1000).contains("local_symbol"));
-        assert_eq!(fs::read_to_string(root.join(".loors/rag-index.json")).unwrap(), "untrusted cache");
+        assert_eq!(
+            fs::read_to_string(root.join(".loors/rag-index.json")).unwrap(),
+            "untrusted cache"
+        );
         assert!(build_isolated_index(canonical.to_str().unwrap(), "..").is_err());
     }
 
@@ -919,8 +1023,12 @@ mod tests {
             "hybrid",
             "verify jwt token",
             3,
-            4000, None, None,
-        ).await.unwrap();
+            4000,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(stats.total_files, 2);
         assert!(tree_and_rag.contains("AuthManager"));
@@ -959,14 +1067,21 @@ mod tests {
             "hybrid",
             "articulo 15 confidencialidad cinco anos",
             3,
-            5000, None, None,
-        ).await.unwrap();
+            5000,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(stats.total_files, 2);
         assert!(out.contains("contrato_marco.docx"), "got: {out}");
         assert!(out.contains("anexo_normativo.txt"), "got: {out}");
         assert!(out.contains("[Pág. 7"), "expected page citation in: {out}");
-        assert!(out.contains("Artículo 15"), "expected article citation in: {out}");
+        assert!(
+            out.contains("Artículo 15"),
+            "expected article citation in: {out}"
+        );
     }
 
     #[test]
@@ -989,8 +1104,11 @@ mod tests {
                     RagChunk {
                         start_line: 1,
                         end_line: 5,
-                        text: "Cláusula 1: El horario de apertura del local será de 9 a 20h.".into(),
-                        tokens: tf_map("Cláusula 1: El horario de apertura del local será de 9 a 20h."),
+                        text: "Cláusula 1: El horario de apertura del local será de 9 a 20h."
+                            .into(),
+                        tokens: tf_map(
+                            "Cláusula 1: El horario de apertura del local será de 9 a 20h.",
+                        ),
                         length: 12,
                         page_label: Some("Pág. 1".into()),
                         section_label: Some("Cláusula 1".into()),
@@ -998,8 +1116,11 @@ mod tests {
                     RagChunk {
                         start_line: 6,
                         end_line: 10,
-                        text: "Cláusula 9: Facultad de desistimiento anticipado del arrendatario.".into(),
-                        tokens: tf_map("Cláusula 9: Facultad de desistimiento anticipado del arrendatario."),
+                        text: "Cláusula 9: Facultad de desistimiento anticipado del arrendatario."
+                            .into(),
+                        tokens: tf_map(
+                            "Cláusula 9: Facultad de desistimiento anticipado del arrendatario.",
+                        ),
                         length: 9,
                         page_label: Some("Pág. 4".into()),
                         section_label: Some("Cláusula 9".into()),
@@ -1020,14 +1141,7 @@ mod tests {
             vec![0.0_f32, 1.0_f32],
         );
 
-        let res = search_hybrid_with_vectors(
-            &index,
-            q,
-            1,
-            2000,
-            Some(&q_vec),
-            Some(&chunk_vecs),
-        );
+        let res = search_hybrid_with_vectors(&index, q, 1, 2000, Some(&q_vec), Some(&chunk_vecs));
         assert!(res.contains("desistimiento anticipado"), "got: {res}");
         assert!(res.contains("Pág. 4"), "got: {res}");
     }

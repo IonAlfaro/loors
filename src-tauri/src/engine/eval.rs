@@ -61,17 +61,23 @@ pub struct Task {
 }
 
 pub fn parse_spec(raw: &str) -> Result<Spec, String> {
-    let spec: Spec = serde_json::from_str(raw).map_err(|e| format!("the eval is not valid: {e}"))?;
+    let spec: Spec =
+        serde_json::from_str(raw).map_err(|e| format!("the eval is not valid: {e}"))?;
     if spec.tasks.is_empty() {
         return Err("the eval has no tasks".into());
     }
     if spec.repetitions == 0 || spec.repetitions > MAX_REPETITIONS {
-        return Err(format!("repetitions must be between 1 and {MAX_REPETITIONS}"));
+        return Err(format!(
+            "repetitions must be between 1 and {MAX_REPETITIONS}"
+        ));
     }
     let mut seen = std::collections::BTreeSet::new();
     for task in &spec.tasks {
         if task.name.trim().is_empty() || !seen.insert(task.name.clone()) {
-            return Err(format!("task names must be present and unique (\"{}\")", task.name));
+            return Err(format!(
+                "task names must be present and unique (\"{}\")",
+                task.name
+            ));
         }
     }
     Ok(spec)
@@ -99,7 +105,9 @@ pub fn pass_at_k(n: usize, c: usize, k: usize) -> f64 {
     if n - c < k {
         return 1.0;
     }
-    1.0 - ((n - c + 1)..=n).map(|i| 1.0 - k as f64 / i as f64).product::<f64>()
+    1.0 - ((n - c + 1)..=n)
+        .map(|i| 1.0 - k as f64 / i as f64)
+        .product::<f64>()
 }
 
 #[derive(Debug, Clone)]
@@ -116,7 +124,11 @@ pub struct Cell {
 
 impl Cell {
     pub fn pass_rate(&self) -> f64 {
-        if self.runs == 0 { 0.0 } else { self.passes as f64 / self.runs as f64 }
+        if self.runs == 0 {
+            0.0
+        } else {
+            self.passes as f64 / self.runs as f64
+        }
     }
 }
 
@@ -124,15 +136,28 @@ impl Cell {
 pub fn summarise(records: &[RunRecord]) -> Vec<Cell> {
     let mut cells: Vec<Cell> = Vec::new();
     for record in records {
-        let index = match cells.iter().position(|c| c.model == record.model && c.task == record.task) {
+        let index = match cells
+            .iter()
+            .position(|c| c.model == record.model && c.task == record.task)
+        {
             Some(i) => i,
             None => {
-                cells.push(Cell { model: record.model.clone(), task: record.task.clone(), runs: 0, passes: 0, avg_secs: 0.0, cost_usd: Some(0.0), tokens: 0, failures: Vec::new() });
+                cells.push(Cell {
+                    model: record.model.clone(),
+                    task: record.task.clone(),
+                    runs: 0,
+                    passes: 0,
+                    avg_secs: 0.0,
+                    cost_usd: Some(0.0),
+                    tokens: 0,
+                    failures: Vec::new(),
+                });
                 cells.len() - 1
             }
         };
         let cell = &mut cells[index];
-        cell.avg_secs = (cell.avg_secs * cell.runs as f64 + record.millis as f64 / 1000.0) / (cell.runs + 1) as f64;
+        cell.avg_secs = (cell.avg_secs * cell.runs as f64 + record.millis as f64 / 1000.0)
+            / (cell.runs + 1) as f64;
         cell.runs += 1;
         cell.passes += usize::from(record.passed);
         cell.tokens += record.tokens;
@@ -151,7 +176,11 @@ pub fn summarise(records: &[RunRecord]) -> Vec<Cell> {
 
 /// The ks worth reporting for `n` runs: 1, and `n` when it is more than 1.
 fn ks(n: usize) -> Vec<usize> {
-    if n > 1 { vec![1, n] } else { vec![1] }
+    if n > 1 {
+        vec![1, n]
+    } else {
+        vec![1]
+    }
 }
 
 pub fn report_json(spec: &Spec, cells: &[Cell]) -> Value {
@@ -165,7 +194,9 @@ pub fn report_json(spec: &Spec, cells: &[Cell]) -> Value {
             })
         })
         .collect();
-    let (runs, passes): (usize, usize) = cells.iter().fold((0, 0), |(r, p), c| (r + c.runs, p + c.passes));
+    let (runs, passes): (usize, usize) = cells
+        .iter()
+        .fold((0, 0), |(r, p), c| (r + c.runs, p + c.passes));
     json!({
         "name": spec.name, "workflow": spec.workflow, "repetitions": spec.repetitions,
         "runs": runs, "passes": passes, "passRate": if runs == 0 { 0.0 } else { passes as f64 / runs as f64 },
@@ -178,11 +209,22 @@ pub fn report_json(spec: &Spec, cells: &[Cell]) -> Value {
 pub fn report_text(cells: &[Cell]) -> String {
     let mut out = String::from("model | task | passed | pass@k | avg s | cost USD\n");
     for c in cells {
-        let at: Vec<String> = ks(c.runs).into_iter().map(|k| format!("@{k}={:.2}", pass_at_k(c.runs, c.passes, k))).collect();
+        let at: Vec<String> = ks(c.runs)
+            .into_iter()
+            .map(|k| format!("@{k}={:.2}", pass_at_k(c.runs, c.passes, k)))
+            .collect();
         out.push_str(&format!(
             "{} | {} | {}/{} | {} | {:.1} | {}\n",
-            if c.model.is_empty() { "(workflow's own)" } else { &c.model },
-            c.task, c.passes, c.runs, at.join(" "), c.avg_secs,
+            if c.model.is_empty() {
+                "(workflow's own)"
+            } else {
+                &c.model
+            },
+            c.task,
+            c.passes,
+            c.runs,
+            at.join(" "),
+            c.avg_secs,
             c.cost_usd.map_or("n/a".to_string(), |x| format!("{x:.4}")),
         ));
         for failure in &c.failures {
@@ -207,7 +249,8 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Gives a loaded workflow its workspace, prompt and model (each `None` keeps the workflow's own).
-type Prepare<'a> = &'a (dyn Fn(&mut WorkflowGraph, Option<&str>, Option<&str>, Option<&str>) + Sync);
+type Prepare<'a> =
+    &'a (dyn Fn(&mut WorkflowGraph, Option<&str>, Option<&str>, Option<&str>) + Sync);
 
 /// Runs every task `repetitions` times for each model. `load` reads the workflow; `prepare`
 /// gives it its workspace, prompt and model. `progress` is told after each run.
@@ -219,14 +262,25 @@ pub async fn run(
     progress: &(dyn Fn(&RunRecord) + Sync),
 ) -> Result<Vec<RunRecord>, String> {
     let workflow_path = base.join(&spec.workflow);
-    let reference = if workflow_path.is_file() { workflow_path.to_string_lossy().into_owned() } else { spec.workflow.clone() };
+    let reference = if workflow_path.is_file() {
+        workflow_path.to_string_lossy().into_owned()
+    } else {
+        spec.workflow.clone()
+    };
     let fixture: Option<PathBuf> = spec.workspace.as_ref().map(|w| base.join(w));
     if let Some(dir) = &fixture {
         if !dir.is_dir() {
-            return Err(format!("the workspace folder {} does not exist", dir.display()));
+            return Err(format!(
+                "the workspace folder {} does not exist",
+                dir.display()
+            ));
         }
     }
-    let models: Vec<String> = if spec.models.is_empty() { vec![String::new()] } else { spec.models.clone() };
+    let models: Vec<String> = if spec.models.is_empty() {
+        vec![String::new()]
+    } else {
+        spec.models.clone()
+    };
     let mut records = Vec::new();
     let mut counter = 0u64;
     for model in &models {
@@ -235,21 +289,40 @@ pub async fn run(
                 counter += 1;
                 let started = Instant::now();
                 let run_id = format!("eval-{}-{counter}", std::process::id());
-                let mut graph = load(&reference).map_err(|e| format!("cannot load the workflow: {e}"))?;
-                let scratch = tempfile::tempdir().map_err(|e| format!("cannot make a working folder: {e}"))?;
+                let mut graph =
+                    load(&reference).map_err(|e| format!("cannot load the workflow: {e}"))?;
+                let scratch = tempfile::tempdir()
+                    .map_err(|e| format!("cannot make a working folder: {e}"))?;
                 let workspace = match &fixture {
                     Some(dir) => {
-                        copy_dir(dir, scratch.path()).map_err(|e| format!("cannot copy the workspace: {e}"))?;
+                        copy_dir(dir, scratch.path())
+                            .map_err(|e| format!("cannot copy the workspace: {e}"))?;
                         Some(scratch.path().to_string_lossy().into_owned())
                     }
                     None => None,
                 };
-                prepare(&mut graph, workspace.as_deref(), task.prompt.as_deref(), (!model.is_empty()).then_some(model.as_str()));
-                let timeout = Duration::from_secs(task.timeout_secs.or(spec.timeout_secs).unwrap_or(DEFAULT_TIMEOUT_SECS).max(1));
+                prepare(
+                    &mut graph,
+                    workspace.as_deref(),
+                    task.prompt.as_deref(),
+                    (!model.is_empty()).then_some(model.as_str()),
+                );
+                let timeout = Duration::from_secs(
+                    task.timeout_secs
+                        .or(spec.timeout_secs)
+                        .unwrap_or(DEFAULT_TIMEOUT_SECS)
+                        .max(1),
+                );
                 let observed = suite::observe_run(&run_id, graph.clone(), None, timeout).await;
                 let failures = suite::check(&task.expect, &observed, &graph);
-                let usage = crate::runstore::global().and_then(|store| store.run_usage(&run_id).ok());
-                let number = |key: &str| usage.as_ref().and_then(|u| u.get(key)).and_then(Value::as_f64);
+                let usage =
+                    crate::runstore::global().and_then(|store| store.run_usage(&run_id).ok());
+                let number = |key: &str| {
+                    usage
+                        .as_ref()
+                        .and_then(|u| u.get(key))
+                        .and_then(Value::as_f64)
+                };
                 let record = RunRecord {
                     model: model.clone(),
                     task: task.name.clone(),
@@ -257,7 +330,9 @@ pub async fn run(
                     failures,
                     millis: started.elapsed().as_millis(),
                     cost_usd: number("costUsd"),
-                    tokens: (number("promptTokens").unwrap_or(0.0) + number("completionTokens").unwrap_or(0.0)) as u64,
+                    tokens: (number("promptTokens").unwrap_or(0.0)
+                        + number("completionTokens").unwrap_or(0.0))
+                        as u64,
                 };
                 let _ = rep;
                 progress(&record);
@@ -273,18 +348,40 @@ mod tests {
     use super::*;
 
     fn record(model: &str, task: &str, passed: bool, cost: Option<f64>) -> RunRecord {
-        RunRecord { model: model.into(), task: task.into(), passed, failures: if passed { vec![] } else { vec![format!("{task} failed")] }, millis: 2000, cost_usd: cost, tokens: 100 }
+        RunRecord {
+            model: model.into(),
+            task: task.into(),
+            passed,
+            failures: if passed {
+                vec![]
+            } else {
+                vec![format!("{task} failed")]
+            },
+            millis: 2000,
+            cost_usd: cost,
+            tokens: 100,
+        }
     }
 
     #[test]
     fn pass_at_k_matches_the_known_values() {
         assert_eq!(pass_at_k(10, 0, 1), 0.0);
         assert_eq!(pass_at_k(10, 10, 5), 1.0);
-        assert!((pass_at_k(10, 3, 1) - 0.3).abs() < 1e-12, "pass@1 is the pass rate");
+        assert!(
+            (pass_at_k(10, 3, 1) - 0.3).abs() < 1e-12,
+            "pass@1 is the pass rate"
+        );
         // 1 - C(7,2)/C(10,2) = 1 - 21/45
         assert!((pass_at_k(10, 3, 2) - (1.0 - 21.0 / 45.0)).abs() < 1e-12);
-        assert_eq!(pass_at_k(4, 1, 4), 1.0, "all four runs include the passing one");
-        assert!(pass_at_k(3, 1, 5).is_nan(), "cannot draw more runs than were made");
+        assert_eq!(
+            pass_at_k(4, 1, 4),
+            1.0,
+            "all four runs include the passing one"
+        );
+        assert!(
+            pass_at_k(3, 1, 5).is_nan(),
+            "cannot draw more runs than were made"
+        );
     }
 
     #[test]
@@ -301,26 +398,57 @@ mod tests {
         assert!((cells[0].cost_usd.unwrap() - 0.04).abs() < 1e-12);
         assert_eq!(cells[0].failures, vec!["t1 failed".to_string()]);
         assert!((cells[0].avg_secs - 2.0).abs() < 1e-9);
-        assert_eq!(cells[1].cost_usd, None, "an unknown cost stays unknown instead of looking free");
-        let spec = parse_spec(r#"{"workflow":"w","repetitions":2,"tasks":[{"name":"t1"}]}"#).unwrap();
+        assert_eq!(
+            cells[1].cost_usd, None,
+            "an unknown cost stays unknown instead of looking free"
+        );
+        let spec =
+            parse_spec(r#"{"workflow":"w","repetitions":2,"tasks":[{"name":"t1"}]}"#).unwrap();
         let json = report_json(&spec, &cells);
         assert_eq!(json["runs"], 4);
         assert_eq!(json["results"][0]["passAtK"]["pass@2"], 1.0);
-        assert!(report_text(&cells).contains("a | t1 | 1/2 | @1=0.50 @2=1.00"), "{}", report_text(&cells));
+        assert!(
+            report_text(&cells).contains("a | t1 | 1/2 | @1=0.50 @2=1.00"),
+            "{}",
+            report_text(&cells)
+        );
     }
 
     #[test]
     fn a_bad_spec_says_what_is_wrong() {
-        assert!(parse_spec(r#"{"workflow":"w","tasks":[]}"#).unwrap_err().contains("no tasks"));
-        assert!(parse_spec(r#"{"workflow":"w","repetitions":0,"tasks":[{"name":"a"}]}"#).unwrap_err().contains("repetitions"));
-        assert!(parse_spec(r#"{"workflow":"w","tasks":[{"name":"a"},{"name":"a"}]}"#).unwrap_err().contains("unique"));
+        assert!(parse_spec(r#"{"workflow":"w","tasks":[]}"#)
+            .unwrap_err()
+            .contains("no tasks"));
+        assert!(
+            parse_spec(r#"{"workflow":"w","repetitions":0,"tasks":[{"name":"a"}]}"#)
+                .unwrap_err()
+                .contains("repetitions")
+        );
+        assert!(
+            parse_spec(r#"{"workflow":"w","tasks":[{"name":"a"},{"name":"a"}]}"#)
+                .unwrap_err()
+                .contains("unique")
+        );
         assert!(parse_spec("nope").unwrap_err().contains("not valid"));
     }
 
     fn graph_for_eval() -> WorkflowGraph {
         use crate::engine::types::{GraphEdge, GraphNode, GraphNodeData};
-        let node = |id: &str, kind: &str, config: Value| GraphNode { id: id.into(), data: GraphNodeData { kind: kind.into(), title: id.into(), config: serde_json::from_value(config).unwrap() } };
-        let edge = |a: &str, b: &str| GraphEdge { id: format!("{a}-{b}"), source: a.into(), source_handle: Some("exec".into()), target: b.into(), target_handle: Some("exec".into()) };
+        let node = |id: &str, kind: &str, config: Value| GraphNode {
+            id: id.into(),
+            data: GraphNodeData {
+                kind: kind.into(),
+                title: id.into(),
+                config: serde_json::from_value(config).unwrap(),
+            },
+        };
+        let edge = |a: &str, b: &str| GraphEdge {
+            id: format!("{a}-{b}"),
+            source: a.into(),
+            source_handle: Some("exec".into()),
+            target: b.into(),
+            target_handle: Some("exec".into()),
+        };
         WorkflowGraph {
             name: "eval".into(),
             nodes: vec![
@@ -333,43 +461,74 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn runs_are_repeated_in_their_own_copy_of_the_workspace_and_judged_by_their_expectations() {
+    async fn runs_are_repeated_in_their_own_copy_of_the_workspace_and_judged_by_their_expectations()
+    {
         let base = tempfile::tempdir().unwrap();
         std::fs::create_dir(base.path().join("fixture")).unwrap();
         std::fs::write(base.path().join("fixture").join("data.txt"), "seed").unwrap();
-        let spec = parse_spec(r#"{"workflow":"w","workspace":"fixture","repetitions":2,"tasks":[
+        let spec = parse_spec(
+            r#"{"workflow":"w","workspace":"fixture","repetitions":2,"tasks":[
             {"name":"right","expect":{"output":{"contains":"got hello"}}},
-            {"name":"wrong","expect":{"output":{"contains":"got goodbye"}}}]}"#).unwrap();
+            {"name":"wrong","expect":{"output":{"contains":"got goodbye"}}}]}"#,
+        )
+        .unwrap();
         let used = std::sync::Mutex::new(Vec::<String>::new());
         let load = |_: &str| Ok(graph_for_eval());
-        let prepare = |graph: &mut WorkflowGraph, workspace: Option<&str>, prompt: Option<&str>, model: Option<&str>| {
+        let prepare = |graph: &mut WorkflowGraph,
+                       workspace: Option<&str>,
+                       prompt: Option<&str>,
+                       model: Option<&str>| {
             assert!(prompt.is_none() && model.is_none());
             let ws = workspace.expect("a copy of the fixture").to_string();
-            assert_eq!(std::fs::read_to_string(Path::new(&ws).join("data.txt")).unwrap(), "seed");
+            assert_eq!(
+                std::fs::read_to_string(Path::new(&ws).join("data.txt")).unwrap(),
+                "seed"
+            );
             used.lock().unwrap().push(ws.clone());
-            graph.nodes[0].data.config.insert("workspace".into(), json!(ws));
+            graph.nodes[0]
+                .data
+                .config
+                .insert("workspace".into(), json!(ws));
         };
         let seen = std::sync::Mutex::new(0usize);
         let progress = |_: &RunRecord| *seen.lock().unwrap() += 1;
-        let records = run(&spec, base.path(), &load, &prepare, &progress).await.unwrap();
+        let records = run(&spec, base.path(), &load, &prepare, &progress)
+            .await
+            .unwrap();
         assert_eq!(records.len(), 4);
         assert_eq!(*seen.lock().unwrap(), 4);
         let cells = summarise(&records);
-        assert_eq!((cells[0].task.as_str(), cells[0].passes, cells[0].runs), ("right", 2, 2), "{:?}", records);
+        assert_eq!(
+            (cells[0].task.as_str(), cells[0].passes, cells[0].runs),
+            ("right", 2, 2),
+            "{:?}",
+            records
+        );
         assert_eq!((cells[1].task.as_str(), cells[1].passes), ("wrong", 0));
-        assert!(cells[1].failures[0].contains("got goodbye"), "{:?}", cells[1].failures);
+        assert!(
+            cells[1].failures[0].contains("got goodbye"),
+            "{:?}",
+            cells[1].failures
+        );
         let dirs = used.lock().unwrap().clone();
-        assert_eq!(dirs.iter().collect::<std::collections::BTreeSet<_>>().len(), 4, "every run has its own folder");
+        assert_eq!(
+            dirs.iter().collect::<std::collections::BTreeSet<_>>().len(),
+            4,
+            "every run has its own folder"
+        );
         assert!(!base.path().join("fixture").join("extra").exists());
     }
 
     #[tokio::test]
     async fn a_missing_workspace_folder_is_reported_before_anything_runs() {
         let base = tempfile::tempdir().unwrap();
-        let spec = parse_spec(r#"{"workflow":"w","workspace":"nowhere","tasks":[{"name":"a"}]}"#).unwrap();
+        let spec =
+            parse_spec(r#"{"workflow":"w","workspace":"nowhere","tasks":[{"name":"a"}]}"#).unwrap();
         let load = |_: &str| Ok(graph_for_eval());
         let prepare = |_: &mut WorkflowGraph, _: Option<&str>, _: Option<&str>, _: Option<&str>| {};
-        let error = run(&spec, base.path(), &load, &prepare, &|_| {}).await.unwrap_err();
+        let error = run(&spec, base.path(), &load, &prepare, &|_| {})
+            .await
+            .unwrap_err();
         assert!(error.contains("does not exist"), "{error}");
     }
 }

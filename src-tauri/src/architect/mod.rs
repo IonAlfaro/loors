@@ -269,7 +269,10 @@ pub struct ArchitectTurnGuard<'a> {
 impl Drop for ArchitectTurnGuard<'_> {
     fn drop(&mut self) {
         if let Ok(mut guard) = self.state.cancel.lock() {
-            if guard.as_ref().is_some_and(|flag| Arc::ptr_eq(flag, &self.cancel)) {
+            if guard
+                .as_ref()
+                .is_some_and(|flag| Arc::ptr_eq(flag, &self.cancel))
+            {
                 *guard = None;
             }
         }
@@ -278,7 +281,10 @@ impl Drop for ArchitectTurnGuard<'_> {
 
 impl ArchitectState {
     pub fn start_guard(&self) -> ArchitectTurnGuard<'_> {
-        ArchitectTurnGuard { state: self, cancel: self.start_turn() }
+        ArchitectTurnGuard {
+            state: self,
+            cancel: self.start_turn(),
+        }
     }
 
     pub fn start_turn(&self) -> Arc<AtomicBool> {
@@ -633,7 +639,10 @@ fn extract_fenced_blocks(reply: &str) -> Vec<&str> {
     blocks
 }
 
-fn validate_architect_workflow_json(reply: &str, current_graph_json: &str) -> Option<(bool, String)> {
+fn validate_architect_workflow_json(
+    reply: &str,
+    current_graph_json: &str,
+) -> Option<(bool, String)> {
     for raw in extract_fenced_blocks(reply) {
         let trimmed = raw.trim();
         if !trimmed.starts_with('{') {
@@ -740,7 +749,8 @@ fn validate_architect_workflow_json(reply: &str, current_graph_json: &str) -> Op
                     .and_then(|k| k.as_str())
                     .unwrap_or("");
                 if id.is_empty() || kind.is_empty() {
-                    problems.push("Un nodo en 'addNodes' carece de 'id' o 'data.kind'.".to_string());
+                    problems
+                        .push("Un nodo en 'addNodes' carece de 'id' o 'data.kind'.".to_string());
                     continue;
                 }
                 if kind == "agent" || kind == "llm_judge" {
@@ -832,7 +842,12 @@ fn validate_architect_workflow_json(reply: &str, current_graph_json: &str) -> Op
     None
 }
 
-async fn execute_architect_tool(workspace: &str, skill_info: &ArchitectSkillInfo, name: &str, args: &Value) -> String {
+async fn execute_architect_tool(
+    workspace: &str,
+    skill_info: &ArchitectSkillInfo,
+    name: &str,
+    args: &Value,
+) -> String {
     match name {
         "list_files" | "find_files" | "grep_search" | "read_file" => {
             // Allow inspecting an external project folder mentioned by the user (read-only)
@@ -871,16 +886,17 @@ async fn execute_architect_tool(workspace: &str, skill_info: &ArchitectSkillInfo
             tools::execute_tool(workspace, name, args).await
         }
         "list_loors_capabilities" => {
-            let filter = args
-                .get("filter")
-                .and_then(|v| v.as_str())
-                .unwrap_or("all");
+            let filter = args.get("filter").and_then(|v| v.as_str()).unwrap_or("all");
             let mut sections = Vec::new();
 
             if filter == "all" || filter == "tools" {
-                let all_names: Vec<String> = ALL_AGENT_TOOLS.iter().map(|s| s.to_string()).collect();
+                let all_names: Vec<String> =
+                    ALL_AGENT_TOOLS.iter().map(|s| s.to_string()).collect();
                 let defs = tools::tool_definitions(&all_names);
-                let mut lines = vec![format!("=== {} HERRAMIENTAS NATIVAS DE AGENTE ===", defs.len())];
+                let mut lines = vec![format!(
+                    "=== {} HERRAMIENTAS NATIVAS DE AGENTE ===",
+                    defs.len()
+                )];
                 for d in defs {
                     if let Some(f) = d.get("function") {
                         let tname = f.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -985,10 +1001,7 @@ where
             let mut img_paths = Vec::new();
             for att in &m.attachments {
                 let p = Path::new(att);
-                let fname = p
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(att);
+                let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or(att);
                 if p.is_dir() {
                     let mut entries = Vec::new();
                     if let Ok(rd) = fs::read_dir(p) {
@@ -1009,7 +1022,9 @@ where
                 } else if is_image_file(att) {
                     if has_mmproj {
                         img_paths.push(att.clone());
-                        txt.push_str(&format!("\n\n[Imagen adjunta para visión: `{fname}` ({att})]"));
+                        txt.push_str(&format!(
+                            "\n\n[Imagen adjunta para visión: `{fname}` ({att})]"
+                        ));
                     } else {
                         txt.push_str(&format!(
                             "\n\n[Imagen adjunta: `{fname}` ({att}). Nota: no hay proyector multimodal mmproj configurado en el modelo actual.]"
@@ -1065,7 +1080,10 @@ where
     }
 
     let mut log_file = open_architect_log();
-    append_architect_log(&mut log_file, &format!("[ARCHITECT START] workspace={workspace}"));
+    append_architect_log(
+        &mut log_file,
+        &format!("[ARCHITECT START] workspace={workspace}"),
+    );
 
     let tool_defs = architect_tool_definitions();
     let max_tool_steps = 10usize;
@@ -1145,7 +1163,9 @@ where
                     );
                     on_event(ArchitectStreamEvent::Token {
                         is_thinking: true,
-                        token: format!("\nValidando JSON del arnés: corrigiendo {validation_err}...\n"),
+                        token: format!(
+                            "\nValidando JSON del arnés: corrigiendo {validation_err}...\n"
+                        ),
                     });
                     chat_msgs.push(ChatMessage {
                         role: "assistant".into(),
@@ -1216,11 +1236,12 @@ where
                 let end = result.floor_char_boundary(8000);
                 result = format!("{}\n... [truncado]", &result[..end]);
             }
-            let status = if result.starts_with("Error:") || result.starts_with("Herramienta no permitida") {
-                "error"
-            } else {
-                "success"
-            };
+            let status =
+                if result.starts_with("Error:") || result.starts_with("Herramienta no permitida") {
+                    "error"
+                } else {
+                    "success"
+                };
             let out_preview: String = result.chars().take(1200).collect();
             append_architect_log(
                 &mut log_file,

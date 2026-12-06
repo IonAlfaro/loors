@@ -37,7 +37,9 @@ impl ResumePolicy {
             "off" | "0" | "false" | "no" => Ok(Self::Off),
             "" | "safe" => Ok(Self::Safe),
             "all" | "always" => Ok(Self::All),
-            other => Err(format!("Invalid LOORS_RESUME_RUNS '{other}' (use off, safe or all).")),
+            other => Err(format!(
+                "Invalid LOORS_RESUME_RUNS '{other}' (use off, safe or all)."
+            )),
         }
     }
 
@@ -61,7 +63,13 @@ pub enum RepeatSafety {
 }
 
 fn cfg_str(node: &GraphNode, key: &str, default: &str) -> String {
-    node.data.config.get(key).and_then(Value::as_str).unwrap_or(default).trim().to_string()
+    node.data
+        .config
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or(default)
+        .trim()
+        .to_string()
 }
 
 /// Whether running `node` a second time is free of external side effects.
@@ -73,25 +81,39 @@ pub fn repeat_safety(node: &GraphNode) -> RepeatSafety {
         return if forced {
             RepeatSafety::Repeatable
         } else {
-            RepeatSafety::Unsafe(format!("node '{}' is marked resumeSafe=false", node.data.title))
+            RepeatSafety::Unsafe(format!(
+                "node '{}' is marked resumeSafe=false",
+                node.data.title
+            ))
         };
     }
     let kind = node.data.kind.as_str();
     let Some(spec) = super::workflow_contract::node(kind) else {
-        return RepeatSafety::Unsafe(format!("unknown node kind '{kind}' (node '{}')", node.data.title));
+        return RepeatSafety::Unsafe(format!(
+            "unknown node kind '{kind}' (node '{}')",
+            node.data.title
+        ));
     };
-    let unsafe_because = |why: &str| RepeatSafety::Unsafe(format!("{why} (node '{}')", node.data.title));
+    let unsafe_because =
+        |why: &str| RepeatSafety::Unsafe(format!("{why} (node '{}')", node.data.title));
     match spec.get("resumePolicy").and_then(Value::as_str) {
         Some("repeatable") => return RepeatSafety::Repeatable,
         Some("unsafe") => {
-            let reason = spec.get("resumeReason").and_then(Value::as_str).unwrap_or("this node may have side effects");
+            let reason = spec
+                .get("resumeReason")
+                .and_then(Value::as_str)
+                .unwrap_or("this node may have side effects");
             return unsafe_because(reason);
         }
         Some("conditional") => {}
-        _ => return unsafe_because("the workflow contract has no valid resume policy for this node"),
+        _ => {
+            return unsafe_because("the workflow contract has no valid resume policy for this node")
+        }
     }
     match kind {
-        "read_document" if super::document_nodes::renders_pages(node) => unsafe_because("rendering pages writes files"),
+        "read_document" if super::document_nodes::renders_pages(node) => {
+            unsafe_because("rendering pages writes files")
+        }
         "read_document" => RepeatSafety::Repeatable,
         "memory_file" => match cfg_str(node, "mode", "read").as_str() {
             "append" => unsafe_because("appending to a file twice duplicates the text"),
@@ -114,7 +136,9 @@ pub fn repeat_safety(node: &GraphNode) -> RepeatSafety {
         "shell" => unsafe_because("a shell command may have side effects"),
         // Entries with a key are updated in place; one without a key is a new entry every time.
         "research_state" => {
-            if cfg_str(node, "op", "record") == "record" && cfg_str(node, "key", "").trim().is_empty() {
+            if cfg_str(node, "op", "record") == "record"
+                && cfg_str(node, "key", "").trim().is_empty()
+            {
                 unsafe_because("an entry without a key would be written twice")
             } else {
                 RepeatSafety::Repeatable
@@ -155,23 +179,30 @@ pub fn plan(store: &RunStore, run_id: &str, policy: ResumePolicy) -> Result<Resu
     let Some(next) = checkpoint.next_node.clone() else {
         return Err("The checkpoint has no node left to run.".into());
     };
-    let (stored_hash, graph_json) = store.run_graph(run_id)?.ok_or_else(|| "The graph the run started with was not stored.".to_string())?;
-    let graph: WorkflowGraph = serde_json::from_str(&graph_json).map_err(|e| format!("The stored graph is unreadable: {e}"))?;
+    let (stored_hash, graph_json) = store
+        .run_graph(run_id)?
+        .ok_or_else(|| "The graph the run started with was not stored.".to_string())?;
+    let graph: WorkflowGraph = serde_json::from_str(&graph_json)
+        .map_err(|e| format!("The stored graph is unreadable: {e}"))?;
     let actual = hex::encode(graph_fingerprint(&graph)?);
     if actual != stored_hash || actual != checkpoint.graph_hash {
-        return Err("The stored graph does not match the checkpoint (the data is inconsistent).".into());
+        return Err(
+            "The stored graph does not match the checkpoint (the data is inconsistent).".into(),
+        );
     }
-    let node = graph
-        .nodes
-        .iter()
-        .find(|n| n.id == next)
-        .ok_or_else(|| format!("The checkpoint points at node '{next}', which is not in the graph."))?;
+    let node = graph.nodes.iter().find(|n| n.id == next).ok_or_else(|| {
+        format!("The checkpoint points at node '{next}', which is not in the graph.")
+    })?;
     if policy == ResumePolicy::Safe {
         if let RepeatSafety::Unsafe(why) = repeat_safety(node) {
             return Err(format!("Needs a person to decide: continuing would repeat a node that is not safe to repeat — {why}."));
         }
     }
-    Ok(ResumePlan { run_id: run_id.to_string(), graph, checkpoint })
+    Ok(ResumePlan {
+        run_id: run_id.to_string(),
+        graph,
+        checkpoint,
+    })
 }
 
 /// What happened to one interrupted run.
@@ -196,7 +227,10 @@ pub fn resume_run(
     sink: &ResumeSink,
     manual: bool,
 ) -> ResumeReport {
-    let skipped = |reason: String| ResumeReport::Skipped { run_id: run_id.to_string(), reason };
+    let skipped = |reason: String| ResumeReport::Skipped {
+        run_id: run_id.to_string(),
+        reason,
+    };
     let plan = match plan(store, run_id, policy) {
         Ok(plan) => plan,
         Err(reason) => {
@@ -221,7 +255,9 @@ pub fn resume_run(
         move |ev| sink(&tab_for_events, ev),
     );
     match started {
-        Ok(_) => ResumeReport::Started { run_id: run_id.to_string() },
+        Ok(_) => ResumeReport::Started {
+            run_id: run_id.to_string(),
+        },
         Err(err) => {
             // The run was claimed but could not start: close it instead of leaving it `running`.
             crate::runstore::record_event(&EngineEvent::RunFinished {
@@ -256,7 +292,17 @@ pub fn resume_interrupted(
         };
         candidates
             .into_iter()
-            .map(|row| resume_run(store, engine, backend.clone(), &row.run_id, policy, sink, false))
+            .map(|row| {
+                resume_run(
+                    store,
+                    engine,
+                    backend.clone(),
+                    &row.run_id,
+                    policy,
+                    sink,
+                    false,
+                )
+            })
             .collect()
     })
     .unwrap_or_default()
@@ -277,7 +323,12 @@ mod tests {
             data: GraphNodeData {
                 kind: kind.into(),
                 title: "Node".into(),
-                config: config.as_object().cloned().unwrap_or_default().into_iter().collect(),
+                config: config
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect(),
             },
         }
     }
@@ -292,28 +343,70 @@ mod tests {
         assert_eq!(ResumePolicy::parse("SAFE").unwrap(), ResumePolicy::Safe);
         assert_eq!(ResumePolicy::parse("all").unwrap(), ResumePolicy::All);
         assert_eq!(ResumePolicy::parse("off").unwrap(), ResumePolicy::Off);
-        assert!(ResumePolicy::parse("sometimes").unwrap_err().contains("LOORS_RESUME_RUNS"));
+        assert!(ResumePolicy::parse("sometimes")
+            .unwrap_err()
+            .contains("LOORS_RESUME_RUNS"));
     }
 
     #[test]
     fn reads_and_model_calls_are_safe_to_repeat_and_effects_are_not() {
-        for kind in ["task_input", "condition", "llm_judge", "output", "for_each", "knowledge_rag", "human_gate", "read_document"] {
+        for kind in [
+            "task_input",
+            "condition",
+            "llm_judge",
+            "output",
+            "for_each",
+            "knowledge_rag",
+            "human_gate",
+            "read_document",
+        ] {
             assert!(is_safe(kind, json!({})), "{kind}");
         }
-        for kind in ["agent", "email", "notify", "shell", "subgraph", "swarm", "parallel_fanout", "custom", "create_excel", "create_csv", "create_word", "create_pdf", "something_new"] {
+        for kind in [
+            "agent",
+            "email",
+            "notify",
+            "shell",
+            "subgraph",
+            "swarm",
+            "parallel_fanout",
+            "custom",
+            "create_excel",
+            "create_csv",
+            "create_word",
+            "create_pdf",
+            "something_new",
+        ] {
             assert!(!is_safe(kind, json!({})), "{kind}");
         }
     }
 
     #[test]
     fn every_workflow_node_declares_a_resume_policy() {
-        let contract: Value = serde_json::from_str(include_str!("../../../src/types/workflow-contract.json")).unwrap();
+        let contract: Value =
+            serde_json::from_str(include_str!("../../../src/types/workflow-contract.json"))
+                .unwrap();
         let nodes = contract["nodes"].as_object().unwrap();
         for (kind, spec) in nodes {
             let policy = spec["resumePolicy"].as_str().unwrap_or("");
-            assert!(matches!(policy, "repeatable" | "unsafe" | "conditional"), "{kind} has no valid resume policy");
+            assert!(
+                matches!(policy, "repeatable" | "unsafe" | "conditional"),
+                "{kind} has no valid resume policy"
+            );
             if policy == "conditional" {
-                assert!(matches!(kind.as_str(), "read_document" | "memory_file" | "git_checkpoint" | "http_request" | "database" | "research_state" | "verifier"), "{kind} needs conditional policy implementation");
+                assert!(
+                    matches!(
+                        kind.as_str(),
+                        "read_document"
+                            | "memory_file"
+                            | "git_checkpoint"
+                            | "http_request"
+                            | "database"
+                            | "research_state"
+                            | "verifier"
+                    ),
+                    "{kind} needs conditional policy implementation"
+                );
             }
         }
     }
@@ -330,7 +423,10 @@ mod tests {
         assert!(is_safe("memory_file", json!({"mode": "write"})));
         assert!(!is_safe("memory_file", json!({"mode": "append"})));
         assert!(is_safe("git_checkpoint", json!({"mode": "diff"})));
-        assert!(!is_safe("git_checkpoint", json!({"mode": "delivery_publish"})));
+        assert!(!is_safe(
+            "git_checkpoint",
+            json!({"mode": "delivery_publish"})
+        ));
     }
 
     #[test]
@@ -358,15 +454,26 @@ mod tests {
     }
 
     /// Stores a run as it would be left by a crash: running, with a checkpoint at `next`.
-    fn store_interrupted(store: &RunStore, run_id: &str, graph: &WorkflowGraph, hash_override: Option<&str>) {
+    fn store_interrupted(
+        store: &RunStore,
+        run_id: &str,
+        graph: &WorkflowGraph,
+        hash_override: Option<&str>,
+    ) {
         let hash = hex::encode(graph_fingerprint(graph).unwrap());
-        store.record(&EngineEvent::RunStarted { run_id: run_id.into(), workflow_name: graph.name.clone() });
+        store.record(&EngineEvent::RunStarted {
+            run_id: run_id.into(),
+            workflow_name: graph.name.clone(),
+        });
         store.record_graph(run_id, &hash, serde_json::to_string(graph).unwrap());
         let ctx = super::super::types::ExecutionContext {
             iteration: 1,
             initial_prompt: "batch".into(),
             current_prompt: "batch".into(),
-            workspace: graph.nodes[0].data.config["workspace"].as_str().unwrap().into(),
+            workspace: graph.nodes[0].data.config["workspace"]
+                .as_str()
+                .unwrap()
+                .into(),
             ..Default::default()
         };
         let checkpoint = RunCheckpoint {
@@ -382,7 +489,11 @@ mod tests {
         store.record_checkpoint(run_id, 1, Some("next"), checkpoint.to_json().unwrap());
         store.flush();
         let conn = rusqlite::Connection::open(store.path_for_tests()).unwrap();
-        conn.execute("UPDATE runs SET status = 'interrupted' WHERE run_id = ?1", rusqlite::params![run_id]).unwrap();
+        conn.execute(
+            "UPDATE runs SET status = 'interrupted' WHERE run_id = ?1",
+            rusqlite::params![run_id],
+        )
+        .unwrap();
     }
 
     #[test]
@@ -395,8 +506,12 @@ mod tests {
         assert_eq!(plan_ok.checkpoint.next_node.as_deref(), Some("next"));
 
         store_interrupted(&store, "tampered", &g, Some(&"0".repeat(64)));
-        assert!(plan(&store, "tampered", ResumePolicy::Safe).unwrap_err().contains("does not match"));
-        assert!(plan(&store, "missing", ResumePolicy::Safe).unwrap_err().contains("no checkpoint"));
+        assert!(plan(&store, "tampered", ResumePolicy::Safe)
+            .unwrap_err()
+            .contains("does not match"));
+        assert!(plan(&store, "missing", ResumePolicy::Safe)
+            .unwrap_err()
+            .contains("no checkpoint"));
         assert!(plan(&store, "ok", ResumePolicy::Off).is_err());
     }
 
@@ -406,8 +521,12 @@ mod tests {
         let ws = tempfile::tempdir().unwrap();
         let g = graph("notify", ws.path());
         store_interrupted(&store, "mail", &g, None);
-        let refused = plan(&store, "mail", ResumePolicy::Safe).expect_err("unsafe node under `safe`");
-        assert!(refused.contains("Needs a person") && refused.contains("notification"), "{refused}");
+        let refused =
+            plan(&store, "mail", ResumePolicy::Safe).expect_err("unsafe node under `safe`");
+        assert!(
+            refused.contains("Needs a person") && refused.contains("notification"),
+            "{refused}"
+        );
         assert!(plan(&store, "mail", ResumePolicy::All).is_ok());
     }
 
@@ -418,7 +537,15 @@ mod tests {
         store_interrupted(&store, "mail", &graph("notify", ws.path()), None);
         let engine = EngineManager::default();
         let sink: ResumeSink = Arc::new(|_, _| {});
-        let report = resume_run(&store, &engine, RuntimeBackendKind::Cpu, "mail", ResumePolicy::Safe, &sink, false);
+        let report = resume_run(
+            &store,
+            &engine,
+            RuntimeBackendKind::Cpu,
+            "mail",
+            ResumePolicy::Safe,
+            &sink,
+            false,
+        );
         assert!(matches!(report, ResumeReport::Skipped { .. }), "{report:?}");
         let run = store.get_run("mail").unwrap().unwrap();
         assert_eq!(run.status, "interrupted");
@@ -433,7 +560,10 @@ mod tests {
         store_interrupted(&store, "claimed", &graph("output", ws.path()), None);
         assert_eq!(store.resumable_runs().unwrap().len(), 1);
         assert!(store.claim_for_resume("claimed", false).unwrap());
-        assert!(!store.claim_for_resume("claimed", false).unwrap(), "already running");
+        assert!(
+            !store.claim_for_resume("claimed", false).unwrap(),
+            "already running"
+        );
         assert!(store.resumable_runs().unwrap().is_empty());
 
         // After repeated interruptions the run stops being offered for automatic resuming.
@@ -461,8 +591,15 @@ mod tests {
             Arc::new(move |tab, ev| {
                 if let EngineEvent::HumanGateWaiting { request_id, .. } = &ev {
                     // The person answers once the resumed run asks again.
-                    let decision = HumanDecision { request_id: request_id.clone(), approved: true, ..Default::default() };
-                    approved.store(engine.resolve_human_gate_for(Some(tab), decision).is_ok(), Ordering::SeqCst);
+                    let decision = HumanDecision {
+                        request_id: request_id.clone(),
+                        approved: true,
+                        ..Default::default()
+                    };
+                    approved.store(
+                        engine.resolve_human_gate_for(Some(tab), decision).is_ok(),
+                        Ordering::SeqCst,
+                    );
                 }
                 events.lock().unwrap().push(ev);
             })
@@ -472,7 +609,12 @@ mod tests {
             resume_interrupted(&engine, RuntimeBackendKind::Cpu, ResumePolicy::Safe, &sink)
         })
         .await;
-        assert_eq!(reports, [ResumeReport::Started { run_id: "run-resume".into() }]);
+        assert_eq!(
+            reports,
+            [ResumeReport::Started {
+                run_id: "run-resume".into()
+            }]
+        );
 
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
@@ -480,23 +622,53 @@ mod tests {
             if store.get_run("run-resume").unwrap().unwrap().status == "completed" {
                 break;
             }
-            assert!(Instant::now() < deadline, "the resumed run did not finish: {:?}", store.get_run("run-resume"));
+            assert!(
+                Instant::now() < deadline,
+                "the resumed run did not finish: {:?}",
+                store.get_run("run-resume")
+            );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
 
-        assert!(approved.load(Ordering::SeqCst), "the gate was asked again and answered");
-        let events = events.lock().unwrap();
-        assert!(matches!(events.first(), Some(EngineEvent::RunResumed { from_node: Some(n), step: 1, .. }) if n == "next"), "{:?}", events.first());
-        assert!(!events.iter().any(|e| matches!(e, EngineEvent::RunStarted { .. })), "a resumed run does not start over");
         assert!(
-            !events.iter().any(|e| matches!(e, EngineEvent::NodeStatus { node_id, .. } if node_id == "input")),
+            approved.load(Ordering::SeqCst),
+            "the gate was asked again and answered"
+        );
+        let events = events.lock().unwrap();
+        assert!(
+            matches!(events.first(), Some(EngineEvent::RunResumed { from_node: Some(n), step: 1, .. }) if n == "next"),
+            "{:?}",
+            events.first()
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, EngineEvent::RunStarted { .. })),
+            "a resumed run does not start over"
+        );
+        assert!(
+            !events.iter().any(
+                |e| matches!(e, EngineEvent::NodeStatus { node_id, .. } if node_id == "input")
+            ),
             "the node that had already finished is not run again"
         );
         let run = store.get_run("run-resume").unwrap().unwrap();
         assert_eq!(run.resume_attempts, 1);
-        assert!(store.latest_checkpoint("run-resume").unwrap().is_none(), "completed runs drop their checkpoint");
-        let kinds: Vec<String> = store.run_events("run-resume", 0, 100).unwrap().iter().map(|e| e["kind"].as_str().unwrap().to_string()).collect();
-        assert!(kinds.contains(&"run_started".to_string()) && kinds.contains(&"run_resumed".to_string()), "{kinds:?}");
+        assert!(
+            store.latest_checkpoint("run-resume").unwrap().is_none(),
+            "completed runs drop their checkpoint"
+        );
+        let kinds: Vec<String> = store
+            .run_events("run-resume", 0, 100)
+            .unwrap()
+            .iter()
+            .map(|e| e["kind"].as_str().unwrap().to_string())
+            .collect();
+        assert!(
+            kinds.contains(&"run_started".to_string())
+                && kinds.contains(&"run_resumed".to_string()),
+            "{kinds:?}"
+        );
     }
 
     fn new_gate(run_id: &str, request_id: &str) -> crate::runstore::NewGate {
@@ -524,7 +696,11 @@ mod tests {
             if store.get_run(run_id).unwrap().unwrap().status == status {
                 return;
             }
-            assert!(Instant::now() < deadline, "the run did not reach {status}: {:?}", store.get_run(run_id));
+            assert!(
+                Instant::now() < deadline,
+                "the run did not reach {status}: {:?}",
+                store.get_run(run_id)
+            );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
@@ -535,7 +711,9 @@ mod tests {
         let ws = tempfile::tempdir().unwrap();
         store_interrupted(&store, "run-decided", &graph("human_gate", ws.path()), None);
         store.open_gate(&new_gate("run-decided", "req-1")).unwrap();
-        assert!(store.decide_gate("req-1", true, Some("looks fine"), Some("api"), Some("ana")).unwrap());
+        assert!(store
+            .decide_gate("req-1", true, Some("looks fine"), Some("api"), Some("ana"))
+            .unwrap());
 
         let engine = EngineManager::default();
         let events: Arc<Mutex<Vec<EngineEvent>>> = Arc::default();
@@ -547,15 +725,31 @@ mod tests {
             resume_interrupted(&engine, RuntimeBackendKind::Cpu, ResumePolicy::Safe, &sink)
         })
         .await;
-        assert_eq!(reports, [ResumeReport::Started { run_id: "run-decided".into() }]);
+        assert_eq!(
+            reports,
+            [ResumeReport::Started {
+                run_id: "run-decided".into()
+            }]
+        );
         wait_for_status(&store, "run-decided", "completed").await;
 
         assert!(
-            !events.lock().unwrap().iter().any(|e| matches!(e, EngineEvent::HumanGateWaiting { .. })),
+            !events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, EngineEvent::HumanGateWaiting { .. })),
             "an answered gate must not ask again"
         );
         let gate = store.get_gate("req-1").unwrap().unwrap();
-        assert_eq!((gate.status.as_str(), gate.outcome.as_deref(), gate.decided_by.as_deref()), ("closed", Some("approved"), Some("ana")));
+        assert_eq!(
+            (
+                gate.status.as_str(),
+                gate.outcome.as_deref(),
+                gate.decided_by.as_deref()
+            ),
+            ("closed", Some("approved"), Some("ana"))
+        );
     }
 
     #[tokio::test]
@@ -563,7 +757,9 @@ mod tests {
         let (_db, store) = store();
         let ws = tempfile::tempdir().unwrap();
         store_interrupted(&store, "run-pending", &graph("human_gate", ws.path()), None);
-        let before = store.open_gate(&new_gate("run-pending", "req-old")).unwrap();
+        let before = store
+            .open_gate(&new_gate("run-pending", "req-old"))
+            .unwrap();
 
         let engine = EngineManager::default();
         let asked: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -572,7 +768,12 @@ mod tests {
             Arc::new(move |tab, ev| {
                 if let EngineEvent::HumanGateWaiting { request_id, .. } = &ev {
                     asked.lock().unwrap().push(request_id.clone());
-                    let decision = HumanDecision { request_id: request_id.clone(), approved: false, feedback: Some("no".into()), ..Default::default() };
+                    let decision = HumanDecision {
+                        request_id: request_id.clone(),
+                        approved: false,
+                        feedback: Some("no".into()),
+                        ..Default::default()
+                    };
                     let _ = engine.resolve_human_gate_for(Some(tab), decision);
                 }
             })
@@ -583,10 +784,24 @@ mod tests {
         .await;
         wait_for_status(&store, "run-pending", "completed").await;
 
-        assert_eq!(*asked.lock().unwrap(), ["req-old"], "the earlier notification's code must stay valid");
+        assert_eq!(
+            *asked.lock().unwrap(),
+            ["req-old"],
+            "the earlier notification's code must stay valid"
+        );
         let after = store.get_gate("req-old").unwrap().unwrap();
-        assert_eq!(after.deadline_ms, before.deadline_ms, "the deadline is absolute, a restart does not extend it");
-        assert_eq!((after.status.as_str(), after.outcome.as_deref(), after.approved), ("closed", Some("rejected"), Some(false)));
+        assert_eq!(
+            after.deadline_ms, before.deadline_ms,
+            "the deadline is absolute, a restart does not extend it"
+        );
+        assert_eq!(
+            (
+                after.status.as_str(),
+                after.outcome.as_deref(),
+                after.approved
+            ),
+            ("closed", Some("rejected"), Some(false))
+        );
     }
 
     #[tokio::test]
@@ -594,29 +809,73 @@ mod tests {
         let (_db, store) = store();
         let ws = tempfile::tempdir().unwrap();
         store_interrupted(&store, "run-failed", &graph("human_gate", ws.path()), None);
-        rusqlite::Connection::open(store.path_for_tests()).unwrap().execute("UPDATE runs SET status = 'failed', summary = 'boom' WHERE run_id = 'run-failed'", []).unwrap();
-        assert!(store.resumable_runs().unwrap().is_empty(), "failed runs are never resumed on their own");
+        rusqlite::Connection::open(store.path_for_tests())
+            .unwrap()
+            .execute(
+                "UPDATE runs SET status = 'failed', summary = 'boom' WHERE run_id = 'run-failed'",
+                [],
+            )
+            .unwrap();
+        assert!(
+            store.resumable_runs().unwrap().is_empty(),
+            "failed runs are never resumed on their own"
+        );
 
         let engine = EngineManager::default();
         let sink: ResumeSink = {
             let engine = engine.clone();
             Arc::new(move |tab, ev| {
                 if let EngineEvent::HumanGateWaiting { request_id, .. } = &ev {
-                    let decision = HumanDecision { request_id: request_id.clone(), approved: true, ..Default::default() };
+                    let decision = HumanDecision {
+                        request_id: request_id.clone(),
+                        approved: true,
+                        ..Default::default()
+                    };
                     let _ = engine.resolve_human_gate_for(Some(tab), decision);
                 }
             })
         };
         let (automatic, manual) = crate::runstore::with_store(store.clone(), async {
-            let automatic = resume_run(&store, &engine, RuntimeBackendKind::Cpu, "run-failed", ResumePolicy::Safe, &sink, false);
-            let manual = resume_run(&store, &engine, RuntimeBackendKind::Cpu, "run-failed", ResumePolicy::Safe, &sink, true);
+            let automatic = resume_run(
+                &store,
+                &engine,
+                RuntimeBackendKind::Cpu,
+                "run-failed",
+                ResumePolicy::Safe,
+                &sink,
+                false,
+            );
+            let manual = resume_run(
+                &store,
+                &engine,
+                RuntimeBackendKind::Cpu,
+                "run-failed",
+                ResumePolicy::Safe,
+                &sink,
+                true,
+            );
             (automatic, manual)
         })
         .await;
-        assert!(matches!(automatic, ResumeReport::Skipped { .. }), "{automatic:?}");
-        assert_eq!(manual, ResumeReport::Started { run_id: "run-failed".into() });
+        assert!(
+            matches!(automatic, ResumeReport::Skipped { .. }),
+            "{automatic:?}"
+        );
+        assert_eq!(
+            manual,
+            ResumeReport::Started {
+                run_id: "run-failed".into()
+            }
+        );
         wait_for_status(&store, "run-failed", "completed").await;
-        assert_eq!(store.get_run("run-failed").unwrap().unwrap().resume_attempts, 1);
+        assert_eq!(
+            store
+                .get_run("run-failed")
+                .unwrap()
+                .unwrap()
+                .resume_attempts,
+            1
+        );
     }
 
     #[tokio::test]
@@ -643,24 +902,53 @@ mod tests {
         let events: Arc<Mutex<Vec<EngineEvent>>> = Arc::default();
         crate::runstore::with_store(store.clone(), async {
             let sink = events.clone();
-            let run_id = engine.start_run_in_tab(Some("t".into()), graph, RuntimeBackendKind::Cpu, None, move |ev| sink.lock().unwrap().push(ev)).unwrap();
+            let run_id = engine
+                .start_run_in_tab(
+                    Some("t".into()),
+                    graph,
+                    RuntimeBackendKind::Cpu,
+                    None,
+                    move |ev| sink.lock().unwrap().push(ev),
+                )
+                .unwrap();
             crate::runstore::run_started_by(&run_id, "ana");
             let deadline = Instant::now() + Duration::from_secs(15);
             let (request_id, schema, initial, four_eyes) = loop {
                 let found = events.lock().unwrap().iter().find_map(|e| match e {
-                    EngineEvent::HumanGateWaiting { request_id, form_schema, form_initial, four_eyes, .. } => Some((request_id.clone(), form_schema.clone(), form_initial.clone(), *four_eyes)),
+                    EngineEvent::HumanGateWaiting {
+                        request_id,
+                        form_schema,
+                        form_initial,
+                        four_eyes,
+                        ..
+                    } => Some((
+                        request_id.clone(),
+                        form_schema.clone(),
+                        form_initial.clone(),
+                        *four_eyes,
+                    )),
                     _ => None,
                 });
-                if let Some(found) = found { break found; }
+                if let Some(found) = found {
+                    break found;
+                }
                 assert!(Instant::now() < deadline, "the gate never opened");
                 tokio::time::sleep(Duration::from_millis(25)).await;
             };
             assert!(schema.is_some() && four_eyes);
             assert_eq!(initial, Some(json!({"total": 100, "note": ""})));
             let decide = |who: &str, approved: bool, data: Option<Value>| {
-                engine.resolve_human_gate_for(Some("t"), HumanDecision {
-                    request_id: request_id.clone(), approved, decided_by: Some(who.into()), channel: Some("api".into()), data, ..Default::default()
-                })
+                engine.resolve_human_gate_for(
+                    Some("t"),
+                    HumanDecision {
+                        request_id: request_id.clone(),
+                        approved,
+                        decided_by: Some(who.into()),
+                        channel: Some("api".into()),
+                        data,
+                        ..Default::default()
+                    },
+                )
             };
             let err = decide("ana", true, Some(json!({"total": 120}))).unwrap_err();
             assert!(err.contains("Four-eyes"), "{err}");
@@ -672,16 +960,36 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(15);
             loop {
                 store.flush();
-                if store.get_run(&run_id).unwrap().unwrap().status == "completed" { break; }
+                if store.get_run(&run_id).unwrap().unwrap().status == "completed" {
+                    break;
+                }
                 assert!(Instant::now() < deadline, "the run did not finish");
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
-            let summary = events.lock().unwrap().iter().find_map(|e| match e { EngineEvent::RunFinished { summary, .. } => Some(summary.clone()), _ => None }).unwrap();
-            assert!(summary.contains(r#"data={"note":"checked","total":120}"#), "{summary}");
-            assert!(summary.contains(r#""total":{"from":100,"to":120}"#) && summary.contains(r#""note":{"from":"","to":"checked"}"#), "{summary}");
+            let summary = events
+                .lock()
+                .unwrap()
+                .iter()
+                .find_map(|e| match e {
+                    EngineEvent::RunFinished { summary, .. } => Some(summary.clone()),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(
+                summary.contains(r#"data={"note":"checked","total":120}"#),
+                "{summary}"
+            );
+            assert!(
+                summary.contains(r#""total":{"from":100,"to":120}"#)
+                    && summary.contains(r#""note":{"from":"","to":"checked"}"#),
+                "{summary}"
+            );
             assert!(summary.contains(" by=bo"), "{summary}");
             let stored = store.get_gate(&request_id).unwrap().unwrap();
-            assert_eq!(stored.form_data, Some(json!({"total": 120, "note": "checked"})));
+            assert_eq!(
+                stored.form_data,
+                Some(json!({"total": 120, "note": "checked"}))
+            );
             assert_eq!(stored.decided_by.as_deref(), Some("bo"));
             // A rejection needs no form.
         })
@@ -711,26 +1019,72 @@ mod tests {
         let events: Arc<Mutex<Vec<EngineEvent>>> = Arc::default();
         crate::runstore::with_store(store.clone(), async {
             let sink = events.clone();
-            let run_id = engine.start_run_in_tab(Some("t".into()), graph, RuntimeBackendKind::Cpu, None, move |ev| sink.lock().unwrap().push(ev)).unwrap();
-            let stages = || events.lock().unwrap().iter().filter_map(|e| match e { EngineEvent::HumanGateSla { stage, .. } => Some(stage.clone()), _ => None }).collect::<Vec<_>>();
+            let run_id = engine
+                .start_run_in_tab(
+                    Some("t".into()),
+                    graph,
+                    RuntimeBackendKind::Cpu,
+                    None,
+                    move |ev| sink.lock().unwrap().push(ev),
+                )
+                .unwrap();
+            let stages = || {
+                events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|e| match e {
+                        EngineEvent::HumanGateSla { stage, .. } => Some(stage.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
             let deadline = Instant::now() + Duration::from_secs(20);
             while stages().len() < 2 {
-                assert!(Instant::now() < deadline, "the SLA notices did not arrive: {:?}", stages());
+                assert!(
+                    Instant::now() < deadline,
+                    "the SLA notices did not arrive: {:?}",
+                    stages()
+                );
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             tokio::time::sleep(Duration::from_millis(800)).await;
-            assert_eq!(stages(), ["reminder", "escalated"], "each notice once, in order");
-            let request_id = events.lock().unwrap().iter().find_map(|e| match e { EngineEvent::HumanGateWaiting { request_id, .. } => Some(request_id.clone()), _ => None }).unwrap();
+            assert_eq!(
+                stages(),
+                ["reminder", "escalated"],
+                "each notice once, in order"
+            );
+            let request_id = events
+                .lock()
+                .unwrap()
+                .iter()
+                .find_map(|e| match e {
+                    EngineEvent::HumanGateWaiting { request_id, .. } => Some(request_id.clone()),
+                    _ => None,
+                })
+                .unwrap();
             let gate = store.get_gate(&request_id).unwrap().unwrap();
             assert!(gate.reminded_ms.is_some() && gate.escalated_ms.is_some());
             // Already recorded: nobody (for example a restarted process) sends them again.
             assert!(!store.mark_gate_sla(&request_id, "reminder").unwrap());
             assert!(!store.mark_gate_sla(&request_id, "escalated").unwrap());
-            engine.resolve_human_gate_for(Some("t"), HumanDecision { request_id, approved: true, decided_by: Some("bo".into()), ..Default::default() }).unwrap();
+            engine
+                .resolve_human_gate_for(
+                    Some("t"),
+                    HumanDecision {
+                        request_id,
+                        approved: true,
+                        decided_by: Some("bo".into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
             let deadline = Instant::now() + Duration::from_secs(15);
             loop {
                 store.flush();
-                if store.get_run(&run_id).unwrap().unwrap().status == "completed" { break; }
+                if store.get_run(&run_id).unwrap().unwrap().status == "completed" {
+                    break;
+                }
                 assert!(Instant::now() < deadline, "the run did not finish");
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
@@ -741,13 +1095,32 @@ mod tests {
     #[test]
     fn an_escalation_also_counts_as_the_reminder_and_only_pending_gates_take_notices() {
         let (_db, store) = store();
-        store.record(&EngineEvent::RunStarted { run_id: "r".into(), workflow_name: "W".into() });
-        store.open_gate(&crate::runstore::NewGate {
-            request_id: "g".into(), run_id: "r".into(), node_id: "n".into(), node_title: "T".into(), iteration: 0,
-            message: String::new(), preview: String::new(), channels: vec![], timeout_ms: None,
-            form_schema: None, form_initial: None, four_eyes: false, deadline_ms: Some(42),
-        }).unwrap();
-        assert_eq!(store.get_gate("g").unwrap().unwrap().deadline_ms, Some(42), "the caller's deadline wins");
+        store.record(&EngineEvent::RunStarted {
+            run_id: "r".into(),
+            workflow_name: "W".into(),
+        });
+        store
+            .open_gate(&crate::runstore::NewGate {
+                request_id: "g".into(),
+                run_id: "r".into(),
+                node_id: "n".into(),
+                node_title: "T".into(),
+                iteration: 0,
+                message: String::new(),
+                preview: String::new(),
+                channels: vec![],
+                timeout_ms: None,
+                form_schema: None,
+                form_initial: None,
+                four_eyes: false,
+                deadline_ms: Some(42),
+            })
+            .unwrap();
+        assert_eq!(
+            store.get_gate("g").unwrap().unwrap().deadline_ms,
+            Some(42),
+            "the caller's deadline wins"
+        );
         assert!(store.mark_gate_sla("g", "escalated").unwrap());
         let gate = store.get_gate("g").unwrap().unwrap();
         assert!(gate.escalated_ms.is_some() && gate.reminded_ms.is_some());

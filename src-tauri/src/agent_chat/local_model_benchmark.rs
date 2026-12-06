@@ -45,14 +45,17 @@ async fn run_history_acceptance(
     .await??;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let passed = output.status.success();
-    println!("{}", json!({
-        "phase": phase,
-        "check": script,
-        "passed": passed,
-        "exit_code": output.status.code(),
-        "stdout": stdout,
-        "stderr": String::from_utf8_lossy(&output.stderr),
-    }));
+    println!(
+        "{}",
+        json!({
+            "phase": phase,
+            "check": script,
+            "passed": passed,
+            "exit_code": output.status.code(),
+            "stdout": stdout,
+            "stderr": String::from_utf8_lossy(&output.stderr),
+        })
+    );
     if output.status.code() != Some(0) && output.status.code() != Some(1) {
         return Err(format!("Acceptance check exited unexpectedly: {}", output.status).into());
     }
@@ -60,7 +63,9 @@ async fn run_history_acceptance(
         let reproduced = stdout.split("\nnot ok ").skip(1).any(|failure| {
             failure.lines().next().is_some_and(|title| {
                 title.contains("message edits and withdrawals at the same revision")
-            }) && failure.lines().take_while(|line| line.trim() != "...")
+            }) && failure
+                .lines()
+                .take_while(|line| line.trim() != "...")
                 .any(|line| line.trim() == "code: 'ERR_ASSERTION'")
         });
         if !reproduced {
@@ -231,7 +236,11 @@ async fn benchmark_trial(
                         },
                     );
                 }
-                AgentChatEvent::QuestionRequested { session_id, request_id, .. } => {
+                AgentChatEvent::QuestionRequested {
+                    session_id,
+                    request_id,
+                    ..
+                } => {
                     let _ = event_state.resolve_question(
                         Some(&session_id),
                         QuestionDecision {
@@ -320,7 +329,11 @@ async fn mushimu_real_agent_run() -> Result<(), Box<dyn std::error::Error>> {
     let history_source = fs::read(&history_path)?;
     let snapshot_path = root.join("check-snapshot-contract.cjs");
     let snapshot_source = followup.then(|| fs::read(&snapshot_path)).transpose()?;
-    let history_args = ["--test", "--test-reporter=tap", "scripts/tests/chat-history.test.mjs"];
+    let history_args = [
+        "--test",
+        "--test-reporter=tap",
+        "scripts/tests/chat-history.test.mjs",
+    ];
     let snapshot_args = ["../check-snapshot-contract.cjs", CHAT_FILE];
     let (regression, regression_args) = if followup {
         (SNAPSHOT_TEST, snapshot_args.as_slice())
@@ -500,7 +513,10 @@ async fn local_model_tool_benchmark() -> Result<(), Box<dyn std::error::Error>> 
             {
                 runs_with_requests += 1;
             }
-            let profile = result["tools"].as_str().expect("benchmark profile").to_owned();
+            let profile = result["tools"]
+                .as_str()
+                .expect("benchmark profile")
+                .to_owned();
             *completed.entry(profile).or_insert(0) += usize::from(result["completed"] == true);
             println!("{result}");
         }

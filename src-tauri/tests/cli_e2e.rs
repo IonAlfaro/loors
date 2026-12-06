@@ -95,7 +95,9 @@ fn http_request(
          Connection: close\r\n\r\n\
          {payload}"
     );
-    stream.write_all(req.as_bytes()).expect("write HTTP request");
+    stream
+        .write_all(req.as_bytes())
+        .expect("write HTTP request");
     read_http_response(&mut stream)
 }
 
@@ -246,7 +248,13 @@ fn cli_version_help_and_validate_work() {
     let help = Command::new(CLI_BIN).arg("help").output().unwrap();
     assert!(help.status.success());
     let help_txt = String::from_utf8_lossy(&help.stdout);
-    for token in ["--output", "--tokens-file", "daemon", "validate", "/metrics"] {
+    for token in [
+        "--output",
+        "--tokens-file",
+        "daemon",
+        "validate",
+        "/metrics",
+    ] {
         assert!(help_txt.contains(token), "help missing '{token}'");
     }
 
@@ -259,7 +267,12 @@ fn cli_version_help_and_validate_work() {
     write_json(&no_trigger, &sample_run_workflow());
 
     let ok_out = Command::new(CLI_BIN)
-        .args(["validate", valid_cron.to_str().unwrap(), "--service", "--json"])
+        .args([
+            "validate",
+            valid_cron.to_str().unwrap(),
+            "--service",
+            "--json",
+        ])
         .output()
         .unwrap();
     assert!(ok_out.status.success());
@@ -456,8 +469,7 @@ fn cli_serve_enforces_multi_token_rbac_keep_alive_and_audit_log() {
     assert_eq!(status, 401);
 
     // Viewer token: allowed on /metrics and ping_engine, forbidden on stop_workflow
-    let (status, _, metrics_body) =
-        http_request(port, "GET", "/metrics", Some(&viewer_tok), None);
+    let (status, _, metrics_body) = http_request(port, "GET", "/metrics", Some(&viewer_tok), None);
     assert_eq!(status, 200);
     assert!(metrics_body.contains("loors_http_requests_total"));
 
@@ -495,7 +507,10 @@ fn cli_serve_enforces_multi_token_rbac_keep_alive_and_audit_log() {
     stream.write_all(req1.as_bytes()).unwrap();
     let (s1, h1, b1) = read_http_response(&mut stream);
     assert_eq!(s1, 200);
-    assert!(h1.to_ascii_lowercase().contains("connection: keep-alive"), "h1={h1}");
+    assert!(
+        h1.to_ascii_lowercase().contains("connection: keep-alive"),
+        "h1={h1}"
+    );
     let v1: Value = serde_json::from_str(&b1).unwrap();
     assert_eq!(v1["principal"], json!("ops"));
     assert_eq!(v1["role"], json!("execute"));
@@ -512,7 +527,10 @@ fn cli_serve_enforces_multi_token_rbac_keep_alive_and_audit_log() {
     stream.write_all(req2.as_bytes()).unwrap();
     let (s2, h2, _) = read_http_response(&mut stream);
     assert_eq!(s2, 200);
-    assert!(h2.to_ascii_lowercase().contains("connection: close"), "h2={h2}");
+    assert!(
+        h2.to_ascii_lowercase().contains("connection: close"),
+        "h2={h2}"
+    );
 
     // Audit log must contain structured entries for anonymous (401), viewer (403), and ops (200)
     let audit_path = data_dir.join("audit.jsonl");

@@ -32,7 +32,9 @@ pub fn schedule_task(
     interval_secs: u64,
     max_runs: u32,
 ) -> Result<String, String> {
-    if owner.trim().is_empty() { return Err("Missing task owner".into()); }
+    if owner.trim().is_empty() {
+        return Err("Missing task owner".into());
+    }
     let clean_cmd = command.trim();
     if clean_cmd.is_empty() {
         return Err("schedule_task requires a non-empty 'command'.".to_string());
@@ -50,14 +52,26 @@ pub fn schedule_task(
         max_runs
     };
 
-    if clean_cmd.len() > 16384 || label.len() > 256 || delay_secs > 604800 || interval_secs > 604800 || (interval_secs > 0 && interval_secs < 10) || effective_max > 100 {
+    if clean_cmd.len() > 16384
+        || label.len() > 256
+        || delay_secs > 604800
+        || interval_secs > 604800
+        || (interval_secs > 0 && interval_secs < 10)
+        || effective_max > 100
+    {
         return Err("Scheduled task exceeds resource limits".into());
     }
     let root = std::fs::canonicalize(workspace).map_err(|_| "Invalid scheduled task workspace")?;
-    if !root.is_dir() { return Err("Scheduled task workspace must be a directory".into()); }
-    let mut map = registry().lock().map_err(|_| "Scheduler registry unavailable")?;
+    if !root.is_dir() {
+        return Err("Scheduled task workspace must be a directory".into());
+    }
+    let mut map = registry()
+        .lock()
+        .map_err(|_| "Scheduler registry unavailable")?;
     map.retain(|_, rec| rec.active.load(Ordering::SeqCst));
-    if map.len() >= 32 { return Err("Scheduled task limit reached".into()); }
+    if map.len() >= 32 {
+        return Err("Scheduled task limit reached".into());
+    }
     let id = format!("sched-{}", crate::headless::generate_random_token());
     let runs_completed = Arc::new(AtomicU32::new(0));
     let active = Arc::new(AtomicBool::new(true));
@@ -87,11 +101,12 @@ pub fn schedule_task(
                 }
             }
 
-            
             let root = match std::fs::canonicalize(&ws_owned) {
                 Ok(root) if root.is_dir() => root,
                 _ => {
-                    if let Ok(mut guard) = out_clone.lock() { *guard = "Execution rejected: invalid workspace".into(); }
+                    if let Ok(mut guard) = out_clone.lock() {
+                        *guard = "Execution rejected: invalid workspace".into();
+                    }
                     active_clone.store(false, Ordering::SeqCst);
                     return;
                 }
@@ -99,7 +114,9 @@ pub fn schedule_task(
             let mut cmd = match super::commands::shell_command(&root, &cmd_owned) {
                 Ok(cmd) => cmd,
                 Err(e) => {
-                    if let Ok(mut guard) = out_clone.lock() { *guard = e; }
+                    if let Ok(mut guard) = out_clone.lock() {
+                        *guard = e;
+                    }
                     active_clone.store(false, Ordering::SeqCst);
                     return;
                 }
@@ -117,7 +134,12 @@ pub fn schedule_task(
                     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
                     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
                     if !out.status.success() {
-                        format!("Execution failed (exit {:?})\\n{}\\n{}", out.status.code(), stdout, stderr)
+                        format!(
+                            "Execution failed (exit {:?})\\n{}\\n{}",
+                            out.status.code(),
+                            stdout,
+                            stderr
+                        )
                     } else if stderr.is_empty() {
                         stdout
                     } else if stdout.is_empty() {
@@ -204,7 +226,11 @@ pub fn list_scheduled_tasks(owner: &str) -> super::ToolResult {
         ));
     }
     rows.sort();
-    super::ToolResult::success(format!("Scheduled tasks ({}):\n{}", rows.len(), rows.join("\n")))
+    super::ToolResult::success(format!(
+        "Scheduled tasks ({}):\n{}",
+        rows.len(),
+        rows.join("\n")
+    ))
 }
 
 pub fn cancel_scheduled_task(owner: &str, task_id: &str) -> super::ToolResult {
@@ -218,16 +244,20 @@ pub fn cancel_scheduled_task(owner: &str, task_id: &str) -> super::ToolResult {
     if let Some(tx) = rec.cancel_tx.take() {
         let _ = tx.send(());
         rec.active.store(false, Ordering::SeqCst);
-        super::ToolResult::success(format!("Cancelled scheduled task '{id}'.") )
+        super::ToolResult::success(format!("Cancelled scheduled task '{id}'."))
     } else {
-        super::ToolResult::success(format!("Scheduled task '{id}' was already cancelled or finished.") )
+        super::ToolResult::success(format!(
+            "Scheduled task '{id}' was already cancelled or finished."
+        ))
     }
 }
 
 pub(crate) fn cancel_session_scheduled_tasks(owner: &str) -> Result<(), String> {
     let mut map = registry().lock().map_err(|_| "Task registry unavailable")?;
     for rec in map.values_mut().filter(|rec| rec.owner == owner) {
-        if let Some(tx) = rec.cancel_tx.take() { let _ = tx.send(()); }
+        if let Some(tx) = rec.cancel_tx.take() {
+            let _ = tx.send(());
+        }
     }
     // Remove records and their sensitive output; workers retain their own cancellation handles.
     map.retain(|_, rec| rec.owner != owner);
@@ -245,7 +275,8 @@ mod tests {
         } else {
             "echo tick-ok"
         };
-        let msg = schedule_task("test-owner", ".", "quick-tick", cmd, 1, 0, 1).expect("should schedule");
+        let msg =
+            schedule_task("test-owner", ".", "quick-tick", cmd, 1, 0, 1).expect("should schedule");
         let id = msg
             .split("task '")
             .nth(1)
@@ -253,8 +284,12 @@ mod tests {
             .expect("should include id")
             .to_string();
 
-        assert!(!list_scheduled_tasks("other-owner").into_message().contains(&id));
-        assert!(cancel_scheduled_task("other-owner", &id).status == super::super::ToolStatus::Failed);
+        assert!(!list_scheduled_tasks("other-owner")
+            .into_message()
+            .contains(&id));
+        assert!(
+            cancel_scheduled_task("other-owner", &id).status == super::super::ToolStatus::Failed
+        );
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         let list = loop {
             let list = list_scheduled_tasks("test-owner").into_message();
@@ -264,7 +299,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
         assert!(list.contains(&id), "Expected {id} in:\n{list}");
-        assert!(list.contains("[finished]") && list.contains("(1/1 runs"), "Expected completed run in:\\n{list}");
+        assert!(
+            list.contains("[finished]") && list.contains("(1/1 runs"),
+            "Expected completed run in:\\n{list}"
+        );
         assert!(list.contains("tick-ok"), "Expected tick-ok in:\n{list}");
     }
 }

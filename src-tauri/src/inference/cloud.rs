@@ -29,7 +29,9 @@ async fn cloud_wait<T>(
             _ = cancelled => Err("__CANCELLED__".into()),
             output = future => Ok(output),
         }
-    } else { Ok(future.await) }
+    } else {
+        Ok(future.await)
+    }
 }
 
 fn append_cloud_sse(buffer: &mut Vec<u8>, bytes: &[u8]) -> Result<(), String> {
@@ -304,9 +306,10 @@ pub fn load_cloud_providers() -> Vec<CloudProviderConfig> {
                 if let Ok(raw) = read_provider_config(&path) {
                     if let Ok(providers) = serde_json::from_str::<Vec<CloudProviderConfig>>(&raw) {
                         if providers.iter().any(|p| !p.api_key.is_empty())
-                            && save_cloud_providers_unlocked(&path, &providers).is_err() {
-                                eprintln!("Loors: credential migration could not complete; existing configuration preserved. Check the system credential store.");
-                            }
+                            && save_cloud_providers_unlocked(&path, &providers).is_err()
+                        {
+                            eprintln!("Loors: credential migration could not complete; existing configuration preserved. Check the system credential store.");
+                        }
                     }
                 }
                 *last = Some(std::time::Instant::now());
@@ -322,12 +325,20 @@ fn read_provider_config(path: &Path) -> std::io::Result<String> {
     use std::io::Read;
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_file() || meta.len() > MAX_PROVIDER_CONFIG_BYTES as u64 {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Invalid provider configuration file"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Invalid provider configuration file",
+        ));
     }
     let mut raw = String::new();
-    fs::File::open(path)?.take(MAX_PROVIDER_CONFIG_BYTES as u64 + 1).read_to_string(&mut raw)?;
+    fs::File::open(path)?
+        .take(MAX_PROVIDER_CONFIG_BYTES as u64 + 1)
+        .read_to_string(&mut raw)?;
     if raw.len() > MAX_PROVIDER_CONFIG_BYTES {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Provider configuration too large"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Provider configuration too large",
+        ));
     }
     Ok(raw)
 }
@@ -378,9 +389,15 @@ pub fn public_cloud_providers() -> Vec<CloudProviderConfig> {
     providers
 }
 
-fn restore_public_provider(p: &mut CloudProviderConfig, previous: &[CloudProviderConfig]) -> Result<(), String> {
+fn restore_public_provider(
+    p: &mut CloudProviderConfig,
+    previous: &[CloudProviderConfig],
+) -> Result<(), String> {
     if p.api_key == RETAINED_API_KEY {
-        let old = previous.iter().find(|old| old.id == p.id).ok_or("No saved credential for this provider")?;
+        let old = previous
+            .iter()
+            .find(|old| old.id == p.id)
+            .ok_or("No saved credential for this provider")?;
         if p.base_url != old.base_url || p.kind != old.kind {
             return Err("Enter a new API key after changing the provider URL or API type".into());
         }
@@ -401,25 +418,31 @@ fn restore_public_provider(p: &mut CloudProviderConfig, previous: &[CloudProvide
 
 pub fn save_public_cloud_providers(providers: &[CloudProviderConfig]) -> Result<(), String> {
     let _ = load_cloud_providers();
-    let _guard = PROVIDER_CONFIG_WRITE_LOCK.lock().map_err(|_| "Provider configuration lock unavailable")?;
+    let _guard = PROVIDER_CONFIG_WRITE_LOCK
+        .lock()
+        .map_err(|_| "Provider configuration lock unavailable")?;
     let path = providers_config_path();
     let previous = load_cloud_providers_from(&path);
     let mut restored = providers.to_vec();
     let mut ids = std::collections::HashSet::new();
     for p in &mut restored {
-        if !ids.insert(p.id.clone()) { return Err("Duplicate provider identifier".into()); }
+        if !ids.insert(p.id.clone()) {
+            return Err("Duplicate provider identifier".into());
+        }
         restore_public_provider(p, &previous)?;
     }
     save_cloud_providers_unlocked(&path, &restored)
 }
 
-pub async fn fetch_public_provider_models(mut provider: CloudProviderConfig) -> Result<Vec<String>, String> {
-    let previous = tokio::task::spawn_blocking(load_cloud_providers).await
+pub async fn fetch_public_provider_models(
+    mut provider: CloudProviderConfig,
+) -> Result<Vec<String>, String> {
+    let previous = tokio::task::spawn_blocking(load_cloud_providers)
+        .await
         .map_err(|_| "Cannot load provider credentials")?;
     restore_public_provider(&mut provider, &previous)?;
     fetch_provider_models(&provider).await
 }
-
 
 // Bind credentials to a specific provider and endpoint. Reusing a keyring
 // reference after a URL change must never send the stored key to the new host.
@@ -433,10 +456,17 @@ fn provider_credential_binding(provider: &CloudProviderConfig) -> String {
 pub(crate) fn keyring_reference_parts(reference: &str) -> Option<(&str, &str)> {
     let rest = reference.strip_prefix("keyring:loors-v1:")?;
     let (binding, nonce) = rest.split_once(':')?;
-    if binding.len() == 64 && nonce.len() == 32
-        && binding.bytes().chain(nonce.bytes()).all(|b| b.is_ascii_hexdigit()) {
+    if binding.len() == 64
+        && nonce.len() == 32
+        && binding
+            .bytes()
+            .chain(nonce.bytes())
+            .all(|b| b.is_ascii_hexdigit())
+    {
         Some((binding, nonce))
-    } else { None }
+    } else {
+        None
+    }
 }
 
 // Credential storage is mandatory for literal keys on every desktop platform.
@@ -444,17 +474,22 @@ pub(crate) fn keyring_reference_parts(reference: &str) -> Option<(&str, &str)> {
 #[cfg(target_os = "macos")]
 fn macos_keychain(reference: &str, secret: Option<&str>) -> Result<String, String> {
     use crate::native_credentials::macos;
-    let (binding, nonce) = keyring_reference_parts(reference).ok_or("Invalid native credential reference")?;
+    let (binding, nonce) =
+        keyring_reference_parts(reference).ok_or("Invalid native credential reference")?;
     let account = format!("{binding}/{nonce}");
     const SERVICE: &str = "dev.loors.studio.cloud.v1";
     if let Some(secret) = secret {
-        if !valid_native_secret(secret) { return Err("Invalid native credential".into()); }
+        if !valid_native_secret(secret) {
+            return Err("Invalid native credential".into());
+        }
         macos::write(SERVICE, &account, secret.as_bytes())?;
         return Ok(String::new());
     }
     let bytes = macos::read(SERVICE, &account)?.ok_or("macOS Keychain credential unavailable")?;
     let text = String::from_utf8(bytes).map_err(|_| "Invalid native credential encoding")?;
-    if !valid_native_secret(&text) { return Err("Invalid native credential".into()); }
+    if !valid_native_secret(&text) {
+        return Err("Invalid native credential".into());
+    }
     Ok(text)
 }
 
@@ -464,13 +499,25 @@ fn linux_secret_service(reference: &str, secret: Option<&str>) -> Result<String,
 }
 
 #[cfg(target_os = "linux")]
-fn linux_secret_service_operation(reference: &str, secret: Option<&str>, remove: bool) -> Result<String, String> {
-    let (binding, nonce) = keyring_reference_parts(reference).ok_or("Invalid native credential reference")?;
+fn linux_secret_service_operation(
+    reference: &str,
+    secret: Option<&str>,
+    remove: bool,
+) -> Result<String, String> {
+    let (binding, nonce) =
+        keyring_reference_parts(reference).ok_or("Invalid native credential reference")?;
     if let Some(value) = secret {
-        if !valid_native_secret(value) { return Err("Invalid native credential".into()); }
+        if !valid_native_secret(value) {
+            return Err("Invalid native credential".into());
+        }
     }
     let value = crate::linux_secret::operate(
-        crate::linux_secret::CredentialScope::Provider, binding, nonce, secret, remove)?;
+        crate::linux_secret::CredentialScope::Provider,
+        binding,
+        nonce,
+        secret,
+        remove,
+    )?;
     if !remove && secret.is_none() && !valid_native_secret(&value) {
         return Err("Invalid native credential".into());
     }
@@ -479,47 +526,62 @@ fn linux_secret_service_operation(reference: &str, secret: Option<&str>, remove:
 
 #[cfg(windows)]
 fn windows_credential_manager(reference: &str, secret: Option<&str>) -> Result<String, String> {
-    let (binding, nonce) = keyring_reference_parts(reference).ok_or("Invalid native credential reference")?;
+    let (binding, nonce) =
+        keyring_reference_parts(reference).ok_or("Invalid native credential reference")?;
     let target = format!("Loors/cloud/v1/{binding}/{nonce}");
     if let Some(value) = secret {
-        if !valid_native_secret(value) { return Err("Invalid native credential".into()); }
+        if !valid_native_secret(value) {
+            return Err("Invalid native credential".into());
+        }
         crate::native_credentials::windows::write(&target, value.as_bytes())?;
         return Ok(String::new());
     }
     let bytes = crate::native_credentials::windows::read(&target)?
         .ok_or("Windows Credential Manager credential unavailable")?;
     let text = String::from_utf8(bytes).map_err(|_| "Invalid native credential encoding")?;
-    if !valid_native_secret(&text) { return Err("Invalid native credential".into()); }
+    if !valid_native_secret(&text) {
+        return Err("Invalid native credential".into());
+    }
     Ok(text)
 }
 
 fn valid_native_secret(secret: &str) -> bool {
-    !secret.is_empty() && secret.len() <= 4096
-        && secret.bytes().all(|b| (0x21..=0x7e).contains(&b))
+    !secret.is_empty() && secret.len() <= 4096 && secret.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 
 pub(crate) fn remove_native_credential(reference: &str) -> Result<(), String> {
-    let (_binding, _nonce) = keyring_reference_parts(reference).ok_or("Invalid native credential reference")?;
+    let (_binding, _nonce) =
+        keyring_reference_parts(reference).ok_or("Invalid native credential reference")?;
     #[cfg(target_os = "linux")]
-    { linux_secret_service_operation(reference, None, true).map(|_| ()) }
+    {
+        linux_secret_service_operation(reference, None, true).map(|_| ())
+    }
     #[cfg(windows)]
     {
         crate::native_credentials::windows::remove(&format!("Loors/cloud/v1/{_binding}/{_nonce}"))
     }
     #[cfg(target_os = "macos")]
     {
-        crate::native_credentials::macos::remove("dev.loors.studio.cloud.v1", &format!("{_binding}/{_nonce}"))
+        crate::native_credentials::macos::remove(
+            "dev.loors.studio.cloud.v1",
+            &format!("{_binding}/{_nonce}"),
+        )
     }
     #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
-    { Err("Native credential removal unsupported".into()) }
+    {
+        Err("Native credential removal unsupported".into())
+    }
 }
 
 fn native_references(providers: &[CloudProviderConfig]) -> std::collections::HashSet<String> {
-    providers.iter().filter_map(|p| {
-        let reference = &p.api_key_store;
-        let (binding, _) = keyring_reference_parts(reference)?;
-        (binding == provider_credential_binding(p)).then(|| reference.clone())
-    }).collect()
+    providers
+        .iter()
+        .filter_map(|p| {
+            let reference = &p.api_key_store;
+            let (binding, _) = keyring_reference_parts(reference)?;
+            (binding == provider_credential_binding(p)).then(|| reference.clone())
+        })
+        .collect()
 }
 
 // Newly allocated credentials are discarded on ordinary save failures. Never
@@ -539,7 +601,9 @@ impl NativeCredentialTransaction {
         self.created.push(reference.clone());
         Ok(reference)
     }
-    pub(crate) fn commit(&mut self) { self.committed = true; }
+    pub(crate) fn commit(&mut self) {
+        self.committed = true;
+    }
 }
 impl Drop for NativeCredentialTransaction {
     fn drop(&mut self) {
@@ -554,8 +618,12 @@ impl Drop for NativeCredentialTransaction {
 }
 
 fn store_bound_native_credential(binding: &str, secret: &str) -> Result<String, String> {
-    if !valid_native_secret(secret) { return Err("Native credentials must be printable ASCII, 1 to 4096 bytes".into()); }
-    if binding.len() != 64 || !binding.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("Invalid credential binding".into()); }
+    if !valid_native_secret(secret) {
+        return Err("Native credentials must be printable ASCII, 1 to 4096 bytes".into());
+    }
+    if binding.len() != 64 || !binding.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid credential binding".into());
+    }
     let mut nonce = [0u8; 16];
     getrandom::fill(&mut nonce).map_err(|_| "Cannot generate credential identifier")?;
     let reference = format!("keyring:loors-v1:{}:{}", binding, hex::encode(nonce));
@@ -614,59 +682,91 @@ fn store_bound_native_credential(binding: &str, secret: &str) -> Result<String, 
         Ok(reference)
     }
     #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
-    { let _ = reference; Err("Native credential storage is not supported on this platform".into()) }
+    {
+        let _ = reference;
+        Err("Native credential storage is not supported on this platform".into())
+    }
 }
 
-pub(crate) fn read_bound_native_credential(binding: &str, reference: &str) -> Result<String, String> {
-    let (actual, _) = keyring_reference_parts(reference).ok_or("Invalid native credential reference")?;
-    if actual != binding { return Err("Credential binding mismatch".into()); }
+pub(crate) fn read_bound_native_credential(
+    binding: &str,
+    reference: &str,
+) -> Result<String, String> {
+    let (actual, _) =
+        keyring_reference_parts(reference).ok_or("Invalid native credential reference")?;
+    if actual != binding {
+        return Err("Credential binding mismatch".into());
+    }
     #[cfg(target_os = "linux")]
-    { linux_secret_service(reference, None) }
+    {
+        linux_secret_service(reference, None)
+    }
     #[cfg(windows)]
-    { windows_credential_manager(reference, None) }
+    {
+        windows_credential_manager(reference, None)
+    }
     #[cfg(target_os = "macos")]
-    { macos_keychain(reference, None) }
+    {
+        macos_keychain(reference, None)
+    }
     #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
-    { Err("Native credential storage unsupported".into()) }
+    {
+        Err("Native credential storage unsupported".into())
+    }
 }
 
 fn resolve_provider_api_key(provider: &CloudProviderConfig) -> Result<String, String> {
-    let reference = if provider.api_key_is_ref { &provider.api_key_store } else { &provider.api_key };
+    let reference = if provider.api_key_is_ref {
+        &provider.api_key_store
+    } else {
+        &provider.api_key
+    };
     if reference.starts_with("keyring:") {
         return read_bound_native_credential(&provider_credential_binding(provider), reference);
     }
-    Ok(resolve_api_key(&provider.api_key, provider.api_key_is_ref, &provider.api_key_store))
+    Ok(resolve_api_key(
+        &provider.api_key,
+        provider.api_key_is_ref,
+        &provider.api_key_store,
+    ))
 }
 
 #[cfg(test)]
-fn save_cloud_providers_to(
-    path: &Path,
-    providers: &[CloudProviderConfig],
-) -> Result<(), String> {
-    let _guard = PROVIDER_CONFIG_WRITE_LOCK.lock().map_err(|_| "Provider configuration lock unavailable")?;
+fn save_cloud_providers_to(path: &Path, providers: &[CloudProviderConfig]) -> Result<(), String> {
+    let _guard = PROVIDER_CONFIG_WRITE_LOCK
+        .lock()
+        .map_err(|_| "Provider configuration lock unavailable")?;
     save_cloud_providers_unlocked(path, providers)
 }
 
-fn save_cloud_providers_unlocked(path: &Path, providers: &[CloudProviderConfig]) -> Result<(), String> {
+fn save_cloud_providers_unlocked(
+    path: &Path,
+    providers: &[CloudProviderConfig],
+) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("No se pudo crear carpeta de proveedores: {e}"))?;
     }
     match fs::symlink_metadata(path) {
-        Ok(meta) if !meta.is_file() => return Err("Provider configuration must be a regular file".into()),
-        Ok(_) => {},
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+        Ok(meta) if !meta.is_file() => {
+            return Err("Provider configuration must be a regular file".into())
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.to_string()),
     }
-    let old_references = read_provider_config(path).ok()
+    let old_references = read_provider_config(path)
+        .ok()
         .and_then(|raw| serde_json::from_str::<Vec<CloudProviderConfig>>(&raw).ok())
-        .map(|old| native_references(&old)).unwrap_or_default();
+        .map(|old| native_references(&old))
+        .unwrap_or_default();
     let mut transaction = NativeCredentialTransaction::default();
     // Never persist a literal secret alongside an explicit secure reference.
     let mut sanitized = providers.to_vec();
     for provider in &mut sanitized {
         if provider.api_key_store.starts_with("keyring:") {
-            let (binding, _) = keyring_reference_parts(&provider.api_key_store).ok_or("Invalid native credential reference")?;
+            let (binding, _) = keyring_reference_parts(&provider.api_key_store)
+                .ok_or("Invalid native credential reference")?;
             if binding != provider_credential_binding(provider) {
                 return Err("Provider endpoint changed; re-enter the API key".into());
             }
@@ -682,7 +782,9 @@ fn save_cloud_providers_unlocked(path: &Path, providers: &[CloudProviderConfig])
             continue;
         }
         if !provider.api_key.is_empty()
-            && !provider.api_key_is_ref && !is_secure_ref(&provider.api_key, true) {
+            && !provider.api_key_is_ref
+            && !is_secure_ref(&provider.api_key, true)
+        {
             provider.api_key_store = transaction.store(provider, &provider.api_key)?;
             provider.api_key_is_ref = true;
             provider.api_key.clear();
@@ -692,8 +794,14 @@ fn save_cloud_providers_unlocked(path: &Path, providers: &[CloudProviderConfig])
             return Err("Invalid credential reference; refusing plaintext persistence".into());
         }
         if provider.api_key_is_ref && is_secure_ref(&provider.api_key_store, true) {
-            if expand_env_key(&provider.api_key_store).is_empty() && !provider.api_key.is_empty() && !is_secure_ref(&provider.api_key, true) {
-                return Err("Secure credential reference is unavailable; refusing to discard existing key".into());
+            if expand_env_key(&provider.api_key_store).is_empty()
+                && !provider.api_key.is_empty()
+                && !is_secure_ref(&provider.api_key, true)
+            {
+                return Err(
+                    "Secure credential reference is unavailable; refusing to discard existing key"
+                        .into(),
+                );
             }
             provider.api_key.clear();
         } else if is_secure_ref(&provider.api_key, true) {
@@ -707,13 +815,20 @@ fn save_cloud_providers_unlocked(path: &Path, providers: &[CloudProviderConfig])
     }
     let json = serde_json::to_string_pretty(&sanitized)
         .map_err(|e| format!("Error serializando proveedores: {e}"))?;
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    if json.len() > MAX_PROVIDER_CONFIG_BYTES { return Err("Provider configuration too large".into()); }
+    if json.len() > MAX_PROVIDER_CONFIG_BYTES {
+        return Err("Provider configuration too large".into());
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        temp.as_file().set_permissions(fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+        temp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
     }
     use std::io::Write;
     temp.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
@@ -769,7 +884,10 @@ pub fn parse_cloud_model(model_path: &str) -> Option<(String, String)> {
 
 pub fn expand_env_key(raw: &str) -> String {
     let trimmed = raw.trim();
-    if let Some(name) = trimmed.strip_prefix("env:").or_else(|| trimmed.strip_prefix("${").and_then(|s| s.strip_suffix('}'))) {
+    if let Some(name) = trimmed
+        .strip_prefix("env:")
+        .or_else(|| trimmed.strip_prefix("${").and_then(|s| s.strip_suffix('}')))
+    {
         std::env::var(name).unwrap_or_default()
     } else if trimmed.starts_with("keyring:") {
         // Native references require provider-bound resolution; never send the reference as a secret.
@@ -780,12 +898,15 @@ pub fn expand_env_key(raw: &str) -> String {
 }
 
 pub fn is_secure_ref(api_key: &str, api_key_is_ref: bool) -> bool {
-    api_key_is_ref && (api_key.starts_with("env:") || (api_key.starts_with("${") && api_key.ends_with('}')))
+    api_key_is_ref
+        && (api_key.starts_with("env:") || (api_key.starts_with("${") && api_key.ends_with('}')))
 }
 
 pub fn resolve_api_key(api_key: &str, api_key_is_ref: bool, api_key_store: &str) -> String {
     if api_key_is_ref && !api_key_store.is_empty() {
-        if !is_secure_ref(api_key_store, true) { return String::new(); }
+        if !is_secure_ref(api_key_store, true) {
+            return String::new();
+        }
         return expand_env_key(api_key_store);
     }
     expand_env_key(api_key)
@@ -793,21 +914,31 @@ pub fn resolve_api_key(api_key: &str, api_key_is_ref: bool, api_key_store: &str)
 
 fn is_loopback_provider(url: &reqwest::Url) -> bool {
     url.host_str().is_some_and(|host| {
-        host.eq_ignore_ascii_case("localhost") ||
-            host.trim_matches(|c| c == '[' || c == ']')
-                .parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        host.eq_ignore_ascii_case("localhost")
+            || host
+                .trim_matches(|c| c == '[' || c == ']')
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
     })
 }
 
 fn parsed_provider_url(raw: &str) -> Result<reqwest::Url, String> {
     let url = reqwest::Url::parse(raw.trim()).map_err(|_| "Invalid provider base URL")?;
-    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none()
-        || !url.username().is_empty() || url.password().is_some()
-        || url.query().is_some() || url.fragment().is_some() {
-        return Err("Provider base URL must be HTTP(S) without credentials, query or fragment".into());
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(
+            "Provider base URL must be HTTP(S) without credentials, query or fragment".into(),
+        );
     }
     if url.scheme() == "http" && !is_loopback_provider(&url) {
-        return Err("Remote provider URLs must use HTTPS; plain HTTP is only allowed on loopback".into());
+        return Err(
+            "Remote provider URLs must use HTTPS; plain HTTP is only allowed on loopback".into(),
+        );
     }
     Ok(url)
 }
@@ -817,7 +948,11 @@ fn provider_client(base_url: &str) -> Result<reqwest::ClientBuilder, String> {
     // In particular, custom x-api-key headers must never be forwarded to a
     // redirected origin. Keep remote proxy support, but bypass proxies locally.
     let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
-    Ok(if is_loopback_provider(&url) { builder.no_proxy() } else { builder })
+    Ok(if is_loopback_provider(&url) {
+        builder.no_proxy()
+    } else {
+        builder
+    })
 }
 
 fn validate_provider_url(raw: &str) -> Result<bool, String> {
@@ -852,7 +987,9 @@ async fn provider_api_key(provider: &CloudProviderConfig) -> Result<String, Stri
     let key = tokio::task::spawn_blocking({
         let provider = provider.clone();
         move || resolve_provider_api_key(&provider)
-    }).await.map_err(|_| "Credential worker failed")??;
+    })
+    .await
+    .map_err(|_| "Credential worker failed")??;
     if key.trim().is_empty() && has_configured {
         return Err("Configured provider credential is unavailable".into());
     }
@@ -871,21 +1008,36 @@ async fn provider_api_key(provider: &CloudProviderConfig) -> Result<String, Stri
 fn validate_completed_tool_calls(calls: &BTreeMap<usize, ToolCall>) -> Result<(), String> {
     let mut ids = std::collections::HashSet::new();
     for call in calls.values() {
-        if call.id.is_empty() || !ids.insert(call.id.as_str()) || call.function.name.is_empty()
-            || call.function.name.len() > 256 || call.id.len() > 256 {
+        if call.id.is_empty()
+            || !ids.insert(call.id.as_str())
+            || call.function.name.is_empty()
+            || call.function.name.len() > 256
+            || call.id.len() > 256
+        {
             return Err("Invalid or duplicate provider tool call".into());
         }
-        if !serde_json::from_str::<Value>(&call.function.arguments).is_ok_and(|value| value.is_object()) {
+        if !serde_json::from_str::<Value>(&call.function.arguments)
+            .is_ok_and(|value| value.is_object())
+        {
             return Err("Tool arguments must be a valid JSON object".into());
         }
     }
     Ok(())
 }
 
-async fn bounded_provider_json(mut response: reqwest::Response, limit: usize) -> Result<Value, String> {
+async fn bounded_provider_json(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Value, String> {
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| "Provider response read failed")? {
-        if chunk.len() > limit - bytes.len() { return Err("Provider response exceeds size limit".into()); }
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "Provider response read failed")?
+    {
+        if chunk.len() > limit - bytes.len() {
+            return Err("Provider response exceeds size limit".into());
+        }
         bytes.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&bytes).map_err(|_| "Invalid provider JSON".into())
@@ -1005,7 +1157,10 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
     Ok(ids)
 }
 
-pub async fn embed_texts_cloud(model_spec: &str, inputs: &[String]) -> Result<Vec<Vec<f32>>, String> {
+pub async fn embed_texts_cloud(
+    model_spec: &str,
+    inputs: &[String],
+) -> Result<Vec<Vec<f32>>, String> {
     if inputs.is_empty() {
         return Ok(Vec::new());
     }
@@ -1026,13 +1181,19 @@ pub async fn embed_texts_cloud(model_spec: &str, inputs: &[String]) -> Result<Ve
 
     let base_url = provider.base_url.trim().trim_end_matches('/').to_string();
     if base_url.is_empty() {
-        return Err(format!("El proveedor '{}' no tiene Base URL configurada.", provider.name));
+        return Err(format!(
+            "El proveedor '{}' no tiene Base URL configurada.",
+            provider.name
+        ));
     }
     let parsed_base = parsed_provider_url(&base_url)?;
     let api_key = provider_api_key(&provider).await?;
     let is_local_url = is_loopback_provider(&parsed_base);
     if api_key.is_empty() && !is_local_url {
-        return Err(format!("Missing API key for '{}'. Configure it in Models -> APIs / Cloud.", provider.name));
+        return Err(format!(
+            "Missing API key for '{}'. Configure it in Models -> APIs / Cloud.",
+            provider.name
+        ));
     }
 
     let url = if base_url.ends_with("/embeddings") {
@@ -1054,16 +1215,24 @@ pub async fn embed_texts_cloud(model_spec: &str, inputs: &[String]) -> Result<Ve
         if !api_key.is_empty() {
             req = req.bearer_auth(&api_key);
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| format!("Error conectando con embeddings de '{}': {e}", provider.name))?;
+        let resp = req.send().await.map_err(|e| {
+            format!(
+                "Error conectando con embeddings de '{}': {e}",
+                provider.name
+            )
+        })?;
         if !resp.status().is_success() {
             let status = resp.status();
-            return Err(format!("Provider '{}' returned HTTP {status} on /embeddings.", provider.name));
+            return Err(format!(
+                "Provider '{}' returned HTTP {status} on /embeddings.",
+                provider.name
+            ));
         }
         let val = bounded_provider_json(resp, 32 * 1024 * 1024).await?;
-        out.extend(super::embeddings::parse_embedding_response(&val, batch.len())?);
+        out.extend(super::embeddings::parse_embedding_response(
+            &val,
+            batch.len(),
+        )?);
     }
 
     Ok(out)
@@ -1101,7 +1270,15 @@ fn classify_failure(err: &str) -> Failure {
             .and_then(|n| n.parse().ok());
         return Failure::RateLimited(wait);
     }
-    let server_error = ["error 500", "error 502", "error 503", "error 504", "error 529"].iter().any(|code| err.contains(code));
+    let server_error = [
+        "error 500",
+        "error 502",
+        "error 503",
+        "error 504",
+        "error 529",
+    ]
+    .iter()
+    .any(|code| err.contains(code));
     if server_error || err.starts_with("Error conectando") || err.contains("timed out") {
         return Failure::Unavailable;
     }
@@ -1112,8 +1289,17 @@ fn classify_failure(err: &str) -> Failure {
 /// model, the ones to try in order when it is rate limited or down.
 fn fallback_chain(spec: &str, model_path: &str) -> Vec<String> {
     spec.split(';')
-        .map(|rule| rule.split('>').map(str::trim).filter(|m| !m.is_empty()).collect::<Vec<_>>())
-        .find(|chain| chain.first().is_some_and(|primary| *primary == model_path.trim()))
+        .map(|rule| {
+            rule.split('>')
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .find(|chain| {
+            chain
+                .first()
+                .is_some_and(|primary| *primary == model_path.trim())
+        })
         .map(|chain| chain.iter().skip(1).map(|m| m.to_string()).collect())
         .unwrap_or_default()
 }
@@ -1133,7 +1319,10 @@ pub async fn chat_stream_cloud<F>(
 where
     F: FnMut(bool, &str),
 {
-    let fallbacks = fallback_chain(&std::env::var("LOORS_MODEL_FALLBACKS").unwrap_or_default(), model_path);
+    let fallbacks = fallback_chain(
+        &std::env::var("LOORS_MODEL_FALLBACKS").unwrap_or_default(),
+        model_path,
+    );
     let mut models = vec![model_path.to_string()];
     models.extend(fallbacks);
     let mut last_err = String::new();
@@ -1164,7 +1353,9 @@ where
                 Failure::Fatal => return Err(err),
                 Failure::RateLimited(wait) if rate_limit_retries < MAX_RATE_LIMIT_RETRIES => {
                     rate_limit_retries += 1;
-                    let secs = wait.unwrap_or(1u64 << rate_limit_retries).clamp(1, MAX_RATE_LIMIT_WAIT_SECS);
+                    let secs = wait
+                        .unwrap_or(1u64 << rate_limit_retries)
+                        .clamp(1, MAX_RATE_LIMIT_WAIT_SECS);
                     cloud_wait(tokio::time::sleep(Duration::from_secs(secs)), cancel).await?;
                 }
                 Failure::RateLimited(_) | Failure::Unavailable => {
@@ -1194,9 +1385,7 @@ where
         .into_iter()
         .find(|p| p.id == provider_id)
         .ok_or_else(|| {
-            format!(
-                "Provider '{provider_id}' not found. Configure it in Models -> APIs / Cloud."
-            )
+            format!("Provider '{provider_id}' not found. Configure it in Models -> APIs / Cloud.")
         })?;
 
     let base_url = provider.base_url.trim().trim_end_matches('/').to_string();
@@ -1227,7 +1416,10 @@ where
     }
 
     let mut on_token = on_token;
-    let mut restorers = [crate::pii::StreamRestorer::default(), crate::pii::StreamRestorer::default()];
+    let mut restorers = [
+        crate::pii::StreamRestorer::default(),
+        crate::pii::StreamRestorer::default(),
+    ];
     let mut response = {
         let mut restoring = |reasoning: bool, tok: &str| {
             if pii_map.is_empty() {
@@ -1240,9 +1432,25 @@ where
             }
         };
         if provider.kind == "anthropic" {
-            stream_anthropic(&base_url, &api_key, &model_id, request, cancel, &mut restoring).await?
+            stream_anthropic(
+                &base_url,
+                &api_key,
+                &model_id,
+                request,
+                cancel,
+                &mut restoring,
+            )
+            .await?
         } else {
-            stream_openai_compat(&base_url, &api_key, &model_id, request, cancel, &mut restoring).await?
+            stream_openai_compat(
+                &base_url,
+                &api_key,
+                &model_id,
+                request,
+                cancel,
+                &mut restoring,
+            )
+            .await?
         }
     };
     if !pii_map.is_empty() {
@@ -1270,7 +1478,9 @@ fn apply_pii_policy(
 ) -> Result<(), String> {
     use crate::pii::Mode;
     for message in messages.iter_mut() {
-        let Some(content) = message.content.as_mut() else { continue };
+        let Some(content) = message.content.as_mut() else {
+            continue;
+        };
         match policy.mode {
             Mode::Off => {}
             Mode::Block => {
@@ -1282,7 +1492,9 @@ fn apply_pii_policy(
                 }
             }
             Mode::Mask => *content = crate::pii::redact(content, policy.categories(), None).0,
-            Mode::Tokenize => *content = crate::pii::redact(content, policy.categories(), Some(map)).0,
+            Mode::Tokenize => {
+                *content = crate::pii::redact(content, policy.categories(), Some(map)).0
+            }
         }
     }
     Ok(())
@@ -1312,8 +1524,9 @@ where
         .collect::<Result<_, _>>()?;
 
     let lower_model = model_id.to_ascii_lowercase();
-    let is_openai_reasoning =
-        lower_model.starts_with("o1") || lower_model.starts_with("o3") || lower_model.starts_with("o4");
+    let is_openai_reasoning = lower_model.starts_with("o1")
+        || lower_model.starts_with("o3")
+        || lower_model.starts_with("o4");
 
     let mut body = json!({
         "model": model_id,
@@ -1341,8 +1554,11 @@ where
     if let Some(trimmed) = super::normalize_reasoning_effort(request.reasoning_effort.as_deref()) {
         if matches!(trimmed, "low" | "medium" | "high") && is_openai_reasoning {
             body["reasoning_effort"] = json!(trimmed);
-        } else if trimmed == "off" && lower_model.starts_with("deepseek-v4")
-            && (base_url.starts_with("https://opencode.ai/") || base_url.starts_with("https://api.deepseek.com/")) {
+        } else if trimmed == "off"
+            && lower_model.starts_with("deepseek-v4")
+            && (base_url.starts_with("https://opencode.ai/")
+                || base_url.starts_with("https://api.deepseek.com/"))
+        {
             body["thinking"] = json!({"type": "disabled"});
         }
     }
@@ -1362,14 +1578,16 @@ where
         req_builder = req_builder.bearer_auth(api_key);
     }
 
-    let resp = cloud_wait(req_builder
-        .json(&body)
-        .send(), cancel).await?
+    let resp = cloud_wait(req_builder.json(&body).send(), cancel)
+        .await?
         .map_err(|e| format!("Error conectando con API ({url}): {e}"))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
-        return Err(format!("API error {status} ({model_id}){}", retry_after_note(resp.headers())));
+        return Err(format!(
+            "API error {status} ({model_id}){}",
+            retry_after_note(resp.headers())
+        ));
     }
 
     let mut stream = resp.bytes_stream();
@@ -1388,26 +1606,43 @@ where
             return Err("__CANCELLED__".to_string());
         }
         let chunk = chunk_res.map_err(|e| format!("Error leyendo stream API: {e}"))?;
-        received_bytes = received_bytes.checked_add(chunk.len()).ok_or("Provider stream size overflow")?;
-        if received_bytes > 32 * 1024 * 1024 { return Err("Provider stream exceeds size limit".into()); }
+        received_bytes = received_bytes
+            .checked_add(chunk.len())
+            .ok_or("Provider stream size overflow")?;
+        if received_bytes > 32 * 1024 * 1024 {
+            return Err("Provider stream exceeds size limit".into());
+        }
         for piece in chunk.split_inclusive(|&byte| byte == b'\n') {
             append_cloud_sse(&mut sse_buf, piece)?;
-            if !piece.ends_with(b"\n") { continue; }
+            if !piece.ends_with(b"\n") {
+                continue;
+            }
             let raw = std::mem::take(&mut sse_buf);
-            let line = std::str::from_utf8(&raw).map_err(|_| "Invalid UTF-8 in cloud SSE stream")?.trim();
+            let line = std::str::from_utf8(&raw)
+                .map_err(|_| "Invalid UTF-8 in cloud SSE stream")?
+                .trim();
 
             if !line.starts_with("data:") {
                 continue;
             }
             let data = line.trim_start_matches("data:").trim();
-            if data.is_empty() { continue; }
-            if data == "[DONE]" { received_done = true; break 'stream; }
-            let parsed = serde_json::from_str::<Value>(data).map_err(|_| "Invalid JSON in cloud SSE event")?;
+            if data.is_empty() {
+                continue;
+            }
+            if data == "[DONE]" {
+                received_done = true;
+                break 'stream;
+            }
+            let parsed = serde_json::from_str::<Value>(data)
+                .map_err(|_| "Invalid JSON in cloud SSE event")?;
             if parsed.get("error").is_some_and(|e| !e.is_null()) {
                 return Err("Cloud provider returned a streaming error".into());
             }
             if let Some(usage) = parsed.get("usage") {
-                prompt_tokens = usage.get("prompt_tokens").and_then(Value::as_u64).or(prompt_tokens);
+                prompt_tokens = usage
+                    .get("prompt_tokens")
+                    .and_then(Value::as_u64)
+                    .or(prompt_tokens);
                 completion_tokens = usage
                     .get("completion_tokens")
                     .and_then(Value::as_u64)
@@ -1463,19 +1698,28 @@ where
                         });
                         if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
                             if !id.is_empty() {
-                                if id.len() > 256 { return Err("Tool call ID exceeds size limit".into()); }
+                                if id.len() > 256 {
+                                    return Err("Tool call ID exceeds size limit".into());
+                                }
                                 charge_cloud_output(&mut generated_bytes, id.len())?;
                                 entry.id = id.to_string();
                             }
                         }
                         if let Some(func) = tc.get("function") {
                             if let Some(name) = func.get("name").and_then(|v| v.as_str()) {
-                                if name.len() > 256usize.saturating_sub(entry.function.name.len()) { return Err("Tool name exceeds size limit".into()); }
+                                if name.len() > 256usize.saturating_sub(entry.function.name.len()) {
+                                    return Err("Tool name exceeds size limit".into());
+                                }
                                 charge_cloud_output(&mut generated_bytes, name.len())?;
                                 entry.function.name.push_str(name);
                             }
                             if let Some(args) = func.get("arguments").and_then(|v| v.as_str()) {
-                                if args.len() > (1024usize * 1024).saturating_sub(entry.function.arguments.len()) { return Err("Tool arguments exceed size limit".into()); }
+                                if args.len()
+                                    > (1024usize * 1024)
+                                        .saturating_sub(entry.function.arguments.len())
+                                {
+                                    return Err("Tool arguments exceed size limit".into());
+                                }
                                 charge_cloud_output(&mut generated_bytes, args.len())?;
                                 entry.function.arguments.push_str(args);
                             }
@@ -1498,14 +1742,20 @@ where
     validate_completed_tool_calls(&tool_calls_map)?;
     let is_local_endpoint = reqwest::Url::parse(base_url)
         .ok()
-        .and_then(|u| u.host_str().map(|h| matches!(h, "localhost" | "127.0.0.1" | "::1" | "[::1]")))
+        .and_then(|u| {
+            u.host_str()
+                .map(|h| matches!(h, "localhost" | "127.0.0.1" | "::1" | "[::1]"))
+        })
         .unwrap_or(false);
     let cost_model = if is_local_endpoint { "local" } else { model_id };
-    let recorded_completion = completion_tokens
-        .unwrap_or_else(|| (generated_bytes as u64).div_ceil(4));
+    let recorded_completion =
+        completion_tokens.unwrap_or_else(|| (generated_bytes as u64).div_ceil(4));
     super::record_inference_usage(cost_model, prompt_tokens.unwrap_or(0), recorded_completion);
     Ok(ChatResponse {
-        tokens_per_second: None, prefill_ms: None, generation_ms: None, prompt_tokens,
+        tokens_per_second: None,
+        prefill_ms: None,
+        generation_ms: None,
+        prompt_tokens,
         content: full_content,
         tool_calls: tool_calls_map.into_values().collect(),
         finish_reason,
@@ -1655,17 +1905,17 @@ where
     let explicit_limit = request.max_tokens.filter(|&v| v > 0);
     let mut max_tokens = explicit_limit.unwrap_or(8192);
 
-    let thinking_budget = super::normalize_reasoning_effort(request.reasoning_effort.as_deref()).and_then(|eff| {
-        match eff {
+    let thinking_budget = super::normalize_reasoning_effort(request.reasoning_effort.as_deref())
+        .and_then(|eff| match eff {
             "low" => Some(1024u32),
             "medium" => Some(4096u32),
             "high" => Some(10240u32),
             _ => None,
-        }
-    });
+        });
 
     let thinking_budget = if let Some(limit) = explicit_limit {
-        thinking_budget.map(|budget| budget.min(limit.saturating_sub(1)))
+        thinking_budget
+            .map(|budget| budget.min(limit.saturating_sub(1)))
             .filter(|&budget| budget >= 1024)
     } else {
         if let Some(budget) = thinking_budget {
@@ -1699,18 +1949,25 @@ where
         .build()
         .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
 
-    let resp = cloud_wait(client
-        .post(&url)
-        .header("x-api-key", api_key)
-        .header("anthropic-version", "2023-06-01")
-        .header("content-type", "application/json")
-        .json(&body)
-        .send(), cancel).await?
-        .map_err(|e| format!("Error conectando con Anthropic ({url}): {e}"))?;
+    let resp = cloud_wait(
+        client
+            .post(&url)
+            .header("x-api-key", api_key)
+            .header("anthropic-version", "2023-06-01")
+            .header("content-type", "application/json")
+            .json(&body)
+            .send(),
+        cancel,
+    )
+    .await?
+    .map_err(|e| format!("Error conectando con Anthropic ({url}): {e}"))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
-        return Err(format!("Anthropic API error {status} ({model_id}){}", retry_after_note(resp.headers())));
+        return Err(format!(
+            "Anthropic API error {status} ({model_id}){}",
+            retry_after_note(resp.headers())
+        ));
     }
 
     let mut stream = resp.bytes_stream();
@@ -1730,13 +1987,21 @@ where
             return Err("__CANCELLED__".to_string());
         }
         let chunk = chunk_res.map_err(|e| format!("Error leyendo stream Anthropic: {e}"))?;
-        received_bytes = received_bytes.checked_add(chunk.len()).ok_or("Provider stream size overflow")?;
-        if received_bytes > 32 * 1024 * 1024 { return Err("Provider stream exceeds size limit".into()); }
+        received_bytes = received_bytes
+            .checked_add(chunk.len())
+            .ok_or("Provider stream size overflow")?;
+        if received_bytes > 32 * 1024 * 1024 {
+            return Err("Provider stream exceeds size limit".into());
+        }
         for piece in chunk.split_inclusive(|&byte| byte == b'\n') {
             append_cloud_sse(&mut sse_buf, piece)?;
-            if !piece.ends_with(b"\n") { continue; }
+            if !piece.ends_with(b"\n") {
+                continue;
+            }
             let raw = std::mem::take(&mut sse_buf);
-            let line = std::str::from_utf8(&raw).map_err(|_| "Invalid UTF-8 in cloud SSE stream")?.trim();
+            let line = std::str::from_utf8(&raw)
+                .map_err(|_| "Invalid UTF-8 in cloud SSE stream")?
+                .trim();
 
             if !line.starts_with("data:") {
                 continue;
@@ -1745,12 +2010,16 @@ where
             if data.is_empty() {
                 continue;
             }
-            let parsed = serde_json::from_str::<Value>(data).map_err(|_| "Invalid JSON in Anthropic SSE event")?;
+            let parsed = serde_json::from_str::<Value>(data)
+                .map_err(|_| "Invalid JSON in Anthropic SSE event")?;
             let ev_type = parsed.get("type").and_then(|t| t.as_str()).unwrap_or("");
             match ev_type {
                 "message_start" => {
                     if let Some(usage) = parsed.get("message").and_then(|m| m.get("usage")) {
-                        let input = usage.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                        let input = usage
+                            .get("input_tokens")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
                         let cache_read = usage
                             .get("cache_read_input_tokens")
                             .and_then(Value::as_u64)
@@ -1791,7 +2060,11 @@ where
                             if tool_calls_map.len() >= MAX_CLOUD_TOOL_CALLS {
                                 return Err("Too many Anthropic tool calls".into());
                             }
-                            if name.is_empty() || name.len() > 256 || id.is_empty() || id.len() > 256 {
+                            if name.is_empty()
+                                || name.len() > 256
+                                || id.is_empty()
+                                || id.len() > 256
+                            {
                                 return Err("Invalid Anthropic tool identity".into());
                             }
                             charge_cloud_output(&mut generated_bytes, id.len())?;
@@ -1839,7 +2112,12 @@ where
                                         return Err("Unexpected Anthropic tool input delta".into());
                                     }
                                     if let Some(tc) = tool_calls_map.get_mut(&idx) {
-                                        if partial.len() > (1024usize * 1024).saturating_sub(tc.function.arguments.len()) { return Err("Tool arguments exceed size limit".into()); }
+                                        if partial.len()
+                                            > (1024usize * 1024)
+                                                .saturating_sub(tc.function.arguments.len())
+                                        {
+                                            return Err("Tool arguments exceed size limit".into());
+                                        }
                                         charge_cloud_output(&mut generated_bytes, partial.len())?;
                                         tc.function.arguments.push_str(partial);
                                     }
@@ -1854,7 +2132,10 @@ where
                         open_tool_blocks.remove(&(index as usize));
                     }
                 }
-                "message_stop" => { received_stop = true; break 'stream; }
+                "message_stop" => {
+                    received_stop = true;
+                    break 'stream;
+                }
                 "message_delta" => {
                     if let Some(sr) = parsed
                         .get("delta")
@@ -1884,8 +2165,11 @@ where
         open_tool_blocks.clear();
         tool_calls_map.clear();
     }
-    if !received_stop || finish_reason.is_none() || !open_tool_blocks.is_empty()
-        || ((finish_reason.as_deref() == Some("tool_use")) != !tool_calls_map.is_empty()) {
+    if !received_stop
+        || finish_reason.is_none()
+        || !open_tool_blocks.is_empty()
+        || ((finish_reason.as_deref() == Some("tool_use")) != !tool_calls_map.is_empty())
+    {
         return Err("Anthropic stream ended before completion".into());
     }
     if finish_reason.as_deref() == Some("tool_use") {
@@ -1900,14 +2184,20 @@ where
     validate_completed_tool_calls(&tool_calls_map)?;
     let is_local_endpoint = reqwest::Url::parse(base_url)
         .ok()
-        .and_then(|u| u.host_str().map(|h| matches!(h, "localhost" | "127.0.0.1" | "::1" | "[::1]")))
+        .and_then(|u| {
+            u.host_str()
+                .map(|h| matches!(h, "localhost" | "127.0.0.1" | "::1" | "[::1]"))
+        })
         .unwrap_or(false);
     let cost_model = if is_local_endpoint { "local" } else { model_id };
-    let recorded_completion = completion_tokens
-        .unwrap_or_else(|| (generated_bytes as u64).div_ceil(4));
+    let recorded_completion =
+        completion_tokens.unwrap_or_else(|| (generated_bytes as u64).div_ceil(4));
     super::record_inference_usage(cost_model, prompt_tokens.unwrap_or(0), recorded_completion);
     Ok(ChatResponse {
-        tokens_per_second: None, prefill_ms: None, generation_ms: None, prompt_tokens,
+        tokens_per_second: None,
+        prefill_ms: None,
+        generation_ms: None,
+        prompt_tokens,
         content: full_content,
         tool_calls: tool_calls_map.into_values().collect(),
         finish_reason,
@@ -1917,12 +2207,22 @@ where
 const MAX_GENERATED_IMAGE: usize = 32 * 1024 * 1024;
 const MAX_IMAGE_JSON: usize = 48 * 1024 * 1024;
 
-async fn bounded_image_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, String> {
-    if response.content_length().is_some_and(|length| length > limit as u64) {
+async fn bounded_image_body(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, String> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
         return Err("Image API response exceeds size limit".into());
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| "Failed reading image response")? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "Failed reading image response")?
+    {
         if chunk.len() > limit.saturating_sub(bytes.len()) {
             return Err("Image API response exceeds size limit".into());
         }
@@ -1935,8 +2235,11 @@ async fn bounded_image_body(mut response: reqwest::Response, limit: usize) -> Re
 // configured origin, without credentials or redirects. Signed queries are OK.
 fn validate_image_url(base: &reqwest::Url, raw: &str) -> Result<reqwest::Url, String> {
     let url = reqwest::Url::parse(raw).map_err(|_| "Invalid generated image URL")?;
-    if url.origin() != base.origin() || !url.username().is_empty()
-        || url.password().is_some() || url.fragment().is_some() {
+    if url.origin() != base.origin()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
         return Err("Generated image URL must use the configured provider origin; request base64 output instead".into());
     }
     Ok(url)
@@ -1945,7 +2248,10 @@ fn validate_image_url(base: &reqwest::Url, raw: &str) -> Result<reqwest::Url, St
 fn generated_image_extension(bytes: &[u8]) -> Result<&'static str, String> {
     if bytes.len() >= 33 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") && &bytes[12..16] == b"IHDR" {
         Ok("png")
-    } else if bytes.len() >= 4 && bytes.starts_with(&[0xff, 0xd8, 0xff]) && bytes.ends_with(&[0xff, 0xd9]) {
+    } else if bytes.len() >= 4
+        && bytes.starts_with(&[0xff, 0xd8, 0xff])
+        && bytes.ends_with(&[0xff, 0xd9])
+    {
         Ok("jpg")
     } else if bytes.len() >= 16 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
         Ok("webp")
@@ -1960,7 +2266,9 @@ fn generated_image_extension(bytes: &[u8]) -> Result<&'static str, String> {
 const IMAGE_CAPABLE_BUILTINS: &[&str] = &["openai", "gemini", "xai", "together", "zai"];
 
 fn can_generate_images(provider: &CloudProviderConfig, builtin_ids: &[String]) -> bool {
-    let Ok(url) = parsed_provider_url(&provider.base_url) else { return false };
+    let Ok(url) = parsed_provider_url(&provider.base_url) else {
+        return false;
+    };
     let loopback = is_loopback_provider(&url);
     let has_credential = !provider.api_key.trim().is_empty() || provider.api_key_is_ref;
     let capable = loopback
@@ -1971,7 +2279,9 @@ fn can_generate_images(provider: &CloudProviderConfig, builtin_ids: &[String]) -
 
 fn pick_image_provider(providers: Vec<CloudProviderConfig>) -> Option<CloudProviderConfig> {
     let builtin_ids: Vec<String> = default_providers().into_iter().map(|p| p.id).collect();
-    providers.into_iter().find(|p| can_generate_images(p, &builtin_ids))
+    providers
+        .into_iter()
+        .find(|p| can_generate_images(p, &builtin_ids))
 }
 
 pub async fn generate_image_cloud(
@@ -1987,8 +2297,13 @@ pub async fn generate_image_cloud(
 
     let base = parsed_provider_url(&provider.base_url)?;
     let api_key = provider_api_key(&provider).await?;
-    if api_key.is_empty() && !is_loopback_provider(&base) { return Err("Image provider credential is unavailable".into()); }
-    let url = format!("{}/images/generations", provider.base_url.trim().trim_end_matches('/'));
+    if api_key.is_empty() && !is_loopback_provider(&base) {
+        return Err("Image provider credential is unavailable".into());
+    }
+    let url = format!(
+        "{}/images/generations",
+        provider.base_url.trim().trim_end_matches('/')
+    );
     let model = model_opt
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
@@ -2022,8 +2337,7 @@ pub async fn generate_image_cloud(
     }
 
     let raw = bounded_image_body(resp, MAX_IMAGE_JSON).await?;
-    let payload: Value = serde_json::from_slice(&raw)
-        .map_err(|_| "Invalid image API JSON")?;
+    let payload: Value = serde_json::from_slice(&raw).map_err(|_| "Invalid image API JSON")?;
     drop(raw);
     let first = payload
         .get("data")
@@ -2041,10 +2355,16 @@ pub async fn generate_image_cloud(
             .map_err(|e| format!("Failed to decode base64 image: {e}"))?
     } else if let Some(img_url) = first.get("url").and_then(|v| v.as_str()) {
         let download_url = validate_image_url(&base, img_url)?;
-        let response = client.get(download_url).send().await
+        let response = client
+            .get(download_url)
+            .send()
+            .await
             .map_err(|_| "Failed downloading generated image")?;
         if !response.status().is_success() {
-            return Err(format!("Generated image download returned HTTP {}", response.status()));
+            return Err(format!(
+                "Generated image download returned HTTP {}",
+                response.status()
+            ));
         }
         bounded_image_body(response, MAX_GENERATED_IMAGE).await?
     } else {
@@ -2057,11 +2377,16 @@ pub async fn generate_image_cloud(
     let extension = generated_image_extension(&bytes)?;
     use std::io::Write;
     fs::create_dir_all(out_dir).map_err(|e| format!("Failed creating output dir: {e}"))?;
-    let mut temporary = tempfile::Builder::new().prefix("img-")
-        .suffix(&format!(".{extension}")).tempfile_in(out_dir).map_err(|e| e.to_string())?;
+    let mut temporary = tempfile::Builder::new()
+        .prefix("img-")
+        .suffix(&format!(".{extension}"))
+        .tempfile_in(out_dir)
+        .map_err(|e| e.to_string())?;
     temporary.write_all(&bytes).map_err(|e| e.to_string())?;
     temporary.as_file().sync_all().map_err(|e| e.to_string())?;
-    let (_, dest) = temporary.keep().map_err(|e| format!("Failed saving generated image: {e}"))?;
+    let (_, dest) = temporary
+        .keep()
+        .map_err(|e| format!("Failed saving generated image: {e}"))?;
     Ok(dest.to_string_lossy().to_string())
 }
 
@@ -2074,9 +2399,16 @@ mod tests {
         let path = dir.path().join("providers.json");
         let mut saved = default_providers();
         saved.retain(|p| ["openai", "anthropic", "ollama"].contains(&p.id.as_str()));
-        saved.push(CloudProviderConfig { id: "custom-1".into(), name: "Mine".into(), ..saved[0].clone() });
+        saved.push(CloudProviderConfig {
+            id: "custom-1".into(),
+            name: "Mine".into(),
+            ..saved[0].clone()
+        });
         std::fs::write(&path, serde_json::to_string(&saved).unwrap()).unwrap();
-        let ids: Vec<String> = load_cloud_providers_from(&path).into_iter().map(|p| p.id).collect();
+        let ids: Vec<String> = load_cloud_providers_from(&path)
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
         let defaults: Vec<String> = default_providers().into_iter().map(|p| p.id).collect();
         assert_eq!(&ids[..defaults.len()], &defaults[..]);
         assert_eq!(ids.last().map(String::as_str), Some("custom-1"));
@@ -2085,26 +2417,41 @@ mod tests {
     #[test]
     fn image_generation_skips_chat_only_builtins() {
         let configured = |id: &str| {
-            let mut p = default_providers().into_iter().find(|p| p.id == id).unwrap();
+            let mut p = default_providers()
+                .into_iter()
+                .find(|p| p.id == id)
+                .unwrap();
             p.enabled = true;
             p.api_key_is_ref = true;
             p
         };
         // A chat-only built-in listed first must not receive the image prompt.
-        let picked = pick_image_provider(vec![configured("deepseek"), configured("groq"), configured("xai")]);
+        let picked = pick_image_provider(vec![
+            configured("deepseek"),
+            configured("groq"),
+            configured("xai"),
+        ]);
         assert_eq!(picked.map(|p| p.id), Some("xai".to_string()));
-        assert!(pick_image_provider(vec![configured("anthropic"), configured("openrouter")]).is_none());
+        assert!(
+            pick_image_provider(vec![configured("anthropic"), configured("openrouter")]).is_none()
+        );
 
         // The user's own endpoints stay eligible.
         let mut custom = configured("openai");
         custom.id = "custom-1".into();
         custom.base_url = "https://images.example.com/v1".into();
-        assert_eq!(pick_image_provider(vec![configured("mistral"), custom]).map(|p| p.id), Some("custom-1".to_string()));
+        assert_eq!(
+            pick_image_provider(vec![configured("mistral"), custom]).map(|p| p.id),
+            Some("custom-1".to_string())
+        );
 
         // Local servers need no key; disabled providers are never used.
         let mut local = configured("lmstudio");
         local.api_key_is_ref = false;
-        assert_eq!(pick_image_provider(vec![local]).map(|p| p.id), Some("lmstudio".to_string()));
+        assert_eq!(
+            pick_image_provider(vec![local]).map(|p| p.id),
+            Some("lmstudio".to_string())
+        );
         let mut off = configured("openai");
         off.enabled = false;
         assert!(pick_image_provider(vec![off]).is_none());
@@ -2159,7 +2506,10 @@ mod tests {
         assert!(loaded[0].api_key_is_ref);
         assert_eq!(loaded[0].api_key_store, "${OPENAI_API_KEY}");
         let raw = fs::read_to_string(&tmp).unwrap();
-        assert!(!raw.contains("keyring:"), "env references must not be copied into the native store");
+        assert!(
+            !raw.contains("keyring:"),
+            "env references must not be copied into the native store"
+        );
         let _ = fs::remove_file(&tmp);
     }
 }
@@ -2182,7 +2532,11 @@ mod credential_persistence_tests {
     #[test]
     fn windows_credential_manager_rejects_invalid_references_and_oversized_blobs() {
         let provider = default_providers().remove(0);
-        let reference = format!("keyring:loors-v1:{}:{}", provider_credential_binding(&provider), "a".repeat(32));
+        let reference = format!(
+            "keyring:loors-v1:{}:{}",
+            provider_credential_binding(&provider),
+            "a".repeat(32)
+        );
         assert!(windows_credential_manager("keyring:invalid", None).is_err());
         assert!(windows_credential_manager(&reference, Some(&"x".repeat(4096))).is_err());
     }
@@ -2207,7 +2561,11 @@ mod credential_persistence_tests {
     #[test]
     fn native_reference_cleanup_only_considers_matching_provider_bindings() {
         let mut provider = default_providers().remove(0);
-        let reference = format!("keyring:loors-v1:{}:{}", provider_credential_binding(&provider), "a".repeat(32));
+        let reference = format!(
+            "keyring:loors-v1:{}:{}",
+            provider_credential_binding(&provider),
+            "a".repeat(32)
+        );
         provider.api_key_store = reference.clone();
         let old = native_references(&[provider.clone()]);
         assert!(old.contains(&reference));
@@ -2234,7 +2592,11 @@ mod credential_persistence_tests {
     #[test]
     fn native_reference_is_bound_to_provider_endpoint() {
         let mut provider = default_providers().remove(0);
-        let reference = format!("keyring:loors-v1:{}:{}", provider_credential_binding(&provider), "a".repeat(32));
+        let reference = format!(
+            "keyring:loors-v1:{}:{}",
+            provider_credential_binding(&provider),
+            "a".repeat(32)
+        );
         assert!(keyring_reference_parts(&reference).is_some());
         provider.api_key_is_ref = true;
         provider.api_key_store = reference;
@@ -2280,7 +2642,10 @@ mod provider_file_security_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("providers.json");
         save_cloud_providers_to(&path, &default_providers()).unwrap();
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         let link = dir.path().join("link.json");
         symlink(&path, &link).unwrap();
         assert!(read_provider_config(&link).is_err());
@@ -2290,9 +2655,14 @@ mod provider_file_security_tests {
     fn generated_image_downloads_cannot_change_origin() {
         let base = parsed_provider_url("https://example.com/v1").unwrap();
         assert!(validate_image_url(&base, "https://example.com/image.png?signature=test").is_ok());
-        for url in ["https://other.example/img.png", "http://example.com/image.png",
-            "http://127.0.0.1/private", "https://example.com:444/image.png",
-            "https://user@example.com/image.png", "file:///tmp/image.png"] {
+        for url in [
+            "https://other.example/img.png",
+            "http://example.com/image.png",
+            "http://127.0.0.1/private",
+            "https://example.com:444/image.png",
+            "https://user@example.com/image.png",
+            "file:///tmp/image.png",
+        ] {
             assert!(validate_image_url(&base, url).is_err());
         }
     }
@@ -2303,7 +2673,10 @@ mod provider_file_security_tests {
         png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
         png[12..16].copy_from_slice(b"IHDR");
         assert_eq!(generated_image_extension(&png).unwrap(), "png");
-        assert_eq!(generated_image_extension(&[0xff, 0xd8, 0xff, 0xff, 0xd9]).unwrap(), "jpg");
+        assert_eq!(
+            generated_image_extension(&[0xff, 0xd8, 0xff, 0xff, 0xd9]).unwrap(),
+            "jpg"
+        );
         assert!(generated_image_extension(b"<html>error</html>").is_err());
         assert!(generated_image_extension(b"<svg/>").is_err());
         assert!(generated_image_extension(b"").is_err());
@@ -2311,18 +2684,32 @@ mod provider_file_security_tests {
 
     #[test]
     fn provider_url_validation_uses_host_and_requires_remote_tls() {
-        for local in ["http://localhost:11434/v1", "http://127.0.0.1:1234/v1",
-            "http://[::1]:8080/v1", "http://127.0.0.2/v1"] {
+        for local in [
+            "http://localhost:11434/v1",
+            "http://127.0.0.1:1234/v1",
+            "http://[::1]:8080/v1",
+            "http://127.0.0.2/v1",
+        ] {
             assert!(is_loopback_provider(&parsed_provider_url(local).unwrap()));
         }
-        for remote in ["https://localhost.example.com/v1", "https://example.com/localhost",
-            "https://example.com/127.0.0.1", "https://api.openai.com/v1"] {
+        for remote in [
+            "https://localhost.example.com/v1",
+            "https://example.com/localhost",
+            "https://example.com/127.0.0.1",
+            "https://api.openai.com/v1",
+        ] {
             assert!(!is_loopback_provider(&parsed_provider_url(remote).unwrap()));
         }
-        for invalid in ["http://example.com/v1", "http://192.168.1.2/v1",
-            "http://localhost.example.com/v1", "https://user:pass@example.com/v1",
-            "https://example.com/v1?key=secret", "https://example.com/v1#fragment",
-            "file:///etc/passwd", "ftp://localhost/v1"] {
+        for invalid in [
+            "http://example.com/v1",
+            "http://192.168.1.2/v1",
+            "http://localhost.example.com/v1",
+            "https://user:pass@example.com/v1",
+            "https://example.com/v1?key=secret",
+            "https://example.com/v1#fragment",
+            "file:///etc/passwd",
+            "ftp://localhost/v1",
+        ] {
             assert!(parsed_provider_url(invalid).is_err(), "accepted {invalid}");
         }
     }
@@ -2347,8 +2734,12 @@ mod provider_file_security_tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
             other.store(true, Ordering::SeqCst);
         });
-        let result = tokio::time::timeout(Duration::from_secs(2),
-            cloud_wait(std::future::pending::<()>(), Some(&flag))).await.unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            cloud_wait(std::future::pending::<()>(), Some(&flag)),
+        )
+        .await
+        .unwrap();
         assert_eq!(result.unwrap_err(), "__CANCELLED__");
     }
 }
@@ -2359,7 +2750,13 @@ mod pii_policy_tests {
     use crate::pii::{PiiPolicy, TokenMap};
 
     fn msg(text: &str) -> ChatMessage {
-        ChatMessage { role: "user".into(), content: Some(text.into()), tool_calls: None, tool_call_id: None, image_paths: vec![] }
+        ChatMessage {
+            role: "user".into(),
+            content: Some(text.into()),
+            tool_calls: None,
+            tool_call_id: None,
+            image_paths: vec![],
+        }
     }
 
     #[test]
@@ -2374,9 +2771,12 @@ mod pii_policy_tests {
         assert_eq!(map.restore(&sent), text);
 
         let block = PiiPolicy::parse("block", "", "").unwrap();
-        let err = apply_pii_policy(&block, "p", &mut [msg(text)], &mut TokenMap::default()).unwrap_err();
+        let err =
+            apply_pii_policy(&block, "p", &mut [msg(text)], &mut TokenMap::default()).unwrap_err();
         assert!(err.contains("personal data"));
-        assert!(apply_pii_policy(&block, "p", &mut [msg("hola")], &mut TokenMap::default()).is_ok());
+        assert!(
+            apply_pii_policy(&block, "p", &mut [msg("hola")], &mut TokenMap::default()).is_ok()
+        );
     }
 }
 
@@ -2386,19 +2786,40 @@ mod fallback_tests {
 
     #[test]
     fn failures_are_told_apart() {
-        assert_eq!(classify_failure("API error 429 Too Many Requests (m) [retry-after=7]"), Failure::RateLimited(Some(7)));
-        assert_eq!(classify_failure("Anthropic API error 429 Too Many Requests (m)"), Failure::RateLimited(None));
-        assert_eq!(classify_failure("API error 503 Service Unavailable (m)"), Failure::Unavailable);
-        assert_eq!(classify_failure("Error conectando con API (http://x): timeout"), Failure::Unavailable);
-        assert_eq!(classify_failure("API error 401 Unauthorized (m)"), Failure::Fatal);
-        assert_eq!(classify_failure("API error 400 Bad Request (m)"), Failure::Fatal);
+        assert_eq!(
+            classify_failure("API error 429 Too Many Requests (m) [retry-after=7]"),
+            Failure::RateLimited(Some(7))
+        );
+        assert_eq!(
+            classify_failure("Anthropic API error 429 Too Many Requests (m)"),
+            Failure::RateLimited(None)
+        );
+        assert_eq!(
+            classify_failure("API error 503 Service Unavailable (m)"),
+            Failure::Unavailable
+        );
+        assert_eq!(
+            classify_failure("Error conectando con API (http://x): timeout"),
+            Failure::Unavailable
+        );
+        assert_eq!(
+            classify_failure("API error 401 Unauthorized (m)"),
+            Failure::Fatal
+        );
+        assert_eq!(
+            classify_failure("API error 400 Bad Request (m)"),
+            Failure::Fatal
+        );
         assert_eq!(classify_failure("__CANCELLED__"), Failure::Fatal);
     }
 
     #[test]
     fn the_fallback_chain_belongs_to_one_model() {
         let spec = "cloud::a::big>cloud::b::backup>cloud::c::last; cloud::x::y>cloud::z::w";
-        assert_eq!(fallback_chain(spec, "cloud::a::big"), vec!["cloud::b::backup", "cloud::c::last"]);
+        assert_eq!(
+            fallback_chain(spec, "cloud::a::big"),
+            vec!["cloud::b::backup", "cloud::c::last"]
+        );
         assert_eq!(fallback_chain(spec, "cloud::x::y"), vec!["cloud::z::w"]);
         assert!(fallback_chain(spec, "cloud::b::backup").is_empty());
         assert!(fallback_chain("", "cloud::a::big").is_empty());

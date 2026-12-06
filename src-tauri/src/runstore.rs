@@ -13,12 +13,12 @@
 //! - `LOORS_RUN_RETENTION_DAYS` (default 30, `0` keeps everything) prunes old runs at startup.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 #[cfg(not(test))]
 use std::sync::OnceLock;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -47,7 +47,11 @@ static DROPPED_EVENTS: AtomicU64 = AtomicU64::new(0);
 enum Msg {
     Event(StoredEvent),
     /// The exact graph a run started with (needed to resume it later).
-    Graph { run_id: String, hash: String, json: String },
+    Graph {
+        run_id: String,
+        hash: String,
+        json: String,
+    },
     /// One model call with its tokens and estimated cost.
     Usage(UsageRecord),
     /// A checkpoint is waiting in the shared `pending` map.
@@ -230,7 +234,10 @@ struct PendingCheckpoint {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
 /// The process-wide store, opened on first use. `None` when disabled or unavailable.
@@ -247,7 +254,12 @@ fn global_store() -> Option<&'static RunStore> {
     static STORE: OnceLock<Option<RunStore>> = OnceLock::new();
     STORE
         .get_or_init(|| {
-            if std::env::var("LOORS_RUN_STORE").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false")) {
+            if std::env::var("LOORS_RUN_STORE").is_ok_and(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "off" | "0" | "false"
+                )
+            }) {
                 return None;
             }
             let path = crate::loors_data_dir().join("loors.db");
@@ -283,7 +295,8 @@ pub(crate) fn with_current<R>(f: impl FnOnce(&RunStore) -> R) -> Option<R> {
     #[cfg(test)]
     {
         let mut f = Some(f);
-        if let Ok(result) = STORE_OVERRIDE.try_with(|store| (f.take().expect("called once"))(store)) {
+        if let Ok(result) = STORE_OVERRIDE.try_with(|store| (f.take().expect("called once"))(store))
+        {
             return Some(result);
         }
         global().map(f.take().expect("not consumed by the override"))
@@ -304,7 +317,15 @@ tokio::task_local! {
 
 /// Runs `fut` as part of run `run_id` (work spawned onto other tasks is not attributed).
 pub(crate) async fn with_run_scope<F: std::future::Future>(run_id: String, fut: F) -> F::Output {
-    RUN_SCOPE.scope(Arc::new(RunScope { run_id, node: Mutex::new(String::new()) }), fut).await
+    RUN_SCOPE
+        .scope(
+            Arc::new(RunScope {
+                run_id,
+                node: Mutex::new(String::new()),
+            }),
+            fut,
+        )
+        .await
 }
 
 /// Tells the scope which node is running now.
@@ -319,22 +340,39 @@ pub(crate) fn set_current_node(node_id: &str) {
 
 fn current_run() -> Option<(String, String)> {
     RUN_SCOPE
-        .try_with(|scope| (scope.run_id.clone(), scope.node.lock().map(|n| n.clone()).unwrap_or_default()))
+        .try_with(|scope| {
+            (
+                scope.run_id.clone(),
+                scope.node.lock().map(|n| n.clone()).unwrap_or_default(),
+            )
+        })
         .ok()
 }
 
 /// Attributes one model call to the run that is executing (if any).
 pub fn record_usage(model: &str, prompt_tokens: u64, completion_tokens: u64, cost_microusd: u64) {
-    let Some((run_id, node_id)) = current_run() else { return };
+    let Some((run_id, node_id)) = current_run() else {
+        return;
+    };
     with_current(|store| {
-        store.record_usage(UsageRecord { run_id, node_id, model: model.to_string(), prompt_tokens, completion_tokens, cost_microusd, ts_ms: now_ms() })
+        store.record_usage(UsageRecord {
+            run_id,
+            node_id,
+            model: model.to_string(),
+            prompt_tokens,
+            completion_tokens,
+            cost_microusd,
+            ts_ms: now_ms(),
+        })
     });
 }
 
 /// `Err` with the reason when a budget that applies to the current run is used up. Also raises
 /// the 80 % style alert once per period. Always `Ok` outside a run or with the history disabled.
 pub fn check_budgets() -> Result<(), String> {
-    let Some((run_id, _)) = current_run() else { return Ok(()) };
+    let Some((run_id, _)) = current_run() else {
+        return Ok(());
+    };
     match with_current(|store| store.check_budgets(&run_id)) {
         Some(Err(reason)) => Err(reason),
         _ => Ok(()),
@@ -367,9 +405,18 @@ pub fn gate_open(gate: &NewGate) -> Option<Result<GateRow, String>> {
 }
 
 /// See [`RunStore::decide_gate`].
-pub fn gate_decide(request_id: &str, approved: bool, feedback: Option<&str>, channel: Option<&str>, decided_by: Option<&str>, data: Option<&Value>) {
+pub fn gate_decide(
+    request_id: &str,
+    approved: bool,
+    feedback: Option<&str>,
+    channel: Option<&str>,
+    decided_by: Option<&str>,
+    data: Option<&Value>,
+) {
     with_current(|store| {
-        if let Err(err) = store.decide_gate_with_data(request_id, approved, feedback, channel, decided_by, data) {
+        if let Err(err) =
+            store.decide_gate_with_data(request_id, approved, feedback, channel, decided_by, data)
+        {
             eprintln!("Could not store the gate decision: {err}");
         }
     });
@@ -399,8 +446,16 @@ pub fn gate_close(request_id: &str, outcome: &str) {
 }
 
 /// See [`RunStore::enqueue_trigger_event`]. `None` when the history is disabled.
-pub fn trigger_enqueue(service_id: &str, source: &str, key: Option<&str>, graph_json: &str, max_attempts: u32) -> Option<Result<EnqueuedEvent, String>> {
-    with_current(|store| store.enqueue_trigger_event(service_id, source, key, graph_json, max_attempts))
+pub fn trigger_enqueue(
+    service_id: &str,
+    source: &str,
+    key: Option<&str>,
+    graph_json: &str,
+    max_attempts: u32,
+) -> Option<Result<EnqueuedEvent, String>> {
+    with_current(|store| {
+        store.enqueue_trigger_event(service_id, source, key, graph_json, max_attempts)
+    })
 }
 
 fn log_store_error<T>(what: &str, res: Result<T, String>) {
@@ -416,7 +471,9 @@ pub fn trigger_started(id: &str, run_id: &str) {
 
 /// See [`RunStore::trigger_event_requeue`].
 pub fn trigger_requeue(id: &str, delay_ms: u64, reason: &str) {
-    with_current(|store| log_store_error("requeue", store.trigger_event_requeue(id, delay_ms, reason)));
+    with_current(|store| {
+        log_store_error("requeue", store.trigger_event_requeue(id, delay_ms, reason))
+    });
 }
 
 /// See [`RunStore::trigger_event_skipped`].
@@ -432,7 +489,8 @@ pub fn dropped_events() -> u64 {
 impl RunStore {
     pub fn open(path: &Path) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
         }
         let conn = open_rw(path)?;
         migrate(&conn)?;
@@ -451,12 +509,17 @@ impl RunStore {
         let (tx, rx) = mpsc::sync_channel::<Msg>(QUEUE_CAPACITY);
         let pending: Arc<Mutex<HashMap<String, PendingCheckpoint>>> = Arc::default();
         let writer_pending = pending.clone();
-        let otlp = crate::otlp::OtlpConfig::from_env().and_then(|config| crate::otlp::start_exporter(config, path.to_path_buf()));
+        let otlp = crate::otlp::OtlpConfig::from_env()
+            .and_then(|config| crate::otlp::start_exporter(config, path.to_path_buf()));
         std::thread::Builder::new()
             .name("loors-run-store".into())
             .spawn(move || writer_loop(conn, rx, writer_pending, otlp))
             .map_err(|e| format!("Could not start the run history writer: {e}"))?;
-        Ok(Self { tx, path: path.to_path_buf(), pending })
+        Ok(Self {
+            tx,
+            path: path.to_path_buf(),
+            pending,
+        })
     }
 
     #[cfg(test)]
@@ -475,7 +538,11 @@ impl RunStore {
     }
 
     pub fn record_graph(&self, run_id: &str, hash: &str, json: String) {
-        let msg = Msg::Graph { run_id: run_id.to_string(), hash: hash.to_string(), json };
+        let msg = Msg::Graph {
+            run_id: run_id.to_string(),
+            hash: hash.to_string(),
+            json,
+        };
         if self.tx.try_send(msg).is_err() {
             DROPPED_EVENTS.fetch_add(1, Ordering::Relaxed);
         }
@@ -483,13 +550,26 @@ impl RunStore {
 
     /// Keeps `payload` (a serialized `RunCheckpoint`) as the latest checkpoint of the run.
     /// It replaces any checkpoint of that run that has not been written yet.
-    pub fn record_checkpoint(&self, run_id: &str, step: u32, next_node: Option<&str>, payload: String) {
+    pub fn record_checkpoint(
+        &self,
+        run_id: &str,
+        step: u32,
+        next_node: Option<&str>,
+        payload: String,
+    ) {
         if payload.len() > MAX_CHECKPOINT_BYTES {
             DROPPED_EVENTS.fetch_add(1, Ordering::Relaxed);
             return;
         }
         if let Ok(mut pending) = self.pending.lock() {
-            pending.insert(run_id.to_string(), PendingCheckpoint { step, next_node: next_node.map(str::to_string), payload });
+            pending.insert(
+                run_id.to_string(),
+                PendingCheckpoint {
+                    step,
+                    next_node: next_node.map(str::to_string),
+                    payload,
+                },
+            );
         }
         // If the queue is full the writer is busy and drains `pending` after its batch anyway.
         let _ = self.tx.try_send(Msg::Wake);
@@ -499,10 +579,16 @@ impl RunStore {
     pub fn latest_checkpoint(&self, run_id: &str) -> Result<Option<RunCheckpoint>, String> {
         let conn = open_ro(&self.path)?;
         let payload: Option<String> = conn
-            .query_row("SELECT payload FROM checkpoints WHERE run_id = ?1", params![run_id], |r| r.get(0))
+            .query_row(
+                "SELECT payload FROM checkpoints WHERE run_id = ?1",
+                params![run_id],
+                |r| r.get(0),
+            )
             .optional()
             .map_err(db_err)?;
-        payload.map(|text| RunCheckpoint::from_json(&text)).transpose()
+        payload
+            .map(|text| RunCheckpoint::from_json(&text))
+            .transpose()
     }
 
     /// Interrupted runs that have a checkpoint with a node left to run and have not used up their
@@ -556,9 +642,13 @@ impl RunStore {
     /// The graph a run started with: `(sha256 hex, graph JSON)`.
     pub fn run_graph(&self, run_id: &str) -> Result<Option<(String, String)>, String> {
         let conn = open_ro(&self.path)?;
-        conn.query_row("SELECT graph_hash, graph FROM run_graphs WHERE run_id = ?1", params![run_id], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()
-            .map_err(db_err)
+        conn.query_row(
+            "SELECT graph_hash, graph FROM run_graphs WHERE run_id = ?1",
+            params![run_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(db_err)
     }
 
     /// Registers a gate before anybody is told about it. If the same node of the same run already
@@ -580,7 +670,9 @@ impl RunStore {
             return Ok(existing);
         }
         let created = now_ms();
-        let deadline = gate.deadline_ms.or_else(|| gate.timeout_ms.map(|t| created.saturating_add(t)));
+        let deadline = gate
+            .deadline_ms
+            .or_else(|| gate.timeout_ms.map(|t| created.saturating_add(t)));
         conn.execute(
             "INSERT INTO gates (request_id, run_id, node_id, node_title, iteration, message, preview, channels, created_ms, deadline_ms, status, form_schema, form_initial, four_eyes)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, ?12, ?13)",
@@ -601,18 +693,34 @@ impl RunStore {
             ],
         )
         .map_err(db_err)?;
-        self.get_gate(&gate.request_id)?.ok_or_else(|| "The gate was not stored.".to_string())
+        self.get_gate(&gate.request_id)?
+            .ok_or_else(|| "The gate was not stored.".to_string())
     }
 
     /// Records the answer to a pending gate. The first answer wins: `Ok(false)` means the gate
     /// was already decided or closed (or does not exist).
     #[cfg(test)]
-    pub fn decide_gate(&self, request_id: &str, approved: bool, feedback: Option<&str>, channel: Option<&str>, decided_by: Option<&str>) -> Result<bool, String> {
+    pub fn decide_gate(
+        &self,
+        request_id: &str,
+        approved: bool,
+        feedback: Option<&str>,
+        channel: Option<&str>,
+        decided_by: Option<&str>,
+    ) -> Result<bool, String> {
         self.decide_gate_with_data(request_id, approved, feedback, channel, decided_by, None)
     }
 
     /// Records the first answer to a pending gate together with its submitted form data.
-    pub fn decide_gate_with_data(&self, request_id: &str, approved: bool, feedback: Option<&str>, channel: Option<&str>, decided_by: Option<&str>, data: Option<&Value>) -> Result<bool, String> {
+    pub fn decide_gate_with_data(
+        &self,
+        request_id: &str,
+        approved: bool,
+        feedback: Option<&str>,
+        channel: Option<&str>,
+        decided_by: Option<&str>,
+        data: Option<&Value>,
+    ) -> Result<bool, String> {
         let conn = open_rw(&self.path)?;
         let changed = conn
             .execute(
@@ -643,7 +751,10 @@ impl RunStore {
     pub fn consume_gate_link(&self, nonce: &str, request_id: &str) -> Result<bool, String> {
         let conn = open_rw(&self.path)?;
         let changed = conn
-            .execute("INSERT OR IGNORE INTO gate_links (nonce, request_id, used_ms) VALUES (?1, ?2, ?3)", params![nonce, request_id, now_ms() as i64])
+            .execute(
+                "INSERT OR IGNORE INTO gate_links (nonce, request_id, used_ms) VALUES (?1, ?2, ?3)",
+                params![nonce, request_id, now_ms() as i64],
+            )
             .map_err(db_err)?;
         Ok(changed == 1)
     }
@@ -662,24 +773,35 @@ impl RunStore {
 
     pub fn run_starter(&self, run_id: &str) -> Result<Option<String>, String> {
         let conn = open_rw(&self.path)?;
-        conn.query_row("SELECT started_by FROM run_meta WHERE run_id = ?1", params![run_id], |row| row.get(0))
-            .optional()
-            .map_err(db_err)
+        conn.query_row(
+            "SELECT started_by FROM run_meta WHERE run_id = ?1",
+            params![run_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db_err)
     }
 
     /// Marks the gate as consumed by its node (`approved`, `rejected`, `expired` or `cancelled`).
     pub fn close_gate(&self, request_id: &str, outcome: &str) -> Result<(), String> {
         let conn = open_rw(&self.path)?;
-        conn.execute("UPDATE gates SET status = 'closed', outcome = ?2 WHERE request_id = ?1", params![request_id, outcome])
-            .map_err(db_err)?;
+        conn.execute(
+            "UPDATE gates SET status = 'closed', outcome = ?2 WHERE request_id = ?1",
+            params![request_id, outcome],
+        )
+        .map_err(db_err)?;
         Ok(())
     }
 
     pub fn get_gate(&self, request_id: &str) -> Result<Option<GateRow>, String> {
         let conn = open_ro(&self.path)?;
-        conn.query_row(&format!("{GATE_SELECT} WHERE request_id = ?1"), params![request_id], gate_row)
-            .optional()
-            .map_err(db_err)
+        conn.query_row(
+            &format!("{GATE_SELECT} WHERE request_id = ?1"),
+            params![request_id],
+            gate_row,
+        )
+        .optional()
+        .map_err(db_err)
     }
 
     /// Gates still waiting for an answer, oldest first.
@@ -698,22 +820,42 @@ impl RunStore {
 
     /// Stores an incoming trigger event before it is dispatched. With an idempotency key, a second
     /// event with the same key for the same service is reported as a duplicate and not stored.
-    pub fn enqueue_trigger_event(&self, service_id: &str, source: &str, key: Option<&str>, graph_json: &str, max_attempts: u32) -> Result<EnqueuedEvent, String> {
+    pub fn enqueue_trigger_event(
+        &self,
+        service_id: &str,
+        source: &str,
+        key: Option<&str>,
+        graph_json: &str,
+        max_attempts: u32,
+    ) -> Result<EnqueuedEvent, String> {
         if graph_json.len() > MAX_TRIGGER_EVENT_BYTES {
             return Err("The event is too large to be stored.".into());
         }
         let conn = open_rw(&self.path)?;
-        let key = key.map(str::trim).filter(|k| !k.is_empty()).map(|k| k.chars().take(200).collect::<String>());
+        let key = key
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(|k| k.chars().take(200).collect::<String>());
         if let Some(key) = &key {
             if let Some(id) = conn
-                .query_row("SELECT id FROM trigger_events WHERE service_id = ?1 AND idempotency_key = ?2", params![service_id, key], |r| r.get::<_, String>(0))
+                .query_row(
+                    "SELECT id FROM trigger_events WHERE service_id = ?1 AND idempotency_key = ?2",
+                    params![service_id, key],
+                    |r| r.get::<_, String>(0),
+                )
                 .optional()
                 .map_err(db_err)?
             {
-                return Ok(EnqueuedEvent { id, duplicate: true });
+                return Ok(EnqueuedEvent {
+                    id,
+                    duplicate: true,
+                });
             }
         }
-        let id: String = crate::headless::generate_random_token().chars().take(24).collect();
+        let id: String = crate::headless::generate_random_token()
+            .chars()
+            .take(24)
+            .collect();
         let now = now_ms() as i64;
         conn.execute(
             "INSERT INTO trigger_events (id, service_id, source, idempotency_key, status, attempts, max_attempts, created_ms, next_attempt_ms, owner_pid, graph)
@@ -721,7 +863,10 @@ impl RunStore {
             params![id, service_id, source, key, max_attempts.max(1) as i64, now, std::process::id() as i64, graph_json],
         )
         .map_err(db_err)?;
-        Ok(EnqueuedEvent { id, duplicate: false })
+        Ok(EnqueuedEvent {
+            id,
+            duplicate: false,
+        })
     }
 
     /// The engine accepted the event: it is now a run. If that run already finished, settle it.
@@ -744,7 +889,12 @@ impl RunStore {
     }
 
     /// Puts an event back in the queue (service busy or stopping), without using up an attempt.
-    pub fn trigger_event_requeue(&self, id: &str, delay_ms: u64, reason: &str) -> Result<(), String> {
+    pub fn trigger_event_requeue(
+        &self,
+        id: &str,
+        delay_ms: u64,
+        reason: &str,
+    ) -> Result<(), String> {
         let conn = open_rw(&self.path)?;
         conn.execute(
             "UPDATE trigger_events SET status = 'queued', owner_pid = 0, next_attempt_ms = ?2, last_error = ?3 WHERE id = ?1 AND status IN ('dispatching','queued')",
@@ -767,14 +917,20 @@ impl RunStore {
 
     /// Takes the events of `service_id` that are due, marking them `dispatching` so no other
     /// dispatcher takes them too.
-    pub fn claim_due_trigger_events(&self, service_id: &str, limit: usize) -> Result<Vec<ClaimedEvent>, String> {
+    pub fn claim_due_trigger_events(
+        &self,
+        service_id: &str,
+        limit: usize,
+    ) -> Result<Vec<ClaimedEvent>, String> {
         let conn = open_rw(&self.path)?;
         let ids: Vec<(String, String)> = {
             let mut stmt = conn
                 .prepare("SELECT id, graph FROM trigger_events WHERE service_id = ?1 AND status = 'queued' AND next_attempt_ms <= ?2 ORDER BY created_ms LIMIT ?3")
                 .map_err(db_err)?;
             let rows = stmt
-                .query_map(params![service_id, now_ms() as i64, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))
+                .query_map(params![service_id, now_ms() as i64, limit as i64], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
                 .map_err(db_err)?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(db_err)?;
@@ -799,8 +955,16 @@ impl RunStore {
     pub fn recover_trigger_events(&self) -> Result<(usize, usize), String> {
         let conn = open_rw(&self.path)?;
         let pids: Vec<i64> = {
-            let mut stmt = conn.prepare("SELECT DISTINCT owner_pid FROM trigger_events WHERE status = 'dispatching'").map_err(db_err)?;
-            let rows = stmt.query_map([], |r| r.get(0)).map_err(db_err)?.collect::<Result<Vec<_>, _>>().map_err(db_err)?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT DISTINCT owner_pid FROM trigger_events WHERE status = 'dispatching'",
+                )
+                .map_err(db_err)?;
+            let rows = stmt
+                .query_map([], |r| r.get(0))
+                .map_err(db_err)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db_err)?;
             rows
         };
         let mut requeued = 0;
@@ -851,16 +1015,34 @@ impl RunStore {
         Ok(changed == 1)
     }
 
-    pub fn list_trigger_events(&self, service_id: Option<&str>, status: Option<&str>, limit: usize, offset: usize) -> Result<Vec<TriggerEventRow>, String> {
+    pub fn list_trigger_events(
+        &self,
+        service_id: Option<&str>,
+        status: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<TriggerEventRow>, String> {
         let conn = open_ro(&self.path)?;
         let mut stmt = conn
             .prepare(&format!(
                 "{TRIGGER_SELECT} WHERE (?1 IS NULL OR service_id = ?1) AND (?2 IS NULL OR status = ?2) ORDER BY created_ms DESC, id LIMIT ?3 OFFSET ?4"
             ))
             .map_err(db_err)?;
-        let norm = |v: Option<&str>| v.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+        let norm = |v: Option<&str>| {
+            v.map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        };
         let rows = stmt
-            .query_map(params![norm(service_id), norm(status), limit.clamp(1, MAX_PAGE) as i64, offset as i64], trigger_row)
+            .query_map(
+                params![
+                    norm(service_id),
+                    norm(status),
+                    limit.clamp(1, MAX_PAGE) as i64,
+                    offset as i64
+                ],
+                trigger_row,
+            )
             .map_err(db_err)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(db_err)?;
@@ -870,9 +1052,13 @@ impl RunStore {
     /// Number of trigger events per status (for metrics).
     pub fn trigger_event_counts(&self) -> Result<Vec<(String, u64)>, String> {
         let conn = open_ro(&self.path)?;
-        let mut stmt = conn.prepare("SELECT status, COUNT(*) FROM trigger_events GROUP BY status ORDER BY status").map_err(db_err)?;
+        let mut stmt = conn
+            .prepare("SELECT status, COUNT(*) FROM trigger_events GROUP BY status ORDER BY status")
+            .map_err(db_err)?;
         let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+            })
             .map_err(db_err)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(db_err)?;
@@ -882,9 +1068,13 @@ impl RunStore {
     #[cfg(test)]
     pub fn get_trigger_event(&self, id: &str) -> Result<Option<TriggerEventRow>, String> {
         let conn = open_ro(&self.path)?;
-        conn.query_row(&format!("{TRIGGER_SELECT} WHERE id = ?1"), params![id], trigger_row)
-            .optional()
-            .map_err(db_err)
+        conn.query_row(
+            &format!("{TRIGGER_SELECT} WHERE id = ?1"),
+            params![id],
+            trigger_row,
+        )
+        .optional()
+        .map_err(db_err)
     }
 
     pub fn record_usage(&self, usage: UsageRecord) {
@@ -894,9 +1084,19 @@ impl RunStore {
     }
 
     /// Creates or replaces the budget for `(scope, period)`.
-    pub fn set_budget(&self, scope: &str, period: &str, limit_microusd: u64, alert_pct: u32) -> Result<i64, String> {
+    pub fn set_budget(
+        &self,
+        scope: &str,
+        period: &str,
+        limit_microusd: u64,
+        alert_pct: u32,
+    ) -> Result<i64, String> {
         let scope = scope.trim();
-        if scope != "global" && !scope.strip_prefix("workflow:").is_some_and(|name| !name.trim().is_empty()) {
+        if scope != "global"
+            && !scope
+                .strip_prefix("workflow:")
+                .is_some_and(|name| !name.trim().is_empty())
+        {
             return Err("scope must be 'global' or 'workflow:<name>'".into());
         }
         if !matches!(period, "day" | "month" | "total") {
@@ -912,12 +1112,20 @@ impl RunStore {
             params![scope, period, limit_microusd as i64, alert_pct.clamp(1, 100) as i64, now_ms() as i64],
         )
         .map_err(db_err)?;
-        conn.query_row("SELECT id FROM budgets WHERE scope = ?1 AND period = ?2", params![scope, period], |r| r.get(0)).map_err(db_err)
+        conn.query_row(
+            "SELECT id FROM budgets WHERE scope = ?1 AND period = ?2",
+            params![scope, period],
+            |r| r.get(0),
+        )
+        .map_err(db_err)
     }
 
     pub fn delete_budget(&self, id: i64) -> Result<bool, String> {
         let conn = open_rw(&self.path)?;
-        Ok(conn.execute("DELETE FROM budgets WHERE id = ?1", params![id]).map_err(db_err)? == 1)
+        Ok(conn
+            .execute("DELETE FROM budgets WHERE id = ?1", params![id])
+            .map_err(db_err)?
+            == 1)
     }
 
     pub fn list_budgets(&self) -> Result<Vec<BudgetRow>, String> {
@@ -927,7 +1135,9 @@ impl RunStore {
             .prepare("SELECT id, scope, period, limit_microusd, alert_pct FROM budgets ORDER BY scope, period")
             .map_err(db_err)?;
         let base: Vec<(i64, String, String, i64, i64)> = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
             .map_err(db_err)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(db_err)?;
@@ -958,7 +1168,11 @@ impl RunStore {
     pub fn check_budgets(&self, run_id: &str) -> Result<(), String> {
         let conn = open_rw(&self.path)?;
         let workflow: Option<String> = conn
-            .query_row("SELECT workflow_name FROM runs WHERE run_id = ?1", params![run_id], |r| r.get(0))
+            .query_row(
+                "SELECT workflow_name FROM runs WHERE run_id = ?1",
+                params![run_id],
+                |r| r.get(0),
+            )
             .optional()
             .map_err(db_err)?;
         let workflow_scope = workflow.as_deref().map(|name| format!("workflow:{name}"));
@@ -966,7 +1180,16 @@ impl RunStore {
             .prepare("SELECT id, scope, period, limit_microusd, alert_pct, alerted_ms FROM budgets WHERE scope = 'global' OR scope = ?1")
             .map_err(db_err)?;
         let rows: Vec<(i64, String, String, i64, i64, i64)> = stmt
-            .query_map(params![workflow_scope.unwrap_or_default()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
+            .query_map(params![workflow_scope.unwrap_or_default()], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })
             .map_err(db_err)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(db_err)?;
@@ -982,8 +1205,13 @@ impl RunStore {
                     limit as f64 / 1e6
                 ));
             }
-            if spent.saturating_mul(100) >= limit.saturating_mul(alert_pct) && (alerted_ms as u64) < start.max(1) {
-                let _ = conn.execute("UPDATE budgets SET alerted_ms = ?2 WHERE id = ?1", params![id, now as i64]);
+            if spent.saturating_mul(100) >= limit.saturating_mul(alert_pct)
+                && (alerted_ms as u64) < start.max(1)
+            {
+                let _ = conn.execute(
+                    "UPDATE budgets SET alerted_ms = ?2 WHERE id = ?1",
+                    params![id, now as i64],
+                );
                 eprintln!(
                     "[budget] {scope} ({period}) is at {}% of its limit: ${:.2} of ${:.2} estimated spend.",
                     spent.saturating_mul(100) / limit.max(1),
@@ -1026,7 +1254,12 @@ impl RunStore {
     }
 
     /// Usage between two instants, grouped by `model`, `workflow` or `day`.
-    pub fn usage_summary(&self, since_ms: u64, until_ms: u64, group_by: &str) -> Result<Vec<Value>, String> {
+    pub fn usage_summary(
+        &self,
+        since_ms: u64,
+        until_ms: u64,
+        group_by: &str,
+    ) -> Result<Vec<Value>, String> {
         self.flush();
         let key = match group_by {
             "workflow" => "COALESCE(r.workflow_name, '')",
@@ -1062,7 +1295,12 @@ impl RunStore {
         }
     }
 
-    pub fn list_runs(&self, limit: usize, offset: usize, status: Option<&str>) -> Result<Vec<RunRow>, String> {
+    pub fn list_runs(
+        &self,
+        limit: usize,
+        offset: usize,
+        status: Option<&str>,
+    ) -> Result<Vec<RunRow>, String> {
         let conn = open_ro(&self.path)?;
         let limit = limit.clamp(1, MAX_PAGE) as i64;
         let offset = offset as i64;
@@ -1072,14 +1310,24 @@ impl RunStore {
                 let mut stmt = conn
                     .prepare(&format!("{RUN_SELECT} WHERE status = ?1 ORDER BY started_at_ms DESC, run_id DESC LIMIT ?2 OFFSET ?3"))
                     .map_err(db_err)?;
-                let collected = stmt.query_map(params![status, limit, offset], map).map_err(db_err)?.collect::<Result<Vec<_>, _>>().map_err(db_err)?;
+                let collected = stmt
+                    .query_map(params![status, limit, offset], map)
+                    .map_err(db_err)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(db_err)?;
                 collected
             }
             None => {
                 let mut stmt = conn
-                    .prepare(&format!("{RUN_SELECT} ORDER BY started_at_ms DESC, run_id DESC LIMIT ?1 OFFSET ?2"))
+                    .prepare(&format!(
+                        "{RUN_SELECT} ORDER BY started_at_ms DESC, run_id DESC LIMIT ?1 OFFSET ?2"
+                    ))
                     .map_err(db_err)?;
-                let collected = stmt.query_map(params![limit, offset], map).map_err(db_err)?.collect::<Result<Vec<_>, _>>().map_err(db_err)?;
+                let collected = stmt
+                    .query_map(params![limit, offset], map)
+                    .map_err(db_err)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(db_err)?;
                 collected
             }
         };
@@ -1088,28 +1336,44 @@ impl RunStore {
 
     pub fn get_run(&self, run_id: &str) -> Result<Option<RunRow>, String> {
         let conn = open_ro(&self.path)?;
-        conn.query_row(&format!("{RUN_SELECT} WHERE run_id = ?1"), params![run_id], run_row)
-            .optional()
-            .map_err(db_err)
+        conn.query_row(
+            &format!("{RUN_SELECT} WHERE run_id = ?1"),
+            params![run_id],
+            run_row,
+        )
+        .optional()
+        .map_err(db_err)
     }
 
     /// Events of one run in order, starting after sequence number `after_seq`.
-    pub fn run_events(&self, run_id: &str, after_seq: u64, limit: usize) -> Result<Vec<Value>, String> {
+    pub fn run_events(
+        &self,
+        run_id: &str,
+        after_seq: u64,
+        limit: usize,
+    ) -> Result<Vec<Value>, String> {
         let conn = open_ro(&self.path)?;
         let mut stmt = conn
             .prepare("SELECT seq, ts_ms, kind, node_id, payload FROM run_events WHERE run_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3")
             .map_err(db_err)?;
         let rows = stmt
-            .query_map(params![run_id, after_seq as i64, limit.clamp(1, MAX_EVENT_PAGE) as i64], |row| {
-                let payload: String = row.get(4)?;
-                Ok(json!({
-                    "seq": row.get::<_, i64>(0)?,
-                    "tsMs": row.get::<_, i64>(1)?,
-                    "kind": row.get::<_, String>(2)?,
-                    "nodeId": row.get::<_, Option<String>>(3)?,
-                    "event": serde_json::from_str::<Value>(&payload).unwrap_or(Value::Null),
-                }))
-            })
+            .query_map(
+                params![
+                    run_id,
+                    after_seq as i64,
+                    limit.clamp(1, MAX_EVENT_PAGE) as i64
+                ],
+                |row| {
+                    let payload: String = row.get(4)?;
+                    Ok(json!({
+                        "seq": row.get::<_, i64>(0)?,
+                        "tsMs": row.get::<_, i64>(1)?,
+                        "kind": row.get::<_, String>(2)?,
+                        "nodeId": row.get::<_, Option<String>>(3)?,
+                        "event": serde_json::from_str::<Value>(&payload).unwrap_or(Value::Null),
+                    }))
+                },
+            )
             .map_err(db_err)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(db_err)?;
@@ -1135,11 +1399,18 @@ fn run_row(row: &rusqlite::Row) -> rusqlite::Result<RunRow> {
 /// Estimated spend, in micro-USD, since `since_ms`, for one workflow or (with `None`) everything.
 /// Everything an OTLP trace needs for a finished run; `None` while the run is still active or
 /// unknown.
-pub(crate) fn load_trace_input(path: &Path, run_id: &str) -> Result<Option<crate::otlp::TraceInput>, String> {
+pub(crate) fn load_trace_input(
+    path: &Path,
+    run_id: &str,
+) -> Result<Option<crate::otlp::TraceInput>, String> {
     use crate::otlp::{LlmCall, TraceInput};
     let conn = open_ro(path)?;
     let Some(run) = conn
-        .query_row(&format!("{RUN_SELECT} WHERE run_id = ?1"), params![run_id], run_row)
+        .query_row(
+            &format!("{RUN_SELECT} WHERE run_id = ?1"),
+            params![run_id],
+            run_row,
+        )
         .optional()
         .map_err(db_err)?
     else {
@@ -1188,7 +1459,11 @@ pub(crate) fn load_trace_input(path: &Path, run_id: &str) -> Result<Option<crate
         }
     }
     let graph: Option<String> = conn
-        .query_row("SELECT graph FROM run_graphs WHERE run_id = ?1", params![run_id], |r| r.get(0))
+        .query_row(
+            "SELECT graph FROM run_graphs WHERE run_id = ?1",
+            params![run_id],
+            |r| r.get(0),
+        )
         .optional()
         .map_err(db_err)?;
     let nodes = graph
@@ -1199,7 +1474,13 @@ pub(crate) fn load_trace_input(path: &Path, run_id: &str) -> Result<Option<crate
         .filter_map(|node| {
             let id = node["id"].as_str()?.to_string();
             let title = node["data"]["title"].as_str().unwrap_or(&id).to_string();
-            Some((id, (title, node["data"]["kind"].as_str().unwrap_or("").to_string())))
+            Some((
+                id,
+                (
+                    title,
+                    node["data"]["kind"].as_str().unwrap_or("").to_string(),
+                ),
+            ))
         })
         .collect();
     Ok(Some(TraceInput {
@@ -1222,7 +1503,8 @@ fn spent_since(conn: &Connection, workflow: Option<&str>, since_ms: u64) -> i64 
         Some(_) => "SELECT COALESCE(SUM(u.cost_microusd), 0) FROM usage u JOIN runs r ON r.run_id = u.run_id WHERE u.ts_ms >= ?1 AND r.workflow_name = ?2",
         None => "SELECT COALESCE(SUM(cost_microusd), 0) FROM usage WHERE ts_ms >= ?1 AND ?2 IS NULL",
     };
-    conn.query_row(sql, params![since_ms as i64, workflow], |r| r.get(0)).unwrap_or(0)
+    conn.query_row(sql, params![since_ms as i64, workflow], |r| r.get(0))
+        .unwrap_or(0)
 }
 
 /// Start (UTC, in ms since the epoch) of the budget period that contains `now`.
@@ -1340,25 +1622,35 @@ fn db_err(e: rusqlite::Error) -> String {
 fn open_rw(path: &Path) -> Result<Connection, String> {
     let conn = Connection::open_with_flags(
         path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| format!("Could not open the run history at {}: {e}", path.display()))?;
     conn.busy_timeout(Duration::from_secs(5)).map_err(db_err)?;
-    conn.pragma_update(None, "journal_mode", "WAL").map_err(db_err)?;
-    conn.pragma_update(None, "synchronous", "NORMAL").map_err(db_err)?;
-    conn.pragma_update(None, "foreign_keys", "ON").map_err(db_err)?;
+    conn.pragma_update(None, "journal_mode", "WAL")
+        .map_err(db_err)?;
+    conn.pragma_update(None, "synchronous", "NORMAL")
+        .map_err(db_err)?;
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .map_err(db_err)?;
     Ok(conn)
 }
 
 fn open_ro(path: &Path) -> Result<Connection, String> {
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
-        .map_err(|e| format!("Could not read the run history: {e}"))?;
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("Could not read the run history: {e}"))?;
     conn.busy_timeout(Duration::from_secs(5)).map_err(db_err)?;
     Ok(conn)
 }
 
 fn migrate(conn: &Connection) -> Result<(), String> {
-    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db_err)?;
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(db_err)?;
     if version > SCHEMA_VERSION {
         return Err(format!("The run history was written by a newer Loors (schema {version}); update Loors to use it."));
     }
@@ -1563,8 +1855,15 @@ fn pid_alive(pid: u32) -> bool {
 
 /// Runs left `running` by a process that no longer exists were interrupted (crash, kill, restart).
 fn mark_orphaned_runs(conn: &Connection) {
-    let Ok(mut stmt) = conn.prepare("SELECT DISTINCT owner_pid FROM runs WHERE status IN ('running','waiting_human')") else { return };
-    let pids: Vec<i64> = stmt.query_map([], |r| r.get(0)).map(|rows| rows.flatten().collect()).unwrap_or_default();
+    let Ok(mut stmt) = conn
+        .prepare("SELECT DISTINCT owner_pid FROM runs WHERE status IN ('running','waiting_human')")
+    else {
+        return;
+    };
+    let pids: Vec<i64> = stmt
+        .query_map([], |r| r.get(0))
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default();
     for pid in pids {
         if !pid_alive(pid as u32) {
             let _ = conn.execute(
@@ -1609,16 +1908,30 @@ fn to_stored(ev: &EngineEvent) -> Option<StoredEvent> {
     let kind = payload.get("type")?.as_str()?.to_string();
     // `model_state` is global to the process, not part of a run.
     let run_id = payload.get("run_id")?.as_str()?.to_string();
-    let node_id = payload.get("node_id").and_then(Value::as_str).map(str::to_string);
+    let node_id = payload
+        .get("node_id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     truncate_fields(&mut payload);
-    Some(StoredEvent { run_id, ts_ms: now_ms(), kind, node_id, payload })
+    Some(StoredEvent {
+        run_id,
+        ts_ms: now_ms(),
+        kind,
+        node_id,
+        payload,
+    })
 }
 
 struct RunCounters {
     next_seq: u64,
 }
 
-fn writer_loop(mut conn: Connection, rx: Receiver<Msg>, pending: Arc<Mutex<HashMap<String, PendingCheckpoint>>>, otlp: Option<SyncSender<String>>) {
+fn writer_loop(
+    mut conn: Connection,
+    rx: Receiver<Msg>,
+    pending: Arc<Mutex<HashMap<String, PendingCheckpoint>>>,
+    otlp: Option<SyncSender<String>>,
+) {
     let mut counters: HashMap<String, RunCounters> = HashMap::new();
     let pid = std::process::id() as i64;
     while let Ok(first) = rx.recv() {
@@ -1673,7 +1986,11 @@ fn writer_loop(mut conn: Connection, rx: Receiver<Msg>, pending: Arc<Mutex<HashM
 
 /// Writes the waiting checkpoints (all of them, or just `only`). A checkpoint whose run row is
 /// not on disk yet stays pending and is retried on the next batch.
-fn flush_pending(tx: &rusqlite::Transaction, pending: &Mutex<HashMap<String, PendingCheckpoint>>, only: Option<&str>) {
+fn flush_pending(
+    tx: &rusqlite::Transaction,
+    pending: &Mutex<HashMap<String, PendingCheckpoint>>,
+    only: Option<&str>,
+) {
     let Ok(mut map) = pending.lock() else { return };
     let ids: Vec<String> = match only {
         Some(id) => map.keys().filter(|k| k.as_str() == id).cloned().collect(),
@@ -1684,7 +2001,13 @@ fn flush_pending(tx: &rusqlite::Transaction, pending: &Mutex<HashMap<String, Pen
         let written = tx.execute(
             "INSERT OR REPLACE INTO checkpoints (run_id, step, next_node, created_ms, payload)
              SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM runs WHERE run_id = ?1)",
-            params![id, cp.step as i64, cp.next_node, now_ms() as i64, cp.payload],
+            params![
+                id,
+                cp.step as i64,
+                cp.next_node,
+                now_ms() as i64,
+                cp.payload
+            ],
         );
         if matches!(written, Ok(n) if n > 0) {
             map.remove(&id);
@@ -1692,10 +2015,26 @@ fn flush_pending(tx: &rusqlite::Transaction, pending: &Mutex<HashMap<String, Pen
     }
 }
 
-fn write_event(tx: &rusqlite::Transaction, counters: &mut HashMap<String, RunCounters>, pending: &Mutex<HashMap<String, PendingCheckpoint>>, pid: i64, event: StoredEvent) {
-    let StoredEvent { run_id, ts_ms, kind, node_id, payload } = event;
+fn write_event(
+    tx: &rusqlite::Transaction,
+    counters: &mut HashMap<String, RunCounters>,
+    pending: &Mutex<HashMap<String, PendingCheckpoint>>,
+    pid: i64,
+    event: StoredEvent,
+) {
+    let StoredEvent {
+        run_id,
+        ts_ms,
+        kind,
+        node_id,
+        payload,
+    } = event;
     if kind == "run_started" {
-        let name = payload.get("workflow_name").and_then(Value::as_str).unwrap_or("").to_string();
+        let name = payload
+            .get("workflow_name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let _ = tx.execute(
             "INSERT OR REPLACE INTO runs (run_id, workflow_name, status, started_at_ms, owner_pid) VALUES (?1, ?2, 'running', ?3, ?4)",
             params![run_id, name, ts_ms as i64, pid],
@@ -1703,7 +2042,11 @@ fn write_event(tx: &rusqlite::Transaction, counters: &mut HashMap<String, RunCou
     }
     // Events of runs we never saw start (e.g. history enabled mid-run) still need a parent row.
     let known = tx
-        .query_row("SELECT 1 FROM runs WHERE run_id = ?1", params![run_id], |_| Ok(()))
+        .query_row(
+            "SELECT 1 FROM runs WHERE run_id = ?1",
+            params![run_id],
+            |_| Ok(()),
+        )
         .optional()
         .ok()
         .flatten()
@@ -1714,13 +2057,19 @@ fn write_event(tx: &rusqlite::Transaction, counters: &mut HashMap<String, RunCou
             params![run_id, ts_ms as i64, pid],
         );
     }
-    let counter = counters.entry(run_id.clone()).or_insert_with(|| RunCounters {
-        next_seq: tx
-            .query_row("SELECT COALESCE(MAX(seq), 0) FROM run_events WHERE run_id = ?1", params![run_id], |r| r.get::<_, i64>(0))
-            .map(|v| v as u64)
-            .unwrap_or(0)
-            + 1,
-    });
+    let counter = counters
+        .entry(run_id.clone())
+        .or_insert_with(|| RunCounters {
+            next_seq: tx
+                .query_row(
+                    "SELECT COALESCE(MAX(seq), 0) FROM run_events WHERE run_id = ?1",
+                    params![run_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .map(|v| v as u64)
+                .unwrap_or(0)
+                + 1,
+        });
     if !(kind == "node_log" && counter.next_seq > MAX_EVENTS_PER_RUN) {
         let seq = counter.next_seq;
         counter.next_seq += 1;
@@ -1737,15 +2086,32 @@ fn write_event(tx: &rusqlite::Transaction, counters: &mut HashMap<String, RunCou
             );
         }
         "human_gate_waiting" => {
-            let _ = tx.execute("UPDATE runs SET status = 'waiting_human' WHERE run_id = ?1 AND status = 'running'", params![run_id]);
+            let _ = tx.execute(
+                "UPDATE runs SET status = 'waiting_human' WHERE run_id = ?1 AND status = 'running'",
+                params![run_id],
+            );
         }
         "human_gate_resolved" => {
-            let _ = tx.execute("UPDATE runs SET status = 'running' WHERE run_id = ?1 AND status = 'waiting_human'", params![run_id]);
+            let _ = tx.execute(
+                "UPDATE runs SET status = 'running' WHERE run_id = ?1 AND status = 'waiting_human'",
+                params![run_id],
+            );
         }
         "run_finished" => {
-            let outcome = payload.get("outcome").and_then(Value::as_str).unwrap_or("failed").to_string();
-            let summary = payload.get("summary").and_then(Value::as_str).unwrap_or("").to_string();
-            let iterations = payload.get("total_iterations").and_then(Value::as_u64).unwrap_or(0) as i64;
+            let outcome = payload
+                .get("outcome")
+                .and_then(Value::as_str)
+                .unwrap_or("failed")
+                .to_string();
+            let summary = payload
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let iterations = payload
+                .get("total_iterations")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as i64;
             let _ = tx.execute(
                 "UPDATE runs SET status = ?2, finished_at_ms = ?3, summary = ?4, total_iterations = ?5 WHERE run_id = ?1",
                 params![run_id, outcome, ts_ms as i64, summary, iterations],
@@ -1778,11 +2144,19 @@ mod tests {
     }
 
     fn started(id: &str) -> EngineEvent {
-        EngineEvent::RunStarted { run_id: id.into(), workflow_name: "Invoices".into() }
+        EngineEvent::RunStarted {
+            run_id: id.into(),
+            workflow_name: "Invoices".into(),
+        }
     }
 
     fn finished(id: &str, outcome: RunOutcomeKind) -> EngineEvent {
-        EngineEvent::RunFinished { run_id: id.into(), outcome, total_iterations: 3, summary: "done".into() }
+        EngineEvent::RunFinished {
+            run_id: id.into(),
+            outcome,
+            total_iterations: 3,
+            summary: "done".into(),
+        }
     }
 
     #[test]
@@ -1790,7 +2164,11 @@ mod tests {
         let (_dir, store) = store();
         store.record(&started("run-1"));
         store.record(&EngineEvent::NodeStatus {
-            run_id: "run-1".into(), node_id: "n1".into(), status: NodeStatusKind::Running, iteration: 1, message: None,
+            run_id: "run-1".into(),
+            node_id: "n1".into(),
+            status: NodeStatusKind::Running,
+            iteration: 1,
+            message: None,
         });
         store.record(&finished("run-1", RunOutcomeKind::Completed));
         store.flush();
@@ -1802,7 +2180,10 @@ mod tests {
         assert!(run.finished_at_ms.is_some());
 
         let events = store.run_events("run-1", 0, 100).unwrap();
-        let kinds: Vec<_> = events.iter().map(|e| e["kind"].as_str().unwrap().to_string()).collect();
+        let kinds: Vec<_> = events
+            .iter()
+            .map(|e| e["kind"].as_str().unwrap().to_string())
+            .collect();
         assert_eq!(kinds, ["run_started", "node_status", "run_finished"]);
         assert_eq!(events[1]["nodeId"], "n1");
         assert_eq!(events[2]["seq"], 3);
@@ -1814,15 +2195,27 @@ mod tests {
         let (_dir, store) = store();
         store.record(&started("run-g"));
         store.record(&EngineEvent::HumanGateWaiting {
-            request_id: "req".into(), run_id: "run-g".into(), node_id: "gate".into(), node_title: "Review".into(),
-            iteration: 1, message: "ok?".into(), git_diff: String::new(), external_channels: vec![],
+            request_id: "req".into(),
+            run_id: "run-g".into(),
+            node_id: "gate".into(),
+            node_title: "Review".into(),
+            iteration: 1,
+            message: "ok?".into(),
+            git_diff: String::new(),
+            external_channels: vec![],
             form_schema: None,
             form_initial: None,
             four_eyes: false,
         });
         store.flush();
-        assert_eq!(store.get_run("run-g").unwrap().unwrap().status, "waiting_human");
-        store.record(&EngineEvent::HumanGateResolved { request_id: "req".into(), run_id: "run-g".into() });
+        assert_eq!(
+            store.get_run("run-g").unwrap().unwrap().status,
+            "waiting_human"
+        );
+        store.record(&EngineEvent::HumanGateResolved {
+            request_id: "req".into(),
+            run_id: "run-g".into(),
+        });
         store.flush();
         assert_eq!(store.get_run("run-g").unwrap().unwrap().status, "running");
     }
@@ -1830,7 +2223,14 @@ mod tests {
     #[test]
     fn lists_newest_first_filters_by_status_and_pages() {
         let (_dir, store) = store();
-        for (i, outcome) in [RunOutcomeKind::Completed, RunOutcomeKind::Failed, RunOutcomeKind::Completed].into_iter().enumerate() {
+        for (i, outcome) in [
+            RunOutcomeKind::Completed,
+            RunOutcomeKind::Failed,
+            RunOutcomeKind::Completed,
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let id = format!("run-{i}");
             store.record(&started(&id));
             store.record(&finished(&id, outcome));
@@ -1838,7 +2238,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(3));
         }
         let all = store.list_runs(10, 0, None).unwrap();
-        assert_eq!(all.iter().map(|r| r.run_id.as_str()).collect::<Vec<_>>(), ["run-2", "run-1", "run-0"]);
+        assert_eq!(
+            all.iter().map(|r| r.run_id.as_str()).collect::<Vec<_>>(),
+            ["run-2", "run-1", "run-0"]
+        );
         let failed = store.list_runs(10, 0, Some("failed")).unwrap();
         assert_eq!(failed.len(), 1);
         assert_eq!(failed[0].run_id, "run-1");
@@ -1850,10 +2253,18 @@ mod tests {
         let (_dir, store) = store();
         store.record(&started("run-t"));
         store.record(&EngineEvent::NodeLog {
-            run_id: "run-t".into(), node_id: "n".into(), node_title: "N".into(), iteration: 1,
-            stream: LogStreamKind::Stdout, text: "x".repeat(MAX_FIELD_CHARS * 2),
+            run_id: "run-t".into(),
+            node_id: "n".into(),
+            node_title: "N".into(),
+            iteration: 1,
+            stream: LogStreamKind::Stdout,
+            text: "x".repeat(MAX_FIELD_CHARS * 2),
         });
-        store.record(&EngineEvent::ModelState { loaded: true, model_name: None, context_size: None });
+        store.record(&EngineEvent::ModelState {
+            loaded: true,
+            model_name: None,
+            context_size: None,
+        });
         store.flush();
         let events = store.run_events("run-t", 0, 10).unwrap();
         assert_eq!(events.len(), 2);
@@ -1902,9 +2313,17 @@ mod tests {
             conn.execute("INSERT INTO run_events (run_id, seq, ts_ms, kind, payload) VALUES (?1, 1, 1000, 'run_started', '{}')", params![id]).unwrap();
         }
         prune(&conn, 30);
-        let ids: Vec<String> = conn.prepare("SELECT run_id FROM runs").unwrap().query_map([], |r| r.get(0)).unwrap().flatten().collect();
+        let ids: Vec<String> = conn
+            .prepare("SELECT run_id FROM runs")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .flatten()
+            .collect();
         assert_eq!(ids, ["old-active"]);
-        let events: i64 = conn.query_row("SELECT COUNT(*) FROM run_events", [], |r| r.get(0)).unwrap();
+        let events: i64 = conn
+            .query_row("SELECT COUNT(*) FROM run_events", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(events, 1, "events of pruned runs go with them");
     }
 
@@ -1926,7 +2345,10 @@ mod tests {
     #[test]
     fn a_failed_run_keeps_its_latest_checkpoint_and_a_completed_one_drops_it() {
         let (_dir, store) = store();
-        for (id, outcome) in [("bad", RunOutcomeKind::Failed), ("good", RunOutcomeKind::Completed)] {
+        for (id, outcome) in [
+            ("bad", RunOutcomeKind::Failed),
+            ("good", RunOutcomeKind::Completed),
+        ] {
             store.record(&started(id));
             store.record_graph(id, "hash", "{\"nodes\":[]}".into());
             store.record_checkpoint(id, 1, Some("a"), checkpoint_json(id, 1, "a"));
@@ -1935,7 +2357,11 @@ mod tests {
         }
         store.flush();
         let kept = store.latest_checkpoint("bad").unwrap().unwrap();
-        assert_eq!((kept.steps, kept.next_node.as_deref()), (2, Some("b")), "resume from the node that failed");
+        assert_eq!(
+            (kept.steps, kept.next_node.as_deref()),
+            (2, Some("b")),
+            "resume from the node that failed"
+        );
         assert!(store.latest_checkpoint("good").unwrap().is_none());
         assert_eq!(store.run_graph("bad").unwrap().unwrap().0, "hash");
     }
@@ -1960,7 +2386,11 @@ mod tests {
         // The pending map is filled directly, as when the writer lags behind the engine.
         store.pending.lock().unwrap().insert(
             "late".into(),
-            PendingCheckpoint { step: 3, next_node: Some("n".into()), payload: checkpoint_json("late", 3, "n") },
+            PendingCheckpoint {
+                step: 3,
+                next_node: Some("n".into()),
+                payload: checkpoint_json("late", 3, "n"),
+            },
         );
         store.flush();
         assert!(store.latest_checkpoint("late").unwrap().is_none());
@@ -2022,34 +2452,77 @@ mod tests {
     fn a_gate_is_stored_answered_once_and_closed() {
         let (_dir, store) = store();
         store.record(&started("r1"));
-        let opened = store.open_gate(&gate("r1", "n1", "g1", Some(60_000))).unwrap();
-        assert_eq!((opened.status.as_str(), opened.iteration, opened.channels.clone()), ("pending", 2, vec!["email".to_string()]));
+        let opened = store
+            .open_gate(&gate("r1", "n1", "g1", Some(60_000)))
+            .unwrap();
+        assert_eq!(
+            (
+                opened.status.as_str(),
+                opened.iteration,
+                opened.channels.clone()
+            ),
+            ("pending", 2, vec!["email".to_string()])
+        );
         assert_eq!(opened.deadline_ms, Some(opened.created_ms + 60_000));
         assert_eq!(store.pending_gates().unwrap().len(), 1);
 
-        assert!(store.decide_gate("g1", true, Some("ok"), Some("api"), Some("ana")).unwrap());
-        assert!(!store.decide_gate("g1", false, None, None, None).unwrap(), "the first answer wins");
+        assert!(store
+            .decide_gate("g1", true, Some("ok"), Some("api"), Some("ana"))
+            .unwrap());
+        assert!(
+            !store.decide_gate("g1", false, None, None, None).unwrap(),
+            "the first answer wins"
+        );
         let decided = store.get_gate("g1").unwrap().unwrap();
-        assert_eq!((decided.status.as_str(), decided.approved, decided.decided_by.as_deref()), ("decided", Some(true), Some("ana")));
+        assert_eq!(
+            (
+                decided.status.as_str(),
+                decided.approved,
+                decided.decided_by.as_deref()
+            ),
+            ("decided", Some(true), Some("ana"))
+        );
         assert!(store.pending_gates().unwrap().is_empty());
 
         store.close_gate("g1", "approved").unwrap();
         let closed = store.get_gate("g1").unwrap().unwrap();
-        assert_eq!((closed.status.as_str(), closed.outcome.as_deref()), ("closed", Some("approved")));
+        assert_eq!(
+            (closed.status.as_str(), closed.outcome.as_deref()),
+            ("closed", Some("approved"))
+        );
     }
 
     #[test]
     fn reopening_a_gate_returns_the_stored_one_until_it_is_closed() {
         let (_dir, store) = store();
         store.record(&started("r1"));
-        let first = store.open_gate(&gate("r1", "n1", "g1", Some(60_000))).unwrap();
-        let again = store.open_gate(&gate("r1", "n1", "g-other", Some(999_000))).unwrap();
-        assert_eq!((again.request_id.as_str(), again.deadline_ms), ("g1", first.deadline_ms));
+        let first = store
+            .open_gate(&gate("r1", "n1", "g1", Some(60_000)))
+            .unwrap();
+        let again = store
+            .open_gate(&gate("r1", "n1", "g-other", Some(999_000)))
+            .unwrap();
+        assert_eq!(
+            (again.request_id.as_str(), again.deadline_ms),
+            ("g1", first.deadline_ms)
+        );
         // Another node, or another run, has its own gate.
-        assert_eq!(store.open_gate(&gate("r1", "n2", "g2", None)).unwrap().request_id, "g2");
+        assert_eq!(
+            store
+                .open_gate(&gate("r1", "n2", "g2", None))
+                .unwrap()
+                .request_id,
+            "g2"
+        );
         store.close_gate("g1", "approved").unwrap();
         // Once consumed, the same node (a later loop iteration) gets a new gate.
-        assert_eq!(store.open_gate(&gate("r1", "n1", "g3", None)).unwrap().request_id, "g3");
+        assert_eq!(
+            store
+                .open_gate(&gate("r1", "n1", "g3", None))
+                .unwrap()
+                .request_id,
+            "g3"
+        );
     }
 
     #[test]
@@ -2064,7 +2537,9 @@ mod tests {
     }
 
     fn event(store: &RunStore, service: &str, key: Option<&str>, max_attempts: u32) -> String {
-        let queued = store.enqueue_trigger_event(service, "webhook", key, "{\"name\":\"wf\"}", max_attempts).unwrap();
+        let queued = store
+            .enqueue_trigger_event(service, "webhook", key, "{\"name\":\"wf\"}", max_attempts)
+            .unwrap();
         assert!(!queued.duplicate);
         queued.id
     }
@@ -2081,12 +2556,35 @@ mod tests {
     fn an_event_with_a_known_idempotency_key_is_a_duplicate() {
         let (_dir, store) = store();
         let id = event(&store, "svc", Some("order-1"), 1);
-        let again = store.enqueue_trigger_event("svc", "webhook", Some("order-1"), "{}", 1).unwrap();
-        assert_eq!(again, EnqueuedEvent { id, duplicate: true });
+        let again = store
+            .enqueue_trigger_event("svc", "webhook", Some("order-1"), "{}", 1)
+            .unwrap();
+        assert_eq!(
+            again,
+            EnqueuedEvent {
+                id,
+                duplicate: true
+            }
+        );
         // Same key on another service, or no key at all, is a new event.
-        assert!(!store.enqueue_trigger_event("other", "webhook", Some("order-1"), "{}", 1).unwrap().duplicate);
-        assert!(!store.enqueue_trigger_event("svc", "webhook", None, "{}", 1).unwrap().duplicate);
-        assert!(!store.enqueue_trigger_event("svc", "webhook", None, "{}", 1).unwrap().duplicate);
+        assert!(
+            !store
+                .enqueue_trigger_event("other", "webhook", Some("order-1"), "{}", 1)
+                .unwrap()
+                .duplicate
+        );
+        assert!(
+            !store
+                .enqueue_trigger_event("svc", "webhook", None, "{}", 1)
+                .unwrap()
+                .duplicate
+        );
+        assert!(
+            !store
+                .enqueue_trigger_event("svc", "webhook", None, "{}", 1)
+                .unwrap()
+                .duplicate
+        );
     }
 
     #[test]
@@ -2095,7 +2593,15 @@ mod tests {
         let id = event(&store, "svc", None, 1);
         run_event_to(&store, &id, "r1", RunOutcomeKind::Completed);
         let row = store.get_trigger_event(&id).unwrap().unwrap();
-        assert_eq!((row.status.as_str(), row.attempts, row.run_id.as_deref(), row.payload_bytes), ("done", 1, Some("r1"), 0));
+        assert_eq!(
+            (
+                row.status.as_str(),
+                row.attempts,
+                row.run_id.as_deref(),
+                row.payload_bytes
+            ),
+            ("done", 1, Some("r1"), 0)
+        );
     }
 
     #[test]
@@ -2105,22 +2611,46 @@ mod tests {
         run_event_to(&store, &id, "r1", RunOutcomeKind::Failed);
         let first = store.get_trigger_event(&id).unwrap().unwrap();
         assert_eq!((first.status.as_str(), first.attempts), ("queued", 1));
-        assert!(first.next_attempt_ms > now_ms() + 20_000, "retries wait before running again");
-        assert!(store.claim_due_trigger_events("svc", 10).unwrap().is_empty(), "not due yet");
+        assert!(
+            first.next_attempt_ms > now_ms() + 20_000,
+            "retries wait before running again"
+        );
+        assert!(
+            store
+                .claim_due_trigger_events("svc", 10)
+                .unwrap()
+                .is_empty(),
+            "not due yet"
+        );
 
         // Make it due and take it, as the dispatcher would.
-        open_rw(&store.path).unwrap().execute("UPDATE trigger_events SET next_attempt_ms = 0", []).unwrap();
+        open_rw(&store.path)
+            .unwrap()
+            .execute("UPDATE trigger_events SET next_attempt_ms = 0", [])
+            .unwrap();
         let claimed = store.claim_due_trigger_events("svc", 10).unwrap();
         assert_eq!(claimed.len(), 1);
-        assert!(store.claim_due_trigger_events("svc", 10).unwrap().is_empty(), "a claimed event is not handed out twice");
+        assert!(
+            store
+                .claim_due_trigger_events("svc", 10)
+                .unwrap()
+                .is_empty(),
+            "a claimed event is not handed out twice"
+        );
         run_event_to(&store, &claimed[0].id, "r2", RunOutcomeKind::Exhausted);
         let last = store.get_trigger_event(&id).unwrap().unwrap();
-        assert_eq!((last.status.as_str(), last.attempts, last.run_id.as_deref()), ("dead", 2, Some("r2")));
+        assert_eq!(
+            (last.status.as_str(), last.attempts, last.run_id.as_deref()),
+            ("dead", 2, Some("r2"))
+        );
 
         assert!(store.retry_trigger_event(&id).unwrap());
         assert_eq!(store.get_trigger_event(&id).unwrap().unwrap().attempts, 0);
         assert_eq!(store.claim_due_trigger_events("svc", 10).unwrap().len(), 1);
-        assert!(!store.retry_trigger_event(&id).unwrap(), "only dead or skipped events can be retried");
+        assert!(
+            !store.retry_trigger_event(&id).unwrap(),
+            "only dead or skipped events can be retried"
+        );
     }
 
     #[test]
@@ -2129,11 +2659,26 @@ mod tests {
         let a = event(&store, "svc-a", None, 1);
         event(&store, "svc-b", None, 1);
         run_event_to(&store, &a, "r1", RunOutcomeKind::Failed);
-        assert_eq!(store.list_trigger_events(Some("svc-a"), Some("dead"), 10, 0).unwrap().len(), 1);
-        assert_eq!(store.list_trigger_events(None, None, 10, 0).unwrap().len(), 2);
+        assert_eq!(
+            store
+                .list_trigger_events(Some("svc-a"), Some("dead"), 10, 0)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            store.list_trigger_events(None, None, 10, 0).unwrap().len(),
+            2
+        );
         assert!(store.discard_trigger_event(&a).unwrap());
-        assert_eq!(store.get_trigger_event(&a).unwrap().unwrap().status, "discarded");
-        assert!(store.list_trigger_events(None, Some("dead"), 10, 0).unwrap().is_empty());
+        assert_eq!(
+            store.get_trigger_event(&a).unwrap().unwrap().status,
+            "discarded"
+        );
+        assert!(store
+            .list_trigger_events(None, Some("dead"), 10, 0)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -2146,18 +2691,32 @@ mod tests {
         store.trigger_event_started(&interrupted, "r-int").unwrap();
         let conn = open_rw(&store.path).unwrap();
         // The process that was handing `lost` to the engine is gone; the run of the other one stopped.
-        conn.execute("UPDATE trigger_events SET owner_pid = 4000000 WHERE id = ?1", params![lost]).unwrap();
-        conn.execute("UPDATE runs SET status = 'interrupted' WHERE run_id = 'r-int'", []).unwrap();
+        conn.execute(
+            "UPDATE trigger_events SET owner_pid = 4000000 WHERE id = ?1",
+            params![lost],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE runs SET status = 'interrupted' WHERE run_id = 'r-int'",
+            [],
+        )
+        .unwrap();
 
         assert_eq!(store.recover_trigger_events().unwrap(), (1, 1));
-        assert_eq!(store.get_trigger_event(&lost).unwrap().unwrap().status, "queued");
+        assert_eq!(
+            store.get_trigger_event(&lost).unwrap().unwrap().status,
+            "queued"
+        );
         let parked = store.get_trigger_event(&interrupted).unwrap().unwrap();
         assert_eq!(parked.status, "dead");
         assert!(parked.last_error.unwrap().contains("interrupted"));
     }
 
     fn named_run(store: &RunStore, run_id: &str, workflow: &str) {
-        store.record(&EngineEvent::RunStarted { run_id: run_id.into(), workflow_name: workflow.into() });
+        store.record(&EngineEvent::RunStarted {
+            run_id: run_id.into(),
+            workflow_name: workflow.into(),
+        });
         store.flush();
     }
 
@@ -2182,8 +2741,14 @@ mod tests {
         assert_eq!(period_start_ms("month", now), 1_709_251_200_000);
         assert_eq!(period_start_ms("total", now), 0);
         // The first of the month is its own start, and a leap day belongs to February.
-        assert_eq!(period_start_ms("month", 1_709_251_200_000), 1_709_251_200_000);
-        assert_eq!(period_start_ms("month", 1_709_164_800_000), 1_706_745_600_000);
+        assert_eq!(
+            period_start_ms("month", 1_709_251_200_000),
+            1_709_251_200_000
+        );
+        assert_eq!(
+            period_start_ms("month", 1_709_164_800_000),
+            1_706_745_600_000
+        );
     }
 
     #[test]
@@ -2196,11 +2761,30 @@ mod tests {
         spend(&store, "r1", "b", 500);
         spend(&store, "r2", "a", 700);
         let usage = store.run_usage("r1").unwrap();
-        assert_eq!((usage["calls"].as_i64(), usage["costMicrousd"].as_i64(), usage["promptTokens"].as_i64()), (Some(3), Some(3_500), Some(3_000)));
+        assert_eq!(
+            (
+                usage["calls"].as_i64(),
+                usage["costMicrousd"].as_i64(),
+                usage["promptTokens"].as_i64()
+            ),
+            (Some(3), Some(3_500), Some(3_000))
+        );
         assert_eq!(usage["breakdown"].as_array().unwrap().len(), 2);
         let by_workflow = store.usage_summary(0, u64::MAX, "workflow").unwrap();
-        assert_eq!(by_workflow.iter().map(|g| (g["key"].as_str().unwrap(), g["costMicrousd"].as_i64().unwrap())).collect::<Vec<_>>(), [("invoices", 3_500), ("reports", 700)]);
-        assert_eq!(store.usage_summary(0, u64::MAX, "model").unwrap()[0]["calls"], json!(4));
+        assert_eq!(
+            by_workflow
+                .iter()
+                .map(|g| (
+                    g["key"].as_str().unwrap(),
+                    g["costMicrousd"].as_i64().unwrap()
+                ))
+                .collect::<Vec<_>>(),
+            [("invoices", 3_500), ("reports", 700)]
+        );
+        assert_eq!(
+            store.usage_summary(0, u64::MAX, "model").unwrap()[0]["calls"],
+            json!(4)
+        );
         assert!(store.usage_summary(0, u64::MAX, "nonsense").is_err());
     }
 
@@ -2209,20 +2793,38 @@ mod tests {
         let (_dir, store) = store();
         named_run(&store, "r1", "invoices");
         named_run(&store, "r2", "reports");
-        store.set_budget("workflow:invoices", "day", 5_000, 80).unwrap();
+        store
+            .set_budget("workflow:invoices", "day", 5_000, 80)
+            .unwrap();
         assert!(store.check_budgets("r1").is_ok());
         spend(&store, "r1", "a", 4_000);
-        assert!(store.check_budgets("r1").is_ok(), "80% alerts but does not stop the run");
+        assert!(
+            store.check_budgets("r1").is_ok(),
+            "80% alerts but does not stop the run"
+        );
         let listed = store.list_budgets().unwrap();
-        assert_eq!((listed[0].spent_microusd, listed[0].alerting, listed[0].exceeded), (4_000, true, false));
+        assert_eq!(
+            (
+                listed[0].spent_microusd,
+                listed[0].alerting,
+                listed[0].exceeded
+            ),
+            (4_000, true, false)
+        );
         spend(&store, "r1", "a", 1_000);
         let refused = store.check_budgets("r1").unwrap_err();
         assert!(refused.contains("workflow:invoices"), "{refused}");
-        assert!(store.check_budgets("r2").is_ok(), "another workflow is not covered");
+        assert!(
+            store.check_budgets("r2").is_ok(),
+            "another workflow is not covered"
+        );
 
         // A global budget covers every workflow, and removing a budget lifts the limit.
         let global = store.set_budget("global", "month", 1_000, 50).unwrap();
-        assert!(store.check_budgets("r2").is_err(), "spend of the other workflow counts towards the global budget");
+        assert!(
+            store.check_budgets("r2").is_err(),
+            "spend of the other workflow counts towards the global budget"
+        );
         assert!(store.delete_budget(global).unwrap());
         assert!(store.check_budgets("r2").is_ok());
     }
@@ -2236,7 +2838,10 @@ mod tests {
         let first = store.set_budget("global", "day", 1_000, 80).unwrap();
         assert_eq!(store.set_budget("global", "day", 9_000, 90).unwrap(), first);
         let rows = store.list_budgets().unwrap();
-        assert_eq!((rows.len(), rows[0].limit_microusd, rows[0].alert_pct), (1, 9_000, 90));
+        assert_eq!(
+            (rows.len(), rows[0].limit_microusd, rows[0].alert_pct),
+            (1, 9_000, 90)
+        );
     }
 
     #[tokio::test]
@@ -2265,7 +2870,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("loors.db");
         let conn = open_rw(&path).unwrap();
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1).unwrap();
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
         drop(conn);
         assert!(RunStore::open(&path).unwrap_err().contains("newer Loors"));
     }

@@ -7,9 +7,7 @@ use crate::agent_chat::{
 use crate::architect::{
     ensure_and_load_architect_skill, run_architect_chat, ArchitectMessageInput, ArchitectState,
 };
-use crate::custom_nodes::{
-    delete_custom_node, list_custom_nodes, save_custom_node, CustomNodeDef,
-};
+use crate::custom_nodes::{delete_custom_node, list_custom_nodes, save_custom_node, CustomNodeDef};
 use crate::engine::{
     capture_git_diff,
     executor::{push_live_instruction, validate_workflow_graph},
@@ -20,12 +18,13 @@ use crate::hardware::detect_hardware_profile;
 pub use crate::hardware::RuntimeBackendKind;
 use crate::inference;
 pub use crate::inference::{inference_usage_snapshot, InferenceUsageSnapshot};
-use crate::mcp::{
-    McpServerConfig, SavedMcpServer,
+use crate::mcp::{McpServerConfig, SavedMcpServer};
+use crate::models::{
+    list_hf_gguf_files, run_managed_download, search_hf_models, ModelDownloadManager,
 };
-use crate::models::{run_managed_download, list_hf_gguf_files, search_hf_models, ModelDownloadManager};
 use crate::runtime::{
-    check_runtime_updates, get_runtime_status, install_runtime, save_custom_runtime_path, uninstall_runtime,
+    check_runtime_updates, get_runtime_status, install_runtime, save_custom_runtime_path,
+    uninstall_runtime,
 };
 use crate::skills::discover_skills;
 use crate::tools::{
@@ -33,9 +32,7 @@ use crate::tools::{
     shutdown_browser, BrowserInteractRequest,
 };
 pub use crate::triggers::ConcurrencyPolicy;
-use crate::triggers::{
-    parse_trigger_config, ServiceOverrides, TriggerEventSink, TriggerManager,
-};
+use crate::triggers::{parse_trigger_config, ServiceOverrides, TriggerEventSink, TriggerManager};
 use crate::updater;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -77,12 +74,15 @@ struct AuthFailures {
 impl AuthFailures {
     // Called only for invalid credentials, so legitimate clients are not locked out.
     fn record(&mut self, peer: std::net::IpAddr, now: std::time::Instant) -> bool {
-        self.peers.retain(|_, (start, _)| now.saturating_duration_since(*start) < AUTH_WINDOW);
+        self.peers
+            .retain(|_, (start, _)| now.saturating_duration_since(*start) < AUTH_WINDOW);
         if !self.peers.contains_key(&peer) && self.peers.len() >= AUTH_TRACKED_PEERS {
             return false;
         }
         let (_, count) = self.peers.entry(peer).or_insert((now, 0));
-        if *count >= AUTH_FAILURE_LIMIT { return false; }
+        if *count >= AUTH_FAILURE_LIMIT {
+            return false;
+        }
         *count += 1;
         true
     }
@@ -231,7 +231,10 @@ fn history_metrics() -> String {
             for b in &budgets {
                 let ratio = b.spent_microusd as f64 / b.limit_microusd.max(1) as f64;
                 let scope = b.scope.replace(['\\', '"', '\n'], "_");
-                out.push_str(&format!("loors_budget_spent_ratio{{scope=\"{scope}\",period=\"{}\"}} {ratio:.4}\n", b.period));
+                out.push_str(&format!(
+                    "loors_budget_spent_ratio{{scope=\"{scope}\",period=\"{}\"}} {ratio:.4}\n",
+                    b.period
+                ));
             }
         }
     }
@@ -239,7 +242,9 @@ fn history_metrics() -> String {
         if !counts.is_empty() {
             out.push_str("# HELP loors_trigger_events Stored trigger events by status (dead = dead-letter queue).\n# TYPE loors_trigger_events gauge\n");
             for (status, n) in counts {
-                out.push_str(&format!("loors_trigger_events{{status=\"{status}\"}} {n}\n"));
+                out.push_str(&format!(
+                    "loors_trigger_events{{status=\"{status}\"}} {n}\n"
+                ));
             }
         }
     }
@@ -476,7 +481,10 @@ impl HeadlessState {
                 }
             }
             Some("human_gate_sla") => {
-                let (Some(request_id), Some(stage)) = (event.get("request_id").and_then(Value::as_str), event.get("stage")) else {
+                let (Some(request_id), Some(stage)) = (
+                    event.get("request_id").and_then(Value::as_str),
+                    event.get("stage"),
+                ) else {
                     return;
                 };
                 if let Some(entry) = gates.get_mut(request_id).and_then(Value::as_object_mut) {
@@ -507,7 +515,9 @@ impl HeadlessState {
         // or belongs to another process sharing the data directory) can still be answered.
         if let Some(Ok(stored)) = crate::runstore::with_current(|store| store.pending_gates()) {
             for gate in stored {
-                let known = list.iter().any(|g| g.get("request_id").and_then(Value::as_str) == Some(gate.request_id.as_str()));
+                let known = list.iter().any(|g| {
+                    g.get("request_id").and_then(Value::as_str) == Some(gate.request_id.as_str())
+                });
                 if known {
                     continue;
                 }
@@ -556,15 +566,14 @@ pub fn validate_token(token: &str) -> bool {
 fn expand_token_env(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if let Some(var) = trimmed.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
-        if var.is_empty()
-            || !var
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        {
-            return Err(format!("Invalid token environment variable reference '{trimmed}'"));
+        if var.is_empty() || !var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Err(format!(
+                "Invalid token environment variable reference '{trimmed}'"
+            ));
         }
-        let val = std::env::var(var)
-            .map_err(|_| format!("Environment variable '{var}' referenced in tokens file is not set"))?;
+        let val = std::env::var(var).map_err(|_| {
+            format!("Environment variable '{var}' referenced in tokens file is not set")
+        })?;
         return Ok(val.trim().to_string());
     }
     Ok(trimmed.to_string())
@@ -581,7 +590,10 @@ pub fn load_tokens_file(path: &Path) -> Result<Vec<TokenEntry>, String> {
         ));
     }
     if meta.len() > 1024 * 1024 {
-        return Err(format!("Tokens file '{}' exceeds 1 MiB limit", path.display()));
+        return Err(format!(
+            "Tokens file '{}' exceeds 1 MiB limit",
+            path.display()
+        ));
     }
     #[cfg(unix)]
     {
@@ -602,9 +614,7 @@ pub fn load_tokens_file(path: &Path) -> Result<Vec<TokenEntry>, String> {
     } else if let Some(arr) = parsed.get("tokens").and_then(Value::as_array) {
         arr
     } else {
-        return Err(
-            "Tokens file must be a JSON array or an object with a 'tokens' array".into(),
-        );
+        return Err("Tokens file must be a JSON array or an object with a 'tokens' array".into());
     };
     if items.is_empty() {
         return Err("Tokens file must contain at least one token entry".into());
@@ -650,8 +660,7 @@ pub fn load_tokens_file(path: &Path) -> Result<Vec<TokenEntry>, String> {
             .get("role")
             .and_then(Value::as_str)
             .unwrap_or("readonly");
-        let role = RpcAccess::parse(role_raw)
-            .map_err(|e| format!("Token '{id}': {e}"))?;
+        let role = RpcAccess::parse(role_raw).map_err(|e| format!("Token '{id}': {e}"))?;
         entries.push(TokenEntry {
             id: id.to_string(),
             secret,
@@ -688,7 +697,9 @@ pub fn resolve_dist_dir(explicit: Option<PathBuf>) -> Option<PathBuf> {
             candidates.push(dir.join("..").join("..").join("..").join("dist"));
         }
     }
-    candidates.into_iter().find(|p| p.join("index.html").is_file())
+    candidates
+        .into_iter()
+        .find(|p| p.join("index.html").is_file())
 }
 
 pub fn list_workflows_json() -> Value {
@@ -808,10 +819,14 @@ fn apply_workflow_overrides(
                     node.data.config.insert("prompt".to_string(), json!(p));
                 }
                 if let Some(secs) = timeout_secs {
-                    node.data.config.insert("maxRunSeconds".to_string(), json!(secs));
+                    node.data
+                        .config
+                        .insert("maxRunSeconds".to_string(), json!(secs));
                 }
                 if let Some(max_calls) = max_llm_calls {
-                    node.data.config.insert("maxLlmCalls".to_string(), json!(max_calls));
+                    node.data
+                        .config
+                        .insert("maxLlmCalls".to_string(), json!(max_calls));
                 }
             }
             "trigger" => {
@@ -819,13 +834,19 @@ fn apply_workflow_overrides(
                     node.data.config.insert("workspace".to_string(), json!(ws));
                 }
                 if let Some(p) = prompt {
-                    node.data.config.insert("payloadTemplate".to_string(), json!(p));
+                    node.data
+                        .config
+                        .insert("payloadTemplate".to_string(), json!(p));
                 }
                 if let Some(secs) = timeout_secs {
-                    node.data.config.insert("maxRunSeconds".to_string(), json!(secs));
+                    node.data
+                        .config
+                        .insert("maxRunSeconds".to_string(), json!(secs));
                 }
                 if let Some(max_calls) = max_llm_calls {
-                    node.data.config.insert("maxLlmCalls".to_string(), json!(max_calls));
+                    node.data
+                        .config
+                        .insert("maxLlmCalls".to_string(), json!(max_calls));
                 }
             }
             "workspace" => {
@@ -939,7 +960,9 @@ pub fn validate_workflow_headless(
                 .trim();
             if model_path.is_empty() {
                 warnings.push(format!("Node '{}' has an empty modelPath", node.id));
-            } else if !inference::cloud::is_cloud_model(model_path) && !Path::new(model_path).is_file() {
+            } else if !inference::cloud::is_cloud_model(model_path)
+                && !Path::new(model_path).is_file()
+            {
                 warnings.push(format!(
                     "Local model file not found on this host: {model_path}"
                 ));
@@ -978,7 +1001,9 @@ pub fn flush_run_history() {
 pub async fn run_test_suite(suite_path: &str, junit_path: Option<&str>, only: Option<&str>) -> i32 {
     use crate::engine::suite;
     let path = std::path::Path::new(suite_path);
-    let parsed = std::fs::read_to_string(path).map_err(|e| format!("cannot read {suite_path}: {e}")).and_then(|raw| suite::parse_suite(&raw));
+    let parsed = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {suite_path}: {e}"))
+        .and_then(|raw| suite::parse_suite(&raw));
     let parsed = match parsed {
         Ok(s) => s,
         Err(err) => {
@@ -986,18 +1011,31 @@ pub async fn run_test_suite(suite_path: &str, junit_path: Option<&str>, only: Op
             return 1;
         }
     };
-    let base = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    let base = path
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_default();
     let load = |reference: &str| load_workflow_graph(reference);
     let prepare = |graph: &mut WorkflowGraph, workspace: Option<&str>, prompt: Option<&str>| {
         apply_workflow_overrides(graph, workspace, prompt, None, None, None);
     };
     let mut results = Vec::new();
-    for case in parsed.cases.iter().filter(|c| only.is_none_or(|o| c.name.contains(o))) {
+    for case in parsed
+        .cases
+        .iter()
+        .filter(|c| only.is_none_or(|o| c.name.contains(o)))
+    {
         let result = suite::run_case(&parsed, case, &base, &load, &prepare).await;
         if result.failures.is_empty() {
-            println!("PASS  {} ({} ms, {} calls)", result.name, result.millis, result.calls);
+            println!(
+                "PASS  {} ({} ms, {} calls)",
+                result.name, result.millis, result.calls
+            );
         } else {
-            println!("FAIL  {} ({} ms, {} calls)", result.name, result.millis, result.calls);
+            println!(
+                "FAIL  {} ({} ms, {} calls)",
+                result.name, result.millis, result.calls
+            );
             for failure in &result.failures {
                 println!("      - {failure}");
             }
@@ -1009,9 +1047,17 @@ pub async fn run_test_suite(suite_path: &str, junit_path: Option<&str>, only: Op
         return 1;
     }
     let failed = results.iter().filter(|r| !r.failures.is_empty()).count();
-    println!("{} case(s), {} passed, {failed} failed", results.len(), results.len() - failed);
+    println!(
+        "{} case(s), {} passed, {failed} failed",
+        results.len(),
+        results.len() - failed
+    );
     if let Some(out) = junit_path {
-        let name = if parsed.name.is_empty() { suite_path } else { parsed.name.as_str() };
+        let name = if parsed.name.is_empty() {
+            suite_path
+        } else {
+            parsed.name.as_str()
+        };
         if let Err(err) = std::fs::write(out, suite::junit(name, &results)) {
             eprintln!("error: cannot write {out}: {err}");
             return 1;
@@ -1026,21 +1072,39 @@ pub async fn run_test_suite(suite_path: &str, junit_path: Option<&str>, only: Op
 pub async fn run_eval(spec_path: &str, out_path: Option<&str>, min_pass_rate: Option<f64>) -> i32 {
     use crate::engine::eval;
     let path = std::path::Path::new(spec_path);
-    let spec = match std::fs::read_to_string(path).map_err(|e| format!("cannot read {spec_path}: {e}")).and_then(|raw| eval::parse_spec(&raw)) {
+    let spec = match std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {spec_path}: {e}"))
+        .and_then(|raw| eval::parse_spec(&raw))
+    {
         Ok(spec) => spec,
         Err(err) => {
             eprintln!("error: {err}");
             return 1;
         }
     };
-    let base = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    let base = path
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_default();
     let load = |reference: &str| load_workflow_graph(reference);
-    let prepare = |graph: &mut WorkflowGraph, workspace: Option<&str>, prompt: Option<&str>, model: Option<&str>| {
+    let prepare = |graph: &mut WorkflowGraph,
+                   workspace: Option<&str>,
+                   prompt: Option<&str>,
+                   model: Option<&str>| {
         apply_workflow_overrides(graph, workspace, prompt, model, None, None);
     };
     let progress = |record: &eval::RunRecord| {
-        let model = if record.model.is_empty() { String::new() } else { format!("{} / ", record.model) };
-        println!("{}  {model}{} ({} ms)", if record.passed { "PASS" } else { "FAIL" }, record.task, record.millis);
+        let model = if record.model.is_empty() {
+            String::new()
+        } else {
+            format!("{} / ", record.model)
+        };
+        println!(
+            "{}  {model}{} ({} ms)",
+            if record.passed { "PASS" } else { "FAIL" },
+            record.task,
+            record.millis
+        );
     };
     let records = match eval::run(&spec, &base, &load, &prepare, &progress).await {
         Ok(records) => records,
@@ -1051,11 +1115,17 @@ pub async fn run_eval(spec_path: &str, out_path: Option<&str>, min_pass_rate: Op
     };
     flush_run_history();
     let cells = eval::summarise(&records);
-    println!("
-{}", eval::report_text(&cells));
+    println!(
+        "
+{}",
+        eval::report_text(&cells)
+    );
     let report = eval::report_json(&spec, &cells);
     if let Some(out) = out_path {
-        if let Err(err) = std::fs::write(out, serde_json::to_string_pretty(&report).unwrap_or_default()) {
+        if let Err(err) = std::fs::write(
+            out,
+            serde_json::to_string_pretty(&report).unwrap_or_default(),
+        ) {
             eprintln!("error: cannot write {out}: {err}");
             return 1;
         }
@@ -1064,7 +1134,10 @@ pub async fn run_eval(spec_path: &str, out_path: Option<&str>, min_pass_rate: Op
     println!("{} run(s), pass rate {:.0}%", report["runs"], rate * 100.0);
     match min_pass_rate {
         Some(min) if rate < min => {
-            eprintln!("error: pass rate {:.2} is below the required {min:.2}", rate);
+            eprintln!(
+                "error: pass rate {:.2} is below the required {min:.2}",
+                rate
+            );
             1
         }
         _ => 0,
@@ -1090,7 +1163,11 @@ pub async fn run_dry_run(workflow_ref: &str, prompt: Option<&str>, workspace: Op
     let policy = effects::EffectPolicy::new(effects::Mode::DryRun, &serde_json::Map::new());
     let seen = suite::observe(graph, &policy, std::time::Duration::from_secs(60)).await;
     println!("{}", suite::describe_calls(&seen.calls));
-    println!("-- dry run: {} call(s) rehearsed, nothing was executed; ended: {}", seen.calls.len(), seen.summary);
+    println!(
+        "-- dry run: {} call(s) rehearsed, nothing was executed; ended: {}",
+        seen.calls.len(),
+        seen.summary
+    );
     match seen.outcome {
         Some(RunOutcomeKind::Completed) => 0,
         Some(RunOutcomeKind::Cancelled) => 130,
@@ -1490,8 +1567,15 @@ async fn handle_service_health_connection(
     .await
 }
 
-async fn service_health_reply(req: &ParsedRequest, triggers: &TriggerManager, metrics: &RuntimeMetrics) -> Reply {
-    let opts = ResponseOptions { keep_alive: false, hsts: false };
+async fn service_health_reply(
+    req: &ParsedRequest,
+    triggers: &TriggerManager,
+    metrics: &RuntimeMetrics,
+) -> Reply {
+    let opts = ResponseOptions {
+        keep_alive: false,
+        hsts: false,
+    };
     let mut out = Reply::default();
     metrics.http_requests_total.fetch_add(1, Ordering::Relaxed);
     if req.method == "GET" && matches!(req.path.as_str(), "/health" | "/api/health") {
@@ -1515,12 +1599,22 @@ async fn service_health_reply(req: &ParsedRequest, triggers: &TriggerManager, me
                 },
             }),
             opts,
-        ).await;
+        )
+        .await;
     } else if req.method == "GET" && matches!(req.path.as_str(), "/metrics" | "/api/metrics") {
         let status = triggers.status();
         let active_runs = triggers.active_run_count();
-        let body = metrics.render_prometheus(active_runs > 0, false, status.services.len(), active_runs);
-        let _ = write_response_opts(&mut out, 200, "OK", "text/plain; version=0.0.4; charset=utf-8", body.as_bytes(), opts).await;
+        let body =
+            metrics.render_prometheus(active_runs > 0, false, status.services.len(), active_runs);
+        let _ = write_response_opts(
+            &mut out,
+            200,
+            "OK",
+            "text/plain; version=0.0.4; charset=utf-8",
+            body.as_bytes(),
+            opts,
+        )
+        .await;
     } else {
         let _ = write_json_opts(
             &mut out,
@@ -1528,7 +1622,8 @@ async fn service_health_reply(req: &ParsedRequest, triggers: &TriggerManager, me
             "Not Found",
             &json!({ "ok": false, "error": "Use GET /health or GET /metrics" }),
             opts,
-        ).await;
+        )
+        .await;
     }
     out
 }
@@ -1547,7 +1642,10 @@ pub async fn run_workflow_services(opts: HeadlessServiceOptions) -> i32 {
     let mut used_ids = HashSet::new();
     let mut bound_endpoints: Vec<((String, u16), String)> = Vec::new();
     if let Some(hp) = opts.health_port {
-        bound_endpoints.push(((opts.health_host.clone(), hp), "health-endpoint".to_string()));
+        bound_endpoints.push((
+            (opts.health_host.clone(), hp),
+            "health-endpoint".to_string(),
+        ));
     }
 
     let mut prepared = Vec::with_capacity(targets.len());
@@ -1574,7 +1672,10 @@ pub async fn run_workflow_services(opts: HeadlessServiceOptions) -> i32 {
         let parsed = match parse_trigger_config(&graph) {
             Ok(p) => p,
             Err(err) => {
-                eprintln!("error: workflow '{}' trigger invalid: {err}", target.workflow_ref);
+                eprintln!(
+                    "error: workflow '{}' trigger invalid: {err}",
+                    target.workflow_ref
+                );
                 return 1;
             }
         };
@@ -1643,20 +1744,30 @@ pub async fn run_workflow_services(opts: HeadlessServiceOptions) -> i32 {
     let sink: TriggerEventSink = Arc::new(move |tab_id, ev| {
         match &ev {
             EngineEvent::RunStarted { .. } => {
-                metrics_ev.service_runs_started.fetch_add(1, Ordering::Relaxed);
+                metrics_ev
+                    .service_runs_started
+                    .fetch_add(1, Ordering::Relaxed);
             }
             EngineEvent::RunFinished { outcome, .. } => match outcome {
                 RunOutcomeKind::Completed => {
-                    metrics_ev.service_runs_completed.fetch_add(1, Ordering::Relaxed);
+                    metrics_ev
+                        .service_runs_completed
+                        .fetch_add(1, Ordering::Relaxed);
                 }
                 RunOutcomeKind::Failed => {
-                    metrics_ev.service_runs_failed.fetch_add(1, Ordering::Relaxed);
+                    metrics_ev
+                        .service_runs_failed
+                        .fetch_add(1, Ordering::Relaxed);
                 }
                 RunOutcomeKind::Exhausted => {
-                    metrics_ev.service_runs_exhausted.fetch_add(1, Ordering::Relaxed);
+                    metrics_ev
+                        .service_runs_exhausted
+                        .fetch_add(1, Ordering::Relaxed);
                 }
                 RunOutcomeKind::Cancelled => {
-                    metrics_ev.service_runs_cancelled.fetch_add(1, Ordering::Relaxed);
+                    metrics_ev
+                        .service_runs_cancelled
+                        .fetch_add(1, Ordering::Relaxed);
                 }
             },
             _ => {}
@@ -1677,42 +1788,44 @@ pub async fn run_workflow_services(opts: HeadlessServiceOptions) -> i32 {
                     );
                 }
             } else {
-            match on_human_gate {
-                HumanGatePolicy::Fail => {
-                    if !jsonl {
-                        eprintln!(
+                match on_human_gate {
+                    HumanGatePolicy::Fail => {
+                        if !jsonl {
+                            eprintln!(
                             "[{tab_id}] Human gate '{node_title}' hit (--on-human-gate=fail); stopping run"
                         );
+                        }
+                        let _ = engine_ev.stop_run_for(Some(&tab_id));
                     }
-                    let _ = engine_ev.stop_run_for(Some(&tab_id));
+                    HumanGatePolicy::Approve => {
+                        let _ = engine_ev.resolve_human_gate_for(
+                            Some(&tab_id),
+                            HumanDecision {
+                                request_id: request_id.clone(),
+                                approved: true,
+                                feedback: None,
+                                channel: Some("policy".to_string()),
+                                decided_by: Some("service policy: approve".to_string()),
+                                data: None,
+                            },
+                        );
+                    }
+                    HumanGatePolicy::Reject => {
+                        let _ = engine_ev.resolve_human_gate_for(
+                            Some(&tab_id),
+                            HumanDecision {
+                                request_id: request_id.clone(),
+                                approved: false,
+                                feedback: Some(
+                                    "Rejected automatically by service policy".to_string(),
+                                ),
+                                channel: Some("policy".to_string()),
+                                decided_by: Some("service policy: reject".to_string()),
+                                data: None,
+                            },
+                        );
+                    }
                 }
-                HumanGatePolicy::Approve => {
-                    let _ = engine_ev.resolve_human_gate_for(
-                        Some(&tab_id),
-                        HumanDecision {
-                            request_id: request_id.clone(),
-                            approved: true,
-                            feedback: None,
-                            channel: Some("policy".to_string()),
-                            decided_by: Some("service policy: approve".to_string()),
-                            data: None,
-                        },
-                    );
-                }
-                HumanGatePolicy::Reject => {
-                    let _ = engine_ev.resolve_human_gate_for(
-                        Some(&tab_id),
-                        HumanDecision {
-                            request_id: request_id.clone(),
-                            approved: false,
-                            feedback: Some("Rejected automatically by service policy".to_string()),
-                            channel: Some("policy".to_string()),
-                            decided_by: Some("service policy: reject".to_string()),
-                            data: None,
-                        },
-                    );
-                }
-            }
             }
         }
         if jsonl {
@@ -1935,35 +2048,70 @@ impl RpcAccess {
     }
 
     pub fn allows(self, cmd: &str) -> bool {
-        if self == Self::Full { return true; }
-        if matches!(cmd, "ping_engine" | "get_app_version" | "detect_hardware" |
-            "get_runtime_status" | "scan_local_models" | "get_engine_busy_state" |
-            "list_saved_workflows" | "list_agent_sessions" | "get_trigger_status" |
-            "get_update_repo" | "list_custom_nodes" | "get_shell_isolation" | "whoami") { return true; }
+        if self == Self::Full {
+            return true;
+        }
+        if matches!(
+            cmd,
+            "ping_engine"
+                | "get_app_version"
+                | "detect_hardware"
+                | "get_runtime_status"
+                | "scan_local_models"
+                | "get_engine_busy_state"
+                | "list_saved_workflows"
+                | "list_agent_sessions"
+                | "get_trigger_status"
+                | "get_update_repo"
+                | "list_custom_nodes"
+                | "get_shell_isolation"
+                | "whoami"
+        ) {
+            return true;
+        }
         // Approvers (and anything above them) may review and decide pending Human Gates,
         // and read the run history (it holds node outputs, so read-only metrics tokens cannot).
         if self.rank() >= Self::Approver.rank()
-            && matches!(cmd, "list_pending_gates" | "resolve_human_gate" | "list_runs" | "get_run" | "get_run_events" | "list_trigger_events" | "get_run_usage" | "get_usage_summary" | "list_budgets" | "list_connections" | "list_run_artifacts")
+            && matches!(
+                cmd,
+                "list_pending_gates"
+                    | "resolve_human_gate"
+                    | "list_runs"
+                    | "get_run"
+                    | "get_run_events"
+                    | "list_trigger_events"
+                    | "get_run_usage"
+                    | "get_usage_summary"
+                    | "list_budgets"
+                    | "list_connections"
+                    | "list_run_artifacts"
+            )
         {
             return true;
         }
         // Operators launch what a builder published, never a graph of their own.
-        if self.rank() >= Self::Operator.rank() && matches!(cmd, "list_published_workflows" | "launch_published_workflow") {
+        if self.rank() >= Self::Operator.rank()
+            && matches!(
+                cmd,
+                "list_published_workflows" | "launch_published_workflow"
+            )
+        {
             return true;
         }
         // Until execution is sandboxed, arbitrary graphs and agent turns are
         // equivalent to full access. Restricted clients may only stop work.
-        self.rank() >= Self::Execute.rank() && matches!(
-            cmd,
-            "stop_workflow"
-                | "stop_agent_turn"
-                | "stop_trigger_service"
-                | "stop_webhook_trigger"
-                | "stop_interval_trigger"
-                | "stop_cron_trigger"
-                | "stop_telegram_trigger"
-                | "stop_email_trigger"
-        )
+        self.rank() >= Self::Execute.rank()
+            && matches!(
+                cmd,
+                "stop_workflow"
+                    | "stop_agent_turn"
+                    | "stop_trigger_service"
+                    | "stop_webhook_trigger"
+                    | "stop_interval_trigger"
+                    | "stop_cron_trigger"
+                    | "stop_telegram_trigger"
+                    | "stop_email_trigger"
+            )
     }
 }
 
@@ -1977,12 +2125,18 @@ fn resume_interrupted_runs(
     let policy = ResumePolicy::from_env();
     for report in resume_interrupted(engine, backend, policy, &sink) {
         match report {
-            ResumeReport::Started { run_id } => eprintln!("[resume] Run {run_id} resumed from its checkpoint"),
-            ResumeReport::Skipped { run_id, reason } => eprintln!("[resume] Run {run_id} not resumed: {reason}"),
+            ResumeReport::Started { run_id } => {
+                eprintln!("[resume] Run {run_id} resumed from its checkpoint")
+            }
+            ResumeReport::Skipped { run_id, reason } => {
+                eprintln!("[resume] Run {run_id} not resumed: {reason}")
+            }
         }
     }
     // Now that every run that could continue has, settle the trigger events left behind.
-    if let Some(Ok((requeued, dead))) = crate::runstore::with_current(|store| store.recover_trigger_events()) {
+    if let Some(Ok((requeued, dead))) =
+        crate::runstore::with_current(|store| store.recover_trigger_events())
+    {
         if requeued + dead > 0 {
             eprintln!("[resume] Trigger events: {requeued} put back in the queue, {dead} sent to the dead-letter queue");
         }
@@ -2021,7 +2175,9 @@ fn percent_decode(s: &str) -> Option<String> {
             i += 1;
         }
     }
-    String::from_utf8(out).ok().filter(|t| !t.chars().any(char::is_control))
+    String::from_utf8(out)
+        .ok()
+        .filter(|t| !t.chars().any(char::is_control))
 }
 
 /// `/api/runs/<run id>/artifacts/<file>` split into its run id and (decoded) file name.
@@ -2033,19 +2189,40 @@ fn artifact_path(path: &str) -> Option<(String, String)> {
 
 async fn artifact_download_reply(run_id: &str, name: &str) -> Reply {
     let missing = || Reply::json(404, &json!({"ok": false, "error": "No such file"}));
-    let Some(path) = crate::engine::artifacts::open(&crate::engine::artifacts::base(), run_id, name) else { return missing() };
-    let Ok(bytes) = tokio::fs::read(&path).await else { return missing() };
+    let Some(path) =
+        crate::engine::artifacts::open(&crate::engine::artifacts::base(), run_id, name)
+    else {
+        return missing();
+    };
+    let Ok(bytes) = tokio::fs::read(&path).await else {
+        return missing();
+    };
     // The name is the only thing taken from the user: keep it to safe characters in the header.
-    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') { c } else { '_' }).collect();
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     Reply {
         status: 200,
         headers: vec![
             ("content-type".into(), "application/octet-stream".into()),
-            ("content-disposition".into(), format!("attachment; filename=\"{safe}\"")),
+            (
+                "content-disposition".into(),
+                format!("attachment; filename=\"{safe}\""),
+            ),
             ("cache-control".into(), "no-store".into()),
             ("x-content-type-options".into(), "nosniff".into()),
             ("referrer-policy".into(), "no-referrer".into()),
-            ("content-security-policy".into(), "default-src 'none'; sandbox".into()),
+            (
+                "content-security-policy".into(),
+                "default-src 'none'; sandbox".into(),
+            ),
         ],
         body: crate::gateway::ReplyBody::Full(bytes),
         close: false,
@@ -2073,51 +2250,137 @@ fn html_reply(status: u16, html: String) -> Reply {
 
 /// `GET /approve/<token>` shows what is being decided; `POST` records the decision. Returns the
 /// reply and the identity to audit. A link that is unknown, forged, expired or off is a plain 404.
-async fn approval_link_reply(state: &Arc<HeadlessState>, req: &ParsedRequest, token: &str) -> (Reply, String) {
+async fn approval_link_reply(
+    state: &Arc<HeadlessState>,
+    req: &ParsedRequest,
+    token: &str,
+) -> (Reply, String) {
     use crate::engine::approval_links as links;
-    let invalid = || html_reply(404, links::notice_page("Link not valid", "This link is not valid or has expired."));
-    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-    let Some(secret) = links::secret() else { return (invalid(), "link:unknown".into()) };
-    let Ok(claims) = links::verify(&secret, token, now_ms) else { return (invalid(), "link:unknown".into()) };
+    let invalid = || {
+        html_reply(
+            404,
+            links::notice_page("Link not valid", "This link is not valid or has expired."),
+        )
+    };
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let Some(secret) = links::secret() else {
+        return (invalid(), "link:unknown".into());
+    };
+    let Ok(claims) = links::verify(&secret, token, now_ms) else {
+        return (invalid(), "link:unknown".into());
+    };
     let principal = format!("link:{}", claims.u);
-    let gate = crate::runstore::with_current(|store| store.get_gate(&claims.r)).and_then(Result::ok).flatten();
-    let Some(gate) = gate else { return (invalid(), principal) };
+    let gate = crate::runstore::with_current(|store| store.get_gate(&claims.r))
+        .and_then(Result::ok)
+        .flatten();
+    let Some(gate) = gate else {
+        return (invalid(), principal);
+    };
     if gate.status != "pending" {
-        return (html_reply(200, links::notice_page("Already decided", "This request has already been decided.")), principal);
+        return (
+            html_reply(
+                200,
+                links::notice_page("Already decided", "This request has already been decided."),
+            ),
+            principal,
+        );
     }
     if claims.approves() && gate.form_schema.is_some() {
         return (html_reply(200, links::notice_page("Open the panel", "This request needs a form to be filled in, so it can only be approved in the panel.")), principal);
     }
     match req.method.as_str() {
-        "GET" => (html_reply(200, links::confirm_page(&gate.node_title, &gate.message, gate.iteration, claims.approves())), principal),
+        "GET" => (
+            html_reply(
+                200,
+                links::confirm_page(
+                    &gate.node_title,
+                    &gate.message,
+                    gate.iteration,
+                    claims.approves(),
+                ),
+            ),
+            principal,
+        ),
         "POST" => {
             let decision = crate::engine::HumanDecision {
                 request_id: claims.r.clone(),
                 approved: claims.approves(),
-                feedback: if claims.approves() { None } else { links::form_feedback(&req.body) },
+                feedback: if claims.approves() {
+                    None
+                } else {
+                    links::form_feedback(&req.body)
+                },
                 channel: Some("link".to_string()),
                 decided_by: Some(principal.clone()),
                 data: None,
             };
             // Refuse before spending the link (four eyes, form), then let it through once.
             if let Err(error) = crate::engine::gate_form::authorize_decision(&decision) {
-                return (html_reply(403, links::notice_page("Not allowed", &error)), principal);
+                return (
+                    html_reply(403, links::notice_page("Not allowed", &error)),
+                    principal,
+                );
             }
-            let first_use = crate::runstore::with_current(|store| store.consume_gate_link(&claims.n, &claims.r)).and_then(Result::ok).unwrap_or(false);
+            let first_use = crate::runstore::with_current(|store| {
+                store.consume_gate_link(&claims.n, &claims.r)
+            })
+            .and_then(Result::ok)
+            .unwrap_or(false);
             if !first_use {
-                return (html_reply(410, links::notice_page("Link already used", "This link has already been used.")), principal);
+                return (
+                    html_reply(
+                        410,
+                        links::notice_page("Link already used", "This link has already been used."),
+                    ),
+                    principal,
+                );
             }
             let args = json!({
                 "decision": {"request_id": decision.request_id, "approved": decision.approved, "feedback": decision.feedback},
                 "__principal": principal,
                 "__channel": "link",
             });
-            match dispatch_rpc_as(state.clone(), RpcAccess::Approver, "resolve_human_gate", args).await {
-                Ok(_) => (html_reply(200, links::notice_page("Done", if claims.approves() { "Approved. Thank you." } else { "Rejected. Thank you." })), principal),
-                Err(error) => (html_reply(409, links::notice_page("Could not record the decision", &error)), principal),
+            match dispatch_rpc_as(
+                state.clone(),
+                RpcAccess::Approver,
+                "resolve_human_gate",
+                args,
+            )
+            .await
+            {
+                Ok(_) => (
+                    html_reply(
+                        200,
+                        links::notice_page(
+                            "Done",
+                            if claims.approves() {
+                                "Approved. Thank you."
+                            } else {
+                                "Rejected. Thank you."
+                            },
+                        ),
+                    ),
+                    principal,
+                ),
+                Err(error) => (
+                    html_reply(
+                        409,
+                        links::notice_page("Could not record the decision", &error),
+                    ),
+                    principal,
+                ),
             }
         }
-        _ => (html_reply(405, links::notice_page("Method not allowed", "Use the button on the page.")), principal),
+        _ => (
+            html_reply(
+                405,
+                links::notice_page("Method not allowed", "Use the button on the page."),
+            ),
+            principal,
+        ),
     }
 }
 
@@ -3065,12 +3328,17 @@ pub async fn run_headless_server(cfg: HeadlessServerConfig) -> Result<(), String
         .await
         .map_err(|e| format!("Failed to bind {bind_addr}: {e}"))?;
 
-    let local = listener.local_addr().map_err(|e| e.to_string())?.ip().is_loopback();
+    let local = listener
+        .local_addr()
+        .map_err(|e| e.to_string())?
+        .ip()
+        .is_loopback();
     if !local && effective_tokens.is_empty() {
         return Err("Headless server requires a valid token for non-loopback access".into());
     }
     let connections = Arc::new(tokio::sync::Semaphore::new(64));
-    let state = HeadlessState::new_with_tokens(effective_tokens.clone(), cfg.dist_dir.clone(), rpc_access);
+    let state =
+        HeadlessState::new_with_tokens(effective_tokens.clone(), cfg.dist_dir.clone(), rpc_access);
 
     let display_host = if cfg.host == "0.0.0.0" {
         "127.0.0.1"
@@ -3104,7 +3372,9 @@ pub async fn run_headless_server(cfg: HeadlessServerConfig) -> Result<(), String
     if let Some(dist) = &cfg.dist_dir {
         println!("  UI Bundle : {}", dist.display());
     } else {
-        println!("  UI Bundle : Not found (API-only mode; run `npm run build` or pass --dist <dir>)");
+        println!(
+            "  UI Bundle : Not found (API-only mode; run `npm run build` or pass --dist <dir>)"
+        );
     }
     println!("  Press Ctrl+C or send SIGTERM to stop.");
 
@@ -3192,17 +3462,21 @@ impl GroupRoleMap {
         }
         let mut roles = Vec::new();
         for pair in mapping.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-            let (group, role) = pair
-                .split_once('=')
-                .ok_or_else(|| format!("Invalid LOORS_GROUP_ROLES entry '{pair}' (expected group=role)"))?;
+            let (group, role) = pair.split_once('=').ok_or_else(|| {
+                format!("Invalid LOORS_GROUP_ROLES entry '{pair}' (expected group=role)")
+            })?;
             let group = group.trim();
             if group.is_empty() {
-                return Err(format!("Invalid LOORS_GROUP_ROLES entry '{pair}': empty group name"));
+                return Err(format!(
+                    "Invalid LOORS_GROUP_ROLES entry '{pair}': empty group name"
+                ));
             }
             roles.push((group.to_string(), RpcAccess::parse(role)?));
         }
         if roles.is_empty() {
-            return Err("LOORS_TRUSTED_PROXY_GROUPS_HEADER needs LOORS_GROUP_ROLES (group=role,...)".into());
+            return Err(
+                "LOORS_TRUSTED_PROXY_GROUPS_HEADER needs LOORS_GROUP_ROLES (group=role,...)".into(),
+            );
         }
         Ok(Some(Self { header, roles }))
     }
@@ -3217,7 +3491,12 @@ impl GroupRoleMap {
     /// Highest role granted by the groups in `header_value`; read-only when none matches.
     pub fn role_for(&self, header_value: Option<&str>) -> RpcAccess {
         let mut best = RpcAccess::ReadOnly;
-        for group in header_value.unwrap_or("").split([',', ';']).map(str::trim).filter(|g| !g.is_empty()) {
+        for group in header_value
+            .unwrap_or("")
+            .split([',', ';'])
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+        {
             for (name, role) in &self.roles {
                 if name.eq_ignore_ascii_case(group) && role.rank() > best.rank() {
                     best = *role;
@@ -3273,10 +3552,7 @@ fn authenticate_request(
     if let Ok(Some(map)) = GroupRoleMap::from_env() {
         role = role.cap(map.role_for(req.headers.get(&map.header).map(String::as_str)));
     }
-    Some(AuthenticatedClient {
-        principal,
-        role,
-    })
+    Some(AuthenticatedClient { principal, role })
 }
 
 #[derive(Clone, Copy)]
@@ -3308,23 +3584,50 @@ fn write_response_opts(
         ),
     ];
     if opts.hsts {
-        headers.push(("strict-transport-security".to_string(), "max-age=31536000; includeSubDomains".to_string()));
+        headers.push((
+            "strict-transport-security".to_string(),
+            "max-age=31536000; includeSubDomains".to_string(),
+        ));
     }
     if opts.keep_alive {
         headers.push(("connection".to_string(), "keep-alive".to_string()));
         headers.push(("keep-alive".to_string(), "timeout=15, max=64".to_string()));
     }
-    *out = Reply { status, headers, body: ReplyBody::Full(body.to_vec()), close: !opts.keep_alive };
+    *out = Reply {
+        status,
+        headers,
+        body: ReplyBody::Full(body.to_vec()),
+        close: !opts.keep_alive,
+    };
     std::future::ready(Ok(()))
 }
 
-fn write_json_opts(out: &mut Reply, status: u16, reason: &str, val: &Value, opts: ResponseOptions) -> Written {
+fn write_json_opts(
+    out: &mut Reply,
+    status: u16,
+    reason: &str,
+    val: &Value,
+    opts: ResponseOptions,
+) -> Written {
     let bytes = serde_json::to_vec(val).unwrap_or_else(|_| b"{}".to_vec());
-    write_response_opts(out, status, reason, "application/json; charset=utf-8", &bytes, opts)
+    write_response_opts(
+        out,
+        status,
+        reason,
+        "application/json; charset=utf-8",
+        &bytes,
+        opts,
+    )
 }
 
 fn mime_for_path(p: &Path) -> &'static str {
-    match p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+    match p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "html" => "text/html; charset=utf-8",
         "js" | "mjs" => "application/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
@@ -3341,28 +3644,75 @@ fn mime_for_path(p: &Path) -> &'static str {
 }
 
 // Unauthenticated mode is local-only, including the browser origin and Host.
-fn request_origin_allowed(req: &ParsedRequest, local: std::net::SocketAddr, authenticated: bool) -> bool {
-    let Some(host) = req.headers.get("host") else { return false; };
-    let Ok(authority) = reqwest::Url::parse(&format!("http://{host}/")) else { return false; };
-    if !authority.username().is_empty() || authority.password().is_some() || authority.path() != "/" || authority.query().is_some() || authority.fragment().is_some() { return false; }
+fn request_origin_allowed(
+    req: &ParsedRequest,
+    local: std::net::SocketAddr,
+    authenticated: bool,
+) -> bool {
+    let Some(host) = req.headers.get("host") else {
+        return false;
+    };
+    let Ok(authority) = reqwest::Url::parse(&format!("http://{host}/")) else {
+        return false;
+    };
+    if !authority.username().is_empty()
+        || authority.password().is_some()
+        || authority.path() != "/"
+        || authority.query().is_some()
+        || authority.fragment().is_some()
+    {
+        return false;
+    }
     if !authenticated {
         let loopback = authority.host_str().is_some_and(|name| {
-            name.eq_ignore_ascii_case("localhost") || name.trim_matches(|c| c == '[' || c == ']').parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+            name.eq_ignore_ascii_case("localhost")
+                || name
+                    .trim_matches(|c| c == '[' || c == ']')
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
         });
-        if !local.ip().is_loopback() || !loopback || authority.port_or_known_default() != Some(local.port()) { return false; }
+        if !local.ip().is_loopback()
+            || !loopback
+            || authority.port_or_known_default() != Some(local.port())
+        {
+            return false;
+        }
     }
-    if req.headers.get("sec-fetch-site").is_some_and(|v| v == "cross-site") { return false; }
+    if req
+        .headers
+        .get("sec-fetch-site")
+        .is_some_and(|v| v == "cross-site")
+    {
+        return false;
+    }
     if let Some(origin) = req.headers.get("origin") {
-        let Ok(origin) = reqwest::Url::parse(origin) else { return false; };
-        if !matches!(origin.scheme(), "http" | "https") || !origin.username().is_empty() || origin.password().is_some() || origin.path() != "/" || origin.query().is_some() || origin.fragment().is_some() { return false; }
-        let Ok(expected) = reqwest::Url::parse(&format!("{}://{host}/", origin.scheme())) else { return false; };
-        if origin.origin() != expected.origin() { return false; }
+        let Ok(origin) = reqwest::Url::parse(origin) else {
+            return false;
+        };
+        if !matches!(origin.scheme(), "http" | "https")
+            || !origin.username().is_empty()
+            || origin.password().is_some()
+            || origin.path() != "/"
+            || origin.query().is_some()
+            || origin.fragment().is_some()
+        {
+            return false;
+        }
+        let Ok(expected) = reqwest::Url::parse(&format!("{}://{host}/", origin.scheme())) else {
+            return false;
+        };
+        if origin.origin() != expected.origin() {
+            return false;
+        }
     }
     true
 }
 
 /// Serves one accepted connection through the gateway.
-async fn handle_http_connection(stream: TcpStream, state: Arc<HeadlessState>) -> std::io::Result<()> {
+async fn handle_http_connection(
+    stream: TcpStream,
+    state: Arc<HeadlessState>,
+) -> std::io::Result<()> {
     crate::gateway::serve_connection(stream, move |req, info| {
         let state = state.clone();
         async move {
@@ -3390,7 +3740,10 @@ async fn handle_request(
     // One pass: the `continue`/`break` below end the request, the gateway owns the connection.
     for _ in 0..1 {
         let started = std::time::Instant::now();
-        state.metrics.http_requests_total.fetch_add(1, Ordering::Relaxed);
+        state
+            .metrics
+            .http_requests_total
+            .fetch_add(1, Ordering::Relaxed);
 
         let hsts = req.headers.get("x-forwarded-proto").is_some_and(|v| {
             v.split(',')
@@ -3459,7 +3812,10 @@ async fn handle_request(
                 state.triggers.handle_http(service_id, &req).await
             };
             let reply = answer.unwrap_or_else(|| {
-                Reply::json(404, &json!({"ok": false, "error": "No webhook service with that id"}))
+                Reply::json(
+                    404,
+                    &json!({"ok": false, "error": "No webhook service with that id"}),
+                )
             });
             append_audit_event(&AuditRecord {
                 principal: "webhook",
@@ -3496,8 +3852,12 @@ async fn handle_request(
 
         // All protected endpoints share the same failed-authentication budget and audit log.
         if req.path.starts_with("/api/") || req.path == "/metrics" {
-            let Some(client) = authenticate_request(&req, &state.auth_tokens, state.rpc_access) else {
-                state.metrics.auth_failures_total.fetch_add(1, Ordering::Relaxed);
+            let Some(client) = authenticate_request(&req, &state.auth_tokens, state.rpc_access)
+            else {
+                state
+                    .metrics
+                    .auth_failures_total
+                    .fetch_add(1, Ordering::Relaxed);
                 let allowed = match peer_ip {
                     Some(ip) => state
                         .auth_failures
@@ -3520,8 +3880,17 @@ async fn handle_request(
                 });
                 if !allowed {
                     let body = b"{\"ok\":false,\"error\":\"Too many authentication failures\"}";
-                    write_response_opts(out, 429, "Too Many Requests", "application/json", body, close_opts).await?;
-                    out.headers.push(("retry-after".to_string(), "60".to_string()));
+                    write_response_opts(
+                        out,
+                        429,
+                        "Too Many Requests",
+                        "application/json",
+                        body,
+                        close_opts,
+                    )
+                    .await?;
+                    out.headers
+                        .push(("retry-after".to_string(), "60".to_string()));
                     return Ok(());
                 }
                 write_json_opts(
@@ -3654,7 +4023,11 @@ async fn handle_request(
                     let write_timeout = crate::gateway::STREAM_WRITE_TIMEOUT;
                     let send = |chunk: Vec<u8>| {
                         let tx = tx.clone();
-                        async move { tokio::time::timeout(write_timeout, tx.send(chunk)).await.is_ok_and(|r| r.is_ok()) }
+                        async move {
+                            tokio::time::timeout(write_timeout, tx.send(chunk))
+                                .await
+                                .is_ok_and(|r| r.is_ok())
+                        }
                     };
                     if !send(b": connected\n\n".to_vec()).await {
                         return;
@@ -3761,7 +4134,10 @@ async fn handle_request(
                     obj.insert("__principal".to_string(), json!(client.principal));
                     obj.remove("__channel");
                 }
-                state.metrics.rpc_calls_total.fetch_add(1, Ordering::Relaxed);
+                state
+                    .metrics
+                    .rpc_calls_total
+                    .fetch_add(1, Ordering::Relaxed);
                 // Record *what* was decided on a Human Gate, not only who called the RPC.
                 let gate_audit = (cmd == "resolve_human_gate").then(|| {
                     let d = args.get("decision");
@@ -3814,7 +4190,10 @@ async fn handle_request(
                         .await?;
                     }
                     Err(err) => {
-                        state.metrics.rpc_errors_total.fetch_add(1, Ordering::Relaxed);
+                        state
+                            .metrics
+                            .rpc_errors_total
+                            .fetch_add(1, Ordering::Relaxed);
                         append_audit_event(&AuditRecord {
                             principal: &client.principal,
                             role: effective_role.as_str(),
@@ -3867,7 +4246,10 @@ async fn handle_request(
                 let reply = if effective_role.allows("list_run_artifacts") {
                     artifact_download_reply(&run_id, &name).await
                 } else {
-                    Reply::json(403, &json!({"ok": false, "error": "This role cannot download run files"}))
+                    Reply::json(
+                        403,
+                        &json!({"ok": false, "error": "This role cannot download run files"}),
+                    )
                 };
                 append_audit_event(&AuditRecord {
                     principal: &client.principal,
@@ -3930,8 +4312,13 @@ async fn handle_request(
                         continue;
                     }
                 };
-                state.metrics.rpc_calls_total.fetch_add(1, Ordering::Relaxed);
-                match dispatch_rpc_as(state.clone(), effective_role, "start_workflow", body_val).await {
+                state
+                    .metrics
+                    .rpc_calls_total
+                    .fetch_add(1, Ordering::Relaxed);
+                match dispatch_rpc_as(state.clone(), effective_role, "start_workflow", body_val)
+                    .await
+                {
                     Ok(run_id) => {
                         append_audit_event(&AuditRecord {
                             principal: &client.principal,
@@ -3954,7 +4341,10 @@ async fn handle_request(
                         .await?;
                     }
                     Err(err) => {
-                        state.metrics.rpc_errors_total.fetch_add(1, Ordering::Relaxed);
+                        state
+                            .metrics
+                            .rpc_errors_total
+                            .fetch_add(1, Ordering::Relaxed);
                         append_audit_event(&AuditRecord {
                             principal: &client.principal,
                             role: effective_role.as_str(),
@@ -3999,7 +4389,8 @@ async fn handle_request(
         // Serve static Web UI bundle (dist/)
         let Some(dist_root) = &state.dist_dir else {
             let msg = b"Loors Headless API is running.\nNo frontend dist/ bundle found. Run `npm run build` or pass `--dist <path>` to enable the Web Panel.\n";
-            write_response_opts(out, 200, "OK", "text/plain; charset=utf-8", msg, resp_opts).await?;
+            write_response_opts(out, 200, "OK", "text/plain; charset=utf-8", msg, resp_opts)
+                .await?;
             if !can_keep_alive {
                 break;
             }
@@ -4007,7 +4398,11 @@ async fn handle_request(
         };
 
         let rel_raw = req.path.trim_start_matches('/');
-        let rel_clean = if rel_raw.is_empty() { "index.html" } else { rel_raw };
+        let rel_clean = if rel_raw.is_empty() {
+            "index.html"
+        } else {
+            rel_raw
+        };
         if req.method != "GET" {
             write_response_opts(
                 out,
@@ -4110,7 +4505,12 @@ mod tests {
         assert!(!RpcAccess::Execute.allows("send_agent_instruction"));
         assert!(!RpcAccess::Execute.allows("resolve_agent_permission"));
         assert!(RpcAccess::Execute.allows("stop_workflow"));
-        for cmd in ["install_runtime", "delete_local_model", "save_mcp_servers", "unknown"] {
+        for cmd in [
+            "install_runtime",
+            "delete_local_model",
+            "save_mcp_servers",
+            "unknown",
+        ] {
             assert!(!RpcAccess::Execute.allows(cmd));
             assert!(!RpcAccess::ReadOnly.allows(cmd));
         }
@@ -4121,10 +4521,23 @@ mod tests {
     #[test]
     fn approver_role_can_only_review_and_decide_gates() {
         assert_eq!(RpcAccess::parse("approver"), Ok(RpcAccess::Approver));
-        for cmd in ["list_pending_gates", "resolve_human_gate", "ping_engine", "list_runs", "get_run", "get_run_events"] {
+        for cmd in [
+            "list_pending_gates",
+            "resolve_human_gate",
+            "ping_engine",
+            "list_runs",
+            "get_run",
+            "get_run_events",
+        ] {
             assert!(RpcAccess::Approver.allows(cmd), "{cmd}");
         }
-        for cmd in ["start_workflow", "stop_workflow", "run_agent_turn", "install_runtime", "resume_run"] {
+        for cmd in [
+            "start_workflow",
+            "stop_workflow",
+            "run_agent_turn",
+            "install_runtime",
+            "resume_run",
+        ] {
             assert!(!RpcAccess::Approver.allows(cmd), "{cmd}");
         }
         // Read-only tokens must not be able to decide gates.
@@ -4132,46 +4545,95 @@ mod tests {
         assert!(!RpcAccess::ReadOnly.allows("list_pending_gates"));
         assert!(!RpcAccess::ReadOnly.allows("list_runs"));
         // A global ceiling of `approver` caps higher roles down to it.
-        assert_eq!(RpcAccess::Full.cap(RpcAccess::Approver), RpcAccess::Approver);
-        assert!(!RpcAccess::Full.cap(RpcAccess::Approver).allows("start_workflow"));
+        assert_eq!(
+            RpcAccess::Full.cap(RpcAccess::Approver),
+            RpcAccess::Approver
+        );
+        assert!(!RpcAccess::Full
+            .cap(RpcAccess::Approver)
+            .allows("start_workflow"));
     }
 
     #[test]
     fn artifact_urls_are_split_decoded_and_limited_to_readers_of_the_history() {
-        assert_eq!(artifact_path("/api/runs/run-1/artifacts/a%20b.csv"), Some(("run-1".into(), "a b.csv".into())));
-        assert_eq!(artifact_path("/api/runs/run-1/artifacts/..%2Fsecret"), Some(("run-1".into(), "../secret".into())));
+        assert_eq!(
+            artifact_path("/api/runs/run-1/artifacts/a%20b.csv"),
+            Some(("run-1".into(), "a b.csv".into()))
+        );
+        assert_eq!(
+            artifact_path("/api/runs/run-1/artifacts/..%2Fsecret"),
+            Some(("run-1".into(), "../secret".into()))
+        );
         assert_eq!(artifact_path("/api/runs/run-1/artifacts/bad%0Aname"), None);
         assert_eq!(artifact_path("/api/runs/run-1/artifacts/%zz"), None);
         assert_eq!(artifact_path("/api/runs/run-1"), None);
         // The decoded traversal is still refused where the file is opened.
-        assert!(crate::engine::artifacts::open(&crate::engine::artifacts::base(), "run-1", "../secret").is_none());
-        assert!(RpcAccess::Approver.allows("list_run_artifacts") && RpcAccess::Operator.allows("list_run_artifacts"));
+        assert!(crate::engine::artifacts::open(
+            &crate::engine::artifacts::base(),
+            "run-1",
+            "../secret"
+        )
+        .is_none());
+        assert!(
+            RpcAccess::Approver.allows("list_run_artifacts")
+                && RpcAccess::Operator.allows("list_run_artifacts")
+        );
         assert!(!RpcAccess::ReadOnly.allows("list_run_artifacts"));
     }
 
     #[test]
     fn operator_role_launches_only_published_workflows_and_decides_gates() {
         assert_eq!(RpcAccess::parse("operator"), Ok(RpcAccess::Operator));
-        for cmd in ["list_published_workflows", "launch_published_workflow", "list_pending_gates", "resolve_human_gate", "list_runs", "get_run"] {
+        for cmd in [
+            "list_published_workflows",
+            "launch_published_workflow",
+            "list_pending_gates",
+            "resolve_human_gate",
+            "list_runs",
+            "get_run",
+        ] {
             assert!(RpcAccess::Operator.allows(cmd), "{cmd}");
         }
-        for cmd in ["start_workflow", "stop_workflow", "save_workflow_to_library", "load_workflow_from_library", "run_agent_turn", "resume_run"] {
+        for cmd in [
+            "start_workflow",
+            "stop_workflow",
+            "save_workflow_to_library",
+            "load_workflow_from_library",
+            "run_agent_turn",
+            "resume_run",
+        ] {
             assert!(!RpcAccess::Operator.allows(cmd), "{cmd}");
         }
         // Lower roles cannot launch; higher ones keep what they had.
         assert!(!RpcAccess::Approver.allows("launch_published_workflow"));
         assert!(!RpcAccess::ReadOnly.allows("list_published_workflows"));
-        assert!(RpcAccess::ReadOnly.allows("whoami") && RpcAccess::Operator.allows("whoami"), "every role may ask who it is");
-        assert!(RpcAccess::Execute.allows("launch_published_workflow") && RpcAccess::Full.allows("launch_published_workflow"));
-        assert_eq!(RpcAccess::Full.cap(RpcAccess::Operator), RpcAccess::Operator);
-        assert_eq!(RpcAccess::Execute.cap(RpcAccess::Approver), RpcAccess::Approver);
+        assert!(
+            RpcAccess::ReadOnly.allows("whoami") && RpcAccess::Operator.allows("whoami"),
+            "every role may ask who it is"
+        );
+        assert!(
+            RpcAccess::Execute.allows("launch_published_workflow")
+                && RpcAccess::Full.allows("launch_published_workflow")
+        );
+        assert_eq!(
+            RpcAccess::Full.cap(RpcAccess::Operator),
+            RpcAccess::Operator
+        );
+        assert_eq!(
+            RpcAccess::Execute.cap(RpcAccess::Approver),
+            RpcAccess::Approver
+        );
     }
 
     #[tokio::test]
     async fn a_stored_gate_can_be_listed_and_answered_without_its_run_being_live() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
-        store.record(&EngineEvent::RunStarted { run_id: "run-1".into(), workflow_name: "wf".into() });
+        let store =
+            Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        store.record(&EngineEvent::RunStarted {
+            run_id: "run-1".into(),
+            workflow_name: "wf".into(),
+        });
         store
             .open_gate(&crate::runstore::NewGate {
                 request_id: "req-db".into(),
@@ -4216,20 +4678,44 @@ mod tests {
     }
 
     fn link_request(method: &str, body: &str) -> ParsedRequest {
-        ParsedRequest { method: method.into(), path: "/approve/x".into(), headers: HashMap::new(), body: body.as_bytes().to_vec(), keep_alive: false }
+        ParsedRequest {
+            method: method.into(),
+            path: "/approve/x".into(),
+            headers: HashMap::new(),
+            body: body.as_bytes().to_vec(),
+            keep_alive: false,
+        }
     }
 
     fn link_token(url: &str) -> String {
         url.rsplit('/').next().unwrap().to_string()
     }
 
-    fn open_link_gate(store: &crate::runstore::RunStore, id: &str, four_eyes: bool, form: Option<Value>) {
-        store.record(&EngineEvent::RunStarted { run_id: format!("run-{id}"), workflow_name: "wf".into() });
+    fn open_link_gate(
+        store: &crate::runstore::RunStore,
+        id: &str,
+        four_eyes: bool,
+        form: Option<Value>,
+    ) {
+        store.record(&EngineEvent::RunStarted {
+            run_id: format!("run-{id}"),
+            workflow_name: "wf".into(),
+        });
         store
             .open_gate(&crate::runstore::NewGate {
-                request_id: id.into(), run_id: format!("run-{id}"), node_id: "n1".into(), node_title: "Review".into(),
-                iteration: 1, message: "ok?".into(), preview: String::new(), channels: vec![], timeout_ms: None,
-                form_schema: form, form_initial: None, four_eyes, deadline_ms: None,
+                request_id: id.into(),
+                run_id: format!("run-{id}"),
+                node_id: "n1".into(),
+                node_title: "Review".into(),
+                iteration: 1,
+                message: "ok?".into(),
+                preview: String::new(),
+                channels: vec![],
+                timeout_ms: None,
+                form_schema: form,
+                form_initial: None,
+                four_eyes,
+                deadline_ms: None,
             })
             .unwrap();
     }
@@ -4237,28 +4723,73 @@ mod tests {
     #[tokio::test]
     async fn approval_links_decide_once_and_only_after_confirmation() {
         let _env = LINK_ENV.lock().await;
-        std::env::set_var("LOORS_APPROVAL_LINK_SECRET", "approval-link-test-secret-0123456789abcdef");
+        std::env::set_var(
+            "LOORS_APPROVAL_LINK_SECRET",
+            "approval-link-test-secret-0123456789abcdef",
+        );
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        let store =
+            Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
         open_link_gate(&store, "req-link", false, None);
         let state = HeadlessState::new_local();
         let far = u64::MAX / 4;
-        let (approve, reject) = crate::engine::approval_links::links_for("https://loors.example.com", "req-link", "ana@acme.com", far).unwrap();
+        let (approve, reject) = crate::engine::approval_links::links_for(
+            "https://loors.example.com",
+            "req-link",
+            "ana@acme.com",
+            far,
+        )
+        .unwrap();
         crate::runstore::with_store(store.clone(), async {
             // Opening the link (what a mail scanner does) changes nothing.
-            let (page, who) = approval_link_reply(&state, &link_request("GET", ""), &link_token(&approve)).await;
+            let (page, who) =
+                approval_link_reply(&state, &link_request("GET", ""), &link_token(&approve)).await;
             assert_eq!((page.status, who.as_str()), (200, "link:ana@acme.com"));
             assert!(reply_text(&page).contains("<form"));
-            assert_eq!(store.get_gate("req-link").unwrap().unwrap().status, "pending");
+            assert_eq!(
+                store.get_gate("req-link").unwrap().unwrap().status,
+                "pending"
+            );
             // Confirming decides, as that person, through the link channel.
-            let (done, _) = approval_link_reply(&state, &link_request("POST", ""), &link_token(&approve)).await;
+            let (done, _) =
+                approval_link_reply(&state, &link_request("POST", ""), &link_token(&approve)).await;
             assert_eq!(done.status, 200);
             let gate = store.get_gate("req-link").unwrap().unwrap();
-            assert_eq!((gate.status.as_str(), gate.approved, gate.decided_by.as_deref(), gate.channel.as_deref()), ("decided", Some(true), Some("link:ana@acme.com"), Some("link")));
+            assert_eq!(
+                (
+                    gate.status.as_str(),
+                    gate.approved,
+                    gate.decided_by.as_deref(),
+                    gate.channel.as_deref()
+                ),
+                (
+                    "decided",
+                    Some(true),
+                    Some("link:ana@acme.com"),
+                    Some("link")
+                )
+            );
             // The same link, and the sibling link, are now spent.
-            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), &link_token(&approve)).await.0.status, 200);
-            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), &link_token(&reject)).await.0.status, 200);
-            assert!(reply_text(&approval_link_reply(&state, &link_request("GET", ""), &link_token(&reject)).await.0).contains("already been decided"));
+            assert_eq!(
+                approval_link_reply(&state, &link_request("POST", ""), &link_token(&approve))
+                    .await
+                    .0
+                    .status,
+                200
+            );
+            assert_eq!(
+                approval_link_reply(&state, &link_request("POST", ""), &link_token(&reject))
+                    .await
+                    .0
+                    .status,
+                200
+            );
+            assert!(reply_text(
+                &approval_link_reply(&state, &link_request("GET", ""), &link_token(&reject))
+                    .await
+                    .0
+            )
+            .contains("already been decided"));
         })
         .await;
         std::env::remove_var("LOORS_APPROVAL_LINK_SECRET");
@@ -4267,29 +4798,78 @@ mod tests {
     #[tokio::test]
     async fn a_link_cannot_be_replayed_and_forged_or_expired_links_are_refused() {
         let _env = LINK_ENV.lock().await;
-        std::env::set_var("LOORS_APPROVAL_LINK_SECRET", "approval-link-test-secret-0123456789abcdef");
+        std::env::set_var(
+            "LOORS_APPROVAL_LINK_SECRET",
+            "approval-link-test-secret-0123456789abcdef",
+        );
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        let store =
+            Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
         open_link_gate(&store, "req-a", false, None);
         let state = HeadlessState::new_local();
         let far = u64::MAX / 4;
-        let (approve, _) = crate::engine::approval_links::links_for("https://loors.example.com", "req-a", "ana@acme.com", far).unwrap();
+        let (approve, _) = crate::engine::approval_links::links_for(
+            "https://loors.example.com",
+            "req-a",
+            "ana@acme.com",
+            far,
+        )
+        .unwrap();
         let token = link_token(&approve);
         crate::runstore::with_store(store.clone(), async {
             // Forged, tampered and expired links all look the same from outside.
             let tampered = format!("{}x", token);
-            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), &tampered).await.0.status, 404);
-            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), "garbage").await.0.status, 404);
+            assert_eq!(
+                approval_link_reply(&state, &link_request("POST", ""), &tampered)
+                    .await
+                    .0
+                    .status,
+                404
+            );
+            assert_eq!(
+                approval_link_reply(&state, &link_request("POST", ""), "garbage")
+                    .await
+                    .0
+                    .status,
+                404
+            );
             let secret = crate::engine::approval_links::secret().unwrap();
-            let old = crate::engine::approval_links::issue(&secret, "req-a", "ana@acme.com", true, 1);
-            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), &old).await.0.status, 404);
+            let old =
+                crate::engine::approval_links::issue(&secret, "req-a", "ana@acme.com", true, 1);
+            assert_eq!(
+                approval_link_reply(&state, &link_request("POST", ""), &old)
+                    .await
+                    .0
+                    .status,
+                404
+            );
             assert_eq!(store.get_gate("req-a").unwrap().unwrap().status, "pending");
             // A link for a gate that does not exist is refused too.
-            let other = crate::engine::approval_links::issue(&secret, "nope", "ana@acme.com", true, far);
-            assert_eq!(approval_link_reply(&state, &link_request("GET", ""), &other).await.0.status, 404);
+            let other =
+                crate::engine::approval_links::issue(&secret, "nope", "ana@acme.com", true, far);
+            assert_eq!(
+                approval_link_reply(&state, &link_request("GET", ""), &other)
+                    .await
+                    .0
+                    .status,
+                404
+            );
             // Spent nonce: consume it directly, then the (still pending) gate refuses the replay.
-            assert!(store.consume_gate_link(&crate::engine::approval_links::verify(&secret, &token, 0).unwrap().n, "req-a").unwrap());
-            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), &token).await.0.status, 410);
+            assert!(store
+                .consume_gate_link(
+                    &crate::engine::approval_links::verify(&secret, &token, 0)
+                        .unwrap()
+                        .n,
+                    "req-a"
+                )
+                .unwrap());
+            assert_eq!(
+                approval_link_reply(&state, &link_request("POST", ""), &token)
+                    .await
+                    .0
+                    .status,
+                410
+            );
             assert_eq!(store.get_gate("req-a").unwrap().unwrap().status, "pending");
         })
         .await;
@@ -4299,35 +4879,99 @@ mod tests {
     #[tokio::test]
     async fn link_decisions_respect_four_eyes_and_forms() {
         let _env = LINK_ENV.lock().await;
-        std::env::set_var("LOORS_APPROVAL_LINK_SECRET", "approval-link-test-secret-0123456789abcdef");
+        std::env::set_var(
+            "LOORS_APPROVAL_LINK_SECRET",
+            "approval-link-test-secret-0123456789abcdef",
+        );
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        let store =
+            Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
         open_link_gate(&store, "req-4", true, None);
         store.set_run_starter("run-req-4", "ana@acme.com").unwrap();
-        open_link_gate(&store, "req-form", false, Some(json!({"type": "object", "properties": {"x": {"type": "string"}}})));
+        open_link_gate(
+            &store,
+            "req-form",
+            false,
+            Some(json!({"type": "object", "properties": {"x": {"type": "string"}}})),
+        );
         let state = HeadlessState::new_local();
         let far = u64::MAX / 4;
         crate::runstore::with_store(store.clone(), async {
             // The person who started the run cannot approve their own gate from an e-mail link.
-            let (own, own_reject) = crate::engine::approval_links::links_for("https://loors.example.com", "req-4", "ana@acme.com", far).unwrap();
-            let (denied, _) = approval_link_reply(&state, &link_request("POST", ""), &link_token(&own)).await;
+            let (own, own_reject) = crate::engine::approval_links::links_for(
+                "https://loors.example.com",
+                "req-4",
+                "ana@acme.com",
+                far,
+            )
+            .unwrap();
+            let (denied, _) =
+                approval_link_reply(&state, &link_request("POST", ""), &link_token(&own)).await;
             assert_eq!(denied.status, 403);
             assert_eq!(store.get_gate("req-4").unwrap().unwrap().status, "pending");
             // The refusal did not spend the link, and someone else can decide.
-            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), &link_token(&own_reject)).await.0.status, 403);
-            let (other, _) = crate::engine::approval_links::links_for("https://loors.example.com", "req-4", "bea@acme.com", far).unwrap();
-            assert_eq!(approval_link_reply(&state, &link_request("POST", ""), &link_token(&other)).await.0.status, 200);
-            assert_eq!(store.get_gate("req-4").unwrap().unwrap().decided_by.as_deref(), Some("link:bea@acme.com"));
+            assert_eq!(
+                approval_link_reply(&state, &link_request("POST", ""), &link_token(&own_reject))
+                    .await
+                    .0
+                    .status,
+                403
+            );
+            let (other, _) = crate::engine::approval_links::links_for(
+                "https://loors.example.com",
+                "req-4",
+                "bea@acme.com",
+                far,
+            )
+            .unwrap();
+            assert_eq!(
+                approval_link_reply(&state, &link_request("POST", ""), &link_token(&other))
+                    .await
+                    .0
+                    .status,
+                200
+            );
+            assert_eq!(
+                store
+                    .get_gate("req-4")
+                    .unwrap()
+                    .unwrap()
+                    .decided_by
+                    .as_deref(),
+                Some("link:bea@acme.com")
+            );
             // A gate with a form is never approved from a link.
-            let (form_approve, form_reject) = crate::engine::approval_links::links_for("https://loors.example.com", "req-form", "bea@acme.com", far).unwrap();
-            let (page, _) = approval_link_reply(&state, &link_request("POST", ""), &link_token(&form_approve)).await;
+            let (form_approve, form_reject) = crate::engine::approval_links::links_for(
+                "https://loors.example.com",
+                "req-form",
+                "bea@acme.com",
+                far,
+            )
+            .unwrap();
+            let (page, _) = approval_link_reply(
+                &state,
+                &link_request("POST", ""),
+                &link_token(&form_approve),
+            )
+            .await;
             assert!(reply_text(&page).contains("only be approved in the panel"));
-            assert_eq!(store.get_gate("req-form").unwrap().unwrap().status, "pending");
+            assert_eq!(
+                store.get_gate("req-form").unwrap().unwrap().status,
+                "pending"
+            );
             // Rejecting is fine, with the reason the person typed.
-            let (done, _) = approval_link_reply(&state, &link_request("POST", "feedback=too+risky"), &link_token(&form_reject)).await;
+            let (done, _) = approval_link_reply(
+                &state,
+                &link_request("POST", "feedback=too+risky"),
+                &link_token(&form_reject),
+            )
+            .await;
             assert_eq!(done.status, 200);
             let gate = store.get_gate("req-form").unwrap().unwrap();
-            assert_eq!((gate.status.as_str(), gate.approved), ("decided", Some(false)));
+            assert_eq!(
+                (gate.status.as_str(), gate.approved),
+                ("decided", Some(false))
+            );
         })
         .await;
         std::env::remove_var("LOORS_APPROVAL_LINK_SECRET");
@@ -4349,15 +4993,24 @@ mod tests {
         assert!(list[0].get("type").is_none());
 
         // Unrelated events and other runs do not clear it.
-        state.emit_event("loors://engine-event", json!({"type": "run_finished", "run_id": "other"}));
+        state.emit_event(
+            "loors://engine-event",
+            json!({"type": "run_finished", "run_id": "other"}),
+        );
         assert_eq!(state.list_pending_gates().len(), 1);
 
-        state.emit_event("loors://engine-event", json!({"type": "run_finished", "run_id": "run-1"}));
+        state.emit_event(
+            "loors://engine-event",
+            json!({"type": "run_finished", "run_id": "run-1"}),
+        );
         assert!(state.list_pending_gates().is_empty());
 
-        state.emit_event("loors://engine-event", json!({
-            "type": "human_gate_waiting", "request_id": "req-2", "run_id": "run-2",
-        }));
+        state.emit_event(
+            "loors://engine-event",
+            json!({
+                "type": "human_gate_waiting", "request_id": "req-2", "run_id": "run-2",
+            }),
+        );
         state.forget_pending_gate("req-2");
         assert!(state.list_pending_gates().is_empty());
     }
@@ -4365,14 +5018,20 @@ mod tests {
     #[test]
     fn a_gate_answered_elsewhere_leaves_the_pending_list_at_once() {
         let state = HeadlessState::new_local();
-        state.emit_event("loors://engine-event", json!({
-            "type": "human_gate_waiting", "request_id": "req-9", "run_id": "run-9",
-        }));
+        state.emit_event(
+            "loors://engine-event",
+            json!({
+                "type": "human_gate_waiting", "request_id": "req-9", "run_id": "run-9",
+            }),
+        );
         assert_eq!(state.list_pending_gates().len(), 1);
         // Answered through Telegram/email: the run keeps going, the gate must not linger.
-        state.emit_event("loors://engine-event", json!({
-            "type": "human_gate_resolved", "request_id": "req-9", "run_id": "run-9",
-        }));
+        state.emit_event(
+            "loors://engine-event",
+            json!({
+                "type": "human_gate_resolved", "request_id": "req-9", "run_id": "run-9",
+            }),
+        );
         assert!(state.list_pending_gates().is_empty());
     }
 
@@ -4382,7 +5041,9 @@ mod tests {
         let now = std::time::Instant::now();
         let peer = "127.0.0.1".parse().unwrap();
         let other = "127.0.0.2".parse().unwrap();
-        for _ in 0..AUTH_FAILURE_LIMIT { assert!(failures.record(peer, now)); }
+        for _ in 0..AUTH_FAILURE_LIMIT {
+            assert!(failures.record(peer, now));
+        }
         assert!(!failures.record(peer, now));
         assert!(failures.record(other, now));
         assert!(failures.record(peer, now + AUTH_WINDOW));
@@ -4390,16 +5051,25 @@ mod tests {
 
     #[test]
     fn rejects_rebinding_and_cross_origin_requests() {
-        let mut req = ParsedRequest { method: "POST".into(), path: "/api/rpc/ping_engine".into(), headers: HashMap::new(), body: Vec::new(), keep_alive: true };
+        let mut req = ParsedRequest {
+            method: "POST".into(),
+            path: "/api/rpc/ping_engine".into(),
+            headers: HashMap::new(),
+            body: Vec::new(),
+            keep_alive: true,
+        };
         let local = "127.0.0.1:8080".parse().unwrap();
-        req.headers.insert("host".into(), "evil.example:8080".into());
+        req.headers
+            .insert("host".into(), "evil.example:8080".into());
         assert!(!request_origin_allowed(&req, local, false));
         req.headers.insert("host".into(), "localhost:8080".into());
         assert!(request_origin_allowed(&req, local, false));
-        req.headers.insert("origin".into(), "https://evil.example".into());
+        req.headers
+            .insert("origin".into(), "https://evil.example".into());
         assert!(!request_origin_allowed(&req, local, false));
         assert!(!request_origin_allowed(&req, local, true));
-        req.headers.insert("origin".into(), "http://localhost:8080".into());
+        req.headers
+            .insert("origin".into(), "http://localhost:8080".into());
         assert!(request_origin_allowed(&req, local, false));
     }
 
@@ -4481,7 +5151,12 @@ mod tests {
         let answer = raw_exchange(state, raw.replace('@', "\r\n").as_bytes()).await;
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
         assert!(answer.contains("loors-core ready"), "{answer}");
-        assert!(answer.to_ascii_lowercase().contains("x-content-type-options: nosniff"), "{answer}");
+        assert!(
+            answer
+                .to_ascii_lowercase()
+                .contains("x-content-type-options: nosniff"),
+            "{answer}"
+        );
     }
 
     #[test]
@@ -4493,13 +5168,34 @@ mod tests {
             }
             builder.body(()).unwrap().into_parts().0
         };
-        let (_, _, merged) = crate::gateway::parse_head(&request(&[("x-forwarded-for", "10.0.0.1"), ("x-forwarded-for", "10.0.0.2")])).unwrap();
-        assert_eq!(merged.get("x-forwarded-for").map(String::as_str), Some("10.0.0.1, 10.0.0.2"));
-        assert!(crate::gateway::parse_head(&request(&[("authorization", "Bearer a"), ("authorization", "Bearer b")])).is_err());
+        let (_, _, merged) = crate::gateway::parse_head(&request(&[
+            ("x-forwarded-for", "10.0.0.1"),
+            ("x-forwarded-for", "10.0.0.2"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            merged.get("x-forwarded-for").map(String::as_str),
+            Some("10.0.0.1, 10.0.0.2")
+        );
+        assert!(crate::gateway::parse_head(&request(&[
+            ("authorization", "Bearer a"),
+            ("authorization", "Bearer b")
+        ]))
+        .is_err());
         assert!(crate::gateway::parse_head(&request(&[("host", "a"), ("host", "b")])).is_err());
-        let absolute = hyper::Request::builder().uri("http://evil.example/api/health").body(()).unwrap().into_parts().0;
+        let absolute = hyper::Request::builder()
+            .uri("http://evil.example/api/health")
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0;
         assert!(crate::gateway::parse_head(&absolute).is_err());
-        let repeated = hyper::Request::builder().uri("/x?a=1&a=2").body(()).unwrap().into_parts().0;
+        let repeated = hyper::Request::builder()
+            .uri("/x?a=1&a=2")
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0;
         assert!(crate::gateway::parse_head(&repeated).is_err());
     }
 
@@ -4510,7 +5206,12 @@ mod tests {
         let answer = raw_exchange(state.clone(), smuggled.replace('@', "\r\n").as_bytes()).await;
         // hyper lets Transfer-Encoding win over Content-Length (RFC 9112) and closes the connection.
         let lowered = answer.to_ascii_lowercase();
-        assert!(lowered.lines().any(|l| l.starts_with("connection:") && l.contains("close")), "{answer}");
+        assert!(
+            lowered
+                .lines()
+                .any(|l| l.starts_with("connection:") && l.contains("close")),
+            "{answer}"
+        );
         let huge = format!(
             "POST /api/rpc/ping_engine HTTP/1.1@Host: {{HOST}}@Content-Length: {}@Connection: close@@",
             crate::gateway::MAX_BODY_BYTES + 1
@@ -4537,7 +5238,11 @@ mod tests {
         let mut out = Vec::new();
         let _ = tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut out)).await;
         let text = String::from_utf8_lossy(&out);
-        assert_eq!(text.matches("HTTP/1.1 200").count(), crate::gateway::MAX_KEEP_ALIVE_REQUESTS, "{text}");
+        assert_eq!(
+            text.matches("HTTP/1.1 200").count(),
+            crate::gateway::MAX_KEEP_ALIVE_REQUESTS,
+            "{text}"
+        );
         assert!(text.to_ascii_lowercase().contains("connection: close"));
     }
 
@@ -4569,15 +5274,23 @@ mod tests {
                 sent = true;
             }
         }
-        assert!(seen.to_ascii_lowercase().contains("content-type: text/event-stream"), "{seen}");
+        assert!(
+            seen.to_ascii_lowercase()
+                .contains("content-type: text/event-stream"),
+            "{seen}"
+        );
         assert!(seen.contains("data: {"), "{seen}");
         assert!(seen.contains("ping-from-test"), "{seen}");
     }
 
     #[tokio::test]
     async fn the_webhook_route_answers_404_for_an_unknown_service_without_the_panel_token() {
-        let state = HeadlessState::new(Some("secret-token-123456789012345678901234".to_string()), None);
-        let raw = "POST /webhooks/missing HTTP/1.1@Host: {HOST}@Content-Length: 2@Connection: close@@{}";
+        let state = HeadlessState::new(
+            Some("secret-token-123456789012345678901234".to_string()),
+            None,
+        );
+        let raw =
+            "POST /webhooks/missing HTTP/1.1@Host: {HOST}@Content-Length: 2@Connection: close@@{}";
         let answer = raw_exchange(state, raw.replace('@', "\r\n").as_bytes()).await;
         assert!(answer.starts_with("HTTP/1.1 404"), "{answer}");
         assert!(answer.contains("No webhook service"), "{answer}");
@@ -4632,7 +5345,10 @@ mod tests {
         );
         assert!(!graph_uses_local_model(&graph));
         assert_eq!(graph.nodes[0].data.config["workspace"], json!("/srv/repo"));
-        assert_eq!(graph.nodes[0].data.config["payloadTemplate"], json!("Check status"));
+        assert_eq!(
+            graph.nodes[0].data.config["payloadTemplate"],
+            json!("Check status")
+        );
         assert_eq!(graph.nodes[0].data.config["maxRunSeconds"], json!(120));
         assert_eq!(graph.nodes[0].data.config["maxLlmCalls"], json!(15));
 
@@ -4688,8 +5404,10 @@ mod tests {
             json!([
                 {"id": "viewer", "token": ro_tok, "role": "readonly"},
                 {"id": "admin", "token": ro_tok, "role": "full"}
-            ]).to_string(),
-        ).unwrap();
+            ])
+            .to_string(),
+        )
+        .unwrap();
         assert!(load_tokens_file(&file).is_err());
 
         // Short token fails
@@ -4850,17 +5568,16 @@ mod tests {
         }
 
         let mut raw_stream = TcpStream::connect(addr).await.unwrap();
-        let req1 = format!(
-            "GET /api/health HTTP/1.1\r\nHost: {addr}\r\nConnection: keep-alive\r\n\r\n"
-        );
+        let req1 =
+            format!("GET /api/health HTTP/1.1\r\nHost: {addr}\r\nConnection: keep-alive\r\n\r\n");
         raw_stream.write_all(req1.as_bytes()).await.unwrap();
         let resp1 = read_one_http_response(&mut raw_stream).await;
         assert!(resp1.contains("HTTP/1.1 200 OK"));
-        assert!(resp1.to_ascii_lowercase().contains("connection: keep-alive"));
+        assert!(resp1
+            .to_ascii_lowercase()
+            .contains("connection: keep-alive"));
 
-        let req2 = format!(
-            "GET /api/health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
-        );
+        let req2 = format!("GET /api/health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
         raw_stream.write_all(req2.as_bytes()).await.unwrap();
         let resp2 = read_one_http_response(&mut raw_stream).await;
         assert!(resp2.contains("HTTP/1.1 200 OK"));
@@ -4871,9 +5588,17 @@ mod tests {
 
     #[test]
     fn proxy_groups_map_to_the_highest_matching_role() {
-        let map = GroupRoleMap::parse("X-Forwarded-Groups", "loors-ops=execute, loors-admins=full,loors-approvers=approver").unwrap().unwrap();
+        let map = GroupRoleMap::parse(
+            "X-Forwarded-Groups",
+            "loors-ops=execute, loors-admins=full,loors-approvers=approver",
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(map.role_for(Some("staff, LOORS-OPS")), RpcAccess::Execute);
-        assert_eq!(map.role_for(Some("loors-approvers;loors-admins")), RpcAccess::Full);
+        assert_eq!(
+            map.role_for(Some("loors-approvers;loors-admins")),
+            RpcAccess::Full
+        );
         assert_eq!(map.role_for(Some("staff,visitors")), RpcAccess::ReadOnly);
         assert_eq!(map.role_for(None), RpcAccess::ReadOnly);
         assert!(GroupRoleMap::parse("", "a=full").unwrap().is_none());
@@ -4884,11 +5609,19 @@ mod tests {
 
     #[test]
     fn a_users_role_is_capped_by_the_token_the_proxy_uses() {
-        let map = GroupRoleMap::parse("x-forwarded-groups", "loors-admins=full,loors-ops=execute").unwrap().unwrap();
+        let map = GroupRoleMap::parse("x-forwarded-groups", "loors-admins=full,loors-ops=execute")
+            .unwrap()
+            .unwrap();
         // A token limited to `execute` cannot be raised by an admin group...
-        assert_eq!(RpcAccess::Execute.cap(map.role_for(Some("loors-admins"))), RpcAccess::Execute);
+        assert_eq!(
+            RpcAccess::Execute.cap(map.role_for(Some("loors-admins"))),
+            RpcAccess::Execute
+        );
         // ...and a full-access proxy token is lowered to what the user's groups allow.
-        assert_eq!(RpcAccess::Full.cap(map.role_for(Some("loors-ops"))), RpcAccess::Execute);
+        assert_eq!(
+            RpcAccess::Full.cap(map.role_for(Some("loors-ops"))),
+            RpcAccess::Execute
+        );
         assert_eq!(RpcAccess::Full.cap(map.role_for(None)), RpcAccess::ReadOnly);
     }
 }

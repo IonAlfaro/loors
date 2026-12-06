@@ -9,7 +9,9 @@ use crate::engine::research_store::{self, kind_name, Kind};
 use serde_json::{json, Map, Value};
 
 /// Fields a record may carry, all text.
-const FIELDS: &[&str] = &["text", "status", "claim", "stance", "why", "source", "url", "path"];
+const FIELDS: &[&str] = &[
+    "text", "status", "claim", "stance", "why", "source", "url", "path",
+];
 
 pub fn record_definition() -> Value {
     json!({
@@ -63,12 +65,23 @@ pub fn run(name: &str, args: &Value) -> ToolResult {
     };
     match name {
         "research_record" => {
-            let Some(kind) = args.get("kind").and_then(Value::as_str).and_then(Kind::parse) else {
-                return ToolResult::failed("`kind` must be claim, evidence, source, dead_end or question.");
+            let Some(kind) = args
+                .get("kind")
+                .and_then(Value::as_str)
+                .and_then(Kind::parse)
+            else {
+                return ToolResult::failed(
+                    "`kind` must be claim, evidence, source, dead_end or question.",
+                );
             };
             let mut fields = Map::new();
             for field in FIELDS {
-                if let Some(text) = args.get(*field).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+                if let Some(text) = args
+                    .get(*field)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                {
                     fields.insert((*field).to_string(), Value::String(text.to_string()));
                 }
             }
@@ -79,28 +92,50 @@ pub fn run(name: &str, args: &Value) -> ToolResult {
         }
         "research_recall" => {
             let view = args.get("view").and_then(Value::as_str).unwrap_or("digest");
-            let empty = |text: String| if text.trim().is_empty() { "(nothing recorded yet)".to_string() } else { text };
+            let empty = |text: String| {
+                if text.trim().is_empty() {
+                    "(nothing recorded yet)".to_string()
+                } else {
+                    text
+                }
+            };
             match view {
                 "digest" => {
-                    let chars = args.get("chars").and_then(Value::as_u64).unwrap_or(4000).clamp(200, 20_000) as usize;
+                    let chars = args
+                        .get("chars")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(4000)
+                        .clamp(200, 20_000) as usize;
                     ToolResult::success(empty(store.digest(chars)))
                 }
                 "open_claims" => ToolResult::success(empty(store.open_claims())),
                 "dead_ends" => ToolResult::success(empty(store.dead_ends())),
                 "search" => {
-                    let query = args.get("query").and_then(Value::as_str).unwrap_or_default();
+                    let query = args
+                        .get("query")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
                     if query.trim().is_empty() {
                         return ToolResult::failed("view=search needs a `query`.");
                     }
                     let found = store.search(query, 20);
-                    ToolResult::success(if found.is_empty() { "(no matches)".to_string() } else { found.join("\n") })
+                    ToolResult::success(if found.is_empty() {
+                        "(no matches)".to_string()
+                    } else {
+                        found.join("\n")
+                    })
                 }
                 "entry" => {
-                    let kind = args.get("kind").and_then(Value::as_str).and_then(Kind::parse);
+                    let kind = args
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .and_then(Kind::parse);
                     let key = args.get("key").and_then(Value::as_str).unwrap_or_default();
                     match kind.and_then(|k| store.entry_json(k, key)) {
                         Some(entry) => ToolResult::success(entry.to_string()),
-                        None => ToolResult::failed("No such entry: give a valid `kind` and the `key` of an existing one."),
+                        None => ToolResult::failed(
+                            "No such entry: give a valid `kind` and the `key` of an existing one.",
+                        ),
                     }
                 }
                 other => ToolResult::failed(format!("Unknown view '{other}'.")),
@@ -120,7 +155,9 @@ pub fn is_store_path(rel: &str) -> bool {
         .filter(|p| !p.is_empty() && *p != ".")
         .map(str::to_lowercase)
         .collect();
-    parts.windows(2).any(|w| w[0] == ".loors" && w[1] == "research")
+    parts
+        .windows(2)
+        .any(|w| w[0] == ".loors" && w[1] == "research")
 }
 
 #[cfg(test)]
@@ -162,15 +199,32 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(research_store::Store::new(dir.path().join("r")));
         research_store::scope(store, async {
-            let error = |a: Value| run("research_record", &a).error.unwrap_or_else(|| "no error".into());
+            let error = |a: Value| {
+                run("research_record", &a)
+                    .error
+                    .unwrap_or_else(|| "no error".into())
+            };
             assert!(error(json!({"kind": "nope"})).contains("`kind` must be"));
             assert!(error(json!({"kind": "claim"})).contains("needs its `text`"));
-            assert!(error(json!({"kind": "claim", "text": "x", "status": "proven"})).contains("must be one of"));
+            assert!(
+                error(json!({"kind": "claim", "text": "x", "status": "proven"}))
+                    .contains("must be one of")
+            );
             assert!(error(json!({"kind": "evidence", "text": "x"})).contains("which claim"));
-            assert!(error(json!({"kind": "evidence", "text": "x", "claim": "c9"})).contains("no claim 'c9'"));
+            assert!(
+                error(json!({"kind": "evidence", "text": "x", "claim": "c9"}))
+                    .contains("no claim 'c9'")
+            );
             assert!(error(json!({"kind": "source"})).contains("`url` or a `path`"));
-            assert!(error(json!({"kind": "score", "key": "a#1", "text": "x"})).contains("written by verifiers"), "an agent cannot grade itself");
-            assert!(error(json!({"kind": "source", "key": "baseline:default", "url": "https://x"})).contains("reserved"));
+            assert!(
+                error(json!({"kind": "score", "key": "a#1", "text": "x"}))
+                    .contains("written by verifiers"),
+                "an agent cannot grade itself"
+            );
+            assert!(error(
+                json!({"kind": "source", "key": "baseline:default", "url": "https://x"})
+            )
+            .contains("reserved"));
         })
         .await;
     }
@@ -183,10 +237,20 @@ mod tests {
 
     #[test]
     fn the_research_folder_is_recognised_however_it_is_written() {
-        for yes in [".loors/research/run-1/events.jsonl", "./.loors/research", ".LOORS\\Research\\x", "a/.loors/research/b"] {
+        for yes in [
+            ".loors/research/run-1/events.jsonl",
+            "./.loors/research",
+            ".LOORS\\Research\\x",
+            "a/.loors/research/b",
+        ] {
             assert!(is_store_path(yes), "{yes}");
         }
-        for no in [".loors/pages/x.png", "research/notes.md", ".loors", "src/.loors-research/a"] {
+        for no in [
+            ".loors/pages/x.png",
+            "research/notes.md",
+            ".loors",
+            "src/.loors-research/a",
+        ] {
             assert!(!is_store_path(no), "{no}");
         }
     }
@@ -195,7 +259,10 @@ mod tests {
     fn the_definitions_are_well_formed() {
         for def in [record_definition(), recall_definition()] {
             assert_eq!(def["type"], "function");
-            assert!(def["function"]["name"].as_str().unwrap().starts_with("research_"));
+            assert!(def["function"]["name"]
+                .as_str()
+                .unwrap()
+                .starts_with("research_"));
             assert_eq!(def["function"]["parameters"]["type"], "object");
         }
     }

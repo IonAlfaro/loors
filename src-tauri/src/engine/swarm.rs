@@ -37,19 +37,37 @@ pub struct FileFormat {
 pub fn validate_file_format(text: &str, fmt: &FileFormat) -> Option<String> {
     let lines: Vec<&str> = text.trim().lines().collect();
     if fmt.min_lines > 0 && lines.len() < fmt.min_lines {
-        return Some(format!("tiene {} línea(s) y necesita al menos {}", lines.len(), fmt.min_lines));
+        return Some(format!(
+            "tiene {} línea(s) y necesita al menos {}",
+            lines.len(),
+            fmt.min_lines
+        ));
     }
     if fmt.max_lines > 0 && lines.len() > fmt.max_lines {
-        return Some(format!("tiene {} líneas y el máximo es {}", lines.len(), fmt.max_lines));
+        return Some(format!(
+            "tiene {} líneas y el máximo es {}",
+            lines.len(),
+            fmt.max_lines
+        ));
     }
     for (i, line) in lines.iter().enumerate() {
         let n = line.trim().chars().count();
-        let limit = if i == 0 { fmt.max_first_line_chars } else { fmt.max_line_chars };
+        let limit = if i == 0 {
+            fmt.max_first_line_chars
+        } else {
+            fmt.max_line_chars
+        };
         if n == 0 {
-            return Some(format!("la línea {} está vacía (no dejes líneas en blanco)", i + 1));
+            return Some(format!(
+                "la línea {} está vacía (no dejes líneas en blanco)",
+                i + 1
+            ));
         }
         if limit > 0 && n > limit {
-            return Some(format!("la línea {} tiene {n} caracteres y el máximo es {limit}", i + 1));
+            return Some(format!(
+                "la línea {} tiene {n} caracteres y el máximo es {limit}",
+                i + 1
+            ));
         }
     }
     None
@@ -124,7 +142,13 @@ impl SwarmBoard {
     pub fn new(workspace: &str, run_id: &str) -> Self {
         let safe_run: String = run_id
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
         let dir = Path::new(workspace)
             .join(".loors")
@@ -202,7 +226,11 @@ impl SwarmBoard {
             .into_iter()
             .filter(|(_, authors)| authors.len() > 1)
             .map(|(url, authors)| {
-                let who = authors.iter().map(|a| format!("@{a}")).collect::<Vec<_>>().join(", ");
+                let who = authors
+                    .iter()
+                    .map(|a| format!("@{a}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 format!("- {url} → {who}")
             })
             .collect();
@@ -259,7 +287,10 @@ impl SwarmBoard {
                             .join(" ")
                     )
                 };
-                format!("[#{} {} | @{}{}] {}", e.seq, e.timestamp, e.from, to_str, e.content)
+                format!(
+                    "[#{} {} | @{}{}] {}",
+                    e.seq, e.timestamp, e.from, to_str, e.content
+                )
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -271,7 +302,9 @@ impl SwarmBoard {
 fn compact_tool_history(messages: &mut [ChatMessage], budget_chars: usize) {
     const KEEP: usize = 500;
     let total = |m: &[ChatMessage]| -> usize {
-        m.iter().map(|x| x.content.as_deref().map_or(0, str::len)).sum()
+        m.iter()
+            .map(|x| x.content.as_deref().map_or(0, str::len))
+            .sum()
     };
     let tool_idx: Vec<usize> = messages
         .iter()
@@ -283,7 +316,11 @@ fn compact_tool_history(messages: &mut [ChatMessage], budget_chars: usize) {
         if total(messages) <= budget_chars {
             return;
         }
-        let keep = if pos + 1 == tool_idx.len() { KEEP * 3 } else { KEEP };
+        let keep = if pos + 1 == tool_idx.len() {
+            KEEP * 3
+        } else {
+            KEEP
+        };
         if let Some(text) = messages[i].content.as_mut() {
             if text.len() > keep {
                 let end = text.floor_char_boundary(keep);
@@ -297,7 +334,9 @@ fn compact_tool_history(messages: &mut [ChatMessage], budget_chars: usize) {
 /// Normalised http(s) URLs found in `text` (query, fragment and trailing slash dropped).
 fn extract_urls(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for token in text.split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '(' | ')' | '[' | ']' | '"' | '\'' | '|')) {
+    for token in text.split(|c: char| {
+        c.is_whitespace() || matches!(c, '<' | '>' | '(' | ')' | '[' | ']' | '"' | '\'' | '|')
+    }) {
         if !(token.starts_with("http://") || token.starts_with("https://")) {
             continue;
         }
@@ -332,7 +371,11 @@ fn unfit_claimed_files(
             if !lowered.contains(&name.to_lowercase()) {
                 return None;
             }
-            let full = if path.is_absolute() { path.to_path_buf() } else { Path::new(workspace).join(path) };
+            let full = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                Path::new(workspace).join(path)
+            };
             match fs::read_to_string(&full) {
                 Err(_) => Some(format!("{name} no existe")),
                 Ok(t) if t.trim().is_empty() => Some(format!("{name} está vacío")),
@@ -382,9 +425,13 @@ pub fn compute_hardware_concurrency(
         .map(|bytes| bytes.div_ceil(1024 * 1024));
     // A missing model or incomplete shard set must not be treated as zero memory.
     let Some(model_mb) = model_mb else {
-        return (1, "Local GGUF size unknown or incomplete; using one I/O slot".into());
+        return (
+            1,
+            "Local GGUF size unknown or incomplete; using one I/O slot".into(),
+        );
     };
-    let free_ram_mb = total_ram_mb.saturating_sub(model_mb.saturating_add(4096))
+    let free_ram_mb = total_ram_mb
+        .saturating_sub(model_mb.saturating_add(4096))
         .min(hw.available_ram_mb.unwrap_or(total_ram_mb));
     let ram_slots = ((free_ram_mb / 1536) as usize).max(1);
     let cpu_slots = (cores / 4).max(2);
@@ -408,17 +455,26 @@ pub fn compute_hardware_concurrency(
 }
 
 fn default_worker_tools() -> Vec<String> {
-    vec!["list_files".into(), "grep_search".into(), "read_file".into()]
+    vec![
+        "list_files".into(),
+        "grep_search".into(),
+        "read_file".into(),
+    ]
 }
 
 fn sanitize_worker_spec(mut w: SwarmWorkerSpec, fallback_idx: usize) -> SwarmWorkerSpec {
-    let clean_id: String = w
-        .id
-        .trim()
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
-        .collect();
+    let clean_id: String =
+        w.id.trim()
+            .to_lowercase()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
     w.id = if clean_id.is_empty() || clean_id == "coordinator" || clean_id == "all" {
         format!("worker-{}", fallback_idx + 1)
     } else {
@@ -765,10 +821,7 @@ async fn run_git_with_index(
     {
         cmd.creation_flags(0x08000000);
     }
-    let out = cmd
-        .output()
-        .await
-        .map_err(|e| format!("git error: {e}"))?;
+    let out = cmd.output().await.map_err(|e| format!("git error: {e}"))?;
     if out.status.success() {
         Ok(out.stdout)
     } else {
@@ -785,42 +838,76 @@ async fn create_worker_checkout(workspace: &str) -> Result<(PathBuf, String), St
         .map_err(|err| err.to_string())?;
     let index = dir.path().join("snapshot.index");
     run_git_with_index(workspace, &["read-tree", &base], Some(&index)).await?;
-    run_git_with_index(workspace, &["add", "-A", "--", ".", ":(exclude).loors/swarms"], Some(&index)).await?;
+    run_git_with_index(
+        workspace,
+        &["add", "-A", "--", ".", ":(exclude).loors/swarms"],
+        Some(&index),
+    )
+    .await?;
     let snapshot = run_git_with_index(workspace, &["write-tree"], Some(&index)).await?;
     let snapshot = String::from_utf8_lossy(&snapshot).trim().to_owned();
     let checkout = dir.keep().join("checkout");
     let checkout_path = checkout.to_string_lossy();
     let result = async {
-        run_git_cmd(workspace, &["worktree", "add", "--detach", &checkout_path, &base]).await?;
+        run_git_cmd(
+            workspace,
+            &["worktree", "add", "--detach", &checkout_path, &base],
+        )
+        .await?;
         run_git_cmd(&checkout_path, &["read-tree", "--reset", "-u", &snapshot]).await?;
         Ok::<_, String>(())
-    }.await;
-    result
-        .map_err(|err| format!("Cannot create isolated worktree at {}: {err}", checkout.display()))?;
+    }
+    .await;
+    result.map_err(|err| {
+        format!(
+            "Cannot create isolated worktree at {}: {err}",
+            checkout.display()
+        )
+    })?;
     Ok((checkout, snapshot))
 }
 
-async fn integrate_worker_checkout(workspace: &str, checkout: &Path, base: &str) -> Result<(), String> {
+async fn integrate_worker_checkout(
+    workspace: &str,
+    checkout: &Path,
+    base: &str,
+) -> Result<(), String> {
     let checkout_path = checkout.to_string_lossy();
     let result = async {
         run_git_cmd(&checkout_path, &["add", "-A", "--", "."]).await?;
         let patch = run_git_cmd(
             &checkout_path,
-            &["diff", "--cached", "--binary", "--no-ext-diff", "--no-color", base, "--"],
-        ).await?;
-        let artifact_dir = checkout.parent().expect("worker checkout has an artifact directory");
+            &[
+                "diff",
+                "--cached",
+                "--binary",
+                "--no-ext-diff",
+                "--no-color",
+                base,
+                "--",
+            ],
+        )
+        .await?;
+        let artifact_dir = checkout
+            .parent()
+            .expect("worker checkout has an artifact directory");
         let patch_path = artifact_dir.join("delivery.diff");
         if !patch.is_empty() {
             fs::write(&patch_path, patch).map_err(|err| err.to_string())?;
             run_git_cmd(workspace, &["apply", "--", &patch_path.to_string_lossy()]).await?;
         }
-        run_git_cmd(workspace, &["worktree", "remove", "--force", &checkout_path]).await
-            .map_err(|err| format!("Delivery applied but checkout cleanup failed: {err}"))?;
+        run_git_cmd(
+            workspace,
+            &["worktree", "remove", "--force", &checkout_path],
+        )
+        .await
+        .map_err(|err| format!("Delivery applied but checkout cleanup failed: {err}"))?;
         let _ = fs::remove_file(patch_path);
         let _ = fs::remove_file(artifact_dir.join("snapshot.index"));
         let _ = fs::remove_dir(artifact_dir);
         Ok::<_, String>(())
-    }.await;
+    }
+    .await;
     result.map_err(|err| format!("{err}. Worktree preserved at {}", checkout.display()))
 }
 
@@ -927,7 +1014,10 @@ async fn run_single_swarm_agent_turn(
 
         // Local models have a fixed window: shrink old tool output before it overflows.
         if !is_cloud {
-            compact_tool_history(&mut messages, defaults.context_size.unwrap_or(8192) as usize * 2);
+            compact_tool_history(
+                &mut messages,
+                defaults.context_size.unwrap_or(8192) as usize * 2,
+            );
         }
         let req = ChatRequest {
             messages: messages.clone(),
@@ -954,10 +1044,14 @@ async fn run_single_swarm_agent_turn(
                     }
                 } => return Err("__CANCELLED__".into()),
             };
-            let cfg = local_config.as_ref().ok_or("Missing local model configuration")?;
+            let cfg = local_config
+                .as_ref()
+                .ok_or("Missing local model configuration")?;
             let lease = llama.lease_for_request(cfg.clone(), Some(cancel)).await?;
             reserve_run_llm_call()?;
-            llama.chat_stream(lease.port, req, Some(cancel), |_, _| {}).await
+            llama
+                .chat_stream(lease.port, req, Some(cancel), |_, _| {})
+                .await
         };
 
         let resp = match resp {
@@ -1014,7 +1108,10 @@ async fn run_single_swarm_agent_turn(
                         && args
                             .get("message")
                             .and_then(|v| v.as_str())
-                            .is_some_and(|m| !unfit_claimed_files(workspace, required_files, file_format, m).is_empty()) =>
+                            .is_some_and(|m| {
+                                !unfit_claimed_files(workspace, required_files, file_format, m)
+                                    .is_empty()
+                            }) =>
                 {
                     let msg = args.get("message").and_then(|v| v.as_str()).unwrap_or("");
                     let problems = unfit_claimed_files(workspace, required_files, file_format, msg);
@@ -1030,10 +1127,8 @@ async fn run_single_swarm_agent_turn(
                         .unwrap_or("")
                         .trim()
                         .to_string();
-                    let explicit_mentions: Option<Vec<String>> = args
-                        .get("mentions")
-                        .and_then(|v| v.as_array())
-                        .map(|arr| {
+                    let explicit_mentions: Option<Vec<String>> =
+                        args.get("mentions").and_then(|v| v.as_array()).map(|arr| {
                             arr.iter()
                                 .filter_map(|x| x.as_str().map(|s| s.to_string()))
                                 .collect()
@@ -1109,24 +1204,42 @@ async fn run_single_swarm_agent_turn(
                         .get("status")
                         .and_then(|v| v.as_str())
                         .unwrap_or("working");
-                    let summary = args
-                        .get("summary")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
+                    let summary = args.get("summary").and_then(|v| v.as_str()).unwrap_or("");
                     emit_status(st, summary);
                     format!("Status updated to {st}.")
                 }
                 "swarm_spawn_worker" if is_coordinator && allow_spawn => {
-                    let raw_id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let raw_role = args.get("role").and_then(|v| v.as_str()).unwrap_or("Specialist").to_string();
-                    let raw_prompt = args.get("system_prompt").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let raw_task = args.get("task").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let raw_id = args
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let raw_role = args
+                        .get("role")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Specialist")
+                        .to_string();
+                    let raw_prompt = args
+                        .get("system_prompt")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let raw_task = args
+                        .get("task")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
                     let raw_tools: Vec<String> = args
                         .get("tools")
                         .and_then(|v| v.as_array())
-                        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                                .collect()
+                        })
                         .unwrap_or_else(default_worker_tools);
-                    let raw_steps = args.get("max_steps").and_then(|v| v.as_u64()).unwrap_or(8) as usize;
+                    let raw_steps =
+                        args.get("max_steps").and_then(|v| v.as_u64()).unwrap_or(8) as usize;
 
                     let mut guard = roster.lock().unwrap();
                     let idx = guard.len();
@@ -1186,16 +1299,37 @@ async fn run_single_swarm_agent_turn(
                     let mut spawned_ids = Vec::new();
                     let mut guard = roster.lock().unwrap();
                     for item in arr.into_iter().take(200) {
-                        let raw_id = item.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                        let raw_role = item.get("role").and_then(|v| v.as_str()).unwrap_or("Worker").to_string();
-                        let raw_prompt = item.get("system_prompt").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                        let raw_task = item.get("task").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let raw_id = item
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let raw_role = item
+                            .get("role")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Worker")
+                            .to_string();
+                        let raw_prompt = item
+                            .get("system_prompt")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let raw_task = item
+                            .get("task")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
                         let raw_tools: Vec<String> = item
                             .get("tools")
                             .and_then(|v| v.as_array())
-                            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                                    .collect()
+                            })
                             .unwrap_or_else(default_worker_tools);
-                        let raw_steps = item.get("max_steps").and_then(|v| v.as_u64()).unwrap_or(8) as usize;
+                        let raw_steps =
+                            item.get("max_steps").and_then(|v| v.as_u64()).unwrap_or(8) as usize;
                         let idx = guard.len();
                         let spec = sanitize_worker_spec(
                             SwarmWorkerSpec {
@@ -1246,11 +1380,23 @@ async fn run_single_swarm_agent_turn(
                             },
                         });
                     }
-                    let list_preview: Vec<String> = spawned_ids.iter().map(|(id, _, _, _)| format!("@{id}")).collect();
-                    format!("Batch spawned {} workers: {}", spawned_ids.len(), list_preview.join(", "))
+                    let list_preview: Vec<String> = spawned_ids
+                        .iter()
+                        .map(|(id, _, _, _)| format!("@{id}"))
+                        .collect();
+                    format!(
+                        "Batch spawned {} workers: {}",
+                        spawned_ids.len(),
+                        list_preview.join(", ")
+                    )
                 }
-                "swarm_finish" if is_coordinator && (!can_finish || mentioned_targets.iter().any(|id| id != "coordinator")) => {
-                    "There are pending or failed worker tasks. Resolve them before finishing.".into()
+                "swarm_finish"
+                    if is_coordinator
+                        && (!can_finish
+                            || mentioned_targets.iter().any(|id| id != "coordinator")) =>
+                {
+                    "There are pending or failed worker tasks. Resolve them before finishing."
+                        .into()
                 }
                 "swarm_finish" if is_coordinator => {
                     let summary = args
@@ -1275,7 +1421,8 @@ async fn run_single_swarm_agent_turn(
                         continue;
                     }
                     board.set_finished(final_summary.clone());
-                    let entry = board.post(agent_id, Vec::new(), &format!("[DONE] {final_summary}"));
+                    let entry =
+                        board.post(agent_id, Vec::new(), &format!("[DONE] {final_summary}"));
                     posted_this_turn = true;
                     emit(EngineEvent::SwarmBoardMessage {
                         run_id: run_id.to_string(),
@@ -1295,22 +1442,31 @@ async fn run_single_swarm_agent_turn(
                 _ => {
                     emit_status("working", &format!("Paso {step}: {tool_name}"));
                     let mut res = tools::execute_tool_result_cancellable(
-                        workspace, tool_name, &args, Some(cancel),
-                    ).await.into_model_message();
+                        workspace,
+                        tool_name,
+                        &args,
+                        Some(cancel),
+                    )
+                    .await
+                    .into_model_message();
                     if res.len() > 8000 {
                         let end = res.floor_char_boundary(8000);
                         res = format!("{}\n... [truncado]", &res[..end]);
                     }
                     if tool_name == "write_file" {
-                        if let (Some(fmt), Some(written)) = (
-                            file_format,
-                            args.get("path").and_then(|v| v.as_str()),
-                        ) {
-                            let written_name = Path::new(written).file_name().and_then(|n| n.to_str()).unwrap_or("");
+                        if let (Some(fmt), Some(written)) =
+                            (file_format, args.get("path").and_then(|v| v.as_str()))
+                        {
+                            let written_name = Path::new(written)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("");
                             let is_deliverable = required_files.iter().any(|r| {
-                                Path::new(r).file_name().and_then(|n| n.to_str()) == Some(written_name)
+                                Path::new(r).file_name().and_then(|n| n.to_str())
+                                    == Some(written_name)
                             });
-                            let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                            let content =
+                                args.get("content").and_then(|v| v.as_str()).unwrap_or("");
                             if is_deliverable {
                                 if let Some(why) = validate_file_format(content, fmt) {
                                     res.push_str(&format!(
@@ -1374,7 +1530,13 @@ async fn run_single_swarm_agent_turn(
         };
         let wrap_res = if is_cloud {
             reserve_run_llm_call()?;
-            crate::inference::cloud::chat_stream_cloud(model_path, wrap_req, Some(cancel), |_, _| {}).await
+            crate::inference::cloud::chat_stream_cloud(
+                model_path,
+                wrap_req,
+                Some(cancel),
+                |_, _| {},
+            )
+            .await
         } else {
             let _permit = tokio::select! {
                 permit = gpu_semaphore.acquire() => permit.map_err(|_| "Semaphore closed".to_string())?,
@@ -1384,10 +1546,14 @@ async fn run_single_swarm_agent_turn(
                     }
                 } => return Err("__CANCELLED__".into()),
             };
-            let cfg = local_config.as_ref().ok_or("Missing local model configuration")?;
+            let cfg = local_config
+                .as_ref()
+                .ok_or("Missing local model configuration")?;
             let lease = llama.lease_for_request(cfg.clone(), Some(cancel)).await?;
             reserve_run_llm_call()?;
-            llama.chat_stream(lease.port, wrap_req, Some(cancel), |_, _| {}).await
+            llama
+                .chat_stream(lease.port, wrap_req, Some(cancel), |_, _| {})
+                .await
         };
         if let Ok(wresp) = wrap_res {
             if !wresp.content.trim().is_empty() {
@@ -1398,17 +1564,26 @@ async fn run_single_swarm_agent_turn(
                 wcalls = parse_inline_tool_calls(&wresp.content);
             }
             for call in wcalls {
-                let args: Value = serde_json::from_str(&call.function.arguments).unwrap_or_else(|_| json!({}));
+                let args: Value =
+                    serde_json::from_str(&call.function.arguments).unwrap_or_else(|_| json!({}));
                 match call.function.name.as_str() {
                     "swarm_post" => {
-                        let msg = args.get("message").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                        let msg = args
+                            .get("message")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
                         if !msg.is_empty() {
-                            let explicit_mentions: Option<Vec<String>> = args
-                                .get("mentions")
-                                .and_then(|v| v.as_array())
-                                .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect());
+                            let explicit_mentions: Option<Vec<String>> =
+                                args.get("mentions").and_then(|v| v.as_array()).map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                                        .collect()
+                                });
                             let valid_ids_now = current_worker_ids();
-                            let mentions = extract_mentions(explicit_mentions, &msg, &valid_ids_now);
+                            let mentions =
+                                extract_mentions(explicit_mentions, &msg, &valid_ids_now);
                             for m in &mentions {
                                 if !mentioned_targets.contains(m) {
                                     mentioned_targets.push(m.clone());
@@ -1427,12 +1602,29 @@ async fn run_single_swarm_agent_turn(
                             });
                         }
                     }
-                    "swarm_finish" if is_coordinator && can_finish && mentioned_targets.iter().all(|id| id == "coordinator") => {
-                        let summary = args.get("summary").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-                        let final_summary = if summary.is_empty() { final_text.clone() } else { summary };
+                    "swarm_finish"
+                        if is_coordinator
+                            && can_finish
+                            && mentioned_targets.iter().all(|id| id == "coordinator") =>
+                    {
+                        let summary = args
+                            .get("summary")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let final_summary = if summary.is_empty() {
+                            final_text.clone()
+                        } else {
+                            summary
+                        };
                         if !final_summary.is_empty() {
                             board.set_finished(final_summary.clone());
-                            let entry = board.post(agent_id, Vec::new(), &format!("[DONE] {final_summary}"));
+                            let entry = board.post(
+                                agent_id,
+                                Vec::new(),
+                                &format!("[DONE] {final_summary}"),
+                            );
                             posted_this_turn = true;
                             emit(EngineEvent::SwarmBoardMessage {
                                 run_id: run_id.to_string(),
@@ -1514,7 +1706,8 @@ pub async fn run_swarm_node(
     let allow_spawn = cfg.planning_mode == "auto";
 
     let hw = detect_hardware_profile();
-    let (hw_slots, hw_note) = compute_hardware_concurrency(&hw, &defaults.model_path, cfg.use_worktrees);
+    let (hw_slots, hw_note) =
+        compute_hardware_concurrency(&hw, &defaults.model_path, cfg.use_worktrees);
     let effective_concurrency = if cfg.max_concurrency == 0 {
         hw_slots
     } else {
@@ -1539,7 +1732,11 @@ pub async fn run_swarm_node(
         node_id: node_id.to_string(),
         agent_id: "coordinator".into(),
         agent_name: "Coordinator".into(),
-        role: if allow_spawn { "Planner & Lead".into() } else { "Swarm Lead".into() },
+        role: if allow_spawn {
+            "Planner & Lead".into()
+        } else {
+            "Swarm Lead".into()
+        },
         status: "waiting".into(),
         summary: format!("Pool: {effective_concurrency} slots"),
     });
@@ -1601,10 +1798,15 @@ pub async fn run_swarm_node(
         }
 
         if cfg.partial_ok && round > 1 && pending_workers.is_empty() {
-            let ids: Vec<String> = roster.lock().unwrap().iter().map(|w| w.id.clone()).collect();
-            let resolved = ids
+            let ids: Vec<String> = roster
+                .lock()
+                .unwrap()
                 .iter()
-                .all(|id| failed_workers.contains(id) || board.all_delivered(std::slice::from_ref(id)));
+                .map(|w| w.id.clone())
+                .collect();
+            let resolved = ids.iter().all(|id| {
+                failed_workers.contains(id) || board.all_delivered(std::slice::from_ref(id))
+            });
             if resolved && board.duplicate_url_report().is_none() {
                 break;
             }
@@ -1616,12 +1818,20 @@ pub async fn run_swarm_node(
             node_title: node_title.to_string(),
             iteration,
             stream: LogStreamKind::System,
-            text: format!("Swarm ronda {round}/{} — turno del Coordinador...", cfg.max_rounds),
+            text: format!(
+                "Swarm ronda {round}/{} — turno del Coordinador...",
+                cfg.max_rounds
+            ),
         });
 
         let delta = board.read_since(coord_last_seq);
         let dup_report = board.duplicate_url_report();
-        let roster_ids: Vec<String> = roster.lock().unwrap().iter().map(|w| w.id.clone()).collect();
+        let roster_ids: Vec<String> = roster
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|w| w.id.clone())
+            .collect();
         let settle_only = round > 1
             && failed_workers.is_empty()
             && dup_report.is_none()
@@ -1677,38 +1887,43 @@ pub async fn run_swarm_node(
             // Fixed assignment: workers start from their own task, the coordinator does not rewrite it.
             Vec::new()
         } else {
-        let (_, coord_mentions) = run_single_swarm_agent_turn(
-            run_id,
-            node_id,
-            node_title,
-            iteration,
-            "coordinator",
-            "Coordinator",
-            if allow_spawn { "Planner & Lead" } else { "Swarm Lead" },
-            true,
-            allow_spawn,
-            pending_workers.is_empty() && failed_workers.is_empty()
-                && (round > 1 || cfg.workers.is_empty()),
-            &coord_system,
-            &coord_turn_prompt,
-            workspace,
-            &defaults.model_path,
-            &defaults,
-            &["list_files".into(), "read_file".into(), "git_diff".into()],
-            6,
-            &[],
-            None,
-            settle_only,
-            &roster,
-            &board,
-            &backend,
-            &llama,
-            &gpu_semaphore,
-            &cancel,
-            &emit,
-        )
-        .await?;
-        coord_mentions
+            let (_, coord_mentions) = run_single_swarm_agent_turn(
+                run_id,
+                node_id,
+                node_title,
+                iteration,
+                "coordinator",
+                "Coordinator",
+                if allow_spawn {
+                    "Planner & Lead"
+                } else {
+                    "Swarm Lead"
+                },
+                true,
+                allow_spawn,
+                pending_workers.is_empty()
+                    && failed_workers.is_empty()
+                    && (round > 1 || cfg.workers.is_empty()),
+                &coord_system,
+                &coord_turn_prompt,
+                workspace,
+                &defaults.model_path,
+                &defaults,
+                &["list_files".into(), "read_file".into(), "git_diff".into()],
+                6,
+                &[],
+                None,
+                settle_only,
+                &roster,
+                &board,
+                &backend,
+                &llama,
+                &gpu_semaphore,
+                &cancel,
+                &emit,
+            )
+            .await?;
+            coord_mentions
         };
 
         coord_last_seq = board.latest_seq();
@@ -1729,11 +1944,15 @@ pub async fn run_swarm_node(
 
         pending_workers.extend(coord_mentions);
         if round == 1 && pending_workers.iter().all(|id| id == "coordinator") {
-            pending_workers.extend(current_roster.iter()
-                .filter(|worker| !worker.task.trim().is_empty())
-                .map(|worker| worker.id.clone()));
+            pending_workers.extend(
+                current_roster
+                    .iter()
+                    .filter(|worker| !worker.task.trim().is_empty())
+                    .map(|worker| worker.id.clone()),
+            );
         }
-        let target_ids: Vec<_> = valid_worker_ids.into_iter()
+        let target_ids: Vec<_> = valid_worker_ids
+            .into_iter()
             .filter(|id| pending_workers.contains(id))
             .collect();
         pending_workers.clear();
@@ -1955,16 +2174,29 @@ pub async fn run_swarm_node(
                 Err(error) => ("runtime".into(), error.to_string()),
             };
             failed_workers.insert(worker.clone());
-            let entry = board.post(&worker, vec!["coordinator".into()], &format!("[FAILED] {error}"));
+            let entry = board.post(
+                &worker,
+                vec!["coordinator".into()],
+                &format!("[FAILED] {error}"),
+            );
             emit(EngineEvent::SwarmBoardMessage {
-                run_id: run_id.into(), node_id: node_id.into(), seq: entry.seq,
-                from: entry.from, mentions: entry.mentions, content: entry.content, timestamp: entry.timestamp,
+                run_id: run_id.into(),
+                node_id: node_id.into(),
+                seq: entry.seq,
+                from: entry.from,
+                mentions: entry.mentions,
+                content: entry.content,
+                timestamp: entry.timestamp,
             });
             if let Some(spec) = current_roster.iter().find(|spec| spec.id == worker) {
                 emit(EngineEvent::SwarmAgentStatus {
-                    run_id: run_id.into(), node_id: node_id.into(), agent_id: worker,
-                    agent_name: spec.name.clone(), role: spec.role.clone(),
-                    status: "blocked".into(), summary: error,
+                    run_id: run_id.into(),
+                    node_id: node_id.into(),
+                    agent_id: worker,
+                    agent_name: spec.name.clone(),
+                    role: spec.role.clone(),
+                    status: "blocked".into(),
+                    summary: error,
                 });
             }
         }
@@ -1975,7 +2207,12 @@ pub async fn run_swarm_node(
 
     // Reached maxRounds without explicit swarm_finish: synthesize transcript cleanly
     let transcript = board.format_transcript(40);
-    let roster_ids: Vec<String> = roster.lock().unwrap().iter().map(|w| w.id.clone()).collect();
+    let roster_ids: Vec<String> = roster
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|w| w.id.clone())
+        .collect();
     let any_delivered = roster_ids
         .iter()
         .any(|id| board.all_delivered(std::slice::from_ref(id)));
@@ -1988,7 +2225,11 @@ pub async fn run_swarm_node(
         return Ok(SwarmRunResult {
             output: format!(
                 "Entrega parcial; sin entrega válida de: {}.\n\n{}",
-                if missing.is_empty() { "ninguna".to_string() } else { missing.join(", ") },
+                if missing.is_empty() {
+                    "ninguna".to_string()
+                } else {
+                    missing.join(", ")
+                },
                 transcript
             ),
             board_transcript: transcript,
@@ -2025,8 +2266,18 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         let workspace = repo.path().to_str().unwrap();
         run_git_cmd(workspace, &["init"]).await.unwrap();
-        run_git_cmd(workspace, &["config", "core.autocrlf", "false"]).await.unwrap();
-        let commit = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "test"];
+        run_git_cmd(workspace, &["config", "core.autocrlf", "false"])
+            .await
+            .unwrap();
+        let commit = [
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            "test",
+        ];
         fs::write(repo.path().join("tracked"), "original\n").unwrap();
         run_git_cmd(workspace, &["add", "."]).await.unwrap();
         run_git_cmd(workspace, &commit).await.unwrap();
@@ -2034,7 +2285,10 @@ mod tests {
 
         let (checkout, base) = create_worker_checkout(workspace).await.unwrap();
         let worker = checkout.to_str().unwrap();
-        assert_eq!(fs::read_to_string(checkout.join("user-change")).unwrap(), "keep me\n");
+        assert_eq!(
+            fs::read_to_string(checkout.join("user-change")).unwrap(),
+            "keep me\n"
+        );
         fs::write(checkout.join("tracked"), "committed\n").unwrap();
         run_git_cmd(worker, &["add", "tracked"]).await.unwrap();
         run_git_cmd(worker, &commit).await.unwrap();
@@ -2042,23 +2296,42 @@ mod tests {
         run_git_cmd(worker, &["add", "staged"]).await.unwrap();
         let binary = [0, 255, 42];
         fs::write(checkout.join("new"), binary).unwrap();
-        integrate_worker_checkout(workspace, &checkout, &base).await.unwrap();
+        integrate_worker_checkout(workspace, &checkout, &base)
+            .await
+            .unwrap();
         assert!(!checkout.exists());
-        assert_eq!(fs::read_to_string(repo.path().join("tracked")).unwrap(), "committed\n");
-        assert_eq!(fs::read_to_string(repo.path().join("staged")).unwrap(), "staged\n");
+        assert_eq!(
+            fs::read_to_string(repo.path().join("tracked")).unwrap(),
+            "committed\n"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.path().join("staged")).unwrap(),
+            "staged\n"
+        );
         assert_eq!(fs::read(repo.path().join("new")).unwrap(), binary);
-        assert!(run_git_cmd(workspace, &["diff", "--cached", "--quiet"]).await.is_ok());
+        assert!(run_git_cmd(workspace, &["diff", "--cached", "--quiet"])
+            .await
+            .is_ok());
 
         let (checkout, base) = create_worker_checkout(workspace).await.unwrap();
         assert_eq!(fs::read(checkout.join("new")).unwrap(), binary);
         fs::write(checkout.join("tracked"), "worker\n").unwrap();
         fs::write(repo.path().join("tracked"), "user\n").unwrap();
-        let err = integrate_worker_checkout(workspace, &checkout, &base).await.unwrap_err();
+        let err = integrate_worker_checkout(workspace, &checkout, &base)
+            .await
+            .unwrap_err();
         assert!(err.contains("Worktree preserved"));
         assert!(checkout.parent().unwrap().join("delivery.diff").is_file());
-        assert_eq!(fs::read_to_string(repo.path().join("tracked")).unwrap(), "user\n");
-        run_git_cmd(workspace, &["worktree", "remove", "--force", checkout.to_str().unwrap()])
-            .await.unwrap();
+        assert_eq!(
+            fs::read_to_string(repo.path().join("tracked")).unwrap(),
+            "user\n"
+        );
+        run_git_cmd(
+            workspace,
+            &["worktree", "remove", "--force", checkout.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
         let _ = fs::remove_file(checkout.parent().unwrap().join("delivery.diff"));
         let _ = fs::remove_file(checkout.parent().unwrap().join("snapshot.index"));
         let _ = fs::remove_dir(checkout.parent().unwrap());
@@ -2092,7 +2365,11 @@ mod tests {
         let board = SwarmBoard::new(&tmp.path().to_string_lossy(), "run-2");
         board.post("coordinator", vec!["gaming".into()], "Tu turno");
         board.post("cybersecurity", vec!["coordinator".into()], "Pista A");
-        board.post("technology", vec!["coordinator".into(), "gaming".into()], "Pista B");
+        board.post(
+            "technology",
+            vec!["coordinator".into(), "gaming".into()],
+            "Pista B",
+        );
         let seen = board.read_since_for(0, "gaming");
         assert_eq!(seen.len(), 2);
         assert!(seen.iter().all(|e| e.from != "cybersecurity"));
@@ -2103,9 +2380,21 @@ mod tests {
     fn duplicate_urls_across_desks_are_reported_once() {
         let tmp = tempfile::tempdir().unwrap();
         let board = SwarmBoard::new(&tmp.path().to_string_lossy(), "run-3");
-        board.post("gaming", vec!["coordinator".into()], "Pista: https://example.com/a/story/?utm=1.");
-        board.post("cybersecurity", vec!["coordinator".into()], "Misma: <https://EXAMPLE.com/a/story#x>");
-        board.post("technology", vec!["coordinator".into()], "Otra https://example.com/other");
+        board.post(
+            "gaming",
+            vec!["coordinator".into()],
+            "Pista: https://example.com/a/story/?utm=1.",
+        );
+        board.post(
+            "cybersecurity",
+            vec!["coordinator".into()],
+            "Misma: <https://EXAMPLE.com/a/story#x>",
+        );
+        board.post(
+            "technology",
+            vec!["coordinator".into()],
+            "Otra https://example.com/other",
+        );
         let report = board.duplicate_url_report().unwrap();
         assert!(report.contains("https://example.com/a/story"));
         assert!(report.contains("@gaming") && report.contains("@cybersecurity"));
@@ -2166,16 +2455,32 @@ mod tests {
     fn claimed_files_must_exist_and_follow_the_format() {
         let tmp = tempfile::tempdir().unwrap();
         let ws = tmp.path().to_string_lossy().to_string();
-        let fmt = FileFormat { min_lines: 2, max_lines: 4, max_first_line_chars: 300, max_line_chars: 160 };
+        let fmt = FileFormat {
+            min_lines: 2,
+            max_lines: 4,
+            max_first_line_chars: 300,
+            max_line_chars: 160,
+        };
         fs::write(tmp.path().join("query-gaming.txt"), "Titular\nfrase corta").unwrap();
-        fs::write(tmp.path().join("query-tech.txt"), format!("Titular\n{}", "x".repeat(200))).unwrap();
+        fs::write(
+            tmp.path().join("query-tech.txt"),
+            format!("Titular\n{}", "x".repeat(200)),
+        )
+        .unwrap();
         let required = vec![
             "query-gaming.txt".to_string(),
             "query-tech.txt".to_string(),
             "query-cybersecurity.txt".to_string(),
         ];
-        assert!(unfit_claimed_files(&ws, &required, Some(&fmt), "Guardado query-gaming.txt").is_empty());
-        let missing = unfit_claimed_files(&ws, &required, Some(&fmt), "Guardado query-cybersecurity.txt");
+        assert!(
+            unfit_claimed_files(&ws, &required, Some(&fmt), "Guardado query-gaming.txt").is_empty()
+        );
+        let missing = unfit_claimed_files(
+            &ws,
+            &required,
+            Some(&fmt),
+            "Guardado query-cybersecurity.txt",
+        );
         assert_eq!(missing.len(), 1);
         assert!(missing[0].contains("no existe"));
         let too_long = unfit_claimed_files(&ws, &required, Some(&fmt), "Guardado query-tech.txt");
@@ -2185,17 +2490,36 @@ mod tests {
 
     #[test]
     fn file_format_matches_how_the_query_is_read() {
-        let fmt = FileFormat { min_lines: 2, max_lines: 4, max_first_line_chars: 300, max_line_chars: 160 };
+        let fmt = FileFormat {
+            min_lines: 2,
+            max_lines: 4,
+            max_first_line_chars: 300,
+            max_line_chars: 160,
+        };
         assert!(validate_file_format("Titular\nuna frase", &fmt).is_none());
-        assert!(validate_file_format("Solo titular", &fmt).unwrap().contains("al menos 2"));
-        assert!(validate_file_format("a\nb\nc\nd\ne", &fmt).unwrap().contains("máximo es 4"));
-        assert!(validate_file_format("a\n\nb", &fmt).unwrap().contains("vacía"));
+        assert!(validate_file_format("Solo titular", &fmt)
+            .unwrap()
+            .contains("al menos 2"));
+        assert!(validate_file_format("a\nb\nc\nd\ne", &fmt)
+            .unwrap()
+            .contains("máximo es 4"));
+        assert!(validate_file_format("a\n\nb", &fmt)
+            .unwrap()
+            .contains("vacía"));
     }
 
     #[test]
     fn extract_mentions_normalizes_and_expands_all() {
-        let workers = vec!["backend".to_string(), "frontend".to_string(), "qa".to_string()];
-        let m1 = extract_mentions(Some(vec!["@Backend".into()]), "avisa a @qa cuando acabes", &workers);
+        let workers = vec![
+            "backend".to_string(),
+            "frontend".to_string(),
+            "qa".to_string(),
+        ];
+        let m1 = extract_mentions(
+            Some(vec!["@Backend".into()]),
+            "avisa a @qa cuando acabes",
+            &workers,
+        );
         assert_eq!(m1, vec!["backend".to_string(), "qa".to_string()]);
 
         let m2 = extract_mentions(Some(vec!["all".into()]), "arrancad", &workers);
@@ -2230,10 +2554,13 @@ mod tests {
         assert!(cfg2.use_worktrees);
         assert_eq!(cfg2.workers.len(), 1);
         assert_eq!(cfg2.workers[0].id, "backend-dev-");
-        raw.insert("workers".into(), json!([
-            { "id": "no-tools", "name": "No tools", "tools": [] },
-            { "id": "default-tools", "name": "Default tools" }
-        ]));
+        raw.insert(
+            "workers".into(),
+            json!([
+                { "id": "no-tools", "name": "No tools", "tools": [] },
+                { "id": "default-tools", "name": "Default tools" }
+            ]),
+        );
         let cfg = parse_swarm_config(&raw, "Obj".into(), "Coord".into());
         assert!(cfg.workers[0].tools.is_empty());
         assert_eq!(cfg.workers[1].tools, default_worker_tools());
@@ -2244,11 +2571,21 @@ mod tests {
         let coord_auto = swarm_tool_definitions(true, true);
         let coord_manual = swarm_tool_definitions(true, false);
         let worker_tools = swarm_tool_definitions(false, false);
-        assert!(coord_auto.iter().any(|t| t["function"]["name"] == "swarm_finish"));
-        assert!(coord_auto.iter().any(|t| t["function"]["name"] == "swarm_spawn_worker"));
-        assert!(coord_auto.iter().any(|t| t["function"]["name"] == "swarm_spawn_batch"));
-        assert!(!coord_manual.iter().any(|t| t["function"]["name"] == "swarm_spawn_worker"));
-        assert!(!worker_tools.iter().any(|t| t["function"]["name"] == "swarm_finish"));
+        assert!(coord_auto
+            .iter()
+            .any(|t| t["function"]["name"] == "swarm_finish"));
+        assert!(coord_auto
+            .iter()
+            .any(|t| t["function"]["name"] == "swarm_spawn_worker"));
+        assert!(coord_auto
+            .iter()
+            .any(|t| t["function"]["name"] == "swarm_spawn_batch"));
+        assert!(!coord_manual
+            .iter()
+            .any(|t| t["function"]["name"] == "swarm_spawn_worker"));
+        assert!(!worker_tools
+            .iter()
+            .any(|t| t["function"]["name"] == "swarm_finish"));
     }
 
     #[test]
@@ -2286,7 +2623,10 @@ mod tests {
         assert!((2..=4).contains(&local_slots));
         let mut constrained = hw.clone();
         constrained.available_ram_mb = Some(1024);
-        assert_eq!(compute_hardware_concurrency(&constrained, model_path, false).0, 1);
+        assert_eq!(
+            compute_hardware_concurrency(&constrained, model_path, false).0,
+            1
+        );
     }
 
     #[test]

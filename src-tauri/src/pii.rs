@@ -35,7 +35,14 @@ pub enum Category {
 }
 
 impl Category {
-    const ALL: [Category; 6] = [Category::Iban, Category::Card, Category::EsNie, Category::EsDni, Category::Email, Category::Phone];
+    const ALL: [Category; 6] = [
+        Category::Iban,
+        Category::Card,
+        Category::EsNie,
+        Category::EsDni,
+        Category::Email,
+        Category::Phone,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -49,7 +56,9 @@ impl Category {
     }
 
     fn parse(raw: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|c| c.name().eq_ignore_ascii_case(raw.trim()))
+        Self::ALL
+            .into_iter()
+            .find(|c| c.name().eq_ignore_ascii_case(raw.trim()))
     }
 }
 
@@ -75,26 +84,54 @@ impl PiiPolicy {
             "tokenize" | "redact" => Mode::Tokenize,
             "mask" => Mode::Mask,
             "block" => Mode::Block,
-            other => return Err(format!("Invalid LOORS_PII_POLICY '{other}' (off, tokenize, mask or block)")),
+            other => {
+                return Err(format!(
+                    "Invalid LOORS_PII_POLICY '{other}' (off, tokenize, mask or block)"
+                ))
+            }
         };
         let categories = if categories.trim().is_empty() {
             Category::ALL.into_iter().collect()
         } else {
             categories
                 .split(',')
-                .map(|c| Category::parse(c).ok_or_else(|| format!("Unknown PII category '{}' in LOORS_PII_CATEGORIES", c.trim())))
+                .map(|c| {
+                    Category::parse(c).ok_or_else(|| {
+                        format!(
+                            "Unknown PII category '{}' in LOORS_PII_CATEGORIES",
+                            c.trim()
+                        )
+                    })
+                })
                 .collect::<Result<_, _>>()?
         };
-        let allowed_providers = allowed_providers.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
-        Ok(Self { mode, categories, allowed_providers })
+        let allowed_providers = allowed_providers
+            .split(',')
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect();
+        Ok(Self {
+            mode,
+            categories,
+            allowed_providers,
+        })
     }
 
     pub fn from_env() -> Self {
         let read = |key: &str| std::env::var(key).unwrap_or_default();
-        Self::parse(&read("LOORS_PII_POLICY"), &read("LOORS_PII_CATEGORIES"), &read("LOORS_PII_ALLOW_PROVIDERS")).unwrap_or_else(|err| {
+        Self::parse(
+            &read("LOORS_PII_POLICY"),
+            &read("LOORS_PII_CATEGORIES"),
+            &read("LOORS_PII_ALLOW_PROVIDERS"),
+        )
+        .unwrap_or_else(|err| {
             // A broken policy must not silently turn the protection off.
             eprintln!("{err}. Personal data will be blocked from cloud models until it is fixed.");
-            Self { mode: Mode::Block, categories: Category::ALL.into_iter().collect(), allowed_providers: HashSet::new() }
+            Self {
+                mode: Mode::Block,
+                categories: Category::ALL.into_iter().collect(),
+                allowed_providers: HashSet::new(),
+            }
         })
     }
 
@@ -104,7 +141,9 @@ impl PiiPolicy {
     }
 
     pub fn applies_to(&self, provider_id: &str, is_local_provider: bool) -> bool {
-        self.mode != Mode::Off && !is_local_provider && !self.allowed_providers.contains(provider_id)
+        self.mode != Mode::Off
+            && !is_local_provider
+            && !self.allowed_providers.contains(provider_id)
     }
 }
 
@@ -123,7 +162,9 @@ fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
 fn luhn_ok(digits: &str) -> bool {
     let mut sum = 0;
     for (i, ch) in digits.chars().rev().enumerate() {
-        let Some(mut d) = ch.to_digit(10) else { return false };
+        let Some(mut d) = ch.to_digit(10) else {
+            return false;
+        };
         if i % 2 == 1 {
             d *= 2;
             if d > 9 {
@@ -149,7 +190,11 @@ fn iban_ok(compact: &str) -> bool {
             _ => return false,
         };
         // Letters are two digits long (A=10..Z=35).
-        remainder = if value >= 10 { (remainder * 100 + value) % 97 } else { (remainder * 10 + value) % 97 };
+        remainder = if value >= 10 {
+            (remainder * 100 + value) % 97
+        } else {
+            (remainder * 10 + value) % 97
+        };
     }
     remainder == 1
 }
@@ -164,7 +209,9 @@ fn dni_ok(text: &str) -> bool {
         return false;
     }
     let (digits, letter) = compact.split_at(8);
-    digits.parse::<u32>().is_ok_and(|n| dni_letter(n).eq_ignore_ascii_case(&letter.chars().next().unwrap_or(' ')))
+    digits
+        .parse::<u32>()
+        .is_ok_and(|n| dni_letter(n).eq_ignore_ascii_case(&letter.chars().next().unwrap_or(' ')))
 }
 
 fn nie_ok(text: &str) -> bool {
@@ -179,7 +226,9 @@ fn nie_ok(text: &str) -> bool {
         _ => return false,
     };
     let number = format!("{prefix}{}", &compact[1..8]);
-    number.parse::<u32>().is_ok_and(|n| dni_letter(n).eq_ignore_ascii_case(&compact.chars().last().unwrap_or(' ')))
+    number
+        .parse::<u32>()
+        .is_ok_and(|n| dni_letter(n).eq_ignore_ascii_case(&compact.chars().last().unwrap_or(' ')))
 }
 
 /// Finds personal data in `text`, without overlaps (the first category in the order IBAN, card,
@@ -192,19 +241,46 @@ pub fn detect(text: &str, categories: &HashSet<Category>) -> Vec<Finding> {
     static EMAIL: OnceLock<Regex> = OnceLock::new();
     static PHONE: OnceLock<Regex> = OnceLock::new();
     let mut found: Vec<(usize, Finding)> = Vec::new();
-    fn add(found: &mut Vec<(usize, Finding)>, priority: usize, category: Category, m: regex::Match) {
-        found.push((priority, Finding { category, start: m.start(), end: m.end() }));
+    fn add(
+        found: &mut Vec<(usize, Finding)>,
+        priority: usize,
+        category: Category,
+        m: regex::Match,
+    ) {
+        found.push((
+            priority,
+            Finding {
+                category,
+                start: m.start(),
+                end: m.end(),
+            },
+        ));
     }
     if categories.contains(&Category::Iban) {
-        for m in re(&IBAN, r"\b[A-Za-z]{2}\d{2}(?:[ ]?[A-Za-z0-9]{4}){2,7}(?:[ ]?[A-Za-z0-9]{1,3})?\b").find_iter(text) {
+        for m in re(
+            &IBAN,
+            r"\b[A-Za-z]{2}\d{2}(?:[ ]?[A-Za-z0-9]{4}){2,7}(?:[ ]?[A-Za-z0-9]{1,3})?\b",
+        )
+        .find_iter(text)
+        {
             // The pattern can swallow the first letters of the next word ("ES91 ... 1332 y"):
             // try the match, then shorter ones that end at a space.
             let text_match = m.as_str();
             let mut end = text_match.len();
             loop {
-                let compact: String = text_match[..end].chars().filter(|c| !c.is_whitespace()).collect();
+                let compact: String = text_match[..end]
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
                 if iban_ok(&compact) {
-                    found.push((0, Finding { category: Category::Iban, start: m.start(), end: m.start() + end }));
+                    found.push((
+                        0,
+                        Finding {
+                            category: Category::Iban,
+                            start: m.start(),
+                            end: m.start() + end,
+                        },
+                    ));
                     break;
                 }
                 match text_match[..end].rfind(' ') {
@@ -237,7 +313,12 @@ pub fn detect(text: &str, categories: &HashSet<Category>) -> Vec<Finding> {
         }
     }
     if categories.contains(&Category::Email) {
-        for m in re(&EMAIL, r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}").find_iter(text) {
+        for m in re(
+            &EMAIL,
+            r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}",
+        )
+        .find_iter(text)
+        {
             add(&mut found, 4, Category::Email, m);
         }
     }
@@ -271,10 +352,17 @@ impl TokenMap {
     }
 
     fn token_for(&mut self, category: Category, value: &str) -> String {
-        if let Some((token, _)) = self.entries.iter().find(|(token, original)| original == value && token.starts_with(&format!("<{}_", category.name()))) {
+        if let Some((token, _)) = self.entries.iter().find(|(token, original)| {
+            original == value && token.starts_with(&format!("<{}_", category.name()))
+        }) {
             return token.clone();
         }
-        let n = self.entries.iter().filter(|(token, _)| token.starts_with(&format!("<{}_", category.name()))).count() + 1;
+        let n = self
+            .entries
+            .iter()
+            .filter(|(token, _)| token.starts_with(&format!("<{}_", category.name())))
+            .count()
+            + 1;
         let token = format!("<{}_{n}>", category.name());
         self.entries.push((token.clone(), value.to_string()));
         token
@@ -295,7 +383,11 @@ impl TokenMap {
 
 /// Replaces personal data in `text`. With `map` the placeholders are numbered and can be
 /// restored; without it they are plain `<IBAN>`. Returns the new text and how many values were replaced.
-pub fn redact(text: &str, categories: &HashSet<Category>, map: Option<&mut TokenMap>) -> (String, usize) {
+pub fn redact(
+    text: &str,
+    categories: &HashSet<Category>,
+    map: Option<&mut TokenMap>,
+) -> (String, usize) {
     let findings = detect(text, categories);
     if findings.is_empty() {
         return (text.to_string(), 0);
@@ -355,19 +447,46 @@ mod tests {
     }
 
     fn kinds(text: &str) -> Vec<(&'static str, String)> {
-        detect(text, &all()).iter().map(|f| (f.category.name(), text[f.start..f.end].to_string())).collect()
+        detect(text, &all())
+            .iter()
+            .map(|f| (f.category.name(), text[f.start..f.end].to_string()))
+            .collect()
     }
 
     #[test]
     fn valid_identifiers_are_detected_and_look_alikes_are_not() {
-        assert_eq!(kinds("DNI 12345678Z y NIE X1234567L"), [("ES_DNI", "12345678Z".into()), ("ES_NIE", "X1234567L".into())]);
+        assert_eq!(
+            kinds("DNI 12345678Z y NIE X1234567L"),
+            [
+                ("ES_DNI", "12345678Z".into()),
+                ("ES_NIE", "X1234567L".into())
+            ]
+        );
         assert!(kinds("DNI 12345678A").is_empty(), "wrong control letter");
-        assert_eq!(kinds("IBAN ES91 2100 0418 4502 0005 1332."), [("IBAN", "ES91 2100 0418 4502 0005 1332".into())]);
-        assert!(kinds("ES91 2100 0418 4502 0005 1333").is_empty(), "wrong IBAN checksum");
-        assert_eq!(kinds("tarjeta 4539 1488 0343 6467"), [("CARD", "4539 1488 0343 6467".into())]);
+        assert_eq!(
+            kinds("IBAN ES91 2100 0418 4502 0005 1332."),
+            [("IBAN", "ES91 2100 0418 4502 0005 1332".into())]
+        );
+        assert!(
+            kinds("ES91 2100 0418 4502 0005 1333").is_empty(),
+            "wrong IBAN checksum"
+        );
+        assert_eq!(
+            kinds("tarjeta 4539 1488 0343 6467"),
+            [("CARD", "4539 1488 0343 6467".into())]
+        );
         assert!(kinds("pedido 4539 1488 0343 6468").is_empty(), "fails Luhn");
-        assert_eq!(kinds("escribe a ana.lopez@empresa.es ya"), [("EMAIL", "ana.lopez@empresa.es".into())]);
-        assert_eq!(kinds("llama al 612 34 56 78 o al +34 912 345 678"), [("PHONE", "612 34 56 78".into()), ("PHONE", "+34 912 345 678".into())]);
+        assert_eq!(
+            kinds("escribe a ana.lopez@empresa.es ya"),
+            [("EMAIL", "ana.lopez@empresa.es".into())]
+        );
+        assert_eq!(
+            kinds("llama al 612 34 56 78 o al +34 912 345 678"),
+            [
+                ("PHONE", "612 34 56 78".into()),
+                ("PHONE", "+34 912 345 678".into())
+            ]
+        );
     }
 
     #[test]
@@ -389,7 +508,10 @@ mod tests {
         let mut map = TokenMap::default();
         let (redacted, count) = redact(text, &all(), Some(&mut map));
         assert_eq!(count, 4);
-        assert_eq!(redacted, "Paga a <IBAN_1> (aviso: <EMAIL_1>). Repite <IBAN_1> y escribe a <EMAIL_2>");
+        assert_eq!(
+            redacted,
+            "Paga a <IBAN_1> (aviso: <EMAIL_1>). Repite <IBAN_1> y escribe a <EMAIL_2>"
+        );
         assert_eq!(map.restore(&redacted), text);
         // Masking is one-way.
         assert_eq!(redact("ana@empresa.es", &all(), None).0, "<EMAIL>");
@@ -401,13 +523,24 @@ mod tests {
         redact("ES9121000418450200051332", &all(), Some(&mut map));
         let mut restorer = StreamRestorer::default();
         let mut out = String::new();
-        for chunk in ["El IBAN es <IB", "AN_", "1> y fin", " con < suelto y <IBAN_9"] {
+        for chunk in [
+            "El IBAN es <IB",
+            "AN_",
+            "1> y fin",
+            " con < suelto y <IBAN_9",
+        ] {
             out.push_str(&restorer.push(&map, chunk));
         }
         out.push_str(&restorer.finish(&map));
-        assert_eq!(out, "El IBAN es ES9121000418450200051332 y fin con < suelto y <IBAN_9");
+        assert_eq!(
+            out,
+            "El IBAN es ES9121000418450200051332 y fin con < suelto y <IBAN_9"
+        );
         // Without placeholders nothing is ever held back.
-        assert_eq!(StreamRestorer::default().push(&TokenMap::default(), "a <b"), "a <b");
+        assert_eq!(
+            StreamRestorer::default().push(&TokenMap::default(), "a <b"),
+            "a <b"
+        );
     }
 
     #[test]
@@ -415,12 +548,25 @@ mod tests {
         let policy = PiiPolicy::parse("tokenize", "iban, email", "contrato-es").unwrap();
         assert_eq!(policy.mode, Mode::Tokenize);
         assert!(policy.applies_to("openai", false));
-        assert!(!policy.applies_to("openai", true), "providers on this machine may see everything");
+        assert!(
+            !policy.applies_to("openai", true),
+            "providers on this machine may see everything"
+        );
         assert!(!policy.applies_to("contrato-es", false));
-        assert!(!PiiPolicy::parse("", "", "").unwrap().applies_to("openai", false));
+        assert!(!PiiPolicy::parse("", "", "")
+            .unwrap()
+            .applies_to("openai", false));
         assert!(PiiPolicy::parse("sometimes", "", "").is_err());
         assert!(PiiPolicy::parse("mask", "passport", "").is_err());
         let only_iban = PiiPolicy::parse("mask", "iban", "").unwrap();
-        assert_eq!(redact("ana@empresa.es ES9121000418450200051332", &only_iban.categories, None).0, "ana@empresa.es <IBAN>");
+        assert_eq!(
+            redact(
+                "ana@empresa.es ES9121000418450200051332",
+                &only_iban.categories,
+                None
+            )
+            .0,
+            "ana@empresa.es <IBAN>"
+        );
     }
 }

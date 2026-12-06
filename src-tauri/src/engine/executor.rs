@@ -1,6 +1,6 @@
 use crate::engine::types::{
-    BranchSummary, EngineEvent, ExecutionContext, GraphEdge, GraphNode, HumanDecision, LogStreamKind,
-    NodeStatusKind, RunCheckpoint, RunOutcomeKind, WorkflowGraph,
+    BranchSummary, EngineEvent, ExecutionContext, GraphEdge, GraphNode, HumanDecision,
+    LogStreamKind, NodeStatusKind, RunCheckpoint, RunOutcomeKind, WorkflowGraph,
 };
 use crate::engine::workflow_contract;
 use crate::hardware::RuntimeBackendKind;
@@ -36,9 +36,9 @@ use parallel_node::{run_fanout_node, run_parallel_map_node, run_select_node};
 use research_node::run_research_state_node;
 use verifier_node::run_verifier_node;
 
-mod integrations;
-mod email_nodes;
 mod database_nodes;
+mod email_nodes;
+mod integrations;
 mod notify_nodes;
 
 pub type GateSlot = Arc<Mutex<Option<(String, oneshot::Sender<HumanDecision>)>>>;
@@ -8907,18 +8907,35 @@ mod stagnation_node_tests {
     use serde_json::json;
 
     fn node(id: &str, kind: &str, config: Value) -> GraphNode {
-        GraphNode { id: id.into(), data: GraphNodeData { kind: kind.into(), title: id.into(), config: serde_json::from_value(config).unwrap() } }
+        GraphNode {
+            id: id.into(),
+            data: GraphNodeData {
+                kind: kind.into(),
+                title: id.into(),
+                config: serde_json::from_value(config).unwrap(),
+            },
+        }
     }
 
     fn edge(source: &str, port: &str, target: &str) -> GraphEdge {
-        GraphEdge { id: format!("{source}-{port}-{target}"), source: source.into(), source_handle: Some(port.into()), target: target.into(), target_handle: Some("exec".into()) }
+        GraphEdge {
+            id: format!("{source}-{port}-{target}"),
+            source: source.into(),
+            source_handle: Some(port.into()),
+            target: target.into(),
+            target_handle: Some("exec".into()),
+        }
     }
 
     async fn run(graph: WorkflowGraph, run_id: &str) -> (RunOutcomeKind, String) {
         let summary = Arc::new(Mutex::new(String::new()));
         let sink = summary.clone();
         let outcome = execute_graph(
-            run_id.into(), graph, RuntimeBackendKind::Cpu, LlamaCppManager::new(), Arc::new(Mutex::new(None)),
+            run_id.into(),
+            graph,
+            RuntimeBackendKind::Cpu,
+            LlamaCppManager::new(),
+            Arc::new(Mutex::new(None)),
             Arc::new(AtomicBool::new(false)),
             Arc::new(move |event| {
                 if let EngineEvent::RunFinished { summary, .. } = event {
@@ -8936,18 +8953,35 @@ mod stagnation_node_tests {
         for (i, value) in scores.iter().enumerate() {
             let mut data = serde_json::Map::new();
             data.insert("value".into(), json!(value));
-            store.upsert(Kind::Score, &format!("check#{i}"), "test", data).unwrap();
+            store
+                .upsert(Kind::Score, &format!("check#{i}"), "test", data)
+                .unwrap();
         }
-        let mut edges = vec![edge("in", "exec", "guard"), edge("guard", "exhausted", "limit")];
+        let mut edges = vec![
+            edge("in", "exec", "guard"),
+            edge("guard", "exhausted", "limit"),
+        ];
         if wire_stalled {
             edges.push(edge("guard", "stalled", "stuck"));
         }
         WorkflowGraph {
             name: "stall".into(),
             nodes: vec![
-                node("in", "task_input", json!({"workspace": ws, "prompt": "go", "researchCampaign": "stall"})),
-                node("guard", "loop_guard", json!({"maxIterations": 1, "stagnationWindow": 2, "minImprovement": 0.0})),
-                node("stuck", "output", json!({"labelTemplate": "stalled: {{judge_reason}}"})),
+                node(
+                    "in",
+                    "task_input",
+                    json!({"workspace": ws, "prompt": "go", "researchCampaign": "stall"}),
+                ),
+                node(
+                    "guard",
+                    "loop_guard",
+                    json!({"maxIterations": 1, "stagnationWindow": 2, "minImprovement": 0.0}),
+                ),
+                node(
+                    "stuck",
+                    "output",
+                    json!({"labelTemplate": "stalled: {{judge_reason}}"}),
+                ),
                 node("limit", "output", json!({"label": "limit reached"})),
             ],
             edges,
@@ -8957,20 +8991,34 @@ mod stagnation_node_tests {
     #[tokio::test]
     async fn a_plateau_leaves_by_stalled_and_progress_does_not() {
         let ws = tempfile::tempdir().unwrap();
-        let (outcome, summary) = run(graph(ws.path(), &[0.2, 0.6, 0.6, 0.5], true), "stall-1").await;
-        assert!(matches!(outcome, RunOutcomeKind::Completed), "{outcome:?} {summary}");
-        assert!(summary.starts_with("stalled: No progress in the last 2 scores"), "{summary}");
+        let (outcome, summary) =
+            run(graph(ws.path(), &[0.2, 0.6, 0.6, 0.5], true), "stall-1").await;
+        assert!(
+            matches!(outcome, RunOutcomeKind::Completed),
+            "{outcome:?} {summary}"
+        );
+        assert!(
+            summary.starts_with("stalled: No progress in the last 2 scores"),
+            "{summary}"
+        );
 
         let other = tempfile::tempdir().unwrap();
         let (_, summary) = run(graph(other.path(), &[0.2, 0.3, 0.9, 0.95], true), "stall-2").await;
-        assert!(summary.starts_with("limit reached"), "scores were still improving, so the usual limit applies: {summary}");
+        assert!(
+            summary.starts_with("limit reached"),
+            "scores were still improving, so the usual limit applies: {summary}"
+        );
     }
 
     #[tokio::test]
     async fn without_a_stalled_edge_the_run_ends_as_exhausted() {
         let ws = tempfile::tempdir().unwrap();
-        let (outcome, summary) = run(graph(ws.path(), &[0.5, 0.5, 0.5, 0.5], false), "stall-3").await;
-        assert!(matches!(outcome, RunOutcomeKind::Exhausted), "{outcome:?} {summary}");
+        let (outcome, summary) =
+            run(graph(ws.path(), &[0.5, 0.5, 0.5, 0.5], false), "stall-3").await;
+        assert!(
+            matches!(outcome, RunOutcomeKind::Exhausted),
+            "{outcome:?} {summary}"
+        );
         assert!(summary.contains("Loop Guard stalled"), "{summary}");
     }
 }
