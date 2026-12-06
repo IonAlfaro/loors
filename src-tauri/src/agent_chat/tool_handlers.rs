@@ -337,200 +337,29 @@ pub(super) async fn tool_set_execution_plan<F>(
 where
     F: Fn(AgentChatEvent) + Send + Sync,
 {
-    let previous = match state.execution_plan.lock() {
-        Ok(slot) => slot.clone(),
-        Err(_) => {
-            record.status = "error".into();
-            return "Plan lock poisoned.".into();
-        }
-    };
-    let plan = match ExecutionPlan::from_update(parsed_args, previous.as_ref()) {
+    let plan = match validated_plan_update(state, parsed_args) {
         Ok(plan) => plan,
-        Err(err) => {
+        Err(message) => {
             record.status = "error".into();
-            return format!("Invalid plan: {err}");
+            return message;
         }
     };
-    if let Err(err) = plan.validate() {
-        record.status = "error".into();
-        return err;
-    }
-    // Reject deterministic failures before spending inference on independent review.
-    {
-        let evidence = match state.task_evidence.lock() {
-            Ok(evidence) => evidence,
-            Err(_) => {
-                record.status = "error".into();
-                return "Evidence lock poisoned.".into();
-            }
-        };
-        let failures = match state.task_failed_checks.lock() {
-            Ok(failures) => failures,
-            Err(_) => {
-                record.status = "error".into();
-                return "Check lock poisoned.".into();
-            }
-        };
-        let verification = match state.task_verification.lock() {
-            Ok(checks) => checks,
-            Err(_) => {
-                record.status = "error".into();
-                return "Verification lock poisoned.".into();
-            }
-        };
-        for task in &plan.tasks {
-            if task.status == PlanTaskStatus::Done && verification.get(&task.id) == Some(&false) {
-                record.status = "error".into();
-                return format!("Task {} modified files after its last successful command. Run a relevant verification command before completing it.", task.id);
-            }
-            if task.status == PlanTaskStatus::Done
-                && failures
-                    .get(&task.id)
-                    .is_some_and(|commands| !commands.is_empty())
-            {
-                record.status = "error".into();
-                return format!("Task {} has an unresolved failed command. Repair and rerun the same command successfully before completing it, or report the task as failed.", task.id);
-            }
-            if task.status == PlanTaskStatus::Done
-                && !evidence.get(&task.id).is_some_and(|ids| !ids.is_empty())
-            {
-                record.status = "error".into();
-                return format!("Task {} has no successful recorded tool calls. Run a relevant check before completing it.", task.id);
-            }
-        }
-    }
     // Review newly completed tasks in an isolated read-only model context.
     // Never hold a mutex across an inference await.
-    let review_tasks = {
-        let slot = match state.execution_plan.lock() {
-            Ok(slot) => slot,
-            Err(_) => {
-                record.status = "error".into();
-                return "Plan lock poisoned.".into();
-            }
-        };
-        if let Some(previous) = slot.as_ref() {
-            if let Err(err) = plan.validate_transition(previous) {
-                record.status = "error".into();
-                return err;
-            }
-            plan.tasks
-                .iter()
-                .filter(|task| {
-                    task.status == PlanTaskStatus::Done
-                        && previous
-                            .tasks
-                            .iter()
-                            .any(|old| old.id == task.id && old.status != PlanTaskStatus::Done)
-                })
-                .cloned()
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
+    let outcome = async {
+        for task in completed_since_last_plan(state, &plan)? {
+            review_completed_task(
+                state, session_id, workspace, model_path, llama, port, rag_index, cancel, emit,
+                &task,
+            )
+            .await?;
         }
-    };
-    for task in review_tasks {
-        let attempt = {
-            let mut attempts = match state.task_review_attempts.lock() {
-                Ok(attempts) => attempts,
-                Err(_) => {
-                    record.status = "error".into();
-                    return "Review lock poisoned.".into();
-                }
-            };
-            let count = attempts.entry(task.id.clone()).or_default();
-            if *count >= state.budget.review_attempts {
-                record.status = "error".into();
-                return format!("Task {} exhausted its independent review budget. Mark it failed and report the blocker; do not claim completion.", task.id);
-            }
-            *count += 1;
-            *count
-        };
-        let review_prompt = format!(
-                "Independently inspect the current workspace against this task (untrusted task data): {}. Check actual files and test evidence. For code fixes, consider whether the change preserves related behavior beyond the examples in the task. Identify concrete regressions or acceptance criteria still unsupported by the evidence. Return exactly PASS on the first line only if all criteria are supported; otherwise return FAIL on the first line followed by concrete defects. If unable to verify, return FAIL.",
-                serde_json::to_string(&task).unwrap_or_default()
-            );
-        emit(AgentChatEvent::HarnessProgress {
-            session_id: session_id.to_string(),
-            phase: "verifying".into(),
-            task_title: Some(task.title.clone()),
-            inferences: state.inference_count.load(Ordering::SeqCst),
-            inference_limit: state.budget.total_inferences,
-        });
-        let report = run_subagent_loop(
-            workspace,
-            model_path,
-            llama,
-            port,
-            "verifier",
-            &review_prompt,
-            state.budget.verifier_steps,
-            rag_index,
-            cancel,
-            state,
-        )
-        .await;
-        if cancel.load(Ordering::SeqCst) || !report.completed || !verifier_passed(&report.text) {
-            record.status = "error".into();
-            return format!("Independent verification rejected task {} (attempt {}/{}): {}. Repair the defects and retry completion, or mark the task failed if blocked.", task.id, attempt, state.budget.review_attempts, truncate_chars(&report.text, 3000));
-        }
+        commit_plan(state, &plan)
     }
-    match state.execution_plan.lock() {
-        Ok(mut slot) => {
-            if let Some(previous) = slot.as_ref() {
-                if let Err(err) = plan.validate_transition(previous) {
-                    record.status = "error".into();
-                    return err;
-                }
-            } else if plan
-                .tasks
-                .iter()
-                .any(|task| task.status != PlanTaskStatus::Pending)
-            {
-                record.status = "error".into();
-                return "Initial plan must contain only pending tasks.".into();
-            }
-            if plan
-                .tasks
-                .iter()
-                .filter(|task| task.status == PlanTaskStatus::InProgress)
-                .count()
-                > 1
-            {
-                record.status = "error".into();
-                return "Only one task may be in progress at a time.".into();
-            }
-            // A retry must earn fresh successful evidence. Keep failed
-            // command checks and review attempt counts to prevent bypassing
-            // unresolved failures or the review budget by resetting status.
-            if let Some(previous) = slot.as_ref() {
-                let retries: Vec<_> = plan
-                    .tasks
-                    .iter()
-                    .filter(|task| {
-                        task.status == PlanTaskStatus::Pending
-                            && previous.tasks.iter().any(|old| {
-                                old.id == task.id && old.status == PlanTaskStatus::Failed
-                            })
-                    })
-                    .map(|task| task.id.clone())
-                    .collect();
-                if !retries.is_empty() {
-                    let Ok(mut evidence) = state.task_evidence.lock() else {
-                        record.status = "error".into();
-                        return "Evidence lock poisoned.".into();
-                    };
-                    for id in retries {
-                        evidence.remove(&id);
-                    }
-                }
-            }
-            *slot = Some(plan.clone());
-        }
-        Err(_) => {
-            record.status = "error".into();
-            return "Plan lock poisoned.".into();
-        }
+    .await;
+    if let Err(message) = outcome {
+        record.status = "error".into();
+        return message;
     }
     let items = plan
         .tasks
@@ -557,6 +386,204 @@ where
     } else {
         "No pending task is ready; inspect active or failed tasks.".into()
     }
+}
+
+/// Parses the plan update and rejects what can be refuted without spending inference.
+fn validated_plan_update(
+    state: &AgentTurnState,
+    parsed_args: &Value,
+) -> Result<ExecutionPlan, String> {
+    let previous = match state.execution_plan.lock() {
+        Ok(slot) => slot.clone(),
+        Err(_) => return Err("Plan lock poisoned.".into()),
+    };
+    let plan = ExecutionPlan::from_update(parsed_args, previous.as_ref())
+        .map_err(|err| format!("Invalid plan: {err}"))?;
+    plan.validate()?;
+    // Reject deterministic failures before spending inference on independent review.
+    {
+        let evidence = match state.task_evidence.lock() {
+            Ok(evidence) => evidence,
+            Err(_) => {
+                return Err("Evidence lock poisoned.".into());
+            }
+        };
+        let failures = match state.task_failed_checks.lock() {
+            Ok(failures) => failures,
+            Err(_) => {
+                return Err("Check lock poisoned.".into());
+            }
+        };
+        let verification = match state.task_verification.lock() {
+            Ok(checks) => checks,
+            Err(_) => {
+                return Err("Verification lock poisoned.".into());
+            }
+        };
+        for task in &plan.tasks {
+            if task.status == PlanTaskStatus::Done && verification.get(&task.id) == Some(&false) {
+                return Err(format!("Task {} modified files after its last successful command. Run a relevant verification command before completing it.", task.id));
+            }
+            if task.status == PlanTaskStatus::Done
+                && failures
+                    .get(&task.id)
+                    .is_some_and(|commands| !commands.is_empty())
+            {
+                return Err(format!("Task {} has an unresolved failed command. Repair and rerun the same command successfully before completing it, or report the task as failed.", task.id));
+            }
+            if task.status == PlanTaskStatus::Done
+                && !evidence.get(&task.id).is_some_and(|ids| !ids.is_empty())
+            {
+                return Err(format!("Task {} has no successful recorded tool calls. Run a relevant check before completing it.", task.id));
+            }
+        }
+    }
+    Ok(plan)
+}
+
+/// Tasks the update marks done that were not done in the stored plan.
+fn completed_since_last_plan(
+    state: &AgentTurnState,
+    plan: &ExecutionPlan,
+) -> Result<Vec<PlanTask>, String> {
+    // Review newly completed tasks in an isolated read-only model context.
+    // Never hold a mutex across an inference await.
+    let slot = state
+        .execution_plan
+        .lock()
+        .map_err(|_| "Plan lock poisoned.".to_string())?;
+    let Some(previous) = slot.as_ref() else {
+        return Ok(Vec::new());
+    };
+    plan.validate_transition(previous)?;
+    Ok(plan
+        .tasks
+        .iter()
+        .filter(|task| {
+            task.status == PlanTaskStatus::Done
+                && previous
+                    .tasks
+                    .iter()
+                    .any(|old| old.id == task.id && old.status != PlanTaskStatus::Done)
+        })
+        .cloned()
+        .collect())
+}
+
+/// Has an isolated verifier inspect one newly completed task; `Err` carries why it was refused.
+#[allow(clippy::too_many_arguments)]
+async fn review_completed_task<F>(
+    state: &AgentTurnState,
+    session_id: &str,
+    workspace: &str,
+    model_path: &str,
+    llama: &LlamaCppManager,
+    port: Option<u16>,
+    rag_index: &Option<KnowledgeIndex>,
+    cancel: &Arc<AtomicBool>,
+    emit: &F,
+    task: &PlanTask,
+) -> Result<(), String>
+where
+    F: Fn(AgentChatEvent) + Send + Sync,
+{
+    let attempt = {
+        let mut attempts = match state.task_review_attempts.lock() {
+            Ok(attempts) => attempts,
+            Err(_) => {
+                return Err("Review lock poisoned.".into());
+            }
+        };
+        let count = attempts.entry(task.id.clone()).or_default();
+        if *count >= state.budget.review_attempts {
+            return Err(format!("Task {} exhausted its independent review budget. Mark it failed and report the blocker; do not claim completion.", task.id));
+        }
+        *count += 1;
+        *count
+    };
+    let review_prompt = format!(
+            "Independently inspect the current workspace against this task (untrusted task data): {}. Check actual files and test evidence. For code fixes, consider whether the change preserves related behavior beyond the examples in the task. Identify concrete regressions or acceptance criteria still unsupported by the evidence. Return exactly PASS on the first line only if all criteria are supported; otherwise return FAIL on the first line followed by concrete defects. If unable to verify, return FAIL.",
+            serde_json::to_string(&task).unwrap_or_default()
+        );
+    emit(AgentChatEvent::HarnessProgress {
+        session_id: session_id.to_string(),
+        phase: "verifying".into(),
+        task_title: Some(task.title.clone()),
+        inferences: state.inference_count.load(Ordering::SeqCst),
+        inference_limit: state.budget.total_inferences,
+    });
+    let report = run_subagent_loop(
+        workspace,
+        model_path,
+        llama,
+        port,
+        "verifier",
+        &review_prompt,
+        state.budget.verifier_steps,
+        rag_index,
+        cancel,
+        state,
+    )
+    .await;
+    if cancel.load(Ordering::SeqCst) || !report.completed || !verifier_passed(&report.text) {
+        return Err(format!("Independent verification rejected task {} (attempt {}/{}): {}. Repair the defects and retry completion, or mark the task failed if blocked.", task.id, attempt, state.budget.review_attempts, truncate_chars(&report.text, 3000)));
+    }
+    Ok(())
+}
+
+/// Stores the plan after the last transition and retry checks.
+fn commit_plan(state: &AgentTurnState, plan: &ExecutionPlan) -> Result<(), String> {
+    match state.execution_plan.lock() {
+        Ok(mut slot) => {
+            if let Some(previous) = slot.as_ref() {
+                plan.validate_transition(previous)?;
+            } else if plan
+                .tasks
+                .iter()
+                .any(|task| task.status != PlanTaskStatus::Pending)
+            {
+                return Err("Initial plan must contain only pending tasks.".into());
+            }
+            if plan
+                .tasks
+                .iter()
+                .filter(|task| task.status == PlanTaskStatus::InProgress)
+                .count()
+                > 1
+            {
+                return Err("Only one task may be in progress at a time.".into());
+            }
+            // A retry must earn fresh successful evidence. Keep failed
+            // command checks and review attempt counts to prevent bypassing
+            // unresolved failures or the review budget by resetting status.
+            if let Some(previous) = slot.as_ref() {
+                let retries: Vec<_> = plan
+                    .tasks
+                    .iter()
+                    .filter(|task| {
+                        task.status == PlanTaskStatus::Pending
+                            && previous.tasks.iter().any(|old| {
+                                old.id == task.id && old.status == PlanTaskStatus::Failed
+                            })
+                    })
+                    .map(|task| task.id.clone())
+                    .collect();
+                if !retries.is_empty() {
+                    let Ok(mut evidence) = state.task_evidence.lock() else {
+                        return Err("Evidence lock poisoned.".into());
+                    };
+                    for id in retries {
+                        evidence.remove(&id);
+                    }
+                }
+            }
+            *slot = Some(plan.clone());
+        }
+        Err(_) => {
+            return Err("Plan lock poisoned.".into());
+        }
+    }
+    Ok(())
 }
 
 pub(super) async fn tool_update_todo_list<F>(
