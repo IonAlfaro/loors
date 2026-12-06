@@ -190,7 +190,7 @@ const IGNORED_DIRS: &[&str] = &[
 
 pub(crate) fn workspace_root(workspace: &str) -> Result<PathBuf, String> {
     let root = if workspace.trim().is_empty() || workspace == "." {
-        std::env::current_dir().map_err(|e| format!("Error obteniendo directorio actual: {e}"))?
+        std::env::current_dir().map_err(|e| format!("Could not get the current directory: {e}"))?
     } else {
         PathBuf::from(workspace)
     };

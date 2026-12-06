@@ -789,7 +789,9 @@ fn execute_graph_inner(
                 &config_str(entry, "researchCampaign", &graph.name),
                 &run_id,
             );
-            Some(Arc::new(super::research_store::Store::new(dir)))
+            Some(Arc::new(super::research_store::Store::with_run(
+                dir, &run_id,
+            )))
         })
         .flatten();
     let run_inner = async move {
@@ -1517,7 +1519,7 @@ async fn run_node_live(
                                 log(
                                     iter,
                                     LogStreamKind::System,
-                                    format!("Skill '{}' registrada (on_demand).", sk.name),
+                                    format!("Skill '{}' registered (on_demand).", sk.name),
                                 );
                                 system_prompt.push_str(&format!(
                                     "\n\n[Skill available on demand: '{}' — {} (use load_skill to read it)]",
@@ -1528,7 +1530,7 @@ async fn run_node_live(
                                 log(
                                     iter,
                                     LogStreamKind::System,
-                                    format!("Skill '{}' inyectada en el system prompt.", sk.name),
+                                    format!("Skill '{}' injected into the system prompt.", sk.name),
                                 );
                                 system_prompt.push_str(&format!(
                                     "\n\n### Skill: {}\n{}\n",
@@ -1711,13 +1713,13 @@ async fn run_node_live(
                             node_id: node.id.clone(),
                             status: NodeStatusKind::Running,
                             iteration: iter,
-                            message: Some(format!("Cargando {model_short}...")),
+                            message: Some(format!("Loading {model_short}...")),
                         });
                         log(
                             iter,
                             LogStreamKind::System,
                             format!(
-                                "Cargando modelo GGUF '{}' en llama.cpp ({})...",
+                                "Loading GGUF model '{}' in llama.cpp ({})...",
                                 model_short, rt_version
                             ),
                         );
@@ -1815,7 +1817,7 @@ async fn run_node_live(
                         if cancel.load(Ordering::SeqCst) {
                             return NodeStepOutcome::Finish(
                                 RunOutcomeKind::Cancelled,
-                                "Cancelado durante Agent Node.".to_string(),
+                                "Cancelled during the Agent Node.".to_string(),
                             );
                         }
 
@@ -2181,7 +2183,7 @@ async fn run_node_live(
                                         on_demand_skills
                                             .get(name)
                                             .map(|s| ToolResult::success(format!("# Skill: {}\n{}", s.name, s.body)))
-                                            .unwrap_or_else(|| ToolResult::failed(format!("Skill '{name}' no encontrada.")))
+                                            .unwrap_or_else(|| ToolResult::failed(format!("Skill '{name}' not found.")))
                                     } else if tc.function.name == "search_knowledge" {
                                         if let Some(idx) = &knowledge_index {
                                             let q = parsed_args
@@ -2394,7 +2396,7 @@ async fn run_node_live(
             if cancel.load(Ordering::SeqCst) {
                 return NodeStepOutcome::Finish(
                     RunOutcomeKind::Cancelled,
-                    "Cancelado durante Agent Node.".to_string(),
+                    "Cancelled during the Agent Node.".to_string(),
                 );
             }
             let response = format!(
@@ -3112,7 +3114,7 @@ async fn run_node_live(
                     audit("cancelled", None);
                     NodeStepOutcome::Finish(
                         RunOutcomeKind::Cancelled,
-                        "Human Gate cancelado.".into(),
+                        "Human Gate cancelled.".into(),
                     )
                 }
                 Ok(Ok(decision)) => {
@@ -3156,7 +3158,7 @@ async fn run_node_live(
                 }
                 Ok(Err(_)) => NodeStepOutcome::Finish(
                     RunOutcomeKind::Cancelled,
-                    "Human Gate cancelado.".to_string(),
+                    "Human Gate cancelled.".to_string(),
                 ),
             }
         }
@@ -3273,7 +3275,7 @@ async fn run_node_live(
                     }
                     let rendered = ctx.render_template(&template);
                     if let Err(e) = std::fs::write(&target, &rendered) {
-                        let msg = format!("Error escribiendo memoria '{}': {e}", rel_path);
+                        let msg = format!("Could not write memory '{}': {e}", rel_path);
                         log(iter, LogStreamKind::Stderr, msg.clone());
                         return NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg);
                     }
@@ -3478,10 +3480,10 @@ async fn run_node_live(
                         Err(err) => return judge_unavailable(&err),
                     }
                 } else {
-                    return judge_unavailable("modelo o runtime no encontrado");
+                    return judge_unavailable("model or runtime not found");
                 }
             } else {
-                return judge_unavailable("conecta un modelo al juez");
+                return judge_unavailable("connect a model to the judge");
             };
 
             ctx.last_judge_reason = reason.clone();
@@ -3524,12 +3526,12 @@ async fn run_node_live(
             let connected_model = find_connected_model_node(graph, node_map, &node.id);
             let installed_runtime = find_installed_binary(backend.clone());
             let Some(model_node) = connected_model else {
-                return judge_unavailable("conecta un modelo al dispatcher");
+                return judge_unavailable("connect a model to the dispatcher");
             };
             let model_path = config_str(model_node, "modelPath", "");
             let is_cloud = crate::inference::cloud::is_cloud_model(&model_path);
             if !is_cloud && (installed_runtime.is_none() || !Path::new(&model_path).exists()) {
-                return judge_unavailable("modelo o runtime no encontrado");
+                return judge_unavailable("model or runtime not found");
             }
 
             let (port_res, model_profile) = if is_cloud {
@@ -4269,7 +4271,7 @@ async fn run_node_live(
                 extra_parts.push(format!("### Contexto RAG\n{}", ctx.last_rag_context));
             }
             if !ctx.last_memory.trim().is_empty() {
-                extra_parts.push(format!("### Memoria\n{}", ctx.last_memory));
+                extra_parts.push(format!("### Memory\n{}", ctx.last_memory));
             }
             let extra_context = extra_parts.join("\n\n");
 
@@ -4456,7 +4458,7 @@ async fn run_node_live(
 
         "kernel" => run_kernel_node(node, graph, node_map, ctx, cancel, &log).await,
 
-        "knowledge_ingest" => run_ingest_node(node, graph, node_map, ctx, &log).await,
+        "knowledge_ingest" => run_ingest_node(node, graph, node_map, ctx, cancel, &log).await,
 
         "json_validator" => {
             let iter = ctx.iteration;
@@ -4533,7 +4535,7 @@ async fn run_node_live(
         "output" => {
             let label = opt_config_str(node, "labelTemplate")
                 .map(|template| ctx.render_template(&template))
-                .unwrap_or_else(|| config_str(node, "label", "Completado"));
+                .unwrap_or_else(|| config_str(node, "label", "Completed"));
             let summary = format!(
                 "{label} after {} iteration(s) (exit_code={:?}).",
                 ctx.iteration, ctx.last_exit_code
@@ -5205,7 +5207,7 @@ async fn run_git(workspace: &str, args: &[&str]) -> String {
 
 fn resolve_workspace_file(workspace: &str, rel: &str) -> Result<std::path::PathBuf, String> {
     let base = if workspace.trim().is_empty() || workspace == "." {
-        std::env::current_dir().map_err(|e| format!("Error leyendo directorio actual: {e}"))?
+        std::env::current_dir().map_err(|e| format!("Could not read the current directory: {e}"))?
     } else {
         std::path::PathBuf::from(workspace)
     };
@@ -7485,7 +7487,10 @@ mod tests {
         let expected_path = crate::models::models_dir().join(filename);
 
         let model_path = if expected_path.exists() {
-            println!("[AUDIT] Modelo ya descargado: {}", expected_path.display());
+            println!(
+                "[AUDIT] Model already downloaded: {}",
+                expected_path.display()
+            );
             expected_path.to_string_lossy().to_string()
         } else {
             println!(
@@ -7503,7 +7508,7 @@ mod tests {
                 }
             })
             .await
-            .expect("Error descargando Qwen3.8-27B desde Hugging Face")
+            .expect("Could not download Qwen3.8-27B from Hugging Face")
         };
 
         let auto_ctx = crate::inference::load_model_profile(&model_path).effective_context_size;
@@ -8321,7 +8326,7 @@ mod tests {
             .collect();
         assert!(
             logs.iter()
-                .any(|l| l.contains("Database (postgres): 1 fila")),
+                .any(|l| l.contains("Database (postgres): 1 row")),
             "{logs:?}"
         );
         let ports: Vec<(String, String)> = recorded

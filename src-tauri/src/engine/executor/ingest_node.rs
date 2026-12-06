@@ -9,6 +9,7 @@ pub(super) async fn run_ingest_node(
     graph: &WorkflowGraph,
     node_map: &HashMap<String, &GraphNode>,
     ctx: &mut ExecutionContext,
+    cancel: &Arc<AtomicBool>,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
     use crate::engine::ingest::{self, Ingested};
@@ -53,10 +54,22 @@ pub(super) async fn run_ingest_node(
     let store = crate::engine::research_store::current();
     let (mut done, mut failed): (Vec<Ingested>, Vec<(String, String)>) = (Vec::new(), Vec::new());
     for source in sources.iter().take(50) {
+        if cancel.load(Ordering::SeqCst) {
+            return NodeStepOutcome::Finish(
+                RunOutcomeKind::Cancelled,
+                "Knowledge Ingest stopped by the user.".into(),
+            );
+        }
         let fetched_at = ingest::now_rfc3339();
         let outcome: Result<(String, Option<String>, String, bool), String> =
             if ingest::is_url(source) {
-                match crate::engine::verifier::fetch_page(source, allow_private).await {
+                match crate::engine::verifier::fetch_page_unless_stopped(
+                    source,
+                    allow_private,
+                    cancel,
+                )
+                .await
+                {
                     Ok(html) => {
                         let text = ingest::clip(&ingest::readable_text(&html));
                         if text.trim().is_empty() {

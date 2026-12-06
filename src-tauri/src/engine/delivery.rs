@@ -88,7 +88,7 @@ pub(super) async fn publish(delivery: &DeliveryBranch) -> Result<String, String>
     let refspec = format!("{commit}:refs/heads/{}", delivery.branch);
     git(workspace, &["push", "--", &delivery.remote, &refspec])
         .await
-        .map_err(|err| format!("Commit local {commit} creado. {err}"))?;
+        .map_err(|err| format!("Local commit {commit} created. {err}"))?;
     Ok(format!(
         "Branch {} published to {} with commit {commit}. Worktree: {}",
         delivery.branch,

@@ -191,7 +191,7 @@ impl CdpActor {
                             "params": req.params
                         });
                         if let Err(e) = ws.send(Message::Text(payload.to_string())).await {
-                            let _ = req.reply.send(Err(format!("Error enviando CDP '{}': {e}", req.method)));
+                            let _ = req.reply.send(Err(format!("Could not send CDP '{}': {e}", req.method)));
                             break;
                         }
                         pending.retain(|_, reply| !reply.is_closed());
@@ -282,7 +282,7 @@ impl CdpActor {
                 params,
                 reply: reply_tx,
             })
-            .map_err(|_| format!("Canal CDP cerrado enviando '{method}'"))?;
+            .map_err(|_| format!("CDP channel closed while sending '{method}'"))?;
         tokio::time::timeout(Duration::from_secs(15), reply_rx)
             .await
             .map_err(|_| format!("Timed out waiting for CDP response '{method}'."))?
@@ -1810,7 +1810,7 @@ async fn drive_cdp_action(
                         const ql = q.toLowerCase();
                         el = els.find(e => ((e.innerText || e.getAttribute("aria-label") || e.getAttribute("placeholder") || e.getAttribute("name") || "").toLowerCase().includes(ql)));
                     }}
-                    if (!el) return {{ found: false, error: "Elemento no encontrado: " + q }};
+                    if (!el) return {{ found: false, error: "Element not found: " + q }};
                     el.scrollIntoView({{ block: "center", behavior: "instant" }});
                     const r = el.getBoundingClientRect();
                     const cx = Math.round(r.left + r.width / 2);
@@ -2372,11 +2372,11 @@ where
     )
     .await
     .map_err(|_| "CDP send timeout".to_string())?
-    .map_err(|e| format!("Error enviando CDP '{method}': {e}"))?;
+    .map_err(|e| format!("Could not send CDP '{method}': {e}"))?;
 
     let fut = async {
         while let Some(msg) = ws.next().await {
-            let msg = msg.map_err(|e| format!("Error leyendo CDP: {e}"))?;
+            let msg = msg.map_err(|e| format!("Could not read from CDP: {e}"))?;
             if let Message::Text(txt) = msg {
                 if let Ok(val) = serde_json::from_str::<Value>(&txt) {
                     if val.get("id").and_then(|v| v.as_u64()) == Some(id) {
@@ -2474,7 +2474,7 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
         .timeout(Duration::from_secs(300))
         .user_agent("Loors-Desktop/0.1")
         .build()
-        .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
+        .map_err(|e| format!("Could not create the HTTP client: {e}"))?;
 
     let meta_url = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json";
     let meta_response = client
@@ -2512,7 +2512,7 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
         .get(&download_url)
         .send()
         .await
-        .map_err(|e| format!("Error descargando chrome-headless-shell: {e}"))?
+        .map_err(|e| format!("Could not download chrome-headless-shell: {e}"))?
         .error_for_status()
         .map_err(|e| format!("Error HTTP descargando chrome-headless-shell: {e}"))?;
 
@@ -2545,7 +2545,7 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
         for i in 0..archive.len() {
             let mut file = archive
                 .by_index(i)
-                .map_err(|e| format!("Error leyendo entrada ZIP: {e}"))?;
+                .map_err(|e| format!("Could not read a ZIP entry: {e}"))?;
             let Some(enclosed) = file.enclosed_name().map(|p| p.to_path_buf()) else {
                 return Err("Unsafe Chrome archive path".into());
             };
@@ -2570,12 +2570,12 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
                     .write(true)
                     .create_new(true)
                     .open(&out_path)
-                    .map_err(|e| format!("Error creando {}: {e}", out_path.display()))?;
+                    .map_err(|e| format!("Could not create {}: {e}", out_path.display()))?;
                 let copied = std::io::copy(
                     &mut std::io::Read::take(&mut file, remaining + 1),
                     &mut outfile,
                 )
-                .map_err(|e| format!("Error extrayendo {}: {e}", out_path.display()))?;
+                .map_err(|e| format!("Could not extract {}: {e}", out_path.display()))?;
                 if copied > remaining {
                     return Err("Chrome extraction limit exceeded".into());
                 }

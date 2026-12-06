@@ -814,7 +814,7 @@ fn save_cloud_providers_unlocked(
         }
     }
     let json = serde_json::to_string_pretty(&sanitized)
-        .map_err(|e| format!("Error serializando proveedores: {e}"))?;
+        .map_err(|e| format!("Could not serialize the providers: {e}"))?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -1076,7 +1076,7 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
     let client = provider_client(base_url)?
         .timeout(Duration::from_secs(20))
         .build()
-        .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
+        .map_err(|e| format!("Could not create the HTTP client: {e}"))?;
 
     let mut req = client.get(&url);
     if provider.kind == "anthropic" {
@@ -1204,7 +1204,7 @@ pub async fn embed_texts_cloud(
     let client = provider_client(&base_url)?
         .timeout(std::time::Duration::from_secs(45))
         .build()
-        .map_err(|e| format!("Error creando cliente HTTP de embeddings: {e}"))?;
+        .map_err(|e| format!("Could not create the embeddings HTTP client: {e}"))?;
 
     let mut out = Vec::with_capacity(inputs.len());
     for batch in inputs.chunks(64) {
@@ -1217,7 +1217,7 @@ pub async fn embed_texts_cloud(
         }
         let resp = req.send().await.map_err(|e| {
             format!(
-                "Error conectando con embeddings de '{}': {e}",
+                "Could not connect to the embeddings of '{}': {e}",
                 provider.name
             )
         })?;
@@ -1279,7 +1279,7 @@ fn classify_failure(err: &str) -> Failure {
     ]
     .iter()
     .any(|code| err.contains(code));
-    if server_error || err.starts_with("Error conectando") || err.contains("timed out") {
+    if server_error || err.starts_with("Could not connect") || err.contains("timed out") {
         return Failure::Unavailable;
     }
     Failure::Fatal
@@ -1567,7 +1567,7 @@ where
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(300))
         .build()
-        .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
+        .map_err(|e| format!("Could not create the HTTP client: {e}"))?;
 
     let mut req_builder = client
         .post(&url)
@@ -1580,7 +1580,7 @@ where
 
     let resp = cloud_wait(req_builder.json(&body).send(), cancel)
         .await?
-        .map_err(|e| format!("Error conectando con API ({url}): {e}"))?;
+        .map_err(|e| format!("Could not connect to the API ({url}): {e}"))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -1605,7 +1605,7 @@ where
         if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
             return Err("__CANCELLED__".to_string());
         }
-        let chunk = chunk_res.map_err(|e| format!("Error leyendo stream API: {e}"))?;
+        let chunk = chunk_res.map_err(|e| format!("Could not read the API stream: {e}"))?;
         received_bytes = received_bytes
             .checked_add(chunk.len())
             .ok_or("Provider stream size overflow")?;
@@ -1947,7 +1947,7 @@ where
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(300))
         .build()
-        .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
+        .map_err(|e| format!("Could not create the HTTP client: {e}"))?;
 
     let resp = cloud_wait(
         client
@@ -1960,7 +1960,7 @@ where
         cancel,
     )
     .await?
-    .map_err(|e| format!("Error conectando con Anthropic ({url}): {e}"))?;
+    .map_err(|e| format!("Could not connect to Anthropic ({url}): {e}"))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -1986,7 +1986,7 @@ where
         if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
             return Err("__CANCELLED__".to_string());
         }
-        let chunk = chunk_res.map_err(|e| format!("Error leyendo stream Anthropic: {e}"))?;
+        let chunk = chunk_res.map_err(|e| format!("Could not read the Anthropic stream: {e}"))?;
         received_bytes = received_bytes
             .checked_add(chunk.len())
             .ok_or("Provider stream size overflow")?;
@@ -2799,7 +2799,7 @@ mod fallback_tests {
             Failure::Unavailable
         );
         assert_eq!(
-            classify_failure("Error conectando con API (http://x): timeout"),
+            classify_failure("Could not connect to the API (http://x): timeout"),
             Failure::Unavailable
         );
         assert_eq!(

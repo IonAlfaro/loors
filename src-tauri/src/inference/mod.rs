@@ -667,7 +667,7 @@ pub fn save_model_profile_to(
     }
     map.insert(key, normalized);
     let json_str = serde_json::to_string_pretty(&map)
-        .map_err(|e| format!("Error serializando perfiles de modelo: {e}"))?;
+        .map_err(|e| format!("Could not serialize the model profiles: {e}"))?;
     use std::io::Write;
     let parent = path
         .parent()
@@ -678,7 +678,7 @@ pub fn save_model_profile_to(
         .map_err(|e| e.to_string())?;
     temp.as_file().sync_all().map_err(|e| e.to_string())?;
     temp.persist(path)
-        .map_err(|e| format!("Error guardando model_profiles.json: {e}"))?;
+        .map_err(|e| format!("Could not save model_profiles.json: {e}"))?;
     Ok(())
 }
 

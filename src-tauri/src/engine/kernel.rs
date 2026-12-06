@@ -88,6 +88,25 @@ struct Session {
     marker: String,
     /// What the process wrote to stderr outside the code's own output (Docker's messages, for one).
     stderr: Arc<StdMutex<String>>,
+    /// The container to remove when the session ends (only when it runs in Docker).
+    container: Option<String>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let Some(name) = self.container.take() else {
+            return;
+        };
+        // Fire and forget: the session may be dropped by a timeout, a stop or the end of the run.
+        std::thread::spawn(move || {
+            let _ = std::process::Command::new("docker")
+                .args(["rm", "-f", &name])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        });
+    }
 }
 
 /// The sessions of one run.
@@ -117,6 +136,14 @@ fn truncate(mut text: String) -> String {
     text
 }
 
+/// The Docker container name of the session that replies with `marker`.
+fn container_name(marker: &str) -> String {
+    format!(
+        "loors-kernel-{}",
+        marker.trim_matches('@').trim_start_matches("loors-")
+    )
+}
+
 fn command_for(launch: &Launch, marker: &str) -> Result<Command, String> {
     let workspace = if launch.workspace.trim().is_empty() {
         "."
@@ -144,7 +171,13 @@ fn command_for(launch: &Launch, marker: &str) -> Result<Command, String> {
             .trim_start_matches(r"\\?\")
             .to_string();
         cmd = Command::new("docker");
-        cmd.arg("run").arg("-i").arg("--rm");
+        // A name, so the container can be removed when the session ends: killing the `docker`
+        // client does not stop what runs inside.
+        cmd.arg("run")
+            .arg("-i")
+            .arg("--rm")
+            .arg("--name")
+            .arg(container_name(marker));
         if !launch.network {
             cmd.arg("--network").arg("none");
         }
@@ -209,6 +242,7 @@ fn start(launch: &Launch) -> Result<Session, String> {
         _child: child,
         stdin,
         stdout,
+        container: (!launch.docker_image.trim().is_empty()).then(|| container_name(&marker)),
         marker,
         stderr: stderr_text,
     })

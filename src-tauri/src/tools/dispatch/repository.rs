@@ -115,6 +115,6 @@ pub(super) async fn git_log(workspace: &str, args: &Value) -> ToolResult {
             };
             ToolResult::command(out.status.code(), output)
         }
-        Err(e) => ToolResult::from_io_error("Error ejecutando git log", e),
+        Err(e) => ToolResult::from_io_error("Could not run git log", e),
     }
 }

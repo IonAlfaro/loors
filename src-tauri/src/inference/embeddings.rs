@@ -107,7 +107,7 @@ async fn embed_texts_local_gguf(
         .map_err(|e| format!("Could not assign a local port for embeddings: {e}"))?;
     let port = listener
         .local_addr()
-        .map_err(|e| format!("Error leyendo puerto local: {e}"))?
+        .map_err(|e| format!("Could not read the local port: {e}"))?
         .port();
     drop(listener);
 
@@ -175,7 +175,7 @@ async fn embed_texts_local_gguf(
             .json(&serde_json::json!({ "input": batch }))
             .send()
             .await
-            .map_err(|e| format!("Error llamando a /v1/embeddings local: {e}"))?;
+            .map_err(|e| format!("Could not call the local /v1/embeddings: {e}"))?;
         if !resp.status().is_success() {
             let status = resp.status();
             let _ = child.kill().await;

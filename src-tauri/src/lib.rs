@@ -289,16 +289,16 @@ fn write_library_workflow(
                 if e.kind() == std::io::ErrorKind::AlreadyExists {
                     format!("A harness is already saved at «{}».", path.display())
                 } else {
-                    format!("Error guardando flujo: {e}")
+                    format!("Could not save the workflow: {e}")
                 }
             })?;
         if let Err(error) = file.write_all(content.as_bytes()) {
             drop(file);
             let _ = fs::remove_file(path);
-            return Err(format!("Error guardando flujo: {error}"));
+            return Err(format!("Could not save the workflow: {error}"));
         }
     } else {
-        fs::write(path, content).map_err(|e| format!("Error guardando flujo: {e}"))?;
+        fs::write(path, content).map_err(|e| format!("Could not save the workflow: {e}"))?;
     }
     Ok(())
 }
@@ -322,15 +322,15 @@ fn resolve_library_workflow_path_in(dir: &Path, path: &str) -> Result<PathBuf, S
         return Err("Invalid workflow library path".into());
     }
     let candidate = Path::new(trimmed);
-    let meta =
-        fs::symlink_metadata(candidate).map_err(|e| format!("Error accediendo al flujo: {e}"))?;
+    let meta = fs::symlink_metadata(candidate)
+        .map_err(|e| format!("Could not access the workflow: {e}"))?;
     if !meta.is_file() {
         return Err("Workflow path must reference a regular file".into());
     }
     let root =
         fs::canonicalize(dir).map_err(|_| "Workflow library directory unavailable".to_string())?;
     let canonical =
-        fs::canonicalize(candidate).map_err(|e| format!("Error resolviendo flujo: {e}"))?;
+        fs::canonicalize(candidate).map_err(|e| format!("Could not resolve the workflow: {e}"))?;
     if !canonical.starts_with(&root) {
         return Err("Workflow path is outside the saved workflow library".into());
     }
@@ -350,10 +350,10 @@ pub(crate) fn load_workflow_from_library_blocking(path: String) -> Result<String
     let target = resolve_library_workflow_path_in(&workflows_dir(), &path)?;
     let mut raw = String::new();
     fs::File::open(&target)
-        .map_err(|e| format!("Error leyendo flujo: {e}"))?
+        .map_err(|e| format!("Could not read the workflow: {e}"))?
         .take(MAX_WORKFLOW_BYTES as u64 + 1)
         .read_to_string(&mut raw)
-        .map_err(|e| format!("Error leyendo flujo: {e}"))?;
+        .map_err(|e| format!("Could not read the workflow: {e}"))?;
     if raw.len() > MAX_WORKFLOW_BYTES {
         return Err("Workflow file exceeds 8 MiB limit".into());
     }
@@ -364,11 +364,11 @@ pub(crate) fn delete_workflow_from_library_blocking(path: String) -> Result<(), 
     let p = Path::new(path.trim());
     match fs::symlink_metadata(p) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(format!("Error eliminando flujo: {err}")),
+        Err(err) => return Err(format!("Could not delete the workflow: {err}")),
         Ok(_) => {}
     }
     let target = resolve_library_workflow_path_in(&workflows_dir(), &path)?;
-    fs::remove_file(&target).map_err(|e| format!("Error eliminando flujo: {e}"))?;
+    fs::remove_file(&target).map_err(|e| format!("Could not delete the workflow: {e}"))?;
     Ok(())
 }
 
@@ -713,11 +713,11 @@ pub(crate) fn read_screenshot_base64_blocking(path: String) -> Result<String, St
     if !is_img {
         return Err("Solo se permite previsualizar capturas dentro de .loors/.".to_string());
     }
-    let meta = fs::symlink_metadata(p).map_err(|e| format!("Error leyendo captura: {e}"))?;
+    let meta = fs::symlink_metadata(p).map_err(|e| format!("Could not read the capture: {e}"))?;
     if !meta.is_file() {
         return Err("Solo se permite previsualizar capturas dentro de .loors/.".to_string());
     }
-    let canonical = fs::canonicalize(p).map_err(|e| format!("Error leyendo captura: {e}"))?;
+    let canonical = fs::canonicalize(p).map_err(|e| format!("Could not read the capture: {e}"))?;
     let in_loors_dir = canonical.parent().is_some_and(|parent| {
         parent.components().any(|c| {
             matches!(c, std::path::Component::Normal(seg) if seg.eq_ignore_ascii_case(".loors"))
@@ -728,10 +728,10 @@ pub(crate) fn read_screenshot_base64_blocking(path: String) -> Result<String, St
     }
     let mut bytes = Vec::new();
     fs::File::open(&canonical)
-        .map_err(|e| format!("Error leyendo captura: {e}"))?
+        .map_err(|e| format!("Could not read the capture: {e}"))?
         .take(MAX_SCREENSHOT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("Error leyendo captura: {e}"))?;
+        .map_err(|e| format!("Could not read the capture: {e}"))?;
     if bytes.len() > MAX_SCREENSHOT_BYTES {
         return Err("Screenshot exceeds 16 MiB size limit".to_string());
     }

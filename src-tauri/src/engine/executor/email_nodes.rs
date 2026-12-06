@@ -130,7 +130,7 @@ pub(super) async fn run_email_node(
                                     let _ = std::fs::create_dir_all(parent);
                                 }
                                 std::fs::write(&target, &raw_rfc5322)
-                                    .map_err(|e| format!("Error guardando borrador .eml: {e}"))?;
+                                    .map_err(|e| format!("Could not save the .eml draft: {e}"))?;
                                 saved_eml = Some(eml_rel.clone());
                             }
                             let drafts_mailbox = config_str(node, "draftsMailbox", "Drafts");
@@ -158,7 +158,7 @@ pub(super) async fn run_email_node(
                             log(
                                 iter,
                                 LogStreamKind::System,
-                                format!("Borrador guardado (mailbox='{}', eml={:?}).", drafts_mailbox, saved_eml),
+                                format!("Draft saved (mailbox='{}', eml={:?}).", drafts_mailbox, saved_eml),
                             );
                             Ok(NodeStepOutcome::Continue("ok".to_string()))
                         }

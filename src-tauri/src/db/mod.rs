@@ -254,7 +254,7 @@ mod sqlite {
             }
             let affected = stmt
                 .execute(rusqlite::params_from_iter(params))
-                .map_err(|e| format!("Error ejecutando SQL: {e}"))?;
+                .map_err(|e| format!("Could not run the SQL: {e}"))?;
             return Ok(DbResult {
                 affected_rows: Some(affected),
                 ..DbResult::default()
@@ -264,13 +264,13 @@ mod sqlite {
         let columns = unique_columns(stmt.column_names().map(str::to_string).collect());
         let mut rows_iter = stmt
             .query(rusqlite::params_from_iter(params))
-            .map_err(|e| format!("Error ejecutando SQL: {e}"))?;
+            .map_err(|e| format!("Could not run the SQL: {e}"))?;
         let mut rows: Vec<Value> = Vec::new();
         let mut bytes = 0usize;
         let mut truncated = false;
         while let Some(row) = rows_iter
             .next()
-            .map_err(|e| format!("Error leyendo filas: {e}"))?
+            .map_err(|e| format!("Could not read the rows: {e}"))?
         {
             if rows.len() >= max_rows {
                 truncated = true;

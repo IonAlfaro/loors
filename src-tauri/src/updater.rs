@@ -198,7 +198,7 @@ pub async fn check_for_updates(repo_override: Option<String>) -> Result<UpdateCh
         .timeout(Duration::from_secs(20))
         .user_agent(format!("Loors-Desktop/{}", current_app_version()))
         .build()
-        .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
+        .map_err(|e| format!("Could not create the HTTP client: {e}"))?;
 
     let api_url = format!("https://api.github.com/repos/{repo}/releases/latest");
     let resp = client
@@ -393,14 +393,14 @@ where
         downloaded_bytes: 0,
         total_bytes: None,
         percent: Some(0),
-        message: format!("Descargando {safe_name}…"),
+        message: format!("Downloading {safe_name}…"),
     });
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(600))
         .user_agent(format!("Loors-Desktop/{}", current_app_version()))
         .build()
-        .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
+        .map_err(|e| format!("Could not create the HTTP client: {e}"))?;
 
     let resp = client
         .get(asset_url)
@@ -420,12 +420,12 @@ where
     let mut last_pct = Some(0);
 
     while let Some(chunk_res) = stream.next().await {
-        let chunk = chunk_res.map_err(|e| format!("Error leyendo descarga: {e}"))?;
+        let chunk = chunk_res.map_err(|e| format!("Could not read the download: {e}"))?;
         if downloaded.saturating_add(chunk.len() as u64) > expected_size {
             return Err("Installer exceeds trusted size".into());
         }
         file.write_all(&chunk)
-            .map_err(|e| format!("Error escribiendo instalador: {e}"))?;
+            .map_err(|e| format!("Could not write the installer: {e}"))?;
         downloaded += chunk.len() as u64;
         let pct = total_bytes
             .filter(|&t| t > 0)
@@ -439,9 +439,9 @@ where
                 total_bytes,
                 percent: pct,
                 message: match pct {
-                    Some(p) => format!("Descargando {safe_name} ({p}%)…"),
+                    Some(p) => format!("Downloading {safe_name} ({p}%)…"),
                     None => format!(
-                        "Descargando {safe_name} ({:.1} MB)…",
+                        "Downloading {safe_name} ({:.1} MB)…",
                         downloaded as f64 / (1024.0 * 1024.0)
                     ),
                 },
@@ -473,7 +473,7 @@ where
     }
 
     file.sync_all()
-        .map_err(|e| format!("Error guardando el instalador: {e}"))?;
+        .map_err(|e| format!("Could not save the installer: {e}"))?;
     drop(file);
 
     on_progress(UpdateProgressEvent {
@@ -481,7 +481,7 @@ where
         downloaded_bytes: downloaded,
         total_bytes,
         percent: Some(100),
-        message: "Iniciando instalador…".to_string(),
+        message: "Starting the installer…".to_string(),
     });
 
     Ok(DownloadedInstaller {

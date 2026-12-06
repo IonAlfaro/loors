@@ -85,7 +85,7 @@ pub(super) async fn run_notify_node(
                                 log(
                                     iter,
                                     LogStreamKind::Stderr,
-                                    format!("Error enviando a Telegram: {e}"),
+                                    format!("Could not send to Telegram: {e}"),
                                 );
                                 sent_ok = false;
                             }
@@ -143,7 +143,7 @@ pub(super) async fn run_notify_node(
                             Err(e) => log(
                                 iter,
                                 LogStreamKind::Stderr,
-                                format!("Error enviando a Slack: {e}"),
+                                format!("Could not send to Slack: {e}"),
                             ),
                         }
                     } else if webhook_url.trim().is_empty() {
@@ -184,7 +184,7 @@ pub(super) async fn run_notify_node(
                             Err(e) => log(
                                 iter,
                                 LogStreamKind::Stderr,
-                                format!("Error enviando a Slack: {e}"),
+                                format!("Could not send to Slack: {e}"),
                             ),
                         }
                     }
@@ -231,7 +231,7 @@ pub(super) async fn run_notify_node(
                                 log(
                                     iter,
                                     LogStreamKind::Stderr,
-                                    format!("Error enviando a Discord: {e}"),
+                                    format!("Could not send to Discord: {e}"),
                                 );
                             }
                         }
@@ -282,7 +282,7 @@ pub(super) async fn run_notify_node(
                                 log(
                                     iter,
                                     LogStreamKind::Stderr,
-                                    format!("Error enviando al Webhook: {e}"),
+                                    format!("Could not send to the webhook: {e}"),
                                 );
                             }
                         }

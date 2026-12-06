@@ -195,7 +195,7 @@ pub async fn run(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
         TcpStream::connect((host.as_str(), port)),
     )
     .await
-    .map_err(|_| "Tiempo agotado conectando a SQL Server.".to_string())?
+    .map_err(|_| "Timed out connecting to SQL Server.".to_string())?
     .map_err(|e| {
         format!(
             "Could not connect to SQL Server: {}",
@@ -259,7 +259,7 @@ async fn run_query(
     let mut stream = query
         .query(client)
         .await
-        .map_err(|e| err("Error ejecutando SQL", e))?
+        .map_err(|e| err("Could not run the SQL", e))?
         .into_row_stream();
 
     let mut columns: Vec<String> = Vec::new();
@@ -269,7 +269,7 @@ async fn run_query(
     while let Some(row) = stream
         .try_next()
         .await
-        .map_err(|e| err("Error leyendo filas", e))?
+        .map_err(|e| err("Could not read the rows", e))?
     {
         if columns.is_empty() {
             columns = row.columns().iter().map(|c| c.name().to_string()).collect();

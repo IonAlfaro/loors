@@ -56,7 +56,7 @@ pub(super) async fn execute_file_tool(workspace: &str, name: &str, args: &Value)
                                 names.truncate(200);
                                 ToolResult::success(names.join("\n"))
                             }
-                            Err(e) => ToolResult::failed(format!("Error listando '{}': {e}", rel)),
+                            Err(e) => ToolResult::failed(format!("Could not list '{}': {e}", rel)),
                         }
                     }
                 }
@@ -90,7 +90,9 @@ pub(super) async fn execute_file_tool(workspace: &str, name: &str, args: &Value)
                 Ok(root) => {
                     let mut all = Vec::new();
                     if let Err(error) = fs::read_dir(&root) {
-                        return ToolResult::failed(format!("Error listando el workspace: {error}"));
+                        return ToolResult::failed(format!(
+                            "Could not list the workspace: {error}"
+                        ));
                     }
                     walk_files(&root, &root, &mut all, 0, 1500);
                     let matches: Vec<String> = all
@@ -293,10 +295,10 @@ pub(super) async fn execute_file_tool(workspace: &str, name: &str, args: &Value)
                                     snippet_end
                                 ))
                             }
-                            Err(e) => ToolResult::failed(format!("Error guardando '{rel}': {e}")),
+                            Err(e) => ToolResult::failed(format!("Could not save '{rel}': {e}")),
                         }
                     }
-                    Err(e) => ToolResult::failed(format!("Error leyendo '{}': {e}", rel)),
+                    Err(e) => ToolResult::failed(format!("Could not read '{}': {e}", rel)),
                 },
                 Err(e) => typed_read(Err(e)),
             }
@@ -332,7 +334,7 @@ pub(super) async fn execute_file_tool(workspace: &str, name: &str, args: &Value)
                         rel,
                         content.len()
                     )),
-                    Err(e) => ToolResult::failed(format!("Error escribiendo '{}': {e}", rel)),
+                    Err(e) => ToolResult::failed(format!("Could not write '{}': {e}", rel)),
                 },
                 Err(e) => typed_read(Err(e)),
             }
@@ -356,7 +358,7 @@ pub(super) async fn execute_file_tool(workspace: &str, name: &str, args: &Value)
             match resolve_safe_path(workspace, rel) {
                 Ok(path) if path.is_file() => match fs::remove_file(&path) {
                     Ok(_) => ToolResult::success(format!("File '{rel}' deleted.")),
-                    Err(e) => ToolResult::failed(format!("Error eliminando '{rel}': {e}")),
+                    Err(e) => ToolResult::failed(format!("Could not delete '{rel}': {e}")),
                 },
                 Ok(_) => ToolResult::failed("Error: deletion requires a regular file"),
                 Err(e) => typed_read(Err(e)),
@@ -1184,7 +1186,7 @@ pub(super) async fn read_file_result(workspace: &str, args: &Value) -> Result<St
         }
         docs::read_document_or_text(&path)
             .await
-            .map_err(|error| format!("Error leyendo '{rel}': {error}"))?
+            .map_err(|error| format!("Could not read '{rel}': {error}"))?
     };
     let content = docs::slice_document_pages(&content, start_page, end_page);
     let lines: Vec<_> = content.lines().collect();

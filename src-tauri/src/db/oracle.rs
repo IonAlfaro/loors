@@ -134,7 +134,7 @@ fn cell(row: &oracle::Row, i: usize, ty: &OracleType) -> Value {
             _ => Value::Null,
         },
         OracleType::Raw(_) | OracleType::LongRaw | OracleType::BLOB | OracleType::BFILE => {
-            Value::String("<binario>".to_string())
+            Value::String("<binary>".to_string())
         }
         _ => match row.get::<usize, Option<String>>(i) {
             Ok(Some(s)) => Value::String(s),
@@ -191,10 +191,10 @@ fn run_once(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
         }
         let mut stmt = plain;
         stmt.execute(&refs)
-            .map_err(|e| err("Error ejecutando SQL", e))?;
+            .map_err(|e| err("Could not run the SQL", e))?;
         let affected = stmt
             .row_count()
-            .map_err(|e| err("Error ejecutando SQL", e))? as usize;
+            .map_err(|e| err("Could not run the SQL", e))? as usize;
         conn.commit().map_err(|e| err("Could not commit", e))?;
         return Ok(DbResult {
             affected_rows: Some(affected),
@@ -211,7 +211,7 @@ fn run_once(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
         .map_err(|e| err("Invalid SQL", e))?;
     let rows = stmt
         .query(&refs)
-        .map_err(|e| err("Error ejecutando SQL", e))?;
+        .map_err(|e| err("Could not run the SQL", e))?;
     let columns: Vec<String> = rows
         .column_info()
         .iter()
@@ -227,7 +227,7 @@ fn run_once(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
     let mut bytes = 0usize;
     let mut truncated = false;
     for row in rows {
-        let row = row.map_err(|e| err("Error leyendo filas", e))?;
+        let row = row.map_err(|e| err("Could not read the rows", e))?;
         if out.len() >= max_rows {
             truncated = true;
             break;

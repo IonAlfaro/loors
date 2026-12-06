@@ -119,15 +119,15 @@ pub fn save_custom_node(mut def: CustomNodeDef) -> Result<String, String> {
         .map_err(|e| format!("Could not create the custom_nodes folder: {e}"))?;
     let path = dir.join(format!("{final_id}.json"));
     let raw = serde_json::to_string_pretty(&def)
-        .map_err(|e| format!("Error serializando custom node: {e}"))?;
-    fs::write(&path, raw).map_err(|e| format!("Error guardando custom node: {e}"))?;
+        .map_err(|e| format!("Could not serialize the custom node: {e}"))?;
+    fs::write(&path, raw).map_err(|e| format!("Could not save the custom node: {e}"))?;
     Ok(path.to_string_lossy().to_string())
 }
 
 pub fn delete_custom_node(id: &str) -> Result<(), String> {
     let path = global_custom_nodes_dir().join(format!("{id}.json"));
     if path.exists() {
-        fs::remove_file(&path).map_err(|e| format!("Error eliminando custom node: {e}"))?;
+        fs::remove_file(&path).map_err(|e| format!("Could not delete the custom node: {e}"))?;
     }
     Ok(())
 }

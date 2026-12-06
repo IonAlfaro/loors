@@ -605,7 +605,7 @@ async fn list_hf_raw_gguf_files(repo_id: &str, revision: &str) -> Result<Vec<HfG
         .read_timeout(std::time::Duration::from_secs(60))
         .timeout(std::time::Duration::from_secs(120))
         .build()
-        .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
+        .map_err(|e| format!("Could not create the HTTP client: {e}"))?;
 
     hf_destination(repo_id, "validation.gguf")?;
     let mut url = reqwest::Url::parse(&format!(
@@ -968,7 +968,7 @@ where
             speed_bps: None,
             saved_path: Some(path.clone()),
             stage: "done".into(),
-            message: format!("Modelo descargado en {path}"),
+            message: format!("Model downloaded to {path}"),
         });
         return Ok(path);
     }
@@ -1518,7 +1518,7 @@ where
             speed_bps: None,
             saved_path: None,
             stage: "cancelled".into(),
-            message: format!("Descarga cancelada: {filename}"),
+            message: format!("Download cancelled: {filename}"),
         });
         return Err("Download cancelled by the user.".to_string());
     }
@@ -1671,7 +1671,7 @@ where
         .connect_timeout(std::time::Duration::from_secs(15))
         .read_timeout(std::time::Duration::from_secs(60))
         .build()
-        .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
+        .map_err(|e| format!("Could not create the HTTP client: {e}"))?;
 
     // Retry only transient failures before consuming the body. Never retry a partial
     // transfer here: that requires an explicit range/resume protocol.
@@ -1765,7 +1765,7 @@ where
                 }
             },
             Err(e) => {
-                let msg = format!("Error descargando modelo: {e}");
+                let msg = format!("Could not download the model: {e}");
                 on_progress(ModelDownloadEvent {
                     repo_id: repo_id.to_string(),
                     filename: filename.to_string(),
@@ -1908,7 +1908,7 @@ where
                 speed_bps: None,
                 saved_path: None,
                 stage: "cancelled".into(),
-                message: format!("Descarga cancelada: {filename}"),
+                message: format!("Download cancelled: {filename}"),
             });
             return Err("Download cancelled by the user.".to_string());
         }
@@ -1978,7 +1978,7 @@ where
             return Err(message);
         }
         if let Err(e) = staging.file.write_all(&bytes) {
-            let msg = format!("Error escribiendo modelo en disco: {e}");
+            let msg = format!("Could not write the model to disk: {e}");
             on_progress(ModelDownloadEvent {
                 repo_id: repo_id.to_string(),
                 filename: filename.to_string(),
@@ -2022,7 +2022,7 @@ where
                 saved_path: None,
                 stage: "downloading".into(),
                 message: format!(
-                    "Descargando {filename}: {:.1} MB{}",
+                    "Downloading {filename}: {:.1} MB{}",
                     downloaded as f64 / (1024.0 * 1024.0),
                     total
                         .map(|t| format!(" / {:.1} MB", t as f64 / (1024.0 * 1024.0)))
@@ -2101,7 +2101,7 @@ where
         speed_bps: None,
         saved_path: Some(final_str.clone()),
         stage: "done".into(),
-        message: format!("Modelo descargado en {final_str}"),
+        message: format!("Model downloaded to {final_str}"),
     });
 
     Ok(final_str)

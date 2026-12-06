@@ -8006,7 +8006,7 @@ pub fn undo_tool_call_in_dir(
         .messages
         .iter_mut()
         .find(|m| m.id == message_id)
-        .ok_or_else(|| "Mensaje no encontrado.".to_string())?;
+        .ok_or_else(|| "Message not found.".to_string())?;
     let call = msg
         .tool_calls
         .iter_mut()
@@ -8119,7 +8119,7 @@ pub fn clear_workspace_memory_file(workspace: &str, rel_path: &str) -> Result<()
     }
     let (abs, _) = capture_file_state(workspace, rel_path)?;
     if abs.exists() {
-        fs::write(&abs, "").map_err(|e| format!("Error vaciando '{rel_path}': {e}"))?;
+        fs::write(&abs, "").map_err(|e| format!("Could not empty '{rel_path}': {e}"))?;
     }
     Ok(())
 }

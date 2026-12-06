@@ -73,7 +73,7 @@ pub(super) async fn run_database_node(
                         iter,
                         LogStreamKind::System,
                         format!(
-                            "Database ({}): {} fila(s){}{} en {} ms.",
+                            "Database ({}): {} row(s){}{} in {} ms.",
                             config_str(node, "engine", "sqlite"),
                             result.rows.len(),
                             result
