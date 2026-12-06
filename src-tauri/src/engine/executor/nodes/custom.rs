@@ -1,0 +1,313 @@
+use super::*;
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::engine::executor) async fn run_custom_node(
+    node: &GraphNode,
+    graph: &WorkflowGraph,
+    node_map: &HashMap<String, &GraphNode>,
+    backend: &RuntimeBackendKind,
+    llama: &LlamaCppManager,
+    ctx: &mut ExecutionContext,
+    cancel: &Arc<AtomicBool>,
+    log: &impl Fn(u32, LogStreamKind, String),
+) -> NodeStepOutcome {
+    let runner = config_str(node, "runner", "shell");
+    let branch_on_exit = node
+        .data
+        .config
+        .get("branchOnExit")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let iter = ctx.iteration;
+
+    match runner.as_str() {
+        "prompt" => {
+            let tpl = config_str(node, "promptTemplate", "{{current_prompt}}");
+            let rendered = render_with_node_fields(&tpl, ctx, node);
+            let connected_model = find_connected_model_node(graph, node_map, &node.id);
+            let installed_runtime = find_installed_binary(backend.clone());
+
+            if let Some(model_node) = connected_model {
+                let model_path = config_str(model_node, "modelPath", "");
+                let is_cloud = crate::inference::cloud::is_cloud_model(&model_path);
+                if is_cloud || (installed_runtime.is_some() && Path::new(&model_path).exists()) {
+                    let (port_res, model_profile) = if is_cloud {
+                        (Ok(None), crate::inference::ModelTuningProfile::default())
+                    } else {
+                        let rt = installed_runtime.unwrap();
+                        let raw_ctx = config_u64(model_node, "contextSize", 0) as u32;
+                        let (load_cfg, prof) = resolve_load_config_with_profile(
+                            rt.binary_path,
+                            &model_path,
+                            if raw_ctx > 0 { Some(raw_ctx) } else { None },
+                            opt_config_str(model_node, "mmprojPath"),
+                        );
+                        (
+                            llama
+                                .lease_for_request(load_cfg, Some(cancel))
+                                .await
+                                .map(Some),
+                            prof,
+                        )
+                    };
+                    let temperature =
+                        config_f32(model_node, "temperature", model_profile.temperature);
+                    match port_res {
+                        Ok(port_opt) => {
+                            let output_schema = match opt_config_str(node, "outputSchema")
+                                .filter(|s| !s.trim().is_empty())
+                            {
+                                None => None,
+                                Some(raw) => {
+                                    match serde_json::from_str::<serde_json::Value>(&raw) {
+                                        Ok(schema) => Some(schema),
+                                        Err(err) => {
+                                            log(
+                                                iter,
+                                                LogStreamKind::Stderr,
+                                                format!("outputSchema is not valid JSON: {err}"),
+                                            );
+                                            return NodeStepOutcome::Continue("error".to_string());
+                                        }
+                                    }
+                                }
+                            };
+                            let max_repairs =
+                                config_u64(node, "schemaRepairAttempts", 2).min(5) as usize;
+                            let first_prompt = match &output_schema {
+                                        Some(schema) => format!(
+                                            "{rendered}\n\nAnswer with only a JSON value that satisfies this JSON Schema, with no text around it:\n{schema}"
+                                        ),
+                                        None => rendered.clone(),
+                                    };
+                            let user_message = |text: String| ChatMessage {
+                                role: "user".into(),
+                                content: Some(text),
+                                tool_calls: None,
+                                tool_call_id: None,
+                                image_paths: Vec::new(),
+                            };
+                            let mut conversation = vec![user_message(first_prompt)];
+                            let mut repairs = 0usize;
+                            let custom_res = loop {
+                                let req = ChatRequest {
+                                    messages: conversation.clone(),
+                                    tools: Vec::new(),
+                                    temperature,
+                                    top_p: Some(config_f32(
+                                        model_node,
+                                        "topP",
+                                        model_profile.top_p,
+                                    )),
+                                    max_tokens: None,
+                                    min_p: Some(model_profile.min_p),
+                                    repeat_penalty: Some(model_profile.repeat_penalty),
+                                    seed: Some(model_profile.seed),
+                                    reasoning_effort: opt_config_str(node, "reasoningEffort"),
+                                };
+                                if let Err(outcome) = reserve_llm_call(ctx) {
+                                    return outcome;
+                                }
+                                let answer = if let Some(lease) = port_opt.as_ref() {
+                                    llama
+                                        .chat_stream(lease.port, req, Some(cancel), |_, _| {})
+                                        .await
+                                } else {
+                                    crate::inference::cloud::chat_stream_cloud(
+                                        &model_path,
+                                        req,
+                                        Some(cancel),
+                                        |_, _| {},
+                                    )
+                                    .await
+                                };
+                                let Some(schema) = output_schema.as_ref() else {
+                                    break answer;
+                                };
+                                let Ok(mut resp) = answer else { break answer };
+                                let problems =
+                                    match crate::schema_check::extract_json(&resp.content) {
+                                        None => {
+                                            vec!["the answer is not valid JSON".to_string()]
+                                        }
+                                        Some(value) => {
+                                            let problems =
+                                                crate::schema_check::validate(schema, &value);
+                                            if problems.is_empty() {
+                                                resp.content = value.to_string();
+                                                break Ok(resp);
+                                            }
+                                            problems
+                                        }
+                                    };
+                                if repairs >= max_repairs {
+                                    log(
+                                                iter,
+                                                LogStreamKind::Stderr,
+                                                format!("Structured output still invalid after {repairs} repair attempt(s): {}", problems.join("; ")),
+                                            );
+                                    return NodeStepOutcome::Continue("error".to_string());
+                                }
+                                repairs += 1;
+                                log(
+                                            iter,
+                                            LogStreamKind::System,
+                                            format!("Structured output invalid ({}); asking the model to repair it ({repairs}/{max_repairs}).", problems.join("; ")),
+                                        );
+                                conversation.push(ChatMessage {
+                                    role: "assistant".into(),
+                                    content: Some(resp.content),
+                                    tool_calls: None,
+                                    tool_call_id: None,
+                                    image_paths: Vec::new(),
+                                });
+                                conversation.push(user_message(format!(
+                                            "That answer does not satisfy the JSON Schema:\n- {}\nReturn only the corrected JSON value.",
+                                            problems.join("\n- ")
+                                        )));
+                            };
+                            match custom_res {
+                                Ok(resp) => {
+                                    ctx.last_custom_output = resp.content.clone();
+                                    ctx.last_agent_output = resp.content.clone();
+                                    log(iter, LogStreamKind::Agent, resp.content);
+                                    return NodeStepOutcome::Continue("ok".to_string());
+                                }
+                                Err(err) if err == "__CANCELLED__" => {
+                                    return NodeStepOutcome::Finish(
+                                        RunOutcomeKind::Cancelled,
+                                        "Custom Prompt stopped by the user.".to_string(),
+                                    );
+                                }
+                                Err(err) => {
+                                    log(iter, LogStreamKind::Stderr, err);
+                                    return NodeStepOutcome::Continue("error".to_string());
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            log(iter, LogStreamKind::Stderr, err);
+                            return NodeStepOutcome::Continue("error".to_string());
+                        }
+                    }
+                }
+            }
+            log(
+                iter,
+                LogStreamKind::Agent,
+                format!("[Custom Prompt Mock] {}", truncate(&rendered, 240)),
+            );
+            ctx.last_custom_output = rendered;
+            NodeStepOutcome::Continue("ok".to_string())
+        }
+
+        "http" => {
+            let method = config_str(node, "httpMethod", "POST").to_uppercase();
+            let url = expand_env_vars(&render_with_node_fields(
+                &config_str(node, "httpUrl", ""),
+                ctx,
+                node,
+            ));
+            let headers_raw = expand_env_vars(&render_with_node_fields(
+                &config_str(node, "httpHeaders", "{}"),
+                ctx,
+                node,
+            ));
+            let body = render_with_node_fields(&config_str(node, "httpBody", ""), ctx, node);
+            log(
+                iter,
+                LogStreamKind::System,
+                format!("Custom HTTP {method} {url}"),
+            );
+
+            let Ok(client) = reqwest::Client::builder()
+                .user_agent("loors-studio/0.1")
+                .timeout(Duration::from_secs(30))
+                .build()
+            else {
+                return NodeStepOutcome::Continue("error".to_string());
+            };
+            let req_method =
+                reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::POST);
+            let mut req = client.request(req_method, &url);
+            if let Ok(serde_json::Value::Object(map)) =
+                serde_json::from_str::<serde_json::Value>(&headers_raw)
+            {
+                for (k, v) in map {
+                    if let Some(s) = v.as_str() {
+                        req = req.header(&k, s);
+                    }
+                }
+            }
+            if !body.trim().is_empty() && method != "GET" && method != "HEAD" {
+                req = req.header("Content-Type", "application/json").body(body);
+            }
+            match req.send().await {
+                Ok(resp) => {
+                    let ok = resp.status().is_success();
+                    let status = resp.status().as_u16();
+                    let text = resp.text().await.unwrap_or_default();
+                    ctx.last_http_status = Some(status);
+                    ctx.last_http_response = text.clone();
+                    ctx.last_custom_output = text.clone();
+                    log(
+                        iter,
+                        LogStreamKind::Stdout,
+                        format!("HTTP {status}: {}", truncate(&text, 220)),
+                    );
+                    NodeStepOutcome::Continue(if ok { "ok" } else { "error" }.to_string())
+                }
+                Err(err) => {
+                    log(iter, LogStreamKind::Stderr, format!("Error HTTP: {err}"));
+                    NodeStepOutcome::Continue("error".to_string())
+                }
+            }
+        }
+
+        _ => {
+            let cmd_tpl = config_str(node, "commandTemplate", "");
+            let cmd_str = render_with_node_fields(&cmd_tpl, ctx, node);
+            if cmd_str.trim().is_empty() {
+                log(
+                    iter,
+                    LogStreamKind::Stderr,
+                    "Custom node has no command.".into(),
+                );
+                return NodeStepOutcome::Continue("error".to_string());
+            }
+            let node_ws = effective_workspace(graph, node_map, node, ctx);
+            log(
+                iter,
+                LogStreamKind::System,
+                format!("Custom CLI en '{node_ws}': $ {cmd_str}"),
+            );
+            match run_shell_command(&cmd_str, &node_ws, 120, cancel, |s, line| {
+                log(iter, s, line);
+            })
+            .await
+            {
+                Ok((code, stdout, stderr)) => {
+                    ctx.last_exit_code = Some(code);
+                    ctx.last_stdout = stdout.clone();
+                    ctx.last_stderr = stderr;
+                    ctx.last_custom_output = stdout;
+                    if branch_on_exit {
+                        NodeStepOutcome::Continue(
+                            if code == 0 { "ok" } else { "error" }.to_string(),
+                        )
+                    } else {
+                        NodeStepOutcome::Continue("ok".to_string())
+                    }
+                }
+                Err(ShellRunError::Cancelled) => NodeStepOutcome::Finish(
+                    RunOutcomeKind::Cancelled,
+                    "Custom Node stopped by the user.".to_string(),
+                ),
+                Err(ShellRunError::Failed(msg)) => {
+                    log(iter, LogStreamKind::Stderr, msg);
+                    NodeStepOutcome::Continue("error".to_string())
+                }
+            }
+        }
+    }
+}
