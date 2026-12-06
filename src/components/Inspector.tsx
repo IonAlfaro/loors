@@ -1,6 +1,6 @@
 import { isLocalProjector } from "../types/graph";
 import { useReactFlow } from "@xyflow/react";
-﻿import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import {
   ArrowDownLeft,
   ArrowLeft,

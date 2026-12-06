@@ -707,7 +707,7 @@ export function ModelsModal({
     }
   };
 
-  const useCloudModel = async (provider: CloudProviderConfig, modelId: string) => {
+  const selectCloudModel = async (provider: CloudProviderConfig, modelId: string) => {
     const updated = cloudProviders.map((p) =>
       p.id === provider.id ? { ...p, enabled: true } : p
     );
@@ -1195,7 +1195,7 @@ export function ModelsModal({
                                   className={`chip ${isActive ? "active" : ""}`}
                                   aria-pressed={isActive}
                                   title={mid}
-                                  onClick={() => void useCloudModel(prov, mid)}
+                                  onClick={() => void selectCloudModel(prov, mid)}
                                 >
                                   {isActive && <Check size={12} style={{ marginRight: 4, verticalAlign: -1 }} />}
                                   <span>{mid}</span>
