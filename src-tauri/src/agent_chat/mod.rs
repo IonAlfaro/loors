@@ -4,6 +4,7 @@ mod harness_plan_tests;
 #[cfg(test)]
 mod local_model_benchmark;
 mod loop_steps;
+mod no_tools;
 #[cfg(any(test, windows, target_os = "macos", target_os = "linux"))]
 mod storage_crypto;
 mod tool_call;
@@ -707,217 +708,20 @@ where
         }
 
         if tool_calls.is_empty() {
-            if resp.content.contains(LEGACY_TOOL_SUMMARY) {
-                if _step < lp.max_steps && !lp.retried_tool_summary {
-                    lp.retried_tool_summary = true;
-                    lp.llm_messages.push(ChatMessage {
-                        role: "user".into(),
-                        content: Some("Answer the original question directly with the results available. If they do not provide enough data, explain what is missing.".into()),
-                        tool_calls: None,
-                        tool_call_id: None,
-                        image_paths: Vec::new(),
-                    });
-                    continue;
-                }
-                lp.execution.finish(TurnOutcome::Incomplete);
-                lp.final_summary =
-                    "The model returned an internal summary instead of answering.".into();
-                break;
-            }
-            let truncated = output_truncated || resp.content.trim().is_empty();
-            if truncated && _step < lp.max_steps && lp.repeat_count < 3 {
-                lp.repeat_count += 1;
-                lp.degenerate_retries += 1;
-                if !resp.content.trim().is_empty() {
-                    lp.llm_messages.push(ChatMessage {
-                        role: "assistant".to_string(),
-                        content: Some(resp.content.clone()),
-                        tool_calls: None,
-                        tool_call_id: None,
-                        image_paths: Vec::new(),
-                    });
-                }
-                lp.llm_messages.push(ChatMessage {
-                    role: "user".to_string(),
-                    content: Some(
-                        "Your previous turn was cut off by the length limit while reasoning. Continue by running the pending tool or give your final answer."
-                            .to_string(),
-                    ),
-                    tool_calls: None,
-                    tool_call_id: None,
-                    image_paths: Vec::new(),
-                });
-                continue;
-            }
-            let unfinished = turn.execution_plan.lock().ok().and_then(|slot| {
-                slot.as_ref()
-                    .filter(|plan| !plan.is_complete())
-                    .map(|plan| {
-                        plan.tasks
-                            .iter()
-                            .filter(|task| task.status != PlanTaskStatus::Done)
-                            .map(|task| format!("{}: {}", task.id, task.title))
-                            .collect::<Vec<_>>()
-                            .join("; ")
-                    })
-            });
-            if let Some(remaining) = unfinished.filter(|_| lp.work_mode == AgentWorkMode::Agent) {
-                if _step < lp.max_steps && lp.plan_reminders < 3 {
-                    lp.plan_reminders += 1;
-                    lp.llm_messages.push(ChatMessage {
-                        role: "assistant".into(),
-                        content: Some(resp.content.clone()),
-                        tool_calls: None,
-                        tool_call_id: None,
-                        image_paths: Vec::new(),
-                    });
-                    lp.llm_messages.push(ChatMessage {
-                        role: "user".into(),
-                        content: Some(format!("Execution plan is unfinished: {remaining}. Continue the next ready task, verify results, and update set_execution_plan. If blocked, explain the blocker without claiming completion.")),
-                        tool_calls: None, tool_call_id: None, image_paths: Vec::new(),
-                    });
-                    continue;
-                }
-                lp.execution.finish(TurnOutcome::Incomplete);
-                lp.final_summary = format!("Unfinished plan: {remaining}");
-                break;
-            }
-            // Protocol-level missing calls can be detected without a reviewer.
-            let missing_tool_call = matches!(
-                resp.finish_reason.as_deref(),
-                Some("tool_calls" | "function_call")
-            );
-            if let Some(summary) = lp.command_verification.incomplete_summary() {
-                lp.execution.finish(TurnOutcome::Incomplete);
-                lp.final_summary = summary.into();
-            } else if truncated {
-                lp.execution.finish(TurnOutcome::Incomplete);
-                lp.final_summary =
-                    "The model did not produce a complete final response.".to_string();
-            } else if lp.work_mode == AgentWorkMode::Agent
-                && lp.command_verification.needs_additional_check()
+            match lp
+                .finish_without_tool_calls(
+                    _step,
+                    &output_truncated,
+                    &request_tools,
+                    &resp,
+                    &mut session,
+                    &turn,
+                )
+                .await?
             {
-                if !lp.prompted_additional_check
-                    && _step < lp.max_steps
-                    && lp.state.inference_count.load(Ordering::SeqCst)
-                        < lp.state.budget.total_inferences
-                {
-                    lp.prompted_additional_check = true;
-                    lp.llm_messages.push(ChatMessage {
-                        role: "user".into(),
-                        content: Some("The failing check passed after your edit. Before closing, run a distinct check that exercises a related behavior the fix should preserve. Use an existing test or a focused runtime check. Repeating the same command with a wrapper, inspecting a diff, or reporting expected behavior does not establish additional coverage. If you cannot run a suitable check, explain what remains unverified.".into()),
-                        tool_calls: None, tool_call_id: None, image_paths: Vec::new(),
-                    });
-                    continue;
-                }
-                lp.execution.finish(TurnOutcome::Incomplete);
-                lp.final_summary = "Partial verification: the original failure was checked after the fix, but there is no separate passing check for related behavior.".into();
-            } else if lp.work_mode == AgentWorkMode::Agent {
-                // All deterministic plan and verification gates have passed.
-                // Evaluate the candidate semantically in a separate, tool-free
-                // inference on the same provider and under the same budget.
-                let verdict = if missing_tool_call {
-                    Some(CompletionVerdict::Continue)
-                } else if lp.state.reserve_inference() {
-                    lp.execution.verify_completion();
-                    (lp.emit)(AgentChatEvent::HarnessProgress {
-                        session_id: session.id.clone(),
-                        phase: "verifying".into(),
-                        task_title: None,
-                        inferences: lp.state.inference_count.load(Ordering::SeqCst),
-                        inference_limit: lp.state.budget.total_inferences,
-                    });
-                    let plan = lp
-                        .state
-                        .execution_plan
-                        .lock()
-                        .ok()
-                        .and_then(|slot| slot.clone());
-                    let char_budget = if lp.bounded_context && lp.context_size > 0 {
-                        (lp.context_size as usize)
-                            .saturating_sub(1024)
-                            .saturating_mul(2)
-                            .clamp(1200, 12000)
-                    } else {
-                        12000
-                    };
-                    let (data, ids) = completion_review_data(
-                        &session.messages,
-                        &resp.content,
-                        plan.as_ref(),
-                        char_budget,
-                        lp.original_request_id.as_deref(),
-                    );
-                    review_turn_completion(
-                        lp.llama,
-                        lp.port,
-                        &session.model_path,
-                        data,
-                        &ids,
-                        &lp.cancel,
-                    )
-                    .await
-                } else {
-                    None
-                };
-                if lp.cancel.load(Ordering::SeqCst) {
-                    lp.execution.finish(TurnOutcome::Cancelled);
-                    lp.final_summary = "Stopped by the user.".into();
-                    break;
-                }
-                match verdict {
-                    Some(CompletionVerdict::Answered | CompletionVerdict::CompletedAction) => {
-                        lp.execution.finish(TurnOutcome::Completed);
-                        lp.final_summary.clear();
-                    }
-                    Some(CompletionVerdict::NeedsInput) => {
-                        lp.execution.finish(TurnOutcome::NeedsInput);
-                        lp.final_summary =
-                            "The agent requires user input before proceeding.".into();
-                    }
-                    Some(CompletionVerdict::Blocked) => {
-                        lp.execution.finish(TurnOutcome::Blocked);
-                        lp.final_summary = "The agent reported a blocker; the requested objective is not complete.".into();
-                    }
-                    Some(CompletionVerdict::Continue) => {
-                        if !request_tools.is_empty()
-                            && _step < lp.max_steps
-                            && lp.premature_finish_recoveries < lp.state.budget.recovery_attempts
-                            && lp.state.inference_count.load(Ordering::SeqCst)
-                                < lp.state.budget.total_inferences
-                        {
-                            lp.premature_finish_recoveries += 1;
-                            if !resp.content.trim().is_empty() {
-                                lp.llm_messages.push(ChatMessage {
-                                    role: "assistant".into(),
-                                    content: Some(resp.content.clone()),
-                                    tool_calls: None,
-                                    tool_call_id: None,
-                                    image_paths: Vec::new(),
-                                });
-                            }
-                            lp.llm_messages.push(ChatMessage {
-                                role: "user".into(),
-                                content: Some("Completion check found the original objective unfinished. Continue only the remaining work using the appropriate advertised tools; do not repeat already successful side effects. Respect all permissions. Report actual results, a concrete blocker, or a necessary question.".into()),
-                                tool_calls: None, tool_call_id: None, image_paths: Vec::new(),
-                            });
-                            continue;
-                        }
-                        lp.execution.finish(TurnOutcome::Incomplete);
-                        lp.final_summary = "The completion check found unfinished work; the recovery budget or available tools were insufficient.".into();
-                    }
-                    Some(CompletionVerdict::Uncertain) | None => {
-                        // Do not blindly retry operations when evidence may be
-                        // missing or the reviewer returned invalid output.
-                        lp.execution.finish(TurnOutcome::Incomplete);
-                        lp.final_summary =
-                            "The agent could not verify completion from the available evidence."
-                                .into();
-                    }
-                }
-            } else {
-                lp.execution.finish(TurnOutcome::Completed);
-                lp.final_summary.clear();
+                StepFlow::Next(()) => {}
+                StepFlow::Break => break,
+                StepFlow::Continue => continue,
             }
             break;
         }
