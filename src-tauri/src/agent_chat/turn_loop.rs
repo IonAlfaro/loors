@@ -33,6 +33,8 @@ where
     pub(super) mcp_tool_routes: HashMap<String, (usize, String)>,
     pub(super) observed_results: HashMap<u64, usize>,
     pub(super) original_request_id: Option<String>,
+    // Only the Windows isolated-command path reads it.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(super) owner_state: &'a AgentChatState,
     pub(super) plan_blocker: Option<String>,
     pub(super) plan_errors: PlanUpdateFailures,
