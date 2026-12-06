@@ -972,6 +972,26 @@ pub fn validate_workflow_headless(
                 "Node '{}' is a human_gate; headless runs use --on-human-gate (default: fail)",
                 node.id
             ));
+        } else if node.data.kind == "verifier" {
+            let setting = |key: &str| {
+                node.data
+                    .config
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string()
+            };
+            let runner = setting("runner");
+            if setting("phase") != "baseline"
+                && matches!(runner.as_str(), "" | "command" | "rerun")
+                && setting("command").is_empty()
+            {
+                warnings.push(format!(
+                    "Node '{}' is a verifier with no command to run",
+                    node.id
+                ));
+            }
         }
     }
 

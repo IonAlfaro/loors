@@ -4633,6 +4633,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                         <span>{L("Command", "Comando")}</span>
                         <input type="text" value={String(cfg.command ?? "")}
                           onChange={(e) => updateNodeConfig(node.id, { command: e.target.value })} />
+                        {fieldWarning("command", "Enter the command that checks the result.")}
                         <small>{L("Passes when it exits with 0. It may print `SCORE: 0.8` or a last JSON line {\"score\":0.8,\"diagnostics\":[...]}. Use {{verify_seed}} to vary a seed between runs.", "Pasa si termina con 0. Puede imprimir `SCORE: 0.8` o una última línea JSON {\"score\":0.8,\"diagnostics\":[...]}. Usa {{verify_seed}} para variar una semilla entre ejecuciones.")}</small>
                       </label>
                       <label className="field">

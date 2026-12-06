@@ -610,7 +610,8 @@ export interface GraphValidationIssue {
     | "smtpHost"
     | "emailTo"
     | "workspace"
-    | "modelPath";
+    | "modelPath"
+    | "command";
 }
 
 export interface DispatcherRouteSpec {
@@ -2168,6 +2169,18 @@ export function validateGraphBeforeRun(
             field: "imapHost",
           });
         }
+      }
+    }
+    if (n.data.kind === "verifier") {
+      const phase = String(n.data.config.phase ?? "check");
+      const runner = String(n.data.config.runner ?? "command");
+      if (phase !== "baseline" && (runner === "command" || runner === "rerun") && !String(n.data.config.command ?? "").trim()) {
+        issues.push({
+          nodeId: n.id,
+          title: n.data.title,
+          message: L("Enter the command that checks the result (tests, or a script that prints SCORE: n).", "Introduce el comando que comprueba el resultado (tests, o un script que imprima SCORE: n)."),
+          field: "command",
+        });
       }
     }
     if (n.data.kind === "loop_guard") {
