@@ -1,4 +1,3 @@
-
 use super::*;
 #[test]
 fn unavailable_native_anchor_is_not_treated_as_corruption() {

@@ -1,4 +1,3 @@
-
 use super::{
     command_exit_code, permission_commands, AgentToolCallRecord, RejectedCommandPermission,
     RejectedCommands, TurnCommandVerification,
