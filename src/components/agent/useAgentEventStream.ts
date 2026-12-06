@@ -1,0 +1,282 @@
+import { useEffect, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { invoke, listen } from "../../lib/bridge";
+import {
+  type AgentArtifactPreview,
+  type AgentChatEvent,
+  type AgentSession,
+  type AgentTodoItem,
+  type BrowserFrameEvent,
+  type PendingAgentQuestion,
+} from "../../types/graph";
+import { saveAgentAuxMap } from "./agentHelpers";
+
+export type PermissionRequest = {
+  requestId: string;
+  callId: string;
+  toolName: string;
+  summary: string;
+  preview: string;
+};
+
+type TurnFinished = Extract<AgentChatEvent, { type: "turn_finished" }>;
+type HarnessProgress = Extract<AgentChatEvent, { type: "harness_progress" }>;
+type ContextUsage = Extract<AgentChatEvent, { type: "context_usage" }>;
+
+/** The refs and setters the live event stream writes to; all of them are stable for the hook's life. */
+export interface AgentEventStreamDeps {
+  runningTurns: MutableRefObject<Map<string, AgentSession>>;
+  discardBufferedTokens: MutableRefObject<(id: string) => void>;
+  activeTurnIds: MutableRefObject<Map<string, string>>;
+  activeSessionIdRef: MutableRefObject<string>;
+  sessionRef: MutableRefObject<AgentSession>;
+  todosBySession: MutableRefObject<Map<string, AgentTodoItem[]>>;
+  artifactsBySession: MutableRefObject<Map<string, AgentArtifactPreview>>;
+  showSession: (next: AgentSession) => void;
+  setPermissionReq: (request: PermissionRequest | null, id?: string) => void;
+  setPendingQuestion: (question: PendingAgentQuestion | null, id?: string) => void;
+  clearHarnessProgress: (id: string) => void;
+  refreshWorkspaceDiff: (id: string, workspace: string) => Promise<void>;
+  setHarnessProgress: Dispatch<SetStateAction<Record<string, HarnessProgress>>>;
+  setContextUsage: Dispatch<SetStateAction<Record<string, ContextUsage>>>;
+  setSelectedQuestionOpts: Dispatch<SetStateAction<string[]>>;
+  setCustomQuestionAnswer: Dispatch<SetStateAction<string>>;
+  setTurnOutcomes: Dispatch<SetStateAction<Record<string, TurnFinished>>>;
+  setPermissions: Dispatch<SetStateAction<Record<string, PermissionRequest>>>;
+  setQuestions: Dispatch<SetStateAction<Record<string, PendingAgentQuestion>>>;
+  setTodoItems: Dispatch<SetStateAction<AgentTodoItem[]>>;
+  setActiveArtifact: Dispatch<SetStateAction<AgentArtifactPreview | null>>;
+  setArtifactExpanded: Dispatch<SetStateAction<boolean>>;
+  setSavedShots: Dispatch<SetStateAction<Record<string, string>>>;
+  setLiveBrowserFrame: Dispatch<SetStateAction<BrowserFrameEvent | null>>;
+}
+
+/**
+ * Listens to the live agent-chat and browser-frame events for the lifetime of the workspace.
+ * Tokens are batched into one render every 40 ms. The listeners are installed once, so `deps`
+ * must only hold refs and setters, or functions that only use them.
+ */
+export function useAgentEventStream(deps: AgentEventStreamDeps) {
+  useEffect(() => {
+    const {
+      runningTurns,
+      discardBufferedTokens,
+      activeTurnIds,
+      activeSessionIdRef,
+      sessionRef,
+      todosBySession,
+      artifactsBySession,
+      showSession,
+      setPermissionReq,
+      setPendingQuestion,
+      clearHarnessProgress,
+      refreshWorkspaceDiff,
+      setHarnessProgress,
+      setContextUsage,
+      setSelectedQuestionOpts,
+      setCustomQuestionAnswer,
+      setTurnOutcomes,
+      setPermissions,
+      setQuestions,
+      setTodoItems,
+      setActiveArtifact,
+      setArtifactExpanded,
+      setSavedShots,
+      setLiveBrowserFrame,
+    } = deps;
+    let cancelled = false;
+    let unlistenAgent: (() => void) | undefined;
+    let unlistenBrowser: (() => void) | undefined;
+    let renderTimer: ReturnType<typeof setTimeout> | undefined;
+    const pendingTokens = new Map<string, Map<string, { content: string; thinking: string }>>();
+    discardBufferedTokens.current = (id) => { pendingTokens.delete(id); };
+    const flushTokens = (publish = true) => {
+      if (renderTimer !== undefined) clearTimeout(renderTimer);
+      renderTimer = undefined;
+      for (const [sessionId, chunks] of pendingTokens) {
+        const current = runningTurns.current.get(sessionId);
+        if (!current) continue;
+        const messages = [...current.messages];
+        const indices = new Map(messages.map((m, i) => [m.id, i]));
+        for (const [id, chunk] of chunks) {
+          const idx = indices.get(id);
+          if (idx === undefined) {
+            messages.push({ id, role: "assistant", content: chunk.content, thinking: chunk.thinking, toolCalls: [], timestamp: Math.floor(Date.now() / 1000) });
+          } else {
+            const m = messages[idx];
+            messages[idx] = { ...m, content: m.content + chunk.content, thinking: (m.thinking ?? "") + chunk.thinking };
+          }
+        }
+        const next = { ...current, messages };
+        runningTurns.current.set(sessionId, next);
+        if (publish && !cancelled && sessionId === activeSessionIdRef.current) showSession(next);
+      }
+      pendingTokens.clear();
+    };
+
+    listen<AgentChatEvent>("loors://agent-chat-event", (ev) => {
+      if (cancelled) return;
+      const p = ev.payload;
+      if (!runningTurns.current.has(p.session_id) || p.turn_id !== activeTurnIds.current.get(p.session_id)) return;
+      if (p.type !== "token" && pendingTokens.size) flushTokens();
+      if (p.type === "harness_progress") {
+        setHarnessProgress(prev => ({ ...prev, [p.session_id]: p }));
+        return;
+      }
+      if (p.type === "context_usage") {
+        setContextUsage((prev) => ({ ...prev, [p.session_id]: p }));
+        return;
+      }
+      const visible = p.session_id === activeSessionIdRef.current;
+      if (p.type === "permission_requested") {
+        setPermissionReq({
+          callId: p.call_id,
+          requestId: p.request_id,
+          toolName: p.tool_name,
+          summary: p.summary,
+          preview: p.preview,
+        }, p.session_id);
+        return;
+      }
+      if (p.type === "question_requested") {
+        setPendingQuestion({
+          callId: p.call_id,
+          requestId: p.request_id,
+          question: p.question,
+          options: p.options,
+          allowMultiple: p.allow_multiple,
+        }, p.session_id);
+        if (visible) {
+          setSelectedQuestionOpts([]);
+          setCustomQuestionAnswer("");
+        }
+        return;
+      }
+      if (p.type === "turn_finished") {
+        setTurnOutcomes(prev => ({ ...prev, [p.session_id]: p }));
+        clearHarnessProgress(p.session_id);
+        setPermissionReq(null, p.session_id);
+        setPendingQuestion(null, p.session_id);
+      } else if (p.type === "tool_finished") {
+        setPermissions(prev => {
+          if (prev[p.session_id]?.callId !== p.call.id) return prev;
+          const next = { ...prev };
+          delete next[p.session_id];
+          return next;
+        });
+        setQuestions(prev => {
+          if (prev[p.session_id]?.callId !== p.call.id) return prev;
+          const next = { ...prev };
+          delete next[p.session_id];
+          return next;
+        });
+      }
+
+      const updateTurn = (update: (session: AgentSession) => AgentSession) => {
+        const current = runningTurns.current.get(p.session_id);
+        if (!current) return;
+        const next = update(current);
+        runningTurns.current.set(p.session_id, next);
+        if (visible) showSession(next);
+      };
+
+      if (!visible && p.type !== "token" && p.type !== "tool_started" && p.type !== "tool_finished" && p.type !== "todo_updated" && p.type !== "artifact_updated") return;
+
+      if (p.type === "todo_updated") {
+        todosBySession.current.set(p.session_id, p.items); saveAgentAuxMap("loors_agent_todos_v1", todosBySession.current);
+        if (visible) setTodoItems(p.items);
+      } else if (p.type === "artifact_updated") {
+        const artifact: AgentArtifactPreview = {
+          title: p.title,
+          path: p.path,
+          kind: p.kind,
+          content: p.content,
+        };
+        artifactsBySession.current.set(p.session_id, artifact); saveAgentAuxMap("loors_agent_artifacts_v1", artifactsBySession.current);
+        if (visible) {
+          setActiveArtifact(artifact);
+          setArtifactExpanded(false);
+        }
+      } else if (p.type === "token") {
+        if (!runningTurns.current.has(p.session_id)) return;
+        let chunks = pendingTokens.get(p.session_id);
+        if (!chunks) { chunks = new Map(); pendingTokens.set(p.session_id, chunks); }
+        let chunk = chunks.get(p.message_id);
+        if (!chunk) { chunk = { content: "", thinking: "" }; chunks.set(p.message_id, chunk); }
+        if (p.is_thinking) chunk.thinking += p.token;
+        else chunk.content += p.token;
+        if (renderTimer === undefined) renderTimer = setTimeout(() => flushTokens(), 40);
+      } else if (p.type === "tool_started") {
+        updateTurn((prev) => {
+          const msgs = [...prev.messages];
+          let idx = msgs.findIndex((m) => m.id === p.message_id);
+          if (idx === -1) {
+            msgs.push({ id: p.message_id, role: "assistant", content: "", thinking: "", toolCalls: [], timestamp: Math.floor(Date.now() / 1000) });
+            idx = msgs.length - 1;
+          }
+          const target = { ...msgs[idx] };
+          target.toolCalls = target.toolCalls.some((c) => c.id === p.call.id) ? target.toolCalls : [...target.toolCalls, p.call];
+          msgs[idx] = target;
+          return { ...prev, messages: msgs };
+        });
+      } else if (p.type === "tool_finished") {
+        updateTurn((prev) => {
+          const msgs = [...prev.messages];
+          let idx = msgs.findIndex((m) => m.id === p.message_id);
+          if (idx === -1) {
+            msgs.push({ id: p.message_id, role: "assistant", content: "", thinking: "", toolCalls: [], timestamp: Math.floor(Date.now() / 1000) });
+            idx = msgs.length - 1;
+          }
+          const target = { ...msgs[idx] };
+          const cIdx = target.toolCalls.findIndex((c) => c.id === p.call.id);
+          if (cIdx >= 0) {
+            const nextCalls = [...target.toolCalls];
+            nextCalls[cIdx] = p.call;
+            target.toolCalls = nextCalls;
+          } else {
+            target.toolCalls = [...target.toolCalls, p.call];
+          }
+          msgs[idx] = target;
+          return { ...prev, messages: msgs };
+        });
+        if (!visible) return;
+        if (p.call.screenshotPath) {
+          const shotPath = p.call.screenshotPath;
+          invoke<string>("read_screenshot_base64", { path: shotPath })
+            .then((b64) =>
+              setSavedShots((prev) => ({ ...prev, [shotPath]: b64 }))
+            )
+            .catch(() => {});
+        }
+        if (p.call.diffPreview || p.call.addedLines > 0 || p.call.removedLines > 0) {
+          const workspace = runningTurns.current.get(p.session_id)?.workspace ?? sessionRef.current.workspace;
+          const eventSessionId = p.session_id;
+          if (!cancelled && activeSessionIdRef.current === eventSessionId) void refreshWorkspaceDiff(eventSessionId, workspace);
+        }
+      }
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlistenAgent = fn;
+      })
+      .catch(() => {});
+
+    listen<BrowserFrameEvent>("loors://browser-frame", (ev) => {
+      if (!cancelled && ev.payload.session_id === activeSessionIdRef.current) {
+        setLiveBrowserFrame(ev.payload);
+      }
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlistenBrowser = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      flushTokens(false);
+      discardBufferedTokens.current = () => {};
+      if (unlistenAgent) unlistenAgent();
+      if (unlistenBrowser) unlistenBrowser();
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+}
