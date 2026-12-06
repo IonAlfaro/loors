@@ -22,73 +22,14 @@ where
         tc: &crate::inference::ToolCall,
     ) -> Result<StepFlow<()>, String> {
         let call_id = tc.id.clone();
-        let active_task_id = self.state.execution_plan.lock().ok().and_then(|slot| {
-            slot.as_ref().and_then(|plan| {
-                plan.tasks
-                    .iter()
-                    .find(|task| task.status == PlanTaskStatus::InProgress)
-                    .map(|task| task.id.clone())
-            })
-        });
-        let mut record = AgentToolCallRecord {
-            id: call_id.clone(),
-            name: tc.function.name.clone(),
-            args_json: tc.function.arguments.clone(),
-            status: "running".to_string(),
-            output_preview: String::new(),
-            duration_ms: 0,
-            exit_code: None,
-            task_id: active_task_id.clone(),
-            file_path: None,
-            previous_content: None,
-            undo_expected_state: None,
-            file_existed: false,
-            diff_preview: None,
-            added_lines: 0,
-            removed_lines: 0,
-            screenshot_path: None,
-            cursor_x: None,
-            cursor_y: None,
-            undone: false,
-        };
+        let active_task_id = self.active_task_id();
+        let mut record = new_call_record(tc, active_task_id.clone());
 
-        (self.emit)(AgentChatEvent::HarnessProgress {
-            session_id: session.id.clone(),
-            phase: "executing".into(),
-            task_title: self.state.execution_plan.lock().ok().and_then(|slot| {
-                slot.as_ref().and_then(|plan| {
-                    plan.tasks
-                        .iter()
-                        .find(|task| task.status == PlanTaskStatus::InProgress)
-                        .map(|task| task.title.clone())
-                })
-            }),
-            inferences: self.state.inference_count.load(Ordering::SeqCst),
-            inference_limit: self.state.budget.total_inferences,
-        });
-        let journaled = !READONLY_TOOLS.contains(&record.name.as_str())
-            && !matches!(
-                record.name.as_str(),
-                "ask_question"
-                    | "ask_user"
-                    | "search_knowledge"
-                    | "knowledge_tree"
-                    | "enable_tools"
-                    | "set_execution_plan"
-                    | "update_todo_list"
-            );
+        self.emit_executing_progress(&session.id);
+        let journaled = is_journaled_tool(&record.name);
         let needs_inspection = needs_interrupted_file_check(&session.messages, &record);
         if journaled {
-            let mut intent = record.clone();
-            intent.status = "uncertain".into();
-            intent.output_preview = "Execution was requested. Its outcome is unknown until confirmed. Inspect the target before repeating this operation.".into();
-            session
-                .messages
-                .last_mut()
-                .ok_or("Missing assistant message")?
-                .tool_calls
-                .push(intent);
-            save_session_in(&self.dir, &mut (*session))?;
+            self.journal_intent(session, &record)?;
         }
         (self.emit)(AgentChatEvent::ToolStarted {
             session_id: session.id.clone(),
@@ -158,17 +99,7 @@ where
             call: record,
         });
 
-        let mut tool_message =
-            tool_result_for_model(&tool_output, tool_result_limit(self.context_size));
-        if self.adaptive_tools
-            && tool_message != tool_output
-            && matches!(
-                tc.function.name.as_str(),
-                "read_file" | "list_files" | "grep_search"
-            )
-        {
-            tool_message.push_str("\n[Output shortened. Use grep_search to find a symbol or phrase, then read only the matching line range. For directory listings, scope the path.]");
-        }
+        let tool_message = self.model_tool_message(tc, &tool_output);
         self.llm_messages.push(ChatMessage {
             role: "tool".to_string(),
             content: Some(format!(
@@ -199,7 +130,7 @@ where
         attach_shots: &mut Vec<String>,
         record: &mut AgentToolCallRecord,
         session: &mut AgentSession,
-        tool_output: &String,
+        tool_output: &str,
     ) -> Result<(), String> {
         let ToolRunInfo {
             step: _step,
@@ -214,6 +145,97 @@ where
         record.output_preview = local_tool_preview(tool_output, 3600);
         self.command_verification
             .observe(&(*record), &self.trimmed_prompt);
+        self.record_task_outcome(record, tool_output);
+        if self.has_mmproj {
+            if let Some(ref shot) = record.screenshot_path {
+                if Path::new(shot).exists() {
+                    attach_shots.push(shot.clone());
+                }
+            }
+        }
+
+        self.track_stagnation(record, tool_output);
+        if let Some(last) = session.messages.last_mut() {
+            if *journaled {
+                *last.tool_calls.last_mut().ok_or("Missing tool intent")? = record.clone();
+            } else {
+                last.tool_calls.push(record.clone());
+            }
+        }
+        self.write_checkpoint(session, *_step);
+        Ok(())
+    }
+}
+
+impl<'a, F> TurnLoop<'a, F>
+where
+    F: Fn(AgentChatEvent) + Send + Sync + 'static,
+{
+    fn active_task_id(&self) -> Option<String> {
+        self.state.execution_plan.lock().ok().and_then(|slot| {
+            slot.as_ref().and_then(|plan| {
+                plan.tasks
+                    .iter()
+                    .find(|task| task.status == PlanTaskStatus::InProgress)
+                    .map(|task| task.id.clone())
+            })
+        })
+    }
+
+    fn emit_executing_progress(&self, session_id: &str) {
+        (self.emit)(AgentChatEvent::HarnessProgress {
+            session_id: session_id.to_string(),
+            phase: "executing".into(),
+            task_title: self.state.execution_plan.lock().ok().and_then(|slot| {
+                slot.as_ref().and_then(|plan| {
+                    plan.tasks
+                        .iter()
+                        .find(|task| task.status == PlanTaskStatus::InProgress)
+                        .map(|task| task.title.clone())
+                })
+            }),
+            inferences: self.state.inference_count.load(Ordering::SeqCst),
+            inference_limit: self.state.budget.total_inferences,
+        });
+    }
+
+    /// Records that the call was requested before it runs, so an interruption leaves a trace.
+    fn journal_intent(
+        &self,
+        session: &mut AgentSession,
+        record: &AgentToolCallRecord,
+    ) -> Result<(), String> {
+        let mut intent = record.clone();
+        intent.status = "uncertain".into();
+        intent.output_preview = "Execution was requested. Its outcome is unknown until confirmed. Inspect the target before repeating this operation.".into();
+        session
+            .messages
+            .last_mut()
+            .ok_or("Missing assistant message")?
+            .tool_calls
+            .push(intent);
+        save_session_in(&self.dir, &mut (*session))
+    }
+
+    /// The tool output as the model sees it, bounded to the context window.
+    fn model_tool_message(&self, tc: &crate::inference::ToolCall, tool_output: &str) -> String {
+        let mut tool_message =
+            tool_result_for_model(tool_output, tool_result_limit(self.context_size));
+        if self.adaptive_tools
+            && tool_message != tool_output
+            && matches!(
+                tc.function.name.as_str(),
+                "read_file" | "list_files" | "grep_search"
+            )
+        {
+            tool_message.push_str("
+[Output shortened. Use grep_search to find a symbol or phrase, then read only the matching line range. For directory listings, scope the path.]");
+        }
+        tool_message
+    }
+
+    /// Updates verification, failed-check and evidence bookkeeping for the active task.
+    fn record_task_outcome(&mut self, record: &AgentToolCallRecord, tool_output: &str) {
         // A file mutation invalidates earlier command verification for the active task.
         if let Some(task_id) = &record.task_id {
             if let Ok(mut checks) = self.state.task_verification.lock() {
@@ -250,10 +272,7 @@ where
                 }
             }
         }
-        let work_tool = !matches!(
-            record.name.as_str(),
-            "set_execution_plan" | "update_todo_list" | tool_catalog::ENABLE_TOOL
-        );
+        let work_tool = is_work_tool(&record.name);
         if record.name == "set_execution_plan" {
             self.plan_blocker = self.plan_errors.observe(
                 &record.status,
@@ -272,15 +291,11 @@ where
                 }
             }
         }
+    }
 
-        if self.has_mmproj {
-            if let Some(ref shot) = record.screenshot_path {
-                if Path::new(shot).exists() {
-                    attach_shots.push(shot.clone());
-                }
-            }
-        }
-
+    /// Detects repeated identical results and resets the counters when real progress happened.
+    fn track_stagnation(&mut self, record: &AgentToolCallRecord, tool_output: &str) {
+        let work_tool = is_work_tool(&record.name);
         let check_recovered = if record.name == "run_cmd" {
             let key = (record.task_id.clone(), command_identity(&record.args_json));
             if record.successful_command() {
@@ -320,13 +335,10 @@ where
                 self.stagnant = true;
             }
         }
-        if let Some(last) = session.messages.last_mut() {
-            if *journaled {
-                *last.tool_calls.last_mut().ok_or("Missing tool intent")? = record.clone();
-            } else {
-                last.tool_calls.push(record.clone());
-            }
-        }
+    }
+
+    /// Persists the plan state so an interrupted turn can resume.
+    fn write_checkpoint(&self, session: &mut AgentSession, step: usize) {
         if let (Ok(plan), Ok(evidence), Ok(failures), Ok(verification), Ok(review_attempts)) = (
             self.state.execution_plan.lock(),
             self.state.task_evidence.lock(),
@@ -347,7 +359,7 @@ where
                     "commandVerification": &self.command_verification,
                     "reviewAttempts": &*review_attempts,
                     "telemetry": {
-                        "iterations": (*_step),
+                        "iterations": step,
                         "iterationLimit": self.state.budget.iterations,
                         "inferences": self.state.inference_count.load(Ordering::SeqCst),
                         "inferenceLimit": self.state.budget.total_inferences,
@@ -357,6 +369,55 @@ where
                 }));
             }
         }
-        Ok(())
     }
+}
+
+fn new_call_record(
+    tc: &crate::inference::ToolCall,
+    task_id: Option<String>,
+) -> AgentToolCallRecord {
+    AgentToolCallRecord {
+        id: tc.id.clone(),
+        name: tc.function.name.clone(),
+        args_json: tc.function.arguments.clone(),
+        status: "running".to_string(),
+        output_preview: String::new(),
+        duration_ms: 0,
+        exit_code: None,
+        task_id,
+        file_path: None,
+        previous_content: None,
+        undo_expected_state: None,
+        file_existed: false,
+        diff_preview: None,
+        added_lines: 0,
+        removed_lines: 0,
+        screenshot_path: None,
+        cursor_x: None,
+        cursor_y: None,
+        undone: false,
+    }
+}
+
+/// Whether the call changes state and so gets an intent entry in the session journal.
+fn is_journaled_tool(name: &str) -> bool {
+    !READONLY_TOOLS.contains(&name)
+        && !matches!(
+            name,
+            "ask_question"
+                | "ask_user"
+                | "search_knowledge"
+                | "knowledge_tree"
+                | "enable_tools"
+                | "set_execution_plan"
+                | "update_todo_list"
+        )
+}
+
+/// Planning and tool-discovery calls do not count as work toward the task.
+fn is_work_tool(name: &str) -> bool {
+    !matches!(
+        name,
+        "set_execution_plan" | "update_todo_list" | tool_catalog::ENABLE_TOOL
+    )
 }
