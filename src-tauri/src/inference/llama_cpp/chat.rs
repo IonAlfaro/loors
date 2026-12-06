@@ -110,7 +110,7 @@ impl LlamaCppManager {
     pub async fn chat_stream<F>(
         &self,
         port: u16,
-        request: ChatRequest,
+        mut request: ChatRequest,
         cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
         mut on_token: F,
     ) -> Result<ChatResponse, String>
@@ -132,49 +132,7 @@ impl LlamaCppManager {
                 runtime.api_key.clone(),
             )
         };
-        let mut last_speculative = None;
-        let mut mtp_sample = None;
-        let mut generation_sample = None;
-        let mut prefill_sample = None;
-        let serialized_messages: Vec<Value> = request
-            .messages
-            .iter()
-            .map(|m| m.to_openai_json())
-            .collect::<Result<_, _>>()?;
-
-        let mut body = json!({
-            "model": model_id,
-            "messages": serialized_messages,
-            "temperature": request.temperature,
-            "stream": true,
-            "stream_options": { "include_usage": true },
-        });
-
-        if let Some(top_p) = request.top_p {
-            body["top_p"] = json!(top_p);
-        }
-        if let Some(min_p) = request.min_p {
-            body["min_p"] = json!(min_p);
-        }
-        if let Some(rp) = request.repeat_penalty {
-            body["repeat_penalty"] = json!(rp);
-        }
-        if let Some(seed) = request.seed {
-            if seed >= 0 {
-                body["seed"] = json!(seed);
-            }
-        }
-        if let Some(max_t) = request.max_tokens {
-            if max_t > 0 {
-                body["max_tokens"] = json!(max_t);
-            }
-        }
-        apply_reasoning_options(&mut body, request.reasoning_effort.as_deref());
-
-        if !request.tools.is_empty() {
-            body["tools"] = Value::Array(request.tools);
-            body["tool_choice"] = json!("auto");
-        }
+        let mut body = local_chat_body(&model_id, &mut request)?;
 
         let shared_context = self.active.lock().await.as_ref().and_then(|runtime| {
             runtime
@@ -203,80 +161,13 @@ impl LlamaCppManager {
         };
 
         let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
-        let post = |body: &Value| {
-            let send_fut = authenticate_local(local_client()?.post(&url), api_key.as_deref())
-                .json(body)
-                .send();
-            Ok::<_, String>(send_fut)
-        };
-        let send_fut = post(&body)?;
-        let mut resp = if let Some(flag) = cancel {
-            tokio::select! {
-                r = send_fut => r.map_err(|e| format!("Could not connect to the embedded llama-server: {e}"))?,
-                _ = wait_until_cancelled(flag) => {
-                    return Err("__CANCELLED__".to_string());
-                }
-            }
-        } else {
-            send_fut
-                .await
-                .map_err(|e| format!("Could not connect to the embedded llama-server: {e}"))?
-        };
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let err_body = wait_or_cancel(
-                tokio::time::timeout(Duration::from_secs(5), bounded_http_error(resp)),
-                cancel,
-            )
-            .await?
-            .unwrap_or_else(|_| "Error response body timed out".to_owned());
-            if !rejects_reasoning_effort(status.as_u16(), &err_body, &body) {
-                return Err(format!("llama-server returned HTTP {status}: {err_body}"));
-            }
-            // The chat template has its own effort levels (Qwen4: low, high, xhigh). The thinking
-            // budget still bounds the reasoning, so repeat the request without the level.
-            if let Some(map) = body.as_object_mut() {
-                map.remove("reasoning_effort");
-            }
-            let retry = post(&body)?;
-            resp = if let Some(flag) = cancel {
-                tokio::select! {
-                    r = retry => r.map_err(|e| format!("Could not connect to the embedded llama-server: {e}"))?,
-                    _ = wait_until_cancelled(flag) => return Err("__CANCELLED__".to_string()),
-                }
-            } else {
-                retry
-                    .await
-                    .map_err(|e| format!("Could not connect to the embedded llama-server: {e}"))?
-            };
-            if !resp.status().is_success() {
-                let status = resp.status();
-                let err_body = wait_or_cancel(
-                    tokio::time::timeout(Duration::from_secs(5), bounded_http_error(resp)),
-                    cancel,
-                )
-                .await?
-                .unwrap_or_else(|_| "Error response body timed out".to_owned());
-                return Err(format!("llama-server returned HTTP {status}: {err_body}"));
-            }
-        }
+        let resp = post_chat_request(&url, api_key.as_deref(), &mut body, cancel).await?;
 
         let mut stream = resp.bytes_stream();
         let mut line_buf: Vec<u8> = Vec::new();
-        let mut full_content = String::new();
-        let mut tool_acc: BTreeMap<usize, ToolCallParts> = BTreeMap::new();
-        let mut finish_reason: Option<String> = None;
+        let mut state = LocalStreamState::default();
         let mut received_done = false;
-        let mut generated_bytes = 0usize;
         let mut watchdog = GenerationWatchdog::new(tokio::time::Instant::now());
-        let (
-            mut tokens_per_second,
-            mut prefill_ms,
-            mut generation_ms,
-            mut prompt_tokens,
-            mut completion_tokens,
-        ) = (None, None, None, None, None);
 
         'stream: loop {
             if let Some(flag) = cancel {
@@ -315,156 +206,20 @@ impl LlamaCppManager {
 
                 let parsed = serde_json::from_str::<Value>(data)
                     .map_err(|_| "Invalid JSON event in llama-server SSE stream")?;
-                if parsed.get("error").is_some_and(|error| !error.is_null()) {
-                    return Err("llama-server reported an error during generation".into());
-                }
-                if let Some(t) = parsed.get("timings") {
-                    last_speculative = speculative_sample(t).or(last_speculative);
-                    if let Some(sample) = mtp_timing_sample(t) {
-                        mtp_sample = Some(sample);
-                    }
-                    if let Some((tokens, ms)) = t
-                        .get("prompt_n")
-                        .and_then(Value::as_u64)
-                        .zip(valid_timing(t.get("prompt_ms")))
-                    {
-                        if tokens > 0 && ms > 0.0 {
-                            prefill_sample = Some((tokens, ms));
-                        }
-                    }
-                    if let Some((tokens, ms)) = t
-                        .get("predicted_n")
-                        .and_then(Value::as_u64)
-                        .zip(valid_timing(t.get("predicted_ms")))
-                    {
-                        if tokens > 0 && ms > 0.0 {
-                            generation_sample = Some((tokens, ms));
-                        }
-                    }
-                    tokens_per_second =
-                        valid_timing(t.get("predicted_per_second")).or(tokens_per_second);
-                    prefill_ms = valid_timing(t.get("prompt_ms")).or(prefill_ms);
-                    generation_ms = valid_timing(t.get("predicted_ms")).or(generation_ms);
-                }
-                if let Some(usage) = parsed.get("usage") {
-                    prompt_tokens = usage
-                        .get("prompt_tokens")
-                        .and_then(Value::as_u64)
-                        .or(prompt_tokens);
-                    completion_tokens = usage
-                        .get("completion_tokens")
-                        .and_then(Value::as_u64)
-                        .or(completion_tokens);
-                }
-                let Some(choice0) = parsed.get("choices").and_then(|c| c.get(0)) else {
-                    continue;
-                };
-                if let Some(fr) = choice0.get("finish_reason").and_then(|v| v.as_str()) {
-                    if !fr.is_empty() {
-                        if finish_reason.is_none() {
-                            watchdog.progress(tokio::time::Instant::now());
-                        }
-                        finish_reason = Some(fr.to_string());
-                    }
-                }
-                let Some(delta) = choice0.get("delta") else {
-                    continue;
-                };
-
-                if let Some(thinking) = delta
-                    .get("reasoning_content")
-                    .or_else(|| delta.get("reasoning"))
-                    .or_else(|| delta.get("thinking"))
-                    .and_then(|v| v.as_str())
-                {
-                    if !thinking.is_empty() {
-                        count_generated_bytes(&mut generated_bytes, thinking.len())?;
-                        watchdog.progress(tokio::time::Instant::now());
-                        on_token(true, thinking);
-                    }
-                }
-
-                if let Some(text) = delta.get("content").and_then(|v| v.as_str()) {
-                    if !text.is_empty() {
-                        count_generated_bytes(&mut generated_bytes, text.len())?;
-                        watchdog.progress(tokio::time::Instant::now());
-                        full_content.push_str(text);
-                        on_token(false, text);
-                    }
-                }
-
-                if let Some(tcs) = delta.get("tool_calls").filter(|v| !v.is_null()) {
-                    let tcs = tcs
-                        .as_array()
-                        .ok_or("Invalid llama-server tool_calls array")?;
-                    for tc in tcs {
-                        if tc
-                            .get("type")
-                            .filter(|v| !v.is_null())
-                            .is_some_and(|v| v.as_str() != Some("function"))
-                        {
-                            return Err("Unsupported llama-server tool call type".into());
-                        }
-                        let idx = tc
-                            .get("index")
-                            .and_then(Value::as_u64)
-                            .ok_or("Missing or invalid tool call index")?;
-                        if idx >= MAX_TOOL_CALLS as u64 {
-                            return Err("llama-server tool call index exceeds limit".into());
-                        }
-                        let idx = idx as usize;
-                        let entry = tool_acc.entry(idx).or_default();
-                        if let Some(id) = tc.get("id").filter(|v| !v.is_null()) {
-                            let id = id.as_str().ok_or("Invalid llama-server tool call ID")?;
-                            if !id.is_empty() {
-                                count_generated_bytes(&mut generated_bytes, id.len())?;
-                                if entry.id.as_deref().is_some_and(|previous| previous != id) {
-                                    return Err("Conflicting llama-server tool call IDs".into());
-                                }
-                                entry.id = Some(id.to_owned());
-                            }
-                        }
-                        if let Some(func) = tc.get("function").filter(|v| !v.is_null()) {
-                            if !func.is_object() {
-                                return Err("Invalid llama-server tool function".into());
-                            }
-                            if let Some(name) = func.get("name").filter(|v| !v.is_null()) {
-                                let name = name.as_str().ok_or("Invalid llama-server tool name")?;
-                                count_generated_bytes(&mut generated_bytes, name.len())?;
-                                if !name.is_empty() {
-                                    watchdog.progress(tokio::time::Instant::now());
-                                }
-                                if entry.name.is_empty() && !name.is_empty() {
-                                    on_token(
-                                        true,
-                                        &format!("\n[Preparing tool call: {name}...]\n"),
-                                    );
-                                }
-                                entry.name.push_str(name);
-                            }
-                            if let Some(args) = func.get("arguments").filter(|v| !v.is_null()) {
-                                let args = args
-                                    .as_str()
-                                    .ok_or("Invalid llama-server tool argument fragment")?;
-                                count_generated_bytes(&mut generated_bytes, args.len())?;
-                                if !args.is_empty() {
-                                    watchdog.progress(tokio::time::Instant::now());
-                                }
-                                entry.arguments.push_str(args);
-                            }
-                        }
-                    }
-                }
+                state.apply_event(&parsed, &mut watchdog, &mut on_token)?;
             }
         }
 
         // A clean EOF without a completion marker is not a successful
         // generation. Do not return partial tool calls to the executor.
-        if !received_done && (finish_reason.is_none() || !line_buf.is_empty()) {
+        if !received_done && (state.finish_reason.is_none() || !line_buf.is_empty()) {
             return Err("llama-server stream ended before completion".into());
         }
-        let tool_calls =
-            finalize_tool_calls(tool_acc, finish_reason.as_deref(), body.get("tools"))?;
+        let tool_calls = finalize_tool_calls(
+            std::mem::take(&mut state.tool_acc),
+            state.finish_reason.as_deref(),
+            body.get("tools"),
+        )?;
         crate::inference::validate_response_tools(
             &tool_calls,
             body.get("tools")
@@ -473,49 +228,357 @@ impl LlamaCppManager {
                 .unwrap_or(&[]),
         )?;
 
-        if let Some(identity) = runtime_identity {
-            if let Some(runtime) = self
-                .active
-                .lock()
-                .await
-                .as_mut()
-                .filter(|runtime| Arc::ptr_eq(&runtime.identity, &identity))
-            {
-                if let Some(sample) = last_speculative.as_ref() {
-                    runtime.memory_history.speculative_totals.observe(sample);
-                }
-                if let Some((tokens, ms)) = generation_sample {
-                    runtime.memory_history.generation_totals.observe(tokens, ms);
-                }
-                if let Some((tokens, ms)) = prefill_sample {
-                    runtime.memory_history.prefill_totals.observe(tokens, ms);
-                }
-                if runtime.mtp_enabled {
-                    if let Some((tokens, ms, sample)) = mtp_sample {
-                        runtime
-                            .memory_history
-                            .mtp_observations
-                            .observe(tokens, ms, &sample);
-                    }
-                }
-                runtime.memory_history.last_speculative = last_speculative;
-            }
-        }
-        let recorded_prompt = prompt_tokens
-            .or_else(|| prefill_sample.map(|(tokens, _)| tokens))
+        self.record_runtime_samples(runtime_identity, &mut state)
+            .await;
+        let recorded_prompt = state
+            .prompt_tokens
+            .or_else(|| state.prefill_sample.map(|(tokens, _)| tokens))
             .unwrap_or(0);
-        let recorded_completion = completion_tokens
-            .or_else(|| generation_sample.map(|(tokens, _)| tokens))
-            .unwrap_or_else(|| (generated_bytes as u64).div_ceil(4));
+        let recorded_completion = state
+            .completion_tokens
+            .or_else(|| state.generation_sample.map(|(tokens, _)| tokens))
+            .unwrap_or_else(|| (state.generated_bytes as u64).div_ceil(4));
         crate::inference::record_inference_usage("local", recorded_prompt, recorded_completion);
         Ok(ChatResponse {
-            tokens_per_second,
-            prefill_ms,
-            generation_ms,
-            prompt_tokens,
-            content: full_content,
+            tokens_per_second: state.tokens_per_second,
+            prefill_ms: state.prefill_ms,
+            generation_ms: state.generation_ms,
+            prompt_tokens: state.prompt_tokens,
+            content: state.full_content,
             tool_calls,
-            finish_reason,
+            finish_reason: state.finish_reason,
         })
+    }
+
+    /// Feeds the measured speculation, generation and prefill speeds back into the running
+    /// model's memory history, if that model is still the one that answered.
+    async fn record_runtime_samples(
+        &self,
+        runtime_identity: Option<Arc<()>>,
+        state: &mut LocalStreamState,
+    ) {
+        let Some(identity) = runtime_identity else {
+            return;
+        };
+        let mut active = self.active.lock().await;
+        let Some(runtime) = active
+            .as_mut()
+            .filter(|runtime| Arc::ptr_eq(&runtime.identity, &identity))
+        else {
+            return;
+        };
+        if let Some(sample) = state.last_speculative.as_ref() {
+            runtime.memory_history.speculative_totals.observe(sample);
+        }
+        if let Some((tokens, ms)) = state.generation_sample {
+            runtime.memory_history.generation_totals.observe(tokens, ms);
+        }
+        if let Some((tokens, ms)) = state.prefill_sample {
+            runtime.memory_history.prefill_totals.observe(tokens, ms);
+        }
+        if runtime.mtp_enabled {
+            if let Some((tokens, ms, sample)) = state.mtp_sample.take() {
+                runtime
+                    .memory_history
+                    .mtp_observations
+                    .observe(tokens, ms, &sample);
+            }
+        }
+        runtime.memory_history.last_speculative = state.last_speculative.take();
+    }
+}
+
+/// The request body for llama-server's OpenAI-compatible endpoint.
+fn local_chat_body(model_id: &str, request: &mut ChatRequest) -> Result<Value, String> {
+    let serialized_messages: Vec<Value> = request
+        .messages
+        .iter()
+        .map(|m| m.to_openai_json())
+        .collect::<Result<_, _>>()?;
+
+    let mut body = json!({
+        "model": model_id,
+        "messages": serialized_messages,
+        "temperature": request.temperature,
+        "stream": true,
+        "stream_options": { "include_usage": true },
+    });
+
+    if let Some(top_p) = request.top_p {
+        body["top_p"] = json!(top_p);
+    }
+    if let Some(min_p) = request.min_p {
+        body["min_p"] = json!(min_p);
+    }
+    if let Some(rp) = request.repeat_penalty {
+        body["repeat_penalty"] = json!(rp);
+    }
+    if let Some(seed) = request.seed {
+        if seed >= 0 {
+            body["seed"] = json!(seed);
+        }
+    }
+    if let Some(max_t) = request.max_tokens {
+        if max_t > 0 {
+            body["max_tokens"] = json!(max_t);
+        }
+    }
+    apply_reasoning_options(&mut body, request.reasoning_effort.as_deref());
+
+    if !request.tools.is_empty() {
+        body["tools"] = Value::Array(std::mem::take(&mut request.tools));
+        body["tool_choice"] = json!("auto");
+    }
+    Ok(body)
+}
+
+async fn send_cancellable(
+    send_fut: impl std::future::Future<Output = reqwest::Result<reqwest::Response>>,
+    cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<reqwest::Response, String> {
+    const CONNECT_ERROR: &str = "Could not connect to the embedded llama-server";
+    if let Some(flag) = cancel {
+        tokio::select! {
+            r = send_fut => r.map_err(|e| format!("{CONNECT_ERROR}: {e}")),
+            _ = wait_until_cancelled(flag) => Err("__CANCELLED__".to_string()),
+        }
+    } else {
+        send_fut.await.map_err(|e| format!("{CONNECT_ERROR}: {e}"))
+    }
+}
+
+async fn read_error_body(
+    resp: reqwest::Response,
+    cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<String, String> {
+    Ok(wait_or_cancel(
+        tokio::time::timeout(Duration::from_secs(5), bounded_http_error(resp)),
+        cancel,
+    )
+    .await?
+    .unwrap_or_else(|_| "Error response body timed out".to_owned()))
+}
+
+/// Posts the chat request. A server whose chat template rejects the reasoning-effort level
+/// gets the request once more without it.
+async fn post_chat_request(
+    url: &str,
+    api_key: Option<&str>,
+    body: &mut Value,
+    cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<reqwest::Response, String> {
+    let post = |body: &Value| {
+        let send_fut = authenticate_local(local_client()?.post(url), api_key)
+            .json(body)
+            .send();
+        Ok::<_, String>(send_fut)
+    };
+    let resp = send_cancellable(post(body)?, cancel).await?;
+    if resp.status().is_success() {
+        return Ok(resp);
+    }
+    let status = resp.status();
+    let err_body = read_error_body(resp, cancel).await?;
+    if !rejects_reasoning_effort(status.as_u16(), &err_body, body) {
+        return Err(format!("llama-server returned HTTP {status}: {err_body}"));
+    }
+    // The chat template has its own effort levels (Qwen4: low, high, xhigh). The thinking
+    // budget still bounds the reasoning, so repeat the request without the level.
+    if let Some(map) = body.as_object_mut() {
+        map.remove("reasoning_effort");
+    }
+    let resp = send_cancellable(post(body)?, cancel).await?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let err_body = read_error_body(resp, cancel).await?;
+        return Err(format!("llama-server returned HTTP {status}: {err_body}"));
+    }
+    Ok(resp)
+}
+
+/// What a local generation has produced so far, and how fast.
+#[derive(Default)]
+struct LocalStreamState {
+    last_speculative: Option<SpeculativeSample>,
+    mtp_sample: Option<(u64, f64, SpeculativeSample)>,
+    generation_sample: Option<(u64, f64)>,
+    prefill_sample: Option<(u64, f64)>,
+    full_content: String,
+    tool_acc: BTreeMap<usize, ToolCallParts>,
+    finish_reason: Option<String>,
+    generated_bytes: usize,
+    tokens_per_second: Option<f64>,
+    prefill_ms: Option<f64>,
+    generation_ms: Option<f64>,
+    prompt_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
+}
+
+impl LocalStreamState {
+    /// Applies one parsed `data:` event of llama-server's stream.
+    fn apply_event<F>(
+        &mut self,
+        parsed: &Value,
+        watchdog: &mut GenerationWatchdog,
+        on_token: &mut F,
+    ) -> Result<(), String>
+    where
+        F: FnMut(bool, &str),
+    {
+        if parsed.get("error").is_some_and(|error| !error.is_null()) {
+            return Err("llama-server reported an error during generation".into());
+        }
+        if let Some(t) = parsed.get("timings") {
+            self.apply_timings(t);
+        }
+        if let Some(usage) = parsed.get("usage") {
+            self.prompt_tokens = usage
+                .get("prompt_tokens")
+                .and_then(Value::as_u64)
+                .or(self.prompt_tokens);
+            self.completion_tokens = usage
+                .get("completion_tokens")
+                .and_then(Value::as_u64)
+                .or(self.completion_tokens);
+        }
+        let Some(choice0) = parsed.get("choices").and_then(|c| c.get(0)) else {
+            return Ok(());
+        };
+        if let Some(fr) = choice0.get("finish_reason").and_then(|v| v.as_str()) {
+            if !fr.is_empty() {
+                if self.finish_reason.is_none() {
+                    watchdog.progress(tokio::time::Instant::now());
+                }
+                self.finish_reason = Some(fr.to_string());
+            }
+        }
+        let Some(delta) = choice0.get("delta") else {
+            return Ok(());
+        };
+
+        if let Some(thinking) = delta
+            .get("reasoning_content")
+            .or_else(|| delta.get("reasoning"))
+            .or_else(|| delta.get("thinking"))
+            .and_then(|v| v.as_str())
+        {
+            if !thinking.is_empty() {
+                count_generated_bytes(&mut self.generated_bytes, thinking.len())?;
+                watchdog.progress(tokio::time::Instant::now());
+                on_token(true, thinking);
+            }
+        }
+
+        if let Some(text) = delta.get("content").and_then(|v| v.as_str()) {
+            if !text.is_empty() {
+                count_generated_bytes(&mut self.generated_bytes, text.len())?;
+                watchdog.progress(tokio::time::Instant::now());
+                self.full_content.push_str(text);
+                on_token(false, text);
+            }
+        }
+
+        if let Some(tcs) = delta.get("tool_calls").filter(|v| !v.is_null()) {
+            let tcs = tcs
+                .as_array()
+                .ok_or("Invalid llama-server tool_calls array")?;
+            for tc in tcs {
+                self.apply_tool_call(tc, watchdog, on_token)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_timings(&mut self, t: &Value) {
+        self.last_speculative = speculative_sample(t).or(self.last_speculative.take());
+        if let Some(sample) = mtp_timing_sample(t) {
+            self.mtp_sample = Some(sample);
+        }
+        if let Some((tokens, ms)) = t
+            .get("prompt_n")
+            .and_then(Value::as_u64)
+            .zip(valid_timing(t.get("prompt_ms")))
+        {
+            if tokens > 0 && ms > 0.0 {
+                self.prefill_sample = Some((tokens, ms));
+            }
+        }
+        if let Some((tokens, ms)) = t
+            .get("predicted_n")
+            .and_then(Value::as_u64)
+            .zip(valid_timing(t.get("predicted_ms")))
+        {
+            if tokens > 0 && ms > 0.0 {
+                self.generation_sample = Some((tokens, ms));
+            }
+        }
+        self.tokens_per_second =
+            valid_timing(t.get("predicted_per_second")).or(self.tokens_per_second);
+        self.prefill_ms = valid_timing(t.get("prompt_ms")).or(self.prefill_ms);
+        self.generation_ms = valid_timing(t.get("predicted_ms")).or(self.generation_ms);
+    }
+
+    fn apply_tool_call<F>(
+        &mut self,
+        tc: &Value,
+        watchdog: &mut GenerationWatchdog,
+        on_token: &mut F,
+    ) -> Result<(), String>
+    where
+        F: FnMut(bool, &str),
+    {
+        if tc
+            .get("type")
+            .filter(|v| !v.is_null())
+            .is_some_and(|v| v.as_str() != Some("function"))
+        {
+            return Err("Unsupported llama-server tool call type".into());
+        }
+        let idx = tc
+            .get("index")
+            .and_then(Value::as_u64)
+            .ok_or("Missing or invalid tool call index")?;
+        if idx >= MAX_TOOL_CALLS as u64 {
+            return Err("llama-server tool call index exceeds limit".into());
+        }
+        let idx = idx as usize;
+        let entry = self.tool_acc.entry(idx).or_default();
+        if let Some(id) = tc.get("id").filter(|v| !v.is_null()) {
+            let id = id.as_str().ok_or("Invalid llama-server tool call ID")?;
+            if !id.is_empty() {
+                count_generated_bytes(&mut self.generated_bytes, id.len())?;
+                if entry.id.as_deref().is_some_and(|previous| previous != id) {
+                    return Err("Conflicting llama-server tool call IDs".into());
+                }
+                entry.id = Some(id.to_owned());
+            }
+        }
+        if let Some(func) = tc.get("function").filter(|v| !v.is_null()) {
+            if !func.is_object() {
+                return Err("Invalid llama-server tool function".into());
+            }
+            if let Some(name) = func.get("name").filter(|v| !v.is_null()) {
+                let name = name.as_str().ok_or("Invalid llama-server tool name")?;
+                count_generated_bytes(&mut self.generated_bytes, name.len())?;
+                if !name.is_empty() {
+                    watchdog.progress(tokio::time::Instant::now());
+                }
+                if entry.name.is_empty() && !name.is_empty() {
+                    on_token(true, &format!("\n[Preparing tool call: {name}...]\n"));
+                }
+                entry.name.push_str(name);
+            }
+            if let Some(args) = func.get("arguments").filter(|v| !v.is_null()) {
+                let args = args
+                    .as_str()
+                    .ok_or("Invalid llama-server tool argument fragment")?;
+                count_generated_bytes(&mut self.generated_bytes, args.len())?;
+                if !args.is_empty() {
+                    watchdog.progress(tokio::time::Instant::now());
+                }
+                entry.arguments.push_str(args);
+            }
+        }
+        Ok(())
     }
 }
