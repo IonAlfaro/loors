@@ -1,5 +1,15 @@
 use super::*;
 
+/// What the expert-offload recovery needs from the load that just failed.
+struct ExpertRecovery<'a> {
+    config: &'a ModelLoadConfig,
+    retry_config: &'a ModelLoadConfig,
+    slots: Option<u32>,
+    cancel: Option<&'a Arc<AtomicBool>>,
+    suggested_experts: Option<u64>,
+    preventive_moe: Option<MoeOffload>,
+}
+
 impl LlamaCppManager {
     // The caller must hold admission and the exclusive lease. Both explicit
     // reloads and agent-driven switches use this transaction. Never return the
@@ -130,23 +140,19 @@ impl LlamaCppManager {
                 Some(10),
                 "Preventive expert placement failed. Retrying with normal GPU placement.",
             );
-            match self
-                .load_runtime(
+            if let Some(port) = self
+                .retry_load(
                     config.clone(),
                     slots,
                     cancel,
                     LoadAttempt::new(true, MoeOffload::None),
                     &mut outcome,
+                    &mut error,
+                    "Normal placement retry failed",
                 )
-                .await
+                .await?
             {
-                Ok(port) => return Ok(port),
-                Err(retry_error) => {
-                    if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
-                        return Err("__CANCELLED__".into());
-                    }
-                    error = format!("{error}\nNormal placement retry failed: {retry_error}");
-                }
+                return Ok(port);
             }
         }
         if outcome.mtp_attempted {
@@ -157,23 +163,19 @@ impl LlamaCppManager {
                 Some(10),
                 "MTP startup failed. Retrying without speculative decoding.",
             );
-            match self
-                .load_runtime(
+            if let Some(port) = self
+                .retry_load(
                     config.clone(),
                     slots,
                     cancel,
                     LoadAttempt::new(false, MoeOffload::None),
                     &mut outcome,
+                    &mut error,
+                    "Non-MTP retry failed",
                 )
-                .await
+                .await?
             {
-                Ok(port) => return Ok(port),
-                Err(retry_error) => {
-                    if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
-                        return Err("__CANCELLED__".into());
-                    }
-                    error = format!("{error}\nNon-MTP retry failed: {retry_error}");
-                }
+                return Ok(port);
             }
         }
         let mut moe_retry_config = config.clone();
@@ -189,165 +191,211 @@ impl LlamaCppManager {
                     retry.ubatch_size, config.ubatch_size
                 ),
             );
-            match self
-                .load_runtime(
+            if let Some(port) = self
+                .retry_load(
                     retry,
                     slots,
                     cancel,
                     LoadAttempt::new(false, MoeOffload::None),
                     &mut outcome,
+                    &mut error,
+                    "Reduced-microbatch retry failed",
                 )
-                .await
+                .await?
             {
-                Ok(port) => {
-                    if let Some(runtime) = self.active.lock().await.as_mut() {
-                        runtime.retry_original = Some(config);
-                    }
-                    return Ok(port);
+                if let Some(runtime) = self.active.lock().await.as_mut() {
+                    runtime.retry_original = Some(config);
                 }
-                Err(retry_error) => {
-                    if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
-                        return Err("__CANCELLED__".into());
-                    }
-                    error = format!("{error}\nReduced-microbatch retry failed: {retry_error}");
-                }
+                return Ok(port);
             }
         }
         // Bound recovery to one partial and one full expert offload attempt.
         if outcome.gpu_oom && config.gpu_layers == crate::inference::GPU_LAYERS_AUTO {
-            // Keep the model stable across budget calculation and all recovery attempts.
-            match crate::models::lock_model_use(Path::new(&config.model_path), false) {
-                Ok(_recovery_model_lock) => {
-                    let metadata_path = std::path::PathBuf::from(&config.model_path);
-                    let eligible = wait_or_cancel(
-                        async move {
-                            tokio::task::spawn_blocking(move || {
-                                crate::inference::gguf_metadata::expert_shard_paths(&metadata_path)
-                                    .and_then(|paths| {
-                                        crate::inference::gguf_metadata::read_metadata(
-                                            paths.first()?,
-                                        )
-                                    })
-                                    .and_then(|m| m.expert_count.zip(m.expert_used_count))
-                                    .is_some_and(|(total, used)| used > 0 && used <= total)
-                            })
-                            .await
-                            .unwrap_or(false)
+            let request = ExpertRecovery {
+                config: &config,
+                retry_config: &moe_retry_config,
+                slots,
+                cancel,
+                suggested_experts,
+                preventive_moe,
+            };
+            if let Some(port) = self.recover_with_cpu_experts(request, &mut error).await? {
+                return Ok(port);
+            }
+        }
+        Err(error)
+    }
+
+    /// One recovery attempt: `Ok(Some(port))` when it loads, `Ok(None)` after noting why it
+    /// failed in `error`, `Err` when the load was cancelled.
+    #[allow(clippy::too_many_arguments)]
+    async fn retry_load(
+        &self,
+        config: ModelLoadConfig,
+        slots: Option<u32>,
+        cancel: Option<&Arc<AtomicBool>>,
+        attempt: LoadAttempt<'_>,
+        outcome: &mut LoadOutcome,
+        error: &mut String,
+        failure: &str,
+    ) -> Result<Option<u16>, String> {
+        match self
+            .load_runtime(config, slots, cancel, attempt, outcome)
+            .await
+        {
+            Ok(port) => Ok(Some(port)),
+            Err(retry_error) => {
+                if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
+                    return Err("__CANCELLED__".into());
+                }
+                *error = format!(
+                    "{error}
+{failure}: {retry_error}"
+                );
+                Ok(None)
+            }
+        }
+    }
+
+    /// Retries the load with the routed experts moved to CPU, as far as the host's memory allows.
+    async fn recover_with_cpu_experts(
+        &self,
+        request: ExpertRecovery<'_>,
+        error: &mut String,
+    ) -> Result<Option<u16>, String> {
+        let ExpertRecovery {
+            config,
+            retry_config: moe_retry_config,
+            slots,
+            cancel,
+            suggested_experts,
+            preventive_moe,
+        } = request;
+        // Keep the model stable across budget calculation and all recovery attempts.
+        match crate::models::lock_model_use(Path::new(&config.model_path), false) {
+            Ok(_recovery_model_lock) => {
+                let metadata_path = std::path::PathBuf::from(&config.model_path);
+                let eligible = wait_or_cancel(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            crate::inference::gguf_metadata::expert_shard_paths(&metadata_path)
+                                .and_then(|paths| {
+                                    crate::inference::gguf_metadata::read_metadata(paths.first()?)
+                                })
+                                .and_then(|m| m.expert_count.zip(m.expert_used_count))
+                                .is_some_and(|(total, used)| used > 0 && used <= total)
+                        })
+                        .await
+                        .unwrap_or(false)
+                    },
+                    cancel,
+                )
+                .await?;
+                if eligible {
+                    let hardware = wait_or_cancel(
+                        async {
+                            tokio::task::spawn_blocking(crate::hardware::detect_hardware_profile)
+                                .await
+                                .ok()
                         },
                         cancel,
                     )
                     .await?;
-                    if eligible {
-                        let hardware = wait_or_cancel(
-                            async {
-                                tokio::task::spawn_blocking(
-                                    crate::hardware::detect_hardware_profile,
-                                )
-                                .await
-                                .ok()
-                            },
-                            cancel,
-                        )
-                        .await?;
-                        // Shared-memory systems cannot gain physical capacity merely by
-                        // moving weights to CPU. Prefer a smaller placement change.
-                        let shared = hardware
-                            .as_ref()
-                            .is_none_or(|h| h.shared_memory_likely || h.gpus.len() != 1);
-                        let available_ram = hardware.as_ref().and_then(|h| h.available_ram_mb);
-                        let path = std::path::PathBuf::from(&config.model_path);
-                        let expert_storage = wait_or_cancel(
-                            async move {
-                                tokio::task::spawn_blocking(move || {
-                                    crate::inference::gguf_metadata::aggregate_expert_storage(&path)
-                                })
-                                .await
-                                .ok()
-                                .flatten()
-                            },
-                            cancel,
-                        )
-                        .await?;
-                        let budgeted = available_ram.and_then(|ram| {
-                            crate::inference::gguf_metadata::routed_layers_within_host_budget(
-                                expert_storage.as_ref()?,
-                                ram,
-                                shared,
-                            )
-                        });
-                        let caps =
-                            wait_or_cancel(runtime_capabilities(&config.binary_path), cancel)
-                                .await?;
-                        let total_layers = expert_storage
-                            .as_ref()
-                            .and_then(|layers| u64::try_from(layers.len()).ok());
-                        let modes = compatible_moe_recovery_modes(
-                            &caps,
+                    // Shared-memory systems cannot gain physical capacity merely by
+                    // moving weights to CPU. Prefer a smaller placement change.
+                    let shared = hardware
+                        .as_ref()
+                        .is_none_or(|h| h.shared_memory_likely || h.gpus.len() != 1);
+                    let available_ram = hardware.as_ref().and_then(|h| h.available_ram_mb);
+                    let path = std::path::PathBuf::from(&config.model_path);
+                    let expert_storage = wait_or_cancel(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                crate::inference::gguf_metadata::aggregate_expert_storage(&path)
+                            })
+                            .await
+                            .ok()
+                            .flatten()
+                        },
+                        cancel,
+                    )
+                    .await?;
+                    let budgeted = available_ram.and_then(|ram| {
+                        crate::inference::gguf_metadata::routed_layers_within_host_budget(
+                            expert_storage.as_ref()?,
+                            ram,
                             shared,
-                            available_ram,
-                            budgeted,
-                            total_layers,
-                            suggested_experts,
+                        )
+                    });
+                    let caps =
+                        wait_or_cancel(runtime_capabilities(&config.binary_path), cancel).await?;
+                    let total_layers = expert_storage
+                        .as_ref()
+                        .and_then(|layers| u64::try_from(layers.len()).ok());
+                    let modes = compatible_moe_recovery_modes(
+                        &caps,
+                        shared,
+                        available_ram,
+                        budgeted,
+                        total_layers,
+                        suggested_experts,
+                    );
+                    if !modes.is_empty() {
+                        emit_load_progress(
+                            "starting",
+                            &short_model_name(&config.model_path),
+                            Some(10),
+                            "GPU memory exhausted. Retrying with CPU expert offload.",
                         );
-                        if !modes.is_empty() {
-                            emit_load_progress(
-                                "starting",
-                                &short_model_name(&config.model_path),
-                                Some(10),
-                                "GPU memory exhausted. Retrying with CPU expert offload.",
-                            );
+                    }
+                    for mode in modes {
+                        if config == moe_retry_config && preventive_moe == Some(mode) {
+                            continue;
                         }
-                        for mode in modes {
-                            if config == moe_retry_config && preventive_moe == Some(mode) {
-                                continue;
-                            }
-                            check_load_cancel(cancel)?;
-                            let mut recovery_outcome = LoadOutcome::default();
-                            match self
-                                .load_runtime(
-                                    moe_retry_config.clone(),
-                                    slots,
-                                    cancel,
-                                    LoadAttempt {
-                                        recovery_storage: Some(&expert_storage),
-                                        ..LoadAttempt::new(false, mode)
-                                    },
-                                    &mut recovery_outcome,
-                                )
-                                .await
-                            {
-                                Ok(port) => {
-                                    if let Some(runtime) = self.active.lock().await.as_mut() {
-                                        runtime.retry_original = Some(config.clone());
-                                    }
-                                    return Ok(port);
+                        check_load_cancel(cancel)?;
+                        let mut recovery_outcome = LoadOutcome::default();
+                        match self
+                            .load_runtime(
+                                moe_retry_config.clone(),
+                                slots,
+                                cancel,
+                                LoadAttempt {
+                                    recovery_storage: Some(&expert_storage),
+                                    ..LoadAttempt::new(false, mode)
+                                },
+                                &mut recovery_outcome,
+                            )
+                            .await
+                        {
+                            Ok(port) => {
+                                if let Some(runtime) = self.active.lock().await.as_mut() {
+                                    runtime.retry_original = Some(config.clone());
                                 }
-                                Err(retry_error) => {
-                                    if retry_error == "__CANCELLED__"
-                                        || check_load_cancel(cancel).is_err()
-                                    {
-                                        return Err("__CANCELLED__".into());
-                                    }
-                                    error =
-                                        format!("{error}\nCPU expert offload retry: {retry_error}");
-                                    // Only escalate placement after another GPU OOM, or when
-                                    // the current mode is unsupported (full-only runtimes).
-                                    if !recovery_outcome.gpu_oom
-                                        && !recovery_outcome.moe_unsupported
-                                    {
-                                        break;
-                                    }
+                                return Ok(Some(port));
+                            }
+                            Err(retry_error) => {
+                                if retry_error == "__CANCELLED__"
+                                    || check_load_cancel(cancel).is_err()
+                                {
+                                    return Err("__CANCELLED__".into());
+                                }
+                                *error =
+                                    format!("{error}\nCPU expert offload retry: {retry_error}");
+                                // Only escalate placement after another GPU OOM, or when
+                                // the current mode is unsupported (full-only runtimes).
+                                if !recovery_outcome.gpu_oom && !recovery_outcome.moe_unsupported {
+                                    break;
                                 }
                             }
                         }
                     }
                 }
-                Err(lock_error) => {
-                    error = format!("{error}\nCPU expert offload preflight: {lock_error}");
-                }
+            }
+            Err(lock_error) => {
+                *error = format!("{error}\nCPU expert offload preflight: {lock_error}");
             }
         }
-        Err(error)
+        Ok(None)
     }
 
     pub(super) async fn load_runtime(
