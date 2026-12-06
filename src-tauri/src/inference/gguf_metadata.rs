@@ -535,28 +535,18 @@ pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
     read_metadata_inner(path, false, None)
 }
 
-fn read_metadata_inner(
-    path: &Path,
-    analyze_experts: bool,
-    base: Option<&GgufMetadata>,
-) -> Option<GgufMetadata> {
-    let file = File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    let mut header = Header {
-        reader: BufReader::new(file),
-        remaining: len.min(MAX_HEADER),
-    };
-    if &header.read::<4>()? != b"GGUF" {
-        return None;
-    }
-    if !matches!(header.u32()?, 2 | 3) {
-        return None;
-    }
-    let tensor_count = header.u64()?;
-    let fields = header.u64()?;
-    if fields > MAX_FIELDS {
-        return None;
-    }
+/// The header fields the loader keeps, with the bookkeeping needed to validate them.
+struct ParsedFields {
+    architecture: Option<String>,
+    alignment: Option<u64>,
+    values: HashMap<String, u64>,
+    seen: std::collections::HashSet<String>,
+    recurrent_layouts: HashMap<String, (u64, u64)>,
+}
+
+/// Walks the key/value section, keeping the fields that size memory use and skipping the rest.
+/// Any duplicate or malformed field of interest rejects the whole file.
+fn read_header_fields(header: &mut Header, fields: u64) -> Option<ParsedFields> {
     let mut architecture = None;
     // GGUF data alignment belongs to each individual file. An omitted
     // general.alignment key means the format's default, not the first shard's value.
@@ -675,6 +665,44 @@ fn read_metadata_inner(
             header.skip_value(ty)?;
         }
     }
+    Some(ParsedFields {
+        architecture,
+        alignment,
+        values,
+        seen,
+        recurrent_layouts,
+    })
+}
+
+fn read_metadata_inner(
+    path: &Path,
+    analyze_experts: bool,
+    base: Option<&GgufMetadata>,
+) -> Option<GgufMetadata> {
+    let file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut header = Header {
+        reader: BufReader::new(file),
+        remaining: len.min(MAX_HEADER),
+    };
+    if &header.read::<4>()? != b"GGUF" {
+        return None;
+    }
+    if !matches!(header.u32()?, 2 | 3) {
+        return None;
+    }
+    let tensor_count = header.u64()?;
+    let fields = header.u64()?;
+    if fields > MAX_FIELDS {
+        return None;
+    }
+    let ParsedFields {
+        architecture,
+        alignment,
+        mut values,
+        seen,
+        recurrent_layouts,
+    } = read_header_fields(&mut header, fields)?;
     let architecture = architecture.or_else(|| base.map(|m| m.architecture.clone()))?;
     if let Some(base) = base {
         if architecture != base.architecture {
