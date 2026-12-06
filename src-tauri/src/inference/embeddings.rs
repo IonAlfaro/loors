@@ -93,13 +93,13 @@ async fn embed_texts_local_gguf(
 ) -> Result<Vec<Vec<f32>>, String> {
     if !binary_path.is_file() {
         return Err(format!(
-            "Runtime llama-server no encontrado en '{}'.",
+            "llama-server runtime not found at '{}'.",
             binary_path.display()
         ));
     }
     if !model_path.is_file() {
         return Err(format!(
-            "Modelo GGUF de embeddings no encontrado en '{}'.",
+            "GGUF embeddings model not found at '{}'.",
             model_path.display()
         ));
     }

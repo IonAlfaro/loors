@@ -46,6 +46,9 @@ pub const KINDS: &[&str] = &[
     "create_word",
     "create_pdf",
     "memory_file",
+    "verifier",
+    "kernel",
+    "knowledge_ingest",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,7 +252,23 @@ fn apply(node: &GraphNode, ctx: &mut ExecutionContext, fixture: &Value) -> Strin
                     .unwrap_or(0) as i32,
             );
         }
-        "custom" | "verifier" | "knowledge_ingest" => ctx.last_custom_output = output,
+        "verifier" => {
+            // The same shape the real node leaves, so a Select after it sees a verdict.
+            ctx.last_verdict = json!({
+                "verdict": port,
+                "score": fixture.get("score").and_then(Value::as_f64),
+                "diagnostics": [],
+                "violations": [],
+                "runs": 0
+            })
+            .to_string();
+            ctx.last_custom_output = if output.is_empty() {
+                ctx.last_verdict.clone()
+            } else {
+                output
+            };
+        }
+        "custom" | "knowledge_ingest" => ctx.last_custom_output = output,
         "http_request" => {
             ctx.last_http_response = output;
             ctx.last_http_status =
@@ -362,6 +381,27 @@ mod tests {
                 config: serde_json::from_value(config).unwrap(),
             },
         }
+    }
+
+    #[tokio::test]
+    async fn research_nodes_that_run_commands_or_fetch_pages_are_never_run_for_real() {
+        let policy = EffectPolicy::new(Mode::DryRun, &Map::new());
+        policy
+            .scope(async {
+                let mut ctx = ExecutionContext::default();
+                for (kind, port) in [
+                    ("verifier", "pass"),
+                    ("kernel", "ok"),
+                    ("knowledge_ingest", "ok"),
+                ] {
+                    let n = node(kind, kind, json!({"command": "echo real"}));
+                    assert!(
+                        matches!(before(&n, &mut ctx), Some(Intercept::Port(p)) if p == port),
+                        "{kind} must be answered by the policy"
+                    );
+                }
+            })
+            .await;
     }
 
     #[tokio::test]

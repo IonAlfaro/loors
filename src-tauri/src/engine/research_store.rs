@@ -143,6 +143,11 @@ impl Store {
         Self { dir }
     }
 
+    /// The folder of this notebook (its event log and the copies of protected files).
+    pub fn dir(&self) -> &std::path::Path {
+        &self.dir
+    }
+
     fn log_path(&self) -> PathBuf {
         self.dir.join(LOG_FILE)
     }
@@ -279,11 +284,25 @@ impl Store {
     }
 
     /// The values of every score so far, oldest first.
+    /// The best score of each round, oldest first. Parallel attempts of one cycle record their
+    /// own scores with the same `iteration`; only the best of them says how far the cycle got.
+    /// A score without an `iteration` (older logs) is a round of its own.
     pub fn scores(&self) -> Vec<f64> {
-        self.state()
-            .of_kind(Kind::Score)
-            .filter_map(|e| e.data.get("value").and_then(Value::as_f64))
-            .collect()
+        let state = self.state();
+        let mut rounds: Vec<(Option<u64>, f64)> = Vec::new();
+        for entry in state.of_kind(Kind::Score) {
+            let Some(value) = entry.data.get("value").and_then(Value::as_f64) else {
+                continue;
+            };
+            let iteration = entry.data.get("iteration").and_then(Value::as_u64);
+            match rounds.last_mut() {
+                Some((last, best)) if iteration.is_some() && *last == iteration => {
+                    *best = best.max(value)
+                }
+                _ => rounds.push((iteration, value)),
+            }
+        }
+        rounds.into_iter().map(|(_, value)| value).collect()
     }
 
     /// Creates or updates an entry. Returns whether anything changed: `false` means the entry
@@ -786,6 +805,36 @@ mod report_tests {
 
     fn data(value: Value) -> Map<String, Value> {
         value.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn parallel_attempts_count_as_one_round_scored_by_the_best() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("r"));
+        for (key, iteration, value) in [
+            ("check#1.1", 1, 0.2),
+            ("check#1.2", 1, 0.6),
+            ("check#1.3", 1, 0.4),
+            ("check#2.1", 2, 0.5),
+            ("check#2.2", 2, 0.3),
+        ] {
+            store
+                .upsert(
+                    Kind::Score,
+                    key,
+                    "check",
+                    data(json!({"value": value, "iteration": iteration})),
+                )
+                .unwrap();
+        }
+        // An older log without `iteration`: each score is a round of its own.
+        store
+            .upsert(Kind::Score, "old#1", "check", data(json!({"value": 0.1})))
+            .unwrap();
+        store
+            .upsert(Kind::Score, "old#2", "check", data(json!({"value": 0.2})))
+            .unwrap();
+        assert_eq!(store.scores(), vec![0.6, 0.5, 0.1, 0.2]);
     }
 
     #[test]

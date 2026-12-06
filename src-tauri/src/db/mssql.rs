@@ -208,7 +208,7 @@ pub async fn run(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
         Client::connect(config, tcp.compat_write()),
     )
     .await
-    .map_err(|_| "Tiempo agotado en el login de SQL Server.".to_string())?
+    .map_err(|_| "SQL Server login timed out.".to_string())?
     .map_err(|e| format!("Could not connect to SQL Server: {}", describe(&e, url)))?;
 
     let err = |what: &str, e: tiberius::error::Error| format!("{what}: {}", describe(&e, url));

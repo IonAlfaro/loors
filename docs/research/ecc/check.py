@@ -53,7 +53,7 @@ for inst in instances:
         solved += 1
         ratio = math.sqrt(n) / max(1, out["ops"])
         eff.append(min(1.0, ratio))
-        diagnostics.append(f"{inst['bits']} bits (n~2^{n.bit_length()}): solved in {out['seconds']:.2f}s, {out['ops']} ops, {ratio:.2f} x sqrt(n)")
+        diagnostics.append(f"{inst['bits']} bits (n~2^{n.bit_length()}): solved in {out['seconds']:.2f}s, {out['ops']} ops, {out['ops'] / math.sqrt(n):.2f} x sqrt(n)")
     else:
         diagnostics.append(f"{inst['bits']} bits (n~2^{n.bit_length()}): wrong answer")
 frac = solved / len(instances)

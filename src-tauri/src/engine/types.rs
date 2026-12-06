@@ -355,6 +355,9 @@ pub struct ExecutionContext {
     /// Inside an attempt of a `parallel_map`: which one, out of how many, and its variant.
     pub branch_index: usize,
     pub branch_total: usize,
+    /// The cycle of the main run an attempt belongs to (0 outside an attempt). An attempt's own
+    /// `iteration` restarts at 1, so scores are grouped by this number instead.
+    pub round: u32,
     pub variant: String,
     /// JSON of the last verifier verdict of this run (`verdict`, `score`, `diagnostics`...).
     pub last_verdict: String,
@@ -716,6 +719,7 @@ mod checkpoint_tests {
             max_run_secs: 3600,
             branch_index: 2,
             branch_total: 5,
+            round: 3,
             variant: "greedy".into(),
             last_verdict: "{\"verdict\":\"pass\",\"score\":0.9}".into(),
             branch_results: vec![BranchSummary {

@@ -540,6 +540,7 @@ pub(super) async fn run_parallel_map_node(
         let mut entry: Vec<(&'static str, Value)> = vec![
             ("branchIndex", serde_json::json!(index)),
             ("branchTotal", serde_json::json!(total)),
+            ("round", serde_json::json!(ctx.iteration)),
             ("variant", serde_json::json!(variant)),
         ];
         if calls > 0 {
@@ -586,6 +587,9 @@ pub(super) async fn run_parallel_map_node(
         );
     }
     finished.sort_by_key(|(index, _, _)| *index);
+    // Every attempt has been judged: undo any tampering with the protected files, so it does not
+    // spoil the next round.
+    super::verifier_node::restore_protected_files(&|text| log(iter, LogStreamKind::System, text));
     let result_template = config_str(node, "resultTemplate", "{{agent_output}}");
     ctx.branch_results = finished
         .into_iter()
@@ -656,6 +660,13 @@ pub(super) fn run_select_node(
                 format!("Select ({strategy}): {}", chosen.summary),
             );
             ctx.last_judge_reason = chosen.summary.clone();
+            // Whatever the next node prints must not look like a result: say there is none.
+            ctx.last_agent_output = chosen
+                .summary
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_string();
             ctx.last_stderr = chosen.summary;
             if find_next_node(&graph.edges, &node.id, "none").is_some() {
                 NodeStepOutcome::Continue("none".to_string())
@@ -991,6 +1002,13 @@ mod parallel_map_tests {
         assert!(
             summary.starts_with("nothing qualified"),
             "a cheating attempt is never selected: {summary}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(_keep2.path().join("tests/t.txt"))
+                .unwrap()
+                .trim(),
+            "original",
+            "the tampered file is put back once the attempts have been judged"
         );
     }
 }

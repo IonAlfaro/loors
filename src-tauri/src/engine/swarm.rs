@@ -1283,7 +1283,7 @@ async fn run_single_swarm_agent_turn(
                         role: spec.role.clone(),
                         status: "queued".into(),
                         summary: if raw_task.is_empty() {
-                            "Asignado por el Coordinador".into()
+                            "Assigned by the Coordinator".into()
                         } else {
                             raw_task.chars().take(80).collect()
                         },
@@ -1440,7 +1440,7 @@ async fn run_single_swarm_agent_turn(
                     format!("Tool '{tool_name}' is disabled for this agent.")
                 }
                 _ => {
-                    emit_status("working", &format!("Paso {step}: {tool_name}"));
+                    emit_status("working", &format!("Step {step}: {tool_name}"));
                     let mut res = tools::execute_tool_result_cancellable(
                         workspace,
                         tool_name,
@@ -2013,7 +2013,7 @@ pub async fn run_swarm_node(
                         role: worker.role.clone(),
                         status: "queued".into(),
                         summary: if worker.task.is_empty() {
-                            "Esperando turno en el pool".into()
+                            "Waiting for a turn in the pool".into()
                         } else {
                             worker.task.chars().take(80).collect()
                         },

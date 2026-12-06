@@ -130,7 +130,7 @@ pub(crate) fn advance_loop_guard(
     *count += 1;
     let attempts_so_far = *count;
     ctx.loop_ledger.push(format!(
-        "- Ciclo #{}: Judge={} | Resumen={}",
+        "- Cycle #{}: Judge={} | Summary={}",
         ctx.iteration,
         truncate(&ctx.last_judge_reason, 120),
         truncate(&ctx.last_agent_output, 160)
