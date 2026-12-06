@@ -58,13 +58,19 @@ fn config_from_url(url: &Url) -> Result<Config, String> {
     config.application_name("Loors");
     let user = percent_decode(url.username());
     if user.is_empty() {
-        return Err("La URL de SQL Server necesita usuario y contraseña (autenticación SQL).".into());
+        return Err(
+            "La URL de SQL Server necesita usuario y contraseña (autenticación SQL).".into(),
+        );
     }
-    config.authentication(AuthMethod::sql_server(user, percent_decode(url.password().unwrap_or(""))));
+    config.authentication(AuthMethod::sql_server(
+        user,
+        percent_decode(url.password().unwrap_or("")),
+    ));
     config.encryption(encryption_for(url));
-    let trust = url
-        .query_pairs()
-        .any(|(k, v)| k == "trust_server_certificate" && matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "yes"));
+    let trust = url.query_pairs().any(|(k, v)| {
+        k == "trust_server_certificate"
+            && matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "yes")
+    });
     if trust {
         config.trust_cert();
     }
@@ -76,14 +82,23 @@ pub(super) fn is_read_statement(sql: &str) -> bool {
     let mut rest = sql.trim_start();
     loop {
         if let Some(after) = rest.strip_prefix("--") {
-            rest = after.split_once('\n').map_or("", |(_, tail)| tail).trim_start();
+            rest = after
+                .split_once('\n')
+                .map_or("", |(_, tail)| tail)
+                .trim_start();
         } else if let Some(after) = rest.strip_prefix("/*") {
-            rest = after.split_once("*/").map_or("", |(_, tail)| tail).trim_start();
+            rest = after
+                .split_once("*/")
+                .map_or("", |(_, tail)| tail)
+                .trim_start();
         } else {
             break;
         }
     }
-    let word: String = rest.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+    let word: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect();
     matches!(word.to_ascii_lowercase().as_str(), "select" | "with")
 }
 
@@ -129,10 +144,19 @@ fn cell(row: &Row, index: usize) -> Result<Value, String> {
     if let Some(value) = plain_value(data) {
         return Ok(value);
     }
-    let text = |r: tiberius::Result<Option<String>>| r.map(|v| v.map_or(Value::Null, Value::String)).map_err(|e| e.to_string());
+    let text = |r: tiberius::Result<Option<String>>| {
+        r.map(|v| v.map_or(Value::Null, Value::String))
+            .map_err(|e| e.to_string())
+    };
     match data {
-        ColumnData::Date(_) => text(row.try_get::<chrono::NaiveDate, _>(index).map(|v| v.map(|d| d.to_string()))),
-        ColumnData::Time(_) => text(row.try_get::<chrono::NaiveTime, _>(index).map(|v| v.map(|t| t.to_string()))),
+        ColumnData::Date(_) => text(
+            row.try_get::<chrono::NaiveDate, _>(index)
+                .map(|v| v.map(|d| d.to_string())),
+        ),
+        ColumnData::Time(_) => text(
+            row.try_get::<chrono::NaiveTime, _>(index)
+                .map(|v| v.map(|t| t.to_string())),
+        ),
         ColumnData::DateTimeOffset(_) => text(
             row.try_get::<chrono::DateTime<chrono::FixedOffset>, _>(index)
                 .map(|v| v.map(|d| d.to_rfc3339())),
@@ -168,15 +192,26 @@ pub async fn run(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
     let config = config_from_url(url)?;
     let host = url.host_str().unwrap_or_default().to_string();
     let port = url.port().unwrap_or(1433);
-    let tcp = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect((host.as_str(), port)))
-        .await
-        .map_err(|_| "Tiempo agotado conectando a SQL Server.".to_string())?
-        .map_err(|e| format!("No se pudo conectar a SQL Server: {}", redact(&e.to_string(), url)))?;
+    let tcp = tokio::time::timeout(
+        Duration::from_secs(10),
+        TcpStream::connect((host.as_str(), port)),
+    )
+    .await
+    .map_err(|_| "Tiempo agotado conectando a SQL Server.".to_string())?
+    .map_err(|e| {
+        format!(
+            "No se pudo conectar a SQL Server: {}",
+            redact(&e.to_string(), url)
+        )
+    })?;
     let _ = tcp.set_nodelay(true);
-    let mut client = tokio::time::timeout(Duration::from_secs(15), Client::connect(config, tcp.compat_write()))
-        .await
-        .map_err(|_| "Tiempo agotado en el login de SQL Server.".to_string())?
-        .map_err(|e| format!("No se pudo conectar a SQL Server: {}", describe(&e, url)))?;
+    let mut client = tokio::time::timeout(
+        Duration::from_secs(15),
+        Client::connect(config, tcp.compat_write()),
+    )
+    .await
+    .map_err(|_| "Tiempo agotado en el login de SQL Server.".to_string())?
+    .map_err(|e| format!("No se pudo conectar a SQL Server: {}", describe(&e, url)))?;
 
     let err = |what: &str, e: tiberius::error::Error| format!("{what}: {}", describe(&e, url));
     let lock_ms = req.timeout.as_millis().max(1000);
@@ -197,7 +232,11 @@ pub async fn run(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
 
     let outcome = run_query(&mut client, req, url, &sql, max_rows).await;
     // Read mode never keeps anything; write mode keeps it only when the statement succeeded.
-    let end = if req.write && outcome.is_ok() { "COMMIT" } else { "ROLLBACK" };
+    let end = if req.write && outcome.is_ok() {
+        "COMMIT"
+    } else {
+        "ROLLBACK"
+    };
     let ended = match client.simple_query(end).await {
         Ok(stream) => stream.into_results().await.map(|_| ()),
         Err(e) => Err(e),
@@ -229,7 +268,11 @@ async fn run_query(
     let mut rows: Vec<Value> = Vec::new();
     let mut bytes = 0usize;
     let mut truncated = false;
-    while let Some(row) = stream.try_next().await.map_err(|e| err("Error leyendo filas", e))? {
+    while let Some(row) = stream
+        .try_next()
+        .await
+        .map_err(|e| err("Error leyendo filas", e))?
+    {
         if columns.is_empty() {
             columns = row.columns().iter().map(|c| c.name().to_string()).collect();
         }
@@ -260,14 +303,22 @@ async fn run_query(
             .into_first_result()
             .await
             .map_err(|e| err("Error leyendo el resultado", e))?;
-        counted.first().and_then(|r| r.get::<i32, _>(0)).map(|n| n.max(0) as usize)
+        counted
+            .first()
+            .and_then(|r| r.get::<i32, _>(0))
+            .map(|n| n.max(0) as usize)
     } else {
         None
     };
     if columns.is_empty() && !req.write {
         return Err("En modo lectura solo se permiten consultas que devuelven filas.".into());
     }
-    Ok(DbResult { columns, rows, truncated, affected_rows })
+    Ok(DbResult {
+        columns,
+        rows,
+        truncated,
+        affected_rows,
+    })
 }
 
 #[cfg(test)]
@@ -276,7 +327,8 @@ mod tests {
 
     #[test]
     fn urls_become_connection_settings() {
-        let url = Url::parse("mssql://sa:p%40ss@db.corp:1444/Sales?trust_server_certificate=true").unwrap();
+        let url = Url::parse("mssql://sa:p%40ss@db.corp:1444/Sales?trust_server_certificate=true")
+            .unwrap();
         assert_eq!(percent_decode(url.password().unwrap()), "p@ss");
         assert!(config_from_url(&url).is_ok());
         assert!(config_from_url(&Url::parse("mssql://db.corp/Sales").unwrap()).is_err());
@@ -287,13 +339,18 @@ mod tests {
         let level = |u: &str| encryption_for(&Url::parse(u).unwrap());
         assert_eq!(level("mssql://u@h/d"), EncryptionLevel::Required);
         assert_eq!(level("mssql://u@h/d?encrypt=off"), EncryptionLevel::Off);
-        assert_eq!(level("mssql://u@h/d?encrypt=strict"), EncryptionLevel::Strict);
+        assert_eq!(
+            level("mssql://u@h/d?encrypt=strict"),
+            EncryptionLevel::Strict
+        );
     }
 
     #[test]
     fn read_mode_accepts_only_queries() {
         assert!(is_read_statement("SELECT 1"));
-        assert!(is_read_statement("  -- latest\n with x as (select 1) select * from x"));
+        assert!(is_read_statement(
+            "  -- latest\n with x as (select 1) select * from x"
+        ));
         assert!(is_read_statement("/* c */ select 1"));
         assert!(!is_read_statement("DELETE FROM t"));
         assert!(!is_read_statement("EXEC sp_who"));
@@ -306,9 +363,18 @@ mod tests {
         assert_eq!(plain_value(&ColumnData::I32(Some(7))), Some(json!(7)));
         assert_eq!(plain_value(&ColumnData::I32(None)), Some(Value::Null));
         assert_eq!(plain_value(&ColumnData::Bit(Some(true))), Some(json!(true)));
-        assert_eq!(plain_value(&ColumnData::String(Some("hola".into()))), Some(json!("hola")));
-        assert_eq!(plain_value(&ColumnData::Binary(Some(vec![0xAB, 0x01].into()))), Some(json!("0xab01")));
-        assert_eq!(plain_value(&ColumnData::F64(Some(f64::NAN))), Some(Value::Null));
+        assert_eq!(
+            plain_value(&ColumnData::String(Some("hola".into()))),
+            Some(json!("hola"))
+        );
+        assert_eq!(
+            plain_value(&ColumnData::Binary(Some(vec![0xAB, 0x01].into()))),
+            Some(json!("0xab01"))
+        );
+        assert_eq!(
+            plain_value(&ColumnData::F64(Some(f64::NAN))),
+            Some(Value::Null)
+        );
         assert_eq!(plain_value(&ColumnData::Date(None)), None);
     }
 

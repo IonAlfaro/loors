@@ -21,14 +21,21 @@ pub fn from_template(template: &str) -> ReasoningCaps {
     let lower = template.to_ascii_lowercase();
     let toggle = lower.contains("enable_thinking") || lower.contains("thinking_mode");
     if lower.contains("reasoning_effort") {
-        let mut levels: Vec<String> = KNOWN_LEVELS.iter()
-            .filter(|name| lower.contains(&format!("'{name}'")) || lower.contains(&format!("\"{name}\"")))
+        let mut levels: Vec<String> = KNOWN_LEVELS
+            .iter()
+            .filter(|name| {
+                lower.contains(&format!("'{name}'")) || lower.contains(&format!("\"{name}\""))
+            })
             .map(|name| name.to_string())
             .collect();
         if levels.is_empty() {
             levels = ["low", "medium", "high"].map(String::from).to_vec();
         }
-        return ReasoningCaps { supported: true, levels, can_disable: toggle };
+        return ReasoningCaps {
+            supported: true,
+            levels,
+            can_disable: toggle,
+        };
     }
     if toggle || lower.contains("<think>") || lower.contains("</think>") {
         return ReasoningCaps {
@@ -37,7 +44,11 @@ pub fn from_template(template: &str) -> ReasoningCaps {
             can_disable: toggle,
         };
     }
-    ReasoningCaps { supported: false, levels: Vec::new(), can_disable: false }
+    ReasoningCaps {
+        supported: false,
+        levels: Vec::new(),
+        can_disable: false,
+    }
 }
 
 /// `None` when the file has no readable template: the caller then keeps its own guess.

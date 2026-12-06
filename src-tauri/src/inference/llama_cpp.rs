@@ -2,8 +2,8 @@ use crate::inference::{ChatRequest, ChatResponse, ModelLoadConfig, ToolCall, Too
 use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, VecDeque};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, VecDeque};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::Stdio;
@@ -11,7 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::process::{Child, Command};
-use tokio::sync::{Mutex, OwnedSemaphorePermit, RwLock, RwLockReadGuard, RwLockWriteGuard, Semaphore};
+use tokio::sync::{
+    Mutex, OwnedSemaphorePermit, RwLock, RwLockReadGuard, RwLockWriteGuard, Semaphore,
+};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ModelLoadProgressEvent {
@@ -34,7 +36,12 @@ where
     }
 }
 
-fn emit_load_progress(stage: &str, model_name: &str, percent: Option<u8>, message: impl Into<String>) {
+fn emit_load_progress(
+    stage: &str,
+    model_name: &str,
+    percent: Option<u8>,
+    message: impl Into<String>,
+) {
     if let Some(cell) = MODEL_LOAD_LISTENER.get() {
         if let Ok(guard) = cell.lock() {
             if let Some(cb) = guard.as_ref() {
@@ -54,21 +61,32 @@ fn emit_load_progress(stage: &str, model_name: &str, percent: Option<u8>, messag
 struct LoadProgressGate(Arc<std::sync::Mutex<bool>>);
 
 impl LoadProgressGate {
-    fn new() -> Self { Self(Arc::new(std::sync::Mutex::new(true))) }
+    fn new() -> Self {
+        Self(Arc::new(std::sync::Mutex::new(true)))
+    }
     fn close(&self) {
-        if let Ok(mut open) = self.0.lock() { *open = false; }
+        if let Ok(mut open) = self.0.lock() {
+            *open = false;
+        }
     }
 }
 
 impl Drop for LoadProgressGate {
-    fn drop(&mut self) { self.close(); }
+    fn drop(&mut self) {
+        self.close();
+    }
 }
 
 fn emit_stderr_progress(
-    gate: &std::sync::Mutex<bool>, model: &str, percent: u8, message: impl Into<String>,
+    gate: &std::sync::Mutex<bool>,
+    model: &str,
+    percent: u8,
+    message: impl Into<String>,
 ) {
     if let Ok(open) = gate.lock() {
-        if *open { emit_load_progress("loading", model, Some(percent), message); }
+        if *open {
+            emit_load_progress("loading", model, Some(percent), message);
+        }
     }
 }
 
@@ -83,7 +101,9 @@ struct BoundedStderrLine {
 
 impl BoundedStderrLine {
     fn push(&mut self, byte: u8) -> Option<String> {
-        if byte == b'\n' { return self.finish(); }
+        if byte == b'\n' {
+            return self.finish();
+        }
         if self.bytes.len() < MAX_STDERR_LINE {
             self.bytes.push(byte);
         } else {
@@ -97,7 +117,11 @@ impl BoundedStderrLine {
         if std::mem::take(&mut self.truncated) {
             line.push_str(" [truncated]");
         }
-        if line.is_empty() { None } else { Some(line) }
+        if line.is_empty() {
+            None
+        } else {
+            Some(line)
+        }
     }
 }
 
@@ -113,23 +137,49 @@ struct StartupDiagnostics {
 impl StartupDiagnostics {
     fn record(&mut self, line: String) {
         let lower = line.to_ascii_lowercase();
-        let oom = ["out of memory", "out_of_memory", "outofmemory", "cuda_error_out_of_memory",
-            "hiperroroutofmemory", "vk_error_out_of_device_memory", "vk_error_out_of_host_memory",
-            "bad_alloc", "cannot allocate memory", "not enough memory"]
-            .iter().any(|marker| lower.contains(marker));
+        let oom = [
+            "out of memory",
+            "out_of_memory",
+            "outofmemory",
+            "cuda_error_out_of_memory",
+            "hiperroroutofmemory",
+            "vk_error_out_of_device_memory",
+            "vk_error_out_of_host_memory",
+            "bad_alloc",
+            "cannot allocate memory",
+            "not enough memory",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker));
         let failed_allocation = ["failed to allocate", "allocation failed", "failed to alloc"]
-            .iter().any(|marker| lower.contains(marker));
+            .iter()
+            .any(|marker| lower.contains(marker));
         if oom || failed_allocation {
-            let explicit_host = lower.contains("out_of_host_memory") || lower.contains("bad_alloc")
-                || lower.contains("cpu buffer") || lower.contains("host buffer");
-            let explicit_gpu = !explicit_host && ["cuda", "vulkan", "metal", "hip", "rocm", "gpu", "device memory", "device_memory"]
-                .iter().any(|marker| lower.contains(marker));
+            let explicit_host = lower.contains("out_of_host_memory")
+                || lower.contains("bad_alloc")
+                || lower.contains("cpu buffer")
+                || lower.contains("host buffer");
+            let explicit_gpu = !explicit_host
+                && [
+                    "cuda",
+                    "vulkan",
+                    "metal",
+                    "hip",
+                    "rocm",
+                    "gpu",
+                    "device memory",
+                    "device_memory",
+                ]
+                .iter()
+                .any(|marker| lower.contains(marker));
             self.gpu_memory_failure |= explicit_gpu;
             self.explicit_gpu_oom |= oom && explicit_gpu;
             self.host_memory_failure |= explicit_host;
             self.allocation_failure |= !explicit_gpu && !explicit_host;
         }
-        if self.tail.len() >= MAX_STDERR_TAIL { self.tail.remove(0); }
+        if self.tail.len() >= MAX_STDERR_TAIL {
+            self.tail.remove(0);
+        }
         self.tail.push(line);
     }
 
@@ -146,14 +196,21 @@ impl StartupDiagnostics {
             "Possible host RAM exhaustion. Close memory-intensive applications, reduce context/batch size or select a smaller GGUF. Moving more layers to CPU may worsen RAM pressure."
         } else if self.allocation_failure {
             "A memory allocation failed. Reduce context/batch size, check RAM and GPU memory, or select a smaller GGUF."
-        } else { "" }
+        } else {
+            ""
+        }
     }
 
     fn report(&self) -> String {
         let tail = self.tail.join("\n");
         let tail = regex::Regex::new(r"\x1b\[[0-9;]*[a-zA-Z]")
-            .map(|re| re.replace_all(&tail, "").into_owned()).unwrap_or(tail);
-        if self.hint().is_empty() { tail } else { format!("{}\n{tail}", self.hint()) }
+            .map(|re| re.replace_all(&tail, "").into_owned())
+            .unwrap_or(tail);
+        if self.hint().is_empty() {
+            tail
+        } else {
+            format!("{}\n{tail}", self.hint())
+        }
     }
 }
 
@@ -161,7 +218,10 @@ async fn finish_startup_diagnostics(reader: &mut Option<tokio::task::JoinHandle<
     if let Some(mut task) = reader.take() {
         // After exit, wait briefly for the final stderr lines. A descendant
         // holding the pipe open must not prevent error reporting indefinitely.
-        if tokio::time::timeout(Duration::from_millis(500), &mut task).await.is_err() {
+        if tokio::time::timeout(Duration::from_millis(500), &mut task)
+            .await
+            .is_err()
+        {
             task.abort();
         }
     }
@@ -181,45 +241,76 @@ pub(crate) fn validated_extra_args(raw: &str) -> Result<Vec<String>, String> {
             Some((flag, value)) => (flag, Some(value)),
             None => (token, None),
         };
-        if !matches!(flag, "--rope-scaling" | "--rope-scale" | "--rope-freq-base" |
-            "--rope-freq-scale" | "--yarn-orig-ctx" | "--yarn-ext-factor" |
-            "--yarn-attn-factor" | "--yarn-beta-fast" | "--yarn-beta-slow" | "--reasoning-budget") {
+        if !matches!(
+            flag,
+            "--rope-scaling"
+                | "--rope-scale"
+                | "--rope-freq-base"
+                | "--rope-freq-scale"
+                | "--yarn-orig-ctx"
+                | "--yarn-ext-factor"
+                | "--yarn-attn-factor"
+                | "--yarn-beta-fast"
+                | "--yarn-beta-slow"
+                | "--reasoning-budget"
+        ) {
             return Err(format!("Unsupported additional llama.cpp flag: {flag}. Use the managed settings for model, context and runtime options."));
         }
         if !seen.insert(flag) {
             return Err(format!("Duplicate additional llama.cpp flag: {flag}"));
         }
-        let value = inline_value.or_else(|| tokens.next())
+        let value = inline_value
+            .or_else(|| tokens.next())
             .ok_or_else(|| format!("Missing value for {flag}"))?;
         let valid = match flag {
             "--rope-scaling" => matches!(value, "none" | "linear" | "yarn"),
             "--yarn-orig-ctx" => value.parse::<u32>().is_ok_and(|v| v > 0),
             "--reasoning-budget" => value.parse::<i32>().is_ok_and(|v| v >= -1),
-            "--yarn-ext-factor" => value.parse::<f64>().is_ok_and(|v| v.is_finite() && v >= -1.0),
+            "--yarn-ext-factor" => value
+                .parse::<f64>()
+                .is_ok_and(|v| v.is_finite() && v >= -1.0),
             _ => value.parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.0),
         };
-        if !valid { return Err(format!("Invalid value for {flag}")); }
+        if !valid {
+            return Err(format!("Invalid value for {flag}"));
+        }
         args.push(flag.to_owned());
         args.push(value.to_owned());
     }
     Ok(args)
 }
 
-pub(crate) fn validate_model_files(model_path: &str, projector: Option<&str>) -> Result<String, String> {
+pub(crate) fn validate_model_files(
+    model_path: &str,
+    projector: Option<&str>,
+) -> Result<String, String> {
     let path = Path::new(model_path);
-    let name = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid model filename")?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("Invalid model filename")?;
     if !name.to_ascii_lowercase().ends_with(".gguf") {
         return Err("Select a GGUF language model".into());
     }
     let first = if let Some((prefix, _, count)) = crate::models::split_gguf_name(name) {
-        let ext = path.extension().and_then(|e| e.to_str()).ok_or("Invalid GGUF extension")?;
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .ok_or("Invalid GGUF extension")?;
         path.with_file_name(format!("{prefix}-00001-of-{count:05}.{ext}"))
-    } else { path.to_path_buf() };
+    } else {
+        path.to_path_buf()
+    };
     if crate::models::gguf_weight_bytes(&first).is_none() {
-        return Err(format!("Missing, empty or incomplete GGUF model: {}", first.display()));
+        return Err(format!(
+            "Missing, empty or incomplete GGUF model: {}",
+            first.display()
+        ));
     }
     let model_metadata = super::gguf_metadata::read_metadata(&first);
-    if model_metadata.as_ref().is_some_and(|m| m.architecture == "clip")
+    if model_metadata
+        .as_ref()
+        .is_some_and(|m| m.architecture == "clip")
         || (model_metadata.is_none() && name.to_ascii_lowercase().contains("mmproj"))
     {
         return Err("Select a GGUF language model, not a multimodal projector".into());
@@ -231,17 +322,25 @@ pub(crate) fn validate_model_files(model_path: &str, projector: Option<&str>) ->
             || crate::models::split_gguf_name(name).is_some()
             || crate::models::gguf_weight_bytes(p).is_none()
         {
-            return Err(format!("Missing or invalid multimodal projector: {projector}"));
+            return Err(format!(
+                "Missing or invalid multimodal projector: {projector}"
+            ));
         }
         // llama.cpp's mtmd projectors use the GGUF clip architecture.
         // This identifies the file role, not compatibility with the text model.
         let metadata = super::gguf_metadata::read_metadata(p)
             .ok_or_else(|| format!("Cannot read GGUF projector metadata: {projector}"))?;
         if metadata.architecture != "clip" {
-            return Err(format!("Expected a multimodal projector (clip architecture), found {}: {projector}", metadata.architecture));
+            return Err(format!(
+                "Expected a multimodal projector (clip architecture), found {}: {projector}",
+                metadata.architecture
+            ));
         }
     }
-    first.to_str().map(str::to_owned).ok_or_else(|| "Invalid GGUF path encoding".into())
+    first
+        .to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "Invalid GGUF path encoding".into())
 }
 
 fn short_model_name(path: &str) -> String {
@@ -292,14 +391,20 @@ pub struct RuntimeMemoryPeaks {
 }
 
 impl RuntimeMemoryPeaks {
-    fn observe(&mut self, resident: u64, virtual_bytes: u64,
-        macos_footprint: Option<u64>, amd: Option<&crate::hardware::AmdProcessMemory>,
+    fn observe(
+        &mut self,
+        resident: u64,
+        virtual_bytes: u64,
+        macos_footprint: Option<u64>,
+        amd: Option<&crate::hardware::AmdProcessMemory>,
         nvidia: &[crate::hardware::NvidiaProcessMemory],
-        windows: &[crate::hardware::WindowsGpuProcessMemory]) {
+        windows: &[crate::hardware::WindowsGpuProcessMemory],
+    ) {
         self.sample_count = self.sample_count.saturating_add(1);
         self.resident_bytes = self.resident_bytes.max(resident);
         self.virtual_bytes = self.virtual_bytes.max(virtual_bytes);
-        self.macos_physical_footprint_bytes = self.macos_physical_footprint_bytes.max(macos_footprint);
+        self.macos_physical_footprint_bytes =
+            self.macos_physical_footprint_bytes.max(macos_footprint);
         if let Some(amd) = amd {
             self.amd_vram_bytes = self.amd_vram_bytes.max(amd.vram_bytes);
             self.amd_gtt_bytes = self.amd_gtt_bytes.max(amd.gtt_bytes);
@@ -309,15 +414,19 @@ impl RuntimeMemoryPeaks {
                 peak.dedicated_bytes = peak.dedicated_bytes.max(gpu.dedicated_bytes);
                 peak.shared_bytes = peak.shared_bytes.max(gpu.shared_bytes);
             } else if self.windows_gpu_by_adapter.len() < 64 {
-                self.windows_gpu_by_adapter.insert(gpu.adapter_id.clone(), gpu.clone());
+                self.windows_gpu_by_adapter
+                    .insert(gpu.adapter_id.clone(), gpu.clone());
             }
         }
         for gpu in nvidia {
-            let Some(bytes) = gpu.used_bytes else { continue; };
+            let Some(bytes) = gpu.used_bytes else {
+                continue;
+            };
             if let Some(peak) = self.nvidia_bytes_by_uuid.get_mut(&gpu.gpu_uuid) {
                 *peak = (*peak).max(bytes);
             } else if self.nvidia_bytes_by_uuid.len() < 64 {
-                self.nvidia_bytes_by_uuid.insert(gpu.gpu_uuid.clone(), bytes);
+                self.nvidia_bytes_by_uuid
+                    .insert(gpu.gpu_uuid.clone(), bytes);
             }
         }
     }
@@ -346,9 +455,15 @@ pub struct SpeculativeTotals {
 
 impl SpeculativeTotals {
     fn observe(&mut self, sample: &SpeculativeSample) {
-        let Some(drafted) = self.drafted.checked_add(sample.drafted) else { return; };
-        let Some(accepted) = self.accepted.checked_add(sample.accepted) else { return; };
-        let Some(measured_generations) = self.measured_generations.checked_add(1) else { return; };
+        let Some(drafted) = self.drafted.checked_add(sample.drafted) else {
+            return;
+        };
+        let Some(accepted) = self.accepted.checked_add(sample.accepted) else {
+            return;
+        };
+        let Some(measured_generations) = self.measured_generations.checked_add(1) else {
+            return;
+        };
         self.drafted = drafted;
         self.accepted = accepted;
         self.measured_generations = measured_generations;
@@ -365,11 +480,19 @@ pub struct GenerationTotals {
 
 impl GenerationTotals {
     fn observe(&mut self, tokens: u64, milliseconds: f64) {
-        if tokens == 0 || !milliseconds.is_finite() || milliseconds <= 0.0 { return; }
-        let Some(total_tokens) = self.tokens.checked_add(tokens) else { return; };
-        let Some(count) = self.measured_generations.checked_add(1) else { return; };
+        if tokens == 0 || !milliseconds.is_finite() || milliseconds <= 0.0 {
+            return;
+        }
+        let Some(total_tokens) = self.tokens.checked_add(tokens) else {
+            return;
+        };
+        let Some(count) = self.measured_generations.checked_add(1) else {
+            return;
+        };
         let total_ms = self.milliseconds + milliseconds;
-        if !total_ms.is_finite() { return; }
+        if !total_ms.is_finite() {
+            return;
+        }
         self.tokens = total_tokens;
         self.milliseconds = total_ms;
         self.measured_generations = count;
@@ -386,13 +509,18 @@ pub struct MtpObservations {
 
 impl MtpObservations {
     fn observe(&mut self, tokens: u64, milliseconds: f64, sample: &SpeculativeSample) {
-        if sample.drafted == 0 || sample.accepted > sample.drafted || sample.accepted > tokens { return; }
+        if sample.drafted == 0 || sample.accepted > sample.drafted || sample.accepted > tokens {
+            return;
+        }
         let mut generation = self.generation.clone();
         let mut speculation = self.speculation.clone();
         generation.observe(tokens, milliseconds);
         speculation.observe(sample);
         if generation.measured_generations == self.generation.measured_generations
-            || speculation.measured_generations == self.speculation.measured_generations { return; }
+            || speculation.measured_generations == self.speculation.measured_generations
+        {
+            return;
+        }
         self.generation = generation;
         self.speculation = speculation;
     }
@@ -402,7 +530,9 @@ fn mtp_timing_sample(t: &Value) -> Option<(u64, f64, SpeculativeSample)> {
     let tokens = t.get("predicted_n")?.as_u64()?;
     let ms = valid_timing(t.get("predicted_ms"))?;
     let speculative = speculative_sample(t)?;
-    if tokens == 0 || ms <= 0.0 || speculative.drafted == 0 || speculative.accepted > tokens { return None; }
+    if tokens == 0 || ms <= 0.0 || speculative.drafted == 0 || speculative.accepted > tokens {
+        return None;
+    }
     Some((tokens, ms, speculative))
 }
 
@@ -425,13 +555,19 @@ fn sample_process_memory(pid: u32) -> Option<(u64, u64)> {
     let pid = Pid::from_u32(pid);
     let mut system = System::new();
     if system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[pid]), true,
+        ProcessesToUpdate::Some(&[pid]),
+        true,
         ProcessRefreshKind::nothing().with_memory(),
-    ) == 0 { return None; }
+    ) == 0
+    {
+        return None;
+    }
     let process = system.process(pid)?;
     let resident = process.memory();
     let virtual_bytes = process.virtual_memory();
-    if resident == 0 && virtual_bytes == 0 { return None; }
+    if resident == 0 && virtual_bytes == 0 {
+        return None;
+    }
     Some((resident, virtual_bytes))
 }
 
@@ -482,17 +618,28 @@ fn build_local_client() -> Result<reqwest::Client, reqwest::Error> {
 
 fn local_client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
-    CLIENT.get_or_init(|| build_local_client().map_err(|e| format!("Cannot initialize local HTTP client: {e}")))
-        .as_ref().map_err(Clone::clone)
+    CLIENT
+        .get_or_init(|| {
+            build_local_client().map_err(|e| format!("Cannot initialize local HTTP client: {e}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 fn runtime_random_token() -> Result<String, String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| "Cannot obtain randomness for local runtime")?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect::<Vec<_>>().join(""))
+    Ok(bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(""))
 }
 
-fn authenticate_local(request: reqwest::RequestBuilder, key: Option<&str>) -> reqwest::RequestBuilder {
+fn authenticate_local(
+    request: reqwest::RequestBuilder,
+    key: Option<&str>,
+) -> reqwest::RequestBuilder {
     match key {
         Some(key) => request.bearer_auth(key),
         None => request,
@@ -502,8 +649,10 @@ fn authenticate_local(request: reqwest::RequestBuilder, key: Option<&str>) -> re
 fn local_api_key_file() -> Result<(String, tempfile::NamedTempFile), String> {
     use std::io::Write;
     let key = runtime_random_token()?;
-    let mut file = tempfile::NamedTempFile::new().map_err(|_| "Cannot create local runtime credential file")?;
-    file.write_all(key.as_bytes()).and_then(|_| file.write_all(b"\n"))
+    let mut file = tempfile::NamedTempFile::new()
+        .map_err(|_| "Cannot create local runtime credential file")?;
+    file.write_all(key.as_bytes())
+        .and_then(|_| file.write_all(b"\n"))
         .and_then(|_| file.as_file().sync_all())
         .map_err(|_| "Cannot initialize local runtime credential file")?;
     Ok((key, file))
@@ -521,7 +670,9 @@ struct GenerationWatchdog {
 
 impl GenerationWatchdog {
     fn new(now: tokio::time::Instant) -> Self {
-        Self { deadline: now + GENERATION_IDLE_TIMEOUT }
+        Self {
+            deadline: now + GENERATION_IDLE_TIMEOUT,
+        }
     }
 
     fn progress(&mut self, now: tokio::time::Instant) {
@@ -531,10 +682,16 @@ impl GenerationWatchdog {
     fn check(&self, now: tokio::time::Instant) -> Result<(), String> {
         if now >= self.deadline {
             Err("llama-server produced no generation progress for 300 seconds. The request was interrupted; try a shorter context or check the runtime.".into())
-        } else { Ok(()) }
+        } else {
+            Ok(())
+        }
     }
 
-    async fn next<T>(&self, future: impl std::future::Future<Output = T>, cancel: Option<&Arc<AtomicBool>>) -> Result<T, String> {
+    async fn next<T>(
+        &self,
+        future: impl std::future::Future<Output = T>,
+        cancel: Option<&Arc<AtomicBool>>,
+    ) -> Result<T, String> {
         check_load_cancel(cancel)?;
         self.check(tokio::time::Instant::now())?;
         let result = wait_or_cancel(tokio::time::timeout_at(self.deadline, future), cancel).await?;
@@ -556,9 +713,12 @@ fn append_sse_piece(buffer: &mut Vec<u8>, piece: &[u8]) -> Result<(), String> {
 // Accumulate transport fragments and decode only a complete UTF-8 line.
 fn take_sse_piece(buffer: &mut Vec<u8>, piece: &[u8]) -> Result<Option<String>, String> {
     append_sse_piece(buffer, piece)?;
-    if !piece.ends_with(b"\n") { return Ok(None); }
+    if !piece.ends_with(b"\n") {
+        return Ok(None);
+    }
     let raw = std::mem::take(buffer);
-    String::from_utf8(raw).map(Some)
+    String::from_utf8(raw)
+        .map(Some)
         .map_err(|_| "Invalid UTF-8 in llama-server SSE stream".into())
 }
 
@@ -582,7 +742,12 @@ const UNADVERTISED_TOOL_ERROR: &str = "llama-server requested a function not off
 pub(crate) fn unadvertised_tool_error(name: &str) -> String {
     // Only expose bounded identifier characters; arbitrary model text must not
     // become a recovery instruction or an error containing control characters.
-    if !name.is_empty() && name.len() <= 256 && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) {
+    if !name.is_empty()
+        && name.len() <= 256
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
         format!("{UNADVERTISED_TOOL_ERROR}: {name}")
     } else {
         UNADVERTISED_TOOL_ERROR.into()
@@ -593,7 +758,8 @@ pub(crate) fn rejected_tool_name(error: &str) -> Option<Option<&str>> {
     if error == UNADVERTISED_TOOL_ERROR {
         return Some(None);
     }
-    error.strip_prefix(UNADVERTISED_TOOL_ERROR)
+    error
+        .strip_prefix(UNADVERTISED_TOOL_ERROR)
         .and_then(|suffix| suffix.strip_prefix(": "))
         .map(Some)
 }
@@ -627,10 +793,16 @@ fn finalize_tool_calls(
         if expected != index || part.name.is_empty() {
             return Err("Incomplete llama-server tool call sequence".into());
         }
-        if !offered_tools.and_then(Value::as_array).is_some_and(|tools| tools.iter().any(|tool|
-            tool.get("type").and_then(Value::as_str) == Some("function")
-                && tool.pointer("/function/name").and_then(Value::as_str) == Some(part.name.as_str())
-        )) {
+        if !offered_tools
+            .and_then(Value::as_array)
+            .is_some_and(|tools| {
+                tools.iter().any(|tool| {
+                    tool.get("type").and_then(Value::as_str) == Some("function")
+                        && tool.pointer("/function/name").and_then(Value::as_str)
+                            == Some(part.name.as_str())
+                })
+            })
+        {
             return Err(unadvertised_tool_error(&part.name));
         }
         let arguments: Value = serde_json::from_str(&part.arguments)
@@ -645,7 +817,10 @@ fn finalize_tool_calls(
         calls.push(ToolCall {
             id,
             call_type: "function".into(),
-            function: ToolCallFunction { name: part.name, arguments: part.arguments },
+            function: ToolCallFunction {
+                name: part.name,
+                arguments: part.arguments,
+            },
         });
     }
     Ok(calls)
@@ -664,7 +839,9 @@ async fn bounded_http_error(mut response: reqwest::Response) -> String {
         }
     }
     let mut message = String::from_utf8_lossy(&bytes).into_owned();
-    if bytes.len() == LIMIT { message.push_str(" [truncated]"); }
+    if bytes.len() == LIMIT {
+        message.push_str(" [truncated]");
+    }
     message
 }
 
@@ -680,7 +857,10 @@ impl IdleRuntimeWatchdog {
     const INTERVAL: Duration = Duration::from_secs(15);
 
     fn new() -> Self {
-        Self { failures: 0, next_probe: tokio::time::Instant::now() + Self::INTERVAL }
+        Self {
+            failures: 0,
+            next_probe: tokio::time::Instant::now() + Self::INTERVAL,
+        }
     }
     fn busy(&mut self) {
         self.failures = 0;
@@ -691,7 +871,11 @@ impl IdleRuntimeWatchdog {
     }
     fn record_probe(&mut self, responsive: bool) -> bool {
         self.next_probe = tokio::time::Instant::now() + Self::INTERVAL;
-        self.failures = if responsive { 0 } else { self.failures.saturating_add(1) };
+        self.failures = if responsive {
+            0
+        } else {
+            self.failures.saturating_add(1)
+        };
         self.failures >= 3
     }
 }
@@ -720,13 +904,28 @@ impl LlamaCppManager {
     ) -> Result<u16, String> {
         check_load_cancel(cancel)?;
         let previous = self.active.lock().await.as_mut().and_then(|current| {
-            matches!(current.child.try_wait(), Ok(None))
-                .then(|| (current.config.clone(), current.slots, current.retry_original.clone(), current.moe_offload, current.mtp_enabled))
+            matches!(current.child.try_wait(), Ok(None)).then(|| {
+                (
+                    current.config.clone(),
+                    current.slots,
+                    current.retry_original.clone(),
+                    current.moe_offload,
+                    current.mtp_enabled,
+                )
+            })
         });
-        let result = self.replace_runtime_inner(config, slots, cancel, previous.is_none()).await;
-        let Err(error) = result else { return result; };
-        if self.active_model().await.is_some() { return Err(error); }
-        let Some((config, slots, original, moe, mtp)) = previous else { return Err(error); };
+        let result = self
+            .replace_runtime_inner(config, slots, cancel, previous.is_none())
+            .await;
+        let Err(error) = result else {
+            return result;
+        };
+        if self.active_model().await.is_some() {
+            return Err(error);
+        }
+        let Some((config, slots, original, moe, mtp)) = previous else {
+            return Err(error);
+        };
 
         // Restore only once. An independent, bounded cancellation flag keeps
         // rollback from inheriting the cancelled replacement request.
@@ -740,20 +939,41 @@ impl LlamaCppManager {
             flag.store(true, Ordering::SeqCst);
         });
         let mut outcome = LoadOutcome::default();
-        let restored = self.load_runtime(config, slots, Some(&rollback_cancel), LoadAttempt::new(mtp, moe), &mut outcome).await;
+        let restored = self
+            .load_runtime(
+                config,
+                slots,
+                Some(&rollback_cancel),
+                LoadAttempt::new(mtp, moe),
+                &mut outcome,
+            )
+            .await;
         timer.abort();
         match restored {
             Ok(_) => {
                 if let Some(runtime) = self.active.lock().await.as_mut() {
                     runtime.retry_original = original;
                 }
-                if cancelled || check_load_cancel(cancel).is_err() { Err("__CANCELLED__".into()) }
-                else { Err(format!("{error}\nPrevious model restored.")) }
+                if cancelled || check_load_cancel(cancel).is_err() {
+                    Err("__CANCELLED__".into())
+                } else {
+                    Err(format!("{error}\nPrevious model restored."))
+                }
             }
             Err(restore_error) => {
-                emit_load_progress("error", &name, None, format!("Could not restore previous model: {restore_error}"));
-                if cancelled || check_load_cancel(cancel).is_err() { Err("__CANCELLED__".into()) }
-                else { Err(format!("{error}\nCould not restore previous model: {restore_error}")) }
+                emit_load_progress(
+                    "error",
+                    &name,
+                    None,
+                    format!("Could not restore previous model: {restore_error}"),
+                );
+                if cancelled || check_load_cancel(cancel).is_err() {
+                    Err("__CANCELLED__".into())
+                } else {
+                    Err(format!(
+                        "{error}\nCould not restore previous model: {restore_error}"
+                    ))
+                }
             }
         }
     }
@@ -770,7 +990,19 @@ impl LlamaCppManager {
         let mut suggested_experts = None;
         let mut preventive_moe = None;
         let preventive = cold_load.then_some((&mut suggested_experts, &mut preventive_moe));
-        let mut error = match self.load_runtime(config.clone(), slots, cancel, LoadAttempt { preventive, ..LoadAttempt::new(true, MoeOffload::None) }, &mut outcome).await {
+        let mut error = match self
+            .load_runtime(
+                config.clone(),
+                slots,
+                cancel,
+                LoadAttempt {
+                    preventive,
+                    ..LoadAttempt::new(true, MoeOffload::None)
+                },
+                &mut outcome,
+            )
+            .await
+        {
             Ok(port) => return Ok(port),
             Err(error) => error,
         };
@@ -784,9 +1016,22 @@ impl LlamaCppManager {
         }
         if preventive_moe.is_some() {
             check_load_cancel(cancel)?;
-            emit_load_progress("starting", &short_model_name(&config.model_path), Some(10),
-                "Preventive expert placement failed. Retrying with normal GPU placement.");
-            match self.load_runtime(config.clone(), slots, cancel, LoadAttempt::new(true, MoeOffload::None), &mut outcome).await {
+            emit_load_progress(
+                "starting",
+                &short_model_name(&config.model_path),
+                Some(10),
+                "Preventive expert placement failed. Retrying with normal GPU placement.",
+            );
+            match self
+                .load_runtime(
+                    config.clone(),
+                    slots,
+                    cancel,
+                    LoadAttempt::new(true, MoeOffload::None),
+                    &mut outcome,
+                )
+                .await
+            {
                 Ok(port) => return Ok(port),
                 Err(retry_error) => {
                     if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
@@ -798,9 +1043,22 @@ impl LlamaCppManager {
         }
         if outcome.mtp_attempted {
             check_load_cancel(cancel)?;
-            emit_load_progress("starting", &short_model_name(&config.model_path), Some(10),
-                "MTP startup failed. Retrying without speculative decoding.");
-            match self.load_runtime(config.clone(), slots, cancel, LoadAttempt::new(false, MoeOffload::None), &mut outcome).await {
+            emit_load_progress(
+                "starting",
+                &short_model_name(&config.model_path),
+                Some(10),
+                "MTP startup failed. Retrying without speculative decoding.",
+            );
+            match self
+                .load_runtime(
+                    config.clone(),
+                    slots,
+                    cancel,
+                    LoadAttempt::new(false, MoeOffload::None),
+                    &mut outcome,
+                )
+                .await
+            {
                 Ok(port) => return Ok(port),
                 Err(retry_error) => {
                     if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
@@ -814,10 +1072,25 @@ impl LlamaCppManager {
         if let Some(retry) = memory_retry_config(&config, outcome.gpu_oom) {
             moe_retry_config = retry.clone();
             check_load_cancel(cancel)?;
-            emit_load_progress("starting", &short_model_name(&config.model_path), Some(10),
-                format!("GPU memory exhausted. Retrying once with microbatch {} instead of {}.",
-                    retry.ubatch_size, config.ubatch_size));
-            match self.load_runtime(retry, slots, cancel, LoadAttempt::new(false, MoeOffload::None), &mut outcome).await {
+            emit_load_progress(
+                "starting",
+                &short_model_name(&config.model_path),
+                Some(10),
+                format!(
+                    "GPU memory exhausted. Retrying once with microbatch {} instead of {}.",
+                    retry.ubatch_size, config.ubatch_size
+                ),
+            );
+            match self
+                .load_runtime(
+                    retry,
+                    slots,
+                    cancel,
+                    LoadAttempt::new(false, MoeOffload::None),
+                    &mut outcome,
+                )
+                .await
+            {
                 Ok(port) => {
                     if let Some(runtime) = self.active.lock().await.as_mut() {
                         runtime.retry_original = Some(config);
@@ -838,39 +1111,81 @@ impl LlamaCppManager {
             match crate::models::lock_model_use(Path::new(&config.model_path), false) {
                 Ok(_recovery_model_lock) => {
                     let metadata_path = std::path::PathBuf::from(&config.model_path);
-                    let eligible = wait_or_cancel(async move {
-                        tokio::task::spawn_blocking(move || {
-                            super::gguf_metadata::expert_shard_paths(&metadata_path)
-                                .and_then(|paths| super::gguf_metadata::read_metadata(paths.first()?))
-                                .and_then(|m| m.expert_count.zip(m.expert_used_count))
-                                .is_some_and(|(total, used)| used > 0 && used <= total)
-                        }).await.unwrap_or(false)
-                    }, cancel).await?;
+                    let eligible = wait_or_cancel(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                super::gguf_metadata::expert_shard_paths(&metadata_path)
+                                    .and_then(|paths| {
+                                        super::gguf_metadata::read_metadata(paths.first()?)
+                                    })
+                                    .and_then(|m| m.expert_count.zip(m.expert_used_count))
+                                    .is_some_and(|(total, used)| used > 0 && used <= total)
+                            })
+                            .await
+                            .unwrap_or(false)
+                        },
+                        cancel,
+                    )
+                    .await?;
                     if eligible {
-                        let hardware = wait_or_cancel(async {
-                            tokio::task::spawn_blocking(crate::hardware::detect_hardware_profile).await.ok()
-                        }, cancel).await?;
+                        let hardware = wait_or_cancel(
+                            async {
+                                tokio::task::spawn_blocking(
+                                    crate::hardware::detect_hardware_profile,
+                                )
+                                .await
+                                .ok()
+                            },
+                            cancel,
+                        )
+                        .await?;
                         // Shared-memory systems cannot gain physical capacity merely by
                         // moving weights to CPU. Prefer a smaller placement change.
-                        let shared = hardware.as_ref().is_none_or(|h| h.shared_memory_likely || h.gpus.len() != 1);
+                        let shared = hardware
+                            .as_ref()
+                            .is_none_or(|h| h.shared_memory_likely || h.gpus.len() != 1);
                         let available_ram = hardware.as_ref().and_then(|h| h.available_ram_mb);
                         let path = std::path::PathBuf::from(&config.model_path);
-                        let expert_storage = wait_or_cancel(async move {
-                            tokio::task::spawn_blocking(move || {
-                                super::gguf_metadata::aggregate_expert_storage(&path)
-                            }).await.ok().flatten()
-                        }, cancel).await?;
+                        let expert_storage = wait_or_cancel(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    super::gguf_metadata::aggregate_expert_storage(&path)
+                                })
+                                .await
+                                .ok()
+                                .flatten()
+                            },
+                            cancel,
+                        )
+                        .await?;
                         let budgeted = available_ram.and_then(|ram| {
-                            super::gguf_metadata::routed_layers_within_host_budget(expert_storage.as_ref()?, ram, shared)
+                            super::gguf_metadata::routed_layers_within_host_budget(
+                                expert_storage.as_ref()?,
+                                ram,
+                                shared,
+                            )
                         });
-                        let caps = wait_or_cancel(runtime_capabilities(&config.binary_path), cancel).await?;
-                        let total_layers = expert_storage.as_ref().and_then(|layers| u64::try_from(layers.len()).ok());
+                        let caps =
+                            wait_or_cancel(runtime_capabilities(&config.binary_path), cancel)
+                                .await?;
+                        let total_layers = expert_storage
+                            .as_ref()
+                            .and_then(|layers| u64::try_from(layers.len()).ok());
                         let modes = compatible_moe_recovery_modes(
-                            &caps, shared, available_ram, budgeted, total_layers, suggested_experts,
+                            &caps,
+                            shared,
+                            available_ram,
+                            budgeted,
+                            total_layers,
+                            suggested_experts,
                         );
                         if !modes.is_empty() {
-                            emit_load_progress("starting", &short_model_name(&config.model_path), Some(10),
-                                "GPU memory exhausted. Retrying with CPU expert offload.");
+                            emit_load_progress(
+                                "starting",
+                                &short_model_name(&config.model_path),
+                                Some(10),
+                                "GPU memory exhausted. Retrying with CPU expert offload.",
+                            );
                         }
                         for mode in modes {
                             if config == moe_retry_config && preventive_moe == Some(mode) {
@@ -878,21 +1193,40 @@ impl LlamaCppManager {
                             }
                             check_load_cancel(cancel)?;
                             let mut recovery_outcome = LoadOutcome::default();
-                            match self.load_runtime(moe_retry_config.clone(), slots, cancel, LoadAttempt { recovery_storage: Some(&expert_storage), ..LoadAttempt::new(false, mode) }, &mut recovery_outcome).await {
+                            match self
+                                .load_runtime(
+                                    moe_retry_config.clone(),
+                                    slots,
+                                    cancel,
+                                    LoadAttempt {
+                                        recovery_storage: Some(&expert_storage),
+                                        ..LoadAttempt::new(false, mode)
+                                    },
+                                    &mut recovery_outcome,
+                                )
+                                .await
+                            {
                                 Ok(port) => {
                                     if let Some(runtime) = self.active.lock().await.as_mut() {
                                         runtime.retry_original = Some(config.clone());
                                     }
                                     return Ok(port);
-                                },
+                                }
                                 Err(retry_error) => {
-                                    if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
+                                    if retry_error == "__CANCELLED__"
+                                        || check_load_cancel(cancel).is_err()
+                                    {
                                         return Err("__CANCELLED__".into());
                                     }
-                                    error = format!("{error}\nCPU expert offload retry: {retry_error}");
+                                    error =
+                                        format!("{error}\nCPU expert offload retry: {retry_error}");
                                     // Only escalate placement after another GPU OOM, or when
                                     // the current mode is unsupported (full-only runtimes).
-                                    if !recovery_outcome.gpu_oom && !recovery_outcome.moe_unsupported { break; }
+                                    if !recovery_outcome.gpu_oom
+                                        && !recovery_outcome.moe_unsupported
+                                    {
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -911,9 +1245,13 @@ impl LlamaCppManager {
     pub(crate) async fn runtime_memory_sample(&self) -> Option<RuntimeMemorySample> {
         let mut active = self.active.try_lock().ok()?;
         let runtime = active.as_mut()?;
-        if !matches!(runtime.child.try_wait(), Ok(None)) { return None; }
+        if !matches!(runtime.child.try_wait(), Ok(None)) {
+            return None;
+        }
         let (measured_at, sample) = runtime.memory_history.latest.as_ref()?;
-        if measured_at.elapsed() > MEMORY_SAMPLE_MAX_AGE { return None; }
+        if measured_at.elapsed() > MEMORY_SAMPLE_MAX_AGE {
+            return None;
+        }
         // Inference counters are updated on completion, independently of OS probes.
         let mut sample = sample.clone();
         sample.last_speculative = runtime.memory_history.last_speculative.clone();
@@ -926,10 +1264,12 @@ impl LlamaCppManager {
 
     pub(crate) async fn active_model(&self) -> Option<(String, u32)> {
         self.active.lock().await.as_mut().and_then(|current| {
-            matches!(current.child.try_wait(), Ok(None)).then(|| (
-                short_model_name(&current.config.model_path),
-                current.config.context_size,
-            ))
+            matches!(current.child.try_wait(), Ok(None)).then(|| {
+                (
+                    short_model_name(&current.config.model_path),
+                    current.config.context_size,
+                )
+            })
         })
     }
 
@@ -982,7 +1322,10 @@ impl LlamaCppManager {
         });
         check_load_cancel(cancel)?;
         if let Some(port) = compatible_port {
-            return Ok(RuntimeLease { port, _guard: shared });
+            return Ok(RuntimeLease {
+                port,
+                _guard: shared,
+            });
         }
         drop(shared);
         let exclusive = wait_or_cancel(self.leases.write(), cancel).await?;
@@ -1001,14 +1344,22 @@ impl LlamaCppManager {
         attempt: LoadAttempt<'_>,
         outcome: &mut LoadOutcome,
     ) -> Result<u16, String> {
-        let LoadAttempt { allow_mtp, moe: mut cpu_moe_retry, recovery_storage, preventive: preventive_config } = attempt;
+        let LoadAttempt {
+            allow_mtp,
+            moe: mut cpu_moe_retry,
+            recovery_storage,
+            preventive: preventive_config,
+        } = attempt;
         *outcome = LoadOutcome::default();
         check_load_cancel(cancel)?;
         let client = local_client()?;
         let extra_args = validated_extra_args(&config.extra_args)?;
         // Acquire shared file locks before checking paths and keep them while
         // llama.cpp has the model mapped. Deletion/replacement uses exclusive locks.
-        let mut model_file_locks = vec![crate::models::lock_model_use(Path::new(&config.model_path), false)?];
+        let mut model_file_locks = vec![crate::models::lock_model_use(
+            Path::new(&config.model_path),
+            false,
+        )?];
         if let Some(projector) = config.mmproj_path.as_deref() {
             model_file_locks.push(crate::models::lock_model_use(Path::new(projector), false)?);
         }
@@ -1019,72 +1370,114 @@ impl LlamaCppManager {
 
         // Capability discovery is read-only and can be cancelled before the old
         // runtime is disturbed.
-        let capabilities = wait_or_cancel(runtime_capabilities(&config.binary_path), cancel).await?;
+        let capabilities =
+            wait_or_cancel(runtime_capabilities(&config.binary_path), cancel).await?;
         // Never put secrets in command-line arguments. The private key file
         // lives only through startup; llama-server reads its contents at launch.
         let (api_key, api_key_file) = if capabilities.api_key_file {
             let (key, file) = local_api_key_file()?;
             (Some(key), Some(file))
-        } else { (None, None) };
+        } else {
+            (None, None)
+        };
         // Native fitting remains responsible for placement. Initial cold-load
         // estimates may suggest expert placement but never change compute buffers.
-        if allow_mtp && config.gpu_layers == super::GPU_LAYERS_AUTO && cpu_moe_retry == MoeOffload::None {
+        if allow_mtp
+            && config.gpu_layers == super::GPU_LAYERS_AUTO
+            && cpu_moe_retry == MoeOffload::None
+        {
             let path = std::path::PathBuf::from(&model_file);
             let projector = config.mmproj_path.clone();
             let context_tokens = u64::from(config.context_size);
-            let sequences = slots.map(|n| if n == 0 && capabilities.unified_context { 2 } else { u64::from(n.max(1)) });
+            let sequences = slots.map(|n| {
+                if n == 0 && capabilities.unified_context {
+                    2
+                } else {
+                    u64::from(n.max(1))
+                }
+            });
             let cache_k = config.cache_type_k.trim().to_owned();
             let cache_v = config.cache_type_v.trim().to_owned();
             let can_suggest_experts = preventive_config.is_some()
-                && capabilities.n_cpu_moe && config.mmproj_path.is_none();
-            let pressure = wait_or_cancel(async move {
-                tokio::task::spawn_blocking(move || {
-                    let mut bytes = super::gguf_metadata::model_file_storage_bytes(&path)?;
-                    if let Some(projector) = projector.as_deref() {
-                        bytes = bytes.checked_add(crate::models::gguf_weight_bytes(Path::new(projector))?)?;
-                    }
-                    let context = super::gguf_metadata::read_metadata(&path).and_then(|m| {
-                        if cache_k.is_empty() || cache_v.is_empty() || context_tokens == 0 { return None; }
-                        if let Some(n) = sequences {
-                            m.context_storage_bytes(context_tokens, n, &cache_k, &cache_v)
-                        } else if m.nextn_predict_layers.is_none() {
-                            // Dense KV depends on total context, not on the unknown default slot count.
-                            m.kv_bytes_per_token(&cache_k, &cache_v)?.checked_mul(context_tokens)
-                        } else { None }
-                    });
-                    let bytes = match context {
-                        Some(context) => bytes.checked_add(context)?,
-                        None => bytes,
-                    };
-                    let hardware = crate::hardware::detect_hardware_profile();
-                    let (available, measured_dedicated) = initial_hardware_budget(&hardware)?;
-                    let pressure = initial_storage_pressure(bytes, available)?;
-                    let suggested = if pressure && can_suggest_experts
-                        && measured_dedicated && context.is_some() {
-                        (|| {
-                            let host = hardware.available_ram_mb?;
-                            let shortfall = initial_storage_shortfall(bytes, available)?;
-                            let layers = super::gguf_metadata::aggregate_expert_storage(&path)?;
-                            suggested_expert_prefix(&layers, shortfall, host)
-                        })()
-                    } else { None };
-                    Some((pressure, suggested))
-                }).await.ok().flatten()
-            }, cancel).await?;
+                && capabilities.n_cpu_moe
+                && config.mmproj_path.is_none();
+            let pressure = wait_or_cancel(
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        let mut bytes = super::gguf_metadata::model_file_storage_bytes(&path)?;
+                        if let Some(projector) = projector.as_deref() {
+                            bytes = bytes.checked_add(crate::models::gguf_weight_bytes(
+                                Path::new(projector),
+                            )?)?;
+                        }
+                        let context = super::gguf_metadata::read_metadata(&path).and_then(|m| {
+                            if cache_k.is_empty() || cache_v.is_empty() || context_tokens == 0 {
+                                return None;
+                            }
+                            if let Some(n) = sequences {
+                                m.context_storage_bytes(context_tokens, n, &cache_k, &cache_v)
+                            } else if m.nextn_predict_layers.is_none() {
+                                // Dense KV depends on total context, not on the unknown default slot count.
+                                m.kv_bytes_per_token(&cache_k, &cache_v)?
+                                    .checked_mul(context_tokens)
+                            } else {
+                                None
+                            }
+                        });
+                        let bytes = match context {
+                            Some(context) => bytes.checked_add(context)?,
+                            None => bytes,
+                        };
+                        let hardware = crate::hardware::detect_hardware_profile();
+                        let (available, measured_dedicated) = initial_hardware_budget(&hardware)?;
+                        let pressure = initial_storage_pressure(bytes, available)?;
+                        let suggested = if pressure
+                            && can_suggest_experts
+                            && measured_dedicated
+                            && context.is_some()
+                        {
+                            (|| {
+                                let host = hardware.available_ram_mb?;
+                                let shortfall = initial_storage_shortfall(bytes, available)?;
+                                let layers = super::gguf_metadata::aggregate_expert_storage(&path)?;
+                                suggested_expert_prefix(&layers, shortfall, host)
+                            })()
+                        } else {
+                            None
+                        };
+                        Some((pressure, suggested))
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                },
+                cancel,
+            )
+            .await?;
             if let Some((true, suggested)) = pressure {
                 emit_load_progress("starting", &short_model_name(&config.model_path), Some(5),
                     "Model and estimated context storage may approach available memory. Automatic placement may be needed.");
                 if let Some(layers) = suggested {
-                    emit_load_progress("starting", &short_model_name(&config.model_path), Some(5),
-                        format!("Estimated CPU expert placement candidate: {layers} initial layers."));
+                    emit_load_progress(
+                        "starting",
+                        &short_model_name(&config.model_path),
+                        Some(5),
+                        format!(
+                            "Estimated CPU expert placement candidate: {layers} initial layers."
+                        ),
+                    );
                 }
                 if let Some((expert_candidate, attempted_placement)) = preventive_config {
                     *expert_candidate = suggested;
                     if let Some(mode) = preventive_expert_mode(&capabilities, suggested) {
                         cpu_moe_retry = mode;
                         *attempted_placement = Some(mode);
-                        emit_load_progress("starting", &short_model_name(&config.model_path), Some(5),
-                            "Native fitting unavailable. Applying budgeted CPU expert placement.");
+                        emit_load_progress(
+                            "starting",
+                            &short_model_name(&config.model_path),
+                            Some(5),
+                            "Native fitting unavailable. Applying budgeted CPU expert placement.",
+                        );
                     }
                 }
             }
@@ -1096,34 +1489,52 @@ impl LlamaCppManager {
         } else {
             let metadata = super::gguf_metadata::read_metadata(Path::new(&model_file))
                 .ok_or("MoE metadata unavailable")?;
-            moe_offload_args(cpu_moe_retry, &capabilities, &metadata)
-                .ok_or_else(|| {
-                    outcome.moe_unsupported = true;
-                    "Requested CPU expert offload unavailable for this model or runtime"
-                })?
+            moe_offload_args(cpu_moe_retry, &capabilities, &metadata).ok_or_else(|| {
+                outcome.moe_unsupported = true;
+                "Requested CPU expert offload unavailable for this model or runtime"
+            })?
         };
-        let moe_requested_cpu_layers = if cpu_moe_retry == MoeOffload::None { Some(0) } else {
-            moe_args.windows(2).find(|pair| pair[0] == "--n-cpu-moe")
+        let moe_requested_cpu_layers = if cpu_moe_retry == MoeOffload::None {
+            Some(0)
+        } else {
+            moe_args
+                .windows(2)
+                .find(|pair| pair[0] == "--n-cpu-moe")
                 .and_then(|pair| pair[1].parse::<u64>().ok())
         };
         let moe_requested_expert_weight_bytes = if cpu_moe_retry == MoeOffload::None {
             Some(0)
         } else if let Some(storage) = recovery_storage {
             storage.as_ref().and_then(|layers| {
-                let count = if cpu_moe_retry == MoeOffload::Full { layers.len() as u64 } else { moe_requested_cpu_layers? };
+                let count = if cpu_moe_retry == MoeOffload::Full {
+                    layers.len() as u64
+                } else {
+                    moe_requested_cpu_layers?
+                };
                 super::gguf_metadata::routed_prefix_storage_bytes(layers, count)
             })
         } else {
             let path = std::path::PathBuf::from(&model_file);
             let requested = moe_requested_cpu_layers;
             let full = cpu_moe_retry == MoeOffload::Full;
-            wait_or_cancel(async move {
-                tokio::task::spawn_blocking(move || {
-                    let layers = super::gguf_metadata::aggregate_expert_storage(&path)?;
-                    let count = if full { layers.len() as u64 } else { requested? };
-                    super::gguf_metadata::routed_prefix_storage_bytes(&layers, count)
-                }).await.ok().flatten()
-            }, cancel).await?
+            wait_or_cancel(
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        let layers = super::gguf_metadata::aggregate_expert_storage(&path)?;
+                        let count = if full {
+                            layers.len() as u64
+                        } else {
+                            requested?
+                        };
+                        super::gguf_metadata::routed_prefix_storage_bytes(&layers, count)
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                },
+                cancel,
+            )
+            .await?
         };
         let mut guard = self.active.lock().await;
         check_load_cancel(cancel)?;
@@ -1142,7 +1553,11 @@ impl LlamaCppManager {
                     return Err(format!("Could not stop previous model: {error}"));
                 }
             }
-            current.child.wait().await.map_err(|e| format!("Could not reap previous model: {e}"))?;
+            current
+                .child
+                .wait()
+                .await
+                .map_err(|e| format!("Could not reap previous model: {e}"))?;
             *guard = None;
         }
 
@@ -1189,12 +1604,21 @@ impl LlamaCppManager {
         cmd.args(gpu_args);
         if !moe_args.is_empty() {
             cmd.args(&moe_args);
-            emit_load_progress("starting", &target_name, Some(10), "Starting with MoE expert weights in CPU memory");
+            emit_load_progress(
+                "starting",
+                &target_name,
+                Some(10),
+                "Starting with MoE expert weights in CPU memory",
+            );
         }
-        if cpu_moe_retry == MoeOffload::None && allow_mtp && capabilities.mtp && config.mmproj_path.is_none()
+        if cpu_moe_retry == MoeOffload::None
+            && allow_mtp
+            && capabilities.mtp
+            && config.mmproj_path.is_none()
             && slots.is_none_or(|n| n == 1)
             && super::gguf_metadata::read_metadata(Path::new(&model_file))
-                .is_some_and(|m| mtp_eligible(&capabilities, &m, slots, false)) {
+                .is_some_and(|m| mtp_eligible(&capabilities, &m, slots, false))
+        {
             cmd.args(["--spec-type", "draft-mtp"]);
             // Some llama-server versions choose multiple slots by default.
             // MTP is currently admitted only for single-slot runtimes.
@@ -1202,7 +1626,12 @@ impl LlamaCppManager {
                 cmd.args(["--parallel", "1"]);
             }
             outcome.mtp_attempted = true;
-            emit_load_progress("starting", &target_name, Some(10), "Enabling native MTP speculative decoding");
+            emit_load_progress(
+                "starting",
+                &target_name,
+                Some(10),
+                "Enabling native MTP speculative decoding",
+            );
         }
         if config.gpu_layers == super::GPU_LAYERS_AUTO && cpu_moe_retry == MoeOffload::None {
             let message = if capabilities.auto_gpu_layers && capabilities.fit {
@@ -1297,49 +1726,78 @@ impl LlamaCppManager {
                         if next_pct > last_pct {
                             last_pct = next_pct;
                             emit_stderr_progress(
-                                &gate, &model_for_log, last_pct,
+                                &gate,
+                                &model_for_log,
+                                last_pct,
                                 format!("Loading tensors to GPU ({last_pct}%)…"),
                             );
                         }
                     }
 
                     for &byte in chunk {
-                        let Some(line) = pending_line.push(byte) else { continue; };
+                        let Some(line) = pending_line.push(byte) else {
+                            continue;
+                        };
                         let lower = line.to_lowercase();
                         if lower.contains("llama_model_loader") && last_pct < 16 {
                             last_pct = 16;
                             emit_stderr_progress(
-                                &gate, &model_for_log, last_pct,
+                                &gate,
+                                &model_for_log,
+                                last_pct,
                                 "Reading GGUF metadata…",
                             );
-                        } else if lower.contains("offloaded") && lower.contains("layers") && last_pct < 85 {
+                        } else if lower.contains("offloaded")
+                            && lower.contains("layers")
+                            && last_pct < 85
+                        {
                             last_pct = 85;
                             emit_stderr_progress(
-                                &gate, &model_for_log, last_pct,
+                                &gate,
+                                &model_for_log,
+                                last_pct,
                                 format!("Layers offloaded to GPU ({last_pct}%)…"),
                             );
-                        } else if (lower.contains("kv_cache") || lower.contains("create_context") || lower.contains("graph_reserve")) && last_pct < 92 {
+                        } else if (lower.contains("kv_cache")
+                            || lower.contains("create_context")
+                            || lower.contains("graph_reserve"))
+                            && last_pct < 92
+                        {
                             last_pct = 92;
                             emit_stderr_progress(
-                                &gate, &model_for_log, last_pct,
+                                &gate,
+                                &model_for_log,
+                                last_pct,
                                 "Allocating KV cache and context…",
                             );
-                        } else if (lower.contains("warming up") || lower.contains("server is listening") || lower.contains("model loaded")) && last_pct < 97 {
+                        } else if (lower.contains("warming up")
+                            || lower.contains("server is listening")
+                            || lower.contains("model loaded"))
+                            && last_pct < 97
+                        {
                             last_pct = 97;
                             emit_stderr_progress(
-                                &gate, &model_for_log, last_pct,
+                                &gate,
+                                &model_for_log,
+                                last_pct,
                                 "Finalizing initialization…",
                             );
                         }
 
-                        if let Ok(mut diagnostics) = tail_clone.lock() { diagnostics.record(line); }
+                        if let Ok(mut diagnostics) = tail_clone.lock() {
+                            diagnostics.record(line);
+                        }
                     }
                 }
                 if let Some(line) = pending_line.finish() {
-                    if let Ok(mut diagnostics) = tail_clone.lock() { diagnostics.record(line); }
+                    if let Ok(mut diagnostics) = tail_clone.lock() {
+                        diagnostics.record(line);
+                    }
                 }
             }))
-        } else { None };
+        } else {
+            None
+        };
 
         let health_url = format!("http://127.0.0.1:{port}/health");
         let mut ready = false;
@@ -1347,12 +1805,16 @@ impl LlamaCppManager {
         // polling every 100ms so user cancellation stops loading immediately.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
         while tokio::time::Instant::now() < deadline {
-            if check_load_cancel(cancel).is_err() { break; }
+            if check_load_cancel(cancel).is_err() {
+                break;
+            }
             if let Ok(Some(status)) = child.try_wait() {
                 progress_gate.close();
                 finish_startup_diagnostics(&mut stderr_reader).await;
-                let (clean_tail, hint, retryable) = stderr_tail.lock()
-                    .map(|b| (b.report(), b.hint(), b.retryable_gpu_oom())).unwrap_or_default();
+                let (clean_tail, hint, retryable) = stderr_tail
+                    .lock()
+                    .map(|b| (b.report(), b.hint(), b.retryable_gpu_oom()))
+                    .unwrap_or_default();
                 // Only a terminated process with explicit GPU OOM evidence
                 // is eligible. A health timeout alone never triggers a retry.
                 outcome.gpu_oom = retryable && !status.success();
@@ -1360,7 +1822,11 @@ impl LlamaCppManager {
                     "error",
                     &target_name,
                     None,
-                    if hint.is_empty() { format!("Error loading {target_name}") } else { hint.to_owned() },
+                    if hint.is_empty() {
+                        format!("Error loading {target_name}")
+                    } else {
+                        hint.to_owned()
+                    },
                 );
                 return Err(format!(
                     "llama-server exited unexpectedly while loading the model (code {:?}).\n{clean_tail}",
@@ -1368,21 +1834,43 @@ impl LlamaCppManager {
                 ));
             }
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() { break; }
-            let response = wait_or_cancel(authenticate_local(client.get(&health_url), api_key.as_deref())
-                .timeout(remaining.min(Duration::from_secs(2))).send(), cancel).await;
+            if remaining.is_zero() {
+                break;
+            }
+            let response = wait_or_cancel(
+                authenticate_local(client.get(&health_url), api_key.as_deref())
+                    .timeout(remaining.min(Duration::from_secs(2)))
+                    .send(),
+                cancel,
+            )
+            .await;
             match response {
                 Err(_) => break,
                 Ok(Ok(resp)) if resp.status().is_success() => {
                     let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-                    if remaining.is_zero() { break; }
-                    let matched = wait_or_cancel(async {
-                        let response = authenticate_local(client.get(format!("http://127.0.0.1:{port}/v1/models")), api_key.as_deref())
-                            .timeout(remaining.min(Duration::from_secs(2))).send().await.ok()?;
-                        let models = bounded_tokenizer_json(response).await?;
-                        runtime_reported_model_id(&models, &model_id, capabilities.model_alias).map(str::to_owned)
-                    }, cancel).await;
-                    if matched.is_err() { break; }
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    let matched = wait_or_cancel(
+                        async {
+                            let response = authenticate_local(
+                                client.get(format!("http://127.0.0.1:{port}/v1/models")),
+                                api_key.as_deref(),
+                            )
+                            .timeout(remaining.min(Duration::from_secs(2)))
+                            .send()
+                            .await
+                            .ok()?;
+                            let models = bounded_tokenizer_json(response).await?;
+                            runtime_reported_model_id(&models, &model_id, capabilities.model_alias)
+                                .map(str::to_owned)
+                        },
+                        cancel,
+                    )
+                    .await;
+                    if matched.is_err() {
+                        break;
+                    }
                     if let Ok(Some(reported)) = matched {
                         if matches!(child.try_wait(), Ok(None)) {
                             model_id = reported;
@@ -1393,8 +1881,15 @@ impl LlamaCppManager {
                 }
                 _ => {}
             }
-            if wait_or_cancel(tokio::time::sleep_until(
-                (tokio::time::Instant::now() + Duration::from_millis(100)).min(deadline)), cancel).await.is_err() {
+            if wait_or_cancel(
+                tokio::time::sleep_until(
+                    (tokio::time::Instant::now() + Duration::from_millis(100)).min(deadline),
+                ),
+                cancel,
+            )
+            .await
+            .is_err()
+            {
                 break;
             }
         }
@@ -1403,20 +1898,31 @@ impl LlamaCppManager {
         if check_load_cancel(cancel).is_err() {
             let _ = child.kill().await;
             let _ = child.wait().await;
-            emit_load_progress("cancelled", &target_name, None, format!("Cancelled loading {target_name}"));
+            emit_load_progress(
+                "cancelled",
+                &target_name,
+                None,
+                format!("Cancelled loading {target_name}"),
+            );
             return Err("__CANCELLED__".into());
         }
         if !ready {
             let _ = child.kill().await;
             let _ = child.wait().await;
             finish_startup_diagnostics(&mut stderr_reader).await;
-            let (tail, hint) = stderr_tail.lock()
-                .map(|b| (b.report(), b.hint())).unwrap_or_default();
+            let (tail, hint) = stderr_tail
+                .lock()
+                .map(|b| (b.report(), b.hint()))
+                .unwrap_or_default();
             emit_load_progress(
                 "error",
                 &target_name,
                 None,
-                if hint.is_empty() { format!("Timeout loading {target_name}") } else { hint.to_owned() },
+                if hint.is_empty() {
+                    format!("Timeout loading {target_name}")
+                } else {
+                    hint.to_owned()
+                },
             );
             return Err(format!(
                 "Timeout (180s) waiting for llama-server to load the GGUF model.\n{tail}"
@@ -1464,49 +1970,99 @@ impl LlamaCppManager {
         let weak = Arc::downgrade(&self.active);
         tokio::spawn(async move {
             loop {
-                let Some(active) = weak.upgrade() else { break; };
+                let Some(active) = weak.upgrade() else {
+                    break;
+                };
                 let pid = {
                     let mut guard = active.lock().await;
-                    let Some(runtime) = guard.as_mut() else { break; };
+                    let Some(runtime) = guard.as_mut() else {
+                        break;
+                    };
                     if !Arc::ptr_eq(&runtime.identity, &identity)
-                        || !matches!(runtime.child.try_wait(), Ok(None)) { break; }
-                    let Some(pid) = runtime.child.id() else { break; };
+                        || !matches!(runtime.child.try_wait(), Ok(None))
+                    {
+                        break;
+                    }
+                    let Some(pid) = runtime.child.id() else {
+                        break;
+                    };
                     pid
                 };
                 drop(active);
                 let measured = tokio::task::spawn_blocking(move || {
                     let memory = sample_process_memory(pid)?;
-                    Some((memory, crate::hardware::macos_process_footprint(pid),
+                    Some((
+                        memory,
+                        crate::hardware::macos_process_footprint(pid),
                         crate::hardware::amd_process_memory(pid),
                         crate::hardware::nvidia_process_memory(pid),
-                        crate::hardware::windows_gpu_process_memory(pid)))
-                }).await.ok().flatten();
-                let Some(active) = weak.upgrade() else { break; };
+                        crate::hardware::windows_gpu_process_memory(pid),
+                    ))
+                })
+                .await
+                .ok()
+                .flatten();
+                let Some(active) = weak.upgrade() else {
+                    break;
+                };
                 {
                     let mut guard = active.lock().await;
-                    let Some(runtime) = guard.as_mut() else { break; };
-                    if !Arc::ptr_eq(&runtime.identity, &identity) || runtime.child.id() != Some(pid)
-                        || !matches!(runtime.child.try_wait(), Ok(None)) { break; }
-                    if let Some(((resident_bytes, virtual_bytes), macos_physical_footprint_bytes, amd_gpu_memory, nvidia_gpu_memory, windows_gpu_memory)) = measured {
-                        runtime.memory_history.peaks.observe(resident_bytes, virtual_bytes,
-                            macos_physical_footprint_bytes, amd_gpu_memory.as_ref(), &nvidia_gpu_memory, &windows_gpu_memory);
-                        runtime.memory_history.latest = Some((tokio::time::Instant::now(), RuntimeMemorySample {
-                            model_path: runtime.config.model_path.clone(), pid, resident_bytes,
-                            virtual_bytes, macos_physical_footprint_bytes, amd_gpu_memory, nvidia_gpu_memory, windows_gpu_memory,
-                            context_size: runtime.config.context_size,
-                            effective_ubatch_size: runtime.config.ubatch_size,
-                            memory_retry_used: runtime.retry_original.is_some() || runtime.moe_offload != MoeOffload::None,
-                            mtp_enabled: runtime.mtp_enabled,
-                            moe_offload_mode: runtime.moe_offload.label(),
-                            moe_requested_cpu_layers: runtime.moe_requested_cpu_layers,
-                            moe_requested_expert_weight_bytes: runtime.moe_requested_expert_weight_bytes,
-                            last_speculative: runtime.memory_history.last_speculative.clone(),
-                            speculative_totals: runtime.memory_history.speculative_totals.clone(),
-                            mtp_observations: runtime.memory_history.mtp_observations.clone(),
-                            generation_totals: runtime.memory_history.generation_totals.clone(),
-                            prefill_totals: runtime.memory_history.prefill_totals.clone(),
-                            peaks: runtime.memory_history.peaks.clone(),
-                        }));
+                    let Some(runtime) = guard.as_mut() else {
+                        break;
+                    };
+                    if !Arc::ptr_eq(&runtime.identity, &identity)
+                        || runtime.child.id() != Some(pid)
+                        || !matches!(runtime.child.try_wait(), Ok(None))
+                    {
+                        break;
+                    }
+                    if let Some((
+                        (resident_bytes, virtual_bytes),
+                        macos_physical_footprint_bytes,
+                        amd_gpu_memory,
+                        nvidia_gpu_memory,
+                        windows_gpu_memory,
+                    )) = measured
+                    {
+                        runtime.memory_history.peaks.observe(
+                            resident_bytes,
+                            virtual_bytes,
+                            macos_physical_footprint_bytes,
+                            amd_gpu_memory.as_ref(),
+                            &nvidia_gpu_memory,
+                            &windows_gpu_memory,
+                        );
+                        runtime.memory_history.latest = Some((
+                            tokio::time::Instant::now(),
+                            RuntimeMemorySample {
+                                model_path: runtime.config.model_path.clone(),
+                                pid,
+                                resident_bytes,
+                                virtual_bytes,
+                                macos_physical_footprint_bytes,
+                                amd_gpu_memory,
+                                nvidia_gpu_memory,
+                                windows_gpu_memory,
+                                context_size: runtime.config.context_size,
+                                effective_ubatch_size: runtime.config.ubatch_size,
+                                memory_retry_used: runtime.retry_original.is_some()
+                                    || runtime.moe_offload != MoeOffload::None,
+                                mtp_enabled: runtime.mtp_enabled,
+                                moe_offload_mode: runtime.moe_offload.label(),
+                                moe_requested_cpu_layers: runtime.moe_requested_cpu_layers,
+                                moe_requested_expert_weight_bytes: runtime
+                                    .moe_requested_expert_weight_bytes,
+                                last_speculative: runtime.memory_history.last_speculative.clone(),
+                                speculative_totals: runtime
+                                    .memory_history
+                                    .speculative_totals
+                                    .clone(),
+                                mtp_observations: runtime.memory_history.mtp_observations.clone(),
+                                generation_totals: runtime.memory_history.generation_totals.clone(),
+                                prefill_totals: runtime.memory_history.prefill_totals.clone(),
+                                peaks: runtime.memory_history.peaks.clone(),
+                            },
+                        ));
                     } else {
                         runtime.memory_history.latest = None;
                     }
@@ -1528,23 +2084,37 @@ impl LlamaCppManager {
             let mut watchdog = IdleRuntimeWatchdog::new();
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                let Some(active) = active.upgrade() else { break; };
+                let Some(active) = active.upgrade() else {
+                    break;
+                };
                 let mut guard = active.lock().await;
-                let Some(runtime) = guard.as_mut() else { break; };
-                if !Arc::ptr_eq(&runtime.identity, &identity) { break; }
+                let Some(runtime) = guard.as_mut() else {
+                    break;
+                };
+                if !Arc::ptr_eq(&runtime.identity, &identity) {
+                    break;
+                }
                 if let Ok(Some(status)) = runtime.child.try_wait() {
                     let name = short_model_name(&runtime.config.model_path);
                     *guard = None;
-                    emit_load_progress("crashed", &name, None,
-                        format!("llama-server exited unexpectedly: {status}"));
+                    emit_load_progress(
+                        "crashed",
+                        &name,
+                        None,
+                        format!("llama-server exited unexpectedly: {status}"),
+                    );
                     break;
                 }
                 let port = runtime.port;
                 let api_key = runtime.api_key.clone();
                 drop(guard);
 
-                let Some(leases) = leases.upgrade() else { break; };
-                let Some(admission) = admission.upgrade() else { break; };
+                let Some(leases) = leases.upgrade() else {
+                    break;
+                };
+                let Some(admission) = admission.upgrade() else {
+                    break;
+                };
                 // Preserve the normal lock order. Never interrupt a generation
                 // or delay an already queued model switch to run a health probe.
                 let Ok(_admission) = admission.try_lock() else {
@@ -1555,22 +2125,39 @@ impl LlamaCppManager {
                     watchdog.busy();
                     continue;
                 };
-                if !watchdog.probe_due() { continue; }
-                let Ok(client) = local_client() else { continue; };
+                if !watchdog.probe_due() {
+                    continue;
+                }
+                let Ok(client) = local_client() else {
+                    continue;
+                };
                 // Any HTTP response proves the listener is responsive; a 503
                 // may indicate server work continuing after request cancellation.
-                let responsive = authenticate_local(client.get(format!("http://127.0.0.1:{port}/health")), api_key.as_deref())
-                    .timeout(Duration::from_secs(2)).send().await.is_ok();
-                if !watchdog.record_probe(responsive) { continue; }
+                let responsive = authenticate_local(
+                    client.get(format!("http://127.0.0.1:{port}/health")),
+                    api_key.as_deref(),
+                )
+                .timeout(Duration::from_secs(2))
+                .send()
+                .await
+                .is_ok();
+                if !watchdog.record_probe(responsive) {
+                    continue;
+                }
 
                 let mut guard = active.lock().await;
-                let Some(runtime) = guard.as_mut() else { break; };
-                if !Arc::ptr_eq(&runtime.identity, &identity) { break; }
+                let Some(runtime) = guard.as_mut() else {
+                    break;
+                };
+                if !Arc::ptr_eq(&runtime.identity, &identity) {
+                    break;
+                }
                 let name = short_model_name(&runtime.config.model_path);
                 // Still holding the idle lease; no new request can enter
                 // between the failed probe and the termination.
                 if runtime.child.kill().await.is_err()
-                    && !matches!(runtime.child.try_wait(), Ok(Some(_))) {
+                    && !matches!(runtime.child.try_wait(), Ok(Some(_)))
+                {
                     watchdog.busy();
                     continue;
                 }
@@ -1595,12 +2182,22 @@ impl LlamaCppManager {
             );
             if let Err(error) = current.child.kill().await {
                 if !matches!(current.child.try_wait(), Ok(Some(_))) {
-                    emit_load_progress("error", &prev_name, None, format!("Could not stop runtime: {error}"));
+                    emit_load_progress(
+                        "error",
+                        &prev_name,
+                        None,
+                        format!("Could not stop runtime: {error}"),
+                    );
                     return;
                 }
             }
             if let Err(error) = current.child.wait().await {
-                emit_load_progress("error", &prev_name, None, format!("Could not reap runtime: {error}"));
+                emit_load_progress(
+                    "error",
+                    &prev_name,
+                    None,
+                    format!("Could not reap runtime: {error}"),
+                );
                 return;
             }
             emit_load_progress("unloaded", &prev_name, None, "Runtime stopped");
@@ -1610,7 +2207,11 @@ impl LlamaCppManager {
 
     async fn shared_prompt_tokens(&self, port: u16, body: &Value) -> Option<u32> {
         // The text tokenizer cannot count image embeddings.
-        if body["messages"].as_array()?.iter().any(|message| message["content"].is_array()) {
+        if body["messages"]
+            .as_array()?
+            .iter()
+            .any(|message| message["content"].is_array())
+        {
             return None;
         }
         let inputs = prompt_template_inputs(body);
@@ -1618,34 +2219,55 @@ impl LlamaCppManager {
         let (identity, api_key) = {
             let mut active = self.active.lock().await;
             let runtime = active.as_mut().filter(|runtime| runtime.port == port)?;
-            if !matches!(runtime.child.try_wait(), Ok(None)) { return None; }
-            if let Some(tokens) = runtime.prompt_counts.get(&key) { return Some(tokens); }
+            if !matches!(runtime.child.try_wait(), Ok(None)) {
+                return None;
+            }
+            if let Some(tokens) = runtime.prompt_counts.get(&key) {
+                return Some(tokens);
+            }
             (runtime.identity.clone(), runtime.api_key.clone())
         };
         let base = format!("http://127.0.0.1:{port}");
         let client = local_client().ok()?;
-        let formatted = bounded_tokenizer_json(authenticate_local(client
-            .post(format!("{base}/apply-template")), api_key.as_deref())
+        let formatted = bounded_tokenizer_json(
+            authenticate_local(
+                client.post(format!("{base}/apply-template")),
+                api_key.as_deref(),
+            )
             .timeout(Duration::from_secs(5))
             .json(&inputs)
-            .send().await.ok()?).await?;
+            .send()
+            .await
+            .ok()?,
+        )
+        .await?;
         let prompt = formatted["prompt"].as_str()?;
-        let tokenized = bounded_tokenizer_json(authenticate_local(client
-            .post(format!("{base}/tokenize")), api_key.as_deref())
-            .timeout(Duration::from_secs(5))
-            .json(&json!({ "content": prompt, "add_special": true }))
-            .send().await.ok()?).await?;
+        let tokenized = bounded_tokenizer_json(
+            authenticate_local(client.post(format!("{base}/tokenize")), api_key.as_deref())
+                .timeout(Duration::from_secs(5))
+                .json(&json!({ "content": prompt, "add_special": true }))
+                .send()
+                .await
+                .ok()?,
+        )
+        .await?;
         let tokens = tokenized["tokens"].as_array()?;
-        if !tokens.iter().all(|token| token.as_u64().is_some_and(|n| n <= u32::MAX as u64)) {
+        if !tokens
+            .iter()
+            .all(|token| token.as_u64().is_some_and(|n| n <= u32::MAX as u64))
+        {
             return None;
         }
         let count = u32::try_from(tokens.len()).ok()?;
         // Never reuse a count from a replaced server, even if its port was
         // assigned to a different model. Failed probes are not cached.
         let mut active = self.active.lock().await;
-        let runtime = active.as_mut().filter(|runtime|
-            runtime.port == port && Arc::ptr_eq(&runtime.identity, &identity))?;
-        if !matches!(runtime.child.try_wait(), Ok(None)) { return None; }
+        let runtime = active
+            .as_mut()
+            .filter(|runtime| runtime.port == port && Arc::ptr_eq(&runtime.identity, &identity))?;
+        if !matches!(runtime.child.try_wait(), Ok(None)) {
+            return None;
+        }
         runtime.prompt_counts.insert(key, count);
         Some(count)
     }
@@ -1663,12 +2285,18 @@ impl LlamaCppManager {
         cancel: Option<&Arc<AtomicBool>>,
     ) -> Result<Option<u32>, String> {
         check_load_cancel(cancel)?;
-        if messages.iter().any(|message| !message.image_paths.is_empty()) {
+        if messages
+            .iter()
+            .any(|message| !message.image_paths.is_empty())
+        {
             return Ok(None);
         }
         let model_id = {
             let active = self.active.lock().await;
-            active.as_ref().filter(|runtime| runtime.port == port).map(|runtime| runtime.model_id.clone())
+            active
+                .as_ref()
+                .filter(|runtime| runtime.port == port)
+                .map(|runtime| runtime.model_id.clone())
                 .ok_or("Local model is no longer active")?
         };
         let mut body = json!({
@@ -1695,12 +2323,18 @@ impl LlamaCppManager {
     {
         let (runtime_identity, model_id, api_key) = {
             let mut active = self.active.lock().await;
-            let runtime = active.as_mut().filter(|runtime| runtime.port == port)
+            let runtime = active
+                .as_mut()
+                .filter(|runtime| runtime.port == port)
                 .ok_or("Local model is no longer active")?;
             if !matches!(runtime.child.try_wait(), Ok(None)) {
                 return Err("Local model process is no longer running".into());
             }
-            (Some(runtime.identity.clone()), runtime.model_id.clone(), runtime.api_key.clone())
+            (
+                Some(runtime.identity.clone()),
+                runtime.model_id.clone(),
+                runtime.api_key.clone(),
+            )
         };
         let mut last_speculative = None;
         let mut mtp_sample = None;
@@ -1747,7 +2381,9 @@ impl LlamaCppManager {
         }
 
         let shared_context = self.active.lock().await.as_ref().and_then(|runtime| {
-            runtime.shared_context.as_ref()
+            runtime
+                .shared_context
+                .as_ref()
                 .filter(|_| runtime.port == port)
                 .map(|budget| (budget.clone(), runtime.config.context_size))
         });
@@ -1772,7 +2408,9 @@ impl LlamaCppManager {
 
         let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
         let post = |body: &Value| {
-            let send_fut = authenticate_local(local_client()?.post(&url), api_key.as_deref()).json(body).send();
+            let send_fut = authenticate_local(local_client()?.post(&url), api_key.as_deref())
+                .json(body)
+                .send();
             Ok::<_, String>(send_fut)
         };
         let send_fut = post(&body)?;
@@ -1791,15 +2429,20 @@ impl LlamaCppManager {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_body = wait_or_cancel(tokio::time::timeout(
-                Duration::from_secs(5), bounded_http_error(resp)), cancel).await?
-                .unwrap_or_else(|_| "Error response body timed out".to_owned());
+            let err_body = wait_or_cancel(
+                tokio::time::timeout(Duration::from_secs(5), bounded_http_error(resp)),
+                cancel,
+            )
+            .await?
+            .unwrap_or_else(|_| "Error response body timed out".to_owned());
             if !rejects_reasoning_effort(status.as_u16(), &err_body, &body) {
                 return Err(format!("llama-server returned HTTP {status}: {err_body}"));
             }
             // The chat template has its own effort levels (Qwen4: low, high, xhigh). The thinking
             // budget still bounds the reasoning, so repeat the request without the level.
-            if let Some(map) = body.as_object_mut() { map.remove("reasoning_effort"); }
+            if let Some(map) = body.as_object_mut() {
+                map.remove("reasoning_effort");
+            }
             let retry = post(&body)?;
             resp = if let Some(flag) = cancel {
                 tokio::select! {
@@ -1807,13 +2450,18 @@ impl LlamaCppManager {
                     _ = wait_until_cancelled(flag) => return Err("__CANCELLED__".to_string()),
                 }
             } else {
-                retry.await.map_err(|e| format!("Error conectando con llama-server embebido: {e}"))?
+                retry
+                    .await
+                    .map_err(|e| format!("Error conectando con llama-server embebido: {e}"))?
             };
             if !resp.status().is_success() {
                 let status = resp.status();
-                let err_body = wait_or_cancel(tokio::time::timeout(
-                    Duration::from_secs(5), bounded_http_error(resp)), cancel).await?
-                    .unwrap_or_else(|_| "Error response body timed out".to_owned());
+                let err_body = wait_or_cancel(
+                    tokio::time::timeout(Duration::from_secs(5), bounded_http_error(resp)),
+                    cancel,
+                )
+                .await?
+                .unwrap_or_else(|_| "Error response body timed out".to_owned());
                 return Err(format!("llama-server returned HTTP {status}: {err_body}"));
             }
         }
@@ -1852,14 +2500,18 @@ impl LlamaCppManager {
             for piece in chunk.split_inclusive(|&byte| byte == b'\n') {
                 check_load_cancel(cancel)?;
                 watchdog.check(tokio::time::Instant::now())?;
-                let Some(raw) = take_sse_piece(&mut line_buf, piece)? else { continue; };
+                let Some(raw) = take_sse_piece(&mut line_buf, piece)? else {
+                    continue;
+                };
                 let raw_line = raw.trim();
 
                 let Some(data) = raw_line.strip_prefix("data:") else {
                     continue;
                 };
                 let data = data.trim();
-                if data.is_empty() { continue; }
+                if data.is_empty() {
+                    continue;
+                }
                 if data == "[DONE]" {
                     received_done = true;
                     break 'stream;
@@ -1872,22 +2524,41 @@ impl LlamaCppManager {
                 }
                 if let Some(t) = parsed.get("timings") {
                     last_speculative = speculative_sample(t).or(last_speculative);
-                    if let Some(sample) = mtp_timing_sample(t) { mtp_sample = Some(sample); }
-                    if let Some((tokens, ms)) = t.get("prompt_n").and_then(Value::as_u64)
-                        .zip(valid_timing(t.get("prompt_ms"))) {
-                        if tokens > 0 && ms > 0.0 { prefill_sample = Some((tokens, ms)); }
+                    if let Some(sample) = mtp_timing_sample(t) {
+                        mtp_sample = Some(sample);
                     }
-                    if let Some((tokens, ms)) = t.get("predicted_n").and_then(Value::as_u64)
-                        .zip(valid_timing(t.get("predicted_ms"))) {
-                        if tokens > 0 && ms > 0.0 { generation_sample = Some((tokens, ms)); }
+                    if let Some((tokens, ms)) = t
+                        .get("prompt_n")
+                        .and_then(Value::as_u64)
+                        .zip(valid_timing(t.get("prompt_ms")))
+                    {
+                        if tokens > 0 && ms > 0.0 {
+                            prefill_sample = Some((tokens, ms));
+                        }
                     }
-                    tokens_per_second = valid_timing(t.get("predicted_per_second")).or(tokens_per_second);
+                    if let Some((tokens, ms)) = t
+                        .get("predicted_n")
+                        .and_then(Value::as_u64)
+                        .zip(valid_timing(t.get("predicted_ms")))
+                    {
+                        if tokens > 0 && ms > 0.0 {
+                            generation_sample = Some((tokens, ms));
+                        }
+                    }
+                    tokens_per_second =
+                        valid_timing(t.get("predicted_per_second")).or(tokens_per_second);
                     prefill_ms = valid_timing(t.get("prompt_ms")).or(prefill_ms);
                     generation_ms = valid_timing(t.get("predicted_ms")).or(generation_ms);
                 }
                 if let Some(usage) = parsed.get("usage") {
-                    prompt_tokens = usage.get("prompt_tokens").and_then(Value::as_u64).or(prompt_tokens);
-                    completion_tokens = usage.get("completion_tokens").and_then(Value::as_u64).or(completion_tokens);
+                    prompt_tokens = usage
+                        .get("prompt_tokens")
+                        .and_then(Value::as_u64)
+                        .or(prompt_tokens);
+                    completion_tokens = usage
+                        .get("completion_tokens")
+                        .and_then(Value::as_u64)
+                        .or(completion_tokens);
                 }
                 let Some(choice0) = parsed.get("choices").and_then(|c| c.get(0)) else {
                     continue;
@@ -1927,12 +2598,20 @@ impl LlamaCppManager {
                 }
 
                 if let Some(tcs) = delta.get("tool_calls").filter(|v| !v.is_null()) {
-                    let tcs = tcs.as_array().ok_or("Invalid llama-server tool_calls array")?;
+                    let tcs = tcs
+                        .as_array()
+                        .ok_or("Invalid llama-server tool_calls array")?;
                     for tc in tcs {
-                        if tc.get("type").filter(|v| !v.is_null()).is_some_and(|v| v.as_str() != Some("function")) {
+                        if tc
+                            .get("type")
+                            .filter(|v| !v.is_null())
+                            .is_some_and(|v| v.as_str() != Some("function"))
+                        {
                             return Err("Unsupported llama-server tool call type".into());
                         }
-                        let idx = tc.get("index").and_then(Value::as_u64)
+                        let idx = tc
+                            .get("index")
+                            .and_then(Value::as_u64)
                             .ok_or("Missing or invalid tool call index")?;
                         if idx >= MAX_TOOL_CALLS as u64 {
                             return Err("llama-server tool call index exceeds limit".into());
@@ -1956,16 +2635,27 @@ impl LlamaCppManager {
                             if let Some(name) = func.get("name").filter(|v| !v.is_null()) {
                                 let name = name.as_str().ok_or("Invalid llama-server tool name")?;
                                 count_generated_bytes(&mut generated_bytes, name.len())?;
-                                if !name.is_empty() { watchdog.progress(tokio::time::Instant::now()); }
+                                if !name.is_empty() {
+                                    watchdog.progress(tokio::time::Instant::now());
+                                }
                                 if entry.name.is_empty() && !name.is_empty() {
-                                    on_token(true, &format!("\n[Preparando llamada a herramienta: {name}...]\n"));
+                                    on_token(
+                                        true,
+                                        &format!(
+                                            "\n[Preparando llamada a herramienta: {name}...]\n"
+                                        ),
+                                    );
                                 }
                                 entry.name.push_str(name);
                             }
                             if let Some(args) = func.get("arguments").filter(|v| !v.is_null()) {
-                                let args = args.as_str().ok_or("Invalid llama-server tool argument fragment")?;
+                                let args = args
+                                    .as_str()
+                                    .ok_or("Invalid llama-server tool argument fragment")?;
                                 count_generated_bytes(&mut generated_bytes, args.len())?;
-                                if !args.is_empty() { watchdog.progress(tokio::time::Instant::now()); }
+                                if !args.is_empty() {
+                                    watchdog.progress(tokio::time::Instant::now());
+                                }
                                 entry.arguments.push_str(args);
                             }
                         }
@@ -1979,12 +2669,24 @@ impl LlamaCppManager {
         if !received_done && (finish_reason.is_none() || !line_buf.is_empty()) {
             return Err("llama-server stream ended before completion".into());
         }
-        let tool_calls = finalize_tool_calls(tool_acc, finish_reason.as_deref(), body.get("tools"))?;
-        super::validate_response_tools(&tool_calls, body.get("tools").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]))?;
+        let tool_calls =
+            finalize_tool_calls(tool_acc, finish_reason.as_deref(), body.get("tools"))?;
+        super::validate_response_tools(
+            &tool_calls,
+            body.get("tools")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
+        )?;
 
         if let Some(identity) = runtime_identity {
-            if let Some(runtime) = self.active.lock().await.as_mut()
-                .filter(|runtime| Arc::ptr_eq(&runtime.identity, &identity)) {
+            if let Some(runtime) = self
+                .active
+                .lock()
+                .await
+                .as_mut()
+                .filter(|runtime| Arc::ptr_eq(&runtime.identity, &identity))
+            {
                 if let Some(sample) = last_speculative.as_ref() {
                     runtime.memory_history.speculative_totals.observe(sample);
                 }
@@ -1996,7 +2698,10 @@ impl LlamaCppManager {
                 }
                 if runtime.mtp_enabled {
                     if let Some((tokens, ms, sample)) = mtp_sample {
-                        runtime.memory_history.mtp_observations.observe(tokens, ms, &sample);
+                        runtime
+                            .memory_history
+                            .mtp_observations
+                            .observe(tokens, ms, &sample);
                     }
                 }
                 runtime.memory_history.last_speculative = last_speculative;
@@ -2010,7 +2715,10 @@ impl LlamaCppManager {
             .unwrap_or_else(|| (generated_bytes as u64).div_ceil(4));
         super::record_inference_usage("local", recorded_prompt, recorded_completion);
         Ok(ChatResponse {
-            tokens_per_second, prefill_ms, generation_ms, prompt_tokens,
+            tokens_per_second,
+            prefill_ms,
+            generation_ms,
+            prompt_tokens,
             content: full_content,
             tool_calls,
             finish_reason,
@@ -2020,24 +2728,53 @@ impl LlamaCppManager {
 
 // Ignore invalid runtime measurements instead of replacing a valid sample.
 fn valid_timing(value: Option<&Value>) -> Option<f64> {
-    value.and_then(Value::as_f64).filter(|n| n.is_finite() && *n >= 0.0)
+    value
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite() && *n >= 0.0)
 }
 
 #[cfg(test)]
 #[test]
 fn paired_mtp_observations_require_complete_consistent_timings() {
-    let valid = json!({"predicted_n": 80, "predicted_ms": 1000, "draft_n": 100, "draft_n_accepted": 60});
+    let valid =
+        json!({"predicted_n": 80, "predicted_ms": 1000, "draft_n": 100, "draft_n_accepted": 60});
     let (tokens, ms, sample) = mtp_timing_sample(&valid).unwrap();
     let mut totals = MtpObservations::default();
     totals.observe(tokens, ms, &sample);
     totals.observe(0, 1000.0, &sample);
     totals.observe(80, 0.0, &sample);
-    totals.observe(80, 1000.0, &SpeculativeSample { drafted: 0, accepted: 0 });
-    assert_eq!((totals.generation.measured_generations, totals.speculation.measured_generations), (1, 1));
-    assert_eq!((totals.generation.tokens, totals.speculation.drafted, totals.speculation.accepted), (80, 100, 60));
+    totals.observe(
+        80,
+        1000.0,
+        &SpeculativeSample {
+            drafted: 0,
+            accepted: 0,
+        },
+    );
+    assert_eq!(
+        (
+            totals.generation.measured_generations,
+            totals.speculation.measured_generations
+        ),
+        (1, 1)
+    );
+    assert_eq!(
+        (
+            totals.generation.tokens,
+            totals.speculation.drafted,
+            totals.speculation.accepted
+        ),
+        (80, 100, 60)
+    );
     assert!(mtp_timing_sample(&json!({"predicted_n": 80, "predicted_ms": 1000})).is_none());
-    assert!(mtp_timing_sample(&json!({"predicted_n": 80, "predicted_ms": 1000, "draft_n": 100, "draft_n_accepted": 90})).is_none());
-    assert!(mtp_timing_sample(&json!({"predicted_n": 80, "draft_n": 100, "draft_n_accepted": 60})).is_none());
+    assert!(mtp_timing_sample(
+        &json!({"predicted_n": 80, "predicted_ms": 1000, "draft_n": 100, "draft_n_accepted": 90})
+    )
+    .is_none());
+    assert!(
+        mtp_timing_sample(&json!({"predicted_n": 80, "draft_n": 100, "draft_n_accepted": 60}))
+            .is_none()
+    );
 }
 
 #[cfg(test)]
@@ -2049,18 +2786,40 @@ fn generation_totals_use_token_counts_and_elapsed_time() {
     totals.observe(20, 0.0);
     totals.observe(20, f64::NAN);
     totals.observe(u64::MAX, 1.0);
-    assert_eq!((totals.measured_generations, totals.tokens, totals.milliseconds), (2, 100, 4000.0));
+    assert_eq!(
+        (
+            totals.measured_generations,
+            totals.tokens,
+            totals.milliseconds
+        ),
+        (2, 100, 4000.0)
+    );
 }
 
 #[cfg(test)]
 #[test]
 fn speculative_totals_accumulate_counts_without_partial_overflow() {
     let mut totals = SpeculativeTotals::default();
-    totals.observe(&SpeculativeSample { drafted: 10, accepted: 9 });
-    totals.observe(&SpeculativeSample { drafted: 90, accepted: 45 });
-    assert_eq!((totals.measured_generations, totals.drafted, totals.accepted), (2, 100, 54));
-    totals.observe(&SpeculativeSample { drafted: u64::MAX, accepted: 0 });
-    assert_eq!((totals.measured_generations, totals.drafted, totals.accepted), (2, 100, 54));
+    totals.observe(&SpeculativeSample {
+        drafted: 10,
+        accepted: 9,
+    });
+    totals.observe(&SpeculativeSample {
+        drafted: 90,
+        accepted: 45,
+    });
+    assert_eq!(
+        (totals.measured_generations, totals.drafted, totals.accepted),
+        (2, 100, 54)
+    );
+    totals.observe(&SpeculativeSample {
+        drafted: u64::MAX,
+        accepted: 0,
+    });
+    assert_eq!(
+        (totals.measured_generations, totals.drafted, totals.accepted),
+        (2, 100, 54)
+    );
 }
 
 #[cfg(test)]
@@ -2092,25 +2851,44 @@ const MAX_PROMPT_COUNTS: usize = 16;
 // Both preflight and generation use precisely these template inputs. Sampling
 // parameters and output limits do not participate in the rendered prompt.
 fn prompt_template_inputs(body: &Value) -> BTreeMap<&str, &Value> {
-    ["model", "messages", "tools", "tool_choice", "chat_template_kwargs",
-        "reasoning_effort", "reasoning_budget"]
-        .into_iter().filter_map(|key| body.get(key).map(|value| (key, value))).collect()
+    [
+        "model",
+        "messages",
+        "tools",
+        "tool_choice",
+        "chat_template_kwargs",
+        "reasoning_effort",
+        "reasoning_budget",
+    ]
+    .into_iter()
+    .filter_map(|key| body.get(key).map(|value| (key, value)))
+    .collect()
 }
 
 // Hash incrementally without storing prompt text or allocating a serialized
 // copy of a potentially large conversation. Oversized requests skip counting.
 fn prompt_count_key(inputs: &BTreeMap<&str, &Value>) -> Option<[u8; 32]> {
-    struct BoundedHash { digest: Sha256, remaining: usize }
+    struct BoundedHash {
+        digest: Sha256,
+        remaining: usize,
+    }
     impl std::io::Write for BoundedHash {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.remaining = self.remaining.checked_sub(bytes.len())
+            self.remaining = self
+                .remaining
+                .checked_sub(bytes.len())
                 .ok_or_else(|| std::io::Error::other("Prompt exceeds tokenizer request budget"))?;
             self.digest.update(bytes);
             Ok(bytes.len())
         }
-        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
-    let mut writer = BoundedHash { digest: Sha256::new(), remaining: MAX_TOKENIZER_JSON_BYTES };
+    let mut writer = BoundedHash {
+        digest: Sha256::new(),
+        remaining: MAX_TOKENIZER_JSON_BYTES,
+    };
     serde_json::to_writer(&mut writer, inputs).ok()?;
     Some(writer.digest.finalize().into())
 }
@@ -2121,18 +2899,35 @@ struct PromptCountCache {
 }
 impl PromptCountCache {
     fn get(&self, key: &[u8; 32]) -> Option<u32> {
-        self.entries.iter().find(|(digest, _)| digest == key).map(|(_, tokens)| *tokens)
+        self.entries
+            .iter()
+            .find(|(digest, _)| digest == key)
+            .map(|(_, tokens)| *tokens)
     }
     fn insert(&mut self, key: [u8; 32], tokens: u32) {
         self.entries.retain(|(digest, _)| digest != &key);
-        if self.entries.len() >= MAX_PROMPT_COUNTS { self.entries.pop_front(); }
+        if self.entries.len() >= MAX_PROMPT_COUNTS {
+            self.entries.pop_front();
+        }
         self.entries.push_back((key, tokens));
     }
 }
 
-fn runtime_reported_model_id<'a>(models: &'a Value, expected: &str, unique_alias: bool) -> Option<&'a str> {
-    models.get("data")?.as_array()?.iter().filter_map(|entry| entry.get("id")?.as_str())
-        .find(|id| *id == expected || (!unique_alias && Path::new(expected).file_name().and_then(|n| n.to_str()) == Some(*id)))
+fn runtime_reported_model_id<'a>(
+    models: &'a Value,
+    expected: &str,
+    unique_alias: bool,
+) -> Option<&'a str> {
+    models
+        .get("data")?
+        .as_array()?
+        .iter()
+        .filter_map(|entry| entry.get("id")?.as_str())
+        .find(|id| {
+            *id == expected
+                || (!unique_alias
+                    && Path::new(expected).file_name().and_then(|n| n.to_str()) == Some(*id))
+        })
 }
 
 #[cfg(test)]
@@ -2148,8 +2943,22 @@ fn local_authentication_is_per_runtime_and_not_in_url() {
     assert_eq!(a.len(), 64);
     assert_ne!(a, b);
     assert_eq!(std::fs::read_to_string(file.path()).unwrap().trim(), a);
-    let req = authenticate_local(build_local_client().unwrap().get("http://127.0.0.1:12345/health"), Some(&a)).build().unwrap();
-    assert_eq!(req.headers().get(reqwest::header::AUTHORIZATION).unwrap().to_str().unwrap(), format!("Bearer {a}"));
+    let req = authenticate_local(
+        build_local_client()
+            .unwrap()
+            .get("http://127.0.0.1:12345/health"),
+        Some(&a),
+    )
+    .build()
+    .unwrap();
+    assert_eq!(
+        req.headers()
+            .get(reqwest::header::AUTHORIZATION)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        format!("Bearer {a}")
+    );
     assert!(!req.url().as_str().contains(&a));
 }
 
@@ -2161,13 +2970,23 @@ fn runtime_identity_requires_exact_alias_or_legacy_model_name() {
     assert!(!runtime_model_matches(&models, "loors-b", true));
     assert!(!runtime_model_matches(&models, "/models/loors-a", true));
     assert!(runtime_model_matches(&models, "/models/loors-a", false));
-    assert_eq!(runtime_reported_model_id(&models, "/models/loors-a", false), Some("loors-a"));
-    assert!(!runtime_model_matches(&json!({"status":"ok"}), "loors-a", true));
+    assert_eq!(
+        runtime_reported_model_id(&models, "/models/loors-a", false),
+        Some("loors-a")
+    );
+    assert!(!runtime_model_matches(
+        &json!({"status":"ok"}),
+        "loors-a",
+        true
+    ));
 }
 
 async fn bounded_tokenizer_json(response: reqwest::Response) -> Option<Value> {
     let response = response.error_for_status().ok()?;
-    if response.content_length().is_some_and(|length| length > MAX_TOKENIZER_JSON_BYTES as u64) {
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_TOKENIZER_JSON_BYTES as u64)
+    {
         return None;
     }
     let mut stream = response.bytes_stream();
@@ -2182,7 +3001,11 @@ async fn bounded_tokenizer_json(response: reqwest::Response) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn required_context_permits(capacity: u32, prompt: Option<u32>, output: Option<u32>) -> Result<u32, String> {
+fn required_context_permits(
+    capacity: u32,
+    prompt: Option<u32>,
+    output: Option<u32>,
+) -> Result<u32, String> {
     if capacity == 0 {
         return Err("The shared context has no capacity".into());
     }
@@ -2210,7 +3033,10 @@ fn rejects_reasoning_effort(status: u16, error: &str, body: &Value) -> bool {
 
 fn apply_reasoning_options(body: &mut Value, effort: Option<&str>) {
     // Levels some chat templates define beyond low/medium/high are sent as the template spells them.
-    if let Some(level) = effort.map(|e| e.trim().to_ascii_lowercase()).filter(|e| matches!(e.as_str(), "minimal" | "xhigh" | "max")) {
+    if let Some(level) = effort
+        .map(|e| e.trim().to_ascii_lowercase())
+        .filter(|e| matches!(e.as_str(), "minimal" | "xhigh" | "max"))
+    {
         body["chat_template_kwargs"] = json!({ "enable_thinking": true });
         body["reasoning_budget"] = json!(if level == "minimal" { 1024 } else { -1 });
         body["reasoning_effort"] = json!(level);
@@ -2251,11 +3077,12 @@ fn apply_reasoning_options(body: &mut Value, effort: Option<&str>) {
 /// they are not reused.
 fn slots_compatible(current: Option<u32>, shared_context: bool, requested: Option<u32>) -> bool {
     current == requested
-        || (requested.is_none() && match current {
-            Some(0) | Some(1) => true,
-            Some(_) => shared_context,
-            None => false,
-        })
+        || (requested.is_none()
+            && match current {
+                Some(0) | Some(1) => true,
+                Some(_) => shared_context,
+                None => false,
+            })
 }
 
 async fn reserve_shared_context(
@@ -2265,7 +3092,10 @@ async fn reserve_shared_context(
     output_tokens: Option<u32>,
 ) -> Result<OwnedSemaphorePermit, String> {
     let required = required_context_permits(capacity, prompt_tokens, output_tokens)?;
-    budget.acquire_many_owned(required).await.map_err(|err| err.to_string())
+    budget
+        .acquire_many_owned(required)
+        .await
+        .map_err(|err| err.to_string())
 }
 
 #[derive(Clone, Default)]
@@ -2298,12 +3128,21 @@ struct LoadAttempt<'a> {
 
 impl<'a> LoadAttempt<'a> {
     fn new(allow_mtp: bool, moe: MoeOffload) -> Self {
-        Self { allow_mtp, moe, recovery_storage: None, preventive: None }
+        Self {
+            allow_mtp,
+            moe,
+            recovery_storage: None,
+            preventive: None,
+        }
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum MoeOffload { None, Full, Layers(u64) }
+enum MoeOffload {
+    None,
+    Full,
+    Layers(u64),
+}
 
 impl MoeOffload {
     fn label(self) -> &'static str {
@@ -2316,14 +3155,23 @@ impl MoeOffload {
 }
 
 // Host headroom is a safety gate, not an estimate of expert tensor size.
-fn budgeted_moe_recovery_modes(_shared: bool, available_ram: Option<u64>, budgeted: Option<u64>) -> Vec<MoeOffload> {
-    if available_ram.is_none_or(|mb| mb < 2048) { return vec![]; }
+fn budgeted_moe_recovery_modes(
+    _shared: bool,
+    available_ram: Option<u64>,
+    budgeted: Option<u64>,
+) -> Vec<MoeOffload> {
+    if available_ram.is_none_or(|mb| mb < 2048) {
+        return vec![];
+    }
     match budgeted {
         Some(0) => vec![],
         Some(n @ 1..=4096) => {
             let small = (n / 2).max(1);
-            if small == n { vec![MoeOffload::Layers(n)] }
-            else { vec![MoeOffload::Layers(small), MoeOffload::Layers(n)] }
+            if small == n {
+                vec![MoeOffload::Layers(n)]
+            } else {
+                vec![MoeOffload::Layers(small), MoeOffload::Layers(n)]
+            }
         }
         Some(_) => vec![],
         // Unknown tensor sizes or host headroom cannot justify an automatic offload.
@@ -2332,9 +3180,16 @@ fn budgeted_moe_recovery_modes(_shared: bool, available_ram: Option<u64>, budget
 }
 
 // Never replace native fitting when it is supported.
-fn preventive_expert_mode(caps: &RuntimeCapabilities, suggested: Option<u64>) -> Option<MoeOffload> {
-    if caps.fit || !caps.n_cpu_moe { return None; }
-    suggested.filter(|n| (1..=4096).contains(n)).map(MoeOffload::Layers)
+fn preventive_expert_mode(
+    caps: &RuntimeCapabilities,
+    suggested: Option<u64>,
+) -> Option<MoeOffload> {
+    if caps.fit || !caps.n_cpu_moe {
+        return None;
+    }
+    suggested
+        .filter(|n| (1..=4096).contains(n))
+        .map(MoeOffload::Layers)
 }
 
 #[cfg(test)]
@@ -2352,12 +3207,20 @@ fn preventive_expert_placement_only_on_legacy_runtime() {
 
 // Revalidate the cold-load candidate against fresh host headroom. Keep the
 // native fitting attempt first and at most two increasing recovery placements.
-fn prioritized_moe_recovery_modes(shared: bool, available_ram: Option<u64>, budgeted: Option<u64>, suggested: Option<u64>) -> Vec<MoeOffload> {
+fn prioritized_moe_recovery_modes(
+    shared: bool,
+    available_ram: Option<u64>,
+    budgeted: Option<u64>,
+    suggested: Option<u64>,
+) -> Vec<MoeOffload> {
     if !shared && available_ram.is_some_and(|mb| mb >= 2048) {
         if let (Some(n @ 1..=4096), Some(candidate)) = (budgeted, suggested) {
             if candidate > 0 && candidate <= n {
-                return if candidate == n { vec![MoeOffload::Layers(n)] }
-                    else { vec![MoeOffload::Layers(candidate), MoeOffload::Layers(n)] };
+                return if candidate == n {
+                    vec![MoeOffload::Layers(n)]
+                } else {
+                    vec![MoeOffload::Layers(candidate), MoeOffload::Layers(n)]
+                };
             }
         }
     }
@@ -2367,11 +3230,23 @@ fn prioritized_moe_recovery_modes(shared: bool, available_ram: Option<u64>, budg
 #[cfg(test)]
 #[test]
 fn prioritized_moe_recovery_requires_fresh_budget() {
-    assert!(prioritized_moe_recovery_modes(false, Some(8192), Some(8), Some(6)) == vec![MoeOffload::Layers(6), MoeOffload::Layers(8)]);
-    assert!(prioritized_moe_recovery_modes(false, Some(8192), Some(8), Some(8)) == vec![MoeOffload::Layers(8)]);
-    assert!(prioritized_moe_recovery_modes(false, Some(8192), Some(4), Some(6)) == vec![MoeOffload::Layers(2), MoeOffload::Layers(4)]);
+    assert!(
+        prioritized_moe_recovery_modes(false, Some(8192), Some(8), Some(6))
+            == vec![MoeOffload::Layers(6), MoeOffload::Layers(8)]
+    );
+    assert!(
+        prioritized_moe_recovery_modes(false, Some(8192), Some(8), Some(8))
+            == vec![MoeOffload::Layers(8)]
+    );
+    assert!(
+        prioritized_moe_recovery_modes(false, Some(8192), Some(4), Some(6))
+            == vec![MoeOffload::Layers(2), MoeOffload::Layers(4)]
+    );
     assert!(prioritized_moe_recovery_modes(false, Some(8192), Some(0), Some(6)).is_empty());
-    assert!(prioritized_moe_recovery_modes(true, Some(8192), Some(8), Some(6)) == vec![MoeOffload::Layers(4), MoeOffload::Layers(8)]);
+    assert!(
+        prioritized_moe_recovery_modes(true, Some(8192), Some(8), Some(6))
+            == vec![MoeOffload::Layers(4), MoeOffload::Layers(8)]
+    );
     assert!(prioritized_moe_recovery_modes(false, Some(8192), None, Some(6)).is_empty());
     assert!(prioritized_moe_recovery_modes(false, None, Some(8), Some(6)).is_empty());
 }
@@ -2381,8 +3256,14 @@ fn prioritized_moe_recovery_requires_fresh_budget() {
 fn budgeted_moe_recovery_is_bounded_and_preserves_fallback() {
     assert!(budgeted_moe_recovery_modes(false, Some(8192), Some(0)).is_empty());
     assert!(budgeted_moe_recovery_modes(false, Some(8192), Some(1)) == vec![MoeOffload::Layers(1)]);
-    assert!(budgeted_moe_recovery_modes(true, Some(8192), Some(7)) == vec![MoeOffload::Layers(3), MoeOffload::Layers(7)]);
-    assert!(budgeted_moe_recovery_modes(false, Some(8192), Some(4096)) == vec![MoeOffload::Layers(2048), MoeOffload::Layers(4096)]);
+    assert!(
+        budgeted_moe_recovery_modes(true, Some(8192), Some(7))
+            == vec![MoeOffload::Layers(3), MoeOffload::Layers(7)]
+    );
+    assert!(
+        budgeted_moe_recovery_modes(false, Some(8192), Some(4096))
+            == vec![MoeOffload::Layers(2048), MoeOffload::Layers(4096)]
+    );
     assert!(budgeted_moe_recovery_modes(false, Some(8192), Some(4097)).is_empty());
     assert!(budgeted_moe_recovery_modes(false, Some(8192), None).is_empty());
     assert!(budgeted_moe_recovery_modes(true, None, None).is_empty());
@@ -2392,13 +3273,21 @@ fn budgeted_moe_recovery_is_bounded_and_preserves_fallback() {
 
 // Full-only runtimes may offload all experts only with complete verified
 // coverage and a fresh host budget sufficient for every routed layer.
-fn compatible_moe_recovery_modes(caps: &RuntimeCapabilities, shared: bool, available_ram: Option<u64>,
-    budgeted: Option<u64>, total_layers: Option<u64>, suggested: Option<u64>) -> Vec<MoeOffload> {
+fn compatible_moe_recovery_modes(
+    caps: &RuntimeCapabilities,
+    shared: bool,
+    available_ram: Option<u64>,
+    budgeted: Option<u64>,
+    total_layers: Option<u64>,
+    suggested: Option<u64>,
+) -> Vec<MoeOffload> {
     if caps.n_cpu_moe {
         return prioritized_moe_recovery_modes(shared, available_ram, budgeted, suggested);
     }
-    if caps.cpu_moe && available_ram.is_some_and(|mb| mb >= 2048)
-        && total_layers.is_some_and(|n| (1..=4096).contains(&n) && budgeted == Some(n)) {
+    if caps.cpu_moe
+        && available_ram.is_some_and(|mb| mb >= 2048)
+        && total_layers.is_some_and(|n| (1..=4096).contains(&n) && budgeted == Some(n))
+    {
         return vec![MoeOffload::Full];
     }
     vec![]
@@ -2408,19 +3297,43 @@ fn compatible_moe_recovery_modes(caps: &RuntimeCapabilities, shared: bool, avail
 #[test]
 fn full_only_moe_requires_verified_complete_host_budget() {
     let caps = parse_runtime_capabilities("--cpu-moe");
-    assert!(compatible_moe_recovery_modes(&caps, false, Some(8192), Some(4), Some(4), None) == vec![MoeOffload::Full]);
-    assert!(compatible_moe_recovery_modes(&caps, false, Some(8192), Some(3), Some(4), None).is_empty());
+    assert!(
+        compatible_moe_recovery_modes(&caps, false, Some(8192), Some(4), Some(4), None)
+            == vec![MoeOffload::Full]
+    );
+    assert!(
+        compatible_moe_recovery_modes(&caps, false, Some(8192), Some(3), Some(4), None).is_empty()
+    );
     assert!(compatible_moe_recovery_modes(&caps, false, None, Some(4), Some(4), None).is_empty());
-    assert!(compatible_moe_recovery_modes(&caps, false, Some(8192), None, Some(4), None).is_empty());
-    assert!(compatible_moe_recovery_modes(&RuntimeCapabilities::default(), false, Some(8192), Some(4), Some(4), None).is_empty());
+    assert!(
+        compatible_moe_recovery_modes(&caps, false, Some(8192), None, Some(4), None).is_empty()
+    );
+    assert!(compatible_moe_recovery_modes(
+        &RuntimeCapabilities::default(),
+        false,
+        Some(8192),
+        Some(4),
+        Some(4),
+        None
+    )
+    .is_empty());
 }
 
-fn moe_offload_args(mode: MoeOffload, caps: &RuntimeCapabilities,
-    metadata: &super::gguf_metadata::GgufMetadata) -> Option<Vec<String>> {
+fn moe_offload_args(
+    mode: MoeOffload,
+    caps: &RuntimeCapabilities,
+    metadata: &super::gguf_metadata::GgufMetadata,
+) -> Option<Vec<String>> {
     let (total, used) = metadata.expert_count.zip(metadata.expert_used_count)?;
-    if used == 0 || used > total { return None; }
+    if used == 0 || used > total {
+        return None;
+    }
     match mode {
-        MoeOffload::Layers(n) if caps.n_cpu_moe && n > 0 && metadata.block_count.is_some_and(|b| n <= b && b <= 4096) => {
+        MoeOffload::Layers(n)
+            if caps.n_cpu_moe
+                && n > 0
+                && metadata.block_count.is_some_and(|b| n <= b && b <= 4096) =>
+        {
             Some(vec!["--n-cpu-moe".into(), n.to_string()])
         }
         MoeOffload::Full if caps.cpu_moe => Some(vec!["--cpu-moe".into()]),
@@ -2428,9 +3341,15 @@ fn moe_offload_args(mode: MoeOffload, caps: &RuntimeCapabilities,
     }
 }
 
-fn mtp_eligible(caps: &RuntimeCapabilities, metadata: &super::gguf_metadata::GgufMetadata,
-    slots: Option<u32>, multimodal: bool) -> bool {
-    caps.mtp && !multimodal && slots.is_none_or(|n| n == 1)
+fn mtp_eligible(
+    caps: &RuntimeCapabilities,
+    metadata: &super::gguf_metadata::GgufMetadata,
+    slots: Option<u32>,
+    multimodal: bool,
+) -> bool {
+    caps.mtp
+        && !multimodal
+        && slots.is_none_or(|n| n == 1)
         && matches!(metadata.architecture.as_str(), "qwen35" | "qwen35moe")
         && metadata.nextn_predict_layers.is_some_and(|n| n > 0)
 }
@@ -2443,9 +3362,11 @@ fn parse_runtime_capabilities(help: &str) -> RuntimeCapabilities {
     for line in help.lines() {
         let line = line.trim_start();
         if line.starts_with('-') {
-            let has_flag = |flag: &str| line.split_whitespace()
-                .take_while(|word| word.starts_with('-'))
-                .any(|word| word.trim_end_matches(',') == flag);
+            let has_flag = |flag: &str| {
+                line.split_whitespace()
+                    .take_while(|word| word.starts_with('-'))
+                    .any(|word| word.trim_end_matches(',') == flag)
+            };
             caps.unified_context |= has_flag("--kv-unified");
             caps.fit |= has_flag("--fit");
             caps.cpu_moe |= has_flag("--cpu-moe");
@@ -2459,7 +3380,8 @@ fn parse_runtime_capabilities(help: &str) -> RuntimeCapabilities {
         }
         if spec_option {
             // Require the explicit MTP mode, not a generic mention of speculation.
-            caps.mtp |= line.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+            caps.mtp |= line
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
                 .any(|word| word == "draft-mtp");
         }
         if gpu_option {
@@ -2480,15 +3402,22 @@ fn parse_runtime_capabilities(help: &str) -> RuntimeCapabilities {
 // DXGI is a per-process budget, not global free VRAM; use it for an
 // advisory signal only. Never drive explicit expert placement from DXGI.
 fn initial_hardware_budget(h: &crate::hardware::HardwareProfile) -> Option<(u64, bool)> {
-    if h.gpus.len() != 1 { return None; }
+    if h.gpus.len() != 1 {
+        return None;
+    }
     if h.shared_memory_likely {
         let host = h.available_ram_mb?;
         let budget = if h.os == "macos" {
-            h.metal_recommended_working_set_mb.map_or(host, |limit| host.min(limit))
-        } else { host };
+            h.metal_recommended_working_set_mb
+                .map_or(host, |limit| host.min(limit))
+        } else {
+            host
+        };
         return Some((budget, false));
     }
-    if let Some(free) = initial_available_memory_mb(false, 1, h.available_ram_mb, h.largest_free_vram_mb) {
+    if let Some(free) =
+        initial_available_memory_mb(false, 1, h.available_ram_mb, h.largest_free_vram_mb)
+    {
         return Some((free, true));
     }
     if h.os == "windows" && h.dxgi_memory_budgets.len() == 1 {
@@ -2499,25 +3428,50 @@ fn initial_hardware_budget(h: &crate::hardware::HardwareProfile) -> Option<(u64,
     None
 }
 
-fn initial_available_memory_mb(shared: bool, gpu_count: usize, host_mb: Option<u64>, gpu_mb: Option<u64>) -> Option<u64> {
-    if gpu_count != 1 { return None; }
-    
-    if shared { host_mb } else { gpu_mb }
+fn initial_available_memory_mb(
+    shared: bool,
+    gpu_count: usize,
+    host_mb: Option<u64>,
+    gpu_mb: Option<u64>,
+) -> Option<u64> {
+    if gpu_count != 1 {
+        return None;
+    }
+
+    if shared {
+        host_mb
+    } else {
+        gpu_mb
+    }
 }
 
 #[cfg(test)]
 #[test]
 fn initial_memory_pool_does_not_double_count_shared_memory() {
-    assert_eq!(initial_available_memory_mb(true, 1, Some(32768), Some(16384)), Some(32768));
-    assert_eq!(initial_available_memory_mb(false, 1, Some(32768), Some(8192)), Some(8192));
-    assert_eq!(initial_available_memory_mb(false, 2, Some(32768), Some(8192)), None);
+    assert_eq!(
+        initial_available_memory_mb(true, 1, Some(32768), Some(16384)),
+        Some(32768)
+    );
+    assert_eq!(
+        initial_available_memory_mb(false, 1, Some(32768), Some(8192)),
+        Some(8192)
+    );
+    assert_eq!(
+        initial_available_memory_mb(false, 2, Some(32768), Some(8192)),
+        None
+    );
     assert_eq!(initial_available_memory_mb(true, 1, None, Some(8192)), None);
-    assert_eq!(initial_available_memory_mb(false, 1, Some(32768), Some(0)), Some(0));
+    assert_eq!(
+        initial_available_memory_mb(false, 1, Some(32768), Some(0)),
+        Some(0)
+    );
 }
 
 // Conservative storage-pressure signal, not a resident-memory estimate.
 fn initial_storage_shortfall(model_bytes: u64, available_mb: u64) -> Option<u64> {
-    if model_bytes == 0 { return None; }
+    if model_bytes == 0 {
+        return None;
+    }
     let available = available_mb.checked_mul(1024 * 1024)?;
     // Reserve at least 1 GiB and 15% for runtime allocations.
     let reserve = (available / 100 * 15).max(1024 * 1024 * 1024);
@@ -2530,14 +3484,20 @@ fn initial_storage_pressure(model_bytes: u64, available_mb: u64) -> Option<bool>
 
 // Advisory only: disk tensor bytes do not guarantee an equivalent VRAM saving.
 fn suggested_expert_prefix(
-    layers: &std::collections::HashMap<u64, u64>, shortfall: u64, host_mb: u64,
+    layers: &std::collections::HashMap<u64, u64>,
+    shortfall: u64,
+    host_mb: u64,
 ) -> Option<u64> {
-    if shortfall == 0 { return None; }
+    if shortfall == 0 {
+        return None;
+    }
     let fit = super::gguf_metadata::routed_layers_within_host_budget(layers, host_mb, false)?;
     let mut total = 0u64;
     for layer in 0..fit {
         total = total.checked_add(*layers.get(&layer)?)?;
-        if total >= shortfall { return Some(layer + 1); }
+        if total >= shortfall {
+            return Some(layer + 1);
+        }
     }
     None
 }
@@ -2553,7 +3513,10 @@ fn preventive_expert_prefix_requires_enough_host_budget_and_storage() {
     assert_eq!(suggested_expert_prefix(&layers, 4 * gib, 8192), None);
     assert_eq!(suggested_expert_prefix(&layers, gib, 2048), None);
     assert_eq!(suggested_expert_prefix(&layers, 0, 8192), None);
-    assert_eq!(suggested_expert_prefix(&HashMap::from([(1, gib)]), gib, 8192), None);
+    assert_eq!(
+        suggested_expert_prefix(&HashMap::from([(1, gib)]), gib, 8192),
+        None
+    );
 }
 
 #[cfg(test)]
@@ -2567,9 +3530,15 @@ fn initial_storage_pressure_reserves_runtime_headroom() {
     assert_eq!(initial_storage_pressure(gib, u64::MAX), None);
 }
 
-fn memory_retry_config(config: &ModelLoadConfig, explicit_gpu_oom: bool) -> Option<ModelLoadConfig> {
-    if !explicit_gpu_oom || config.gpu_layers != super::GPU_LAYERS_AUTO
-        || config.batch_size != 2048 || config.ubatch_size != 512 {
+fn memory_retry_config(
+    config: &ModelLoadConfig,
+    explicit_gpu_oom: bool,
+) -> Option<ModelLoadConfig> {
+    if !explicit_gpu_oom
+        || config.gpu_layers != super::GPU_LAYERS_AUTO
+        || config.batch_size != 2048
+        || config.ubatch_size != 512
+    {
         return None;
     }
     let mut retry = config.clone();
@@ -2578,7 +3547,11 @@ fn memory_retry_config(config: &ModelLoadConfig, explicit_gpu_oom: bool) -> Opti
 }
 
 // Explicit expert placement must not be silently changed by automatic fitting.
-fn gpu_args_for_placement(layers: i32, caps: &RuntimeCapabilities, mode: MoeOffload) -> Result<Vec<String>, String> {
+fn gpu_args_for_placement(
+    layers: i32,
+    caps: &RuntimeCapabilities,
+    mode: MoeOffload,
+) -> Result<Vec<String>, String> {
     if layers == super::GPU_LAYERS_AUTO && mode != MoeOffload::None {
         return gpu_layer_args(-1, caps);
     }
@@ -2598,32 +3571,50 @@ fn gpu_layer_args(layers: i32, caps: &RuntimeCapabilities) -> Result<Vec<String>
     if caps.fit {
         // Upstream defaults to fitting unset parameters. In explicit GPU
         // modes, do not allow that mechanism to change the requested setup.
-        let fit = if layers == super::GPU_LAYERS_AUTO { "on" } else { "off" };
+        let fit = if layers == super::GPU_LAYERS_AUTO {
+            "on"
+        } else {
+            "off"
+        };
         args.extend(["--fit".to_owned(), fit.to_owned()]);
     }
     Ok(args)
 }
 
 async fn runtime_capabilities(binary: &str) -> RuntimeCapabilities {
-    type Entry = (std::path::PathBuf, super::ArchitectureFingerprint, std::time::Instant, RuntimeCapabilities);
+    type Entry = (
+        std::path::PathBuf,
+        super::ArchitectureFingerprint,
+        std::time::Instant,
+        RuntimeCapabilities,
+    );
     static CACHE: OnceLock<std::sync::Mutex<VecDeque<Entry>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| std::sync::Mutex::new(VecDeque::new()));
     let canonical = std::fs::canonicalize(binary).ok();
-    let before = canonical.as_deref().and_then(super::architecture_fingerprint);
+    let before = canonical
+        .as_deref()
+        .and_then(super::architecture_fingerprint);
     if let (Some(path), Some(fingerprint)) = (&canonical, &before) {
         if let Ok(entries) = cache.lock() {
-            if let Some((_, _, _, caps)) = entries.iter().find(|(p, f, t, _)| p == path && f == fingerprint && t.elapsed() < Duration::from_secs(60)) {
+            if let Some((_, _, _, caps)) = entries.iter().find(|(p, f, t, _)| {
+                p == path && f == fingerprint && t.elapsed() < Duration::from_secs(60)
+            }) {
                 return caps.clone();
             }
         }
     }
-    let Some(caps) = probe_runtime_capabilities(binary).await else { return RuntimeCapabilities::default(); };
+    let Some(caps) = probe_runtime_capabilities(binary).await else {
+        return RuntimeCapabilities::default();
+    };
     if let (Some(path), Some(fingerprint)) = (canonical, before) {
         if std::fs::canonicalize(binary).ok().as_ref() == Some(&path)
-            && super::architecture_fingerprint(&path).as_ref() == Some(&fingerprint) {
+            && super::architecture_fingerprint(&path).as_ref() == Some(&fingerprint)
+        {
             if let Ok(mut entries) = cache.lock() {
                 entries.retain(|(p, _, t, _)| p != &path && t.elapsed() < Duration::from_secs(60));
-                if entries.len() >= 16 { entries.pop_front(); }
+                if entries.len() >= 16 {
+                    entries.pop_front();
+                }
                 entries.push_back((path, fingerprint, std::time::Instant::now(), caps.clone()));
             }
         }
@@ -2637,9 +3628,15 @@ async fn probe_runtime_capabilities(binary: &str) -> Option<RuntimeCapabilities>
     command.creation_flags(0x0800_0000);
     use tokio::io::AsyncReadExt;
     const MAX_HELP_BYTES: u64 = 512 * 1024;
-    command.arg("--help").stdin(Stdio::null()).stdout(Stdio::piped())
-        .stderr(Stdio::piped()).kill_on_drop(true);
-    let Ok(mut child) = command.spawn() else { return None; };
+    command
+        .arg("--help")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let Ok(mut child) = command.spawn() else {
+        return None;
+    };
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         return None;
     };
@@ -2647,9 +3644,16 @@ async fn probe_runtime_capabilities(binary: &str) -> Option<RuntimeCapabilities>
     let mut stderr = stderr.take(MAX_HELP_BYTES + 1);
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let result = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::try_join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err), child.wait())
-    }).await;
-    let Ok(Ok((_, _, status))) = result else { return None; };
+        tokio::try_join!(
+            stdout.read_to_end(&mut out),
+            stderr.read_to_end(&mut err),
+            child.wait()
+        )
+    })
+    .await;
+    let Ok(Ok((_, _, status))) = result else {
+        return None;
+    };
     if !status.success() || out.len() as u64 > MAX_HELP_BYTES || err.len() as u64 > MAX_HELP_BYTES {
         return None;
     }
@@ -2661,7 +3665,9 @@ async fn probe_runtime_capabilities(binary: &str) -> Option<RuntimeCapabilities>
 fn check_load_cancel(cancel: Option<&Arc<AtomicBool>>) -> Result<(), String> {
     if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
         Err("__CANCELLED__".into())
-    } else { Ok(()) }
+    } else {
+        Ok(())
+    }
 }
 
 // Use only for read-only/cancellation-safe futures, not child termination or
@@ -2706,8 +3712,11 @@ mod tests {
     #[test]
     fn memory_retry_only_reduces_default_microbatch_in_auto_gpu_mode() {
         let (config, _) = crate::inference::resolve_load_config_from_profile(
-            "unused".into(), "test.gguf",
-            crate::inference::ModelTuningProfile::default(), Some(8192), None,
+            "unused".into(),
+            "test.gguf",
+            crate::inference::ModelTuningProfile::default(),
+            Some(8192),
+            None,
         );
         assert!(memory_retry_config(&config, false).is_none());
         let retry = memory_retry_config(&config, true).unwrap();
@@ -2727,15 +3736,36 @@ mod tests {
     #[test]
     fn gpu_layer_modes_preserve_explicit_settings_and_legacy_compatibility() {
         let caps = parse_runtime_capabilities("-ngl, --n-gpu-layers N  exact number, 'auto', or 'all'\n-fit, --fit [on|off]\n--kv-unified");
-        assert_eq!(gpu_args_for_placement(-2, &caps, MoeOffload::None).unwrap(), vec!["--n-gpu-layers", "auto", "--fit", "on"]);
-        assert_eq!(gpu_args_for_placement(-2, &caps, MoeOffload::Layers(4)).unwrap(), vec!["--n-gpu-layers", "all", "--fit", "off"]);
+        assert_eq!(
+            gpu_args_for_placement(-2, &caps, MoeOffload::None).unwrap(),
+            vec!["--n-gpu-layers", "auto", "--fit", "on"]
+        );
+        assert_eq!(
+            gpu_args_for_placement(-2, &caps, MoeOffload::Layers(4)).unwrap(),
+            vec!["--n-gpu-layers", "all", "--fit", "off"]
+        );
         assert!(caps.unified_context);
-        assert_eq!(gpu_layer_args(-2, &caps).unwrap(), vec!["--n-gpu-layers", "auto", "--fit", "on"]);
-        assert_eq!(gpu_layer_args(-1, &caps).unwrap(), vec!["--n-gpu-layers", "all", "--fit", "off"]);
-        assert_eq!(gpu_layer_args(0, &caps).unwrap(), vec!["--n-gpu-layers", "0", "--fit", "off"]);
-        assert_eq!(gpu_layer_args(24, &caps).unwrap(), vec!["--n-gpu-layers", "24", "--fit", "off"]);
+        assert_eq!(
+            gpu_layer_args(-2, &caps).unwrap(),
+            vec!["--n-gpu-layers", "auto", "--fit", "on"]
+        );
+        assert_eq!(
+            gpu_layer_args(-1, &caps).unwrap(),
+            vec!["--n-gpu-layers", "all", "--fit", "off"]
+        );
+        assert_eq!(
+            gpu_layer_args(0, &caps).unwrap(),
+            vec!["--n-gpu-layers", "0", "--fit", "off"]
+        );
+        assert_eq!(
+            gpu_layer_args(24, &caps).unwrap(),
+            vec!["--n-gpu-layers", "24", "--fit", "off"]
+        );
         let legacy = parse_runtime_capabilities("--n-gpu-layers N\n--fit-ctx N");
-        assert_eq!(gpu_layer_args(-2, &legacy).unwrap(), vec!["--n-gpu-layers", "-1"]);
+        assert_eq!(
+            gpu_layer_args(-2, &legacy).unwrap(),
+            vec!["--n-gpu-layers", "-1"]
+        );
         assert!(gpu_layer_args(-3, &caps).is_err());
     }
 
@@ -2745,11 +3775,15 @@ mod tests {
             "-ngl, --gpu-layers, --n-gpu-layers N\n    maximum GPU layers: 'auto',\n    or 'all'\n-fit, --fit [on|off]\n--kv-unified");
         assert!(wrapped.auto_gpu_layers && wrapped.fit && wrapped.unified_context);
         let unrelated = parse_runtime_capabilities(
-            "--n-gpu-layers N\n    maximum GPU layers\n--other auto all\n--fit-ctx N");
+            "--n-gpu-layers N\n    maximum GPU layers\n--other auto all\n--fit-ctx N",
+        );
         assert!(!unrelated.auto_gpu_layers && !unrelated.fit);
         let alias = parse_runtime_capabilities("--gpu-layers N  auto or all\n--fit [on|off]");
         assert!(alias.auto_gpu_layers && alias.fit);
-        assert_eq!(gpu_layer_args(8, &unrelated).unwrap(), vec!["--n-gpu-layers", "8"]);
+        assert_eq!(
+            gpu_layer_args(8, &unrelated).unwrap(),
+            vec!["--n-gpu-layers", "8"]
+        );
     }
 
     #[test]
@@ -2765,7 +3799,12 @@ mod tests {
         assert!(!mtp_eligible(&caps, &model, Some(0), false));
         assert!(!mtp_eligible(&caps, &model, Some(2), false));
         assert!(!mtp_eligible(&caps, &model, None, true));
-        assert!(!mtp_eligible(&RuntimeCapabilities::default(), &model, None, false));
+        assert!(!mtp_eligible(
+            &RuntimeCapabilities::default(),
+            &model,
+            None,
+            false
+        ));
         model.architecture = "qwen35moe".into();
         assert!(mtp_eligible(&caps, &model, None, false));
         model.nextn_predict_layers = None;
@@ -2787,19 +3826,32 @@ mod tests {
             expert_used_count: Some(8),
             ..Default::default()
         };
-        assert_eq!(moe_offload_args(MoeOffload::Layers(6), &caps, &model),
-            Some(vec!["--n-cpu-moe".into(), "6".into()]));
-        assert_eq!(moe_offload_args(MoeOffload::Layers(12), &caps, &model),
-            Some(vec!["--n-cpu-moe".into(), "12".into()]));
-        assert_eq!(moe_offload_args(MoeOffload::Full, &caps, &model),
-            Some(vec!["--cpu-moe".into()]));
-        assert!(moe_offload_args(MoeOffload::Layers(12), &RuntimeCapabilities::default(), &model).is_none());
+        assert_eq!(
+            moe_offload_args(MoeOffload::Layers(6), &caps, &model),
+            Some(vec!["--n-cpu-moe".into(), "6".into()])
+        );
+        assert_eq!(
+            moe_offload_args(MoeOffload::Layers(12), &caps, &model),
+            Some(vec!["--n-cpu-moe".into(), "12".into()])
+        );
+        assert_eq!(
+            moe_offload_args(MoeOffload::Full, &caps, &model),
+            Some(vec!["--cpu-moe".into()])
+        );
+        assert!(moe_offload_args(
+            MoeOffload::Layers(12),
+            &RuntimeCapabilities::default(),
+            &model
+        )
+        .is_none());
         assert!(moe_offload_args(MoeOffload::None, &caps, &model).is_none());
         model.block_count = Some(4097);
         assert!(moe_offload_args(MoeOffload::Layers(12), &caps, &model).is_none());
         model.block_count = Some(2);
-        assert_eq!(moe_offload_args(MoeOffload::Layers(1), &caps, &model),
-            Some(vec!["--n-cpu-moe".into(), "1".into()]));
+        assert_eq!(
+            moe_offload_args(MoeOffload::Layers(1), &caps, &model),
+            Some(vec!["--n-cpu-moe".into(), "1".into()])
+        );
         model.expert_used_count = Some(257);
         assert!(moe_offload_args(MoeOffload::Full, &caps, &model).is_none());
         model.expert_used_count = None;
@@ -2814,9 +3866,11 @@ mod tests {
         assert!(full.cpu_moe && !full.n_cpu_moe);
         let partial = parse_runtime_capabilities("--n-cpu-moe N");
         assert!(!partial.cpu_moe && partial.n_cpu_moe);
-        let unrelated = parse_runtime_capabilities("--cpu-moe-other\n--other --n-cpu-moe-description");
+        let unrelated =
+            parse_runtime_capabilities("--cpu-moe-other\n--other --n-cpu-moe-description");
         assert!(!unrelated.cpu_moe && !unrelated.n_cpu_moe);
-        let legacy = parse_runtime_capabilities("--other N\n    mentions --cpu-moe and --n-cpu-moe");
+        let legacy =
+            parse_runtime_capabilities("--other N\n    mentions --cpu-moe and --n-cpu-moe");
         assert!(!legacy.cpu_moe && !legacy.n_cpu_moe);
     }
 
@@ -2824,7 +3878,9 @@ mod tests {
     fn mtp_capability_requires_explicit_spec_type_mode() {
         assert!(parse_runtime_capabilities("--spec-type TYPE [none,draft-mtp]").mtp);
         assert!(parse_runtime_capabilities("--spec-type TYPE\n    none, draft-mtp").mtp);
-        assert!(!parse_runtime_capabilities("--spec-type TYPE [none,draft]\n--other draft-mtp").mtp);
+        assert!(
+            !parse_runtime_capabilities("--spec-type TYPE [none,draft]\n--other draft-mtp").mtp
+        );
         assert!(!parse_runtime_capabilities("--spec-type-other draft-mtp").mtp);
         assert!(!parse_runtime_capabilities("--spec-type TYPE [draft-mtp-other]").mtp);
         assert!(!parse_runtime_capabilities("").mtp);
@@ -2843,10 +3899,21 @@ mod tests {
 
     #[tokio::test]
     async fn generation_watchdog_interrupts_pending_reads_and_respects_cancel() {
-        let watchdog = GenerationWatchdog { deadline: tokio::time::Instant::now() + Duration::from_millis(20) };
-        assert!(watchdog.next(std::future::pending::<()>(), None).await.is_err());
+        let watchdog = GenerationWatchdog {
+            deadline: tokio::time::Instant::now() + Duration::from_millis(20),
+        };
+        assert!(watchdog
+            .next(std::future::pending::<()>(), None)
+            .await
+            .is_err());
         let cancel = Arc::new(AtomicBool::new(true));
-        assert_eq!(watchdog.next(std::future::ready(()), Some(&cancel)).await.unwrap_err(), "__CANCELLED__");
+        assert_eq!(
+            watchdog
+                .next(std::future::ready(()), Some(&cancel))
+                .await
+                .unwrap_err(),
+            "__CANCELLED__"
+        );
     }
 
     #[tokio::test]
@@ -2868,7 +3935,9 @@ mod tests {
     fn startup_memory_diagnostics_survive_tail_eviction() {
         let mut diagnostics = StartupDiagnostics::default();
         diagnostics.record("ggml_cuda: CUDA error: out of memory".into());
-        for _ in 0..MAX_STDERR_TAIL + 2 { diagnostics.record("other log".into()); }
+        for _ in 0..MAX_STDERR_TAIL + 2 {
+            diagnostics.record("other log".into());
+        }
         assert!(diagnostics.gpu_memory_failure);
         assert!(diagnostics.retryable_gpu_oom());
         assert!(diagnostics.hint().contains("GPU memory"));
@@ -2893,37 +3962,89 @@ mod tests {
     fn tool_calls_require_offered_functions_complete_json_and_unique_ids() {
         let tools = json!([{"type":"function","function":{"name":"read_file"}}]);
         let make = |name: &str, args: &str, id: &str| ToolCallParts {
-            id: Some(id.to_owned()), name: name.to_owned(), arguments: args.to_owned(),
+            id: Some(id.to_owned()),
+            name: name.to_owned(),
+            arguments: args.to_owned(),
         };
-        let calls = finalize_tool_calls(BTreeMap::from([(0, make("read_file", r#"{"path":"test"}"#, "a"))]),
-            Some("tool_calls"), Some(&tools)).unwrap();
+        let calls = finalize_tool_calls(
+            BTreeMap::from([(0, make("read_file", r#"{"path":"test"}"#, "a"))]),
+            Some("tool_calls"),
+            Some(&tools),
+        )
+        .unwrap();
         assert_eq!(calls.len(), 1);
-        for (name, args) in [("read_file", "{"), ("read_file", "[]"), ("", "{}"), ("unknown", "{}")] {
-            assert!(finalize_tool_calls(BTreeMap::from([(0, make(name, args, "a"))]),
-                Some("tool_calls"), Some(&tools)).is_err());
+        for (name, args) in [
+            ("read_file", "{"),
+            ("read_file", "[]"),
+            ("", "{}"),
+            ("unknown", "{}"),
+        ] {
+            assert!(finalize_tool_calls(
+                BTreeMap::from([(0, make(name, args, "a"))]),
+                Some("tool_calls"),
+                Some(&tools)
+            )
+            .is_err());
         }
-        assert!(finalize_tool_calls(BTreeMap::from([(0, make("read_file", "{}", "a")), (1, make("read_file", "{}", "a"))]),
-            Some("tool_calls"), Some(&tools)).is_err());
-        assert!(finalize_tool_calls(BTreeMap::from([(1, make("read_file", "{}", "a"))]),
-            Some("tool_calls"), Some(&tools)).is_err());
+        assert!(finalize_tool_calls(
+            BTreeMap::from([
+                (0, make("read_file", "{}", "a")),
+                (1, make("read_file", "{}", "a"))
+            ]),
+            Some("tool_calls"),
+            Some(&tools)
+        )
+        .is_err());
+        assert!(finalize_tool_calls(
+            BTreeMap::from([(1, make("read_file", "{}", "a"))]),
+            Some("tool_calls"),
+            Some(&tools)
+        )
+        .is_err());
         assert!(finalize_tool_calls(BTreeMap::new(), Some("tool_calls"), Some(&tools)).is_err());
-        assert!(finalize_tool_calls(BTreeMap::from([(0, make("read_file", "{}", "a"))]),
-            Some("stop"), Some(&tools)).is_err());
+        assert!(finalize_tool_calls(
+            BTreeMap::from([(0, make("read_file", "{}", "a"))]),
+            Some("stop"),
+            Some(&tools)
+        )
+        .is_err());
         // Truncated by the token limit: partial calls are discarded, not an error.
-        assert!(finalize_tool_calls(BTreeMap::from([(0, make("read_file", "{\"pa", "a"))]),
-            Some("length"), Some(&tools)).unwrap().is_empty());
-        assert!(finalize_tool_calls(BTreeMap::from([(0, make("read_file", "{}", "a"))]),
-            Some("tool_calls"), None).is_err());
+        assert!(finalize_tool_calls(
+            BTreeMap::from([(0, make("read_file", "{\"pa", "a"))]),
+            Some("length"),
+            Some(&tools)
+        )
+        .unwrap()
+        .is_empty());
+        assert!(finalize_tool_calls(
+            BTreeMap::from([(0, make("read_file", "{}", "a"))]),
+            Some("tool_calls"),
+            None
+        )
+        .is_err());
     }
 
     #[test]
     fn unadvertised_tool_is_rejected_with_safe_recovery_identifier() {
         let tools = json!([{"type":"function","function":{"name":"read_file"}}]);
-        let error = finalize_tool_calls(BTreeMap::from([(0, ToolCallParts {
-            id: Some("a".into()), name: "mcp__news".into(), arguments: "{}".into(),
-        })]), Some("tool_calls"), Some(&tools)).unwrap_err();
+        let error = finalize_tool_calls(
+            BTreeMap::from([(
+                0,
+                ToolCallParts {
+                    id: Some("a".into()),
+                    name: "mcp__news".into(),
+                    arguments: "{}".into(),
+                },
+            )]),
+            Some("tool_calls"),
+            Some(&tools),
+        )
+        .unwrap_err();
         assert_eq!(rejected_tool_name(&error), Some(Some("mcp__news")));
-        assert_eq!(rejected_tool_name(&unadvertised_tool_error("bad\nname")), Some(None));
+        assert_eq!(
+            rejected_tool_name(&unadvertised_tool_error("bad\nname")),
+            Some(None)
+        );
         assert_eq!(rejected_tool_name("other transport failure"), None);
     }
 
@@ -2950,9 +4071,14 @@ mod tests {
             let _ = socket.read(&mut request).await.unwrap();
             socket.write_all(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{addr}/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
         });
-        let response = build_local_client().unwrap()
+        let response = build_local_client()
+            .unwrap()
             .post(format!("http://{addr}/v1/chat/completions"))
-            .body("local-only").timeout(Duration::from_secs(5)).send().await.unwrap();
+            .body("local-only")
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
         server.await.unwrap();
     }
@@ -2967,11 +4093,15 @@ mod tests {
         let output = line.push(b'\n').unwrap();
         assert!(output.ends_with(" [truncated]"));
         assert!(line.bytes.is_empty());
-        for byte in b"final error" { assert!(line.push(*byte).is_none()); }
+        for byte in b"final error" {
+            assert!(line.push(*byte).is_none());
+        }
         assert_eq!(line.finish().as_deref(), Some("final error"));
         assert!(line.finish().is_none());
         let mut diagnostics = StartupDiagnostics::default();
-        for i in 0..25 { diagnostics.record(i.to_string()); }
+        for i in 0..25 {
+            diagnostics.record(i.to_string());
+        }
         assert_eq!(diagnostics.tail.len(), MAX_STDERR_TAIL);
         assert_eq!(diagnostics.tail.first().map(String::as_str), Some("5"));
     }
@@ -2993,15 +4123,24 @@ mod tests {
         assert!(wait_or_cancel(mutex.lock(), Some(&flag)).await.is_err());
         drop(held);
         assert!(mutex.try_lock().is_ok());
-        assert!(wait_or_cancel(std::future::ready(7), Some(&flag)).await.is_err());
+        assert!(wait_or_cancel(std::future::ready(7), Some(&flag))
+            .await
+            .is_err());
         flag.store(false, Ordering::SeqCst);
-        assert_eq!(wait_or_cancel(std::future::ready(7), Some(&flag)).await.unwrap(), 7);
+        assert_eq!(
+            wait_or_cancel(std::future::ready(7), Some(&flag))
+                .await
+                .unwrap(),
+            7
+        );
     }
 
     #[test]
     fn extra_args_allow_only_validated_tuning() {
-        assert_eq!(validated_extra_args("--rope-scaling=linear --rope-scale 2").unwrap(),
-            vec!["--rope-scaling", "linear", "--rope-scale", "2"]);
+        assert_eq!(
+            validated_extra_args("--rope-scaling=linear --rope-scale 2").unwrap(),
+            vec!["--rope-scaling", "linear", "--rope-scale", "2"]
+        );
         assert!(validated_extra_args("--yarn-ext-factor -1").is_ok());
         for value in ["-1", "0", "4096"] {
             assert!(validated_extra_args(&format!("--reasoning-budget {value}")).is_ok());
@@ -3009,13 +4148,29 @@ mod tests {
         for value in ["-2", "1.5", "2147483648", "--host"] {
             assert!(validated_extra_args(&format!("--reasoning-budget {value}")).is_err());
         }
-        for raw in ["--host 0.0.0.0", "--port=8888", "-m other.gguf",
-            "--model other.gguf", "--mmproj=other.gguf", "--ctx-size 99999",
-            "--parallel 4", "--api-key secret", "--jinja", "--model-url https://example.com",
-            "--rope-scale NaN", "--rope-scale inf", "--rope-scale --host",
-            "--rope-scaling invalid", "--rope-scale", "--rope-scale 2 --rope-scale=3",
-            "--rope-scaling=linear --host=0.0.0.0"] {
-            assert!(validated_extra_args(raw).is_err(), "unexpectedly accepted {raw}");
+        for raw in [
+            "--host 0.0.0.0",
+            "--port=8888",
+            "-m other.gguf",
+            "--model other.gguf",
+            "--mmproj=other.gguf",
+            "--ctx-size 99999",
+            "--parallel 4",
+            "--api-key secret",
+            "--jinja",
+            "--model-url https://example.com",
+            "--rope-scale NaN",
+            "--rope-scale inf",
+            "--rope-scale --host",
+            "--rope-scaling invalid",
+            "--rope-scale",
+            "--rope-scale 2 --rope-scale=3",
+            "--rope-scaling=linear --host=0.0.0.0",
+        ] {
+            assert!(
+                validated_extra_args(raw).is_err(),
+                "unexpectedly accepted {raw}"
+            );
         }
     }
 
@@ -3042,7 +4197,10 @@ mod tests {
         std::fs::write(&first, b"a").unwrap();
         assert!(validate_model_files(first.to_str().unwrap(), None).is_err());
         std::fs::write(&second, b"b").unwrap();
-        assert_eq!(validate_model_files(second.to_str().unwrap(), None).unwrap(), first.to_str().unwrap());
+        assert_eq!(
+            validate_model_files(second.to_str().unwrap(), None).unwrap(),
+            first.to_str().unwrap()
+        );
         assert!(validate_model_files(first.to_str().unwrap(), projector.to_str()).is_err());
         // A file named mmproj is not necessarily a projector.
         std::fs::write(&projector, gguf_architecture_header("llama")).unwrap();
@@ -3059,16 +4217,39 @@ mod tests {
     #[test]
     fn observed_memory_peaks_are_independent_and_preserve_known_values() {
         let mut peaks = RuntimeMemoryPeaks::default();
-        let amd = crate::hardware::AmdProcessMemory { vram_bytes: Some(20), gtt_bytes: Some(0) };
-        let gpu = |bytes| crate::hardware::NvidiaProcessMemory { gpu_uuid: "GPU-test".into(), used_bytes: bytes };
-        let win = |dedicated, shared| crate::hardware::WindowsGpuProcessMemory {
-            adapter_id: "luid_0x0_0x1_phys_0".into(), dedicated_bytes: dedicated, shared_bytes: shared,
+        let amd = crate::hardware::AmdProcessMemory {
+            vram_bytes: Some(20),
+            gtt_bytes: Some(0),
         };
-        peaks.observe(100, 200, Some(250), Some(&amd), &[gpu(Some(80))], &[win(Some(90), Some(5))]);
+        let gpu = |bytes| crate::hardware::NvidiaProcessMemory {
+            gpu_uuid: "GPU-test".into(),
+            used_bytes: bytes,
+        };
+        let win = |dedicated, shared| crate::hardware::WindowsGpuProcessMemory {
+            adapter_id: "luid_0x0_0x1_phys_0".into(),
+            dedicated_bytes: dedicated,
+            shared_bytes: shared,
+        };
+        peaks.observe(
+            100,
+            200,
+            Some(250),
+            Some(&amd),
+            &[gpu(Some(80))],
+            &[win(Some(90), Some(5))],
+        );
         peaks.observe(90, 300, None, None, &[gpu(None)], &[win(None, Some(10))]);
-        peaks.observe(120, 250, Some(200), Some(&crate::hardware::AmdProcessMemory {
-            vram_bytes: Some(10), gtt_bytes: Some(40),
-        }), &[gpu(Some(60))], &[]);
+        peaks.observe(
+            120,
+            250,
+            Some(200),
+            Some(&crate::hardware::AmdProcessMemory {
+                vram_bytes: Some(10),
+                gtt_bytes: Some(40),
+            }),
+            &[gpu(Some(60))],
+            &[],
+        );
         assert_eq!(peaks.sample_count, 3);
         assert_eq!(peaks.resident_bytes, 120);
         assert_eq!(peaks.virtual_bytes, 300);
@@ -3087,7 +4268,8 @@ mod tests {
         assert!(crate::hardware::macos_process_footprint(u32::MAX).is_none());
         assert!(crate::hardware::macos_process_footprint(0).is_none());
         #[cfg(target_os = "macos")]
-        assert!(crate::hardware::macos_process_footprint(std::process::id()).is_some_and(|bytes| bytes > 0));
+        assert!(crate::hardware::macos_process_footprint(std::process::id())
+            .is_some_and(|bytes| bytes > 0));
     }
 
     #[test]
@@ -3135,7 +4317,10 @@ mod tests {
         assert!(required_context_permits(32, Some(32), Some(1)).is_err());
         assert!(required_context_permits(32, Some(33), None).is_err());
         assert!(required_context_permits(0, None, None).is_err());
-        assert_eq!(required_context_permits(32, Some(31), Some(u32::MAX)), Ok(32));
+        assert_eq!(
+            required_context_permits(32, Some(31), Some(u32::MAX)),
+            Ok(32)
+        );
         assert_eq!(required_context_permits(32, Some(5), Some(3)), Ok(8));
         assert_eq!(required_context_permits(32, None, Some(1)), Ok(32));
         assert_eq!(required_context_permits(32, Some(0), Some(0)), Ok(1));
@@ -3144,25 +4329,38 @@ mod tests {
     #[tokio::test]
     async fn shared_context_admits_small_requests_and_queues_full_window_requests() {
         let budget = Arc::new(Semaphore::new(32));
-        let first = reserve_shared_context(budget.clone(), 32, Some(5), Some(3)).await.unwrap();
+        let first = reserve_shared_context(budget.clone(), 32, Some(5), Some(3))
+            .await
+            .unwrap();
         let mut second = Box::pin(reserve_shared_context(budget.clone(), 32, Some(6), Some(3)));
         let second_permit = match futures_util::poll!(second.as_mut()) {
             std::task::Poll::Ready(Ok(permit)) => permit,
             other => panic!("small request should fit alongside the first: {other:?}"),
         };
-        let mut large = Box::pin(reserve_shared_context(budget.clone(), 32, Some(26), Some(6)));
+        let mut large = Box::pin(reserve_shared_context(
+            budget.clone(),
+            32,
+            Some(26),
+            Some(6),
+        ));
         assert!(futures_util::poll!(large.as_mut()).is_pending());
 
         drop(first);
         assert!(futures_util::poll!(large.as_mut()).is_pending());
         drop(second_permit);
-        let full = tokio::time::timeout(Duration::from_secs(1), large).await.unwrap().unwrap();
+        let full = tokio::time::timeout(Duration::from_secs(1), large)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(budget.available_permits(), 0);
 
         let mut unknown = Box::pin(reserve_shared_context(budget.clone(), 32, None, Some(1)));
         assert!(futures_util::poll!(unknown.as_mut()).is_pending());
         drop(full);
-        let _unknown = tokio::time::timeout(Duration::from_secs(1), unknown).await.unwrap().unwrap();
+        let _unknown = tokio::time::timeout(Duration::from_secs(1), unknown)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(budget.available_permits(), 0);
     }
 
@@ -3171,8 +4369,16 @@ mod tests {
         let input = "data: café 🦀\r\n".as_bytes();
         for split in 0..input.len() {
             let mut buffer = Vec::new();
-            assert!(take_sse_piece(&mut buffer, &input[..split]).unwrap().is_none());
-            assert_eq!(take_sse_piece(&mut buffer, &input[split..]).unwrap().unwrap().trim(), "data: café 🦀");
+            assert!(take_sse_piece(&mut buffer, &input[..split])
+                .unwrap()
+                .is_none());
+            assert_eq!(
+                take_sse_piece(&mut buffer, &input[split..])
+                    .unwrap()
+                    .unwrap()
+                    .trim(),
+                "data: café 🦀"
+            );
             assert!(buffer.is_empty());
         }
     }
@@ -3180,10 +4386,14 @@ mod tests {
     #[test]
     fn live_sse_framing_rejects_invalid_utf8_and_oversized_lines() {
         let mut buffer = Vec::new();
-        assert!(take_sse_piece(&mut buffer, b"data: \xff").unwrap().is_none());
+        assert!(take_sse_piece(&mut buffer, b"data: \xff")
+            .unwrap()
+            .is_none());
         assert!(take_sse_piece(&mut buffer, b"\n").is_err());
         assert!(buffer.is_empty());
-        assert!(take_sse_piece(&mut buffer, &vec![b'x'; MAX_SSE_LINE_BYTES]).unwrap().is_none());
+        assert!(take_sse_piece(&mut buffer, &vec![b'x'; MAX_SSE_LINE_BYTES])
+            .unwrap()
+            .is_none());
         assert!(take_sse_piece(&mut buffer, b"\n").is_err());
         assert_eq!(buffer.len(), MAX_SSE_LINE_BYTES);
     }
@@ -3192,8 +4402,11 @@ mod tests {
     async fn runtime_monitor_reaps_exited_child_and_releases_state() {
         let manager = LlamaCppManager::new();
         let (config, _) = crate::inference::resolve_load_config_from_profile(
-            "unused".into(), "monitor-test.gguf",
-            crate::inference::ModelTuningProfile::default(), Some(8192), None,
+            "unused".into(),
+            "monitor-test.gguf",
+            crate::inference::ModelTuningProfile::default(),
+            Some(8192),
+            None,
         );
         #[cfg(windows)]
         let mut command = {
@@ -3212,8 +4425,13 @@ mod tests {
         *manager.active.lock().await = Some(ActiveRuntime {
             model_id: "local-gguf".into(),
             api_key: None,
-            identity: identity.clone(), config, slots: None, shared_context: None,
-            port: 12345, child, _model_file_locks: Vec::new(),
+            identity: identity.clone(),
+            config,
+            slots: None,
+            shared_context: None,
+            port: 12345,
+            child,
+            _model_file_locks: Vec::new(),
             prompt_counts: PromptCountCache::default(),
             retry_original: None,
             moe_offload: MoeOffload::None,
@@ -3229,10 +4447,14 @@ mod tests {
         manager.monitor_runtime(identity);
         tokio::time::timeout(Duration::from_secs(4), async {
             loop {
-                if manager.active.lock().await.is_none() { break; }
+                if manager.active.lock().await.is_none() {
+                    break;
+                }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-        }).await.expect("watcher must reap exited runtime");
+        })
+        .await
+        .expect("watcher must reap exited runtime");
     }
 
     #[tokio::test]
@@ -3242,13 +4464,28 @@ mod tests {
         let missing = dir.path().join("previous.gguf");
         let candidate = dir.path().join("candidate.gguf");
         std::fs::write(&candidate, b"nonempty test model").unwrap();
-        let missing_binary = dir.path().join("nonexistent-llama-server").to_string_lossy().into_owned();
-        let profile = crate::inference::ModelTuningProfile { gpu_layers: 0, ..Default::default() };
+        let missing_binary = dir
+            .path()
+            .join("nonexistent-llama-server")
+            .to_string_lossy()
+            .into_owned();
+        let profile = crate::inference::ModelTuningProfile {
+            gpu_layers: 0,
+            ..Default::default()
+        };
         let (previous, _) = crate::inference::resolve_load_config_from_profile(
-            missing_binary.clone(), missing.to_str().unwrap(), profile.clone(), Some(8192), None,
+            missing_binary.clone(),
+            missing.to_str().unwrap(),
+            profile.clone(),
+            Some(8192),
+            None,
         );
         let (next, _) = crate::inference::resolve_load_config_from_profile(
-            missing_binary, candidate.to_str().unwrap(), profile, Some(8192), None,
+            missing_binary,
+            candidate.to_str().unwrap(),
+            profile,
+            Some(8192),
+            None,
         );
         #[cfg(windows)]
         let mut command = {
@@ -3258,13 +4495,22 @@ mod tests {
         };
         #[cfg(not(windows))]
         let mut command = Command::new("cat");
-        let child = command.stdin(Stdio::piped()).stdout(Stdio::null())
-            .kill_on_drop(true).spawn().unwrap();
+        let child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
         *manager.active.lock().await = Some(ActiveRuntime {
             model_id: "local-gguf".into(),
             api_key: None,
-            identity: Arc::new(()), config: previous, slots: Some(1), shared_context: None,
-            port: 12345, child, _model_file_locks: Vec::new(),
+            identity: Arc::new(()),
+            config: previous,
+            slots: Some(1),
+            shared_context: None,
+            port: 12345,
+            child,
+            _model_file_locks: Vec::new(),
             prompt_counts: PromptCountCache::default(),
             retry_original: None,
             moe_offload: MoeOffload::None,
@@ -3274,12 +4520,16 @@ mod tests {
             memory_history: RuntimeMemoryHistory::default(),
         });
         let cancel = Arc::new(AtomicBool::new(true));
-        assert!(matches!(manager.lease_for_agent(next.clone(), 1, &cancel).await,
-            Err(error) if error == "__CANCELLED__"));
+        assert!(
+            matches!(manager.lease_for_agent(next.clone(), 1, &cancel).await,
+            Err(error) if error == "__CANCELLED__")
+        );
         assert!(manager.active.lock().await.is_some());
         cancel.store(false, Ordering::SeqCst);
         let result = manager.lease_for_agent(next, 1, &cancel).await;
-        assert!(matches!(result, Err(error) if error.contains("Could not restore previous model:")));
+        assert!(
+            matches!(result, Err(error) if error.contains("Could not restore previous model:"))
+        );
         assert!(manager.active.lock().await.is_none());
     }
 
@@ -3328,7 +4578,10 @@ mod tests {
         });
 
         let cancel = Arc::new(AtomicBool::new(false));
-        let first = manager.lease_for_agent(config.clone(), 2, &cancel).await.unwrap();
+        let first = manager
+            .lease_for_agent(config.clone(), 2, &cancel)
+            .await
+            .unwrap();
         let second = tokio::time::timeout(
             Duration::from_secs(1),
             manager.lease_for_agent(config.clone(), 2, &cancel),
@@ -3339,7 +4592,8 @@ mod tests {
         assert_eq!(first.port, second.port);
 
         let cancel_waiter = Arc::new(AtomicBool::new(false));
-        let mut cancelled_switch = Box::pin(manager.lease_for_agent(config.clone(), 1, &cancel_waiter));
+        let mut cancelled_switch =
+            Box::pin(manager.lease_for_agent(config.clone(), 1, &cancel_waiter));
         assert!(futures_util::poll!(cancelled_switch.as_mut()).is_pending());
         cancel_waiter.store(true, Ordering::SeqCst);
         assert!(matches!(cancelled_switch.await, Err(err) if err == "__CANCELLED__"));
@@ -3352,8 +4606,14 @@ mod tests {
         let result = tokio::time::timeout(Duration::from_secs(2), switch)
             .await
             .expect("reload should proceed once both leases are released");
-        assert!(result.is_err(), "the replacement model is intentionally missing");
-        assert!(manager.active.lock().await.is_some(), "failed preflight must preserve the active child");
+        assert!(
+            result.is_err(),
+            "the replacement model is intentionally missing"
+        );
+        assert!(
+            manager.active.lock().await.is_some(),
+            "failed preflight must preserve the active child"
+        );
         manager.shutdown().await;
     }
 
@@ -3375,8 +4635,11 @@ mod tests {
     async fn workflow_request_reuses_single_slot_agent_runtime() {
         let manager = LlamaCppManager::new();
         let (config, _) = crate::inference::resolve_load_config_from_profile(
-            "missing-llama-server-for-lease-test".into(), "test-model.gguf",
-            crate::inference::ModelTuningProfile::default(), Some(8192), None,
+            "missing-llama-server-for-lease-test".into(),
+            "test-model.gguf",
+            crate::inference::ModelTuningProfile::default(),
+            Some(8192),
+            None,
         );
         #[cfg(windows)]
         let mut command = {
@@ -3387,13 +4650,22 @@ mod tests {
         };
         #[cfg(not(windows))]
         let mut command = Command::new("cat");
-        let child = command.stdin(Stdio::piped()).stdout(Stdio::null())
-            .kill_on_drop(true).spawn().unwrap();
+        let child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
         *manager.active.lock().await = Some(ActiveRuntime {
             model_id: "local-gguf".into(),
             api_key: None,
-            identity: Arc::new(()), config: config.clone(), slots: Some(1), shared_context: None,
-            port: 12345, child, _model_file_locks: Vec::new(),
+            identity: Arc::new(()),
+            config: config.clone(),
+            slots: Some(1),
+            shared_context: None,
+            port: 12345,
+            child,
+            _model_file_locks: Vec::new(),
             prompt_counts: PromptCountCache::default(),
             retry_original: None,
             moe_offload: MoeOffload::None,
@@ -3403,12 +4675,18 @@ mod tests {
             memory_history: RuntimeMemoryHistory::default(),
         });
         let cancel = Arc::new(AtomicBool::new(false));
-        let agent = manager.lease_for_agent(config.clone(), 1, &cancel).await.unwrap();
+        let agent = manager
+            .lease_for_agent(config.clone(), 1, &cancel)
+            .await
+            .unwrap();
         // The binary is missing, so a reload would fail: success proves reuse.
         let workflow = tokio::time::timeout(
             Duration::from_secs(1),
             manager.lease_for_request(config, Some(&cancel)),
-        ).await.expect("workflow must share the running agent runtime").unwrap();
+        )
+        .await
+        .expect("workflow must share the running agent runtime")
+        .unwrap();
         assert_eq!(agent.port, workflow.port);
         drop((agent, workflow));
         manager.shutdown().await;
@@ -3420,8 +4698,16 @@ mod tests {
         let with = json!({"reasoning_effort":"medium","reasoning_budget":4096});
         assert!(rejects_reasoning_effort(400, msg, &with));
         assert!(!rejects_reasoning_effort(500, msg, &with));
-        assert!(!rejects_reasoning_effort(400, msg, &json!({"reasoning_budget":4096})));
-        assert!(!rejects_reasoning_effort(400, "context length exceeded", &with));
+        assert!(!rejects_reasoning_effort(
+            400,
+            msg,
+            &json!({"reasoning_budget":4096})
+        ));
+        assert!(!rejects_reasoning_effort(
+            400,
+            "context length exceeded",
+            &with
+        ));
     }
 
     #[test]
@@ -3440,7 +4726,11 @@ mod tests {
         for off in ["off", "none", "None", " disabled ", "false", "0"] {
             let mut body = json!({});
             apply_reasoning_options(&mut body, Some(off));
-            assert_eq!(body["chat_template_kwargs"]["enable_thinking"], json!(false), "{off}");
+            assert_eq!(
+                body["chat_template_kwargs"]["enable_thinking"],
+                json!(false),
+                "{off}"
+            );
             assert_eq!(body["reasoning_budget"], json!(0), "{off}");
         }
         let mut body = json!({});

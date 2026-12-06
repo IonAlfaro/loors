@@ -40,7 +40,10 @@ fn percent_decode(s: &str) -> String {
 pub(super) fn target_from_url(url: &Url) -> Result<Target, String> {
     let user = percent_decode(url.username());
     if user.is_empty() {
-        return Err("La URL de Oracle necesita un usuario: oracle://usuario:clave@host:1521/SERVICIO".into());
+        return Err(
+            "La URL de Oracle necesita un usuario: oracle://usuario:clave@host:1521/SERVICIO"
+                .into(),
+        );
     }
     let service = url.path().trim_start_matches('/').to_string();
     if service.is_empty()
@@ -48,7 +51,10 @@ pub(super) fn target_from_url(url: &Url) -> Result<Target, String> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$' | '#' | '-'))
     {
-        return Err("The Oracle URL needs the service name: …/SERVICE (letters, digits and _ . $ # -).".into());
+        return Err(
+            "The Oracle URL needs the service name: …/SERVICE (letters, digits and _ . $ # -)."
+                .into(),
+        );
     }
     let host = url.host_str().unwrap_or("");
     let port = url.port().unwrap_or(1521);
@@ -58,7 +64,10 @@ pub(super) fn target_from_url(url: &Url) -> Result<Target, String> {
     Ok(Target {
         user,
         password: percent_decode(url.password().unwrap_or("")),
-        connect: format!("{}{host}:{port}/{service}", if tls { "tcps://" } else { "" }),
+        connect: format!(
+            "{}{host}:{port}/{service}",
+            if tls { "tcps://" } else { "" }
+        ),
     })
 }
 
@@ -117,10 +126,12 @@ fn cell(row: &oracle::Row, i: usize, ty: &OracleType) -> Value {
         OracleType::Date
         | OracleType::Timestamp(_)
         | OracleType::TimestampTZ(_)
-        | OracleType::TimestampLTZ(_) => match row.get::<usize, Option<oracle::sql_type::Timestamp>>(i) {
-            Ok(Some(t)) => Value::String(t.to_string()),
-            _ => Value::Null,
-        },
+        | OracleType::TimestampLTZ(_) => {
+            match row.get::<usize, Option<oracle::sql_type::Timestamp>>(i) {
+                Ok(Some(t)) => Value::String(t.to_string()),
+                _ => Value::Null,
+            }
+        }
         OracleType::Boolean => match row.get::<usize, Option<bool>>(i) {
             Ok(Some(b)) => Value::Bool(b),
             _ => Value::Null,
@@ -177,11 +188,17 @@ fn run_once(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
         .map_err(|e| err("Invalid SQL", e))?;
     if !plain.is_query() {
         if !req.write {
-            return Err("En modo lectura solo se permiten consultas que devuelven filas (usa SELECT).".into());
+            return Err(
+                "En modo lectura solo se permiten consultas que devuelven filas (usa SELECT)."
+                    .into(),
+            );
         }
         let mut stmt = plain;
-        stmt.execute(&refs).map_err(|e| err("Error ejecutando SQL", e))?;
-        let affected = stmt.row_count().map_err(|e| err("Error ejecutando SQL", e))? as usize;
+        stmt.execute(&refs)
+            .map_err(|e| err("Error ejecutando SQL", e))?;
+        let affected = stmt
+            .row_count()
+            .map_err(|e| err("Error ejecutando SQL", e))? as usize;
         conn.commit().map_err(|e| err("No se pudo confirmar", e))?;
         return Ok(DbResult {
             affected_rows: Some(affected),
@@ -199,8 +216,16 @@ fn run_once(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
     let rows = stmt
         .query(&refs)
         .map_err(|e| err("Error ejecutando SQL", e))?;
-    let columns: Vec<String> = rows.column_info().iter().map(|c| c.name().to_string()).collect();
-    let types: Vec<OracleType> = rows.column_info().iter().map(|c| c.oracle_type().clone()).collect();
+    let columns: Vec<String> = rows
+        .column_info()
+        .iter()
+        .map(|c| c.name().to_string())
+        .collect();
+    let types: Vec<OracleType> = rows
+        .column_info()
+        .iter()
+        .map(|c| c.oracle_type().clone())
+        .collect();
 
     let mut out: Vec<Value> = Vec::new();
     let mut bytes = 0usize;
@@ -269,7 +294,10 @@ mod tests {
         assert_eq!(number_json(".5"), json!(0.5));
         assert_eq!(number_json("12.50"), json!(12.5));
         // Too many digits for a double: keep the exact text.
-        assert_eq!(number_json("12345678901234567890.123"), json!("12345678901234567890.123"));
+        assert_eq!(
+            number_json("12345678901234567890.123"),
+            json!("12345678901234567890.123")
+        );
     }
 
     #[test]

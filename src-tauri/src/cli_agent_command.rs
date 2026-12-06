@@ -223,9 +223,7 @@ impl Options {
                     );
                 }
                 "--" => {
-                    let value = args
-                        .next()
-                        .ok_or("Missing prompt after '--'")?;
+                    let value = args.next().ok_or("Missing prompt after '--'")?;
                     if prompt.is_some() || args.len() > 0 {
                         return Err("Pass exactly one quoted prompt".into());
                     }
@@ -567,11 +565,8 @@ pub async fn run(args: &[String]) -> Result<i32, String> {
                                     event["options"]
                                 ))
                                 .await;
-                                let answers: Vec<_> = response
-                                    .trim()
-                                    .lines()
-                                    .filter(|s| !s.is_empty())
-                                    .collect();
+                                let answers: Vec<_> =
+                                    response.trim().lines().filter(|s| !s.is_empty()).collect();
                                 (
                                     "resolve_agent_question",
                                     json!({
@@ -755,21 +750,24 @@ mod tests {
         ]))
         .is_err());
 
-        assert!(Options::parse(&vec_s(&[
-            "-s",
-            "sess-1",
-            "--worktree",
-            "continue",
-        ]))
-        .is_err());
+        assert!(Options::parse(&vec_s(&["-s", "sess-1", "--worktree", "continue",])).is_err());
     }
 
     #[test]
     fn finish_turn_uses_captured_status_and_handles_lagged_channel() {
         let (tx, mut rx) = broadcast::channel::<(String, Value)>(2);
-        let _ = tx.send(("loors://agent-chat-event".into(), json!({"type": "token", "is_thinking": false, "token": "a"})));
-        let _ = tx.send(("loors://agent-chat-event".into(), json!({"type": "token", "is_thinking": false, "token": "b"})));
-        let _ = tx.send(("loors://agent-chat-event".into(), json!({"type": "turn_finished", "status": "completed"})));
+        let _ = tx.send((
+            "loors://agent-chat-event".into(),
+            json!({"type": "token", "is_thinking": false, "token": "a"}),
+        ));
+        let _ = tx.send((
+            "loors://agent-chat-event".into(),
+            json!({"type": "token", "is_thinking": false, "token": "b"}),
+        ));
+        let _ = tx.send((
+            "loors://agent-chat-event".into(),
+            json!({"type": "turn_finished", "status": "completed"}),
+        ));
         // Receiver is lagged on first try_recv; finish_turn must skip Lagged and still see turn_finished.
         assert_eq!(finish_turn(Ok(0), None, &mut rx, false).unwrap(), 0);
 

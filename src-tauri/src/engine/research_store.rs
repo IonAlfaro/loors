@@ -50,15 +50,17 @@ pub enum Kind {
 
 impl Kind {
     pub fn parse(raw: &str) -> Option<Self> {
-        Some(match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
-            "claim" => Self::Claim,
-            "evidence" => Self::Evidence,
-            "source" => Self::Source,
-            "dead_end" | "deadend" => Self::DeadEnd,
-            "question" => Self::Question,
-            "score" => Self::Score,
-            _ => return None,
-        })
+        Some(
+            match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+                "claim" => Self::Claim,
+                "evidence" => Self::Evidence,
+                "source" => Self::Source,
+                "dead_end" | "deadend" => Self::DeadEnd,
+                "question" => Self::Question,
+                "score" => Self::Score,
+                _ => return None,
+            },
+        )
     }
 }
 
@@ -123,7 +125,9 @@ impl State {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Serialises writers inside this process, so "read, compare, append" is not interleaved.
@@ -154,7 +158,8 @@ impl Store {
     pub fn report(&self, title: &str) -> Value {
         let state = self.state();
         let cell = |entry: &Entry, name: &str| entry.str_field(name).unwrap_or("").to_string();
-        let table = |headers: &[&str], rows: Vec<Vec<String>>| json!({ "headers": headers, "rows": rows });
+        let table =
+            |headers: &[&str], rows: Vec<Vec<String>>| json!({ "headers": headers, "rows": rows });
         let mut sections: Vec<Value> = Vec::new();
         let mut add = |heading: &str, paragraphs: Vec<String>, table: Option<Value>| {
             if paragraphs.is_empty() && table.is_none() {
@@ -178,34 +183,98 @@ impl Store {
         let claims: Vec<Vec<String>> = state
             .of_kind(Kind::Claim)
             .map(|c| {
-                let evidence = state.of_kind(Kind::Evidence).filter(|e| e.str_field("claim") == Some(c.key.as_str())).count();
-                vec![c.key.clone(), c.status().to_string(), c.text(), evidence.to_string()]
+                let evidence = state
+                    .of_kind(Kind::Evidence)
+                    .filter(|e| e.str_field("claim") == Some(c.key.as_str()))
+                    .count();
+                vec![
+                    c.key.clone(),
+                    c.status().to_string(),
+                    c.text(),
+                    evidence.to_string(),
+                ]
             })
             .collect();
-        add("Claims", vec![], (!claims.is_empty()).then(|| table(&["Key", "Status", "Claim", "Evidence"], claims)));
+        add(
+            "Claims",
+            vec![],
+            (!claims.is_empty()).then(|| table(&["Key", "Status", "Claim", "Evidence"], claims)),
+        );
         let evidence: Vec<Vec<String>> = state
             .of_kind(Kind::Evidence)
-            .map(|e| vec![e.key.clone(), cell(e, "claim"), cell(e, "stance"), e.text(), cell(e, "source")])
+            .map(|e| {
+                vec![
+                    e.key.clone(),
+                    cell(e, "claim"),
+                    cell(e, "stance"),
+                    e.text(),
+                    cell(e, "source"),
+                ]
+            })
             .collect();
-        add("Evidence", vec![], (!evidence.is_empty()).then(|| table(&["Key", "Claim", "Stance", "Finding", "Source"], evidence)));
+        add(
+            "Evidence",
+            vec![],
+            (!evidence.is_empty())
+                .then(|| table(&["Key", "Claim", "Stance", "Finding", "Source"], evidence)),
+        );
         let sources: Vec<Vec<String>> = state
             .of_kind(Kind::Source)
             .map(|s| {
-                let place = if s.str_field("url").is_some() { cell(s, "url") } else { cell(s, "path") };
-                vec![s.key.clone(), place, cell(s, "saved_as"), cell(s, "sha256").chars().take(12).collect()]
+                let place = if s.str_field("url").is_some() {
+                    cell(s, "url")
+                } else {
+                    cell(s, "path")
+                };
+                vec![
+                    s.key.clone(),
+                    place,
+                    cell(s, "saved_as"),
+                    cell(s, "sha256").chars().take(12).collect(),
+                ]
             })
             .collect();
-        add("Sources", vec![], (!sources.is_empty()).then(|| table(&["Key", "Address or file", "Saved as", "Hash"], sources)));
-        add("Dead ends", state.of_kind(Kind::DeadEnd).map(|d| match d.str_field("why") {
-            Some(why) => format!("{} (dropped because: {why})", d.text()),
-            None => d.text(),
-        }).collect(), None);
-        add("Open questions", state.of_kind(Kind::Question).filter(|q| q.status() != "answered").map(|q| q.text()).collect(), None);
+        add(
+            "Sources",
+            vec![],
+            (!sources.is_empty())
+                .then(|| table(&["Key", "Address or file", "Saved as", "Hash"], sources)),
+        );
+        add(
+            "Dead ends",
+            state
+                .of_kind(Kind::DeadEnd)
+                .map(|d| match d.str_field("why") {
+                    Some(why) => format!("{} (dropped because: {why})", d.text()),
+                    None => d.text(),
+                })
+                .collect(),
+            None,
+        );
+        add(
+            "Open questions",
+            state
+                .of_kind(Kind::Question)
+                .filter(|q| q.status() != "answered")
+                .map(|q| q.text())
+                .collect(),
+            None,
+        );
         let scores: Vec<Vec<String>> = state
             .of_kind(Kind::Score)
-            .map(|s| vec![s.key.clone(), s.data.get("value").map_or(String::new(), Value::to_string), cell(s, "verdict")])
+            .map(|s| {
+                vec![
+                    s.key.clone(),
+                    s.data.get("value").map_or(String::new(), Value::to_string),
+                    cell(s, "verdict"),
+                ]
+            })
             .collect();
-        add("Scores", vec![], (!scores.is_empty()).then(|| table(&["Check", "Score", "Verdict"], scores)));
+        add(
+            "Scores",
+            vec![],
+            (!scores.is_empty()).then(|| table(&["Check", "Score", "Verdict"], scores)),
+        );
         json!({ "title": title, "sections": sections })
     }
 
@@ -219,34 +288,62 @@ impl Store {
 
     /// Creates or updates an entry. Returns whether anything changed: `false` means the entry
     /// already held every value given, and nothing was written.
-    pub fn upsert(&self, kind: Kind, key: &str, by: &str, data: Map<String, Value>) -> Result<bool, String> {
+    pub fn upsert(
+        &self,
+        kind: Kind,
+        key: &str,
+        by: &str,
+        data: Map<String, Value>,
+    ) -> Result<bool, String> {
         let key = key.trim();
-        if key.is_empty() || key.chars().count() > MAX_KEY_CHARS || key.chars().any(char::is_control) {
-            return Err(format!("A research key must be 1-{MAX_KEY_CHARS} characters without control characters."));
+        if key.is_empty()
+            || key.chars().count() > MAX_KEY_CHARS
+            || key.chars().any(char::is_control)
+        {
+            return Err(format!(
+                "A research key must be 1-{MAX_KEY_CHARS} characters without control characters."
+            ));
         }
-        let _guard = WRITE_LOCK.lock().map_err(|_| "The research store lock is poisoned.".to_string())?;
+        let _guard = WRITE_LOCK
+            .lock()
+            .map_err(|_| "The research store lock is poisoned.".to_string())?;
         let state = self.state();
         let delta: Map<String, Value> = match state.get(kind, key) {
-            Some(existing) => data.into_iter().filter(|(k, v)| existing.data.get(k) != Some(v)).collect(),
+            Some(existing) => data
+                .into_iter()
+                .filter(|(k, v)| existing.data.get(k) != Some(v))
+                .collect(),
             None => data,
         };
         if delta.is_empty() && state.get(kind, key).is_some() {
             return Ok(false);
         }
-        let event = Event { ts: now_ms(), kind, key: key.to_string(), by: by.to_string(), data: delta };
-        let mut line = serde_json::to_string(&event).map_err(|e| format!("Could not encode the research event: {e}"))?;
+        let event = Event {
+            ts: now_ms(),
+            kind,
+            key: key.to_string(),
+            by: by.to_string(),
+            data: delta,
+        };
+        let mut line = serde_json::to_string(&event)
+            .map_err(|e| format!("Could not encode the research event: {e}"))?;
         if line.len() > MAX_EVENT_BYTES {
-            return Err(format!("A research entry may hold at most {} KiB.", MAX_EVENT_BYTES / 1024));
+            return Err(format!(
+                "A research entry may hold at most {} KiB.",
+                MAX_EVENT_BYTES / 1024
+            ));
         }
         line.push('\n');
-        std::fs::create_dir_all(&self.dir).map_err(|e| format!("Could not create '{}': {e}", self.dir.display()))?;
+        std::fs::create_dir_all(&self.dir)
+            .map_err(|e| format!("Could not create '{}': {e}", self.dir.display()))?;
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(self.log_path())
             .map_err(|e| format!("Could not open the research log: {e}"))?;
         // One write per event, so lines from different writers never interleave.
-        file.write_all(line.as_bytes()).map_err(|e| format!("Could not write the research log: {e}"))?;
+        file.write_all(line.as_bytes())
+            .map_err(|e| format!("Could not write the research log: {e}"))?;
         Ok(true)
     }
 
@@ -259,15 +356,18 @@ impl Store {
 
     pub fn open_claims(&self) -> String {
         let state = self.state();
-        let lines: Vec<String> = newest_first(state.of_kind(Kind::Claim).filter(|e| e.status() == "open"))
-            .map(|e| claim_line(&state, e))
-            .collect();
+        let lines: Vec<String> =
+            newest_first(state.of_kind(Kind::Claim).filter(|e| e.status() == "open"))
+                .map(|e| claim_line(&state, e))
+                .collect();
         lines.join("\n")
     }
 
     pub fn dead_ends(&self) -> String {
         let state = self.state();
-        let lines: Vec<String> = newest_first(state.of_kind(Kind::DeadEnd)).map(dead_end_line).collect();
+        let lines: Vec<String> = newest_first(state.of_kind(Kind::DeadEnd))
+            .map(dead_end_line)
+            .collect();
         lines.join("\n")
     }
 }
@@ -316,12 +416,20 @@ impl Store {
     /// the kind knows. Scores and the engine's reserved keys cannot be written this way: a score
     /// says what a verifier measured, and an agent must not be able to write its own grade.
     /// Without a `key`, the entry gets the next free one.
-    pub fn record(&self, kind: Kind, key: Option<&str>, by: &str, fields: Map<String, Value>) -> Result<Recorded, String> {
+    pub fn record(
+        &self,
+        kind: Kind,
+        key: Option<&str>,
+        by: &str,
+        fields: Map<String, Value>,
+    ) -> Result<Recorded, String> {
         if kind == Kind::Score {
             return Err("Scores are written by verifiers; they cannot be recorded by hand.".into());
         }
         if key.is_some_and(|k| k.trim().starts_with(RESERVED_KEY_PREFIX)) {
-            return Err(format!("Keys starting with '{RESERVED_KEY_PREFIX}' are reserved for the engine."));
+            return Err(format!(
+                "Keys starting with '{RESERVED_KEY_PREFIX}' are reserved for the engine."
+            ));
         }
         let state = self.state();
         let key = match key.map(str::trim).filter(|k| !k.is_empty()) {
@@ -330,7 +438,12 @@ impl Store {
         };
         let existing = state.get(kind, &key);
         let mut fields = fields;
-        let text = |f: &Map<String, Value>, name: &str| f.get(name).and_then(Value::as_str).map(|s| !s.trim().is_empty()).unwrap_or(false);
+        let text = |f: &Map<String, Value>, name: &str| {
+            f.get(name)
+                .and_then(Value::as_str)
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false)
+        };
         if let Some(status) = fields.get("status").and_then(Value::as_str) {
             let status = status.trim().to_ascii_lowercase();
             let allowed: &[&str] = match kind {
@@ -342,14 +455,20 @@ impl Store {
                 return Err(if allowed.is_empty() {
                     format!("A {} has no status.", kind_name(kind))
                 } else {
-                    format!("A {} status must be one of: {}.", kind_name(kind), allowed.join(", "))
+                    format!(
+                        "A {} status must be one of: {}.",
+                        kind_name(kind),
+                        allowed.join(", ")
+                    )
                 });
             }
             fields.insert("status".into(), Value::String(status));
         }
         if existing.is_none() {
             let needs = match kind {
-                Kind::Claim | Kind::Evidence | Kind::DeadEnd | Kind::Question => !text(&fields, "text"),
+                Kind::Claim | Kind::Evidence | Kind::DeadEnd | Kind::Question => {
+                    !text(&fields, "text")
+                }
                 Kind::Source => !text(&fields, "url") && !text(&fields, "path"),
                 Kind::Score => true,
             };
@@ -361,17 +480,34 @@ impl Store {
             }
         }
         if kind == Kind::Evidence {
-            let claim = fields.get("claim").and_then(Value::as_str).map(str::trim).filter(|c| !c.is_empty())
+            let claim = fields
+                .get("claim")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
                 .or_else(|| existing.and_then(|e| e.str_field("claim")));
             let Some(claim) = claim else {
                 return Err("Evidence must say which claim it is about (`claim`).".into());
             };
             if state.get(Kind::Claim, claim).is_none() {
-                let known: Vec<&str> = state.of_kind(Kind::Claim).map(|c| c.key.as_str()).take(20).collect();
-                return Err(format!("There is no claim '{claim}'. Claims so far: {}.", if known.is_empty() { "none".into() } else { known.join(", ") }));
+                let known: Vec<&str> = state
+                    .of_kind(Kind::Claim)
+                    .map(|c| c.key.as_str())
+                    .take(20)
+                    .collect();
+                return Err(format!(
+                    "There is no claim '{claim}'. Claims so far: {}.",
+                    if known.is_empty() {
+                        "none".into()
+                    } else {
+                        known.join(", ")
+                    }
+                ));
             }
             if let Some(stance) = fields.get("stance").and_then(Value::as_str) {
-                if !["supports", "refutes", "neutral"].contains(&stance.trim().to_ascii_lowercase().as_str()) {
+                if !["supports", "refutes", "neutral"]
+                    .contains(&stance.trim().to_ascii_lowercase().as_str())
+                {
                     return Err("Evidence `stance` must be supports, refutes or neutral.".into());
                 }
             }
@@ -387,10 +523,19 @@ impl Store {
             return Vec::new();
         }
         let state = self.state();
-        newest_first(state.entries.iter().filter(|e| e.key.to_lowercase().contains(&needle) || e.text().to_lowercase().contains(&needle)))
-            .take(limit)
-            .map(|e| format!("{} [{}] {}", kind_name(e.kind), e.key, one_line(&e.text(), 300)))
-            .collect()
+        newest_first(state.entries.iter().filter(|e| {
+            e.key.to_lowercase().contains(&needle) || e.text().to_lowercase().contains(&needle)
+        }))
+        .take(limit)
+        .map(|e| {
+            format!(
+                "{} [{}] {}",
+                kind_name(e.kind),
+                e.key,
+                one_line(&e.text(), 300)
+            )
+        })
+        .collect()
     }
 
     /// One entry with all its fields, as JSON.
@@ -478,7 +623,10 @@ fn one_line(text: &str, max: usize) -> String {
     if flat.chars().count() <= max {
         flat
     } else {
-        format!("{}…", flat.chars().take(max.saturating_sub(1)).collect::<String>())
+        format!(
+            "{}…",
+            flat.chars().take(max.saturating_sub(1)).collect::<String>()
+        )
     }
 }
 
@@ -487,12 +635,23 @@ fn claim_line(state: &State, claim: &Entry) -> String {
         .of_kind(Kind::Evidence)
         .filter(|e| e.str_field("claim") == Some(claim.key.as_str()))
         .count();
-    format!("- [{}] {} ({}, {} evidence)", claim.key, one_line(&claim.text(), 300), claim.status(), evidence)
+    format!(
+        "- [{}] {} ({}, {} evidence)",
+        claim.key,
+        one_line(&claim.text(), 300),
+        claim.status(),
+        evidence
+    )
 }
 
 fn dead_end_line(entry: &Entry) -> String {
     match entry.str_field("why") {
-        Some(why) => format!("- [{}] {} — why: {}", entry.key, one_line(&entry.text(), 200), one_line(why, 200)),
+        Some(why) => format!(
+            "- [{}] {} — why: {}",
+            entry.key,
+            one_line(&entry.text(), 200),
+            one_line(why, 200)
+        ),
         None => format!("- [{}] {}", entry.key, one_line(&entry.text(), 300)),
     }
 }
@@ -505,19 +664,31 @@ fn render_digest(state: &State, max_chars: usize) -> String {
     };
     let sections: Vec<(&str, Vec<String>)> = vec![
         ("Open claims", claims_with("open")),
-        ("Dead ends (do not repeat these)", newest_first(state.of_kind(Kind::DeadEnd)).map(dead_end_line).collect()),
+        (
+            "Dead ends (do not repeat these)",
+            newest_first(state.of_kind(Kind::DeadEnd))
+                .map(dead_end_line)
+                .collect(),
+        ),
         (
             "Open questions",
-            newest_first(state.of_kind(Kind::Question).filter(|e| e.status() != "answered"))
-                .map(|e| format!("- [{}] {}", e.key, one_line(&e.text(), 300)))
-                .collect(),
+            newest_first(
+                state
+                    .of_kind(Kind::Question)
+                    .filter(|e| e.status() != "answered"),
+            )
+            .map(|e| format!("- [{}] {}", e.key, one_line(&e.text(), 300)))
+            .collect(),
         ),
         (
             "Recent scores",
             newest_first(state.of_kind(Kind::Score))
                 .take(5)
                 .map(|e| {
-                    let value = e.data.get("value").map_or_else(|| e.text(), Value::to_string);
+                    let value = e
+                        .data
+                        .get("value")
+                        .map_or_else(|| e.text(), Value::to_string);
                     format!("- {}: {}", e.key, one_line(&value, 120))
                 })
                 .collect(),
@@ -586,17 +757,27 @@ pub fn campaign_dir(workspace: &str, campaign: &str, run_id: &str) -> PathBuf {
     let clean = |raw: &str| -> String {
         raw.trim()
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .take(64)
             .collect::<String>()
             .trim_matches('.')
             .to_string()
     };
-    let name = Some(clean(campaign)).filter(|n| !n.is_empty()).unwrap_or_else(|| clean(run_id));
+    let name = Some(clean(campaign))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| clean(run_id));
     let root = std::fs::canonicalize(workspace)
         .or_else(|_| std::env::current_dir().map(|cwd| cwd.join(workspace)))
         .unwrap_or_else(|_| PathBuf::from(workspace));
-    root.join(".loors").join("research").join(if name.is_empty() { "run".into() } else { name })
+    root.join(".loors")
+        .join("research")
+        .join(if name.is_empty() { "run".into() } else { name })
 }
 
 #[cfg(test)]
@@ -611,20 +792,80 @@ mod report_tests {
     fn the_notebook_becomes_a_report_with_a_section_for_what_there_is() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().join("r"));
-        assert_eq!(store.report("Empty")["sections"].as_array().unwrap().len(), 1, "only the summary when nothing is recorded");
-        store.record(Kind::Claim, Some("c1"), "t", data(json!({"text": "n is prime"}))).unwrap();
-        store.record(Kind::Evidence, None, "t", data(json!({"claim": "c1", "text": "checked to 1e6", "stance": "supports"}))).unwrap();
-        store.record(Kind::DeadEnd, None, "t", data(json!({"text": "trial division", "why": "too slow"}))).unwrap();
-        store.record(Kind::Source, Some("s1"), "t", data(json!({"url": "https://a.org/x"}))).unwrap();
-        store.upsert(Kind::Score, "check#1", "v", data(json!({"value": 0.5, "verdict": "pass"}))).unwrap();
+        assert_eq!(
+            store.report("Empty")["sections"].as_array().unwrap().len(),
+            1,
+            "only the summary when nothing is recorded"
+        );
+        store
+            .record(
+                Kind::Claim,
+                Some("c1"),
+                "t",
+                data(json!({"text": "n is prime"})),
+            )
+            .unwrap();
+        store
+            .record(
+                Kind::Evidence,
+                None,
+                "t",
+                data(json!({"claim": "c1", "text": "checked to 1e6", "stance": "supports"})),
+            )
+            .unwrap();
+        store
+            .record(
+                Kind::DeadEnd,
+                None,
+                "t",
+                data(json!({"text": "trial division", "why": "too slow"})),
+            )
+            .unwrap();
+        store
+            .record(
+                Kind::Source,
+                Some("s1"),
+                "t",
+                data(json!({"url": "https://a.org/x"})),
+            )
+            .unwrap();
+        store
+            .upsert(
+                Kind::Score,
+                "check#1",
+                "v",
+                data(json!({"value": 0.5, "verdict": "pass"})),
+            )
+            .unwrap();
         let report = store.report("Primes");
         assert_eq!(report["title"], "Primes");
-        let headings: Vec<&str> = report["sections"].as_array().unwrap().iter().map(|s| s["heading"].as_str().unwrap()).collect();
-        assert_eq!(headings, ["Summary", "Claims", "Evidence", "Sources", "Dead ends", "Scores"]);
+        let headings: Vec<&str> = report["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["heading"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            headings,
+            [
+                "Summary",
+                "Claims",
+                "Evidence",
+                "Sources",
+                "Dead ends",
+                "Scores"
+            ]
+        );
         let claims = &report["sections"][1]["table"];
         assert_eq!(claims["rows"][0], json!(["c1", "open", "n is prime", "1"]));
-        assert_eq!(report["sections"][4]["paragraphs"][0], "trial division (dropped because: too slow)");
-        assert_eq!(report["sections"][5]["table"]["rows"][0], json!(["check#1", "0.5", "pass"]));
+        assert_eq!(
+            report["sections"][4]["paragraphs"][0],
+            "trial division (dropped because: too slow)"
+        );
+        assert_eq!(
+            report["sections"][5]["table"]["rows"][0],
+            json!(["check#1", "0.5", "pass"])
+        );
     }
 }
 
@@ -634,17 +875,32 @@ mod stagnation_tests {
 
     #[test]
     fn progress_resets_the_clock_and_a_plateau_is_caught() {
-        assert!(stagnation(&[0.1, 0.4, 0.4, 0.3], 2, 0.0).is_some(), "best of the last two (0.4) does not beat the earlier 0.4");
-        assert!(stagnation(&[0.1, 0.4, 0.4, 0.5], 2, 0.0).is_none(), "0.5 is better than anything before");
-        assert!(stagnation(&[0.1, 0.4, 0.45], 1, 0.1).is_some(), "an improvement of 0.05 is below the 0.1 asked for");
+        assert!(
+            stagnation(&[0.1, 0.4, 0.4, 0.3], 2, 0.0).is_some(),
+            "best of the last two (0.4) does not beat the earlier 0.4"
+        );
+        assert!(
+            stagnation(&[0.1, 0.4, 0.4, 0.5], 2, 0.0).is_none(),
+            "0.5 is better than anything before"
+        );
+        assert!(
+            stagnation(&[0.1, 0.4, 0.45], 1, 0.1).is_some(),
+            "an improvement of 0.05 is below the 0.1 asked for"
+        );
         assert!(stagnation(&[0.1, 0.4, 0.55], 1, 0.1).is_none());
     }
 
     #[test]
     fn too_few_scores_or_no_window_give_no_verdict() {
         assert!(stagnation(&[], 3, 0.0).is_none());
-        assert!(stagnation(&[0.5, 0.5, 0.5], 3, 0.0).is_none(), "nothing to compare with yet");
-        assert!(stagnation(&[0.5, 0.5, 0.5, 0.5], 0, 0.0).is_none(), "window 0 turns it off");
+        assert!(
+            stagnation(&[0.5, 0.5, 0.5], 3, 0.0).is_none(),
+            "nothing to compare with yet"
+        );
+        assert!(
+            stagnation(&[0.5, 0.5, 0.5, 0.5], 0, 0.0).is_none(),
+            "window 0 turns it off"
+        );
         assert!(stagnation(&[0.5, 0.5, 0.5, 0.5], 3, 0.0).is_some());
     }
 }
@@ -673,22 +929,53 @@ mod tests {
     #[test]
     fn writing_the_same_values_again_changes_nothing() {
         let (_dir, store) = store();
-        assert!(store.upsert(Kind::Claim, "c1", "n1", data(json!({"text": "A", "status": "open"}))).unwrap());
-        assert!(!store.upsert(Kind::Claim, "c1", "n1", data(json!({"text": "A"}))).unwrap(), "a repeated node adds nothing");
-        assert!(store.upsert(Kind::Claim, "c1", "n2", data(json!({"status": "supported"}))).unwrap());
+        assert!(store
+            .upsert(
+                Kind::Claim,
+                "c1",
+                "n1",
+                data(json!({"text": "A", "status": "open"}))
+            )
+            .unwrap());
+        assert!(
+            !store
+                .upsert(Kind::Claim, "c1", "n1", data(json!({"text": "A"})))
+                .unwrap(),
+            "a repeated node adds nothing"
+        );
+        assert!(store
+            .upsert(
+                Kind::Claim,
+                "c1",
+                "n2",
+                data(json!({"status": "supported"}))
+            )
+            .unwrap());
         let log = std::fs::read_to_string(store.log_path()).unwrap();
         assert_eq!(log.lines().count(), 2, "{log}");
-        assert!(log.lines().nth(1).unwrap().contains("supported") && !log.lines().nth(1).unwrap().contains("\"A\""), "only the delta is logged");
+        assert!(
+            log.lines().nth(1).unwrap().contains("supported")
+                && !log.lines().nth(1).unwrap().contains("\"A\""),
+            "only the delta is logged"
+        );
         let state = store.state();
         let claim = state.get(Kind::Claim, "c1").unwrap();
-        assert_eq!((claim.str_field("text"), claim.status(), claim.by.as_str()), (Some("A"), "supported", "n2"));
+        assert_eq!(
+            (claim.str_field("text"), claim.status(), claim.by.as_str()),
+            (Some("A"), "supported", "n2")
+        );
     }
 
     #[test]
     fn a_line_cut_short_is_skipped_and_reported() {
         let (_dir, store) = store();
-        store.upsert(Kind::Question, "q1", "n", data(json!({"text": "Why?"}))).unwrap();
-        let mut file = std::fs::OpenOptions::new().append(true).open(store.log_path()).unwrap();
+        store
+            .upsert(Kind::Question, "q1", "n", data(json!({"text": "Why?"})))
+            .unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(store.log_path())
+            .unwrap();
         file.write_all(b"{\"ts\":1,\"kind\":\"cla").unwrap();
         let state = store.state();
         assert_eq!((state.entries.len(), state.skipped_lines), (1, 1));
@@ -700,41 +987,112 @@ mod tests {
         let (_dir, store) = store();
         assert!(store.upsert(Kind::Claim, "  ", "n", Map::new()).is_err());
         assert!(store.upsert(Kind::Claim, "a\nb", "n", Map::new()).is_err());
-        assert!(store.upsert(Kind::Claim, &"k".repeat(201), "n", Map::new()).is_err());
+        assert!(store
+            .upsert(Kind::Claim, &"k".repeat(201), "n", Map::new())
+            .is_err());
         let huge = data(json!({"text": "x".repeat(MAX_EVENT_BYTES)}));
-        assert!(store.upsert(Kind::Claim, "big", "n", huge).unwrap_err().contains("at most"));
+        assert!(store
+            .upsert(Kind::Claim, "big", "n", huge)
+            .unwrap_err()
+            .contains("at most"));
     }
 
     #[test]
     fn the_digest_puts_open_work_first_and_respects_its_limit() {
         let (_dir, store) = store();
-        store.upsert(Kind::Claim, "done", "n", data(json!({"text": "settled thing", "status": "supported"}))).unwrap();
-        store.upsert(Kind::Claim, "c1", "n", data(json!({"text": "the open claim"}))).unwrap();
-        store.upsert(Kind::Evidence, "e1", "n", data(json!({"claim": "c1", "text": "a measurement"}))).unwrap();
-        store.upsert(Kind::DeadEnd, "d1", "n", data(json!({"text": "brute force", "why": "too slow"}))).unwrap();
-        store.upsert(Kind::Question, "q1", "n", data(json!({"text": "what is n?"}))).unwrap();
-        store.upsert(Kind::Question, "q2", "n", data(json!({"text": "known", "status": "answered"}))).unwrap();
-        store.upsert(Kind::Score, "attempt-1", "n", data(json!({"value": 0.5}))).unwrap();
+        store
+            .upsert(
+                Kind::Claim,
+                "done",
+                "n",
+                data(json!({"text": "settled thing", "status": "supported"})),
+            )
+            .unwrap();
+        store
+            .upsert(
+                Kind::Claim,
+                "c1",
+                "n",
+                data(json!({"text": "the open claim"})),
+            )
+            .unwrap();
+        store
+            .upsert(
+                Kind::Evidence,
+                "e1",
+                "n",
+                data(json!({"claim": "c1", "text": "a measurement"})),
+            )
+            .unwrap();
+        store
+            .upsert(
+                Kind::DeadEnd,
+                "d1",
+                "n",
+                data(json!({"text": "brute force", "why": "too slow"})),
+            )
+            .unwrap();
+        store
+            .upsert(
+                Kind::Question,
+                "q1",
+                "n",
+                data(json!({"text": "what is n?"})),
+            )
+            .unwrap();
+        store
+            .upsert(
+                Kind::Question,
+                "q2",
+                "n",
+                data(json!({"text": "known", "status": "answered"})),
+            )
+            .unwrap();
+        store
+            .upsert(Kind::Score, "attempt-1", "n", data(json!({"value": 0.5})))
+            .unwrap();
         let full = store.digest(4000);
-        let pos = |needle: &str| full.find(needle).unwrap_or_else(|| panic!("{needle} missing in\n{full}"));
-        assert!(pos("the open claim") < pos("brute force") && pos("brute force") < pos("what is n?"));
+        let pos = |needle: &str| {
+            full.find(needle)
+                .unwrap_or_else(|| panic!("{needle} missing in\n{full}"))
+        };
+        assert!(
+            pos("the open claim") < pos("brute force") && pos("brute force") < pos("what is n?")
+        );
         assert!(pos("what is n?") < pos("attempt-1") && pos("attempt-1") < pos("settled thing"));
-        assert!(full.contains("(open, 1 evidence)") && full.contains("why: too slow") && !full.contains("known"));
+        assert!(
+            full.contains("(open, 1 evidence)")
+                && full.contains("why: too slow")
+                && !full.contains("known")
+        );
         for limit in [0, 10, 60, 120, 200] {
             let small = store.digest(limit);
             assert!(small.chars().count() <= limit, "{limit}: {small}");
         }
-        assert!(store.digest(80).contains("the open claim"), "the most useful part survives a small limit");
+        assert!(
+            store.digest(80).contains("the open claim"),
+            "the most useful part survives a small limit"
+        );
     }
 
     #[test]
     fn many_items_are_counted_when_they_do_not_fit() {
         let (_dir, store) = store();
         for i in 0..40 {
-            store.upsert(Kind::Claim, &format!("c{i}"), "n", data(json!({"text": format!("claim number {i}")}))).unwrap();
+            store
+                .upsert(
+                    Kind::Claim,
+                    &format!("c{i}"),
+                    "n",
+                    data(json!({"text": format!("claim number {i}")})),
+                )
+                .unwrap();
         }
         let digest = store.digest(400);
-        assert!(digest.chars().count() <= 400 && digest.contains("more)"), "{digest}");
+        assert!(
+            digest.chars().count() <= 400 && digest.contains("more)"),
+            "{digest}"
+        );
         assert_eq!(store.open_claims().lines().count(), 40);
     }
 
@@ -747,7 +1105,14 @@ mod tests {
                 let store = store.clone();
                 std::thread::spawn(move || {
                     for i in 0..25 {
-                        store.upsert(Kind::Claim, &format!("c{}", i % 10 + t * 10), "t", data(json!({"text": format!("v{i}")}))).unwrap();
+                        store
+                            .upsert(
+                                Kind::Claim,
+                                &format!("c{}", i % 10 + t * 10),
+                                "t",
+                                data(json!({"text": format!("v{i}")})),
+                            )
+                            .unwrap();
                     }
                 })
             })
@@ -763,8 +1128,18 @@ mod tests {
         let ws = dir.path().to_str().unwrap();
         let named = campaign_dir(ws, "../../etc/passwd", "run-1");
         assert!(named.is_absolute(), "{named:?}");
-        assert!(named.parent().unwrap().ends_with(".loors/research"), "a hostile name stays one folder: {named:?}");
-        assert!(named.file_name().unwrap().to_string_lossy().ends_with("etc_passwd"), "{named:?}");
+        assert!(
+            named.parent().unwrap().ends_with(".loors/research"),
+            "a hostile name stays one folder: {named:?}"
+        );
+        assert!(
+            named
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with("etc_passwd"),
+            "{named:?}"
+        );
         assert!(campaign_dir(ws, "  ", "run-1").ends_with("run-1"));
         assert!(campaign_dir(ws, "", "").ends_with("run"));
     }
@@ -778,7 +1153,9 @@ mod tests {
             // A future joined from the same task sees it too, like a parallel branch does.
             let (a, b) = tokio::join!(async { current().is_some() }, async { current().is_some() });
             assert!(a && b);
-            inner.upsert(Kind::Claim, "c", "n", data(json!({"text": "x"}))).unwrap();
+            inner
+                .upsert(Kind::Claim, "c", "n", data(json!({"text": "x"})))
+                .unwrap();
         })
         .await;
         assert!(current().is_none());

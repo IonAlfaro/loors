@@ -117,8 +117,12 @@ pub fn check_tls_policy(engine: Engine, url: &Url, require: bool) -> Result<(), 
         Ok(())
     } else {
         Err(match engine {
-            Engine::Postgres => "LOORS_DB_REQUIRE_TLS: add ?sslmode=require to the URL.".to_string(),
-            Engine::Oracle => "LOORS_DB_REQUIRE_TLS: add ?tls=true to the URL (use the TCPS port).".to_string(),
+            Engine::Postgres => {
+                "LOORS_DB_REQUIRE_TLS: add ?sslmode=require to the URL.".to_string()
+            }
+            Engine::Oracle => {
+                "LOORS_DB_REQUIRE_TLS: add ?tls=true to the URL (use the TCPS port).".to_string()
+            }
             Engine::Mssql => "LOORS_DB_REQUIRE_TLS: remove encrypt=off from the URL.".to_string(),
             _ => "LOORS_DB_REQUIRE_TLS: add ?require_ssl=true to the URL.".to_string(),
         })
@@ -128,7 +132,10 @@ pub fn check_tls_policy(engine: Engine, url: &Url, require: bool) -> Result<(), 
 /// Runs the checks that depend on environment variables.
 pub fn validate_connection(engine: Engine, raw_url: &str) -> Result<Url, String> {
     let url = parse_url(engine, raw_url)?;
-    check_host_allowed(&url, std::env::var("LOORS_DB_ALLOWED_HOSTS").ok().as_deref())?;
+    check_host_allowed(
+        &url,
+        std::env::var("LOORS_DB_ALLOWED_HOSTS").ok().as_deref(),
+    )?;
     let require_tls = std::env::var("LOORS_DB_REQUIRE_TLS")
         .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     check_tls_policy(engine, &url, require_tls)?;
@@ -203,7 +210,10 @@ mod tests {
         assert_eq!(strip_statement("  SELECT 1 ;; \n").unwrap(), "SELECT 1");
         assert!(strip_statement(" ; ").is_err());
         let url = parse_url(Engine::Postgres, "postgres://u:hunter2@db/x").unwrap();
-        assert_eq!(redact("auth failed for hunter2", &url), "auth failed for ***");
+        assert_eq!(
+            redact("auth failed for hunter2", &url),
+            "auth failed for ***"
+        );
     }
 
     #[test]

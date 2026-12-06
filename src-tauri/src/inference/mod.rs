@@ -1,7 +1,7 @@
 pub mod cloud;
 pub mod embeddings;
-pub mod llama_cpp;
 mod gguf_metadata;
+pub mod llama_cpp;
 pub mod reasoning_caps;
 
 // Discovery-only cache. Runtime validation and memory estimation still read
@@ -18,14 +18,21 @@ struct ArchitectureFingerprint {
 
 fn architecture_fingerprint(path: &Path) -> Option<ArchitectureFingerprint> {
     let metadata = fs::symlink_metadata(path).ok()?;
-    if !metadata.is_file() || metadata.len() == 0 { return None; }
+    if !metadata.is_file() || metadata.len() == 0 {
+        return None;
+    }
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
     Some(ArchitectureFingerprint {
         len: metadata.len(),
         modified: metadata.modified().ok()?,
         #[cfg(unix)]
-        identity: (metadata.dev(), metadata.ino(), metadata.ctime(), metadata.ctime_nsec()),
+        identity: (
+            metadata.dev(),
+            metadata.ino(),
+            metadata.ctime(),
+            metadata.ctime_nsec(),
+        ),
         #[cfg(windows)]
         created: metadata.created().ok()?,
     })
@@ -37,8 +44,9 @@ struct CachedArchitecture {
     checked_at: std::time::Instant,
 }
 
-static ARCHITECTURE_CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, CachedArchitecture>>> =
-    std::sync::OnceLock::new();
+static ARCHITECTURE_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<HashMap<PathBuf, CachedArchitecture>>,
+> = std::sync::OnceLock::new();
 
 pub(crate) fn gguf_architecture(path: &Path) -> Option<String> {
     const MAX_ENTRIES: usize = 256;
@@ -62,15 +70,22 @@ pub(crate) fn gguf_architecture(path: &Path) -> Option<String> {
     if let Ok(mut entries) = cache.lock() {
         entries.retain(|_, entry| entry.checked_at.elapsed() < TTL);
         if entries.len() >= MAX_ENTRIES && !entries.contains_key(&path) {
-            if let Some(oldest) = entries.iter().min_by_key(|(_, entry)| entry.checked_at)
-                .map(|(key, _)| key.clone()) {
+            if let Some(oldest) = entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.checked_at)
+                .map(|(key, _)| key.clone())
+            {
                 entries.remove(&oldest);
             }
         }
-        entries.insert(path, CachedArchitecture {
-            fingerprint: before, architecture: architecture.clone(),
-            checked_at: std::time::Instant::now(),
-        });
+        entries.insert(
+            path,
+            CachedArchitecture {
+                fingerprint: before,
+                architecture: architecture.clone(),
+                checked_at: std::time::Instant::now(),
+            },
+        );
     }
     Some(architecture)
 }
@@ -127,7 +142,9 @@ fn read_image_attachment(path: &str) -> Result<(&'static str, Vec<u8>), String> 
     } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         "image/gif"
     } else {
-        return Err(format!("Formato de imagen incompatible en {path}. Usa PNG, JPEG, WebP o GIF."));
+        return Err(format!(
+            "Formato de imagen incompatible en {path}. Usa PNG, JPEG, WebP o GIF."
+        ));
     };
     Ok((mime, bytes))
 }
@@ -203,17 +220,28 @@ pub struct ToolCallFunction {
 
 // Validate the complete batch before any tool call can reach an executor.
 pub(crate) fn validate_response_tools(calls: &[ToolCall], offered: &[Value]) -> Result<(), String> {
-    if calls.len() > 64 { return Err("Too many tool calls in one response".into()); }
+    if calls.len() > 64 {
+        return Err("Too many tool calls in one response".into());
+    }
     let mut ids = std::collections::HashSet::new();
     for call in calls {
-        if call.call_type != "function" || call.id.trim().is_empty() || !ids.insert(call.id.as_str()) {
+        if call.call_type != "function"
+            || call.id.trim().is_empty()
+            || !ids.insert(call.id.as_str())
+        {
             return Err("Invalid or duplicate tool call identifier/type".into());
         }
-        let definition = offered.iter().find(|tool| {
-            tool.get("type").and_then(Value::as_str) == Some("function")
-                && tool.pointer("/function/name").and_then(Value::as_str) == Some(call.function.name.as_str())
-        }).ok_or_else(|| llama_cpp::unadvertised_tool_error(&call.function.name))?;
-        if call.function.name.is_empty() { return Err("Empty tool function name".into()); }
+        let definition = offered
+            .iter()
+            .find(|tool| {
+                tool.get("type").and_then(Value::as_str) == Some("function")
+                    && tool.pointer("/function/name").and_then(Value::as_str)
+                        == Some(call.function.name.as_str())
+            })
+            .ok_or_else(|| llama_cpp::unadvertised_tool_error(&call.function.name))?;
+        if call.function.name.is_empty() {
+            return Err("Empty tool function name".into());
+        }
         let arguments: Value = serde_json::from_str(&call.function.arguments)
             .map_err(|_| "Invalid JSON in tool arguments")?;
         if !arguments.is_object() {
@@ -230,7 +258,10 @@ pub(crate) fn validate_response_tools(calls: &[ToolCall], offered: &[Value]) -> 
 // Bounded, offline JSON Schema subset. Unknown keywords (including $ref,
 // patternProperties and conditional schemas) are not evaluated here.
 fn validate_tool_schema(
-    schema: &Value, value: &Value, depth: usize, budget: &mut usize,
+    schema: &Value,
+    value: &Value,
+    depth: usize,
+    budget: &mut usize,
 ) -> Result<(), String> {
     if depth > 48 || *budget == 0 {
         *budget = 0;
@@ -238,31 +269,59 @@ fn validate_tool_schema(
     }
     *budget -= 1;
     if let Some(allowed) = schema.as_bool() {
-        return if allowed { Ok(()) } else { Err("Tool schema rejects this value".into()) };
+        return if allowed {
+            Ok(())
+        } else {
+            Err("Tool schema rejects this value".into())
+        };
     }
-    if !schema.is_object() { return Err("Invalid tool schema".into()); }
+    if !schema.is_object() {
+        return Err("Invalid tool schema".into());
+    }
     let matches_type = |kind: &str| match kind {
-        "string" => value.is_string(), "boolean" => value.is_boolean(),
-        "object" => value.is_object(), "array" => value.is_array(),
+        "string" => value.is_string(),
+        "boolean" => value.is_boolean(),
+        "object" => value.is_object(),
+        "array" => value.is_array(),
         "number" => value.is_number(),
-        "integer" => value.is_i64() || value.is_u64()
-            || value.as_f64().is_some_and(|number| number.fract() == 0.0),
-        "null" => value.is_null(), _ => false,
+        "integer" => {
+            value.is_i64()
+                || value.is_u64()
+                || value.as_f64().is_some_and(|number| number.fract() == 0.0)
+        }
+        "null" => value.is_null(),
+        _ => false,
     };
     let valid_type = match schema.get("type") {
         Some(Value::String(kind)) => matches_type(kind),
         Some(Value::Array(kinds)) => kinds.iter().filter_map(Value::as_str).any(matches_type),
-        Some(_) => false, None => true,
+        Some(_) => false,
+        None => true,
     };
-    if !valid_type { return Err("Invalid tool argument type".into()); }
-    if schema.get("const").is_some_and(|expected| expected != value)
-        || schema.get("enum").and_then(Value::as_array).is_some_and(|values| !values.contains(value)) {
+    if !valid_type {
+        return Err("Invalid tool argument type".into());
+    }
+    if schema
+        .get("const")
+        .is_some_and(|expected| expected != value)
+        || schema
+            .get("enum")
+            .and_then(Value::as_array)
+            .is_some_and(|values| !values.contains(value))
+    {
         return Err("Tool argument violates const or enum".into());
     }
     let check_count = |count: usize, minimum: &str, maximum: &str| -> Result<(), String> {
         let count = count as u64;
-        if schema.get(minimum).and_then(Value::as_u64).is_some_and(|min| count < min)
-            || schema.get(maximum).and_then(Value::as_u64).is_some_and(|max| count > max) {
+        if schema
+            .get(minimum)
+            .and_then(Value::as_u64)
+            .is_some_and(|min| count < min)
+            || schema
+                .get(maximum)
+                .and_then(Value::as_u64)
+                .is_some_and(|max| count > max)
+        {
             return Err("Tool argument violates size constraint".into());
         }
         Ok(())
@@ -308,10 +367,23 @@ fn validate_tool_schema(
         check_count(string.chars().count(), "minLength", "maxLength")?;
     }
     if let Some(number) = value.as_f64() {
-        if schema.get("minimum").and_then(Value::as_f64).is_some_and(|min| number < min)
-            || schema.get("maximum").and_then(Value::as_f64).is_some_and(|max| number > max)
-            || schema.get("exclusiveMinimum").and_then(Value::as_f64).is_some_and(|min| number <= min)
-            || schema.get("exclusiveMaximum").and_then(Value::as_f64).is_some_and(|max| number >= max) {
+        if schema
+            .get("minimum")
+            .and_then(Value::as_f64)
+            .is_some_and(|min| number < min)
+            || schema
+                .get("maximum")
+                .and_then(Value::as_f64)
+                .is_some_and(|max| number > max)
+            || schema
+                .get("exclusiveMinimum")
+                .and_then(Value::as_f64)
+                .is_some_and(|min| number <= min)
+            || schema
+                .get("exclusiveMaximum")
+                .and_then(Value::as_f64)
+                .is_some_and(|max| number >= max)
+        {
             return Err("Tool argument violates numeric bounds".into());
         }
     }
@@ -321,16 +393,21 @@ fn validate_tool_schema(
         if let Some(rules) = schema.get(keyword).and_then(Value::as_array) {
             let mut matches = 0usize;
             for rule in rules {
-                if validate_tool_schema(rule, value, depth + 1, budget).is_ok() { matches += 1; }
+                if validate_tool_schema(rule, value, depth + 1, budget).is_ok() {
+                    matches += 1;
+                }
                 if *budget == 0 || depth + 1 > 48 {
                     return Err("Tool schema validation complexity limit exceeded".into());
                 }
             }
             let valid = match keyword {
-                "allOf" => matches == rules.len(), "anyOf" => matches > 0,
+                "allOf" => matches == rules.len(),
+                "anyOf" => matches > 0,
                 _ => matches == 1,
             };
-            if !valid { return Err(format!("Tool argument violates {keyword}")); }
+            if !valid {
+                return Err(format!("Tool argument violates {keyword}"));
+            }
         }
     }
     Ok(())
@@ -483,8 +560,11 @@ pub fn model_key(model_path: &str) -> String {
     let path = Path::new(trimmed);
     // All fragments of a logical GGUF share a profile. Keep the directory and
     // immutable revision in the identity, not just the basename.
-    let first = match path.file_name().and_then(|n| n.to_str())
-        .and_then(crate::models::split_gguf_name) {
+    let first = match path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(crate::models::split_gguf_name)
+    {
         Some((prefix, _, count)) => {
             let ext = path.extension().and_then(|n| n.to_str()).unwrap_or("gguf");
             path.with_file_name(format!("{prefix}-00001-of-{count:05}.{ext}"))
@@ -492,8 +572,12 @@ pub fn model_key(model_path: &str) -> String {
         None => path.to_path_buf(),
     };
     let resolved = fs::canonicalize(&first).unwrap_or_else(|_| {
-        if first.is_absolute() { first.clone() } else {
-            std::env::current_dir().map(|dir| dir.join(&first)).unwrap_or(first)
+        if first.is_absolute() {
+            first.clone()
+        } else {
+            std::env::current_dir()
+                .map(|dir| dir.join(&first))
+                .unwrap_or(first)
         }
     });
     let identity = resolved.to_string_lossy();
@@ -519,7 +603,10 @@ pub fn load_model_profile_from(path: &Path, model_path: &str) -> ModelTuningProf
 
 // Serialize the complete read/modify/write transaction using a stable lock file.
 fn lock_model_profiles(path: &Path) -> Result<fs::File, String> {
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|e| format!("Cannot create profiles directory: {e}"))?;
     let name = path.file_name().ok_or("Invalid profiles filename")?;
     let mut lock_name = name.to_os_string();
@@ -527,19 +614,26 @@ fn lock_model_profiles(path: &Path) -> Result<fs::File, String> {
     let lock_path = parent.join(lock_name);
     match fs::symlink_metadata(&lock_path) {
         Ok(meta) if !meta.is_file() => return Err("Invalid profiles lock file".into()),
-        Ok(_) => {},
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.to_string()),
     }
-    let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
-        .open(&lock_path).map_err(|e| format!("Cannot open profiles lock: {e}"))?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| format!("Cannot open profiles lock: {e}"))?;
     if !lock.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err("Invalid profiles lock handle".into());
     }
     // Fail promptly rather than block a Tauri command indefinitely.
     match lock.try_lock() {
         Ok(()) => Ok(lock),
-        Err(fs::TryLockError::WouldBlock) => Err("Model profiles are being saved by another operation. Try again.".into()),
+        Err(fs::TryLockError::WouldBlock) => {
+            Err("Model profiles are being saved by another operation. Try again.".into())
+        }
         Err(fs::TryLockError::Error(e)) => Err(format!("Cannot lock model profiles: {e}")),
     }
 }
@@ -558,7 +652,9 @@ pub fn save_model_profile_to(
     }
     let _lock = lock_model_profiles(path)?;
     let mut map: HashMap<String, ModelTuningProfile> = match fs::read_to_string(path) {
-        Ok(raw) => serde_json::from_str(&raw).map_err(|e| format!("Invalid model profiles JSON: {e}"))?,
+        Ok(raw) => {
+            serde_json::from_str(&raw).map_err(|e| format!("Invalid model profiles JSON: {e}"))?
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
         Err(e) => return Err(format!("Cannot read model profiles: {e}")),
     };
@@ -573,11 +669,16 @@ pub fn save_model_profile_to(
     let json_str = serde_json::to_string_pretty(&map)
         .map_err(|e| format!("Error serializando perfiles de modelo: {e}"))?;
     use std::io::Write;
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    temp.write_all(json_str.as_bytes()).map_err(|e| e.to_string())?;
+    temp.write_all(json_str.as_bytes())
+        .map_err(|e| e.to_string())?;
     temp.as_file().sync_all().map_err(|e| e.to_string())?;
-    temp.persist(path).map_err(|e| format!("Error guardando model_profiles.json: {e}"))?;
+    temp.persist(path)
+        .map_err(|e| format!("Error guardando model_profiles.json: {e}"))?;
     Ok(())
 }
 
@@ -610,7 +711,11 @@ pub fn load_model_profile_for_ui(model_path: &str, agent_mode: bool) -> ModelTun
     profile.auto_context_size = if profile.context_size == 0 {
         profile.effective_context_size
     } else {
-        compute_auto_context_size_for_cache(model_path, &profile.cache_type_k, &profile.cache_type_v)
+        compute_auto_context_size_for_cache(
+            model_path,
+            &profile.cache_type_k,
+            &profile.cache_type_v,
+        )
     };
     if agent_mode {
         profile.effective_context_size /= profile.agent_parallelism.max(1);
@@ -629,7 +734,13 @@ pub fn resolve_load_config_with_profile(
     override_mmproj: Option<String>,
 ) -> (ModelLoadConfig, ModelTuningProfile) {
     let profile = load_model_profile(model_path);
-    resolve_load_config_from_profile(binary_path, model_path, profile, override_ctx, override_mmproj)
+    resolve_load_config_from_profile(
+        binary_path,
+        model_path,
+        profile,
+        override_ctx,
+        override_mmproj,
+    )
 }
 
 pub(crate) fn resolve_load_config_from_profile(
@@ -645,7 +756,11 @@ pub(crate) fn resolve_load_config_from_profile(
         _ => profile.context_size,
     };
     let effective_ctx = if raw_ctx == 0 {
-        compute_auto_context_size_for_cache(model_path, &profile.cache_type_k, &profile.cache_type_v)
+        compute_auto_context_size_for_cache(
+            model_path,
+            &profile.cache_type_k,
+            &profile.cache_type_v,
+        )
     } else {
         raw_ctx
     };
@@ -654,7 +769,8 @@ pub(crate) fn resolve_load_config_from_profile(
         _ if !profile.mmproj_path.trim().is_empty() => Some(profile.mmproj_path.clone()),
         _ => None,
     };
-    let flash_attn = profile.flash_attn || (profile.cache_type_v != "f16" && !profile.cache_type_v.is_empty());
+    let flash_attn =
+        profile.flash_attn || (profile.cache_type_v != "f16" && !profile.cache_type_v.is_empty());
     profile.flash_attn = flash_attn;
     profile.effective_context_size = effective_ctx;
 
@@ -706,7 +822,9 @@ pub struct ModelMemoryEstimate {
 fn host_kv_context_budget(total_ram: u64, weights: u64, per_token: u64) -> Option<u32> {
     // Keep six GiB for the OS/app and reserve another 20% of the remaining
     // headroom for runtime buffers and allocator overhead.
-    let headroom = total_ram.saturating_sub(weights).saturating_sub(6 * 1024 * 1024 * 1024);
+    let headroom = total_ram
+        .saturating_sub(weights)
+        .saturating_sub(6 * 1024 * 1024 * 1024);
     let budget = headroom - headroom.div_ceil(5);
     let tokens = budget.checked_div(per_token)?;
     let aligned = tokens.min(u32::MAX as u64) / 256 * 256;
@@ -716,12 +834,23 @@ fn host_kv_context_budget(total_ram: u64, weights: u64, per_token: u64) -> Optio
 const HYBRID_SEQUENCE_RESERVE: u32 = 2;
 
 fn hybrid_host_kv_context_budget(
-    total_ram: u64, weights: u64, attention_per_token: u64, recurrent_reserved: u64,
+    total_ram: u64,
+    weights: u64,
+    attention_per_token: u64,
+    recurrent_reserved: u64,
 ) -> Option<u32> {
-    host_kv_context_budget(total_ram, weights.checked_add(recurrent_reserved)?, attention_per_token)
+    host_kv_context_budget(
+        total_ram,
+        weights.checked_add(recurrent_reserved)?,
+        attention_per_token,
+    )
 }
 
-pub fn estimate_model_memory(model_path: &str, cache_k: &str, cache_v: &str) -> ModelMemoryEstimate {
+pub fn estimate_model_memory(
+    model_path: &str,
+    cache_k: &str,
+    cache_v: &str,
+) -> ModelMemoryEstimate {
     let mut sys = sysinfo::System::new();
     sys.refresh_memory();
     let total_ram_bytes = sys.total_memory();
@@ -730,18 +859,30 @@ pub fn estimate_model_memory(model_path: &str, cache_k: &str, cache_v: &str) -> 
     let metadata = if weight_bytes.is_some() {
         gguf_metadata::expert_shard_paths(Path::new(model_path))
             .and_then(|paths| gguf_metadata::read_metadata(paths.first()?))
-    } else { None };
+    } else {
+        None
+    };
     let context_limit = metadata.as_ref().and_then(|m| m.context_length);
-    let kv_bytes_per_token = metadata.as_ref().and_then(|m| m.kv_bytes_per_token(cache_k, cache_v));
-    let hybrid_attention_kv_bytes_per_token = metadata.as_ref()
+    let kv_bytes_per_token = metadata
+        .as_ref()
+        .and_then(|m| m.kv_bytes_per_token(cache_k, cache_v));
+    let hybrid_attention_kv_bytes_per_token = metadata
+        .as_ref()
         .and_then(|m| m.hybrid_attention_kv_bytes_per_token(cache_k, cache_v));
-    let recurrent_bytes_per_sequence = metadata.as_ref().and_then(|m| m.recurrent_bytes_per_sequence);
+    let recurrent_bytes_per_sequence = metadata
+        .as_ref()
+        .and_then(|m| m.recurrent_bytes_per_sequence);
     let recurrent_reserved_bytes = recurrent_bytes_per_sequence
         .and_then(|bytes| bytes.checked_mul(u64::from(HYBRID_SEQUENCE_RESERVE)));
     let recurrent_sequence_reserve = recurrent_reserved_bytes.map(|_| HYBRID_SEQUENCE_RESERVE);
-    let host_kv_context_budget = if total_ram_bytes == 0 { None } else {
-        weight_bytes.zip(kv_bytes_per_token)
-            .and_then(|(weights, per_token)| host_kv_context_budget(total_ram_bytes, weights, per_token))
+    let host_kv_context_budget = if total_ram_bytes == 0 {
+        None
+    } else {
+        weight_bytes
+            .zip(kv_bytes_per_token)
+            .and_then(|(weights, per_token)| {
+                host_kv_context_budget(total_ram_bytes, weights, per_token)
+            })
             .or_else(|| {
                 let weights = weight_bytes?;
                 let per_token = hybrid_attention_kv_bytes_per_token?;
@@ -753,10 +894,15 @@ pub fn estimate_model_memory(model_path: &str, cache_k: &str, cache_v: &str) -> 
     if let Some(weights) = weight_bytes {
         let model_gb = weights as f64 / (1024.0 * 1024.0 * 1024.0);
         let headroom_gb = (total_ram_gb - model_gb - 6.0).max(0.0);
-        auto_context_size = if headroom_gb >= 24.0 { 65536 }
-            else if headroom_gb >= 12.0 { 32768 }
-            else if headroom_gb >= 6.0 { 16384 }
-            else { 8192 };
+        auto_context_size = if headroom_gb >= 24.0 {
+            65536
+        } else if headroom_gb >= 12.0 {
+            32768
+        } else if headroom_gb >= 6.0 {
+            16384
+        } else {
+            8192
+        };
         if let Some(tokens) = host_kv_context_budget {
             // Preserve a usable runtime minimum, but expose zero separately
             // rather than claiming that the minimum fits the estimated budget.
@@ -766,7 +912,17 @@ pub fn estimate_model_memory(model_path: &str, cache_k: &str, cache_v: &str) -> 
     if let Some(limit) = context_limit {
         auto_context_size = auto_context_size.min(limit);
     }
-    ModelMemoryEstimate { weight_bytes, kv_bytes_per_token, hybrid_attention_kv_bytes_per_token, recurrent_bytes_per_sequence, recurrent_sequence_reserve, recurrent_reserved_bytes, context_limit, host_kv_context_budget, auto_context_size }
+    ModelMemoryEstimate {
+        weight_bytes,
+        kv_bytes_per_token,
+        hybrid_attention_kv_bytes_per_token,
+        recurrent_bytes_per_sequence,
+        recurrent_sequence_reserve,
+        recurrent_reserved_bytes,
+        context_limit,
+        host_kv_context_budget,
+        auto_context_size,
+    }
 }
 
 fn compute_auto_context_size_for_cache(model_path: &str, cache_k: &str, cache_v: &str) -> u32 {
@@ -834,7 +990,9 @@ impl InferenceUsageSnapshot {
         Self {
             calls: self.calls.saturating_sub(earlier.calls),
             prompt_tokens: self.prompt_tokens.saturating_sub(earlier.prompt_tokens),
-            completion_tokens: self.completion_tokens.saturating_sub(earlier.completion_tokens),
+            completion_tokens: self
+                .completion_tokens
+                .saturating_sub(earlier.completion_tokens),
             estimated_cost_microusd: self
                 .estimated_cost_microusd
                 .saturating_sub(earlier.estimated_cost_microusd),
@@ -932,8 +1090,14 @@ mod tests {
         let with = hybrid_host_kv_context_budget(16 * gib, 8 * gib, 32768, gib).unwrap();
         assert!(with < without);
         assert_eq!(with % 256, 0);
-        assert_eq!(hybrid_host_kv_context_budget(16 * gib, 8 * gib, 32768, 2 * gib), Some(0));
-        assert_eq!(hybrid_host_kv_context_budget(u64::MAX, u64::MAX, 32768, 1), None);
+        assert_eq!(
+            hybrid_host_kv_context_budget(16 * gib, 8 * gib, 32768, 2 * gib),
+            Some(0)
+        );
+        assert_eq!(
+            hybrid_host_kv_context_budget(u64::MAX, u64::MAX, 32768, 1),
+            None
+        );
         assert_eq!(HYBRID_SEQUENCE_RESERVE, 2);
     }
 
@@ -961,11 +1125,14 @@ mod tests {
         let check = |value: Value| validate_tool_schema(&schema, &value, 0, &mut 100_000);
         assert!(check(json!({"entries":[{"name":"abc","count":2}]})).is_ok());
         for invalid in [
-            json!({"entries":[]}), json!({"entries":[{"name":"abc"}]}),
+            json!({"entries":[]}),
+            json!({"entries":[{"name":"abc"}]}),
             json!({"entries":[{"name":"abc","count":0}]}),
             json!({"entries":[{"name":"abc","count":2,"extra":true}]}),
             json!({"entries":[{"name":"abcdef","count":2}]}),
-        ] { assert!(check(invalid).is_err()); }
+        ] {
+            assert!(check(invalid).is_err());
+        }
         let alternatives = json!({"oneOf":[{"type":"integer"},{"type":"number"}]});
         assert!(validate_tool_schema(&alternatives, &json!(1), 0, &mut 100).is_err());
         assert!(validate_tool_schema(&alternatives, &json!(1.5), 0, &mut 100).is_ok());
@@ -975,20 +1142,36 @@ mod tests {
 
     #[test]
     fn response_tools_validate_basic_schema_constraints() {
-        let offered = vec![json!({"type":"function","function":{"name":"read_file","parameters":{
-            "type":"object","required":["path"],"additionalProperties":false,
-            "properties":{"path":{"type":"string"},"mode":{"enum":["text","binary"]}}
-        }}})];
+        let offered = vec![
+            json!({"type":"function","function":{"name":"read_file","parameters":{
+                "type":"object","required":["path"],"additionalProperties":false,
+                "properties":{"path":{"type":"string"},"mode":{"enum":["text","binary"]}}
+            }}}),
+        ];
         let call = |arguments: &str| ToolCall {
-            id: "a".into(), call_type: "function".into(),
-            function: ToolCallFunction { name: "read_file".into(), arguments: arguments.into() },
+            id: "a".into(),
+            call_type: "function".into(),
+            function: ToolCallFunction {
+                name: "read_file".into(),
+                arguments: arguments.into(),
+            },
         };
         assert!(validate_response_tools(&[call(r#"{"path":"a"}"#)], &offered).is_ok());
-        for args in ["{}", r#"{"path":1}"#, r#"{"path":"a","unknown":true}"#,
-            r#"{"path":"a","mode":"invalid"}"#, "[]", "{"] {
+        for args in [
+            "{}",
+            r#"{"path":1}"#,
+            r#"{"path":"a","unknown":true}"#,
+            r#"{"path":"a","mode":"invalid"}"#,
+            "[]",
+            "{",
+        ] {
             assert!(validate_response_tools(&[call(args)], &offered).is_err());
         }
-        assert!(validate_response_tools(&[call(r#"{"path":"a"}"#), call(r#"{"path":"b"}"#)], &offered).is_err());
+        assert!(validate_response_tools(
+            &[call(r#"{"path":"a"}"#), call(r#"{"path":"b"}"#)],
+            &offered
+        )
+        .is_err());
     }
 
     #[test]
@@ -1023,7 +1206,10 @@ mod tests {
 
     #[test]
     fn local_api_profiles_keep_provider_and_full_model_id() {
-        assert_eq!(model_key("cloud::ollama::org/Model"), "cloud::ollama::org/Model");
+        assert_eq!(
+            model_key("cloud::ollama::org/Model"),
+            "cloud::ollama::org/Model"
+        );
         assert_ne!(
             model_key("cloud::ollama::org/Model"),
             model_key("cloud::lmstudio::org/Model")
@@ -1040,23 +1226,50 @@ mod tests {
         let first = dir.path().join("repo/revision-a/model-00001-of-00002.gguf");
         let second = first.with_file_name("model-00002-of-00002.gguf");
         let other = dir.path().join("repo/revision-b/model-00001-of-00002.gguf");
-        assert_eq!(model_key(first.to_str().unwrap()), model_key(second.to_str().unwrap()));
-        assert_ne!(model_key(first.to_str().unwrap()), model_key(other.to_str().unwrap()));
+        assert_eq!(
+            model_key(first.to_str().unwrap()),
+            model_key(second.to_str().unwrap())
+        );
+        assert_ne!(
+            model_key(first.to_str().unwrap()),
+            model_key(other.to_str().unwrap())
+        );
         let profiles = dir.path().join("profiles.json");
-        fs::write(&profiles, r#"{"model-00001-of-00002.gguf":{"contextSize":65536}}"#).unwrap();
-        assert_eq!(load_model_profile_from(&profiles, first.to_str().unwrap()).context_size, 0);
-        let profile = ModelTuningProfile { context_size: 16384, ..Default::default() };
+        fs::write(
+            &profiles,
+            r#"{"model-00001-of-00002.gguf":{"contextSize":65536}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load_model_profile_from(&profiles, first.to_str().unwrap()).context_size,
+            0
+        );
+        let profile = ModelTuningProfile {
+            context_size: 16384,
+            ..Default::default()
+        };
         save_model_profile_to(&profiles, first.to_str().unwrap(), &profile).unwrap();
-        assert_eq!(load_model_profile_from(&profiles, second.to_str().unwrap()).context_size, 16384);
-        assert_eq!(load_model_profile_from(&profiles, other.to_str().unwrap()).context_size, 0);
-        assert!(fs::read_to_string(&profiles).unwrap().contains("\"model-00001-of-00002.gguf\""));
+        assert_eq!(
+            load_model_profile_from(&profiles, second.to_str().unwrap()).context_size,
+            16384
+        );
+        assert_eq!(
+            load_model_profile_from(&profiles, other.to_str().unwrap()).context_size,
+            0
+        );
+        assert!(fs::read_to_string(&profiles)
+            .unwrap()
+            .contains("\"model-00001-of-00002.gguf\""));
     }
 
     #[test]
     fn profile_writes_respect_lock_and_preserve_existing_entries() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("profiles.json");
-        let profile = ModelTuningProfile { context_size: 4096, ..Default::default() };
+        let profile = ModelTuningProfile {
+            context_size: 4096,
+            ..Default::default()
+        };
         save_model_profile_to(&path, "first.gguf", &profile).unwrap();
         let original = fs::read(&path).unwrap();
         let lock = lock_model_profiles(&path).unwrap();
@@ -1064,8 +1277,14 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), original);
         drop(lock);
         save_model_profile_to(&path, "second.gguf", &profile).unwrap();
-        assert_eq!(load_model_profile_from(&path, "first.gguf").context_size, 4096);
-        assert_eq!(load_model_profile_from(&path, "second.gguf").context_size, 4096);
+        assert_eq!(
+            load_model_profile_from(&path, "first.gguf").context_size,
+            4096
+        );
+        assert_eq!(
+            load_model_profile_from(&path, "second.gguf").context_size,
+            4096
+        );
     }
 
     #[test]
@@ -1073,14 +1292,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("profiles.json");
         fs::write(&path, b"invalid json").unwrap();
-        assert!(save_model_profile_to(&path, "model.gguf", &ModelTuningProfile::default()).is_err());
+        assert!(
+            save_model_profile_to(&path, "model.gguf", &ModelTuningProfile::default()).is_err()
+        );
         assert_eq!(fs::read(&path).unwrap(), b"invalid json");
     }
 
     #[test]
     fn legacy_model_profiles_default_to_automatic_agent_context() {
-        let profile: ModelTuningProfile =
-            serde_json::from_str(r#"{"contextSize":32768}"#).unwrap();
+        let profile: ModelTuningProfile = serde_json::from_str(r#"{"contextSize":32768}"#).unwrap();
         assert_eq!(profile.agent_parallelism, 0);
     }
 
@@ -1088,7 +1308,10 @@ mod tests {
     fn saves_and_loads_model_tuning_profile_forcing_flash_attn_for_kv_quant() {
         let tmp = std::env::temp_dir().join(format!(
             "loors-prof-test-{}.json",
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         let prof = ModelTuningProfile {
             context_size: 131072,
@@ -1102,7 +1325,10 @@ mod tests {
 
         save_model_profile_to(&tmp, "C:\\models\\Inkling-2-Mini-UD-Q4_K_XL.gguf", &prof).unwrap();
         let loaded = load_model_profile_from(&tmp, "C:\\models\\Inkling-2-Mini-UD-Q4_K_XL.gguf");
-        assert_eq!(load_model_profile_from(&tmp, "D:\\other\\Inkling-2-Mini-UD-Q4_K_XL.gguf").context_size, 0);
+        assert_eq!(
+            load_model_profile_from(&tmp, "D:\\other\\Inkling-2-Mini-UD-Q4_K_XL.gguf").context_size,
+            0
+        );
         assert_eq!(loaded.context_size, 131072);
         assert_eq!(loaded.agent_parallelism, 1);
         assert_eq!(loaded.cache_type_k, "q8_0");
@@ -1116,9 +1342,18 @@ mod tests {
     #[test]
     fn inference_cost_estimator_and_usage_snapshot_track_deltas() {
         assert_eq!(estimate_cost_microusd("local", 10_000, 5_000), 0);
-        assert_eq!(estimate_cost_microusd("gpt-4o-mini", 1_000_000, 1_000_000), 750_000);
-        assert_eq!(estimate_cost_microusd("claude-3-7-sonnet", 1_000_000, 0), 3_000_000);
-        assert_eq!(estimate_cost_microusd("unknown-selfhosted-model", 100_000, 100_000), 0);
+        assert_eq!(
+            estimate_cost_microusd("gpt-4o-mini", 1_000_000, 1_000_000),
+            750_000
+        );
+        assert_eq!(
+            estimate_cost_microusd("claude-3-7-sonnet", 1_000_000, 0),
+            3_000_000
+        );
+        assert_eq!(
+            estimate_cost_microusd("unknown-selfhosted-model", 100_000, 100_000),
+            0
+        );
 
         let before = inference_usage_snapshot();
         record_inference_usage("gpt-4o-mini", 10_000, 2_000);

@@ -46,10 +46,16 @@ impl OtlpConfig {
 
     pub fn parse(endpoint: &str, headers: &str, service_name: &str) -> Option<Self> {
         let endpoint = endpoint.trim().trim_end_matches('/');
-        if endpoint.is_empty() || !(endpoint.starts_with("http://") || endpoint.starts_with("https://")) {
+        if endpoint.is_empty()
+            || !(endpoint.starts_with("http://") || endpoint.starts_with("https://"))
+        {
             return None;
         }
-        let url = if endpoint.ends_with("/v1/traces") { endpoint.to_string() } else { format!("{endpoint}/v1/traces") };
+        let url = if endpoint.ends_with("/v1/traces") {
+            endpoint.to_string()
+        } else {
+            format!("{endpoint}/v1/traces")
+        };
         let headers = headers
             .split(',')
             .filter_map(|pair| {
@@ -62,7 +68,11 @@ impl OtlpConfig {
             "" => "loors".to_string(),
             name => name.to_string(),
         };
-        Some(Self { url, headers, service_name })
+        Some(Self {
+            url,
+            headers,
+            service_name,
+        })
     }
 }
 
@@ -147,8 +157,16 @@ impl Span {
 pub fn build_trace(input: &TraceInput, service_name: &str) -> Value {
     let trace_id = hex_id(&input.run_id, 16);
     let run_span_id = hex_id(&format!("{}|run", input.run_id), 8);
-    let last_event_ms = input.events.iter().filter_map(|e| e["tsMs"].as_u64()).max().unwrap_or(input.started_ms);
-    let run_end = input.finished_ms.unwrap_or(last_event_ms).max(input.started_ms);
+    let last_event_ms = input
+        .events
+        .iter()
+        .filter_map(|e| e["tsMs"].as_u64())
+        .max()
+        .unwrap_or(input.started_ms);
+    let run_end = input
+        .finished_ms
+        .unwrap_or(last_event_ms)
+        .max(input.started_ms);
 
     let mut spans: Vec<Span> = Vec::new();
     spans.push(Span {
@@ -169,7 +187,11 @@ pub fn build_trace(input: &TraceInput, service_name: &str) -> Value {
             "failed" | "exhausted" | "interrupted" => 2,
             _ => 0,
         },
-        message: if input.status == "completed" { String::new() } else { input.summary.clone() },
+        message: if input.status == "completed" {
+            String::new()
+        } else {
+            input.summary.clone()
+        },
     });
 
     // Node executions: from the `running` status event to the `success` or `error` one.
@@ -179,15 +201,35 @@ pub fn build_trace(input: &TraceInput, service_name: &str) -> Value {
     }
     let mut open: HashMap<String, Open> = HashMap::new();
     let mut node_spans: Vec<(String, usize)> = Vec::new();
-    let close = |spans: &mut Vec<Span>, node_spans: &mut Vec<(String, usize)>, node_id: &str, opened: Open, end_ms: u64, status: u8, message: String| {
-        let (title, kind) = input.nodes.get(node_id).cloned().unwrap_or_else(|| (node_id.to_string(), String::new()));
+    let close = |spans: &mut Vec<Span>,
+                 node_spans: &mut Vec<(String, usize)>,
+                 node_id: &str,
+                 opened: Open,
+                 end_ms: u64,
+                 status: u8,
+                 message: String| {
+        let (title, kind) = input
+            .nodes
+            .get(node_id)
+            .cloned()
+            .unwrap_or_else(|| (node_id.to_string(), String::new()));
         spans.push(Span {
-            id: hex_id(&format!("{}|node|{node_id}|{}|{}", input.run_id, opened.iteration, opened.start_ms), 8),
+            id: hex_id(
+                &format!(
+                    "{}|node|{node_id}|{}|{}",
+                    input.run_id, opened.iteration, opened.start_ms
+                ),
+                8,
+            ),
             parent: Some(run_span_id.clone()),
             name: format!("node {title}"),
             start_ms: opened.start_ms,
             end_ms,
-            attributes: vec![text("loors.node_id", node_id), text("loors.node_kind", &kind), int("loors.iteration", opened.iteration)],
+            attributes: vec![
+                text("loors.node_id", node_id),
+                text("loors.node_kind", &kind),
+                int("loors.iteration", opened.iteration),
+            ],
             status,
             message,
         });
@@ -198,26 +240,64 @@ pub fn build_trace(input: &TraceInput, service_name: &str) -> Value {
             continue;
         }
         let ts = event["tsMs"].as_u64().unwrap_or(input.started_ms);
-        let node_id = event["nodeId"].as_str().or_else(|| event["event"]["node_id"].as_str()).unwrap_or("").to_string();
+        let node_id = event["nodeId"]
+            .as_str()
+            .or_else(|| event["event"]["node_id"].as_str())
+            .unwrap_or("")
+            .to_string();
         let iteration = event["event"]["iteration"].as_u64().unwrap_or(0);
         match event["event"]["status"].as_str().unwrap_or("") {
             "running" => {
-                if let Some(previous) = open.insert(node_id.clone(), Open { start_ms: ts, iteration }) {
-                    close(&mut spans, &mut node_spans, &node_id, previous, ts, 0, String::new());
+                if let Some(previous) = open.insert(
+                    node_id.clone(),
+                    Open {
+                        start_ms: ts,
+                        iteration,
+                    },
+                ) {
+                    close(
+                        &mut spans,
+                        &mut node_spans,
+                        &node_id,
+                        previous,
+                        ts,
+                        0,
+                        String::new(),
+                    );
                 }
             }
             outcome @ ("success" | "error") => {
                 if let Some(opened) = open.remove(&node_id) {
                     let message = event["event"]["message"].as_str().unwrap_or("").to_string();
-                    let (status, message) = if outcome == "success" { (1, String::new()) } else { (2, message) };
-                    close(&mut spans, &mut node_spans, &node_id, opened, ts, status, message);
+                    let (status, message) = if outcome == "success" {
+                        (1, String::new())
+                    } else {
+                        (2, message)
+                    };
+                    close(
+                        &mut spans,
+                        &mut node_spans,
+                        &node_id,
+                        opened,
+                        ts,
+                        status,
+                        message,
+                    );
                 }
             }
             _ => {}
         }
     }
     for (node_id, opened) in open {
-        close(&mut spans, &mut node_spans, &node_id, opened, run_end, 0, String::new());
+        close(
+            &mut spans,
+            &mut node_spans,
+            &node_id,
+            opened,
+            run_end,
+            0,
+            String::new(),
+        );
     }
 
     // Model calls hang off the node that made them (the latest one that had started by then).
@@ -263,10 +343,20 @@ pub fn start_exporter(config: OtlpConfig, db_path: PathBuf) -> Option<SyncSender
     std::thread::Builder::new()
         .name("loors-otlp".into())
         .spawn(move || {
-            let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
             // The client's timers and connector need the runtime to be current.
             let _enter = runtime.enter();
-            let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(10)).build() else { return };
+            let Ok(client) = reqwest::Client::builder()
+                .timeout(Duration::from_secs(10))
+                .build()
+            else {
+                return;
+            };
             while let Ok(run_id) = rx.recv() {
                 // The run's last events are committed just before this message is sent; give the
                 // writer a moment in case the batch is still being finished.
@@ -289,11 +379,17 @@ pub fn start_exporter(config: OtlpConfig, db_path: PathBuf) -> Option<SyncSender
                     match runtime.block_on(request.send()) {
                         Ok(response) if response.status().is_success() => break,
                         Ok(response) if attempt == 3 || response.status().is_client_error() => {
-                            eprintln!("[otlp] collector rejected the trace of run {run_id}: HTTP {}", response.status());
+                            eprintln!(
+                                "[otlp] collector rejected the trace of run {run_id}: HTTP {}",
+                                response.status()
+                            );
                             break;
                         }
                         Err(err) if attempt == 3 => {
-                            eprintln!("[otlp] could not send the trace of run {run_id}: {}", err.without_url());
+                            eprintln!(
+                                "[otlp] could not send the trace of run {run_id}: {}",
+                                err.without_url()
+                            );
                             break;
                         }
                         _ => {
@@ -310,7 +406,9 @@ pub fn start_exporter(config: OtlpConfig, db_path: PathBuf) -> Option<SyncSender
 
 /// Queues a run for export without ever blocking the caller.
 pub fn notify_finished(tx: &SyncSender<String>, run_id: &str) {
-    if let Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) = tx.try_send(run_id.to_string()) {
+    if let Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) =
+        tx.try_send(run_id.to_string())
+    {
         eprintln!("[otlp] export queue is full; the trace of run {run_id} was skipped");
     }
 }
@@ -319,7 +417,13 @@ pub fn notify_finished(tx: &SyncSender<String>, run_id: &str) {
 mod tests {
     use super::*;
 
-    fn node_event(ts: u64, node: &str, status: &str, iteration: u64, message: Option<&str>) -> Value {
+    fn node_event(
+        ts: u64,
+        node: &str,
+        status: &str,
+        iteration: u64,
+        message: Option<&str>,
+    ) -> Value {
         json!({ "tsMs": ts, "kind": "node_status", "nodeId": node, "event": { "type": "node_status", "node_id": node, "status": status, "iteration": iteration, "message": message } })
     }
 
@@ -340,42 +444,99 @@ mod tests {
                 node_event(8_000, "b", "error", 1, Some("http failed")),
             ],
             llm_calls: vec![
-                LlmCall { node_id: "a".into(), model: "gpt-4o-mini".into(), prompt_tokens: 100, completion_tokens: 20, cost_microusd: 30, ts_ms: 1_500 },
-                LlmCall { node_id: "ghost".into(), model: "x".into(), prompt_tokens: 1, completion_tokens: 1, cost_microusd: 0, ts_ms: 1_600 },
+                LlmCall {
+                    node_id: "a".into(),
+                    model: "gpt-4o-mini".into(),
+                    prompt_tokens: 100,
+                    completion_tokens: 20,
+                    cost_microusd: 30,
+                    ts_ms: 1_500,
+                },
+                LlmCall {
+                    node_id: "ghost".into(),
+                    model: "x".into(),
+                    prompt_tokens: 1,
+                    completion_tokens: 1,
+                    cost_microusd: 0,
+                    ts_ms: 1_600,
+                },
             ],
-            nodes: HashMap::from([("a".to_string(), ("Extract".to_string(), "agent".to_string())), ("b".to_string(), ("Send".to_string(), "http_request".to_string()))]),
+            nodes: HashMap::from([
+                (
+                    "a".to_string(),
+                    ("Extract".to_string(), "agent".to_string()),
+                ),
+                (
+                    "b".to_string(),
+                    ("Send".to_string(), "http_request".to_string()),
+                ),
+            ]),
         }
     }
 
     fn spans(trace: &Value) -> Vec<Value> {
-        trace["resourceSpans"][0]["scopeSpans"][0]["spans"].as_array().unwrap().clone()
+        trace["resourceSpans"][0]["scopeSpans"][0]["spans"]
+            .as_array()
+            .unwrap()
+            .clone()
     }
 
     fn attr<'a>(span: &'a Value, key: &str) -> Option<&'a Value> {
-        span["attributes"].as_array()?.iter().find(|a| a["key"] == key).map(|a| &a["value"])
+        span["attributes"]
+            .as_array()?
+            .iter()
+            .find(|a| a["key"] == key)
+            .map(|a| &a["value"])
     }
 
     #[test]
     fn a_run_becomes_one_trace_with_run_node_and_model_call_spans() {
         let trace = build_trace(&sample(), "loors-prod");
-        assert_eq!(trace["resourceSpans"][0]["resource"]["attributes"][0]["value"]["stringValue"], json!("loors-prod"));
+        assert_eq!(
+            trace["resourceSpans"][0]["resource"]["attributes"][0]["value"]["stringValue"],
+            json!("loors-prod")
+        );
         let spans = spans(&trace);
         assert_eq!(spans.len(), 5);
-        let trace_ids: std::collections::HashSet<_> = spans.iter().map(|s| s["traceId"].as_str().unwrap()).collect();
+        let trace_ids: std::collections::HashSet<_> = spans
+            .iter()
+            .map(|s| s["traceId"].as_str().unwrap())
+            .collect();
         assert_eq!(trace_ids.len(), 1);
         assert_eq!(trace_ids.iter().next().unwrap().len(), 32);
-        assert!(spans.iter().all(|s| s["spanId"].as_str().unwrap().len() == 16));
+        assert!(spans
+            .iter()
+            .all(|s| s["spanId"].as_str().unwrap().len() == 16));
 
         let run = &spans[0];
-        assert_eq!((run["name"].as_str(), run["status"]["code"].as_u64(), run.get("parentSpanId")), (Some("run invoices"), Some(2), None));
-        assert_eq!((run["startTimeUnixNano"].as_str(), run["endTimeUnixNano"].as_str()), (Some("1000000000"), Some("9000000000")));
+        assert_eq!(
+            (
+                run["name"].as_str(),
+                run["status"]["code"].as_u64(),
+                run.get("parentSpanId")
+            ),
+            (Some("run invoices"), Some(2), None)
+        );
+        assert_eq!(
+            (
+                run["startTimeUnixNano"].as_str(),
+                run["endTimeUnixNano"].as_str()
+            ),
+            (Some("1000000000"), Some("9000000000"))
+        );
 
         let a = spans.iter().find(|s| s["name"] == "node Extract").unwrap();
         let b = spans.iter().find(|s| s["name"] == "node Send").unwrap();
-        assert_eq!((a["status"]["code"].as_u64(), b["status"]["code"].as_u64()), (Some(1), Some(2)));
+        assert_eq!(
+            (a["status"]["code"].as_u64(), b["status"]["code"].as_u64()),
+            (Some(1), Some(2))
+        );
         assert_eq!(b["status"]["message"], json!("http failed"));
         assert_eq!(a["parentSpanId"], run["spanId"]);
-        assert_eq!(attr(a, "loors.node_kind").unwrap()["stringValue"], json!("agent"));
+        assert_eq!(
+            attr(a, "loors.node_kind").unwrap()["stringValue"],
+            json!("agent")
+        );
     }
 
     #[test]
@@ -383,10 +544,19 @@ mod tests {
         let trace = build_trace(&sample(), "loors");
         let spans = spans(&trace);
         let node_a = spans.iter().find(|s| s["name"] == "node Extract").unwrap();
-        let call = spans.iter().find(|s| s["name"] == "llm gpt-4o-mini").unwrap();
+        let call = spans
+            .iter()
+            .find(|s| s["name"] == "llm gpt-4o-mini")
+            .unwrap();
         assert_eq!(call["parentSpanId"], node_a["spanId"]);
-        assert_eq!(attr(call, "gen_ai.usage.input_tokens").unwrap()["intValue"], json!("100"));
-        assert_eq!(attr(call, "loors.cost_microusd").unwrap()["intValue"], json!("30"));
+        assert_eq!(
+            attr(call, "gen_ai.usage.input_tokens").unwrap()["intValue"],
+            json!("100")
+        );
+        assert_eq!(
+            attr(call, "loors.cost_microusd").unwrap()["intValue"],
+            json!("30")
+        );
         // A call from a node that has no span falls back to the run span.
         let orphan = spans.iter().find(|s| s["name"] == "llm x").unwrap();
         assert_eq!(orphan["parentSpanId"], spans[0]["spanId"]);
@@ -399,18 +569,40 @@ mod tests {
         input.llm_calls.clear();
         let first = build_trace(&input, "loors");
         let second = build_trace(&input, "loors");
-        assert_eq!(first, second, "the same run always yields the same ids, so a re-export replaces the trace");
-        let node = spans(&first).into_iter().find(|s| s["name"] == "node Extract").unwrap();
+        assert_eq!(
+            first, second,
+            "the same run always yields the same ids, so a re-export replaces the trace"
+        );
+        let node = spans(&first)
+            .into_iter()
+            .find(|s| s["name"] == "node Extract")
+            .unwrap();
         assert_eq!(node["endTimeUnixNano"], json!("9000000000"));
     }
 
     #[test]
     fn the_endpoint_and_headers_are_parsed_from_the_configuration() {
-        let cfg = OtlpConfig::parse("http://collector:4318/", "Authorization=Bearer abc, x-team = ops ,bad", " ").unwrap();
+        let cfg = OtlpConfig::parse(
+            "http://collector:4318/",
+            "Authorization=Bearer abc, x-team = ops ,bad",
+            " ",
+        )
+        .unwrap();
         assert_eq!(cfg.url, "http://collector:4318/v1/traces");
-        assert_eq!(cfg.headers, [("Authorization".to_string(), "Bearer abc".to_string()), ("x-team".to_string(), "ops".to_string())]);
+        assert_eq!(
+            cfg.headers,
+            [
+                ("Authorization".to_string(), "Bearer abc".to_string()),
+                ("x-team".to_string(), "ops".to_string())
+            ]
+        );
         assert_eq!(cfg.service_name, "loors");
-        assert_eq!(OtlpConfig::parse("https://c/v1/traces", "", "svc").unwrap().url, "https://c/v1/traces");
+        assert_eq!(
+            OtlpConfig::parse("https://c/v1/traces", "", "svc")
+                .unwrap()
+                .url,
+            "https://c/v1/traces"
+        );
         assert!(OtlpConfig::parse("collector:4318", "", "").is_none());
         assert!(OtlpConfig::parse("  ", "", "").is_none());
     }
@@ -422,10 +614,30 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let store = crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap();
-        store.record(&EngineEvent::RunStarted { run_id: "run-e".into(), workflow_name: "wf".into() });
-        store.record(&EngineEvent::NodeStatus { run_id: "run-e".into(), node_id: "n1".into(), status: NodeStatusKind::Running, iteration: 1, message: None });
-        store.record(&EngineEvent::NodeStatus { run_id: "run-e".into(), node_id: "n1".into(), status: NodeStatusKind::Success, iteration: 1, message: None });
-        store.record(&EngineEvent::RunFinished { run_id: "run-e".into(), outcome: RunOutcomeKind::Completed, total_iterations: 1, summary: "ok".into() });
+        store.record(&EngineEvent::RunStarted {
+            run_id: "run-e".into(),
+            workflow_name: "wf".into(),
+        });
+        store.record(&EngineEvent::NodeStatus {
+            run_id: "run-e".into(),
+            node_id: "n1".into(),
+            status: NodeStatusKind::Running,
+            iteration: 1,
+            message: None,
+        });
+        store.record(&EngineEvent::NodeStatus {
+            run_id: "run-e".into(),
+            node_id: "n1".into(),
+            status: NodeStatusKind::Success,
+            iteration: 1,
+            message: None,
+        });
+        store.record(&EngineEvent::RunFinished {
+            run_id: "run-e".into(),
+            outcome: RunOutcomeKind::Completed,
+            total_iterations: 1,
+            summary: "ok".into(),
+        });
         store.flush();
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -439,7 +651,14 @@ mod tests {
                 data.extend_from_slice(&chunk[..n]);
                 let text = String::from_utf8_lossy(&data).to_string();
                 if let Some((head, body)) = text.split_once("\r\n\r\n") {
-                    let length: usize = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap())).unwrap_or(0);
+                    let length: usize = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse().unwrap())
+                        })
+                        .unwrap_or(0);
                     if body.len() >= length {
                         break;
                     }
@@ -448,18 +667,31 @@ mod tests {
                     break;
                 }
             }
-            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .unwrap();
             String::from_utf8_lossy(&data).to_string()
         });
 
-        let config = OtlpConfig::parse(&format!("http://127.0.0.1:{port}"), "x-token=secret", "loors-test").unwrap();
+        let config = OtlpConfig::parse(
+            &format!("http://127.0.0.1:{port}"),
+            "x-token=secret",
+            "loors-test",
+        )
+        .unwrap();
         let tx = start_exporter(config, dir.path().join("loors.db")).unwrap();
         notify_finished(&tx, "run-e");
         let request = server.join().unwrap();
         assert!(request.starts_with("POST /v1/traces"), "{request}");
-        assert!(request.to_ascii_lowercase().contains("x-token: secret"), "{request}");
+        assert!(
+            request.to_ascii_lowercase().contains("x-token: secret"),
+            "{request}"
+        );
         let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
-        let names: Vec<_> = spans(&body).iter().map(|s| s["name"].as_str().unwrap().to_string()).collect();
+        let names: Vec<_> = spans(&body)
+            .iter()
+            .map(|s| s["name"].as_str().unwrap().to_string())
+            .collect();
         assert_eq!(names, ["run wf", "node n1"]);
     }
 }

@@ -308,14 +308,24 @@ async fn imap_login<S: AsyncRead + AsyncWrite + Unpin>(
     cfg: &ImapConfig,
 ) -> Result<(), String> {
     if cfg.connection.trim().is_empty() {
-        let cmd = format!("LOGIN {} {}", imap_quote(&cfg.username)?, imap_quote(&cfg.password)?);
+        let cmd = format!(
+            "LOGIN {} {}",
+            imap_quote(&cfg.username)?,
+            imap_quote(&cfg.password)?
+        );
         send_imap_command(reader.get_mut(), tag, &cmd).await?;
         read_imap_tagged_response(reader, tag).await?;
         return Ok(());
     }
-    let token = crate::connections::access_token_for_host(cfg.connection.trim(), cfg.host.trim()).await?;
+    let token =
+        crate::connections::access_token_for_host(cfg.connection.trim(), cfg.host.trim()).await?;
     let initial = xoauth2_initial_response(cfg.username.trim(), &token)?;
-    send_imap_command(reader.get_mut(), tag, &format!("AUTHENTICATE XOAUTH2 {initial}")).await?;
+    send_imap_command(
+        reader.get_mut(),
+        tag,
+        &format!("AUTHENTICATE XOAUTH2 {initial}"),
+    )
+    .await?;
     let ok = format!("{tag} OK");
     for _ in 0..8 {
         let (line, _) = read_imap_line_with_literals(reader).await?;
@@ -326,8 +336,14 @@ async fn imap_login<S: AsyncRead + AsyncWrite + Unpin>(
         if line.starts_with('+') {
             // The server reports why it refused the token and waits for an empty line.
             let writer = reader.get_mut();
-            writer.write_all(b"\r\n").await.map_err(|e| format!("IMAP write error: {e}"))?;
-            writer.flush().await.map_err(|e| format!("IMAP flush error: {e}"))?;
+            writer
+                .write_all(b"\r\n")
+                .await
+                .map_err(|e| format!("IMAP write error: {e}"))?;
+            writer
+                .flush()
+                .await
+                .map_err(|e| format!("IMAP flush error: {e}"))?;
             continue;
         }
         if line.starts_with(&format!("{tag} NO")) || line.starts_with(&format!("{tag} BAD")) {
@@ -350,8 +366,14 @@ pub async fn fetch_imap_messages(
     poll_cursor: Option<&mut u32>,
     accept: impl Fn(&str, &str) -> bool,
 ) -> Result<Vec<InboundEmail>, String> {
-    if cfg.host.trim().is_empty() || cfg.username.trim().is_empty() || (cfg.password.is_empty() && cfg.connection.is_empty()) {
-        return Err("IMAP configuration requires host, username, and a password or an OAuth connection".into());
+    if cfg.host.trim().is_empty()
+        || cfg.username.trim().is_empty()
+        || (cfg.password.is_empty() && cfg.connection.is_empty())
+    {
+        return Err(
+            "IMAP configuration requires host, username, and a password or an OAuth connection"
+                .into(),
+        );
     }
     if !cfg.tls && !is_loopback_host(&cfg.host) {
         return Err("Remote IMAP connections must use TLS".into());
@@ -472,8 +494,14 @@ pub async fn append_imap_draft(
     drafts_mailbox: &str,
     raw_rfc5322: &[u8],
 ) -> Result<(), String> {
-    if cfg.host.trim().is_empty() || cfg.username.trim().is_empty() || (cfg.password.is_empty() && cfg.connection.is_empty()) {
-        return Err("IMAP configuration requires host, username, and a password or an OAuth connection".into());
+    if cfg.host.trim().is_empty()
+        || cfg.username.trim().is_empty()
+        || (cfg.password.is_empty() && cfg.connection.is_empty())
+    {
+        return Err(
+            "IMAP configuration requires host, username, and a password or an OAuth connection"
+                .into(),
+        );
     }
     if !cfg.tls && !is_loopback_host(&cfg.host) {
         return Err("Remote IMAP connections must use TLS".into());
@@ -647,7 +675,9 @@ pub async fn send_smtp_email(
 
     if !cfg.username.trim().is_empty() && !cfg.connection.trim().is_empty() {
         validate_no_crlf(&cfg.username, "SMTP username")?;
-        let token = crate::connections::access_token_for_host(cfg.connection.trim(), cfg.host.trim()).await?;
+        let token =
+            crate::connections::access_token_for_host(cfg.connection.trim(), cfg.host.trim())
+                .await?;
         let initial = xoauth2_initial_response(cfg.username.trim(), &token)?;
         write_smtp_line(reader.get_mut(), &format!("AUTH XOAUTH2 {initial}")).await?;
         let (mut code, mut msg) = read_smtp_response(&mut reader).await?;

@@ -1,9 +1,9 @@
 use loors_lib::headless::{
     generate_random_token, list_models_json, list_workflows_json, load_tokens_file,
-    resolve_dist_dir, run_dry_run, run_eval, run_headless_server, run_test_suite, run_workflow_headless, run_workflow_services,
-    status_json, validate_workflow_headless, ConcurrencyPolicy, HeadlessRunOptions,
-    HeadlessServerConfig, HeadlessServiceOptions, HeadlessServiceTarget, HumanGatePolicy,
-    RuntimeBackendKind,
+    resolve_dist_dir, run_dry_run, run_eval, run_headless_server, run_test_suite,
+    run_workflow_headless, run_workflow_services, status_json, validate_workflow_headless,
+    ConcurrencyPolicy, HeadlessRunOptions, HeadlessServerConfig, HeadlessServiceOptions,
+    HeadlessServiceTarget, HumanGatePolicy, RuntimeBackendKind,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -201,10 +201,7 @@ fn parse_json_only_command(cmd: &str, args: &[String]) -> Result<bool, String> {
     Ok(json_mode)
 }
 
-fn parse_service_args(
-    args: &[String],
-    multi: bool,
-) -> Result<HeadlessServiceOptions, String> {
+fn parse_service_args(args: &[String], multi: bool) -> Result<HeadlessServiceOptions, String> {
     let mut targets: Vec<HeadlessServiceTarget> = Vec::new();
     let mut explicit_id: Option<String> = None;
     let mut scan_dir: Option<PathBuf> = None;
@@ -269,7 +266,9 @@ fn parse_service_args(
                 i += 2;
             }
             "--max-concurrent" => {
-                let val = args.get(i + 1).ok_or("Missing value for --max-concurrent")?;
+                let val = args
+                    .get(i + 1)
+                    .ok_or("Missing value for --max-concurrent")?;
                 let parsed = parse_positive_u32("--max-concurrent", val)? as usize;
                 if parsed > 32 {
                     return Err("--max-concurrent must be between 1 and 32".into());
@@ -568,7 +567,8 @@ async fn async_main(args: Vec<String>) -> i32 {
             }
         },
         "test" => {
-            let (mut suite, mut junit, mut only): (Option<String>, Option<String>, Option<String>) = (None, None, None);
+            let (mut suite, mut junit, mut only): (Option<String>, Option<String>, Option<String>) =
+                (None, None, None);
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
@@ -577,7 +577,11 @@ async fn async_main(args: Vec<String>) -> i32 {
                         return 0;
                     }
                     "--junit" | "--only" if i + 1 < args.len() => {
-                        if args[i] == "--junit" { junit = Some(args[i + 1].clone()) } else { only = Some(args[i + 1].clone()) }
+                        if args[i] == "--junit" {
+                            junit = Some(args[i + 1].clone())
+                        } else {
+                            only = Some(args[i + 1].clone())
+                        }
                         i += 1;
                     }
                     option if option.starts_with('-') => {
@@ -599,8 +603,10 @@ async fn async_main(args: Vec<String>) -> i32 {
             run_test_suite(&suite, junit.as_deref(), only.as_deref()).await
         }
         "eval" => {
-            let (mut spec, mut out, mut min): (Option<String>, Option<String>, Option<f64>) = (None, None, None);
-            let usage = "Usage: loors-cli eval <eval.json> [--out <report.json>] [--min-pass-rate <0-1>]";
+            let (mut spec, mut out, mut min): (Option<String>, Option<String>, Option<f64>) =
+                (None, None, None);
+            let usage =
+                "Usage: loors-cli eval <eval.json> [--out <report.json>] [--min-pass-rate <0-1>]";
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
@@ -637,14 +643,20 @@ Runs the workflow for real (models, commands and requests are NOT mocked), sever
                 i += 1;
             }
             let Some(spec) = spec else {
-                eprintln!("error: missing eval file.
-{usage}");
+                eprintln!(
+                    "error: missing eval file.
+{usage}"
+                );
                 return 1;
             };
             run_eval(&spec, out.as_deref(), min).await
         }
         "dry-run" => {
-            let (mut workflow, mut prompt, mut workspace): (Option<String>, Option<String>, Option<String>) = (None, None, None);
+            let (mut workflow, mut prompt, mut workspace): (
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            ) = (None, None, None);
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
@@ -653,7 +665,11 @@ Runs the workflow for real (models, commands and requests are NOT mocked), sever
                         return 0;
                     }
                     "--prompt" | "-p" | "--workspace" | "-w" if i + 1 < args.len() => {
-                        if matches!(args[i].as_str(), "--prompt" | "-p") { prompt = Some(args[i + 1].clone()) } else { workspace = Some(args[i + 1].clone()) }
+                        if matches!(args[i].as_str(), "--prompt" | "-p") {
+                            prompt = Some(args[i + 1].clone())
+                        } else {
+                            workspace = Some(args[i + 1].clone())
+                        }
                         i += 1;
                     }
                     option if option.starts_with('-') => {
@@ -732,10 +748,7 @@ Runs the workflow for real (models, commands and requests are NOT mocked), sever
                 }
                 Err(err) => {
                     if json_mode {
-                        println!(
-                            "{}",
-                            serde_json::json!({ "ok": false, "error": err })
-                        );
+                        println!("{}", serde_json::json!({ "ok": false, "error": err }));
                     } else {
                         eprintln!("error: {err}");
                     }
@@ -1064,7 +1077,10 @@ mod tests {
 
     #[test]
     fn backend_and_loopback_validation_are_strict() {
-        assert!(matches!(parse_backend("CUDA"), Ok(RuntimeBackendKind::Cuda)));
+        assert!(matches!(
+            parse_backend("CUDA"),
+            Ok(RuntimeBackendKind::Cuda)
+        ));
         assert!(parse_backend("tpu").is_err());
         assert!(is_loopback_host("127.0.0.1"));
         assert!(is_loopback_host("localhost"));

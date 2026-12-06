@@ -194,7 +194,8 @@ mod tests {
                 feedback: None,
                 message: "",
                 preview: "",
-                data: None, diff: None,
+                data: None,
+                diff: None,
             },
         );
         let text = fs::read_to_string(&path).unwrap();
@@ -230,7 +231,8 @@ mod tests {
                 feedback: None,
                 message: "",
                 preview: "",
-                data: None, diff: None,
+                data: None,
+                diff: None,
             },
         );
         assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 1);

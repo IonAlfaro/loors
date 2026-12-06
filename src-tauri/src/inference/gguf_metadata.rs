@@ -47,16 +47,24 @@ impl Header {
         self.reader.read_exact(&mut bytes).ok()?;
         Some(bytes)
     }
-    fn u32(&mut self) -> Option<u32> { Some(u32::from_le_bytes(self.read()?)) }
-    fn u64(&mut self) -> Option<u64> { Some(u64::from_le_bytes(self.read()?)) }
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.read()?))
+    }
+    fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.read()?))
+    }
     fn skip(&mut self, len: u64) -> Option<()> {
         self.remaining = self.remaining.checked_sub(len)?;
-        self.reader.seek(SeekFrom::Current(i64::try_from(len).ok()?)).ok()?;
+        self.reader
+            .seek(SeekFrom::Current(i64::try_from(len).ok()?))
+            .ok()?;
         Some(())
     }
     fn text(&mut self) -> Option<String> {
         let len = self.u64()?;
-        if len > MAX_TEXT { return None; }
+        if len > MAX_TEXT {
+            return None;
+        }
         self.remaining = self.remaining.checked_sub(len)?;
         let mut bytes = vec![0u8; len as usize];
         self.reader.read_exact(&mut bytes).ok()?;
@@ -65,7 +73,9 @@ impl Header {
     /// Like `text`, with a caller-chosen cap (chat templates are longer than ordinary values).
     fn text_up_to(&mut self, max: u64) -> Option<String> {
         let len = self.u64()?;
-        if len > max { return None; }
+        if len > max {
+            return None;
+        }
         self.remaining = self.remaining.checked_sub(len)?;
         let mut bytes = vec![0u8; len as usize];
         self.reader.read_exact(&mut bytes).ok()?;
@@ -85,19 +95,27 @@ impl Header {
         }
     }
     fn skip_value(&mut self, ty: u32) -> Option<()> {
-        if let Some(width) = scalar_width(ty) { return self.skip(width); }
+        if let Some(width) = scalar_width(ty) {
+            return self.skip(width);
+        }
         match ty {
             8 => self.skip_string(),
             9 => {
                 let element = self.u32()?;
                 let count = self.u64()?;
-                if count > MAX_ARRAY_ITEMS { return None; }
+                if count > MAX_ARRAY_ITEMS {
+                    return None;
+                }
                 if let Some(width) = scalar_width(element) {
                     return self.skip(width.checked_mul(count)?);
                 }
                 // GGUF arrays cannot contain nested arrays.
-                if element != 8 { return None; }
-                for _ in 0..count { self.skip_string()?; }
+                if element != 8 {
+                    return None;
+                }
+                for _ in 0..count {
+                    self.skip_string()?;
+                }
                 Some(())
             }
             _ => None,
@@ -108,16 +126,28 @@ impl Header {
 // GGML storage layout for common float and quantized tensor types.
 fn tensor_storage_bytes(ty: u32, dims: &[u64]) -> Option<u64> {
     let (block, bytes): (u64, u64) = match ty {
-        0 => (1, 4), 1 | 30 => (1, 2),
-        2 => (32, 18), 3 => (32, 20),
-        6 => (32, 22), 7 => (32, 24), 8 => (32, 34),
-        10 => (256, 84), 11 => (256, 110), 12 => (256, 144),
-        13 => (256, 176), 14 => (256, 210),
+        0 => (1, 4),
+        1 | 30 => (1, 2),
+        2 => (32, 18),
+        3 => (32, 20),
+        6 => (32, 22),
+        7 => (32, 24),
+        8 => (32, 34),
+        10 => (256, 84),
+        11 => (256, 110),
+        12 => (256, 144),
+        13 => (256, 176),
+        14 => (256, 210),
         _ => return None,
     };
     let (&row, rest) = dims.split_first()?;
-    if row == 0 || row % block != 0 || rest.contains(&0) { return None; }
-    rest.iter().try_fold(row.checked_div(block)?.checked_mul(bytes)?, |size, dim| size.checked_mul(*dim))
+    if row == 0 || row % block != 0 || rest.contains(&0) {
+        return None;
+    }
+    rest.iter()
+        .try_fold(row.checked_div(block)?.checked_mul(bytes)?, |size, dim| {
+            size.checked_mul(*dim)
+        })
 }
 
 #[cfg(test)]
@@ -132,25 +162,46 @@ fn tensor_storage_checks_quantization_and_dimensions() {
 }
 
 // Optional descriptor scan. Unknown expert formats invalidate the estimate,
- // but do not prevent ordinary metadata discovery.
+// but do not prevent ordinary metadata discovery.
 #[allow(clippy::too_many_arguments)]
-fn read_expert_descriptors(header: &mut Header, count: u64, experts: u64, embedding: u64, hidden: u64, blocks: u64, alignment: u64, file_len: u64) -> Option<HashMap<u64, (u8, u64)>> {
-    if count == 0 || count > 262_144 { return None; }
+fn read_expert_descriptors(
+    header: &mut Header,
+    count: u64,
+    experts: u64,
+    embedding: u64,
+    hidden: u64,
+    blocks: u64,
+    alignment: u64,
+    file_len: u64,
+) -> Option<HashMap<u64, (u8, u64)>> {
+    if count == 0 || count > 262_144 {
+        return None;
+    }
     let mut layers = HashMap::<u64, u64>::new();
     let mut names = std::collections::HashSet::new();
     let mut masks = HashMap::<u64, u8>::new();
     let mut ranges = Vec::new();
-    if !alignment.is_power_of_two() || alignment > 65536 { return None; }
+    if !alignment.is_power_of_two() || alignment > 65536 {
+        return None;
+    }
     for _ in 0..count {
         let name = header.text()?;
         let n = header.u32()?;
-        if !(1..=4).contains(&n) { return None; }
+        if !(1..=4).contains(&n) {
+            return None;
+        }
         let mut dims = [0u64; 4];
-        for dim in &mut dims[..n as usize] { *dim = header.u64()?; }
+        for dim in &mut dims[..n as usize] {
+            *dim = header.u64()?;
+        }
         let ty = header.u32()?;
         let offset = header.u64()?;
-        let Some(rest) = name.strip_prefix("blk.") else { continue; };
-        let Some((layer, suffix)) = rest.split_once('.') else { continue; };
+        let Some(rest) = name.strip_prefix("blk.") else {
+            continue;
+        };
+        let Some((layer, suffix)) = rest.split_once('.') else {
+            continue;
+        };
         let bit = match suffix {
             "ffn_gate_exps.weight" => 1,
             "ffn_up_exps.weight" => 2,
@@ -159,19 +210,27 @@ fn read_expert_descriptors(header: &mut Header, count: u64, experts: u64, embedd
             _ => continue,
         };
         let layer = layer.parse::<u64>().ok()?;
-        if layer >= blocks || layer >= 4096 || !names.insert(name) { return None; }
+        if layer >= blocks || layer >= 4096 || !names.insert(name) {
+            return None;
+        }
         let mask = masks.entry(layer).or_default();
-        if *mask & bit != 0 || n != 3 { return None; }
+        if *mask & bit != 0 || n != 3 {
+            return None;
+        }
         let expected = match bit {
             1 | 2 => [embedding, hidden, experts],
             4 => [hidden, embedding, experts],
             8 => [embedding, hidden.checked_mul(2)?, experts],
             _ => return None,
         };
-        if dims[..3] != expected { return None; }
+        if dims[..3] != expected {
+            return None;
+        }
         *mask |= bit;
         let bytes = tensor_storage_bytes(ty, &dims[..n as usize])?;
-        if offset % alignment != 0 { return None; }
+        if offset % alignment != 0 {
+            return None;
+        }
         ranges.push((offset, offset.checked_add(bytes)?));
         let total = layers.entry(layer).or_default();
         *total = total.checked_add(bytes)?;
@@ -181,23 +240,41 @@ fn read_expert_descriptors(header: &mut Header, count: u64, experts: u64, embedd
     ranges.sort_unstable();
     let mut previous_end = 0;
     for (start, end) in ranges {
-        if start < previous_end || data_start.checked_add(end)? > file_len { return None; }
+        if start < previous_end || data_start.checked_add(end)? > file_len {
+            return None;
+        }
         previous_end = end;
     }
     // A layer must contain gate/up/down or fused gate-up plus down.
-    Some(layers.into_iter().map(|(layer, bytes)| (layer, (masks[&layer], bytes))).collect())
+    Some(
+        layers
+            .into_iter()
+            .map(|(layer, bytes)| (layer, (masks[&layer], bytes)))
+            .collect(),
+    )
 }
 
 fn complete_expert_groups(groups: &HashMap<u64, (u8, u64)>) -> Option<HashMap<u64, u64>> {
-    if groups.is_empty() || groups.values().any(|(mask, _)| !matches!(*mask, 7 | 12)) { return None; }
-    Some(groups.iter().map(|(&layer, &(_, bytes))| (layer, bytes)).collect())
+    if groups.is_empty() || groups.values().any(|(mask, _)| !matches!(*mask, 7 | 12)) {
+        return None;
+    }
+    Some(
+        groups
+            .iter()
+            .map(|(&layer, &(_, bytes))| (layer, bytes))
+            .collect(),
+    )
 }
 
 // Only accept full coverage for architectures with a known all-routed layout.
- // Qwen2 MoE can interleave dense layers; leave that layout unestimated here.
+// Qwen2 MoE can interleave dense layers; leave that layout unestimated here.
 fn complete_routed_layer_coverage(metadata: &GgufMetadata, layers: &HashMap<u64, u64>) -> bool {
-    if !matches!(metadata.architecture.as_str(), "qwen3moe" | "qwen35moe") { return false; }
-    let Some(blocks) = metadata.block_count else { return false; };
+    if !matches!(metadata.architecture.as_str(), "qwen3moe" | "qwen35moe") {
+        return false;
+    }
+    let Some(blocks) = metadata.block_count else {
+        return false;
+    };
     // MTP is eligible only when every declared block (including prediction
     // blocks) has a complete, shape-checked routed tensor group. Never infer
     // storage for a missing prediction layer or an unknown layout.
@@ -206,14 +283,20 @@ fn complete_routed_layer_coverage(metadata: &GgufMetadata, layers: &HashMap<u64,
             return false;
         }
     }
-    blocks > 0 && blocks <= 4096 && layers.len() as u64 == blocks
+    blocks > 0
+        && blocks <= 4096
+        && layers.len() as u64 == blocks
         && (0..blocks).all(|layer| layers.get(&layer).is_some_and(|bytes| *bytes > 0))
 }
 
 #[cfg(test)]
 #[test]
 fn routed_layer_coverage_rejects_gaps_and_unknown_layouts() {
-    let mut metadata = GgufMetadata { architecture: "qwen3moe".into(), block_count: Some(2), ..Default::default() };
+    let mut metadata = GgufMetadata {
+        architecture: "qwen3moe".into(),
+        block_count: Some(2),
+        ..Default::default()
+    };
     let mut layers = HashMap::from([(0, 100), (1, 200)]);
     assert!(complete_routed_layer_coverage(&metadata, &layers));
     layers.remove(&1);
@@ -247,34 +330,56 @@ pub(super) fn aggregate_expert_storage(path: &Path) -> Option<HashMap<u64, u64>>
         let mut metadata = read_metadata_inner(shard, true, first.as_ref())?;
         actual_tensors = actual_tensors.checked_add(metadata.tensor_count)?;
         if let Some(total) = metadata.split_tensor_count {
-            if declared_tensors.is_some_and(|previous| previous != total) { return None; }
+            if declared_tensors.is_some_and(|previous| previous != total) {
+                return None;
+            }
             declared_tensors = Some(total);
         }
         let identity = (metadata.split_no, metadata.split_count);
         if identity != (Some(index as u64), Some(count))
-            && !(count == 1 && identity == (None, None)) { return None; }
-        if first.as_ref().is_some_and(|base| !same_expert_layout(base, &metadata)) { return None; }
+            && !(count == 1 && identity == (None, None))
+        {
+            return None;
+        }
+        if first
+            .as_ref()
+            .is_some_and(|base| !same_expert_layout(base, &metadata))
+        {
+            return None;
+        }
         for (layer, (mask, bytes)) in metadata.expert_groups.take()? {
             let entry = combined.entry(layer).or_default();
-            if entry.0 & mask != 0 { return None; }
+            if entry.0 & mask != 0 {
+                return None;
+            }
             entry.0 |= mask;
             entry.1 = entry.1.checked_add(bytes)?;
         }
-        if first.is_none() { first = Some(metadata); }
+        if first.is_none() {
+            first = Some(metadata);
+        }
     }
-    if declared_tensors.is_some_and(|total| total != actual_tensors) { return None; }
+    if declared_tensors.is_some_and(|total| total != actual_tensors) {
+        return None;
+    }
     let base = first?;
     let layers = complete_expert_groups(&combined)?;
-    if !complete_routed_layer_coverage(&base, &layers) { return None; }
+    if !complete_routed_layer_coverage(&base, &layers) {
+        return None;
+    }
     Some(layers)
 }
 
 /// Storage of routed expert weights in the first N layers, excluding runtime overhead.
 pub(super) fn routed_prefix_storage_bytes(layers: &HashMap<u64, u64>, count: u64) -> Option<u64> {
-    if count == 0 || count > 4096 || count > layers.len() as u64 { return None; }
+    if count == 0 || count > 4096 || count > layers.len() as u64 {
+        return None;
+    }
     (0..count).try_fold(0u64, |total, layer| {
         let bytes = *layers.get(&layer)?;
-        if bytes == 0 { return None; }
+        if bytes == 0 {
+            return None;
+        }
         total.checked_add(bytes)
     })
 }
@@ -288,29 +393,50 @@ fn routed_prefix_storage_checks_coverage_and_overflow() {
     assert_eq!(routed_prefix_storage_bytes(&layers, 3), Some(700));
     assert_eq!(routed_prefix_storage_bytes(&layers, 0), None);
     assert_eq!(routed_prefix_storage_bytes(&layers, 4), None);
-    assert_eq!(routed_prefix_storage_bytes(&HashMap::from([(0, 100), (2, 200)]), 2), None);
-    assert_eq!(routed_prefix_storage_bytes(&HashMap::from([(0, u64::MAX), (1, 1)]), 2), None);
-    assert_eq!(routed_prefix_storage_bytes(&HashMap::from([(0, 0)]), 1), None);
+    assert_eq!(
+        routed_prefix_storage_bytes(&HashMap::from([(0, 100), (2, 200)]), 2),
+        None
+    );
+    assert_eq!(
+        routed_prefix_storage_bytes(&HashMap::from([(0, u64::MAX), (1, 1)]), 2),
+        None
+    );
+    assert_eq!(
+        routed_prefix_storage_bytes(&HashMap::from([(0, 0)]), 1),
+        None
+    );
 }
 
 /// Conservative host budget for additional routed weights, not a runtime allocation guarantee.
 pub(super) fn routed_layers_within_host_budget(
-    layers: &HashMap<u64, u64>, available_ram_mb: u64, shared_memory: bool,
+    layers: &HashMap<u64, u64>,
+    available_ram_mb: u64,
+    shared_memory: bool,
 ) -> Option<u64> {
     let available = available_ram_mb.checked_mul(1024 * 1024)?;
     let reserve = (available / 4).max(2 * 1024 * 1024 * 1024);
     let remaining = available.saturating_sub(reserve);
     // Shared memory cannot be treated as an independent GPU memory pool.
-    let budget = if shared_memory { remaining / 4 } else { remaining / 2 };
+    let budget = if shared_memory {
+        remaining / 4
+    } else {
+        remaining / 2
+    };
     let count = u64::try_from(layers.len()).ok()?;
-    if count == 0 || count > 4096 { return None; }
+    if count == 0 || count > 4096 {
+        return None;
+    }
     let mut total = 0u64;
     let mut fit = 0;
     for layer in 0..count {
         let bytes = *layers.get(&layer)?;
-        if bytes == 0 { return None; }
+        if bytes == 0 {
+            return None;
+        }
         total = total.checked_add(bytes)?;
-        if total <= budget { fit = layer + 1; }
+        if total <= budget {
+            fit = layer + 1;
+        }
     }
     Some(fit)
 }
@@ -320,11 +446,26 @@ pub(super) fn routed_layers_within_host_budget(
 fn routed_host_budget_reserves_memory_and_checks_all_layers() {
     let gib = 1024u64 * 1024 * 1024;
     let layers = HashMap::from([(0, gib), (1, gib), (2, gib), (3, gib)]);
-    assert_eq!(routed_layers_within_host_budget(&layers, 8192, false), Some(3));
-    assert_eq!(routed_layers_within_host_budget(&layers, 8192, true), Some(1));
-    assert_eq!(routed_layers_within_host_budget(&layers, 2048, false), Some(0));
-    assert_eq!(routed_layers_within_host_budget(&layers, u64::MAX, false), None);
-    assert_eq!(routed_layers_within_host_budget(&HashMap::from([(0, gib), (2, gib)]), 8192, false), None);
+    assert_eq!(
+        routed_layers_within_host_budget(&layers, 8192, false),
+        Some(3)
+    );
+    assert_eq!(
+        routed_layers_within_host_budget(&layers, 8192, true),
+        Some(1)
+    );
+    assert_eq!(
+        routed_layers_within_host_budget(&layers, 2048, false),
+        Some(0)
+    );
+    assert_eq!(
+        routed_layers_within_host_budget(&layers, u64::MAX, false),
+        None
+    );
+    assert_eq!(
+        routed_layers_within_host_budget(&HashMap::from([(0, gib), (2, gib)]), 8192, false),
+        None
+    );
 }
 
 fn scalar_width(ty: u32) -> Option<u64> {
@@ -343,13 +484,17 @@ pub(super) fn expert_shard_paths(path: &Path) -> Option<Vec<std::path::PathBuf>>
     let Some((prefix, index, count)) = crate::models::split_gguf_name(name) else {
         return Some(vec![path.to_path_buf()]);
     };
-    if count == 0 || count > 256 || index == 0 || index > count { return None; }
+    if count == 0 || count > 256 || index == 0 || index > count {
+        return None;
+    }
     let ext = path.extension()?.to_str()?;
     let mut paths = Vec::new();
     for i in 1..=count {
         let shard = path.with_file_name(format!("{prefix}-{i:05}-of-{count:05}.{ext}"));
         let metadata = std::fs::symlink_metadata(&shard).ok()?;
-        if !metadata.is_file() || metadata.len() == 0 { return None; }
+        if !metadata.is_file() || metadata.len() == 0 {
+            return None;
+        }
         paths.push(shard);
     }
     Some(paths)
@@ -390,15 +535,28 @@ pub(super) fn read_metadata(path: &Path) -> Option<GgufMetadata> {
     read_metadata_inner(path, false, None)
 }
 
-fn read_metadata_inner(path: &Path, analyze_experts: bool, base: Option<&GgufMetadata>) -> Option<GgufMetadata> {
+fn read_metadata_inner(
+    path: &Path,
+    analyze_experts: bool,
+    base: Option<&GgufMetadata>,
+) -> Option<GgufMetadata> {
     let file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
-    let mut header = Header { reader: BufReader::new(file), remaining: len.min(MAX_HEADER) };
-    if &header.read::<4>()? != b"GGUF" { return None; }
-    if !matches!(header.u32()?, 2 | 3) { return None; }
+    let mut header = Header {
+        reader: BufReader::new(file),
+        remaining: len.min(MAX_HEADER),
+    };
+    if &header.read::<4>()? != b"GGUF" {
+        return None;
+    }
+    if !matches!(header.u32()?, 2 | 3) {
+        return None;
+    }
     let tensor_count = header.u64()?;
     let fields = header.u64()?;
-    if fields > MAX_FIELDS { return None; }
+    if fields > MAX_FIELDS {
+        return None;
+    }
     let mut architecture = None;
     // GGUF data alignment belongs to each individual file. An omitted
     // general.alignment key means the format's default, not the first shard's value.
@@ -410,58 +568,104 @@ fn read_metadata_inner(path: &Path, analyze_experts: bool, base: Option<&GgufMet
         let key = header.text()?;
         let ty = header.u32()?;
         if key == "split.tensors.count" {
-            if !seen.insert(key.clone()) { return None; }
+            if !seen.insert(key.clone()) {
+                return None;
+            }
             let total = match ty {
                 5 => u64::try_from(header.u32()? as i32).ok()?,
                 0 | 2 | 4 | 10 => header.unsigned(ty)?,
                 _ => return None,
             };
-            if total == 0 { return None; }
+            if total == 0 {
+                return None;
+            }
             values.insert(key, total);
         } else if matches!(key.as_str(), "split.no" | "split.count") {
-            if !seen.insert(key.clone()) { return None; }
-            if matches!(ty, 0 | 2 | 4 | 10) { values.insert(key, header.unsigned(ty)?); }
-            else { header.skip_value(ty)?; }
+            if !seen.insert(key.clone()) {
+                return None;
+            }
+            if matches!(ty, 0 | 2 | 4 | 10) {
+                values.insert(key, header.unsigned(ty)?);
+            } else {
+                header.skip_value(ty)?;
+            }
         } else if key == "general.alignment" {
-            if !seen.insert(key) { return None; }
-            if ty == 4 { alignment = Some(header.u32()? as u64); }
-            else { header.skip_value(ty)?; alignment = None; }
+            if !seen.insert(key) {
+                return None;
+            }
+            if ty == 4 {
+                alignment = Some(header.u32()? as u64);
+            } else {
+                header.skip_value(ty)?;
+                alignment = None;
+            }
         } else if key == "general.architecture" {
-            if ty != 8 || architecture.is_some() { return None; }
+            if ty != 8 || architecture.is_some() {
+                return None;
+            }
             architecture = Some(header.text()?);
-        } else if key.split_once('.').is_some_and(|(_, suffix)| suffix == "attention.recurrent_layers") {
-            if !seen.insert(key.clone()) { return None; }
+        } else if key
+            .split_once('.')
+            .is_some_and(|(_, suffix)| suffix == "attention.recurrent_layers")
+        {
+            if !seen.insert(key.clone()) {
+                return None;
+            }
             if ty == 9 {
                 let element = header.u32()?;
                 let count = header.u64()?;
-                if count > MAX_ARRAY_ITEMS { return None; }
+                if count > MAX_ARRAY_ITEMS {
+                    return None;
+                }
                 if element == 7 {
                     let mut full = 0u64;
                     let mut valid = true;
                     for _ in 0..count {
                         match header.read::<1>()?[0] {
                             0 => full += 1,
-                            1 => {},
+                            1 => {}
                             _ => valid = false,
                         }
                     }
-                    if valid { recurrent_layouts.insert(key, (count, full)); }
+                    if valid {
+                        recurrent_layouts.insert(key, (count, full));
+                    }
                 } else if let Some(width) = scalar_width(element) {
                     header.skip(width.checked_mul(count)?)?;
                 } else if element == 8 {
-                    for _ in 0..count { header.skip_string()?; }
-                } else { return None; }
+                    for _ in 0..count {
+                        header.skip_string()?;
+                    }
+                } else {
+                    return None;
+                }
             } else {
                 header.skip_value(ty)?;
             }
-        } else if matches!(key.split_once('.').map(|(_, suffix)| suffix),
-            Some("context_length" | "block_count" | "embedding_length" |
-                 "attention.head_count" | "attention.head_count_kv" |
-                 "attention.key_length" | "attention.value_length" |
-                 "full_attention_interval" | "nextn_predict_layers" |
-                 "expert_count" | "expert_used_count" | "expert_feed_forward_length" |
-                 "ssm.conv_kernel" | "ssm.inner_size" | "ssm.state_size" | "ssm.group_count")) {
-            if !seen.insert(key.clone()) { return None; }
+        } else if matches!(
+            key.split_once('.').map(|(_, suffix)| suffix),
+            Some(
+                "context_length"
+                    | "block_count"
+                    | "embedding_length"
+                    | "attention.head_count"
+                    | "attention.head_count_kv"
+                    | "attention.key_length"
+                    | "attention.value_length"
+                    | "full_attention_interval"
+                    | "nextn_predict_layers"
+                    | "expert_count"
+                    | "expert_used_count"
+                    | "expert_feed_forward_length"
+                    | "ssm.conv_kernel"
+                    | "ssm.inner_size"
+                    | "ssm.state_size"
+                    | "ssm.group_count"
+            )
+        ) {
+            if !seen.insert(key.clone()) {
+                return None;
+            }
             if matches!(ty, 0 | 2 | 4 | 10) {
                 values.insert(key, header.unsigned(ty)?);
             } else {
@@ -473,59 +677,103 @@ fn read_metadata_inner(path: &Path, analyze_experts: bool, base: Option<&GgufMet
     }
     let architecture = architecture.or_else(|| base.map(|m| m.architecture.clone()))?;
     if let Some(base) = base {
-        if architecture != base.architecture { return None; }
+        if architecture != base.architecture {
+            return None;
+        }
         for (suffix, inherited) in [
             ("block_count", base.block_count),
             ("embedding_length", base.embedding_length),
             ("expert_count", base.expert_count),
             ("expert_used_count", base.expert_used_count),
-            ("expert_feed_forward_length", base.expert_feed_forward_length),
+            (
+                "expert_feed_forward_length",
+                base.expert_feed_forward_length,
+            ),
             ("nextn_predict_layers", base.nextn_predict_layers),
         ] {
             let key = format!("{architecture}.{suffix}");
             if !seen.contains(&key) {
-                if let Some(value) = inherited { values.insert(key, value); }
+                if let Some(value) = inherited {
+                    values.insert(key, value);
+                }
             } else if values.get(&key).copied().filter(|v| *v > 0) != inherited
-                || !values.contains_key(&key) {
+                || !values.contains_key(&key)
+            {
                 return None;
             }
         }
     }
-    if architecture.is_empty() { return None; }
-    let get = |suffix: &str| values.get(&format!("{architecture}.{suffix}")).copied().filter(|n| *n > 0);
+    if architecture.is_empty() {
+        return None;
+    }
+    let get = |suffix: &str| {
+        values
+            .get(&format!("{architecture}.{suffix}"))
+            .copied()
+            .filter(|n| *n > 0)
+    };
     let hybrid_attention_layers = (|| {
-        if !matches!(architecture.as_str(), "qwen3next" | "qwen35" | "qwen35moe") { return None; }
+        if !matches!(architecture.as_str(), "qwen3next" | "qwen35" | "qwen35moe") {
+            return None;
+        }
         let layers = get("block_count")?;
-        if layers > MAX_ARRAY_ITEMS { return None; }
+        if layers > MAX_ARRAY_ITEMS {
+            return None;
+        }
         // MTP layouts can include extra prediction layers. Do not guess their
         // contribution without accounting for the runtime's MTP configuration.
         let nextn = format!("{architecture}.nextn_predict_layers");
-        if seen.contains(&nextn) && values.get(&nextn) != Some(&0) { return None; }
+        if seen.contains(&nextn) && values.get(&nextn) != Some(&0) {
+            return None;
+        }
         let layout = format!("{architecture}.attention.recurrent_layers");
         if seen.contains(&layout) {
             let &(count, full) = recurrent_layouts.get(&layout)?;
             return (count == layers && full > 0).then_some(full);
         }
         let interval = format!("{architecture}.full_attention_interval");
-        let interval = if seen.contains(&interval) { get("full_attention_interval")? } else { 4 };
+        let interval = if seen.contains(&interval) {
+            get("full_attention_interval")?
+        } else {
+            4
+        };
         let full = layers.checked_div(interval)?;
         (full > 0).then_some(full)
     })();
     let recurrent_bytes_per_sequence = (|| {
         let layers = get("block_count")?.checked_sub(hybrid_attention_layers?)?;
-        if layers == 0 { return None; }
-        qwen_recurrent_bytes(layers, get("ssm.conv_kernel")?, get("ssm.inner_size")?,
-            get("ssm.state_size")?, get("ssm.group_count")?)
+        if layers == 0 {
+            return None;
+        }
+        qwen_recurrent_bytes(
+            layers,
+            get("ssm.conv_kernel")?,
+            get("ssm.inner_size")?,
+            get("ssm.state_size")?,
+            get("ssm.group_count")?,
+        )
     })();
     let split_no = values.get("split.no").copied();
     let split_count = values.get("split.count").copied();
     let expert_groups = (|| {
         // Header-only reads for discovery, context estimation and MTP
         // must not scan every tensor descriptor. Only the aggregate path does.
-        if !analyze_experts { return None; }
-        if !matches!(architecture.as_str(), "qwen2moe" | "qwen3moe" | "qwen35moe") { return None; }
-        read_expert_descriptors(&mut header, tensor_count, get("expert_count")?,
-            get("embedding_length")?, get("expert_feed_forward_length")?, get("block_count")?, alignment?, len)
+        if !analyze_experts {
+            return None;
+        }
+        if !matches!(architecture.as_str(), "qwen2moe" | "qwen3moe" | "qwen35moe") {
+            return None;
+        }
+        read_expert_descriptors(
+            &mut header,
+            tensor_count,
+            get("expert_count")?,
+            get("embedding_length")?,
+            get("expert_feed_forward_length")?,
+            get("block_count")?,
+            alignment?,
+            len,
+        )
     })();
     Some(GgufMetadata {
         tensor_count,
@@ -541,30 +789,49 @@ fn read_metadata_inner(path: &Path, analyze_experts: bool, base: Option<&GgufMet
         nextn_predict_layers: get("nextn_predict_layers"),
         expert_count: get("expert_count"),
         expert_feed_forward_length: get("expert_feed_forward_length"),
-        expert_used_count: get("expert_used_count").filter(|used| get("expert_count").is_some_and(|total| *used <= total)),
+        expert_used_count: get("expert_used_count")
+            .filter(|used| get("expert_count").is_some_and(|total| *used <= total)),
         embedding_length: get("embedding_length"),
         head_count: get("attention.head_count"),
         head_count_kv: get("attention.head_count_kv"),
         key_length: get("attention.key_length"),
         value_length: get("attention.value_length"),
-        uniform_attention: ["block_count", "embedding_length", "attention.head_count",
-            "attention.head_count_kv", "attention.key_length", "attention.value_length"]
-            .iter().all(|suffix| {
-                let key = format!("{architecture}.{suffix}");
-                !seen.contains(&key) || values.get(&key).is_some_and(|value| *value > 0)
-            }),
+        uniform_attention: [
+            "block_count",
+            "embedding_length",
+            "attention.head_count",
+            "attention.head_count_kv",
+            "attention.key_length",
+            "attention.value_length",
+        ]
+        .iter()
+        .all(|suffix| {
+            let key = format!("{architecture}.{suffix}");
+            !seen.contains(&key) || values.get(&key).is_some_and(|value| *value > 0)
+        }),
     })
 }
 
 // Qwen hybrid convolution history and recurrent matrix storage, based on
 // llama.cpp n_embd_r/n_embd_s and its F32 recurrent buffers. This estimates
 // one sequence's base state, excluding padding and speculative snapshots.
-fn qwen_recurrent_bytes(layers: u64, kernel: u64, inner: u64, state: u64, groups: u64) -> Option<u64> {
-    if [layers, kernel, inner, state, groups].contains(&0) { return None; }
+fn qwen_recurrent_bytes(
+    layers: u64,
+    kernel: u64,
+    inner: u64,
+    state: u64,
+    groups: u64,
+) -> Option<u64> {
+    if [layers, kernel, inner, state, groups].contains(&0) {
+        return None;
+    }
     let channels = inner.checked_add(groups.checked_mul(state)?.checked_mul(2)?)?;
     let history = kernel.checked_sub(1)?.checked_mul(channels)?;
     let matrix = inner.checked_mul(state)?;
-    history.checked_add(matrix)?.checked_mul(layers)?.checked_mul(4)
+    history
+        .checked_add(matrix)?
+        .checked_mul(layers)?
+        .checked_mul(4)
 }
 
 // GGML block storage sizes include the quantization scale(s).
@@ -579,7 +846,10 @@ fn cache_row_bytes(elements: u64, cache_type: &str) -> Option<u64> {
         "q4_1" => (32, 20),
         _ => return None,
     };
-    elements.checked_add(block - 1)?.checked_div(block)?.checked_mul(bytes)
+    elements
+        .checked_add(block - 1)?
+        .checked_div(block)?
+        .checked_mul(bytes)
 }
 
 impl GgufMetadata {
@@ -587,15 +857,23 @@ impl GgufMetadata {
     /// Not a byte estimate: quantization, padding and shared experts differ.
     #[cfg(test)]
     pub(super) fn routed_expert_elements_per_layer(&self) -> Option<u64> {
-        if !matches!(self.architecture.as_str(), "qwen2moe" | "qwen3moe" | "qwen35moe") {
+        if !matches!(
+            self.architecture.as_str(),
+            "qwen2moe" | "qwen3moe" | "qwen35moe"
+        ) {
             return None;
         }
         let experts = self.expert_count?;
         let used = self.expert_used_count?;
         let embedding = self.embedding_length?;
         let hidden = self.expert_feed_forward_length?;
-        if used > experts || [experts, used, embedding, hidden].contains(&0) { return None; }
-        experts.checked_mul(embedding)?.checked_mul(hidden)?.checked_mul(3)
+        if used > experts || [experts, used, embedding, hidden].contains(&0) {
+            return None;
+        }
+        experts
+            .checked_mul(embedding)?
+            .checked_mul(hidden)?
+            .checked_mul(3)
     }
 
     /// Approximate KV tensor storage only, excluding padding between tensors,
@@ -603,8 +881,12 @@ impl GgufMetadata {
     pub(super) fn kv_bytes_per_token(&self, cache_k: &str, cache_v: &str) -> Option<u64> {
         // Do not apply dense-attention assumptions to hybrid/MLA/recurrent
         // architectures or metadata containing per-layer attention arrays.
-        if !self.uniform_attention || !matches!(self.architecture.as_str(),
-            "llama" | "qwen2" | "qwen3" | "qwen2moe" | "qwen3moe") {
+        if !self.uniform_attention
+            || !matches!(
+                self.architecture.as_str(),
+                "llama" | "qwen2" | "qwen3" | "qwen2moe" | "qwen3moe"
+            )
+        {
             return None;
         }
         self.attention_cache_bytes(self.block_count?, cache_k, cache_v)
@@ -612,19 +894,35 @@ impl GgufMetadata {
 
     /// Partial estimate for hybrid Qwen models: only full-attention KV.
     /// Recurrent state and runtime overhead must not be inferred from this.
-    pub(super) fn hybrid_attention_kv_bytes_per_token(&self, cache_k: &str, cache_v: &str) -> Option<u64> {
-        if !self.uniform_attention { return None; }
+    pub(super) fn hybrid_attention_kv_bytes_per_token(
+        &self,
+        cache_k: &str,
+        cache_v: &str,
+    ) -> Option<u64> {
+        if !self.uniform_attention {
+            return None;
+        }
         self.attention_cache_bytes(self.hybrid_attention_layers?, cache_k, cache_v)
     }
 
     /// Logical context storage, including known recurrent state for hybrid models.
     /// Unknown layouts (including unverified MTP) remain unknown.
-    pub(super) fn context_storage_bytes(&self, tokens: u64, sequences: u64, cache_k: &str, cache_v: &str) -> Option<u64> {
-        if tokens == 0 || sequences == 0 || self.nextn_predict_layers.is_some() { return None; }
+    pub(super) fn context_storage_bytes(
+        &self,
+        tokens: u64,
+        sequences: u64,
+        cache_k: &str,
+        cache_v: &str,
+    ) -> Option<u64> {
+        if tokens == 0 || sequences == 0 || self.nextn_predict_layers.is_some() {
+            return None;
+        }
         if let Some(per_token) = self.kv_bytes_per_token(cache_k, cache_v) {
             return per_token.checked_mul(tokens);
         }
-        let attention = self.hybrid_attention_kv_bytes_per_token(cache_k, cache_v)?.checked_mul(tokens)?;
+        let attention = self
+            .hybrid_attention_kv_bytes_per_token(cache_k, cache_v)?
+            .checked_mul(tokens)?;
         let recurrent = self.recurrent_bytes_per_sequence?.checked_mul(sequences)?;
         attention.checked_add(recurrent)
     }
@@ -635,15 +933,21 @@ impl GgufMetadata {
         if layers == 0 || heads == 0 || kv_heads == 0 || kv_heads > heads || heads % kv_heads != 0 {
             return None;
         }
-        let default_dim = self.embedding_length
-            .filter(|n| *n > 0 && *n % heads == 0).map(|n| n / heads);
+        let default_dim = self
+            .embedding_length
+            .filter(|n| *n > 0 && *n % heads == 0)
+            .map(|n| n / heads);
         let k = self.key_length.or(default_dim)?;
         let v = self.value_length.or(default_dim)?;
-        if k == 0 || v == 0 { return None; }
+        if k == 0 || v == 0 {
+            return None;
+        }
         // Round each head independently, rather than underestimate block padding.
         let k_bytes = cache_row_bytes(k, cache_k)?;
         let v_bytes = cache_row_bytes(v, cache_v)?;
-        layers.checked_mul(kv_heads)?.checked_mul(k_bytes.checked_add(v_bytes)?)
+        layers
+            .checked_mul(kv_heads)?
+            .checked_mul(k_bytes.checked_add(v_bytes)?)
     }
 }
 
@@ -653,12 +957,21 @@ pub(super) fn read_chat_template(path: &Path) -> Option<String> {
     const MAX_TEMPLATE: u64 = 512 * 1024;
     let file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
-    let mut header = Header { reader: BufReader::new(file), remaining: len.min(MAX_HEADER) };
-    if &header.read::<4>()? != b"GGUF" { return None; }
-    if !matches!(header.u32()?, 2 | 3) { return None; }
+    let mut header = Header {
+        reader: BufReader::new(file),
+        remaining: len.min(MAX_HEADER),
+    };
+    if &header.read::<4>()? != b"GGUF" {
+        return None;
+    }
+    if !matches!(header.u32()?, 2 | 3) {
+        return None;
+    }
     let _tensors = header.u64()?;
     let fields = header.u64()?;
-    if fields > MAX_FIELDS { return None; }
+    if fields > MAX_FIELDS {
+        return None;
+    }
     for _ in 0..fields {
         let key = header.text()?;
         let ty = header.u32()?;
@@ -700,9 +1013,13 @@ mod tests {
         text(&mut b, "general.architecture");
         b.extend(8u32.to_le_bytes());
         text(&mut b, "qwen3moe");
-        for (key, value) in [("qwen3moe.block_count", 1u32),
-            ("qwen3moe.embedding_length", 32), ("qwen3moe.expert_feed_forward_length", 32),
-            ("qwen3moe.expert_count", 2), ("qwen3moe.expert_used_count", 1)] {
+        for (key, value) in [
+            ("qwen3moe.block_count", 1u32),
+            ("qwen3moe.embedding_length", 32),
+            ("qwen3moe.expert_feed_forward_length", 32),
+            ("qwen3moe.expert_count", 2),
+            ("qwen3moe.expert_used_count", 1),
+        ] {
             text(&mut b, key);
             b.extend(4u32.to_le_bytes());
             b.extend(value.to_le_bytes());
@@ -715,7 +1032,9 @@ mod tests {
         for (i, suffix) in suffixes.iter().enumerate() {
             text(&mut b, &format!("blk.0.{suffix}.weight"));
             b.extend(3u32.to_le_bytes());
-            for dim in [32u64, 32, 2] { b.extend(dim.to_le_bytes()); }
+            for dim in [32u64, 32, 2] {
+                b.extend(dim.to_le_bytes());
+            }
             b.extend(1u32.to_le_bytes());
             b.extend((i as u64 * 4096).to_le_bytes());
         }
@@ -733,9 +1052,17 @@ mod tests {
         bytes.extend(total.to_le_bytes());
         // Retain descriptors, but rebuild alignment rather than shifting tensor data.
         let marker = b"split.count";
-        let end = original.windows(marker.len()).position(|w| w == marker).unwrap()
-            + marker.len() + 4 + 2
-            + suffixes.iter().map(|suffix| 8 + format!("blk.0.{suffix}.weight").len() + 4 + 24 + 4 + 8).sum::<usize>();
+        let end = original
+            .windows(marker.len())
+            .position(|w| w == marker)
+            .unwrap()
+            + marker.len()
+            + 4
+            + 2
+            + suffixes
+                .iter()
+                .map(|suffix| 8 + format!("blk.0.{suffix}.weight").len() + 4 + 24 + 4 + 8)
+                .sum::<usize>();
         bytes.extend_from_slice(&original[24..end]);
         let aligned = (bytes.len() + 31) & !31;
         bytes.resize(aligned + suffixes.len() * 4096, 0);
@@ -747,11 +1074,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let a = dir.path().join("model-00001-of-00002.gguf");
         let b = dir.path().join("model-00002-of-00002.gguf");
-        for (first, second, valid) in [(3, 3, true), (4, 4, false),
-            (3, 4, false), (0, 0, false), (-1, -1, false)] {
+        for (first, second, valid) in [
+            (3, 3, true),
+            (4, 4, false),
+            (3, 4, false),
+            (0, 0, false),
+            (-1, -1, false),
+        ] {
             std::fs::write(&a, shard_with_declared_total(0, &["ffn_gate_exps"], first)).unwrap();
-            std::fs::write(&b, shard_with_declared_total(1, &["ffn_up_exps", "ffn_down_exps"], second)).unwrap();
-            assert_eq!(aggregate_expert_storage(&a).is_some(), valid, "totals: {first}, {second}");
+            std::fs::write(
+                &b,
+                shard_with_declared_total(1, &["ffn_up_exps", "ffn_down_exps"], second),
+            )
+            .unwrap();
+            assert_eq!(
+                aggregate_expert_storage(&a).is_some(),
+                valid,
+                "totals: {first}, {second}"
+            );
         }
     }
 
@@ -764,22 +1104,36 @@ mod tests {
         // Rebuild a secondary header containing only the two split fields.
         let full = expert_shard_fixture(1, 2, &["ffn_up_exps", "ffn_down_exps"]);
         let marker = b"split.no";
-        let offset = full.windows(marker.len()).position(|w| w == marker).unwrap() - 8;
+        let offset = full
+            .windows(marker.len())
+            .position(|w| w == marker)
+            .unwrap()
+            - 8;
         let mut minimal = full[..24].to_vec();
         minimal[16..24].copy_from_slice(&2u64.to_le_bytes());
         // Two split fields plus two tensor descriptors; rebuild data alignment.
-        let descriptors_end = offset + (8 + 8 + 4 + 2) + (8 + 11 + 4 + 2)
+        let descriptors_end = offset
+            + (8 + 8 + 4 + 2)
+            + (8 + 11 + 4 + 2)
             + (8 + "blk.0.ffn_up_exps.weight".len() + 4 + 24 + 4 + 8)
             + (8 + "blk.0.ffn_down_exps.weight".len() + 4 + 24 + 4 + 8);
         minimal.extend_from_slice(&full[offset..descriptors_end]);
         let aligned = (minimal.len() + 31) & !31;
         minimal.resize(aligned + 8192, 0);
         std::fs::write(&b, minimal).unwrap();
-        assert_eq!(aggregate_expert_storage(&a), Some(HashMap::from([(0, 12288)])));
+        assert_eq!(
+            aggregate_expert_storage(&a),
+            Some(HashMap::from([(0, 12288)]))
+        );
         let mut conflict = full;
         let marker = b"qwen3moe.embedding_length";
-        let value = conflict.windows(marker.len()).position(|w| w == marker).unwrap() + marker.len() + 4;
-        conflict[value..value+4].copy_from_slice(&64u32.to_le_bytes());
+        let value = conflict
+            .windows(marker.len())
+            .position(|w| w == marker)
+            .unwrap()
+            + marker.len()
+            + 4;
+        conflict[value..value + 4].copy_from_slice(&64u32.to_le_bytes());
         std::fs::write(&b, conflict).unwrap();
         assert!(aggregate_expert_storage(&a).is_none());
     }
@@ -790,12 +1144,27 @@ mod tests {
         let a = dir.path().join("model-00001-of-00002.gguf");
         let b = dir.path().join("model-00002-of-00002.gguf");
         std::fs::write(&a, expert_shard_fixture(0, 2, &["ffn_gate_exps"])).unwrap();
-        std::fs::write(&b, expert_shard_fixture(1, 2, &["ffn_up_exps", "ffn_down_exps"])).unwrap();
-        assert_eq!(aggregate_expert_storage(&a), Some(HashMap::from([(0, 12288)])));
+        std::fs::write(
+            &b,
+            expert_shard_fixture(1, 2, &["ffn_up_exps", "ffn_down_exps"]),
+        )
+        .unwrap();
+        assert_eq!(
+            aggregate_expert_storage(&a),
+            Some(HashMap::from([(0, 12288)]))
+        );
         assert_eq!(aggregate_expert_storage(&b), aggregate_expert_storage(&a));
-        std::fs::write(&b, expert_shard_fixture(1, 2, &["ffn_gate_exps", "ffn_down_exps"])).unwrap();
+        std::fs::write(
+            &b,
+            expert_shard_fixture(1, 2, &["ffn_gate_exps", "ffn_down_exps"]),
+        )
+        .unwrap();
         assert!(aggregate_expert_storage(&a).is_none());
-        std::fs::write(&b, expert_shard_fixture(0, 2, &["ffn_up_exps", "ffn_down_exps"])).unwrap();
+        std::fs::write(
+            &b,
+            expert_shard_fixture(0, 2, &["ffn_up_exps", "ffn_down_exps"]),
+        )
+        .unwrap();
         assert!(aggregate_expert_storage(&a).is_none());
         std::fs::remove_file(&b).unwrap();
         assert!(aggregate_expert_storage(&a).is_none());
@@ -818,7 +1187,8 @@ mod tests {
         bytes.extend_from_slice(&9u32.to_le_bytes());
         bytes.extend_from_slice(&8u32.to_le_bytes());
         bytes.extend_from_slice(&2u64.to_le_bytes());
-        text(&mut bytes, "a"); text(&mut bytes, "b");
+        text(&mut bytes, "a");
+        text(&mut bytes, "b");
         text(&mut bytes, "general.architecture");
         bytes.extend_from_slice(&8u32.to_le_bytes());
         text(&mut bytes, "llama");
@@ -837,12 +1207,18 @@ mod tests {
     #[test]
     fn context_storage_checks_tokens_sequences_and_mtp() {
         let mut meta = GgufMetadata {
-            architecture: "llama".into(), block_count: Some(32),
-            embedding_length: Some(4096), head_count: Some(32),
-            head_count_kv: Some(8), uniform_attention: true,
+            architecture: "llama".into(),
+            block_count: Some(32),
+            embedding_length: Some(4096),
+            head_count: Some(32),
+            head_count_kv: Some(8),
+            uniform_attention: true,
             ..Default::default()
         };
-        assert_eq!(meta.context_storage_bytes(4096, 1, "f16", "f16"), Some(536870912));
+        assert_eq!(
+            meta.context_storage_bytes(4096, 1, "f16", "f16"),
+            Some(536870912)
+        );
         assert_eq!(meta.context_storage_bytes(u64::MAX, 1, "f16", "f16"), None);
         assert_eq!(meta.context_storage_bytes(4096, 0, "f16", "f16"), None);
         meta.nextn_predict_layers = Some(1);
@@ -888,11 +1264,17 @@ mod tests {
             bytes.extend_from_slice(&8u32.to_le_bytes());
             text(&mut bytes, "qwen35");
             for (key, value) in [
-                ("block_count", 8u32), ("embedding_length", 4096),
-                ("attention.head_count", 32), ("attention.head_count_kv", 8),
-                ("attention.key_length", 128), ("full_attention_interval", 4),
-                ("nextn_predict_layers", nextn), ("ssm.conv_kernel", 4),
-                ("ssm.inner_size", 4096), ("ssm.state_size", 128), ("ssm.group_count", 16),
+                ("block_count", 8u32),
+                ("embedding_length", 4096),
+                ("attention.head_count", 32),
+                ("attention.head_count_kv", 8),
+                ("attention.key_length", 128),
+                ("full_attention_interval", 4),
+                ("nextn_predict_layers", nextn),
+                ("ssm.conv_kernel", 4),
+                ("ssm.inner_size", 4096),
+                ("ssm.state_size", 128),
+                ("ssm.group_count", 16),
             ] {
                 text(&mut bytes, &format!("qwen35.{key}"));
                 bytes.extend_from_slice(&4u32.to_le_bytes());
@@ -919,11 +1301,20 @@ mod tests {
         let mtp = read(None, 1);
         assert_eq!(mtp.nextn_predict_layers, Some(1));
         assert_eq!(mtp.recurrent_bytes_per_sequence, None);
-        assert_eq!(meta.hybrid_attention_kv_bytes_per_token("f16", "f16"), Some(8192));
+        assert_eq!(
+            meta.hybrid_attention_kv_bytes_per_token("f16", "f16"),
+            Some(8192)
+        );
         assert_eq!(meta.kv_bytes_per_token("f16", "f16"), None);
-        assert_eq!(read(Some(&[0, 1, 0, 1, 0, 1, 1, 1]), 0).hybrid_attention_layers, Some(3));
+        assert_eq!(
+            read(Some(&[0, 1, 0, 1, 0, 1, 1, 1]), 0).hybrid_attention_layers,
+            Some(3)
+        );
         assert_eq!(read(Some(&[0, 1]), 0).hybrid_attention_layers, None);
-        assert_eq!(read(Some(&[0, 1, 0, 1, 0, 1, 1, 2]), 0).hybrid_attention_layers, None);
+        assert_eq!(
+            read(Some(&[0, 1, 0, 1, 0, 1, 1, 2]), 0).hybrid_attention_layers,
+            None
+        );
         assert_eq!(read(None, 1).hybrid_attention_layers, None);
     }
 
@@ -937,8 +1328,11 @@ mod tests {
             text(&mut bytes, "general.architecture");
             bytes.extend_from_slice(&8u32.to_le_bytes());
             text(&mut bytes, "qwen35moe");
-            for (key, value) in [("qwen35moe.expert_count", total),
-                ("qwen35moe.expert_used_count", used), ("llama.expert_count", 999)] {
+            for (key, value) in [
+                ("qwen35moe.expert_count", total),
+                ("qwen35moe.expert_used_count", used),
+                ("llama.expert_count", 999),
+            ] {
                 text(&mut bytes, key);
                 bytes.extend_from_slice(&4u32.to_le_bytes());
                 bytes.extend_from_slice(&value.to_le_bytes());

@@ -18,17 +18,26 @@ pub fn is_rich_document_ext(ext: &str) -> bool {
 }
 
 pub fn is_ocr_image_ext(ext: &str) -> bool {
-    matches!(ext, "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tiff" | "tif")
+    matches!(
+        ext,
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tiff" | "tif"
+    )
 }
 
 fn checked_archive(file: File) -> Result<ZipArchive<File>, String> {
     let mut archive = ZipArchive::new(file).map_err(|e| format!("Invalid ZIP: {e}"))?;
-    if archive.len() > MAX_ARCHIVE_ENTRIES { return Err("Too many archive entries".into()); }
+    if archive.len() > MAX_ARCHIVE_ENTRIES {
+        return Err("Too many archive entries".into());
+    }
     let mut total = 0u64;
     for i in 0..archive.len() {
         let entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        total = total.checked_add(entry.size()).ok_or("Archive size overflow")?;
-        if total > MAX_ARCHIVE_EXPANDED { return Err("Archive expanded size exceeds limit".into()); }
+        total = total
+            .checked_add(entry.size())
+            .ok_or("Archive size overflow")?;
+        if total > MAX_ARCHIVE_EXPANDED {
+            return Err("Archive expanded size exceeds limit".into());
+        }
     }
     Ok(archive)
 }
@@ -36,7 +45,10 @@ fn checked_archive(file: File) -> Result<ZipArchive<File>, String> {
 fn read_bounded_limit(reader: impl Read, output: &mut String, limit: u64) -> std::io::Result<()> {
     reader.take(limit + 1).read_to_string(output)?;
     if output.len() as u64 > limit {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Document entry exceeds size limit"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Document entry exceeds size limit",
+        ));
     }
     Ok(())
 }
@@ -109,13 +121,18 @@ pub async fn read_document_or_text(path: &Path) -> Result<String, String> {
 }
 
 /// Filters extracted document text to a 1-based page/slide/chapter range if markers are present.
-pub fn slice_document_pages(content: &str, start_page: Option<usize>, end_page: Option<usize>) -> String {
+pub fn slice_document_pages(
+    content: &str,
+    start_page: Option<usize>,
+    end_page: Option<usize>,
+) -> String {
     if start_page.is_none() && end_page.is_none() {
         return content.to_string();
     }
     let min_p = start_page.unwrap_or(1).max(1);
     let max_p = end_page.unwrap_or(usize::MAX);
-    let re_marker = Regex::new(r"^(?:---\s*\[(?:P[áa]gina|Cap[íi]tulo)\s+(\d+)|##\s*Slide\s+(\d+))").unwrap();
+    let re_marker =
+        Regex::new(r"^(?:---\s*\[(?:P[áa]gina|Cap[íi]tulo)\s+(\d+)|##\s*Slide\s+(\d+))").unwrap();
 
     let mut sections: Vec<(usize, Vec<&str>)> = Vec::new();
     let mut preamble: Vec<&str> = Vec::new();
@@ -161,7 +178,11 @@ pub fn slice_document_pages(content: &str, start_page: Option<usize>, end_page: 
         format!(
             "No pages found in range {}..{}.",
             min_p,
-            if max_p == usize::MAX { "fin".to_string() } else { max_p.to_string() }
+            if max_p == usize::MAX {
+                "fin".to_string()
+            } else {
+                max_p.to_string()
+            }
         )
     } else {
         out.join("\n")
@@ -170,23 +191,34 @@ pub fn slice_document_pages(content: &str, start_page: Option<usize>, end_page: 
 
 fn decode_xml_entities(input: &str) -> String {
     static ENTITY: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-        Regex::new(r"&(?:amp|lt|gt|quot|apos|nbsp|#[0-9]+|#x[0-9a-fA-F]+);").expect("valid XML entity regex")
+        Regex::new(r"&(?:amp|lt|gt|quot|apos|nbsp|#[0-9]+|#x[0-9a-fA-F]+);")
+            .expect("valid XML entity regex")
     });
-    ENTITY.replace_all(input, |captures: &regex::Captures<'_>| {
-        let entity = &captures[0];
-        let value = match &entity[1..entity.len() - 1] {
-            "amp" => Some('&'), "lt" => Some('<'), "gt" => Some('>'),
-            "quot" => Some('"'), "apos" => Some('\''), "nbsp" => Some(' '),
-            raw => {
-                let digits = &raw[1..];
-                let code = if let Some(hex) = digits.strip_prefix('x') {
-                    u32::from_str_radix(hex, 16).ok()
-                } else { digits.parse().ok() };
-                code.and_then(char::from_u32)
-            }
-        };
-        value.map(|c| c.to_string()).unwrap_or_else(|| entity.to_string())
-    }).into_owned()
+    ENTITY
+        .replace_all(input, |captures: &regex::Captures<'_>| {
+            let entity = &captures[0];
+            let value = match &entity[1..entity.len() - 1] {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "nbsp" => Some(' '),
+                raw => {
+                    let digits = &raw[1..];
+                    let code = if let Some(hex) = digits.strip_prefix('x') {
+                        u32::from_str_radix(hex, 16).ok()
+                    } else {
+                        digits.parse().ok()
+                    };
+                    code.and_then(char::from_u32)
+                }
+            };
+            value
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| entity.to_string())
+        })
+        .into_owned()
 }
 
 fn extract_docx(path: &Path) -> Result<String, String> {
@@ -293,7 +325,9 @@ fn extract_xlsx(path: &Path) -> Result<String, String> {
         if read_bounded_limit(&mut sf, &mut sxml, MAX_ENTRY_TEXT_BYTES).is_err() {
             continue;
         }
-        let label = sname.trim_start_matches("xl/worksheets/").trim_end_matches(".xml");
+        let label = sname
+            .trim_start_matches("xl/worksheets/")
+            .trim_end_matches(".xml");
         out.push_str(&format!("## {label}\n"));
         for rcap in re_row.captures_iter(&sxml) {
             let mut cells = Vec::new();
@@ -315,11 +349,26 @@ fn extract_xlsx(path: &Path) -> Result<String, String> {
                         .collect::<String>()
                 };
                 let cell_val = cell_val.replace('\n', " ");
-                if cells.iter().map(String::len).sum::<usize>().saturating_add(cell_val.len()) > MAX_ENTRY_TEXT_BYTES as usize { return Err("Spreadsheet row exceeds output limit".into()); }
+                if cells
+                    .iter()
+                    .map(String::len)
+                    .sum::<usize>()
+                    .saturating_add(cell_val.len())
+                    > MAX_ENTRY_TEXT_BYTES as usize
+                {
+                    return Err("Spreadsheet row exceeds output limit".into());
+                }
                 cells.push(cell_val);
             }
             if cells.iter().any(|c| !c.trim().is_empty()) {
-                if out.len().saturating_add(cells.iter().map(String::len).sum::<usize>()).saturating_add(cells.len() * 3 + 5) > MAX_ENTRY_TEXT_BYTES as usize { return Err("Spreadsheet output exceeds limit".into()); }
+                if out
+                    .len()
+                    .saturating_add(cells.iter().map(String::len).sum::<usize>())
+                    .saturating_add(cells.len() * 3 + 5)
+                    > MAX_ENTRY_TEXT_BYTES as usize
+                {
+                    return Err("Spreadsheet output exceeds limit".into());
+                }
                 out.push_str(&format!("| {} |\n", cells.join(" | ")));
             }
         }
@@ -548,8 +597,18 @@ fn ocr_pdf_page(
                     }
                 }
             } else if let Ok(raw_pixels) = stream.decompressed_content() {
-                let width = stream.dict.get(b"Width").ok().and_then(|o| o.as_i64().ok()).unwrap_or(0);
-                let height = stream.dict.get(b"Height").ok().and_then(|o| o.as_i64().ok()).unwrap_or(0);
+                let width = stream
+                    .dict
+                    .get(b"Width")
+                    .ok()
+                    .and_then(|o| o.as_i64().ok())
+                    .unwrap_or(0);
+                let height = stream
+                    .dict
+                    .get(b"Height")
+                    .ok()
+                    .and_then(|o| o.as_i64().ok())
+                    .unwrap_or(0);
                 let bpc = stream
                     .dict
                     .get(b"BitsPerComponent")
@@ -589,9 +648,17 @@ fn ocr_pdf_page(
     if let Ok(temp_dir) = tempfile::tempdir() {
         let prefix = temp_dir.path().join("page");
         let mut cmd = std::process::Command::new("pdftoppm");
-        cmd.args(["-png", "-r", "200", "-f", &page_num.to_string(), "-l", &page_num.to_string()])
-            .arg(pdf_path)
-            .arg(&prefix);
+        cmd.args([
+            "-png",
+            "-r",
+            "200",
+            "-f",
+            &page_num.to_string(),
+            "-l",
+            &page_num.to_string(),
+        ])
+        .arg(pdf_path)
+        .arg(&prefix);
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
@@ -640,7 +707,10 @@ pub fn ocr_image_file(image_path: &Path) -> Result<String, String> {
     }
 
     // 1. Try tesseract CLI if installed on PATH
-    for lang_args in [&["stdout", "--oem", "1", "-l", "spa+eng"][..], &["stdout", "--oem", "1"][..]] {
+    for lang_args in [
+        &["stdout", "--oem", "1", "-l", "spa+eng"][..],
+        &["stdout", "--oem", "1"][..],
+    ] {
         let mut cmd = std::process::Command::new("tesseract");
         cmd.arg(&canon).args(lang_args);
         #[cfg(target_os = "windows")]
@@ -686,9 +756,14 @@ $res = Await-WinRt ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResu
 foreach ($line in $res.Lines) { Write-Output $line.Text }
 "#;
         let mut cmd = std::process::Command::new("powershell.exe");
-        cmd.args(["-NoProfile", "-NonInteractive", "-Command", WINRT_OCR_SCRIPT])
-            .env("LOORS_OCR_IMAGE_PATH", &canon)
-            .creation_flags(0x0800_0000);
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            WINRT_OCR_SCRIPT,
+        ])
+        .env("LOORS_OCR_IMAGE_PATH", &canon)
+        .creation_flags(0x0800_0000);
         if let Ok(out) = cmd.output() {
             if out.status.success() {
                 let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -772,7 +847,9 @@ fn extract_pdf_sync(path: &Path) -> Result<String, String> {
 
     let trimmed = out.trim();
     if trimmed.is_empty() {
-        return Err("The PDF contains no extractable text and no text could be recognized by OCR.".into());
+        return Err(
+            "The PDF contains no extractable text and no text could be recognized by OCR.".into(),
+        );
     }
     Ok(trimmed.to_owned())
 }
@@ -909,10 +986,12 @@ fn compute_line_diff_ops<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<DiffOp> {
 }
 
 fn nearest_section_hint(lines: &[&str], up_to_line: usize) -> Option<String> {
-    static HEADING: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(
+    static HEADING: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(
         r"(?i)^(?:---\s*\[(?:P[áa]gina|Cap[íi]tulo)[^\]]+\]\s*---|#{1,4}\s+.+|(?:art[íi]culo|cl[áa]usula|cap[íi]tulo|secci[óo]n|anexo|t[íi]tulo|disposici[óo]n|section|article|clause|chapter)\s+[0-9IVXLCDMivxlcdmªº.\-]+.*)",
     )
-    .expect("valid section heading regex"));
+    .expect("valid section heading regex")
+    });
     let end = up_to_line.min(lines.len());
     for line in lines[..end].iter().rev() {
         let trimmed = line.trim();
@@ -1047,10 +1126,14 @@ pub async fn compare_documents_in_workspace(
     let abs_a = crate::tools::resolve_safe_path(workspace, a_trim)?;
     let abs_b = crate::tools::resolve_safe_path(workspace, b_trim)?;
     if !abs_a.is_file() {
-        return Err(format!("El documento base '{a_trim}' no existe o no es un archivo."));
+        return Err(format!(
+            "El documento base '{a_trim}' no existe o no es un archivo."
+        ));
     }
     if !abs_b.is_file() {
-        return Err(format!("El documento revisado '{b_trim}' no existe o no es un archivo."));
+        return Err(format!(
+            "El documento revisado '{b_trim}' no existe o no es un archivo."
+        ));
     }
     let text_a = read_document_or_text(&abs_a)
         .await
@@ -1095,7 +1178,10 @@ pub fn extract_html_page_meta(html: &str) -> String {
         if content.is_empty() {
             continue;
         }
-        if (prop == "og:image" || prop == "og:image:secure_url" || prop == "twitter:image" || prop == "twitter:image:src")
+        if (prop == "og:image"
+            || prop == "og:image:secure_url"
+            || prop == "twitter:image"
+            || prop == "twitter:image:src")
             && content.starts_with("http")
             && !content.to_lowercase().contains("/thumb/")
             && !seen_imgs.contains(&content)
@@ -1103,7 +1189,10 @@ pub fn extract_html_page_meta(html: &str) -> String {
             seen_imgs.push(content.clone());
             lines.push(format!("- {prop}: {content}"));
         } else if published_date.is_none()
-            && (prop == "article:published_time" || prop == "pubdate" || prop == "publishdate" || prop == "date")
+            && (prop == "article:published_time"
+                || prop == "pubdate"
+                || prop == "publishdate"
+                || prop == "date")
         {
             published_date = Some(content);
         }
@@ -1163,7 +1252,10 @@ pub fn extract_html_page_meta(html: &str) -> String {
     if lines.is_empty() {
         String::new()
     } else {
-        format!("[Metadatos e imágenes de la página]\n{}\n\n", lines.join("\n"))
+        format!(
+            "[Metadatos e imágenes de la página]\n{}\n\n",
+            lines.join("\n")
+        )
     }
 }
 
@@ -1177,8 +1269,8 @@ pub fn html_to_clean_markdown(html: &str) -> String {
     let no_noise = re_noise.replace_all(html, " ");
 
     // Convert <a href="URL">TEXT</a> -> [TEXT](URL)
-    let re_link = Regex::new(r#"(?is)<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>(.*?)</a>"#)
-        .unwrap();
+    let re_link =
+        Regex::new(r#"(?is)<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>(.*?)</a>"#).unwrap();
     let re_tags = Regex::new(r"<[^>]+>").unwrap();
 
     let with_links = re_link.replace_all(&no_noise, |caps: &regex::Captures| {
@@ -1194,7 +1286,10 @@ pub fn html_to_clean_markdown(html: &str) -> String {
             .collect::<Vec<_>>()
             .join(" ");
         let clean_url = normalize_search_href(raw_href);
-        if clean_url.is_empty() || clean_url.starts_with('#') || clean_url.starts_with("javascript:") {
+        if clean_url.is_empty()
+            || clean_url.starts_with('#')
+            || clean_url.starts_with("javascript:")
+        {
             inner
         } else if inner.is_empty() {
             clean_url
@@ -1288,7 +1383,10 @@ mod tests {
     async fn extracts_docx_xml_paragraphs() {
         let p = std::env::temp_dir().join(format!(
             "loors-docx-test-{}.docx",
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         {
             let f = File::create(&p).unwrap();
@@ -1302,7 +1400,10 @@ mod tests {
             zw.finish().unwrap();
         }
         let text = read_document_or_text(&p).await.unwrap();
-        assert_eq!(decode_xml_entities("Cl&#225;usula &#xF1; &amp;lt;"), "Cláusula ñ &lt;");
+        assert_eq!(
+            decode_xml_entities("Cl&#225;usula &#xF1; &amp;lt;"),
+            "Cláusula ñ &lt;"
+        );
         assert!(text.contains("Contrato Alfa"));
         assert!(text.contains("Importe: 500 & IVA"));
         let _ = fs::remove_file(&p);
@@ -1313,7 +1414,10 @@ mod tests {
         use lopdf::{Document, Object, Stream};
         let p = std::env::temp_dir().join(format!(
             "loors-pdf-pages-{}.pdf",
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
 
         let mut doc = Document::with_version("1.5");
@@ -1341,14 +1445,20 @@ mod tests {
         let p1_id = doc.add_object(lopdf::Dictionary::from_iter(vec![
             ("Type", Object::Name(b"Page".to_vec())),
             ("Parent", Object::Reference(pages_id)),
-            ("MediaBox", Object::Array(vec![0.into(), 0.into(), 595.into(), 842.into()])),
+            (
+                "MediaBox",
+                Object::Array(vec![0.into(), 0.into(), 595.into(), 842.into()]),
+            ),
             ("Resources", Object::Reference(res_id)),
             ("Contents", Object::Reference(c1_id)),
         ]));
         let p2_id = doc.add_object(lopdf::Dictionary::from_iter(vec![
             ("Type", Object::Name(b"Page".to_vec())),
             ("Parent", Object::Reference(pages_id)),
-            ("MediaBox", Object::Array(vec![0.into(), 0.into(), 595.into(), 842.into()])),
+            (
+                "MediaBox",
+                Object::Array(vec![0.into(), 0.into(), 595.into(), 842.into()]),
+            ),
             ("Resources", Object::Reference(res_id)),
             ("Contents", Object::Reference(c2_id)),
         ]));
@@ -1356,7 +1466,10 @@ mod tests {
             pages_id,
             Object::Dictionary(lopdf::Dictionary::from_iter(vec![
                 ("Type", Object::Name(b"Pages".to_vec())),
-                ("Kids", Object::Array(vec![Object::Reference(p1_id), Object::Reference(p2_id)])),
+                (
+                    "Kids",
+                    Object::Array(vec![Object::Reference(p1_id), Object::Reference(p2_id)]),
+                ),
                 ("Count", Object::Integer(2)),
             ])),
         );
@@ -1397,8 +1510,14 @@ mod tests {
             zw.finish().unwrap();
         };
 
-        let mut a_lines = vec!["Clausula 1. Objeto del contrato.", "Plazo de entrega: 30 dias."];
-        let mut b_lines = vec!["Clausula 1. Objeto del contrato.", "Plazo de entrega: 15 dias."];
+        let mut a_lines = vec![
+            "Clausula 1. Objeto del contrato.",
+            "Plazo de entrega: 30 dias.",
+        ];
+        let mut b_lines = vec![
+            "Clausula 1. Objeto del contrato.",
+            "Plazo de entrega: 15 dias.",
+        ];
         for i in 1..=25 {
             let s = Box::leak(format!("Clausula intermedia {i} sin cambios.").into_boxed_str());
             a_lines.push(s);
@@ -1412,16 +1531,15 @@ mod tests {
         make_docx("v1.docx", &a_lines);
         make_docx("v2.docx", &b_lines);
 
-        let diff = compare_documents_in_workspace(
-            dir.path().to_str().unwrap(),
-            "v1.docx",
-            "v2.docx",
-            2,
-        )
-        .await
-        .unwrap();
+        let diff =
+            compare_documents_in_workspace(dir.path().to_str().unwrap(), "v1.docx", "v2.docx", 2)
+                .await
+                .unwrap();
 
-        assert!(diff.contains("+2 lines added, -2 lines removed in 2 change block(s)"), "got: {diff}");
+        assert!(
+            diff.contains("+2 lines added, -2 lines removed in 2 change block(s)"),
+            "got: {diff}"
+        );
         assert!(diff.contains("- Plazo de entrega: 30 dias."), "got: {diff}");
         assert!(diff.contains("+ Plazo de entrega: 15 dias."), "got: {diff}");
         assert!(diff.contains("Clausula 12"), "got: {diff}");

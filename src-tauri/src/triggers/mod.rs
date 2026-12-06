@@ -142,37 +142,57 @@ impl TriggerSpec {
             Self::Cron { .. } => "cron",
             Self::Telegram { .. } => "telegram",
             Self::Slack { .. } => "slack",
-            Self::EmailWebhook { .. } | Self::EmailPollApi { .. } | Self::EmailImap { .. } => "email",
+            Self::EmailWebhook { .. } | Self::EmailPollApi { .. } | Self::EmailImap { .. } => {
+                "email"
+            }
         }
     }
 
     pub fn describe(&self) -> String {
         match self {
-            Self::Webhook { port: 0, .. } => "POST /webhooks/<service id> (no own port)".to_string(),
+            Self::Webhook { port: 0, .. } => {
+                "POST /webhooks/<service id> (no own port)".to_string()
+            }
             Self::Webhook { host, port, .. } => format!("http://{host}:{port}/trigger"),
             Self::Interval { minutes, .. } => format!("every {minutes}m"),
-            Self::Cron { schedule, .. } => format!("cron '{}' ({})", schedule.expr(), schedule.timezone_name()),
+            Self::Cron { schedule, .. } => {
+                format!("cron '{}' ({})", schedule.expr(), schedule.timezone_name())
+            }
             Self::Telegram {
                 allowed_chat_ids, ..
             } => format!("telegram ({} chat(s))", allowed_chat_ids.len()),
-            Self::Slack { allowed_channels, allowed_users, .. } => format!(
+            Self::Slack {
+                allowed_channels,
+                allowed_users,
+                ..
+            } => format!(
                 "slack socket mode ({} channel(s), {} user(s))",
                 allowed_channels.len(),
                 allowed_users.len()
             ),
-            Self::EmailWebhook { host, port, .. } => format!("email webhook http://{host}:{port}/email"),
+            Self::EmailWebhook { host, port, .. } => {
+                format!("email webhook http://{host}:{port}/email")
+            }
             Self::EmailPollApi {
                 url, poll_seconds, ..
             } => format!("email poll {url} (every {poll_seconds}s)"),
             Self::EmailImap {
-                imap, mailbox, poll_seconds, ..
-            } => format!("email imap {}:{} ({mailbox}, every {poll_seconds}s)", imap.host, imap.port),
+                imap,
+                mailbox,
+                poll_seconds,
+                ..
+            } => format!(
+                "email imap {}:{} ({mailbox}, every {poll_seconds}s)",
+                imap.host, imap.port
+            ),
         }
     }
 
     pub fn bind_endpoint(&self) -> Option<(String, u16)> {
         match self {
-            Self::Webhook { host, port, .. } | Self::EmailWebhook { host, port, .. } if *port > 0 => {
+            Self::Webhook { host, port, .. } | Self::EmailWebhook { host, port, .. }
+                if *port > 0 =>
+            {
                 Some((host.clone(), *port))
             }
             _ => None,
@@ -288,7 +308,10 @@ fn validate_email_poll_url(raw: &str) -> Result<String, String> {
                     .is_ok_and(|ip| ip.is_loopback())
         });
         if !loopback {
-            return Err("Remote email poll URLs must use HTTPS; plain HTTP is allowed only on loopback".into());
+            return Err(
+                "Remote email poll URLs must use HTTPS; plain HTTP is allowed only on loopback"
+                    .into(),
+            );
         }
     }
     Ok(expanded)
@@ -370,7 +393,8 @@ pub fn parse_trigger_config(graph: &WorkflowGraph) -> Result<ParsedTriggerConfig
             };
             let port_u64 = cfg_u64(cfg, &["webhookPort"], 14290);
             // 0 = no port of its own: the service is reached only at `/webhooks/<id>` on `serve`.
-            let port = u16::try_from(port_u64).map_err(|_| "Invalid webhookPort (expected 0..=65535)")?;
+            let port =
+                u16::try_from(port_u64).map_err(|_| "Invalid webhookPort (expected 0..=65535)")?;
             let signature_scheme = SignatureScheme::from_config(
                 &cfg_str(cfg, &["webhookSignatureMode"]),
                 &cfg_str(cfg, &["webhookSignatureHeader"]),
@@ -408,7 +432,10 @@ pub fn parse_trigger_config(graph: &WorkflowGraph) -> Result<ParsedTriggerConfig
         "cron" => {
             let raw_expr = cfg_str(cfg, &["cronExpr", "cronExpression"]);
             if raw_expr.is_empty() {
-                return Err("Cron trigger requires a non-empty 'cronExpr' (e.g. '0 * * * *' or '@hourly')".into());
+                return Err(
+                    "Cron trigger requires a non-empty 'cronExpr' (e.g. '0 * * * *' or '@hourly')"
+                        .into(),
+                );
             }
             let schedule = cron::CronSchedule::parse(&raw_expr)?
                 .with_timezone(&cfg_str(cfg, &["cronTimezone", "timezone"]))?;
@@ -422,9 +449,12 @@ pub fn parse_trigger_config(graph: &WorkflowGraph) -> Result<ParsedTriggerConfig
             let raw_token = cfg_str(cfg, &["botToken"]);
             let bot_token = expand_env_vars(&raw_token).trim().to_string();
             if bot_token.is_empty() {
-                return Err("Telegram trigger requires 'botToken' (supports ${TELEGRAM_BOT_TOKEN})".into());
+                return Err(
+                    "Telegram trigger requires 'botToken' (supports ${TELEGRAM_BOT_TOKEN})".into(),
+                );
             }
-            let allowed_chat_ids = parse_csv_list(&cfg_str(cfg, &["allowedChatId", "allowedChatIds"]));
+            let allowed_chat_ids =
+                parse_csv_list(&cfg_str(cfg, &["allowedChatId", "allowedChatIds"]));
             if allowed_chat_ids.is_empty() {
                 return Err("Telegram trigger requires at least one 'allowedChatId' (fail-closed security policy)".into());
             }
@@ -434,26 +464,41 @@ pub fn parse_trigger_config(graph: &WorkflowGraph) -> Result<ParsedTriggerConfig
             }
         }
         "slack" => {
-            let app_token = expand_env_vars(&cfg_str(cfg, &["slackAppToken"])).trim().to_string();
+            let app_token = expand_env_vars(&cfg_str(cfg, &["slackAppToken"]))
+                .trim()
+                .to_string();
             if !app_token.starts_with("xapp-") {
                 return Err("Slack trigger requires 'slackAppToken' (an app-level token starting with xapp-, supports ${SLACK_APP_TOKEN})".into());
             }
-            let bot_token = Some(expand_env_vars(&cfg_str(cfg, &["slackBotToken"])).trim().to_string()).filter(|t| !t.is_empty());
+            let bot_token = Some(
+                expand_env_vars(&cfg_str(cfg, &["slackBotToken"]))
+                    .trim()
+                    .to_string(),
+            )
+            .filter(|t| !t.is_empty());
             let allowed_channels = parse_csv_list(&cfg_str(cfg, &["slackAllowedChannels"]));
             let allowed_users = parse_csv_list(&cfg_str(cfg, &["slackAllowedUsers"]));
             if allowed_channels.is_empty() && allowed_users.is_empty() {
                 return Err("Slack trigger requires 'slackAllowedChannels' or 'slackAllowedUsers' (fail-closed security policy)".into());
             }
-            TriggerSpec::Slack { app_token, bot_token, allowed_channels, allowed_users }
+            TriggerSpec::Slack {
+                app_token,
+                bot_token,
+                allowed_channels,
+                allowed_users,
+            }
         }
         "email" => {
             let mode = cfg_str(cfg, &["emailMode"]).to_ascii_lowercase();
-            let allowed_senders: Vec<String> = parse_csv_list(&cfg_str(cfg, &["emailAllowedSenders"]))
-                .into_iter()
-                .map(|s| s.to_ascii_lowercase())
-                .collect();
+            let allowed_senders: Vec<String> =
+                parse_csv_list(&cfg_str(cfg, &["emailAllowedSenders"]))
+                    .into_iter()
+                    .map(|s| s.to_ascii_lowercase())
+                    .collect();
             if mode == "imap" {
-                let host = expand_env_vars(&cfg_str(cfg, &["imapHost"])).trim().to_string();
+                let host = expand_env_vars(&cfg_str(cfg, &["imapHost"]))
+                    .trim()
+                    .to_string();
                 if host.is_empty() {
                     return Err("IMAP email trigger requires 'imapHost'".into());
                 }
@@ -466,18 +511,30 @@ pub fn parse_trigger_config(graph: &WorkflowGraph) -> Result<ParsedTriggerConfig
                 if !tls && !crate::email::is_loopback_host(&host) {
                     return Err("Remote IMAP email trigger must use TLS".into());
                 }
-                let username = expand_env_vars(&cfg_str(cfg, &["imapUser"])).trim().to_string();
+                let username = expand_env_vars(&cfg_str(cfg, &["imapUser"]))
+                    .trim()
+                    .to_string();
                 let password = expand_env_vars(&cfg_str(cfg, &["imapPassword"]));
-                if username.is_empty() || (password.is_empty() && cfg_str(cfg, &["connection"]).is_empty()) {
+                if username.is_empty()
+                    || (password.is_empty() && cfg_str(cfg, &["connection"]).is_empty())
+                {
                     return Err("IMAP email trigger requires 'imapUser' and 'imapPassword' (or an OAuth 'connection')".into());
                 }
                 let mailbox = {
                     let m = cfg_str(cfg, &["imapMailbox"]);
-                    if m.is_empty() { "INBOX".to_string() } else { m }
+                    if m.is_empty() {
+                        "INBOX".to_string()
+                    } else {
+                        m
+                    }
                 };
                 let search_query = {
                     let q = cfg_str(cfg, &["imapSearch"]);
-                    if q.is_empty() { "UNSEEN".to_string() } else { q }
+                    if q.is_empty() {
+                        "UNSEEN".to_string()
+                    } else {
+                        q
+                    }
                 };
                 let poll_seconds = cfg_u64(cfg, &["emailPollSeconds"], 60).clamp(15, 86_400);
                 let mark_seen = cfg_bool(cfg, &["imapMarkSeen"], false);
@@ -504,7 +561,9 @@ pub fn parse_trigger_config(graph: &WorkflowGraph) -> Result<ParsedTriggerConfig
                 } else {
                     let expanded = expand_env_vars(&raw_tok).trim().to_string();
                     if expanded.is_empty() {
-                        return Err("Email poll auth token env variable resolved to empty string".into());
+                        return Err(
+                            "Email poll auth token env variable resolved to empty string".into(),
+                        );
                     }
                     Some(expanded)
                 };
@@ -551,7 +610,11 @@ pub fn parse_trigger_config(graph: &WorkflowGraph) -> Result<ParsedTriggerConfig
         _ => ConcurrencyPolicy::Queue,
     };
     let (concurrency, max_concurrent) = trigger_concurrency(graph, default_concurrency)?;
-    Ok(ParsedTriggerConfig { spec, concurrency, max_concurrent })
+    Ok(ParsedTriggerConfig {
+        spec,
+        concurrency,
+        max_concurrent,
+    })
 }
 
 /// Attempts per event before it goes to the dead-letter queue: the trigger node's `maxAttempts`,
@@ -563,11 +626,16 @@ fn trigger_max_attempts(graph: &WorkflowGraph) -> u32 {
         .find(|node| node.data.kind == "trigger")
         .map(|node| cfg_u64(&node.data.config, &["maxAttempts"], 0))
         .filter(|n| *n > 0);
-    let from_env = std::env::var("LOORS_TRIGGER_MAX_ATTEMPTS").ok().and_then(|v| v.trim().parse::<u64>().ok());
+    let from_env = std::env::var("LOORS_TRIGGER_MAX_ATTEMPTS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok());
     from_node.or(from_env).unwrap_or(1).clamp(1, 10) as u32
 }
 
-fn trigger_concurrency(graph: &WorkflowGraph, default_concurrency: ConcurrencyPolicy) -> Result<(ConcurrencyPolicy, usize), String> {
+fn trigger_concurrency(
+    graph: &WorkflowGraph,
+    default_concurrency: ConcurrencyPolicy,
+) -> Result<(ConcurrencyPolicy, usize), String> {
     let Some(node) = graph.nodes.iter().find(|node| node.data.kind == "trigger") else {
         return Ok((default_concurrency, 1));
     };
@@ -772,13 +840,22 @@ fn dispatch_keyed(
         return Err("Trigger service is stopping".into());
     }
     let stored = serde_json::to_string(&graph).ok().and_then(|json| {
-        crate::runstore::trigger_enqueue(&runtime.id, &runtime.trigger_type, idempotency_key, &json, runtime.max_attempts)
+        crate::runstore::trigger_enqueue(
+            &runtime.id,
+            &runtime.trigger_type,
+            idempotency_key,
+            &json,
+            runtime.max_attempts,
+        )
     });
     let event_id = match stored {
         Some(Ok(event)) if event.duplicate => return Ok(DispatchResult::Duplicate(event.id)),
         Some(Ok(event)) => Some(event.id),
         Some(Err(err)) => {
-            eprintln!("[trigger:{}] event not stored, running it without a durable copy: {err}", runtime.id);
+            eprintln!(
+                "[trigger:{}] event not stored, running it without a durable copy: {err}",
+                runtime.id
+            );
             None
         }
         None => None,
@@ -786,7 +863,10 @@ fn dispatch_keyed(
     match dispatch_event(runtime, graph, backend, engine, emit, event_id.as_deref()) {
         Ok(DispatchResult::Skipped) => {
             if let Some(id) = &event_id {
-                crate::runstore::trigger_skipped(id, "The service was busy and its policy drops events while it runs.");
+                crate::runstore::trigger_skipped(
+                    id,
+                    "The service was busy and its policy drops events while it runs.",
+                );
             }
             Ok(DispatchResult::Skipped)
         }
@@ -818,19 +898,34 @@ async fn run_event_dispatcher(
         if runtime.stop_flag.load(Ordering::SeqCst) {
             break;
         }
-        let due = crate::runstore::with_current(|store| store.claim_due_trigger_events(&runtime.id, 8))
-            .and_then(Result::ok)
-            .unwrap_or_default();
+        let due =
+            crate::runstore::with_current(|store| store.claim_due_trigger_events(&runtime.id, 8))
+                .and_then(Result::ok)
+                .unwrap_or_default();
         for event in due {
             let graph: WorkflowGraph = match serde_json::from_str(&event.graph_json) {
                 Ok(graph) => graph,
                 Err(err) => {
-                    crate::runstore::with_current(|store| store.trigger_event_dead(&event.id, &format!("The stored event cannot be read: {err}")));
+                    crate::runstore::with_current(|store| {
+                        store.trigger_event_dead(
+                            &event.id,
+                            &format!("The stored event cannot be read: {err}"),
+                        )
+                    });
                     continue;
                 }
             };
-            match dispatch_event(&runtime, graph, backend.clone(), &engine, &emit, Some(&event.id)) {
-                Ok(DispatchResult::Skipped) => crate::runstore::trigger_requeue(&event.id, 2_000, "The service is busy."),
+            match dispatch_event(
+                &runtime,
+                graph,
+                backend.clone(),
+                &engine,
+                &emit,
+                Some(&event.id),
+            ) {
+                Ok(DispatchResult::Skipped) => {
+                    crate::runstore::trigger_requeue(&event.id, 2_000, "The service is busy.")
+                }
                 Ok(_) => {}
                 Err(err) => crate::runstore::trigger_requeue(&event.id, 5_000, &err),
             }
@@ -854,7 +949,8 @@ fn dispatch_event(
             if runtime.active_runs.load(Ordering::SeqCst) > 0 {
                 return Ok(DispatchResult::Skipped);
             }
-            let (run_id, _done_rx) = start_run_tracked(runtime, graph, backend, engine, emit, event_id)?;
+            let (run_id, _done_rx) =
+                start_run_tracked(runtime, graph, backend, engine, emit, event_id)?;
             Ok(DispatchResult::Started(run_id))
         }
         ConcurrencyPolicy::Queue => {
@@ -870,13 +966,15 @@ fn dispatch_event(
         }
         ConcurrencyPolicy::Parallel => {
             let Some(sem) = runtime.parallel_sem.clone() else {
-                let (run_id, _done_rx) = start_run_tracked(runtime, graph, backend, engine, emit, event_id)?;
+                let (run_id, _done_rx) =
+                    start_run_tracked(runtime, graph, backend, engine, emit, event_id)?;
                 return Ok(DispatchResult::Started(run_id));
             };
             let Ok(permit) = sem.try_acquire_owned() else {
                 return Ok(DispatchResult::Skipped);
             };
-            let (run_id, done_rx) = start_run_tracked(runtime, graph, backend, engine, emit, event_id)?;
+            let (run_id, done_rx) =
+                start_run_tracked(runtime, graph, backend, engine, emit, event_id)?;
             spawn_async(async move {
                 let _permit = permit;
                 let _ = done_rx.await;
@@ -896,13 +994,24 @@ const SIGNATURE_MAX_SKEW_SECS: u64 = 300;
 /// captured request from being replayed later.
 fn verify_signature(secret: &str, req: &TriggerHttpRequest) -> bool {
     use hmac::{Hmac, Mac};
-    let Some(signature) = req.signature.as_deref() else { return false };
-    let Ok(expected) = hex::decode(signature.trim().strip_prefix("sha256=").unwrap_or(signature.trim())) else {
+    let Some(signature) = req.signature.as_deref() else {
         return false;
     };
-    let Ok(mut mac) = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()) else { return false };
+    let Ok(expected) = hex::decode(
+        signature
+            .trim()
+            .strip_prefix("sha256=")
+            .unwrap_or(signature.trim()),
+    ) else {
+        return false;
+    };
+    let Ok(mut mac) = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()) else {
+        return false;
+    };
     if let Some(raw_timestamp) = req.timestamp.as_deref() {
-        let Ok(timestamp) = raw_timestamp.trim().parse::<u64>() else { return false };
+        let Ok(timestamp) = raw_timestamp.trim().parse::<u64>() else {
+            return false;
+        };
         if now_epoch_secs().abs_diff(timestamp) > SIGNATURE_MAX_SKEW_SECS {
             return false;
         }
@@ -950,15 +1059,22 @@ impl SignatureScheme {
     fn verify(&self, secret: &str, req: &TriggerHttpRequest) -> bool {
         use hmac::{Hmac, Mac};
         let header = |name: &str| req.headers.get(name).map(|v| v.trim().to_string());
-        let fresh = |ts: &str| ts.parse::<u64>().is_ok_and(|t| now_epoch_secs().abs_diff(t) <= SIGNATURE_MAX_SKEW_SECS);
+        let fresh = |ts: &str| {
+            ts.parse::<u64>()
+                .is_ok_and(|t| now_epoch_secs().abs_diff(t) <= SIGNATURE_MAX_SKEW_SECS)
+        };
         let check = |signed: Vec<u8>, candidates: Vec<String>| -> bool {
-            let Ok(mut mac) = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()) else { return false };
+            let Ok(mut mac) = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()) else {
+                return false;
+            };
             mac.update(&signed);
             let expected = mac.finalize().into_bytes();
             // Every candidate is compared, so timing does not reveal which one was close.
             candidates.iter().fold(false, |ok, candidate| {
                 let matches = hex::decode(candidate).is_ok_and(|bytes| {
-                    let Ok(mut m) = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()) else { return false };
+                    let Ok(mut m) = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()) else {
+                        return false;
+                    };
                     m.update(&signed);
                     m.verify_slice(&bytes).is_ok() && bytes.len() == expected.len()
                 });
@@ -971,7 +1087,9 @@ impl SignatureScheme {
                 .and_then(|v| v.strip_prefix("sha256=").map(str::to_string))
                 .is_some_and(|sig| check(req.body.clone(), vec![sig])),
             Self::Stripe => {
-                let Some(value) = header("stripe-signature") else { return false };
+                let Some(value) = header("stripe-signature") else {
+                    return false;
+                };
                 let mut timestamp = None;
                 let mut signatures = Vec::new();
                 for part in value.split(',') {
@@ -981,16 +1099,23 @@ impl SignatureScheme {
                         _ => {}
                     }
                 }
-                let Some(timestamp) = timestamp.filter(|t| fresh(t)) else { return false };
+                let Some(timestamp) = timestamp.filter(|t| fresh(t)) else {
+                    return false;
+                };
                 let mut signed = format!("{timestamp}.").into_bytes();
                 signed.extend_from_slice(&req.body);
                 check(signed, signatures)
             }
             Self::Slack => {
-                let (Some(sig), Some(timestamp)) = (header("x-slack-signature"), header("x-slack-request-timestamp")) else {
+                let (Some(sig), Some(timestamp)) = (
+                    header("x-slack-signature"),
+                    header("x-slack-request-timestamp"),
+                ) else {
                     return false;
                 };
-                let Some(sig) = sig.strip_prefix("v0=") else { return false };
+                let Some(sig) = sig.strip_prefix("v0=") else {
+                    return false;
+                };
                 if !fresh(&timestamp) {
                     return false;
                 }
@@ -998,7 +1123,10 @@ impl SignatureScheme {
                 signed.extend_from_slice(&req.body);
                 check(signed, vec![sig.to_string()])
             }
-            Self::Generic { header: name, prefix } => header(name)
+            Self::Generic {
+                header: name,
+                prefix,
+            } => header(name)
                 .and_then(|v| v.strip_prefix(prefix.as_str()).map(str::to_string))
                 .is_some_and(|sig| check(req.body.clone(), vec![sig])),
         }
@@ -1013,7 +1141,8 @@ fn verify_bearer_hmac(expected_token: &str, authorization_header: Option<&str>) 
     }) else {
         return false;
     };
-    let Ok(mut expected_mac) = Hmac::<sha2::Sha256>::new_from_slice(expected_token.as_bytes()) else {
+    let Ok(mut expected_mac) = Hmac::<sha2::Sha256>::new_from_slice(expected_token.as_bytes())
+    else {
         return false;
     };
     expected_mac.update(b"loors-trigger-auth-v1");
@@ -1059,7 +1188,11 @@ type EndpointFuture = std::pin::Pin<Box<dyn std::future::Future<Output = (u16, V
 type Endpoint = Arc<dyn Fn(TriggerHttpRequest) -> EndpointFuture + Send + Sync>;
 
 /// Accepts connections for a service on its own port and serves them through the gateway.
-async fn run_endpoint_listener(listener: TcpListener, runtime: Arc<ServiceRuntime>, endpoint: Endpoint) {
+async fn run_endpoint_listener(
+    listener: TcpListener,
+    runtime: Arc<ServiceRuntime>,
+    endpoint: Endpoint,
+) {
     let limit = Arc::new(Semaphore::new(32));
     while !runtime.stop_flag.load(Ordering::SeqCst) {
         let accepted = tokio::select! {
@@ -1067,18 +1200,25 @@ async fn run_endpoint_listener(listener: TcpListener, runtime: Arc<ServiceRuntim
             _ = runtime.stop_notify.notified() => break,
         };
         let Ok((socket, _)) = accepted else { continue };
-        let Ok(permit) = limit.clone().try_acquire_owned() else { continue };
+        let Ok(permit) = limit.clone().try_acquire_owned() else {
+            continue;
+        };
         let endpoint = endpoint.clone();
         spawn_async(async move {
             let _permit = permit;
-            let _ = crate::gateway::serve_connection_limited(socket, MAX_WEBHOOK_BODY_BYTES, move |req, _| {
-                let endpoint = endpoint.clone();
-                async move {
-                    let path = req.path.clone();
-                    let (status, body) = endpoint(TriggerHttpRequest::from_parsed(&req, &path)).await;
-                    crate::gateway::Reply::json(status, &body)
-                }
-            })
+            let _ = crate::gateway::serve_connection_limited(
+                socket,
+                MAX_WEBHOOK_BODY_BYTES,
+                move |req, _| {
+                    let endpoint = endpoint.clone();
+                    async move {
+                        let path = req.path.clone();
+                        let (status, body) =
+                            endpoint(TriggerHttpRequest::from_parsed(&req, &path)).await;
+                        crate::gateway::Reply::json(status, &body)
+                    }
+                },
+            )
             .await;
         });
     }
@@ -1187,11 +1327,7 @@ fn resolve_trigger_workspace(graph: &WorkflowGraph) -> PathBuf {
     PathBuf::from(raw.trim())
 }
 
-fn save_json_email_attachments(
-    val: &Value,
-    message_id: &str,
-    workspace: &Path,
-) -> Vec<String> {
+fn save_json_email_attachments(val: &Value, message_id: &str, workspace: &Path) -> Vec<String> {
     use base64::engine::general_purpose::STANDARD as BASE64;
     use base64::Engine;
     let Some(arr) = val.get("attachments").and_then(Value::as_array) else {
@@ -1220,7 +1356,9 @@ fn save_json_email_attachments(
         }
         let compact: Vec<u8> = b64.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
         if let Ok(bytes) = BASE64.decode(&compact) {
-            if let Ok(rel) = crate::email::save_attachment_bytes(&attach_dir, workspace, filename, &bytes) {
+            if let Ok(rel) =
+                crate::email::save_attachment_bytes(&attach_dir, workspace, filename, &bytes)
+            {
                 saved.push(rel);
             }
         }
@@ -1242,19 +1380,27 @@ fn parse_email_json(val: &Value) -> Option<ParsedEmail> {
                 })
                 .or_else(|| v.get("address").and_then(Value::as_str).map(str::to_string))
         })
-        .or_else(|| obj.get("sender").and_then(Value::as_str).map(str::to_string))
+        .or_else(|| {
+            obj.get("sender")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .unwrap_or_default();
     let to = obj
         .get("to")
         .and_then(|v| {
-            v.as_str()
-                .map(str::to_string)
-                .or_else(|| v.as_array().map(|a| {
+            v.as_str().map(str::to_string).or_else(|| {
+                v.as_array().map(|a| {
                     a.iter()
-                        .filter_map(|x| x.as_str().or_else(|| x.pointer("/emailAddress/address").and_then(Value::as_str)))
+                        .filter_map(|x| {
+                            x.as_str().or_else(|| {
+                                x.pointer("/emailAddress/address").and_then(Value::as_str)
+                            })
+                        })
                         .collect::<Vec<_>>()
                         .join(", ")
-                }))
+                })
+            })
         })
         .unwrap_or_default();
     let subject = obj
@@ -1277,8 +1423,16 @@ fn parse_email_json(val: &Value) -> Option<ParsedEmail> {
             })
         })
         .or_else(|| obj.get("html").and_then(Value::as_str).map(str::to_string))
-        .or_else(|| obj.get("bodyPreview").and_then(Value::as_str).map(str::to_string))
-        .or_else(|| obj.get("snippet").and_then(Value::as_str).map(str::to_string))
+        .or_else(|| {
+            obj.get("bodyPreview")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            obj.get("snippet")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .unwrap_or_default();
 
     if from.trim().is_empty() && subject == "(no subject)" && body.trim().is_empty() {
@@ -1304,7 +1458,6 @@ fn parse_email_json(val: &Value) -> Option<ParsedEmail> {
             format!("sha256:{}", hex::encode(hasher.finalize()))
         });
 
-
     Some(ParsedEmail {
         message_id,
         from: from.trim().to_string(),
@@ -1316,7 +1469,8 @@ fn parse_email_json(val: &Value) -> Option<ParsedEmail> {
 }
 
 fn inject_email(graph: &mut WorkflowGraph, email: &ParsedEmail) {
-    let attach_json = serde_json::to_string(&email.attachments).unwrap_or_else(|_| "[]".to_string());
+    let attach_json =
+        serde_json::to_string(&email.attachments).unwrap_or_else(|_| "[]".to_string());
     let formatted = if email.attachments.is_empty() {
         format!(
             "From: {}\nTo: {}\nSubject: {}\nMessage-ID: {}\n\n{}",
@@ -1335,9 +1489,10 @@ fn inject_email(graph: &mut WorkflowGraph, email: &ParsedEmail) {
     };
     inject_payload(graph, "Email", &formatted);
     if let Some(trig) = graph.nodes.iter_mut().find(|n| n.data.kind == "trigger") {
-        trig.data
-            .config
-            .insert("lastEmailFrom".to_string(), Value::String(email.from.clone()));
+        trig.data.config.insert(
+            "lastEmailFrom".to_string(),
+            Value::String(email.from.clone()),
+        );
         trig.data.config.insert(
             "lastEmailSubject".to_string(),
             Value::String(email.subject.clone()),
@@ -1425,7 +1580,11 @@ impl TriggerManager {
 
     /// Hands an HTTP request to a webhook-style service (`POST /webhooks/<id>` on `serve`).
     /// `None` when no running service has an HTTP endpoint under that id.
-    pub async fn handle_http(&self, service_id: &str, req: &crate::gateway::ParsedRequest) -> Option<crate::gateway::Reply> {
+    pub async fn handle_http(
+        &self,
+        service_id: &str,
+        req: &crate::gateway::ParsedRequest,
+    ) -> Option<crate::gateway::Reply> {
         let endpoint = {
             let guard = self.services.lock().ok()?;
             let runtime = guard.get(service_id)?;
@@ -1433,13 +1592,21 @@ impl TriggerManager {
             slot.clone()?
         };
         // Both services accept their classic path; the router always uses the first.
-        let path = if self.trigger_type_of(service_id).as_deref() == Some("email_webhook") { "/email" } else { "/trigger" };
+        let path = if self.trigger_type_of(service_id).as_deref() == Some("email_webhook") {
+            "/email"
+        } else {
+            "/trigger"
+        };
         let (status, body) = endpoint(TriggerHttpRequest::from_parsed(req, path)).await;
         Some(crate::gateway::Reply::json(status, &body))
     }
 
     fn trigger_type_of(&self, service_id: &str) -> Option<String> {
-        self.services.lock().ok()?.get(service_id).map(|s| s.trigger_type.clone())
+        self.services
+            .lock()
+            .ok()?
+            .get(service_id)
+            .map(|s| s.trigger_type.clone())
     }
 
     pub fn stop_service(&self, service_id: &str) -> bool {
@@ -1578,7 +1745,9 @@ impl TriggerManager {
         // Pre-bind TCP listener before registering service so bind errors fail fast cleanly.
         let listener_opt = match &spec {
             TriggerSpec::Webhook { host, port, .. }
-            | TriggerSpec::EmailWebhook { host, port, .. } if *port > 0 => {
+            | TriggerSpec::EmailWebhook { host, port, .. }
+                if *port > 0 =>
+            {
                 let addr = format!("{host}:{port}");
                 let listener = TcpListener::bind(&addr)
                     .await
@@ -1598,7 +1767,14 @@ impl TriggerManager {
                     if rt_q.stop_flag.load(Ordering::SeqCst) {
                         break;
                     }
-                    match start_run_tracked(&rt_q, next_graph, be_q.clone(), &eng_q, &emit_q, next_event.as_deref()) {
+                    match start_run_tracked(
+                        &rt_q,
+                        next_graph,
+                        be_q.clone(),
+                        &eng_q,
+                        &emit_q,
+                        next_event.as_deref(),
+                    ) {
                         Ok((_, done_rx)) => {
                             tokio::select! {
                                 _ = done_rx => {}
@@ -1619,19 +1795,39 @@ impl TriggerManager {
             guard.insert(service_id.clone(), runtime.clone());
         }
         if crate::runstore::enabled() {
-            spawn_async(run_event_dispatcher(runtime.clone(), backend.clone(), engine.clone(), emit.clone()));
+            spawn_async(run_event_dispatcher(
+                runtime.clone(),
+                backend.clone(),
+                engine.clone(),
+                emit.clone(),
+            ));
         }
 
         let snap = runtime.snapshot();
 
         if run_immediately {
-            let _ = dispatch_service_event(&runtime, graph.clone(), backend.clone(), &engine, &emit);
+            let _ =
+                dispatch_service_event(&runtime, graph.clone(), backend.clone(), &engine, &emit);
         }
 
         match spec {
-            TriggerSpec::Webhook { auth_token, signing_secret, signature_scheme, .. } => {
+            TriggerSpec::Webhook {
+                auth_token,
+                signing_secret,
+                signature_scheme,
+                ..
+            } => {
                 let rt = runtime.clone();
-                let endpoint = webhook_endpoint(auth_token, signing_secret, signature_scheme, rt.clone(), graph, backend, engine, emit);
+                let endpoint = webhook_endpoint(
+                    auth_token,
+                    signing_secret,
+                    signature_scheme,
+                    rt.clone(),
+                    graph,
+                    backend,
+                    engine,
+                    emit,
+                );
                 rt.set_endpoint(endpoint.clone());
                 if let Some(listener) = listener_opt {
                     spawn_async(run_endpoint_listener(listener, rt, endpoint));
@@ -1710,10 +1906,26 @@ impl TriggerManager {
                     }
                 });
             }
-            TriggerSpec::Slack { app_token, bot_token, allowed_channels, allowed_users } => {
+            TriggerSpec::Slack {
+                app_token,
+                bot_token,
+                allowed_channels,
+                allowed_users,
+            } => {
                 let rt = runtime.clone();
                 spawn_async(async move {
-                    run_slack_loop(app_token, bot_token, allowed_channels, allowed_users, rt, graph, backend, engine, emit).await;
+                    run_slack_loop(
+                        app_token,
+                        bot_token,
+                        allowed_channels,
+                        allowed_users,
+                        rt,
+                        graph,
+                        backend,
+                        engine,
+                        emit,
+                    )
+                    .await;
                 });
             }
             TriggerSpec::Telegram {
@@ -1722,8 +1934,16 @@ impl TriggerManager {
             } => {
                 let rt = runtime.clone();
                 spawn_async(async move {
-                    run_telegram_loop(bot_token, allowed_chat_ids, rt, graph, backend, engine, emit)
-                        .await;
+                    run_telegram_loop(
+                        bot_token,
+                        allowed_chat_ids,
+                        rt,
+                        graph,
+                        backend,
+                        engine,
+                        emit,
+                    )
+                    .await;
                 });
             }
             TriggerSpec::EmailWebhook {
@@ -1732,7 +1952,15 @@ impl TriggerManager {
                 ..
             } => {
                 let rt = runtime.clone();
-                let endpoint = email_webhook_endpoint(auth_token, allowed_senders, rt.clone(), graph, backend, engine, emit);
+                let endpoint = email_webhook_endpoint(
+                    auth_token,
+                    allowed_senders,
+                    rt.clone(),
+                    graph,
+                    backend,
+                    engine,
+                    emit,
+                );
                 rt.set_endpoint(endpoint.clone());
                 if let Some(listener) = listener_opt {
                     spawn_async(run_endpoint_listener(listener, rt, endpoint));
@@ -1963,31 +2191,51 @@ fn webhook_endpoint(
     Arc::new(move |req: TriggerHttpRequest| {
         let (auth_token, signing_secret) = (auth_token.clone(), signing_secret.clone());
         let signature_scheme = signature_scheme.clone();
-        let (runtime, graph, backend, engine, emit) =
-            (runtime.clone(), graph.clone(), backend.clone(), engine.clone(), emit.clone());
+        let (runtime, graph, backend, engine, emit) = (
+            runtime.clone(),
+            graph.clone(),
+            backend.clone(),
+            engine.clone(),
+            emit.clone(),
+        );
         Box::pin(async move {
             if req.method != "POST" || req.path != "/trigger" {
                 return (405u16, json!({"ok": false, "error": "Use POST /trigger"}));
             }
-            let bearer_ok = !auth_token.is_empty() && verify_bearer_hmac(&auth_token, req.authorization.as_deref());
-            let signature_ok = signing_secret.as_deref().is_some_and(|secret| signature_scheme.verify(secret, &req));
+            let bearer_ok = !auth_token.is_empty()
+                && verify_bearer_hmac(&auth_token, req.authorization.as_deref());
+            let signature_ok = signing_secret
+                .as_deref()
+                .is_some_and(|secret| signature_scheme.verify(secret, &req));
             if !(bearer_ok || signature_ok) {
                 return (401, json!({"ok": false, "error": "Unauthorized"}));
             }
             let body_text = String::from_utf8_lossy(&req.body).to_string();
             let mut run_graph = graph;
             inject_payload(&mut run_graph, "Webhook Payload", &body_text);
-            match dispatch_keyed(&runtime, run_graph, backend, &engine, &emit, req.idempotency_key.as_deref()) {
-                Ok(DispatchResult::Duplicate(event_id)) => {
-                    (200, json!({"status": "duplicate", "service_id": runtime.id, "event_id": event_id}))
+            match dispatch_keyed(
+                &runtime,
+                run_graph,
+                backend,
+                &engine,
+                &emit,
+                req.idempotency_key.as_deref(),
+            ) {
+                Ok(DispatchResult::Duplicate(event_id)) => (
+                    200,
+                    json!({"status": "duplicate", "service_id": runtime.id, "event_id": event_id}),
+                ),
+                Ok(DispatchResult::Started(run_id)) => (
+                    200,
+                    json!({"status": "triggered", "service_id": runtime.id, "run_id": run_id}),
+                ),
+                Ok(DispatchResult::Queued) => {
+                    (202, json!({"status": "queued", "service_id": runtime.id}))
                 }
-                Ok(DispatchResult::Started(run_id)) => {
-                    (200, json!({"status": "triggered", "service_id": runtime.id, "run_id": run_id}))
-                }
-                Ok(DispatchResult::Queued) => (202, json!({"status": "queued", "service_id": runtime.id})),
-                Ok(DispatchResult::Skipped) => {
-                    (409, json!({"status": "skipped", "service_id": runtime.id, "reason": "service busy"}))
-                }
+                Ok(DispatchResult::Skipped) => (
+                    409,
+                    json!({"status": "skipped", "service_id": runtime.id, "reason": "service busy"}),
+                ),
                 Err(err) => (503, json!({"status": "error", "error": err})),
             }
         }) as EndpointFuture
@@ -2040,7 +2288,8 @@ fn parse_slack_envelope(envelope: &Value) -> Option<SlackMessage> {
         "events_api" => {
             let event = payload.get("event")?;
             let kind = event.get("type").and_then(Value::as_str)?;
-            let direct = kind == "message" && event.get("channel_type").and_then(Value::as_str) == Some("im");
+            let direct = kind == "message"
+                && event.get("channel_type").and_then(Value::as_str) == Some("im");
             if kind != "app_mention" && !direct {
                 return None;
             }
@@ -2049,12 +2298,24 @@ fn parse_slack_envelope(envelope: &Value) -> Option<SlackMessage> {
             }
             let text = strip_slack_mentions(&get(event, "text"));
             let ts = get(event, "ts");
-            let thread_ts = Some(get(event, "thread_ts")).filter(|t| !t.is_empty()).or_else(|| Some(ts.clone()).filter(|t| !t.is_empty()));
-            let event_id = Some(get(payload, "event_id")).filter(|id| !id.is_empty()).unwrap_or_else(|| get(envelope, "envelope_id"));
-            Some(SlackMessage { event_id, channel: get(event, "channel"), user: get(event, "user"), text, thread_ts })
+            let thread_ts = Some(get(event, "thread_ts"))
+                .filter(|t| !t.is_empty())
+                .or_else(|| Some(ts.clone()).filter(|t| !t.is_empty()));
+            let event_id = Some(get(payload, "event_id"))
+                .filter(|id| !id.is_empty())
+                .unwrap_or_else(|| get(envelope, "envelope_id"));
+            Some(SlackMessage {
+                event_id,
+                channel: get(event, "channel"),
+                user: get(event, "user"),
+                text,
+                thread_ts,
+            })
         }
         "slash_commands" => {
-            let text = format!("{} {}", get(payload, "command"), get(payload, "text")).trim().to_string();
+            let text = format!("{} {}", get(payload, "command"), get(payload, "text"))
+                .trim()
+                .to_string();
             Some(SlackMessage {
                 event_id: get(envelope, "envelope_id"),
                 channel: get(payload, "channel_id"),
@@ -2069,40 +2330,79 @@ fn parse_slack_envelope(envelope: &Value) -> Option<SlackMessage> {
 
 /// Fail-closed: whatever lists are configured must all match.
 fn slack_sender_allowed(msg: &SlackMessage, channels: &[String], users: &[String]) -> bool {
-    let listed = |list: &[String], value: &str| list.is_empty() || list.iter().any(|item| item == value);
-    (!channels.is_empty() || !users.is_empty()) && listed(channels, &msg.channel) && listed(users, &msg.user)
+    let listed =
+        |list: &[String], value: &str| list.is_empty() || list.iter().any(|item| item == value);
+    (!channels.is_empty() || !users.is_empty())
+        && listed(channels, &msg.channel)
+        && listed(users, &msg.user)
 }
 
-fn slack_run_graph(graph: &WorkflowGraph, msg: &SlackMessage, bot_token: Option<&str>) -> WorkflowGraph {
+fn slack_run_graph(
+    graph: &WorkflowGraph,
+    msg: &SlackMessage,
+    bot_token: Option<&str>,
+) -> WorkflowGraph {
     let mut run_graph = graph.clone();
-    if let Some(trig) = run_graph.nodes.iter_mut().find(|n| n.data.kind == "trigger") {
-        let existing = trig.data.config.get("payloadTemplate").and_then(Value::as_str).unwrap_or("").to_string();
-        trig.data.config.insert("payloadTemplate".into(), Value::String(merge_trigger_template(&existing, "Slack", &msg.text)));
-        trig.data.config.insert("lastChatId".into(), Value::String(msg.channel.clone()));
+    if let Some(trig) = run_graph
+        .nodes
+        .iter_mut()
+        .find(|n| n.data.kind == "trigger")
+    {
+        let existing = trig
+            .data
+            .config
+            .get("payloadTemplate")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        trig.data.config.insert(
+            "payloadTemplate".into(),
+            Value::String(merge_trigger_template(&existing, "Slack", &msg.text)),
+        );
+        trig.data
+            .config
+            .insert("lastChatId".into(), Value::String(msg.channel.clone()));
     }
-    for node in run_graph.nodes.iter_mut().filter(|n| n.data.kind == "notify") {
+    for node in run_graph
+        .nodes
+        .iter_mut()
+        .filter(|n| n.data.kind == "notify")
+    {
         let is_slack = node.data.config.get("channel").and_then(Value::as_str) == Some("slack");
         if !is_slack {
             continue;
         }
         let missing = |node: &crate::engine::types::GraphNode, key: &str| {
-            node.data.config.get(key).and_then(Value::as_str).is_none_or(|s| s.trim().is_empty())
+            node.data
+                .config
+                .get(key)
+                .and_then(Value::as_str)
+                .is_none_or(|s| s.trim().is_empty())
         };
         if missing(node, "chatId") {
-            node.data.config.insert("chatId".into(), Value::String(msg.channel.clone()));
+            node.data
+                .config
+                .insert("chatId".into(), Value::String(msg.channel.clone()));
         }
         if let (true, Some(token)) = (missing(node, "botToken"), bot_token) {
-            node.data.config.insert("botToken".into(), Value::String(token.to_string()));
+            node.data
+                .config
+                .insert("botToken".into(), Value::String(token.to_string()));
         }
         if let (true, Some(ts)) = (missing(node, "threadTs"), msg.thread_ts.as_ref()) {
-            node.data.config.insert("threadTs".into(), Value::String(ts.clone()));
+            node.data
+                .config
+                .insert("threadTs".into(), Value::String(ts.clone()));
         }
     }
     run_graph
 }
 
 /// Asks Slack for a one-use WebSocket URL.
-async fn slack_open_connection(client: &reqwest::Client, app_token: &str) -> Result<String, String> {
+async fn slack_open_connection(
+    client: &reqwest::Client,
+    app_token: &str,
+) -> Result<String, String> {
     let response: Value = client
         .post(format!("{}/apps.connections.open", slack_api_base()))
         .bearer_auth(app_token)
@@ -2113,10 +2413,17 @@ async fn slack_open_connection(client: &reqwest::Client, app_token: &str) -> Res
         .await
         .map_err(|e| format!("Slack answered with something unexpected: {e}"))?;
     if response.get("ok").and_then(Value::as_bool) != Some(true) {
-        let reason = response.get("error").and_then(Value::as_str).unwrap_or("unknown error");
+        let reason = response
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown error");
         return Err(format!("Slack refused the connection: {reason}"));
     }
-    response.get("url").and_then(Value::as_str).map(str::to_string).ok_or_else(|| "Slack gave no WebSocket URL".to_string())
+    response
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| "Slack gave no WebSocket URL".to_string())
 }
 
 enum SlackSession {
@@ -2139,7 +2446,9 @@ async fn run_slack_session(
 ) -> Result<SlackSession, String> {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
-    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.map_err(|e| format!("Slack WebSocket failed: {e}"))?;
+    let (mut socket, _) = tokio_tungstenite::connect_async(url)
+        .await
+        .map_err(|e| format!("Slack WebSocket failed: {e}"))?;
     loop {
         let frame = tokio::select! {
             frame = socket.next() => frame,
@@ -2148,25 +2457,41 @@ async fn run_slack_session(
                 return Ok(SlackSession::Stopped);
             }
         };
-        let Some(frame) = frame else { return Ok(SlackSession::Reconnect) };
+        let Some(frame) = frame else {
+            return Ok(SlackSession::Reconnect);
+        };
         let text = match frame.map_err(|e| format!("Slack WebSocket error: {e}"))? {
             Message::Text(text) => text,
             Message::Close(_) => return Ok(SlackSession::Reconnect),
             _ => continue,
         };
-        let Ok(envelope) = serde_json::from_str::<Value>(&text) else { continue };
+        let Ok(envelope) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
         match envelope.get("type").and_then(Value::as_str) {
             Some("disconnect") => return Ok(SlackSession::Reconnect),
             Some("hello") | None => continue,
             Some(_) => {}
         }
-        let envelope_id = envelope.get("envelope_id").and_then(Value::as_str).map(str::to_string);
+        let envelope_id = envelope
+            .get("envelope_id")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         let mut acknowledge = true;
         if let Some(msg) = parse_slack_envelope(&envelope) {
             if slack_sender_allowed(&msg, allowed_channels, allowed_users) && !msg.text.is_empty() {
                 let run_graph = slack_run_graph(graph, &msg, bot_token);
                 // The event id deduplicates Slack's retries of a message it thinks we missed.
-                if dispatch_keyed(runtime, run_graph, backend.clone(), engine, emit, Some(&msg.event_id)).is_err() {
+                if dispatch_keyed(
+                    runtime,
+                    run_graph,
+                    backend.clone(),
+                    engine,
+                    emit,
+                    Some(&msg.event_id),
+                )
+                .is_err()
+                {
                     acknowledge = false;
                 }
             }
@@ -2192,13 +2517,27 @@ async fn run_slack_loop(
     engine: EngineManager,
     emit: TriggerEventSink,
 ) {
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(20)).build().unwrap_or_default();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap_or_default();
     let mut delay = Duration::from_secs(1);
     while !runtime.stop_flag.load(Ordering::SeqCst) {
         let session = async {
             let url = slack_open_connection(&client, &app_token).await?;
             delay = Duration::from_secs(1);
-            run_slack_session(&url, bot_token.as_deref(), &allowed_channels, &allowed_users, &runtime, &graph, &backend, &engine, &emit).await
+            run_slack_session(
+                &url,
+                bot_token.as_deref(),
+                &allowed_channels,
+                &allowed_users,
+                &runtime,
+                &graph,
+                &backend,
+                &engine,
+                &emit,
+            )
+            .await
         };
         let outcome = tokio::select! {
             outcome = session => outcome,
@@ -2208,7 +2547,11 @@ async fn run_slack_loop(
             Ok(SlackSession::Stopped) => break,
             Ok(SlackSession::Reconnect) => continue,
             Err(err) => {
-                eprintln!("[loors-slack:{}] {err}; retrying in {}s", runtime.id, delay.as_secs());
+                eprintln!(
+                    "[loors-slack:{}] {err}; retrying in {}s",
+                    runtime.id,
+                    delay.as_secs()
+                );
                 tokio::select! {
                     _ = tokio::time::sleep(delay) => {}
                     _ = runtime.stop_notify.notified() => break,
@@ -2318,7 +2661,11 @@ async fn run_telegram_loop(
             }
 
             let mut run_graph = graph.clone();
-            if let Some(trig) = run_graph.nodes.iter_mut().find(|n| n.data.kind == "trigger") {
+            if let Some(trig) = run_graph
+                .nodes
+                .iter_mut()
+                .find(|n| n.data.kind == "trigger")
+            {
                 let existing = trig
                     .data
                     .config
@@ -2392,8 +2739,13 @@ fn email_webhook_endpoint(
     let checkpoint = Arc::new(Mutex::new(load_checkpoint(&runtime.id)));
     Arc::new(move |req: TriggerHttpRequest| {
         let (auth_token, allowed_senders) = (auth_token.clone(), allowed_senders.clone());
-        let (runtime, graph, backend, engine, emit) =
-            (runtime.clone(), graph.clone(), backend.clone(), engine.clone(), emit.clone());
+        let (runtime, graph, backend, engine, emit) = (
+            runtime.clone(),
+            graph.clone(),
+            backend.clone(),
+            engine.clone(),
+            emit.clone(),
+        );
         let checkpoint = checkpoint.clone();
         Box::pin(async move {
             if req.method != "POST" || !matches!(req.path.as_str(), "/email" | "/trigger") {
@@ -2403,21 +2755,36 @@ fn email_webhook_endpoint(
                 return (401, json!({"ok": false, "error": "Unauthorized"}));
             }
             let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({"ok": false, "error": "Expected JSON email payload"}));
+                return (
+                    400,
+                    json!({"ok": false, "error": "Expected JSON email payload"}),
+                );
             };
             let ws = resolve_trigger_workspace(&graph);
             let Some(mut email) = parse_email_json(&val) else {
-                return (400, json!({"ok": false, "error": "Missing email fields (from/subject/body)"}));
+                return (
+                    400,
+                    json!({"ok": false, "error": "Missing email fields (from/subject/body)"}),
+                );
             };
             if !sender_allowed(&email.from, &allowed_senders) {
-                return (403, json!({"ok": false, "error": "Sender not in allowed list"}));
+                return (
+                    403,
+                    json!({"ok": false, "error": "Sender not in allowed list"}),
+                );
             }
             {
                 let Ok(mut cp) = checkpoint.lock() else {
-                    return (503, json!({"status": "error", "error": "checkpoint unavailable"}));
+                    return (
+                        503,
+                        json!({"status": "error", "error": "checkpoint unavailable"}),
+                    );
                 };
                 if !record_seen_email(&mut cp, &email.message_id) {
-                    return (200, json!({"status": "duplicate", "message_id": email.message_id}));
+                    return (
+                        200,
+                        json!({"status": "duplicate", "message_id": email.message_id}),
+                    );
                 }
                 email.attachments = save_json_email_attachments(&val, &email.message_id, &ws);
                 save_checkpoint(&runtime.id, &cp);
@@ -2425,7 +2792,10 @@ fn email_webhook_endpoint(
             let mut run_graph = graph;
             inject_email(&mut run_graph, &email);
             match dispatch_service_event(&runtime, run_graph, backend, &engine, &emit) {
-                Ok(DispatchResult::Duplicate(_)) => (200, json!({"status": "duplicate", "message_id": email.message_id})),
+                Ok(DispatchResult::Duplicate(_)) => (
+                    200,
+                    json!({"status": "duplicate", "message_id": email.message_id}),
+                ),
                 Ok(DispatchResult::Started(run_id)) => (
                     200,
                     json!({"status": "triggered", "service_id": runtime.id, "run_id": run_id, "message_id": email.message_id}),
@@ -2434,9 +2804,10 @@ fn email_webhook_endpoint(
                     202,
                     json!({"status": "queued", "service_id": runtime.id, "message_id": email.message_id}),
                 ),
-                Ok(DispatchResult::Skipped) => {
-                    (409, json!({"status": "skipped", "service_id": runtime.id, "reason": "service busy"}))
-                }
+                Ok(DispatchResult::Skipped) => (
+                    409,
+                    json!({"status": "skipped", "service_id": runtime.id, "reason": "service busy"}),
+                ),
                 Err(err) => (503, json!({"status": "error", "error": err})),
             }
         }) as EndpointFuture
@@ -2499,7 +2870,8 @@ async fn run_email_poll_loop(
                         if !record_seen_email(&mut cp, &email.message_id) {
                             continue;
                         }
-                        email.attachments = save_json_email_attachments(item, &email.message_id, &ws);
+                        email.attachments =
+                            save_json_email_attachments(item, &email.message_id, &ws);
                         dirty = true;
                         let mut run_graph = graph.clone();
                         inject_email(&mut run_graph, &email);
@@ -2554,7 +2926,10 @@ async fn run_email_imap_loop(
             &attach_dir,
             &ws,
             Some(&mut poll_cursor),
-            |from, id| sender_allowed(from, &allowed_senders) && !cp.seen_email_ids.iter().any(|seen| seen == id),
+            |from, id| {
+                sender_allowed(from, &allowed_senders)
+                    && !cp.seen_email_ids.iter().any(|seen| seen == id)
+            },
         );
         let fetched = tokio::select! {
             res = fetch_fut => res,
@@ -2577,13 +2952,8 @@ async fn run_email_imap_loop(
                 };
                 let mut run_graph = graph.clone();
                 inject_email(&mut run_graph, &email);
-                let _ = dispatch_service_event(
-                    &runtime,
-                    run_graph,
-                    backend.clone(),
-                    &engine,
-                    &emit,
-                );
+                let _ =
+                    dispatch_service_event(&runtime, run_graph, backend.clone(), &engine, &emit);
             }
             if dirty {
                 save_checkpoint(&runtime.id, &cp);
@@ -2650,7 +3020,10 @@ mod tests {
             ("emailMode".into(), json!("webhook")),
             ("emailWebhookPort".into(), json!(14299)),
             ("emailAuthToken".into(), json!("a".repeat(32))),
-            ("emailAllowedSenders".into(), json!("@corp.example, boss@partner.org")),
+            (
+                "emailAllowedSenders".into(),
+                json!("@corp.example, boss@partner.org"),
+            ),
         ]));
         let parsed_email = parse_trigger_config(&email_graph).unwrap();
         assert_eq!(parsed_email.spec.kind_name(), "email");
@@ -2702,7 +3075,13 @@ mod tests {
         let finished = Arc::new(Mutex::new(Vec::<String>::new()));
         let finished_cb = finished.clone();
         let sink: TriggerEventSink = Arc::new(move |tab_id, ev| {
-            if matches!(ev, EngineEvent::RunFinished { outcome: RunOutcomeKind::Completed, .. }) {
+            if matches!(
+                ev,
+                EngineEvent::RunFinished {
+                    outcome: RunOutcomeKind::Completed,
+                    ..
+                }
+            ) {
                 if let Ok(mut g) = finished_cb.lock() {
                     g.push(tab_id);
                 }
@@ -2773,19 +3152,30 @@ mod tests {
         let mut graph = graph_with_trigger(config);
         // An HTTP node without a URL fails the run.
         graph.nodes[1].data.kind = "http_request".into();
-        graph.nodes[1].data.config = HashMap::from([("url".into(), json!("")), ("method".into(), json!("GET"))]);
+        graph.nodes[1].data.config =
+            HashMap::from([("url".into(), json!("")), ("method".into(), json!("GET"))]);
         graph
     }
 
-    async fn wait_for_event(store: &crate::runstore::RunStore, service: &str, status: &str) -> crate::runstore::TriggerEventRow {
+    async fn wait_for_event(
+        store: &crate::runstore::RunStore,
+        service: &str,
+        status: &str,
+    ) -> crate::runstore::TriggerEventRow {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         loop {
             store.flush();
-            let rows = store.list_trigger_events(Some(service), Some(status), 10, 0).unwrap();
+            let rows = store
+                .list_trigger_events(Some(service), Some(status), 10, 0)
+                .unwrap();
             if let Some(row) = rows.into_iter().next() {
                 return row;
             }
-            assert!(tokio::time::Instant::now() < deadline, "no {status} event for {service}: {:?}", store.list_trigger_events(None, None, 10, 0));
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "no {status} event for {service}: {:?}",
+                store.list_trigger_events(None, None, 10, 0)
+            );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
@@ -2797,12 +3187,26 @@ mod tests {
     #[tokio::test]
     async fn every_event_is_stored_and_a_finished_run_closes_it() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        let store =
+            Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
         crate::runstore::with_store(store.clone(), async {
             let manager = TriggerManager::default();
-            let graph = graph_with_trigger(HashMap::from([("triggerType".into(), json!("interval")), ("intervalMinutes".into(), json!(60))]));
+            let graph = graph_with_trigger(HashMap::from([
+                ("triggerType".into(), json!("interval")),
+                ("intervalMinutes".into(), json!(60)),
+            ]));
             manager
-                .start_workflow_service("svc-ok".into(), graph, RuntimeBackendKind::Cpu, EngineManager::default(), quiet_sink(), ServiceOverrides { run_immediately: true, ..Default::default() })
+                .start_workflow_service(
+                    "svc-ok".into(),
+                    graph,
+                    RuntimeBackendKind::Cpu,
+                    EngineManager::default(),
+                    quiet_sink(),
+                    ServiceOverrides {
+                        run_immediately: true,
+                        ..Default::default()
+                    },
+                )
                 .await
                 .unwrap();
             let done = wait_for_event(&store, "svc-ok", "done").await;
@@ -2816,15 +3220,29 @@ mod tests {
     #[tokio::test]
     async fn a_failed_event_waits_in_the_dead_letter_queue_until_it_is_retried() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        let store =
+            Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
         crate::runstore::with_store(store.clone(), async {
             let manager = TriggerManager::default();
             manager
-                .start_workflow_service("svc-bad".into(), failing_graph(None), RuntimeBackendKind::Cpu, EngineManager::default(), quiet_sink(), ServiceOverrides { run_immediately: true, ..Default::default() })
+                .start_workflow_service(
+                    "svc-bad".into(),
+                    failing_graph(None),
+                    RuntimeBackendKind::Cpu,
+                    EngineManager::default(),
+                    quiet_sink(),
+                    ServiceOverrides {
+                        run_immediately: true,
+                        ..Default::default()
+                    },
+                )
                 .await
                 .unwrap();
             let dead = wait_for_event(&store, "svc-bad", "dead").await;
-            assert_eq!(dead.attempts, 1, "a run is not repeated unless maxAttempts allows it");
+            assert_eq!(
+                dead.attempts, 1,
+                "a run is not repeated unless maxAttempts allows it"
+            );
             let first_run = dead.run_id.clone().unwrap();
 
             // A person sends it back: the dispatcher runs it again and it ends up dead again.
@@ -2836,7 +3254,10 @@ mod tests {
                 if row.status == "dead" && row.run_id.as_deref() != Some(first_run.as_str()) {
                     break;
                 }
-                assert!(tokio::time::Instant::now() < deadline, "the retried event did not run again: {row:?}");
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the retried event did not run again: {row:?}"
+                );
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             manager.stop_all();
@@ -2853,7 +3274,9 @@ mod tests {
 
     async fn post_webhook(port: u16, token: &str, key: Option<&str>, body: &str) -> String {
         let mut socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        let key_header = key.map(|k| format!("Idempotency-Key: {k}\r\n")).unwrap_or_default();
+        let key_header = key
+            .map(|k| format!("Idempotency-Key: {k}\r\n"))
+            .unwrap_or_default();
         let request = format!(
             "POST /trigger HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\n{key_header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
@@ -2874,7 +3297,10 @@ mod tests {
     fn with_headers(body: &[u8], headers: &[(&str, String)]) -> TriggerHttpRequest {
         let mut req = signed("unused-secret-value", None, body);
         req.signature = None;
-        req.headers = headers.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+        req.headers = headers
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect();
         req
     }
 
@@ -2884,31 +3310,113 @@ mod tests {
         let body = br#"{"event":"push"}"#;
         let now = now_epoch_secs();
 
-        let github = with_headers(body, &[("x-hub-signature-256", format!("sha256={}", hmac_hex(secret, body)))]);
+        let github = with_headers(
+            body,
+            &[(
+                "x-hub-signature-256",
+                format!("sha256={}", hmac_hex(secret, body)),
+            )],
+        );
         assert!(SignatureScheme::Github.verify(secret, &github));
         assert!(!SignatureScheme::Github.verify("other-secret-value!!", &github));
-        assert!(!SignatureScheme::Github.verify(secret, &with_headers(b"tampered", &[("x-hub-signature-256", format!("sha256={}", hmac_hex(secret, body)))])));
+        assert!(!SignatureScheme::Github.verify(
+            secret,
+            &with_headers(
+                b"tampered",
+                &[(
+                    "x-hub-signature-256",
+                    format!("sha256={}", hmac_hex(secret, body))
+                )]
+            )
+        ));
 
-        let stripe_header = |ts: u64| format!("t={ts},v1=deadbeef,v1={}", hmac_hex(secret, format!("{ts}.").as_bytes().iter().chain(body).copied().collect::<Vec<u8>>().as_slice()));
-        assert!(SignatureScheme::Stripe.verify(secret, &with_headers(body, &[("stripe-signature", stripe_header(now))])));
-        assert!(!SignatureScheme::Stripe.verify(secret, &with_headers(body, &[("stripe-signature", stripe_header(now - 3_600))])), "old captures are refused");
+        let stripe_header = |ts: u64| {
+            format!(
+                "t={ts},v1=deadbeef,v1={}",
+                hmac_hex(
+                    secret,
+                    format!("{ts}.")
+                        .as_bytes()
+                        .iter()
+                        .chain(body)
+                        .copied()
+                        .collect::<Vec<u8>>()
+                        .as_slice()
+                )
+            )
+        };
+        assert!(SignatureScheme::Stripe.verify(
+            secret,
+            &with_headers(body, &[("stripe-signature", stripe_header(now))])
+        ));
+        assert!(
+            !SignatureScheme::Stripe.verify(
+                secret,
+                &with_headers(body, &[("stripe-signature", stripe_header(now - 3_600))])
+            ),
+            "old captures are refused"
+        );
         assert!(!SignatureScheme::Stripe.verify(secret, &with_headers(body, &[])));
 
-        let slack_sig = |ts: u64| format!("v0={}", hmac_hex(secret, format!("v0:{ts}:").as_bytes().iter().chain(body).copied().collect::<Vec<u8>>().as_slice()));
-        let slack = with_headers(body, &[("x-slack-signature", slack_sig(now)), ("x-slack-request-timestamp", now.to_string())]);
+        let slack_sig = |ts: u64| {
+            format!(
+                "v0={}",
+                hmac_hex(
+                    secret,
+                    format!("v0:{ts}:")
+                        .as_bytes()
+                        .iter()
+                        .chain(body)
+                        .copied()
+                        .collect::<Vec<u8>>()
+                        .as_slice()
+                )
+            )
+        };
+        let slack = with_headers(
+            body,
+            &[
+                ("x-slack-signature", slack_sig(now)),
+                ("x-slack-request-timestamp", now.to_string()),
+            ],
+        );
         assert!(SignatureScheme::Slack.verify(secret, &slack));
-        let slack_old = with_headers(body, &[("x-slack-signature", slack_sig(now - 3_600)), ("x-slack-request-timestamp", (now - 3_600).to_string())]);
+        let slack_old = with_headers(
+            body,
+            &[
+                ("x-slack-signature", slack_sig(now - 3_600)),
+                ("x-slack-request-timestamp", (now - 3_600).to_string()),
+            ],
+        );
         assert!(!SignatureScheme::Slack.verify(secret, &slack_old));
 
         let generic = SignatureScheme::from_config("generic", "X-Signature", "hmac=").unwrap();
-        assert!(generic.verify(secret, &with_headers(body, &[("x-signature", format!("hmac={}", hmac_hex(secret, body)))])));
-        assert!(!generic.verify(secret, &with_headers(body, &[("x-signature", hmac_hex(secret, body))])), "the prefix is required");
+        assert!(generic.verify(
+            secret,
+            &with_headers(
+                body,
+                &[("x-signature", format!("hmac={}", hmac_hex(secret, body)))]
+            )
+        ));
+        assert!(
+            !generic.verify(
+                secret,
+                &with_headers(body, &[("x-signature", hmac_hex(secret, body))])
+            ),
+            "the prefix is required"
+        );
     }
 
     #[test]
     fn signature_modes_are_validated_when_the_trigger_is_read() {
-        assert_eq!(SignatureScheme::from_config("", "", "").unwrap(), SignatureScheme::Loors);
-        assert_eq!(SignatureScheme::from_config("GitHub", "", "").unwrap(), SignatureScheme::Github);
+        assert_eq!(
+            SignatureScheme::from_config("", "", "").unwrap(),
+            SignatureScheme::Loors
+        );
+        assert_eq!(
+            SignatureScheme::from_config("GitHub", "", "").unwrap(),
+            SignatureScheme::Github
+        );
         assert!(SignatureScheme::from_config("generic", "", "").is_err());
         assert!(SignatureScheme::from_config("md5", "", "").is_err());
     }
@@ -2916,7 +3424,8 @@ mod tests {
     #[tokio::test]
     async fn a_webhook_without_a_port_is_served_only_by_the_router() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        let store =
+            Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
         let secret = "github-shared-secret-1234";
         crate::runstore::with_store(store.clone(), async {
             let manager = TriggerManager::default();
@@ -2927,7 +3436,14 @@ mod tests {
                 ("webhookSignatureMode".into(), json!("github")),
             ]));
             let status = manager
-                .start_workflow_service("svc-gh".into(), graph, RuntimeBackendKind::Cpu, EngineManager::default(), quiet_sink(), ServiceOverrides::default())
+                .start_workflow_service(
+                    "svc-gh".into(),
+                    graph,
+                    RuntimeBackendKind::Cpu,
+                    EngineManager::default(),
+                    quiet_sink(),
+                    ServiceOverrides::default(),
+                )
                 .await
                 .unwrap();
             assert!(status.detail.contains("/webhooks/"), "{}", status.detail);
@@ -2939,10 +3455,23 @@ mod tests {
                 body: body.clone(),
                 keep_alive: false,
             };
-            let refused = manager.handle_http("svc-gh", &request("sha256=00".into())).await.unwrap();
+            let refused = manager
+                .handle_http("svc-gh", &request("sha256=00".into()))
+                .await
+                .unwrap();
             assert_eq!(refused.status, 401);
-            let accepted = manager.handle_http("svc-gh", &request(format!("sha256={}", hmac_hex(secret, b"{}")))).await.unwrap();
-            assert!(accepted.status == 200 || accepted.status == 202, "{}", accepted.status);
+            let accepted = manager
+                .handle_http(
+                    "svc-gh",
+                    &request(format!("sha256={}", hmac_hex(secret, b"{}"))),
+                )
+                .await
+                .unwrap();
+            assert!(
+                accepted.status == 200 || accepted.status == 202,
+                "{}",
+                accepted.status
+            );
             wait_for_event(&store, "svc-gh", "done").await;
             manager.stop_service("svc-gh");
             store.flush();
@@ -2960,7 +3489,8 @@ mod tests {
 
     #[test]
     fn slack_envelopes_are_read_and_filtered() {
-        let mention = parse_slack_envelope(&slack_event("Ev1", "C1", "U1", "<@UBOT> resume esto")).unwrap();
+        let mention =
+            parse_slack_envelope(&slack_event("Ev1", "C1", "U1", "<@UBOT> resume esto")).unwrap();
         assert_eq!(mention.text, "resume esto");
         assert_eq!(mention.event_id, "Ev1");
         assert_eq!(mention.thread_ts.as_deref(), Some("1700000000.000100"));
@@ -2968,7 +3498,10 @@ mod tests {
         let dm = json!({"envelope_id": "e", "type": "events_api", "payload": {"event_id": "Ev2", "event": {"type": "message", "channel_type": "im", "user": "U1", "channel": "D1", "text": "hola", "ts": "1.2"}}});
         assert_eq!(parse_slack_envelope(&dm).unwrap().channel, "D1");
         let channel_chatter = json!({"envelope_id": "e", "type": "events_api", "payload": {"event": {"type": "message", "channel_type": "channel", "text": "hi", "channel": "C1"}}});
-        assert!(parse_slack_envelope(&channel_chatter).is_none(), "plain channel messages are not for the app");
+        assert!(
+            parse_slack_envelope(&channel_chatter).is_none(),
+            "plain channel messages are not for the app"
+        );
         let from_bot = json!({"envelope_id": "e", "type": "events_api", "payload": {"event": {"type": "app_mention", "bot_id": "B1", "text": "x", "channel": "C1"}}});
         assert!(parse_slack_envelope(&from_bot).is_none());
         let edited = json!({"envelope_id": "e", "type": "events_api", "payload": {"event": {"type": "message", "subtype": "message_changed", "channel_type": "im"}}});
@@ -2976,32 +3509,66 @@ mod tests {
 
         let slash = json!({"envelope_id": "env-9", "type": "slash_commands", "payload": {"command": "/loors", "text": "estado", "channel_id": "C1", "user_id": "U1"}});
         let parsed = parse_slack_envelope(&slash).unwrap();
-        assert_eq!((parsed.text.as_str(), parsed.event_id.as_str()), ("/loors estado", "env-9"));
+        assert_eq!(
+            (parsed.text.as_str(), parsed.event_id.as_str()),
+            ("/loors estado", "env-9")
+        );
         assert!(parse_slack_envelope(&json!({"type": "interactive", "payload": {}})).is_none());
     }
 
     #[test]
     fn slack_senders_must_match_every_configured_list() {
-        let msg = |channel: &str, user: &str| SlackMessage { event_id: "e".into(), channel: channel.into(), user: user.into(), text: "t".into(), thread_ts: None };
+        let msg = |channel: &str, user: &str| SlackMessage {
+            event_id: "e".into(),
+            channel: channel.into(),
+            user: user.into(),
+            text: "t".into(),
+            thread_ts: None,
+        };
         let list = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(!slack_sender_allowed(&msg("C1", "U1"), &[], &[]), "no lists means nobody");
+        assert!(
+            !slack_sender_allowed(&msg("C1", "U1"), &[], &[]),
+            "no lists means nobody"
+        );
         assert!(slack_sender_allowed(&msg("C1", "U9"), &list(&["C1"]), &[]));
         assert!(!slack_sender_allowed(&msg("C2", "U1"), &list(&["C1"]), &[]));
         assert!(slack_sender_allowed(&msg("C7", "U1"), &[], &list(&["U1"])));
-        assert!(!slack_sender_allowed(&msg("C1", "U9"), &list(&["C1"]), &list(&["U1"])));
+        assert!(!slack_sender_allowed(
+            &msg("C1", "U9"),
+            &list(&["C1"]),
+            &list(&["U1"])
+        ));
         assert_eq!(strip_slack_mentions("<@U1> <@U2> hola <@U3>"), "hola");
     }
 
     #[test]
     fn a_slack_trigger_needs_an_app_token_and_an_allow_list() {
         let parse = |cfg: Vec<(&str, Value)>| {
-            let graph = graph_with_trigger(HashMap::from_iter(cfg.into_iter().map(|(k, v)| (k.to_string(), v))));
+            let graph = graph_with_trigger(HashMap::from_iter(
+                cfg.into_iter().map(|(k, v)| (k.to_string(), v)),
+            ));
             parse_trigger_config(&graph).map(|parsed| parsed.spec)
         };
         assert!(parse(vec![("triggerType", json!("slack"))]).is_err());
-        assert!(parse(vec![("triggerType", json!("slack")), ("slackAppToken", json!("xoxb-wrong"))]).is_err());
-        assert!(parse(vec![("triggerType", json!("slack")), ("slackAppToken", json!("xapp-1-abc"))]).is_err(), "fail closed without a list");
-        let ok = parse(vec![("triggerType", json!("slack")), ("slackAppToken", json!("xapp-1-abc")), ("slackAllowedChannels", json!("C1, C2"))]).unwrap();
+        assert!(parse(vec![
+            ("triggerType", json!("slack")),
+            ("slackAppToken", json!("xoxb-wrong"))
+        ])
+        .is_err());
+        assert!(
+            parse(vec![
+                ("triggerType", json!("slack")),
+                ("slackAppToken", json!("xapp-1-abc"))
+            ])
+            .is_err(),
+            "fail closed without a list"
+        );
+        let ok = parse(vec![
+            ("triggerType", json!("slack")),
+            ("slackAppToken", json!("xapp-1-abc")),
+            ("slackAllowedChannels", json!("C1, C2")),
+        ])
+        .unwrap();
         assert_eq!(ok.kind_name(), "slack");
     }
 
@@ -3013,7 +3580,10 @@ mod tests {
         let ws_port = ws_listener.local_addr().unwrap().port();
         let api_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api_port = api_listener.local_addr().unwrap().port();
-        std::env::set_var("LOORS_SLACK_API_BASE", format!("http://127.0.0.1:{api_port}"));
+        std::env::set_var(
+            "LOORS_SLACK_API_BASE",
+            format!("http://127.0.0.1:{api_port}"),
+        );
 
         // Stand-in for apps.connections.open.
         tokio::spawn(async move {
@@ -3022,7 +3592,12 @@ mod tests {
                 let n = socket.read(&mut buf).await.unwrap_or(0);
                 let request = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
                 let ok = request.contains("authorization: bearer xapp-1-test");
-                let body = if ok { json!({"ok": true, "url": format!("ws://127.0.0.1:{ws_port}/link")}) } else { json!({"ok": false, "error": "invalid_auth"}) }.to_string();
+                let body = if ok {
+                    json!({"ok": true, "url": format!("ws://127.0.0.1:{ws_port}/link")})
+                } else {
+                    json!({"ok": false, "error": "invalid_auth"})
+                }
+                .to_string();
                 let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 let _ = socket.write_all(reply.as_bytes()).await;
             }
@@ -3032,7 +3607,9 @@ mod tests {
         tokio::spawn(async move {
             let (stream, _) = ws_listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-            ws.send(Message::Text(json!({"type": "hello"}).to_string())).await.unwrap();
+            ws.send(Message::Text(json!({"type": "hello"}).to_string()))
+                .await
+                .unwrap();
             for envelope in [
                 slack_event("Ev-1", "C1", "U1", "<@UBOT> haz el informe"),
                 slack_event("Ev-1", "C1", "U1", "<@UBOT> haz el informe"),
@@ -3046,7 +3623,8 @@ mod tests {
         });
 
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        let store =
+            Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
         crate::runstore::with_store(store.clone(), async {
             let manager = TriggerManager::default();
             let graph = graph_with_trigger(HashMap::from([
@@ -3055,20 +3633,45 @@ mod tests {
                 ("slackAllowedChannels".into(), json!("C1")),
             ]));
             manager
-                .start_workflow_service("svc-slack".into(), graph, RuntimeBackendKind::Cpu, EngineManager::default(), quiet_sink(), ServiceOverrides::default())
+                .start_workflow_service(
+                    "svc-slack".into(),
+                    graph,
+                    RuntimeBackendKind::Cpu,
+                    EngineManager::default(),
+                    quiet_sink(),
+                    ServiceOverrides::default(),
+                )
                 .await
                 .unwrap();
             let mut acked = Vec::new();
             for _ in 0..3 {
-                let ack = tokio::time::timeout(Duration::from_secs(10), acks_rx.recv()).await.expect("slack envelope was not acknowledged").unwrap();
-                acked.push(serde_json::from_str::<Value>(&ack).unwrap()["envelope_id"].as_str().unwrap().to_string());
+                let ack = tokio::time::timeout(Duration::from_secs(10), acks_rx.recv())
+                    .await
+                    .expect("slack envelope was not acknowledged")
+                    .unwrap();
+                acked.push(
+                    serde_json::from_str::<Value>(&ack).unwrap()["envelope_id"]
+                        .as_str()
+                        .unwrap()
+                        .to_string(),
+                );
             }
-            assert_eq!(acked, ["env-Ev-1", "env-Ev-1", "env-Ev-2"], "every envelope is acknowledged, allowed or not");
+            assert_eq!(
+                acked,
+                ["env-Ev-1", "env-Ev-1", "env-Ev-2"],
+                "every envelope is acknowledged, allowed or not"
+            );
             let done = wait_for_event(&store, "svc-slack", "done").await;
             assert_eq!(done.idempotency_key.as_deref(), Some("Ev-1"));
             store.flush();
-            let all = store.list_trigger_events(Some("svc-slack"), None, 10, 0).unwrap();
-            assert_eq!(all.len(), 1, "the retry and the stranger started nothing: {all:?}");
+            let all = store
+                .list_trigger_events(Some("svc-slack"), None, 10, 0)
+                .unwrap();
+            assert_eq!(
+                all.len(),
+                1,
+                "the retry and the stranger started nothing: {all:?}"
+            );
             manager.stop_service("svc-slack");
         })
         .await;
@@ -3078,8 +3681,13 @@ mod tests {
     #[tokio::test]
     async fn a_webhook_service_also_answers_through_the_shared_router() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let store =
+            Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         let token = "r".repeat(40);
         crate::runstore::with_store(store.clone(), async {
             let manager = TriggerManager::default();
@@ -3090,24 +3698,49 @@ mod tests {
                 ("webhookToken".into(), json!(token)),
             ]));
             manager
-                .start_workflow_service("svc-routed".into(), graph, RuntimeBackendKind::Cpu, EngineManager::default(), quiet_sink(), ServiceOverrides::default())
+                .start_workflow_service(
+                    "svc-routed".into(),
+                    graph,
+                    RuntimeBackendKind::Cpu,
+                    EngineManager::default(),
+                    quiet_sink(),
+                    ServiceOverrides::default(),
+                )
                 .await
                 .unwrap();
             let request = |auth: Option<&str>| crate::gateway::ParsedRequest {
                 method: "POST".into(),
                 path: "/webhooks/svc-routed".into(),
-                headers: auth.map(|a| HashMap::from([("authorization".to_string(), format!("Bearer {a}"))])).unwrap_or_default(),
+                headers: auth
+                    .map(|a| HashMap::from([("authorization".to_string(), format!("Bearer {a}"))]))
+                    .unwrap_or_default(),
                 body: b"{}".to_vec(),
                 keep_alive: false,
             };
-            let refused = manager.handle_http("svc-routed", &request(None)).await.unwrap();
+            let refused = manager
+                .handle_http("svc-routed", &request(None))
+                .await
+                .unwrap();
             assert_eq!(refused.status, 401);
-            let accepted = manager.handle_http("svc-routed", &request(Some(&token))).await.unwrap();
-            assert!(accepted.status == 200 || accepted.status == 202, "{}", accepted.status);
-            assert!(manager.handle_http("nope", &request(Some(&token))).await.is_none());
+            let accepted = manager
+                .handle_http("svc-routed", &request(Some(&token)))
+                .await
+                .unwrap();
+            assert!(
+                accepted.status == 200 || accepted.status == 202,
+                "{}",
+                accepted.status
+            );
+            assert!(manager
+                .handle_http("nope", &request(Some(&token)))
+                .await
+                .is_none());
             wait_for_event(&store, "svc-routed", "done").await;
             manager.stop_service("svc-routed");
-            assert!(manager.handle_http("svc-routed", &request(Some(&token))).await.is_none());
+            assert!(manager
+                .handle_http("svc-routed", &request(Some(&token)))
+                .await
+                .is_none());
             store.flush();
         })
         .await;
@@ -3116,8 +3749,13 @@ mod tests {
     #[tokio::test]
     async fn a_webhook_call_repeated_with_the_same_idempotency_key_runs_once() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let store =
+            Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         let token = "t".repeat(40);
         crate::runstore::with_store(store.clone(), async {
             let manager = TriggerManager::default();
@@ -3128,18 +3766,37 @@ mod tests {
                 ("webhookToken".into(), json!(token)),
             ]));
             manager
-                .start_workflow_service("svc-hook".into(), graph, RuntimeBackendKind::Cpu, EngineManager::default(), quiet_sink(), ServiceOverrides::default())
+                .start_workflow_service(
+                    "svc-hook".into(),
+                    graph,
+                    RuntimeBackendKind::Cpu,
+                    EngineManager::default(),
+                    quiet_sink(),
+                    ServiceOverrides::default(),
+                )
                 .await
                 .unwrap();
             let first = post_webhook(port, &token, Some("order-7"), "{}").await;
-            assert!(first.contains("\"triggered\"") || first.contains("\"queued\""), "{first}");
+            assert!(
+                first.contains("\"triggered\"") || first.contains("\"queued\""),
+                "{first}"
+            );
             let second = post_webhook(port, &token, Some("order-7"), "{}").await;
-            assert!(second.contains("\"duplicate\"") && second.starts_with("HTTP/1.1 200"), "{second}");
+            assert!(
+                second.contains("\"duplicate\"") && second.starts_with("HTTP/1.1 200"),
+                "{second}"
+            );
             let third = post_webhook(port, &token, None, "{}").await;
             assert!(!third.contains("duplicate"), "{third}");
             wait_for_event(&store, "svc-hook", "done").await;
             store.flush();
-            assert_eq!(store.list_trigger_events(Some("svc-hook"), None, 10, 0).unwrap().len(), 2);
+            assert_eq!(
+                store
+                    .list_trigger_events(Some("svc-hook"), None, 10, 0)
+                    .unwrap()
+                    .len(),
+                2
+            );
             manager.stop_all();
         })
         .await;
@@ -3157,7 +3814,10 @@ mod tests {
             path: "/trigger".into(),
             authorization: None,
             idempotency_key: None,
-            signature: Some(format!("sha256={}", hex::encode(mac.finalize().into_bytes()))),
+            signature: Some(format!(
+                "sha256={}",
+                hex::encode(mac.finalize().into_bytes())
+            )),
             timestamp: timestamp.map(|t| t.to_string()),
             headers: HashMap::new(),
             body: body.to_vec(),
@@ -3186,8 +3846,14 @@ mod tests {
         let secret = "0123456789abcdef-secret";
         let now = now_epoch_secs();
         assert!(verify_signature(secret, &signed(secret, Some(now), b"hi")));
-        assert!(verify_signature(secret, &signed(secret, Some(now - 120), b"hi")));
-        assert!(!verify_signature(secret, &signed(secret, Some(now - 3_600), b"hi")), "an old capture cannot be replayed");
+        assert!(verify_signature(
+            secret,
+            &signed(secret, Some(now - 120), b"hi")
+        ));
+        assert!(
+            !verify_signature(secret, &signed(secret, Some(now - 3_600), b"hi")),
+            "an old capture cannot be replayed"
+        );
         // Moving the timestamp without re-signing, or dropping it from a timestamped signature, fails.
         let mut moved = signed(secret, Some(now - 3_600), b"hi");
         moved.timestamp = Some(now.to_string());
@@ -3199,22 +3865,46 @@ mod tests {
 
     #[test]
     fn a_webhook_can_be_configured_with_a_signing_secret_instead_of_a_token() {
-        let mut config = HashMap::from([("triggerType".into(), json!("webhook")), ("webhookSigningSecret".into(), json!("0123456789abcdef-secret"))]);
-        match parse_trigger_config(&graph_with_trigger(config.clone())).unwrap().spec {
-            TriggerSpec::Webhook { auth_token, signing_secret, .. } => assert_eq!((auth_token.as_str(), signing_secret.as_deref()), ("", Some("0123456789abcdef-secret"))),
+        let mut config = HashMap::from([
+            ("triggerType".into(), json!("webhook")),
+            (
+                "webhookSigningSecret".into(),
+                json!("0123456789abcdef-secret"),
+            ),
+        ]);
+        match parse_trigger_config(&graph_with_trigger(config.clone()))
+            .unwrap()
+            .spec
+        {
+            TriggerSpec::Webhook {
+                auth_token,
+                signing_secret,
+                ..
+            } => assert_eq!(
+                (auth_token.as_str(), signing_secret.as_deref()),
+                ("", Some("0123456789abcdef-secret"))
+            ),
             other => panic!("{other:?}"),
         }
         config.insert("webhookSigningSecret".into(), json!("short"));
         assert!(parse_trigger_config(&graph_with_trigger(config.clone())).is_err());
         config.remove("webhookSigningSecret");
-        assert!(parse_trigger_config(&graph_with_trigger(config)).is_err(), "some credential is still required");
+        assert!(
+            parse_trigger_config(&graph_with_trigger(config)).is_err(),
+            "some credential is still required"
+        );
     }
 
     #[tokio::test]
     async fn a_signed_webhook_call_runs_and_an_unsigned_one_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let store =
+            Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         let secret = "0123456789abcdef-secret";
         crate::runstore::with_store(store.clone(), async {
             let manager = TriggerManager::default();

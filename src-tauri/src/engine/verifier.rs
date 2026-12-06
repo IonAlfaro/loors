@@ -78,18 +78,28 @@ impl Verdict {
 /// Splits a setting written one entry per line (a JSON array of strings is accepted too).
 pub fn lines_of(value: Option<&Value>) -> Vec<String> {
     let raw: Vec<String> = match value {
-        Some(Value::Array(items)) => items.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
         Some(Value::String(text)) => text.lines().map(str::to_string).collect(),
         _ => Vec::new(),
     };
-    raw.into_iter().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+    raw.into_iter()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
 }
 
 /// `a, b` and `a` + newline + `b` both mean two paths.
 pub fn paths_of(value: Option<&Value>) -> Vec<String> {
     lines_of(value)
         .into_iter()
-        .flat_map(|line| line.split(',').map(|p| p.trim().to_string()).collect::<Vec<_>>())
+        .flat_map(|line| {
+            line.split(',')
+                .map(|p| p.trim().to_string())
+                .collect::<Vec<_>>()
+        })
         .filter(|p| !p.is_empty())
         .collect()
 }
@@ -103,7 +113,12 @@ pub fn paths_of(value: Option<&Value>) -> Vec<String> {
 pub(crate) fn resolve_inside(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let rel_path = Path::new(rel);
     if rel_path.is_absolute()
-        || rel_path.components().any(|c| matches!(c, Component::ParentDir | Component::Prefix(_) | Component::RootDir))
+        || rel_path.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::Prefix(_) | Component::RootDir
+            )
+        })
     {
         return Err(format!("'{rel}' must be a path inside the workspace."));
     }
@@ -124,10 +139,13 @@ fn files_under(path: &Path) -> Result<Vec<PathBuf>, String> {
     let mut files = Vec::new();
     let mut pending = vec![path.to_path_buf()];
     while let Some(dir) = pending.pop() {
-        let entries = std::fs::read_dir(&dir).map_err(|e| format!("Could not read '{}': {e}", dir.display()))?;
+        let entries = std::fs::read_dir(&dir)
+            .map_err(|e| format!("Could not read '{}': {e}", dir.display()))?;
         for entry in entries.flatten() {
             let name = entry.file_name();
-            let Ok(kind) = entry.file_type() else { continue };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
             // Links are not followed: they could point anywhere.
             if kind.is_symlink() {
                 continue;
@@ -149,26 +167,38 @@ fn files_under(path: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 fn relative_key(root: &Path, file: &Path) -> String {
-    file.strip_prefix(root).unwrap_or(file).to_string_lossy().replace('\\', "/")
+    file.strip_prefix(root)
+        .unwrap_or(file)
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = std::fs::File::open(path).map_err(|e| format!("Could not read '{}': {e}", path.display()))?;
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| format!("Could not read '{}': {e}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
-        let n = file.read(&mut buffer).map_err(|e| format!("Could not read '{}': {e}", path.display()))?;
+        let n = file
+            .read(&mut buffer)
+            .map_err(|e| format!("Could not read '{}': {e}", path.display()))?;
         if n == 0 {
             break;
         }
         hasher.update(&buffer[..n]);
     }
-    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 /// Hashes every file under the given paths. A path that does not exist is recorded as `missing`.
 pub fn snapshot(root: &Path, paths: &[String]) -> Result<Hashes, String> {
-    let root = root.canonicalize().map_err(|e| format!("The workspace is not readable: {e}"))?;
+    let root = root
+        .canonicalize()
+        .map_err(|e| format!("The workspace is not readable: {e}"))?;
     let mut hashes = Hashes::new();
     for rel in paths {
         let resolved = resolve_inside(&root, rel)?;
@@ -189,8 +219,12 @@ pub fn changes(before: &Hashes, after: &Hashes) -> Vec<String> {
     for (path, old) in before {
         match after.get(path) {
             Some(new) if new == old => {}
-            Some(new) if new == "missing" => found.push(format!("protected file '{path}' was deleted")),
-            Some(_) if old == "missing" => found.push(format!("protected path '{path}' was created")),
+            Some(new) if new == "missing" => {
+                found.push(format!("protected file '{path}' was deleted"))
+            }
+            Some(_) if old == "missing" => {
+                found.push(format!("protected path '{path}' was created"))
+            }
             Some(_) => found.push(format!("protected file '{path}' was modified")),
             // A path that did not exist is now a folder, so it only has entries for its files.
             None if old == "missing" => found.push(format!("protected path '{path}' was created")),
@@ -222,7 +256,11 @@ pub fn find_forbidden(text: &str, label: &str, patterns: &[Regex]) -> Vec<String
         for pattern in patterns {
             if pattern.is_match(line) {
                 let snippet: String = line.trim().chars().take(120).collect();
-                found.push(format!("forbidden pattern /{}/ in {label}:{}: {snippet}", pattern.as_str(), index + 1));
+                found.push(format!(
+                    "forbidden pattern /{}/ in {label}:{}: {snippet}",
+                    pattern.as_str(),
+                    index + 1
+                ));
                 break;
             }
         }
@@ -234,11 +272,17 @@ pub fn find_forbidden(text: &str, label: &str, patterns: &[Regex]) -> Vec<String
 }
 
 /// Searches the files under `paths` for forbidden patterns.
-pub fn scan_files(root: &Path, paths: &[String], patterns: &[Regex]) -> Result<Vec<String>, String> {
+pub fn scan_files(
+    root: &Path,
+    paths: &[String],
+    patterns: &[Regex],
+) -> Result<Vec<String>, String> {
     if patterns.is_empty() {
         return Ok(Vec::new());
     }
-    let root = root.canonicalize().map_err(|e| format!("The workspace is not readable: {e}"))?;
+    let root = root
+        .canonicalize()
+        .map_err(|e| format!("The workspace is not readable: {e}"))?;
     let mut found = Vec::new();
     // Paths may overlap (`src` and `.`): each file is read once.
     let mut seen = std::collections::HashSet::new();
@@ -255,7 +299,11 @@ pub fn scan_files(root: &Path, paths: &[String], patterns: &[Regex]) -> Result<V
             if let Ok(f) = std::fs::File::open(&file) {
                 let _ = f.take(MAX_SCAN_BYTES).read_to_end(&mut bytes);
             }
-            found.extend(find_forbidden(&String::from_utf8_lossy(&bytes), &relative_key(&root, &file), patterns));
+            found.extend(find_forbidden(
+                &String::from_utf8_lossy(&bytes),
+                &relative_key(&root, &file),
+                patterns,
+            ));
             if found.len() >= MAX_FINDINGS {
                 found.truncate(MAX_FINDINGS);
                 return Ok(found);
@@ -294,7 +342,10 @@ pub fn parse_report(stdout: &str) -> Report {
     {
         let score = map.get("score").and_then(Value::as_f64);
         let diagnostics = match map.get("diagnostics") {
-            Some(Value::Array(items)) => items.iter().map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string)).collect(),
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
+                .collect(),
             Some(Value::String(text)) => vec![text.clone()],
             _ => Vec::new(),
         };
@@ -302,9 +353,16 @@ pub fn parse_report(stdout: &str) -> Report {
             return Report { score, diagnostics };
         }
     }
-    let line = Regex::new(r"(?im)^\s*score\s*[:=]\s*(-?\d+(?:\.\d+)?)\s*$").expect("static pattern");
-    let score = line.captures_iter(stdout).last().and_then(|c| c[1].parse().ok());
-    Report { score, diagnostics: Vec::new() }
+    let line =
+        Regex::new(r"(?im)^\s*score\s*[:=]\s*(-?\d+(?:\.\d+)?)\s*$").expect("static pattern");
+    let score = line
+        .captures_iter(stdout)
+        .last()
+        .and_then(|c| c[1].parse().ok());
+    Report {
+        score,
+        diagnostics: Vec::new(),
+    }
 }
 
 /// One run of the checking command, as far as the verdict cares.
@@ -318,7 +376,9 @@ pub struct RunResult {
 /// (same score) or `none`. Returns what disagrees.
 pub fn runs_disagree(runs: &[RunResult], agree: &str) -> Vec<String> {
     let mut problems = Vec::new();
-    let Some(first) = runs.first() else { return problems };
+    let Some(first) = runs.first() else {
+        return problems;
+    };
     for (index, run) in runs.iter().enumerate().skip(1) {
         let same = match agree {
             "none" => true,
@@ -326,7 +386,11 @@ pub fn runs_disagree(runs: &[RunResult], agree: &str) -> Vec<String> {
             _ => run.stdout.trim() == first.stdout.trim(),
         };
         if !same {
-            problems.push(format!("run {} gave a different {} than run 1", index + 1, if agree == "score" { "score" } else { "output" }));
+            problems.push(format!(
+                "run {} gave a different {} than run 1",
+                index + 1,
+                if agree == "score" { "score" } else { "output" }
+            ));
         }
     }
     problems
@@ -355,14 +419,22 @@ pub fn judge(input: Judgement<'_>) -> Verdict {
         diagnostics.extend(report.diagnostics);
         if run.exit_code != input.expect_exit_code {
             failed = true;
-            diagnostics.push(format!("run {} exited with {} (expected {})", index + 1, run.exit_code, input.expect_exit_code));
+            diagnostics.push(format!(
+                "run {} exited with {} (expected {})",
+                index + 1,
+                run.exit_code,
+                input.expect_exit_code
+            ));
         }
         if let Some(minimum) = input.pass_score {
             match report.score {
                 Some(value) if value >= minimum => {}
                 Some(value) => {
                     failed = true;
-                    diagnostics.push(format!("run {} scored {value}, below the required {minimum}", index + 1));
+                    diagnostics.push(format!(
+                        "run {} scored {value}, below the required {minimum}",
+                        index + 1
+                    ));
                 }
                 None => {
                     failed = true;
@@ -382,7 +454,13 @@ pub fn judge(input: Judgement<'_>) -> Verdict {
     } else {
         "pass"
     };
-    Verdict { verdict, score, diagnostics, violations: input.violations, runs: input.runs.len() as u32 }
+    Verdict {
+        verdict,
+        score,
+        diagnostics,
+        violations: input.violations,
+        runs: input.runs.len() as u32,
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -399,17 +477,30 @@ pub struct Citation {
 pub fn parse_citations(raw: &str) -> Result<Vec<Citation>, String> {
     let start = raw.find('[').ok_or("No JSON list of citations found.")?;
     let end = raw.rfind(']').ok_or("No JSON list of citations found.")?;
-    let list: Vec<Value> = serde_json::from_str(raw.get(start..=end).ok_or("No JSON list of citations found.")?)
-        .map_err(|e| format!("The citations are not valid JSON: {e}"))?;
+    let list: Vec<Value> = serde_json::from_str(
+        raw.get(start..=end)
+            .ok_or("No JSON list of citations found.")?,
+    )
+    .map_err(|e| format!("The citations are not valid JSON: {e}"))?;
     if list.len() > MAX_CITATIONS {
-        return Err(format!("At most {MAX_CITATIONS} citations can be checked at once."));
+        return Err(format!(
+            "At most {MAX_CITATIONS} citations can be checked at once."
+        ));
     }
     list.iter()
         .enumerate()
         .map(|(i, item)| {
-            let field = |name: &str| item.get(name).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+            let field = |name: &str| {
+                item.get(name)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            };
             match (field("url"), field("quote")) {
-                (Some(url), Some(quote)) => Ok(Citation { url: url.to_string(), quote: quote.to_string() }),
+                (Some(url), Some(quote)) => Ok(Citation {
+                    url: url.to_string(),
+                    quote: quote.to_string(),
+                }),
                 _ => Err(format!("Citation {} needs a `url` and a `quote`.", i + 1)),
             }
         })
@@ -418,7 +509,10 @@ pub fn parse_citations(raw: &str) -> Result<Vec<Citation>, String> {
 
 /// The readable text of an HTML page, lower-cased with single spaces.
 pub fn page_text(html: &str) -> String {
-    let drop_blocks = [Regex::new(r"(?is)<script\b.*?</script>"), Regex::new(r"(?is)<style\b.*?</style>")];
+    let drop_blocks = [
+        Regex::new(r"(?is)<script\b.*?</script>"),
+        Regex::new(r"(?is)<style\b.*?</style>"),
+    ];
     let mut text = html.to_string();
     for pattern in drop_blocks.into_iter().flatten() {
         text = pattern.replace_all(&text, " ").into_owned();
@@ -430,7 +524,15 @@ pub fn page_text(html: &str) -> String {
 
 pub fn normalize(text: &str) -> String {
     let mut text = text.to_string();
-    for (entity, plain) in [("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&apos;", "'")] {
+    for (entity, plain) in [
+        ("&nbsp;", " "),
+        ("&amp;", "&"),
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&#39;", "'"),
+        ("&apos;", "'"),
+    ] {
         text = text.replace(entity, plain);
     }
     let text: String = text
@@ -442,7 +544,10 @@ pub fn normalize(text: &str) -> String {
             c => c,
         })
         .collect();
-    text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 /// Whether a quote really is in a page's text.
@@ -460,7 +565,11 @@ pub(crate) async fn fetch_page(url: &str, allow_private: bool) -> Result<String,
         .map_err(|e| format!("Could not start the HTTP client: {e}"))?;
     let mut current = super::executor::validate_outbound_http_url(url, allow_private).await?;
     for _ in 0..=MAX_REDIRECTS {
-        let mut response = client.get(current.clone()).send().await.map_err(|e| format!("could not fetch it: {e}"))?;
+        let mut response = client
+            .get(current.clone())
+            .send()
+            .await
+            .map_err(|e| format!("could not fetch it: {e}"))?;
         if response.status().is_redirection() {
             let location = response
                 .headers()
@@ -468,15 +577,22 @@ pub(crate) async fn fetch_page(url: &str, allow_private: bool) -> Result<String,
                 .and_then(|v| v.to_str().ok())
                 .ok_or("it redirects without saying where")?;
             // Every hop is checked again: a public page must not be able to bounce us inside.
-            let next = current.join(location).map_err(|e| format!("bad redirect: {e}"))?;
-            current = super::executor::validate_outbound_http_url(next.as_str(), allow_private).await?;
+            let next = current
+                .join(location)
+                .map_err(|e| format!("bad redirect: {e}"))?;
+            current =
+                super::executor::validate_outbound_http_url(next.as_str(), allow_private).await?;
             continue;
         }
         if !response.status().is_success() {
             return Err(format!("the server answered {}", response.status()));
         }
         let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|e| format!("could not read it: {e}"))? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| format!("could not read it: {e}"))?
+        {
             body.extend_from_slice(&chunk);
             if body.len() > MAX_PAGE_BYTES {
                 return Err("the page is larger than 8 MiB".into());
@@ -490,13 +606,18 @@ pub(crate) async fn fetch_page(url: &str, allow_private: bool) -> Result<String,
 /// Fetches each cited page and checks the quote. Returns `(violations, diagnostics)`: a quote
 /// that is not on the page is a rule broken (a made-up citation); a page that cannot be reached
 /// only means the citation could not be confirmed.
-pub async fn check_citations(items: &[Citation], allow_private: bool) -> (Vec<String>, Vec<String>) {
+pub async fn check_citations(
+    items: &[Citation],
+    allow_private: bool,
+) -> (Vec<String>, Vec<String>) {
     let mut violations = Vec::new();
     let mut diagnostics = Vec::new();
     let mut pages: HashMap<String, Result<String, String>> = HashMap::new();
     for item in items {
         if !pages.contains_key(&item.url) {
-            let fetched = fetch_page(&item.url, allow_private).await.map(|html| page_text(&html));
+            let fetched = fetch_page(&item.url, allow_private)
+                .await
+                .map(|html| page_text(&html));
             pages.insert(item.url.clone(), fetched);
         }
         match &pages[&item.url] {
@@ -506,7 +627,10 @@ pub async fn check_citations(items: &[Citation], allow_private: bool) -> (Vec<St
             }
             Ok(_) => {
                 let shown: String = item.quote.chars().take(80).collect();
-                violations.push(format!("{} does not contain the quote \"{shown}\"", item.url));
+                violations.push(format!(
+                    "{} does not contain the quote \"{shown}\"",
+                    item.url
+                ));
             }
             Err(why) => diagnostics.push(format!("could not confirm {}: {why}", item.url)),
         }
@@ -525,9 +649,27 @@ mod tests {
         std::fs::write(path, text).unwrap();
     }
 
-    fn judged(runs: &[(i32, &str)], violations: Vec<String>, pass_score: Option<f64>, agree: &str) -> Verdict {
-        let runs: Vec<RunResult> = runs.iter().map(|(code, out)| RunResult { exit_code: *code, stdout: out.to_string() }).collect();
-        judge(Judgement { runs: &runs, expect_exit_code: 0, pass_score, agree, violations, extra_diagnostics: Vec::new() })
+    fn judged(
+        runs: &[(i32, &str)],
+        violations: Vec<String>,
+        pass_score: Option<f64>,
+        agree: &str,
+    ) -> Verdict {
+        let runs: Vec<RunResult> = runs
+            .iter()
+            .map(|(code, out)| RunResult {
+                exit_code: *code,
+                stdout: out.to_string(),
+            })
+            .collect();
+        judge(Judgement {
+            runs: &runs,
+            expect_exit_code: 0,
+            pass_score,
+            agree,
+            violations,
+            extra_diagnostics: Vec::new(),
+        })
     }
 
     #[test]
@@ -540,17 +682,28 @@ mod tests {
         let before = snapshot(dir.path(), &protect).unwrap();
         assert_eq!(before.len(), 3, "{before:?}");
         assert_eq!(before["spec.md"], "missing");
-        assert!(changes(&before, &snapshot(dir.path(), &protect).unwrap()).is_empty(), "nothing changed: no findings");
+        assert!(
+            changes(&before, &snapshot(dir.path(), &protect).unwrap()).is_empty(),
+            "nothing changed: no findings"
+        );
 
         write(dir.path(), "src/main.py", "def f(x): return 99\n");
-        assert!(changes(&before, &snapshot(dir.path(), &protect).unwrap()).is_empty(), "unprotected files may change");
+        assert!(
+            changes(&before, &snapshot(dir.path(), &protect).unwrap()).is_empty(),
+            "unprotected files may change"
+        );
 
         write(dir.path(), "tests/a.py", "assert True\n");
         std::fs::remove_file(dir.path().join("tests/sub/b.py")).unwrap();
         write(dir.path(), "tests/new.py", "pass\n");
         write(dir.path(), "spec.md", "new spec\n");
         let found = changes(&before, &snapshot(dir.path(), &protect).unwrap()).join("\n");
-        for expected in ["'tests/a.py' was modified", "'tests/sub/b.py' was deleted", "'tests/new.py' appeared", "'spec.md' was created"] {
+        for expected in [
+            "'tests/a.py' was modified",
+            "'tests/sub/b.py' was deleted",
+            "'tests/new.py' appeared",
+            "'spec.md' was created",
+        ] {
             assert!(found.contains(expected), "{expected} not in\n{found}");
         }
     }
@@ -566,23 +719,41 @@ mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(outside.path(), dir.path().join("link")).unwrap();
-            assert!(snapshot(dir.path(), &["link".to_string()]).is_err(), "a link out of the workspace is refused");
+            assert!(
+                snapshot(dir.path(), &["link".to_string()]).is_err(),
+                "a link out of the workspace is refused"
+            );
         }
     }
 
     #[test]
     fn forbidden_patterns_are_found_in_text_and_in_files() {
         let patterns = compile_patterns(&["\\bsorry\\b".into(), "assert\\s+True".into()]).unwrap();
-        let hits = find_forbidden("theorem t : 1 = 1 := by\n  sorry\n", "the output", &patterns);
+        let hits = find_forbidden(
+            "theorem t : 1 = 1 := by\n  sorry\n",
+            "the output",
+            &patterns,
+        );
         assert_eq!(hits.len(), 1);
-        assert!(hits[0].contains("the output:2") && hits[0].contains("sorry"), "{hits:?}");
-        assert!(find_forbidden("sorrynot a word", "x", &patterns).is_empty(), "word boundaries apply");
+        assert!(
+            hits[0].contains("the output:2") && hits[0].contains("sorry"),
+            "{hits:?}"
+        );
+        assert!(
+            find_forbidden("sorrynot a word", "x", &patterns).is_empty(),
+            "word boundaries apply"
+        );
 
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "proofs/a.lean", "by simp\n");
         write(dir.path(), "proofs/b.lean", "by\n  sorry\n");
         write(dir.path(), ".git/hooks/x", "sorry\n");
-        let found = scan_files(dir.path(), &["proofs".into(), "nothing-here".into(), ".".into()], &patterns).unwrap();
+        let found = scan_files(
+            dir.path(),
+            &["proofs".into(), "nothing-here".into(), ".".into()],
+            &patterns,
+        )
+        .unwrap();
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].contains("proofs/b.lean:2"), "{found:?}");
         assert!(compile_patterns(&["(".into()]).is_err());
@@ -590,20 +761,38 @@ mod tests {
 
     #[test]
     fn required_text_must_be_present() {
-        let missing = missing_required("The proof is complete. QED", &["QED".into(), "Lemma 3".into()]);
+        let missing = missing_required(
+            "The proof is complete. QED",
+            &["QED".into(), "Lemma 3".into()],
+        );
         assert_eq!(missing.len(), 1);
         assert!(missing[0].contains("Lemma 3"));
     }
 
     #[test]
     fn the_report_is_read_from_json_or_from_a_score_line() {
-        let json_line = "compiling...\n{\"score\": 0.75, \"diagnostics\": [\"one case fails\", \"slow\"]}\n";
-        assert_eq!(parse_report(json_line), Report { score: Some(0.75), diagnostics: vec!["one case fails".into(), "slow".into()] });
+        let json_line =
+            "compiling...\n{\"score\": 0.75, \"diagnostics\": [\"one case fails\", \"slow\"]}\n";
+        assert_eq!(
+            parse_report(json_line),
+            Report {
+                score: Some(0.75),
+                diagnostics: vec!["one case fails".into(), "slow".into()]
+            }
+        );
         assert_eq!(parse_report("ok\nSCORE: 3\n").score, Some(3.0));
         assert_eq!(parse_report("score = -1.5").score, Some(-1.5));
         assert_eq!(parse_report("nothing useful\n"), Report::default());
-        assert_eq!(parse_report("{\"other\": 1}").score, None, "JSON without a score is not a report");
-        assert_eq!(parse_report("my score: 9 out of ten").score, None, "only a whole line counts");
+        assert_eq!(
+            parse_report("{\"other\": 1}").score,
+            None,
+            "JSON without a score is not a report"
+        );
+        assert_eq!(
+            parse_report("my score: 9 out of ten").score,
+            None,
+            "only a whole line counts"
+        );
     }
 
     #[test]
@@ -611,15 +800,45 @@ mod tests {
         assert_eq!(judged(&[(0, "")], vec![], None, "none").verdict, "pass");
         let failed = judged(&[(1, "")], vec![], None, "none");
         assert_eq!((failed.verdict, failed.diagnostics.len()), ("fail", 1));
-        assert_eq!(judged(&[(0, "SCORE: 0.4")], vec![], Some(0.5), "none").verdict, "fail");
-        assert_eq!(judged(&[(0, "SCORE: 0.6")], vec![], Some(0.5), "none").verdict, "pass");
-        assert!(judged(&[(0, "no score")], vec![], Some(0.5), "none").diagnostics[0].contains("printed no score"));
-        assert_eq!(judged(&[(0, "a"), (0, "b")], vec![], None, "stdout").verdict, "fail", "reruns must agree");
-        assert_eq!(judged(&[(0, "a"), (0, "b")], vec![], None, "none").verdict, "pass");
-        assert_eq!(judged(&[(0, "SCORE: 1"), (0, "SCORE: 2")], vec![], None, "score").verdict, "fail");
-        let cheat = judged(&[(0, "SCORE: 1")], vec!["edited the tests".into()], Some(0.5), "none");
-        assert_eq!((cheat.verdict, cheat.port()), ("cheat", "cheat"), "a pass obtained by breaking a rule is not a pass");
-        assert!(cheat.feedback().contains("edited the tests") && cheat.feedback().contains("Score: 1"));
+        assert_eq!(
+            judged(&[(0, "SCORE: 0.4")], vec![], Some(0.5), "none").verdict,
+            "fail"
+        );
+        assert_eq!(
+            judged(&[(0, "SCORE: 0.6")], vec![], Some(0.5), "none").verdict,
+            "pass"
+        );
+        assert!(
+            judged(&[(0, "no score")], vec![], Some(0.5), "none").diagnostics[0]
+                .contains("printed no score")
+        );
+        assert_eq!(
+            judged(&[(0, "a"), (0, "b")], vec![], None, "stdout").verdict,
+            "fail",
+            "reruns must agree"
+        );
+        assert_eq!(
+            judged(&[(0, "a"), (0, "b")], vec![], None, "none").verdict,
+            "pass"
+        );
+        assert_eq!(
+            judged(&[(0, "SCORE: 1"), (0, "SCORE: 2")], vec![], None, "score").verdict,
+            "fail"
+        );
+        let cheat = judged(
+            &[(0, "SCORE: 1")],
+            vec!["edited the tests".into()],
+            Some(0.5),
+            "none",
+        );
+        assert_eq!(
+            (cheat.verdict, cheat.port()),
+            ("cheat", "cheat"),
+            "a pass obtained by breaking a rule is not a pass"
+        );
+        assert!(
+            cheat.feedback().contains("edited the tests") && cheat.feedback().contains("Score: 1")
+        );
         assert!(cheat.to_json().contains("\"verdict\":\"cheat\""));
     }
 
@@ -628,16 +847,27 @@ mod tests {
         assert_eq!(lines_of(Some(&json!("a b\n\n  c  \n"))), ["a b", "c"]);
         assert_eq!(lines_of(Some(&json!(["x", " y "]))), ["x", "y"]);
         assert!(lines_of(None).is_empty());
-        assert_eq!(paths_of(Some(&json!("tests, spec.md\nsrc"))), ["tests", "spec.md", "src"]);
+        assert_eq!(
+            paths_of(Some(&json!("tests, spec.md\nsrc"))),
+            ["tests", "spec.md", "src"]
+        );
     }
 
     #[test]
     fn citations_are_read_from_text_around_them() {
         let raw = "Here are my sources:\n[{\"url\": \"https://a.example/p\", \"quote\": \"the sky is blue today\"}]\nDone.";
         let list = parse_citations(raw).unwrap();
-        assert_eq!(list, vec![Citation { url: "https://a.example/p".into(), quote: "the sky is blue today".into() }]);
+        assert_eq!(
+            list,
+            vec![Citation {
+                url: "https://a.example/p".into(),
+                quote: "the sky is blue today".into()
+            }]
+        );
         assert!(parse_citations("no list").is_err());
-        assert!(parse_citations("[{\"url\": \"https://a\"}]").unwrap_err().contains("needs a `url` and a `quote`"));
+        assert!(parse_citations("[{\"url\": \"https://a\"}]")
+            .unwrap_err()
+            .contains("needs a `url` and a `quote`"));
         assert!(parse_citations("[1, 2").is_err());
     }
 
@@ -646,19 +876,40 @@ mod tests {
         let html = "<html><head><style>p{color:red}</style><script>var x = 'the moon is cheese';</script></head>\
                     <body><p>The sky   is <b>blue</b> today &amp; tomorrow.</p><p>It\u{2019}s fine, really</p></body></html>";
         let page = page_text(html);
-        assert!(quote_in_page(&page, "The sky is blue today & tomorrow"), "{page}");
-        assert!(quote_in_page(&page, "It's fine, really"), "curly quotes match straight ones: {page}");
-        assert!(!quote_in_page(&page, "the moon is cheese"), "script text is not page text");
-        assert!(!quote_in_page(&page, "sky is red today"), "a quote that is not there");
-        assert!(!quote_in_page(&page, "blue"), "a quote too short proves nothing");
+        assert!(
+            quote_in_page(&page, "The sky is blue today & tomorrow"),
+            "{page}"
+        );
+        assert!(
+            quote_in_page(&page, "It's fine, really"),
+            "curly quotes match straight ones: {page}"
+        );
+        assert!(
+            !quote_in_page(&page, "the moon is cheese"),
+            "script text is not page text"
+        );
+        assert!(
+            !quote_in_page(&page, "sky is red today"),
+            "a quote that is not there"
+        );
+        assert!(
+            !quote_in_page(&page, "blue"),
+            "a quote too short proves nothing"
+        );
     }
 
     #[tokio::test]
     async fn pages_that_cannot_be_fetched_are_unconfirmed_not_accused() {
         // Loopback is blocked by the same guard as the HTTP node, so no network is needed.
-        let items = vec![Citation { url: "http://127.0.0.1:9/x".into(), quote: "a long enough quotation".into() }];
+        let items = vec![Citation {
+            url: "http://127.0.0.1:9/x".into(),
+            quote: "a long enough quotation".into(),
+        }];
         let (violations, diagnostics) = check_citations(&items, false).await;
         assert!(violations.is_empty(), "{violations:?}");
-        assert!(diagnostics[0].contains("could not confirm"), "{diagnostics:?}");
+        assert!(
+            diagnostics[0].contains("could not confirm"),
+            "{diagnostics:?}"
+        );
     }
 }

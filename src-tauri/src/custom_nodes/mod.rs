@@ -115,8 +115,7 @@ pub fn save_custom_node(mut def: CustomNodeDef) -> Result<String, String> {
     def.id = final_id.clone();
 
     let dir = global_custom_nodes_dir();
-    fs::create_dir_all(&dir)
-        .map_err(|e| format!("No se pudo crear carpeta custom_nodes: {e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("No se pudo crear carpeta custom_nodes: {e}"))?;
     let path = dir.join(format!("{final_id}.json"));
     let raw = serde_json::to_string_pretty(&def)
         .map_err(|e| format!("Error serializando custom node: {e}"))?;

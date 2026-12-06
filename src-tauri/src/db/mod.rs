@@ -72,7 +72,9 @@ pub async fn execute(req: DbRequest) -> Result<DbResult, String> {
         return Err("The SQL query exceeds the 64 KiB limit.".into());
     }
     if query_has_template(&req.query) {
-        return Err("The query does not accept {{variables}}: use parameters and paramsTemplate.".into());
+        return Err(
+            "The query does not accept {{variables}}: use parameters and paramsTemplate.".into(),
+        );
     }
     match req.engine {
         Engine::Sqlite => tokio::task::spawn_blocking(move || sqlite::run(&req))
@@ -195,7 +197,8 @@ mod sqlite {
         }
         if query_has_template(&req.query) {
             return Err(
-                "The query does not accept {{variables}}: use parameters (?) and paramsTemplate.".into(),
+                "The query does not accept {{variables}}: use parameters (?) and paramsTemplate."
+                    .into(),
             );
         }
         let max_rows = req.max_rows.clamp(1, MAX_ROWS_HARD);
@@ -208,7 +211,8 @@ mod sqlite {
         }
         if !existed {
             if let Some(parent) = req.path.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| format!("No se pudo crear la carpeta: {e}"))?;
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("No se pudo crear la carpeta: {e}"))?;
             }
         }
 
@@ -246,7 +250,9 @@ mod sqlite {
 
         if column_count == 0 {
             if !req.write {
-                return Err("En modo lectura solo se permiten consultas que devuelven filas.".into());
+                return Err(
+                    "En modo lectura solo se permiten consultas que devuelven filas.".into(),
+                );
             }
             let affected = stmt
                 .execute(rusqlite::params_from_iter(params))
@@ -264,7 +270,10 @@ mod sqlite {
         let mut rows: Vec<Value> = Vec::new();
         let mut bytes = 0usize;
         let mut truncated = false;
-        while let Some(row) = rows_iter.next().map_err(|e| format!("Error leyendo filas: {e}"))? {
+        while let Some(row) = rows_iter
+            .next()
+            .map_err(|e| format!("Error leyendo filas: {e}"))?
+        {
             if rows.len() >= max_rows {
                 truncated = true;
                 break;
@@ -302,7 +311,8 @@ mod tests {
             path: path.to_path_buf(),
             write,
             create_if_missing: true,
-            schema_sql: "CREATE TABLE tareas (id INTEGER PRIMARY KEY, titulo TEXT, hecha INTEGER);".into(),
+            schema_sql: "CREATE TABLE tareas (id INTEGER PRIMARY KEY, titulo TEXT, hecha INTEGER);"
+                .into(),
             query: query.into(),
             params,
             max_rows: 200,
@@ -320,9 +330,14 @@ mod tests {
             "ATTACH DATABASE '{}' AS other; CREATE TABLE other.t (id INTEGER);",
             outside.display().to_string().replace('\\', "/")
         );
-        let err = execute(r).await.expect_err("ATTACH in schemaSql must be refused");
+        let err = execute(r)
+            .await
+            .expect_err("ATTACH in schemaSql must be refused");
         assert!(err.contains("esquema"), "{err}");
-        assert!(!outside.exists(), "no file may be created outside the database");
+        assert!(
+            !outside.exists(),
+            "no file may be created outside the database"
+        );
     }
 
     async fn seeded() -> (tempfile::TempDir, PathBuf) {
@@ -343,9 +358,14 @@ mod tests {
     #[tokio::test]
     async fn creates_with_schema_and_reads_back_with_parameters() {
         let (_d, path) = seeded().await;
-        let r = execute(req(&path, false, "SELECT id, titulo FROM tareas WHERE hecha = ?", vec![json!(0)]))
-            .await
-            .unwrap();
+        let r = execute(req(
+            &path,
+            false,
+            "SELECT id, titulo FROM tareas WHERE hecha = ?",
+            vec![json!(0)],
+        ))
+        .await
+        .unwrap();
         assert_eq!(r.columns, vec!["id", "titulo"]);
         assert_eq!(r.rows[0]["titulo"], json!("revisar PR"));
         let v: Value = serde_json::from_str(&r.to_json()).unwrap();
@@ -357,12 +377,24 @@ mod tests {
     async fn parameters_are_values_never_sql() {
         let (_d, path) = seeded().await;
         let evil = "x'; DROP TABLE tareas; --";
-        let r = execute(req(&path, false, "SELECT * FROM tareas WHERE titulo = ?", vec![json!(evil)]))
-            .await
-            .unwrap();
+        let r = execute(req(
+            &path,
+            false,
+            "SELECT * FROM tareas WHERE titulo = ?",
+            vec![json!(evil)],
+        ))
+        .await
+        .unwrap();
         assert!(r.rows.is_empty());
         // The table is still there.
-        assert!(execute(req(&path, false, "SELECT count(*) AS n FROM tareas", vec![])).await.is_ok());
+        assert!(execute(req(
+            &path,
+            false,
+            "SELECT count(*) AS n FROM tareas",
+            vec![]
+        ))
+        .await
+        .is_ok());
     }
 
     #[tokio::test]
@@ -380,14 +412,24 @@ mod tests {
         ] {
             assert!(execute(req(&path, false, q, vec![])).await.is_err(), "{q}");
         }
-        let r = execute(req(&path, false, "SELECT count(*) AS n FROM tareas", vec![])).await.unwrap();
+        let r = execute(req(
+            &path,
+            false,
+            "SELECT count(*) AS n FROM tareas",
+            vec![],
+        ))
+        .await
+        .unwrap();
         assert_eq!(r.rows[0]["n"], json!(1));
     }
 
     #[tokio::test]
     async fn write_mode_still_denies_attach_and_pragma() {
         let (_d, path) = seeded().await;
-        for q in ["ATTACH DATABASE 'otra.db' AS o", "PRAGMA writable_schema = 1"] {
+        for q in [
+            "ATTACH DATABASE 'otra.db' AS o",
+            "PRAGMA writable_schema = 1",
+        ] {
             assert!(execute(req(&path, true, q, vec![])).await.is_err(), "{q}");
         }
     }
@@ -396,7 +438,9 @@ mod tests {
     async fn read_mode_never_creates_a_missing_database() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nuevo.sqlite");
-        assert!(execute(req(&path, false, "SELECT 1", vec![])).await.is_err());
+        assert!(execute(req(&path, false, "SELECT 1", vec![]))
+            .await
+            .is_err());
         assert!(!path.exists());
     }
 
@@ -433,19 +477,35 @@ mod tests {
     #[tokio::test]
     async fn templates_in_sql_and_wrong_parameter_counts_are_rejected() {
         let (_d, path) = seeded().await;
-        assert!(execute(req(&path, false, "SELECT * FROM tareas WHERE titulo = '{{agent_output}}'", vec![]))
-            .await
-            .is_err());
-        assert!(execute(req(&path, false, "SELECT * FROM tareas WHERE id = ?", vec![]))
-            .await
-            .is_err());
+        assert!(execute(req(
+            &path,
+            false,
+            "SELECT * FROM tareas WHERE titulo = '{{agent_output}}'",
+            vec![]
+        ))
+        .await
+        .is_err());
+        assert!(execute(req(
+            &path,
+            false,
+            "SELECT * FROM tareas WHERE id = ?",
+            vec![]
+        ))
+        .await
+        .is_err());
         assert!(query_has_template("a {{x}} b"));
         assert!(!query_has_template("SELECT ?"));
     }
     // ---- Networked engines: need a real server, so they run only when a URL is provided. ----
     // LOORS_TEST_PG_URL=postgres://user:pass@127.0.0.1:PORT/db  /  LOORS_TEST_MYSQL_URL=mysql://...
 
-    fn net_req(engine: Engine, url: &str, write: bool, query: &str, params: Vec<Value>) -> DbRequest {
+    fn net_req(
+        engine: Engine,
+        url: &str,
+        write: bool,
+        query: &str,
+        params: Vec<Value>,
+    ) -> DbRequest {
         DbRequest {
             engine,
             url: url.to_string(),
@@ -464,9 +524,13 @@ mod tests {
             eprintln!("skipped: LOORS_TEST_PG_URL not set");
             return;
         };
-        let run = |write: bool, q: &str, p: Vec<Value>| execute(net_req(Engine::Postgres, &url, write, q, p));
+        let run = |write: bool, q: &str, p: Vec<Value>| {
+            execute(net_req(Engine::Postgres, &url, write, q, p))
+        };
 
-        run(true, "DROP TABLE IF EXISTS loors_t", vec![]).await.unwrap();
+        run(true, "DROP TABLE IF EXISTS loors_t", vec![])
+            .await
+            .unwrap();
         run(
             true,
             "CREATE TABLE loors_t (id int PRIMARY KEY, name text, price numeric(10,2), at timestamptz DEFAULT now(), meta jsonb)",
@@ -478,15 +542,24 @@ mod tests {
         let ins = run(
             true,
             "INSERT INTO loors_t (id, name, price, meta) VALUES ($1, $2, $3::text::numeric, $4)",
-            vec![json!("7"), json!("ana"), json!("12.50"), json!({"a": [1, 2]})],
+            vec![
+                json!("7"),
+                json!("ana"),
+                json!("12.50"),
+                json!({"a": [1, 2]}),
+            ],
         )
         .await
         .unwrap();
         assert_eq!(ins.affected_rows, Some(1));
 
-        let r = run(false, "SELECT id, name, price, at, meta FROM loors_t WHERE id = $1 -- comentario final;", vec![json!(7)])
-            .await
-            .unwrap();
+        let r = run(
+            false,
+            "SELECT id, name, price, at, meta FROM loors_t WHERE id = $1 -- comentario final;",
+            vec![json!(7)],
+        )
+        .await
+        .unwrap();
         assert_eq!(r.columns, vec!["id", "name", "price", "at", "meta"]);
         assert_eq!(r.rows[0]["id"], json!(7));
         assert_eq!(r.rows[0]["price"], json!(12.50));
@@ -494,9 +567,13 @@ mod tests {
         assert!(r.rows[0]["at"].is_string());
 
         // Values are parameters, never SQL.
-        let evil = run(false, "SELECT * FROM loors_t WHERE name = $1", vec![json!("x'; DROP TABLE loors_t; --")])
-            .await
-            .unwrap();
+        let evil = run(
+            false,
+            "SELECT * FROM loors_t WHERE name = $1",
+            vec![json!("x'; DROP TABLE loors_t; --")],
+        )
+        .await
+        .unwrap();
         assert!(evil.rows.is_empty());
 
         // Read mode: the server itself refuses every write.
@@ -509,11 +586,19 @@ mod tests {
         ] {
             assert!(run(false, q, vec![]).await.is_err(), "{q}");
         }
-        let still = run(false, "SELECT count(*) AS n FROM loors_t;", vec![]).await.unwrap();
+        let still = run(false, "SELECT count(*) AS n FROM loors_t;", vec![])
+            .await
+            .unwrap();
         assert_eq!(still.rows[0]["n"], json!(1));
 
         // Row cap and the timeout.
-        let mut capped = net_req(Engine::Postgres, &url, false, "SELECT g FROM generate_series(1, 50) g", vec![]);
+        let mut capped = net_req(
+            Engine::Postgres,
+            &url,
+            false,
+            "SELECT g FROM generate_series(1, 50) g",
+            vec![],
+        );
         capped.max_rows = 10;
         let c = execute(capped).await.unwrap();
         assert_eq!((c.rows.len(), c.truncated), (10, true));
@@ -524,13 +609,27 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(10));
 
         // Wrong parameter count / unsupported inferred type give a clear message.
-        assert!(run(false, "SELECT * FROM loors_t WHERE id = $1", vec![]).await.is_err());
-        let e = run(false, "SELECT * FROM loors_t WHERE price = $1", vec![json!("12.5")]).await.unwrap_err();
+        assert!(run(false, "SELECT * FROM loors_t WHERE id = $1", vec![])
+            .await
+            .is_err());
+        let e = run(
+            false,
+            "SELECT * FROM loors_t WHERE price = $1",
+            vec![json!("12.5")],
+        )
+        .await
+        .unwrap_err();
         assert!(e.contains("::text::numeric"), "{e}");
 
         // A wrong password is reported without echoing it.
-        let bad = url.replacen(url.split('@').next().unwrap().rsplit(':').next().unwrap(), "hunter2-wrong", 1);
-        let e = execute(net_req(Engine::Postgres, &bad, false, "SELECT 1", vec![])).await.unwrap_err();
+        let bad = url.replacen(
+            url.split('@').next().unwrap().rsplit(':').next().unwrap(),
+            "hunter2-wrong",
+            1,
+        );
+        let e = execute(net_req(Engine::Postgres, &bad, false, "SELECT 1", vec![]))
+            .await
+            .unwrap_err();
         assert!(!e.contains("hunter2-wrong"), "{e}");
 
         run(true, "DROP TABLE loors_t", vec![]).await.unwrap();
@@ -542,37 +641,67 @@ mod tests {
             eprintln!("skipped: LOORS_TEST_MYSQL_URL not set");
             return;
         };
-        let run = |write: bool, q: &str, p: Vec<Value>| execute(net_req(Engine::Mysql, &url, write, q, p));
+        let run = |write: bool, q: &str, p: Vec<Value>| {
+            execute(net_req(Engine::Mysql, &url, write, q, p))
+        };
 
-        run(true, "DROP TABLE IF EXISTS loors_t", vec![]).await.unwrap();
+        run(true, "DROP TABLE IF EXISTS loors_t", vec![])
+            .await
+            .unwrap();
         run(true, "CREATE TABLE loors_t (id INT PRIMARY KEY, name VARCHAR(50), price DECIMAL(10,2), at DATETIME, meta JSON)", vec![])
             .await
             .unwrap();
         let ins = run(
             true,
             "INSERT INTO loors_t (id, name, price, at, meta) VALUES (?, ?, ?, ?, ?)",
-            vec![json!(7), json!("ana"), json!("12.50"), json!("2026-01-02 03:04:05"), json!("{\"a\":[1,2]}")],
+            vec![
+                json!(7),
+                json!("ana"),
+                json!("12.50"),
+                json!("2026-01-02 03:04:05"),
+                json!("{\"a\":[1,2]}"),
+            ],
         )
         .await
         .unwrap();
         assert_eq!(ins.affected_rows, Some(1));
-        let r = run(false, "SELECT id, name, price, at, meta FROM loors_t WHERE id = ?;", vec![json!(7)])
-            .await
-            .unwrap();
+        let r = run(
+            false,
+            "SELECT id, name, price, at, meta FROM loors_t WHERE id = ?;",
+            vec![json!(7)],
+        )
+        .await
+        .unwrap();
         assert_eq!(r.rows[0]["id"], json!(7));
         assert_eq!(r.rows[0]["price"], json!(12.5));
         assert!(r.rows[0]["at"].is_string());
         assert_eq!(r.rows[0]["meta"], json!({"a": [1, 2]}));
 
-        for q in ["DELETE FROM loors_t", "DROP TABLE loors_t", "SELECT 1; SELECT 2"] {
+        for q in [
+            "DELETE FROM loors_t",
+            "DROP TABLE loors_t",
+            "SELECT 1; SELECT 2",
+        ] {
             assert!(run(false, q, vec![]).await.is_err(), "{q}");
         }
-        let evil = run(false, "SELECT * FROM loors_t WHERE name = ?", vec![json!("x'; DROP TABLE loors_t; --")])
-            .await
-            .unwrap();
+        let evil = run(
+            false,
+            "SELECT * FROM loors_t WHERE name = ?",
+            vec![json!("x'; DROP TABLE loors_t; --")],
+        )
+        .await
+        .unwrap();
         assert!(evil.rows.is_empty());
-        assert_eq!(run(false, "SELECT count(*) AS n FROM loors_t", vec![]).await.unwrap().rows[0]["n"], json!(1));
-        assert!(run(false, "SELECT * FROM loors_t WHERE id = ?", vec![]).await.is_err());
+        assert_eq!(
+            run(false, "SELECT count(*) AS n FROM loors_t", vec![])
+                .await
+                .unwrap()
+                .rows[0]["n"],
+            json!(1)
+        );
+        assert!(run(false, "SELECT * FROM loors_t WHERE id = ?", vec![])
+            .await
+            .is_err());
 
         let mut slow = net_req(Engine::Mysql, &url, false, "SELECT SLEEP(30) AS s", vec![]);
         slow.timeout = Duration::from_secs(2);
@@ -589,9 +718,13 @@ mod tests {
             eprintln!("skipped: LOORS_TEST_MSSQL_URL not set");
             return;
         };
-        let run = |write: bool, q: &str, p: Vec<Value>| execute(net_req(Engine::Mssql, &url, write, q, p));
+        let run = |write: bool, q: &str, p: Vec<Value>| {
+            execute(net_req(Engine::Mssql, &url, write, q, p))
+        };
 
-        run(true, "DROP TABLE IF EXISTS loors_t", vec![]).await.unwrap();
+        run(true, "DROP TABLE IF EXISTS loors_t", vec![])
+            .await
+            .unwrap();
         run(true, "CREATE TABLE loors_t (id INT PRIMARY KEY, name NVARCHAR(50), price DECIMAL(10,2), at DATETIME2)", vec![])
             .await
             .unwrap();
@@ -603,17 +736,28 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(ins.affected_rows, Some(1));
-        let r = run(false, "SELECT id, name, price, at FROM loors_t WHERE id = @P1;", vec![json!(7)])
-            .await
-            .unwrap();
+        let r = run(
+            false,
+            "SELECT id, name, price, at FROM loors_t WHERE id = @P1;",
+            vec![json!(7)],
+        )
+        .await
+        .unwrap();
         assert_eq!(r.rows[0]["id"], json!(7));
         assert_eq!(r.rows[0]["name"], json!("ana"));
         assert_eq!(r.rows[0]["price"], json!("12.50"));
-        assert!(r.rows[0]["at"].as_str().unwrap().starts_with("2026-01-02T03:04:05"));
+        assert!(r.rows[0]["at"]
+            .as_str()
+            .unwrap()
+            .starts_with("2026-01-02T03:04:05"));
         assert!(run(false, "DELETE FROM loors_t", vec![]).await.is_err());
-        let evil = run(false, "SELECT * FROM loors_t WHERE name = @P1", vec![json!("x'; DROP TABLE loors_t; --")])
-            .await
-            .unwrap();
+        let evil = run(
+            false,
+            "SELECT * FROM loors_t WHERE name = @P1",
+            vec![json!("x'; DROP TABLE loors_t; --")],
+        )
+        .await
+        .unwrap();
         assert!(evil.rows.is_empty());
         run(true, "DROP TABLE loors_t", vec![]).await.unwrap();
     }
@@ -624,7 +768,9 @@ mod tests {
             eprintln!("skipped: LOORS_TEST_ORACLE_URL not set");
             return;
         };
-        let run = |write: bool, q: &str, p: Vec<Value>| execute(net_req(Engine::Oracle, &url, write, q, p));
+        let run = |write: bool, q: &str, p: Vec<Value>| {
+            execute(net_req(Engine::Oracle, &url, write, q, p))
+        };
         let _ = run(true, "DROP TABLE loors_t", vec![]).await;
         run(true, "CREATE TABLE loors_t (id NUMBER(10) PRIMARY KEY, name VARCHAR2(50), price NUMBER(10,2), at TIMESTAMP)", vec![])
             .await
@@ -637,13 +783,29 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(ins.affected_rows, Some(1));
-        let r = run(false, "SELECT id, name, price, at FROM loors_t WHERE id = :1", vec![json!(7)]).await.unwrap();
+        let r = run(
+            false,
+            "SELECT id, name, price, at FROM loors_t WHERE id = :1",
+            vec![json!(7)],
+        )
+        .await
+        .unwrap();
         assert_eq!(r.rows[0]["ID"], json!(7));
         assert_eq!(r.rows[0]["PRICE"], json!(12.5));
-        for q in ["DELETE FROM loors_t", "DROP TABLE loors_t", "SELECT 1 FROM dual; SELECT 2 FROM dual"] {
+        for q in [
+            "DELETE FROM loors_t",
+            "DROP TABLE loors_t",
+            "SELECT 1 FROM dual; SELECT 2 FROM dual",
+        ] {
             assert!(run(false, q, vec![]).await.is_err(), "{q}");
         }
-        let evil = run(false, "SELECT * FROM loors_t WHERE name = :1", vec![json!("x'; DROP TABLE loors_t; --")]).await.unwrap();
+        let evil = run(
+            false,
+            "SELECT * FROM loors_t WHERE name = :1",
+            vec![json!("x'; DROP TABLE loors_t; --")],
+        )
+        .await
+        .unwrap();
         assert!(evil.rows.is_empty());
         run(true, "DROP TABLE loors_t", vec![]).await.unwrap();
     }

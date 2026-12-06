@@ -3,23 +3,91 @@
 //! Markdown files under `docs/manual/`.
 
 const TOPICS: &[(&str, &str, &str)] = &[
-    ("index", "Manual index and reading paths", include_str!("../../docs/manual/README.md")),
-    ("overview", "Overview and architecture, data directory, glossary", include_str!("../../docs/manual/01-overview.md")),
-    ("getting-started", "Installing, CLI, shared server, Docker, first harness", include_str!("../../docs/manual/02-getting-started.md")),
-    ("agent-mode", "Agent Mode, permissions, shell isolation", include_str!("../../docs/manual/03-agent-mode.md")),
-    ("harness-studio", "Harness Studio, ports, variables, running, triggers", include_str!("../../docs/manual/04-harness-studio.md")),
-    ("node-reference", "Every node: ports, settings, trigger settings", include_str!("../../docs/manual/05-node-reference.md")),
-    ("models", "Models, providers, fallback, PII redaction, structured output", include_str!("../../docs/manual/06-models-and-providers.md")),
-    ("integrations", "OAuth connections, MCP, Slack, Telegram, webhooks, e-mail, HTTP, databases", include_str!("../../docs/manual/07-integrations.md")),
-    ("human-gates", "Human gates: forms, four eyes, SLA, approval links, durability", include_str!("../../docs/manual/08-human-gates.md")),
-    ("operators", "Roles, Operator Inbox, publishing workflows, result files", include_str!("../../docs/manual/09-operators.md")),
-    ("documents", "Documents: templates, PDF pages, value checks, external search", include_str!("../../docs/manual/10-documents-and-data.md")),
-    ("testing-operations", "Test and dry-run, run history, resume, budgets, metrics, tracing", include_str!("../../docs/manual/11-testing-and-operations.md")),
-    ("security", "Security and privacy, hardening checklist", include_str!("../../docs/manual/12-security-and-privacy.md")),
-    ("configuration", "Files, folders, environment variables, ports", include_str!("../../docs/manual/13-configuration-reference.md")),
-    ("troubleshooting", "Symptoms, causes and fixes", include_str!("../../docs/manual/14-troubleshooting.md")),
-    ("feature-map", "Every capability: where, how to enable, status, limits", include_str!("../../docs/manual/15-feature-map.md")),
-    ("headless-enterprise", "Long-form headless CLI, RBAC, observability and deployment guide", include_str!("../../docs/manual/16-headless-deployment.md")),
+    (
+        "index",
+        "Manual index and reading paths",
+        include_str!("../../docs/manual/README.md"),
+    ),
+    (
+        "overview",
+        "Overview and architecture, data directory, glossary",
+        include_str!("../../docs/manual/01-overview.md"),
+    ),
+    (
+        "getting-started",
+        "Installing, CLI, shared server, Docker, first harness",
+        include_str!("../../docs/manual/02-getting-started.md"),
+    ),
+    (
+        "agent-mode",
+        "Agent Mode, permissions, shell isolation",
+        include_str!("../../docs/manual/03-agent-mode.md"),
+    ),
+    (
+        "harness-studio",
+        "Harness Studio, ports, variables, running, triggers",
+        include_str!("../../docs/manual/04-harness-studio.md"),
+    ),
+    (
+        "node-reference",
+        "Every node: ports, settings, trigger settings",
+        include_str!("../../docs/manual/05-node-reference.md"),
+    ),
+    (
+        "models",
+        "Models, providers, fallback, PII redaction, structured output",
+        include_str!("../../docs/manual/06-models-and-providers.md"),
+    ),
+    (
+        "integrations",
+        "OAuth connections, MCP, Slack, Telegram, webhooks, e-mail, HTTP, databases",
+        include_str!("../../docs/manual/07-integrations.md"),
+    ),
+    (
+        "human-gates",
+        "Human gates: forms, four eyes, SLA, approval links, durability",
+        include_str!("../../docs/manual/08-human-gates.md"),
+    ),
+    (
+        "operators",
+        "Roles, Operator Inbox, publishing workflows, result files",
+        include_str!("../../docs/manual/09-operators.md"),
+    ),
+    (
+        "documents",
+        "Documents: templates, PDF pages, value checks, external search",
+        include_str!("../../docs/manual/10-documents-and-data.md"),
+    ),
+    (
+        "testing-operations",
+        "Test and dry-run, run history, resume, budgets, metrics, tracing",
+        include_str!("../../docs/manual/11-testing-and-operations.md"),
+    ),
+    (
+        "security",
+        "Security and privacy, hardening checklist",
+        include_str!("../../docs/manual/12-security-and-privacy.md"),
+    ),
+    (
+        "configuration",
+        "Files, folders, environment variables, ports",
+        include_str!("../../docs/manual/13-configuration-reference.md"),
+    ),
+    (
+        "troubleshooting",
+        "Symptoms, causes and fixes",
+        include_str!("../../docs/manual/14-troubleshooting.md"),
+    ),
+    (
+        "feature-map",
+        "Every capability: where, how to enable, status, limits",
+        include_str!("../../docs/manual/15-feature-map.md"),
+    ),
+    (
+        "headless-enterprise",
+        "Long-form headless CLI, RBAC, observability and deployment guide",
+        include_str!("../../docs/manual/16-headless-deployment.md"),
+    ),
 ];
 
 /// Longest answer returned for one call, so a tool result never floods a model's context.
@@ -39,14 +107,20 @@ fn sections(text: &str) -> Vec<Section<'_>> {
             fenced = !fenced;
         }
         if !fenced && line.starts_with('#') {
-            out.push(Section { heading: line.trim_start_matches('#').trim(), body: String::new() });
+            out.push(Section {
+                heading: line.trim_start_matches('#').trim(),
+                body: String::new(),
+            });
         }
         match out.last_mut() {
             Some(section) => {
                 section.body.push_str(line);
                 section.body.push('\n');
             }
-            None => out.push(Section { heading: "", body: format!("{line}\n") }),
+            None => out.push(Section {
+                heading: "",
+                body: format!("{line}\n"),
+            }),
         }
     }
     out
@@ -80,10 +154,17 @@ pub fn read(topic: &str, section: Option<&str>) -> String {
         return format!("There is no manual topic '{topic}'.\n{}", list());
     };
     let Some(wanted) = section.map(str::trim).filter(|s| !s.is_empty()) else {
-        let headings: Vec<String> = sections(text).iter().filter(|s| !s.heading.is_empty()).map(|s| format!("  - {}", s.heading)).collect();
+        let headings: Vec<String> = sections(text)
+            .iter()
+            .filter(|s| !s.heading.is_empty())
+            .map(|s| format!("  - {}", s.heading))
+            .collect();
         let body = clip(text, MAX_CHARS);
         return if text.chars().count() > MAX_CHARS {
-            format!("# {title} ({slug})\nSections:\n{}\n\n{body}", headings.join("\n"))
+            format!(
+                "# {title} ({slug})\nSections:\n{}\n\n{body}",
+                headings.join("\n")
+            )
         } else {
             body
         };
@@ -95,8 +176,15 @@ pub fn read(topic: &str, section: Option<&str>) -> String {
         .map(|s| s.body)
         .collect();
     if hits.is_empty() {
-        let names: Vec<&str> = sections(text).iter().filter(|s| !s.heading.is_empty()).map(|s| s.heading).collect();
-        return format!("'{topic}' has no section matching '{wanted}'. Sections: {}", names.join("; "));
+        let names: Vec<&str> = sections(text)
+            .iter()
+            .filter(|s| !s.heading.is_empty())
+            .map(|s| s.heading)
+            .collect();
+        return format!(
+            "'{topic}' has no section matching '{wanted}'. Sections: {}",
+            names.join("; ")
+        );
     }
     clip(&hits.join("\n"), MAX_CHARS)
 }
@@ -122,7 +210,10 @@ pub fn search(query: &str) -> String {
             let body = section.body.to_ascii_lowercase();
             let score: usize = words
                 .iter()
-                .map(|w| 5 * heading.matches(w.as_str()).count().min(2) + body.matches(w.as_str()).count().min(6))
+                .map(|w| {
+                    5 * heading.matches(w.as_str()).count().min(2)
+                        + body.matches(w.as_str()).count().min(6)
+                })
                 .sum();
             if score > 0 {
                 scored.push((score, slug, section.heading.to_string(), section.body));
@@ -133,7 +224,9 @@ pub fn search(query: &str) -> String {
     if scored.is_empty() {
         return format!("Nothing in the manual matches '{query}'.\n{}", list());
     }
-    let mut out = format!("Best matches for '{query}' (read the full section with read_manual topic + section):\n");
+    let mut out = format!(
+        "Best matches for '{query}' (read the full section with read_manual topic + section):\n"
+    );
     let mut room = MAX_CHARS;
     for (_, slug, heading, body) in scored.into_iter().take(4) {
         let excerpt = clip(body.trim(), 2_200.min(room));
@@ -148,7 +241,10 @@ pub fn search(query: &str) -> String {
 
 /// Entry point for tool calls: `query` searches, `topic` reads, neither lists.
 pub fn answer(topic: Option<&str>, section: Option<&str>, query: Option<&str>) -> String {
-    match (topic.map(str::trim).filter(|t| !t.is_empty()), query.map(str::trim).filter(|q| !q.is_empty())) {
+    match (
+        topic.map(str::trim).filter(|t| !t.is_empty()),
+        query.map(str::trim).filter(|q| !q.is_empty()),
+    ) {
         (Some(topic), _) => read(topic, section),
         (None, Some(query)) => search(query),
         (None, None) => list(),
@@ -164,7 +260,10 @@ mod tests {
         assert!(TOPICS.len() >= 17);
         for (slug, title, text) in TOPICS {
             assert!(text.len() > 400, "{slug} ({title}) looks empty");
-            assert!(sections(text).iter().any(|s| !s.heading.is_empty()), "{slug} has no headings");
+            assert!(
+                sections(text).iter().any(|s| !s.heading.is_empty()),
+                "{slug} has no headings"
+            );
         }
     }
 
@@ -187,7 +286,10 @@ mod tests {
     #[test]
     fn reading_by_section_returns_only_that_part_and_unknowns_explain_themselves() {
         let part = read("human-gates", Some("Four eyes"));
-        assert!(part.contains("fourEyes") && !part.contains("Approval links"), "{part}");
+        assert!(
+            part.contains("fourEyes") && !part.contains("Approval links"),
+            "{part}"
+        );
         assert!(read("nope", None).contains("no manual topic"));
         assert!(read("security", Some("zzz")).contains("no section matching"));
         assert!(answer(None, None, None).contains("human-gates"));
@@ -196,7 +298,10 @@ mod tests {
     #[test]
     fn long_chapters_are_cut_with_a_section_list() {
         let text = read("headless-enterprise", None);
-        assert!(text.contains("Sections:") && text.contains("cut;"), "the long guide must be cut");
+        assert!(
+            text.contains("Sections:") && text.contains("cut;"),
+            "the long guide must be cut"
+        );
         assert!(text.chars().count() < MAX_CHARS + 4_000);
     }
 }

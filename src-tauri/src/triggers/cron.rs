@@ -168,7 +168,9 @@ impl CronSchedule {
             self.tz = None;
             return Ok(self);
         }
-        let zone = jiff::tz::TimeZone::get(name).map_err(|_| format!("Unknown time zone '{name}' (use an IANA name such as Europe/Madrid)"))?;
+        let zone = jiff::tz::TimeZone::get(name).map_err(|_| {
+            format!("Unknown time zone '{name}' (use an IANA name such as Europe/Madrid)")
+        })?;
         self.tz = Some((name.to_string(), zone));
         Ok(self)
     }
@@ -190,14 +192,25 @@ impl CronSchedule {
             return self.next_after_wall(now_epoch_secs);
         };
         let offset_at = |instant: u64| -> i64 {
-            jiff::Timestamp::from_second(instant as i64).map(|t| zone.to_offset(t).seconds() as i64).unwrap_or(0)
+            jiff::Timestamp::from_second(instant as i64)
+                .map(|t| zone.to_offset(t).seconds() as i64)
+                .unwrap_or(0)
         };
         // Search on the wall clock (local time written as if it were UTC), then map back to an instant.
         let mut wall = (now_epoch_secs as i64 + offset_at(now_epoch_secs)).max(0) as u64;
         for _ in 0..16 {
             let found = self.next_after_wall(wall)?;
             let dt = epoch_to_utc(found);
-            let civil = jiff::civil::DateTime::new(dt.year as i16, dt.month as i8, dt.day as i8, dt.hour as i8, dt.minute as i8, 0, 0).ok()?;
+            let civil = jiff::civil::DateTime::new(
+                dt.year as i16,
+                dt.month as i8,
+                dt.day as i8,
+                dt.hour as i8,
+                dt.minute as i8,
+                0,
+                0,
+            )
+            .ok()?;
             let instant = zone.to_timestamp(civil).ok()?.as_second();
             if instant > now_epoch_secs as i64 {
                 return Some(instant as u64);
@@ -317,7 +330,10 @@ mod tests {
         );
         // 1970-01-01 00:00 UTC was Thursday (dow = 4).
         let epoch0 = epoch_to_utc(0);
-        assert_eq!((epoch0.year, epoch0.month, epoch0.day, epoch0.dow), (1970, 1, 1, 4));
+        assert_eq!(
+            (epoch0.year, epoch0.month, epoch0.day, epoch0.dow),
+            (1970, 1, 1, 4)
+        );
     }
 
     #[test]
@@ -337,7 +353,10 @@ mod tests {
         // 2026-12-04 is Friday; after 09:00 it must skip Sat/Sun to Monday 2026-12-07 09:00.
         let fri_after = utc_to_epoch(2026, 12, 4, 9, 0).unwrap();
         let stepped_weekdays = CronSchedule::parse("0 9 */1 * 1-5").unwrap();
-        assert_eq!(stepped_weekdays.next_after(fri_after), weekdays_9am.next_after(fri_after));
+        assert_eq!(
+            stepped_weekdays.next_after(fri_after),
+            weekdays_9am.next_after(fri_after)
+        );
         assert_eq!(
             weekdays_9am.next_after(fri_after).unwrap(),
             utc_to_epoch(2026, 12, 7, 9, 0).unwrap()
@@ -373,7 +392,10 @@ mod tests {
             "10-5 * * * *",
             "@everywhere",
         ] {
-            assert!(CronSchedule::parse(bad).is_err(), "accepted invalid cron '{bad}'");
+            assert!(
+                CronSchedule::parse(bad).is_err(),
+                "accepted invalid cron '{bad}'"
+            );
         }
     }
 
@@ -382,7 +404,10 @@ mod tests {
     }
 
     fn madrid(expr: &str) -> CronSchedule {
-        CronSchedule::parse(expr).unwrap().with_timezone("Europe/Madrid").unwrap()
+        CronSchedule::parse(expr)
+            .unwrap()
+            .with_timezone("Europe/Madrid")
+            .unwrap()
     }
 
     #[test]
@@ -390,31 +415,65 @@ mod tests {
         let daily = madrid("0 9 * * *");
         assert_eq!(daily.timezone_name(), "Europe/Madrid");
         // Winter (UTC+1) and summer (UTC+2): always 09:00 on the wall clock.
-        assert_eq!(daily.next_after(ts("2024-03-15T00:00:00Z")), Some(ts("2024-03-15T08:00:00Z")));
-        assert_eq!(daily.next_after(ts("2024-04-01T00:00:00Z")), Some(ts("2024-04-01T07:00:00Z")));
+        assert_eq!(
+            daily.next_after(ts("2024-03-15T00:00:00Z")),
+            Some(ts("2024-03-15T08:00:00Z"))
+        );
+        assert_eq!(
+            daily.next_after(ts("2024-04-01T00:00:00Z")),
+            Some(ts("2024-04-01T07:00:00Z"))
+        );
         // Strictly after: at 09:00 local the next one is tomorrow.
-        assert_eq!(daily.next_after(ts("2024-04-01T07:00:00Z")), Some(ts("2024-04-02T07:00:00Z")));
+        assert_eq!(
+            daily.next_after(ts("2024-04-01T07:00:00Z")),
+            Some(ts("2024-04-02T07:00:00Z"))
+        );
         // UTC schedules are unchanged.
         let utc = CronSchedule::parse("0 9 * * *").unwrap();
-        assert_eq!((utc.timezone_name(), utc.next_after(ts("2024-04-01T00:00:00Z"))), ("UTC", Some(ts("2024-04-01T09:00:00Z"))));
+        assert_eq!(
+            (
+                utc.timezone_name(),
+                utc.next_after(ts("2024-04-01T00:00:00Z"))
+            ),
+            ("UTC", Some(ts("2024-04-01T09:00:00Z")))
+        );
     }
 
     #[test]
     fn a_local_time_that_does_not_exist_runs_once_and_one_that_repeats_runs_once() {
         let night = madrid("30 2 * * *");
         // 2024-03-31: clocks jump from 02:00 to 03:00, so 02:30 does not exist; it runs at 03:30 local.
-        assert_eq!(night.next_after(ts("2024-03-30T12:00:00Z")), Some(ts("2024-03-31T01:30:00Z")));
-        assert_eq!(night.next_after(ts("2024-03-31T01:30:00Z")), Some(ts("2024-04-01T00:30:00Z")));
+        assert_eq!(
+            night.next_after(ts("2024-03-30T12:00:00Z")),
+            Some(ts("2024-03-31T01:30:00Z"))
+        );
+        assert_eq!(
+            night.next_after(ts("2024-03-31T01:30:00Z")),
+            Some(ts("2024-04-01T00:30:00Z"))
+        );
         // 2024-10-27: 02:30 happens twice (00:30Z and 01:30Z); only the first one fires.
-        assert_eq!(night.next_after(ts("2024-10-26T12:00:00Z")), Some(ts("2024-10-27T00:30:00Z")));
-        assert_eq!(night.next_after(ts("2024-10-27T00:30:00Z")), Some(ts("2024-10-28T01:30:00Z")));
+        assert_eq!(
+            night.next_after(ts("2024-10-26T12:00:00Z")),
+            Some(ts("2024-10-27T00:30:00Z"))
+        );
+        assert_eq!(
+            night.next_after(ts("2024-10-27T00:30:00Z")),
+            Some(ts("2024-10-28T01:30:00Z"))
+        );
     }
 
     #[test]
     fn unknown_time_zones_are_rejected_and_utc_aliases_are_accepted() {
         let base = CronSchedule::parse("0 * * * *").unwrap();
-        assert!(base.clone().with_timezone("Mars/Olympus").unwrap_err().contains("Unknown time zone"));
-        assert_eq!(base.clone().with_timezone("utc").unwrap().timezone_name(), "UTC");
+        assert!(base
+            .clone()
+            .with_timezone("Mars/Olympus")
+            .unwrap_err()
+            .contains("Unknown time zone"));
+        assert_eq!(
+            base.clone().with_timezone("utc").unwrap().timezone_name(),
+            "UTC"
+        );
         assert_eq!(base.with_timezone("").unwrap().timezone_name(), "UTC");
     }
 }

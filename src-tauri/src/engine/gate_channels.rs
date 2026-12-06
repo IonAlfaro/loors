@@ -224,7 +224,9 @@ pub async fn notify_telegram(
 ) -> Result<String, String> {
     let code = short_code(request_id);
     {
-        let mut hubs = hubs().lock().map_err(|_| "Gate channel lock poisoned".to_string())?;
+        let mut hubs = hubs()
+            .lock()
+            .map_err(|_| "Gate channel lock poisoned".to_string())?;
         let hub = hubs.entry(cfg.bot_token.clone()).or_default();
         hub.pending.insert(
             code.clone(),
@@ -291,13 +293,18 @@ async fn poll_loop(token: String) {
     let base = format!("https://api.telegram.org/bot{token}/getUpdates");
     let mut offset: i64 = 0;
     // Skip anything sent before this loop started.
-    if let Ok(resp) = client.get(&base).query(&[("timeout", "0"), ("offset", "-1")]).send().await {
+    if let Ok(resp) = client
+        .get(&base)
+        .query(&[("timeout", "0"), ("offset", "-1")])
+        .send()
+        .await
+    {
         if let Ok(val) = resp.json::<Value>().await {
-            if let Some(last) = val
-                .get("result")
-                .and_then(Value::as_array)
-                .and_then(|a| a.iter().filter_map(|u| u.get("update_id").and_then(Value::as_i64)).max())
-            {
+            if let Some(last) = val.get("result").and_then(Value::as_array).and_then(|a| {
+                a.iter()
+                    .filter_map(|u| u.get("update_id").and_then(Value::as_i64))
+                    .max()
+            }) {
                 offset = last + 1;
             }
         }
@@ -307,7 +314,9 @@ async fn poll_loop(token: String) {
         // Drop gates that were resolved elsewhere (modal, expiry, cancel); exit when idle.
         {
             let Ok(mut hubs) = hubs().lock() else { return };
-            let Some(hub) = hubs.get_mut(&token) else { return };
+            let Some(hub) = hubs.get_mut(&token) else {
+                return;
+            };
             hub.pending
                 .retain(|_, p| gate_is_waiting(&p.slot, &p.request_id));
             if hub.pending.is_empty() {
@@ -338,14 +347,18 @@ async fn poll_loop(token: String) {
             if let Some(uid) = u.get("update_id").and_then(Value::as_i64) {
                 offset = offset.max(uid + 1);
             }
-            let Some(msg) = u.get("message") else { continue };
+            let Some(msg) = u.get("message") else {
+                continue;
+            };
             let chat_id = msg
                 .pointer("/chat/id")
                 .and_then(Value::as_i64)
                 .map(|i| i.to_string())
                 .unwrap_or_default();
             let text = msg.get("text").and_then(Value::as_str).unwrap_or("");
-            let Some(reply) = parse_reply(text) else { continue };
+            let Some(reply) = parse_reply(text) else {
+                continue;
+            };
 
             let target = {
                 let Ok(hubs) = hubs().lock() else { return };
@@ -358,7 +371,9 @@ async fn poll_loop(token: String) {
                     })
                 })
             };
-            let Some((slot, request_id)) = target else { continue };
+            let Some((slot, request_id)) = target else {
+                continue;
+            };
             let who = telegram_identity(msg, &chat_id);
             if resolve_slot(&slot, &request_id, &reply, "telegram", &who) {
                 forget(&token, &reply.code);
@@ -425,21 +440,33 @@ pub struct LinkPlan {
 }
 
 fn link_block(approve: &str, reject: &str) -> String {
-    format!("
+    format!(
+        "
 
 También puedes decidir con un clic (cada enlace sirve una sola vez y es solo para ti):
   Aprobar:  {approve}
-  Rechazar: {reject}")
+  Rechazar: {reject}"
+    )
 }
 
 /// One message per recipient when links are on (a link names who it was sent to).
-fn personal_messages(to: &[String], body: &str, request_id: &str, links: Option<&LinkPlan>) -> Vec<(Vec<String>, String)> {
+fn personal_messages(
+    to: &[String],
+    body: &str,
+    request_id: &str,
+    links: Option<&LinkPlan>,
+) -> Vec<(Vec<String>, String)> {
     match links {
         None => vec![(to.to_vec(), body.to_string())],
         Some(plan) => to
             .iter()
             .map(|r| {
-                let text = match super::approval_links::links_for(&plan.base_url, request_id, r, plan.expires_ms) {
+                let text = match super::approval_links::links_for(
+                    &plan.base_url,
+                    request_id,
+                    r,
+                    plan.expires_ms,
+                ) {
                     Some((a, j)) => format!("{body}{}", link_block(&a, &j)),
                     None => body.to_string(),
                 };
@@ -468,12 +495,14 @@ pub async fn notify_sla_email(
 ) -> Result<(), String> {
     let code = short_code(request_id);
     let label = if escalated { "ESCALATED" } else { "Reminder" };
-    let body = format!("{title} has been waiting for a decision for about {waited_minutes} minutes.
+    let body = format!(
+        "{title} has been waiting for a decision for about {waited_minutes} minutes.
 
 {message}
 
 Code: {code}
-");
+"
+    );
     for (to, body) in personal_messages(&to, &body, request_id, links) {
         let outbound = crate::email::OutboundEmail {
             from: cfg.from.clone(),
@@ -486,12 +515,21 @@ Code: {code}
             attachment_paths: Vec::new(),
         };
         let raw = crate::email::build_rfc5322_email(&outbound)?;
-        crate::email::send_smtp_email(&cfg.smtp, &outbound, &raw).await.map(|_| ()).map_err(|e| format!("SMTP: {e}"))?;
+        crate::email::send_smtp_email(&cfg.smtp, &outbound, &raw)
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("SMTP: {e}"))?;
     }
     Ok(())
 }
 
-fn email_body(title: &str, iteration: u32, message: &str, code: &str, diff: Option<&str>) -> String {
+fn email_body(
+    title: &str,
+    iteration: u32,
+    message: &str,
+    code: &str,
+    diff: Option<&str>,
+) -> String {
     let mut out = format!(
         "Human Gate: {title} (iteration {iteration})\n\n{}\n\nTo decide, reply to this email. The FIRST line of your reply must be:\n  approve {code}\n  reject {code}: reason\n(Following lines are sent as comments if you reject. Do not change the subject.)",
         message.trim()
@@ -532,7 +570,10 @@ pub fn extract_reply_text(body: &str) -> String {
 
 fn sender_is_allowed(from_header: &str, allowed: &[String]) -> bool {
     let bare = crate::email::extract_bare_email(from_header).to_lowercase();
-    !bare.is_empty() && allowed.iter().any(|a| crate::email::extract_bare_email(a).to_lowercase() == bare)
+    !bare.is_empty()
+        && allowed
+            .iter()
+            .any(|a| crate::email::extract_bare_email(a).to_lowercase() == bare)
 }
 
 /// `Some` only if the reply's own text is a command carrying this gate's code.
@@ -554,7 +595,13 @@ pub async fn notify_email(
     links: Option<&LinkPlan>,
 ) -> Result<String, String> {
     let code = short_code(request_id);
-    let body = email_body(title, iteration, message, &code, cfg.include_diff.then_some(diff));
+    let body = email_body(
+        title,
+        iteration,
+        message,
+        &code,
+        cfg.include_diff.then_some(diff),
+    );
     let mut mails = Vec::new();
     for (to, body) in personal_messages(&cfg.to, &body, request_id, links) {
         let outbound = crate::email::OutboundEmail {
@@ -663,7 +710,15 @@ mod tests {
 
     #[test]
     fn replies_without_a_code_or_with_other_words_do_not_decide() {
-        for text in ["aprobar", "yes", "ok ABC123", "aprobado ABC123", "hola", "", "aprobar !!!"] {
+        for text in [
+            "aprobar",
+            "yes",
+            "ok ABC123",
+            "aprobado ABC123",
+            "hola",
+            "",
+            "aprobar !!!",
+        ] {
             assert!(parse_reply(text).is_none(), "{text:?}");
         }
     }
@@ -696,15 +751,36 @@ mod tests {
             approved: true,
             feedback: None,
         });
-        assert!(!resolve_slot(&slot, "other-request", &reply, "telegram", "t"));
+        assert!(!resolve_slot(
+            &slot,
+            "other-request",
+            &reply,
+            "telegram",
+            "t"
+        ));
         assert!(gate_is_waiting(&slot, "req-1"));
-        assert!(resolve_slot(&slot, "req-1", &reply, "telegram", "telegram:@ana (id 1, chat 2)"));
+        assert!(resolve_slot(
+            &slot,
+            "req-1",
+            &reply,
+            "telegram",
+            "telegram:@ana (id 1, chat 2)"
+        ));
         assert!(!gate_is_waiting(&slot, "req-1"));
-        assert!(!resolve_slot(&slot, "req-1", &reply, "email", "email:x@y.z"));
+        assert!(!resolve_slot(
+            &slot,
+            "req-1",
+            &reply,
+            "email",
+            "email:x@y.z"
+        ));
         let d = rx.try_recv().unwrap();
         assert!(d.approved && d.request_id == "req-1");
         assert_eq!(d.channel.as_deref(), Some("telegram"));
-        assert_eq!(d.decided_by.as_deref(), Some("telegram:@ana (id 1, chat 2)"));
+        assert_eq!(
+            d.decided_by.as_deref(),
+            Some("telegram:@ana (id 1, chat 2)")
+        );
     }
 
     #[test]
@@ -727,16 +803,25 @@ mod tests {
         let body = "rechazar abc123: faltan tests\nsobre todo el caso vacío\n\nOn Mon, X wrote:\n> aprobar ABC123";
         let r = reply_from_email(body, "ABC123").unwrap();
         assert!(!r.approved);
-        assert_eq!(r.feedback.as_deref(), Some("faltan tests\nsobre todo el caso vacío"));
+        assert_eq!(
+            r.feedback.as_deref(),
+            Some("faltan tests\nsobre todo el caso vacío")
+        );
     }
 
     #[test]
     fn only_listed_senders_can_reply_by_email() {
-        let allowed = vec!["Ana <ana@corp.com>".to_string(), "luis@corp.com".to_string()];
+        let allowed = vec![
+            "Ana <ana@corp.com>".to_string(),
+            "luis@corp.com".to_string(),
+        ];
         assert!(sender_is_allowed("Ana Pérez <ANA@corp.com>", &allowed));
         assert!(sender_is_allowed("luis@corp.com", &allowed));
         assert!(!sender_is_allowed("eve@evil.com", &allowed));
         assert!(!sender_is_allowed("", &allowed));
-        assert_eq!(email_subject("ABC123", "Review"), "[Loors Human Gate ABC123] Review");
+        assert_eq!(
+            email_subject("ABC123", "Review"),
+            "[Loors Human Gate ABC123] Review"
+        );
     }
 }

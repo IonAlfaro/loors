@@ -1,5 +1,5 @@
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde::ser::SerializeStruct;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -52,7 +52,10 @@ impl<'de> Deserialize<'de> for WorkflowGraph {
         let mut value = serde_json::Value::deserialize(deserializer)?;
         if let Some(version) = value.get("schemaVersion") {
             let version = version.as_u64().ok_or_else(|| {
-                serde::de::Error::custom(format!("Invalid workflow schemaVersion; expected integer {}", workflow_schema_version()))
+                serde::de::Error::custom(format!(
+                    "Invalid workflow schemaVersion; expected integer {}",
+                    workflow_schema_version()
+                ))
             })?;
             if version != workflow_schema_version() {
                 return Err(serde::de::Error::custom(format!(
@@ -61,8 +64,8 @@ impl<'de> Deserialize<'de> for WorkflowGraph {
                 )));
             }
         }
-        let wire: WorkflowGraphWire = serde_json::from_value(value.take())
-            .map_err(serde::de::Error::custom)?;
+        let wire: WorkflowGraphWire =
+            serde_json::from_value(value.take()).map_err(serde::de::Error::custom)?;
         Ok(Self {
             name: wire.name,
             nodes: wire.nodes,
@@ -79,11 +82,17 @@ mod workflow_graph_version_tests {
     fn workflow_versions_are_checked_and_legacy_files_remain_supported() {
         let legacy: WorkflowGraph = serde_json::from_str(r#"{"nodes":[],"edges":[]}"#).unwrap();
         assert_eq!(legacy.name, "");
-        let current: WorkflowGraph = serde_json::from_str(r#"{"schemaVersion":1,"nodes":[],"edges":[]}"#).unwrap();
+        let current: WorkflowGraph =
+            serde_json::from_str(r#"{"schemaVersion":1,"nodes":[],"edges":[]}"#).unwrap();
         assert!(serde_json::to_value(current).unwrap()["schemaVersion"] == 1);
-        let error = serde_json::from_str::<WorkflowGraph>(r#"{"schemaVersion":2,"nodes":[],"edges":[]}"#).unwrap_err();
+        let error =
+            serde_json::from_str::<WorkflowGraph>(r#"{"schemaVersion":2,"nodes":[],"edges":[]}"#)
+                .unwrap_err();
         assert!(error.to_string().contains("schemaVersion 2"));
-        assert!(serde_json::from_str::<WorkflowGraph>(r#"{"schemaVersion":"1","nodes":[],"edges":[]}"#).is_err());
+        assert!(serde_json::from_str::<WorkflowGraph>(
+            r#"{"schemaVersion":"1","nodes":[],"edges":[]}"#
+        )
+        .is_err());
     }
 }
 
@@ -226,10 +235,7 @@ pub enum EngineEvent {
         four_eyes: bool,
     },
     /// The gate got its answer (from any channel) or stopped waiting.
-    HumanGateResolved {
-        request_id: String,
-        run_id: String,
-    },
+    HumanGateResolved { request_id: String, run_id: String },
     SwarmAgentStatus {
         run_id: String,
         node_id: String,
@@ -411,8 +417,12 @@ impl RunCheckpoint {
 
     /// Parses a checkpoint, refusing ones written by a newer version of the format.
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let value: Value = serde_json::from_str(text).map_err(|e| format!("Invalid checkpoint: {e}"))?;
-        let version = value.get("schemaVersion").and_then(Value::as_u64).unwrap_or(0);
+        let value: Value =
+            serde_json::from_str(text).map_err(|e| format!("Invalid checkpoint: {e}"))?;
+        let version = value
+            .get("schemaVersion")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         if version == 0 {
             return Err("Invalid checkpoint: missing schemaVersion.".into());
         }
@@ -491,7 +501,9 @@ impl ExecutionContext {
             while let Some(rel) = out[from..].find(&prefix) {
                 let start = from + rel;
                 let after = start + prefix.len();
-                let Some(len) = out[after..].find("}}") else { break };
+                let Some(len) = out[after..].find("}}") else {
+                    break;
+                };
                 let marker = out[after..after + len].trim().to_string();
                 let replacement = extract_output_section(v, &marker);
                 out.replace_range(start..after + len + 2, &replacement);
@@ -522,9 +534,13 @@ fn expand_research(mut text: String) -> String {
     while let Some(rel) = text[from..].find(PREFIX) {
         let start = from + rel;
         let after = start + PREFIX.len();
-        let Some(len) = text[after..].find("}}") else { break };
+        let Some(len) = text[after..].find("}}") else {
+            break;
+        };
         let spec = text[after..after + len].to_string();
-        let (name, option) = spec.split_once('|').map_or((spec.as_str(), ""), |(n, o)| (n, o));
+        let (name, option) = spec
+            .split_once('|')
+            .map_or((spec.as_str(), ""), |(n, o)| (n, o));
         let chars = option
             .trim()
             .strip_prefix("chars=")
@@ -573,7 +589,12 @@ pub fn extract_output_section(text: &str, marker: &str) -> String {
             if trimmed.starts_with("---") || trimmed.starts_with("===") {
                 mode = if trimmed.starts_with("---") && {
                     let name = heading_name(trimmed);
-                    name == wanted || trimmed.trim_matches('-').trim().to_lowercase().ends_with(&wanted)
+                    name == wanted
+                        || trimmed
+                            .trim_matches('-')
+                            .trim()
+                            .to_lowercase()
+                            .ends_with(&wanted)
                 } {
                     1
                 } else {
@@ -610,7 +631,10 @@ mod section_tests {
     #[test]
     fn extracts_only_the_requested_section() {
         let rss = "=== RSS leads ===\n\n--- RSS topic: gaming ---\n  [x] A\n  https://a\n\n--- RSS topic: world-news ---\n  [y] B\n  https://b\n";
-        assert_eq!(extract_output_section(rss, "world-news"), "[y] B\n  https://b");
+        assert_eq!(
+            extract_output_section(rss, "world-news"),
+            "[y] B\n  https://b"
+        );
         assert_eq!(extract_output_section(rss, "gaming"), "[x] A\n  https://a");
         assert!(extract_output_section(rss, "cybersecurity").contains("sin pistas"));
     }
@@ -620,8 +644,12 @@ mod section_tests {
         let rss = "=== News leads ===\n\n--- News topic: gaming | 212 headlines -> 187 stories (showing 6) ---\n  [x] A\n      https://a\n\n--- News topic: technology | 191 headlines -> 179 stories (showing 6) ---\n  [t] T\n      https://t\n\n=== Gaps to cover ===\ngaming:\n    open https://g.example  (G: could not be read)\n    search: gaming news\ntechnology:\n    search: chips\n\n=== Source health ===\ngaming: 22 with items | 1 quiet\n    FAILED: Capcom\n";
         let gaming = extract_output_section(rss, "gaming");
         assert!(gaming.starts_with("[x] A"));
-        assert!(gaming.contains("search: gaming news") && gaming.contains("open https://g.example"));
-        assert!(!gaming.contains("chips") && !gaming.contains("FAILED") && !gaming.contains("[t] T"));
+        assert!(
+            gaming.contains("search: gaming news") && gaming.contains("open https://g.example")
+        );
+        assert!(
+            !gaming.contains("chips") && !gaming.contains("FAILED") && !gaming.contains("[t] T")
+        );
         let tech = extract_output_section(rss, "technology");
         assert!(tech.contains("[t] T") && tech.contains("search: chips"));
         assert!(!tech.contains("Source health") && !tech.contains("gaming news"));
@@ -675,7 +703,10 @@ mod checkpoint_tests {
             node_outputs: HashMap::from([("n1".to_string(), "o1".to_string())]),
             loop_ledger: vec!["first".into(), "second".into()],
             loop_counts: HashMap::from([("guard".to_string(), 3)]),
-            for_each_queues: HashMap::from([("each".to_string(), vec!["item-181".to_string(), "item-182".to_string()])]),
+            for_each_queues: HashMap::from([(
+                "each".to_string(),
+                vec!["item-181".to_string(), "item-182".to_string()],
+            )]),
             for_each_index: HashMap::from([("each".to_string(), 180)]),
             current_item: "item-180".into(),
             current_item_index: 180,
@@ -719,7 +750,10 @@ mod checkpoint_tests {
         let restored = RunCheckpoint::from_json(&original.to_json().unwrap()).unwrap();
         assert_eq!(restored, original);
         // The mid-batch loop position is what lets a `for_each` resume at item 181.
-        assert_eq!(restored.ctx.for_each_queues["each"], ["item-181", "item-182"]);
+        assert_eq!(
+            restored.ctx.for_each_queues["each"],
+            ["item-181", "item-182"]
+        );
         assert_eq!(restored.ctx.for_each_index["each"], 180);
         assert_eq!(restored.ctx.loop_counts["guard"], 3);
     }
@@ -730,7 +764,11 @@ mod checkpoint_tests {
         let object = value.as_object().unwrap();
         // A field that serializes as its default would hide a missing assignment above.
         for (key, field) in object {
-            assert_ne!(field, &serde_json::to_value(ExecutionContext::default()).unwrap()[key], "`{key}` is left at its default in `populated()`");
+            assert_ne!(
+                field,
+                &serde_json::to_value(ExecutionContext::default()).unwrap()[key],
+                "`{key}` is left at its default in `populated()`"
+            );
         }
     }
 
@@ -769,20 +807,27 @@ mod checkpoint_tests {
             llm_budget_remaining: owned.llm_budget_remaining,
             ctx: &owned.ctx,
         };
-        assert_eq!(RunCheckpoint::from_json(&borrowed.to_json().unwrap()).unwrap(), owned);
+        assert_eq!(
+            RunCheckpoint::from_json(&borrowed.to_json().unwrap()).unwrap(),
+            owned
+        );
     }
 
     #[test]
     fn garbage_and_unversioned_input_is_rejected() {
         assert!(RunCheckpoint::from_json("not json").is_err());
-        assert!(RunCheckpoint::from_json("{}").unwrap_err().contains("schemaVersion"));
+        assert!(RunCheckpoint::from_json("{}")
+            .unwrap_err()
+            .contains("schemaVersion"));
         assert!(RunCheckpoint::from_json(r#"{"schemaVersion":1}"#).is_err());
     }
 
     #[test]
     fn large_outputs_round_trip_unchanged() {
         let mut cp = checkpoint();
-        cp.ctx.node_outputs.insert("big".into(), "é".repeat(2_000_000));
+        cp.ctx
+            .node_outputs
+            .insert("big".into(), "é".repeat(2_000_000));
         let restored = RunCheckpoint::from_json(&cp.to_json().unwrap()).unwrap();
         assert_eq!(restored.ctx.node_outputs["big"].chars().count(), 2_000_000);
     }
@@ -796,19 +841,48 @@ mod research_template_tests {
 
     #[tokio::test]
     async fn research_variables_read_the_runs_store_and_are_empty_without_one() {
-        let ctx = ExecutionContext { initial_prompt: "goal".into(), ..Default::default() };
+        let ctx = ExecutionContext {
+            initial_prompt: "goal".into(),
+            ..Default::default()
+        };
         let template = "{{prompt}} | {{research:open_claims}} | {{research:dead_ends}} | {{research:digest|chars=40}} | {{research:other}}";
-        assert_eq!(ctx.render_template(template), "goal |  |  |  | {{research:other}}", "no store: empty, unknown names untouched");
+        assert_eq!(
+            ctx.render_template(template),
+            "goal |  |  |  | {{research:other}}",
+            "no store: empty, unknown names untouched"
+        );
 
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::new(dir.path().join("r")));
         let fields = |v: serde_json::Value| v.as_object().cloned().unwrap();
-        store.upsert(Kind::Claim, "c1", "n", fields(serde_json::json!({"text": "primes"}))).unwrap();
-        store.upsert(Kind::DeadEnd, "d1", "n", fields(serde_json::json!({"text": "sieve", "why": "slow"}))).unwrap();
+        store
+            .upsert(
+                Kind::Claim,
+                "c1",
+                "n",
+                fields(serde_json::json!({"text": "primes"})),
+            )
+            .unwrap();
+        store
+            .upsert(
+                Kind::DeadEnd,
+                "d1",
+                "n",
+                fields(serde_json::json!({"text": "sieve", "why": "slow"})),
+            )
+            .unwrap();
         let out = scope(store, async { ctx.render_template(template) }).await;
-        assert!(out.starts_with("goal | - [c1] primes (open, 0 evidence) | - [d1] sieve — why: slow | "), "{out}");
+        assert!(
+            out.starts_with(
+                "goal | - [c1] primes (open, 0 evidence) | - [d1] sieve — why: slow | "
+            ),
+            "{out}"
+        );
         assert!(out.ends_with("| {{research:other}}"), "{out}");
         let digest = out.split(" | ").nth(3).unwrap();
-        assert!(digest.chars().count() <= 40, "chars= limits the digest: {digest:?}");
+        assert!(
+            digest.chars().count() <= 40,
+            "chars= limits the digest: {digest:?}"
+        );
     }
 }

@@ -103,7 +103,11 @@ pub(super) fn project_for_request(
     let overhead_bytes = tool_bytes.saturating_add(ephemeral_tail.len());
     let mut projected = compact_for_request(&deduplicated, transcript, overhead_bytes, threshold);
     if bounded_context {
-        crate::engine::executor::compact_local_agent_messages(&mut projected, overhead_bytes, threshold);
+        crate::engine::executor::compact_local_agent_messages(
+            &mut projected,
+            overhead_bytes,
+            threshold,
+        );
     } else {
         crate::engine::executor::compact_agent_messages(&mut projected, overhead_bytes, threshold);
     }
@@ -123,10 +127,16 @@ pub(super) fn project_for_request(
 /// Translate a measured token overrun back into the heuristic's units for
 /// one stricter projection. Do not retry if the original estimate is unknown
 /// or there is no smaller nonzero threshold.
-pub(super) fn measured_compaction_threshold(estimated: usize, measured: u32, target: u32) -> Option<u32> {
-    if estimated == 0 || target <= 1 || measured <= target { return None; }
-    let scaled = (estimated as u128 * u128::from(target) / u128::from(measured))
-        .min(u128::from(target - 1));
+pub(super) fn measured_compaction_threshold(
+    estimated: usize,
+    measured: u32,
+    target: u32,
+) -> Option<u32> {
+    if estimated == 0 || target <= 1 || measured <= target {
+        return None;
+    }
+    let scaled =
+        (estimated as u128 * u128::from(target) / u128::from(measured)).min(u128::from(target - 1));
     Some(scaled.max(1) as u32)
 }
 
@@ -265,7 +275,9 @@ pub(super) fn compact_for_request(
 }
 
 pub(super) fn trim_tool_exchanges(
-    messages: &[ChatMessage], mut used: usize, target: usize,
+    messages: &[ChatMessage],
+    mut used: usize,
+    target: usize,
 ) -> Vec<ChatMessage> {
     let last_tool = messages.iter().rposition(|message| message.role == "tool");
     let mut projected = Vec::new();
@@ -274,8 +286,16 @@ pub(super) fn trim_tool_exchanges(
         let start = index;
         index += 1;
         let call = &messages[start];
-        if call.role == "assistant" && call.tool_calls.as_ref().is_some_and(|calls| !calls.is_empty()) {
-            while messages.get(index).is_some_and(|message| message.role == "tool") {
+        if call.role == "assistant"
+            && call
+                .tool_calls
+                .as_ref()
+                .is_some_and(|calls| !calls.is_empty())
+        {
+            while messages
+                .get(index)
+                .is_some_and(|message| message.role == "tool")
+            {
                 index += 1;
             }
             if used > target && index > start + 1 && last_tool.is_some_and(|last| last >= index) {
@@ -299,7 +319,10 @@ mod tests {
         assert_eq!(measured_compaction_threshold(6000, 10000, 8000), Some(4800));
         assert_eq!(measured_compaction_threshold(8000, 8000, 8000), None);
         assert_eq!(measured_compaction_threshold(0, 10000, 8000), None);
-        assert_eq!(measured_compaction_threshold(usize::MAX, u32::MAX, 8000), Some(7999));
+        assert_eq!(
+            measured_compaction_threshold(usize::MAX, u32::MAX, 8000),
+            Some(7999)
+        );
     }
 
     fn message(role: &str, content: &str) -> ChatMessage {
@@ -316,11 +339,18 @@ mod tests {
     fn duplicate_reads_keep_changed_content_and_latest_full_result() {
         let body = format!("[Tool status: success]\n{}", "fn read() {}\n".repeat(1024));
         let mut messages = Vec::new();
-        for (id, path, text) in [("a", "foo", body.clone()), ("b", "bar", body.clone()),
-            ("c", "foo", format!("{body}changed")), ("d", "foo", body.clone())] {
+        for (id, path, text) in [
+            ("a", "foo", body.clone()),
+            ("b", "bar", body.clone()),
+            ("c", "foo", format!("{body}changed")),
+            ("d", "foo", body.clone()),
+        ] {
             let mut request = message("assistant", "");
-            request.tool_calls = Some(serde_json::from_value(json!([{"id":id,"type":"function",
-                "function":{"name":"read_file","arguments":path}}])).unwrap());
+            request.tool_calls = Some(
+                serde_json::from_value(json!([{"id":id,"type":"function",
+                "function":{"name":"read_file","arguments":path}}]))
+                .unwrap(),
+            );
             let mut response = message("tool", &text);
             response.tool_call_id = Some(id.into());
             messages.extend([request, response]);
@@ -328,7 +358,9 @@ mod tests {
         let original = messages.clone();
         deduplicate_file_reads(&mut messages);
         assert!(messages[1].content.as_ref().unwrap().ends_with(" d."));
-        for index in 2..messages.len() { assert_eq!(messages[index].content, original[index].content); }
+        for index in 2..messages.len() {
+            assert_eq!(messages[index].content, original[index].content);
+        }
         assert!(chat_prompt_tokens(&messages, 0) + 1000 < chat_prompt_tokens(&original, 0));
     }
 
@@ -350,14 +382,32 @@ mod tests {
     #[test]
     fn deduplicates_before_compaction_preserving_unique_tool_results() {
         let repeated_read = format!("[Tool status: success]\n{}", "fn same() {}\n".repeat(400));
-        let unique_middle = format!("[Tool status: success]\n{}", "unique_middle_fact ".repeat(40));
+        let unique_middle = format!(
+            "[Tool status: success]\n{}",
+            "unique_middle_fact ".repeat(40)
+        );
         let mut messages = vec![
             message("system", "system prompt"),
             message("user", "Fix the bug."),
         ];
-        messages.extend(tool_exchange("r1", "read_file", r#"{"path":"a.rs"}"#, &repeated_read));
-        messages.extend(tool_exchange("u1", "grep_search", r#"{"pattern":"unique"}"#, &unique_middle));
-        messages.extend(tool_exchange("r2", "read_file", r#"{"path":"a.rs"}"#, &repeated_read));
+        messages.extend(tool_exchange(
+            "r1",
+            "read_file",
+            r#"{"path":"a.rs"}"#,
+            &repeated_read,
+        ));
+        messages.extend(tool_exchange(
+            "u1",
+            "grep_search",
+            r#"{"pattern":"unique"}"#,
+            &unique_middle,
+        ));
+        messages.extend(tool_exchange(
+            "r2",
+            "read_file",
+            r#"{"path":"a.rs"}"#,
+            &repeated_read,
+        ));
 
         let saved = [saved_message("user", "Fix the bug.")];
         let raw_tokens = chat_prompt_tokens(&messages, 0);
@@ -373,13 +423,22 @@ mod tests {
         let projected = project_for_request(&messages, &saved, 0, threshold, true, "");
         assert_eq!(projected.len(), messages.len());
         assert!(projected[3].content.as_deref().unwrap().ends_with(" r2."));
-        assert_eq!(projected[5].content.as_deref(), Some(unique_middle.as_str()));
-        assert_eq!(projected[7].content.as_deref(), Some(repeated_read.as_str()));
+        assert_eq!(
+            projected[5].content.as_deref(),
+            Some(unique_middle.as_str())
+        );
+        assert_eq!(
+            projected[7].content.as_deref(),
+            Some(repeated_read.as_str())
+        );
     }
 
     #[test]
     fn canonical_args_and_readonly_tools_deduplicate_and_preserve_system_prefix() {
-        let grep_out = format!("[Tool status: success]\n{}", "src/lib.rs:10: match\n".repeat(40));
+        let grep_out = format!(
+            "[Tool status: success]\n{}",
+            "src/lib.rs:10: match\n".repeat(40)
+        );
         assert!(grep_out.len() >= 512);
         let mut messages = vec![
             message("system", "IMMUTABLE_SYSTEM"),
@@ -502,7 +561,10 @@ mod tests {
         assert_eq!(compact_for_request(&messages, &saved, 0, 0).len(), 12);
         let projected = compact_for_request(&messages, &saved, 0, 1500);
         assert_eq!(projected.len(), 6);
-        assert_eq!(projected[2].content.as_deref(), Some("Recovery instruction."));
+        assert_eq!(
+            projected[2].content.as_deref(),
+            Some("Recovery instruction.")
+        );
         assert_eq!(projected[3].tool_calls.as_ref().unwrap()[0].id, "new-0");
         assert_eq!(projected[4].tool_call_id.as_deref(), Some("new-0"));
         assert_eq!(projected[5].tool_call_id.as_deref(), Some("new-1"));

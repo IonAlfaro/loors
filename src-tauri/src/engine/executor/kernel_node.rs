@@ -26,7 +26,10 @@ pub(super) async fn run_kernel_node(
         );
     }
     let Some(sessions) = kernel::current() else {
-        return NodeStepOutcome::Finish(RunOutcomeKind::Failed, "Kernel sessions are only available inside a run.".into());
+        return NodeStepOutcome::Finish(
+            RunOutcomeKind::Failed,
+            "Kernel sessions are only available inside a run.".into(),
+        );
     };
     let session = config_str(node, "session", "default");
     let launch = Launch {
@@ -38,8 +41,24 @@ pub(super) async fn run_kernel_node(
         interpreter: config_str(node, "interpreter", ""),
     };
     let timeout = Duration::from_secs(config_u64(node, "timeoutSec", 120).clamp(1, 3600));
-    log(iter, LogStreamKind::System, format!("Kernel '{session}': running {} line(s) of Python.", code.lines().count()));
-    let result = sessions.exec(&session, &launch, &code, timeout, config_bool(node, "reset", false), cancel).await;
+    log(
+        iter,
+        LogStreamKind::System,
+        format!(
+            "Kernel '{session}': running {} line(s) of Python.",
+            code.lines().count()
+        ),
+    );
+    let result = sessions
+        .exec(
+            &session,
+            &launch,
+            &code,
+            timeout,
+            config_bool(node, "reset", false),
+            cancel,
+        )
+        .await;
     let failed = |ctx: &mut ExecutionContext, why: String| {
         ctx.last_exit_code = Some(-1);
         ctx.last_stdout.clear();
@@ -63,9 +82,18 @@ pub(super) async fn run_kernel_node(
             }
             NodeStepOutcome::Continue(if failed_code { "error" } else { "ok" }.into())
         }
-        Err(KernelError::TimedOut) => failed(ctx, format!("The code ran longer than {}s. The session was stopped and its variables are gone.", timeout.as_secs())),
+        Err(KernelError::TimedOut) => failed(
+            ctx,
+            format!(
+                "The code ran longer than {}s. The session was stopped and its variables are gone.",
+                timeout.as_secs()
+            ),
+        ),
         Err(KernelError::Failed(why)) => failed(ctx, why),
-        Err(KernelError::Cancelled) => NodeStepOutcome::Finish(RunOutcomeKind::Cancelled, "Kernel stopped by the user.".into()),
+        Err(KernelError::Cancelled) => NodeStepOutcome::Finish(
+            RunOutcomeKind::Cancelled,
+            "Kernel stopped by the user.".into(),
+        ),
     }
 }
 
@@ -76,18 +104,35 @@ mod kernel_node_tests {
     use serde_json::json;
 
     fn node(id: &str, kind: &str, config: Value) -> GraphNode {
-        GraphNode { id: id.into(), data: GraphNodeData { kind: kind.into(), title: id.into(), config: serde_json::from_value(config).unwrap() } }
+        GraphNode {
+            id: id.into(),
+            data: GraphNodeData {
+                kind: kind.into(),
+                title: id.into(),
+                config: serde_json::from_value(config).unwrap(),
+            },
+        }
     }
 
     fn edge(source: &str, port: &str, target: &str) -> GraphEdge {
-        GraphEdge { id: format!("{source}-{port}-{target}"), source: source.into(), source_handle: Some(port.into()), target: target.into(), target_handle: Some("exec".into()) }
+        GraphEdge {
+            id: format!("{source}-{port}-{target}"),
+            source: source.into(),
+            source_handle: Some(port.into()),
+            target: target.into(),
+            target_handle: Some("exec".into()),
+        }
     }
 
     async fn run(graph: WorkflowGraph, run_id: &str) -> (RunOutcomeKind, String) {
         let summary = Arc::new(Mutex::new(String::new()));
         let sink = summary.clone();
         let outcome = execute_graph(
-            run_id.into(), graph, RuntimeBackendKind::Cpu, LlamaCppManager::new(), Arc::new(Mutex::new(None)),
+            run_id.into(),
+            graph,
+            RuntimeBackendKind::Cpu,
+            LlamaCppManager::new(),
+            Arc::new(Mutex::new(None)),
             Arc::new(AtomicBool::new(false)),
             Arc::new(move |event| {
                 if let EngineEvent::RunFinished { summary, .. } = event {
@@ -102,7 +147,11 @@ mod kernel_node_tests {
 
     fn python_available() -> bool {
         let program = if cfg!(windows) { "python" } else { "python3" };
-        std::process::Command::new(program).arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+        std::process::Command::new(program)
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
     }
 
     #[tokio::test]
@@ -114,12 +163,36 @@ mod kernel_node_tests {
         let graph = WorkflowGraph {
             name: "kernel".into(),
             nodes: vec![
-                node("in", "task_input", json!({"workspace": ws.path(), "prompt": "go"})),
-                node("a", "kernel", json!({"code": "primes = [n for n in range(2, 30) if all(n % d for d in range(2, n))]", "allowHost": true})),
-                node("b", "kernel", json!({"code": "print(len(primes))", "allowHost": true})),
-                node("c", "kernel", json!({"code": "print(missing_name)", "allowHost": true})),
-                node("done", "output", json!({"labelTemplate": "primes={{stdout}}"})),
-                node("caught", "output", json!({"labelTemplate": "caught={{stderr}}"})),
+                node(
+                    "in",
+                    "task_input",
+                    json!({"workspace": ws.path(), "prompt": "go"}),
+                ),
+                node(
+                    "a",
+                    "kernel",
+                    json!({"code": "primes = [n for n in range(2, 30) if all(n % d for d in range(2, n))]", "allowHost": true}),
+                ),
+                node(
+                    "b",
+                    "kernel",
+                    json!({"code": "print(len(primes))", "allowHost": true}),
+                ),
+                node(
+                    "c",
+                    "kernel",
+                    json!({"code": "print(missing_name)", "allowHost": true}),
+                ),
+                node(
+                    "done",
+                    "output",
+                    json!({"labelTemplate": "primes={{stdout}}"}),
+                ),
+                node(
+                    "caught",
+                    "output",
+                    json!({"labelTemplate": "caught={{stderr}}"}),
+                ),
             ],
             edges: vec![
                 edge("in", "exec", "a"),
@@ -130,8 +203,14 @@ mod kernel_node_tests {
             ],
         };
         let (outcome, summary) = run(graph, "kernel-state").await;
-        assert!(matches!(outcome, RunOutcomeKind::Completed), "{outcome:?} {summary}");
-        assert!(summary.starts_with("caught=") && summary.contains("NameError"), "the exception leaves by `error`: {summary}");
+        assert!(
+            matches!(outcome, RunOutcomeKind::Completed),
+            "{outcome:?} {summary}"
+        );
+        assert!(
+            summary.starts_with("caught=") && summary.contains("NameError"),
+            "the exception leaves by `error`: {summary}"
+        );
     }
 
     #[tokio::test]
@@ -140,13 +219,20 @@ mod kernel_node_tests {
         let graph = WorkflowGraph {
             name: "kernel".into(),
             nodes: vec![
-                node("in", "task_input", json!({"workspace": ws.path(), "prompt": "go"})),
+                node(
+                    "in",
+                    "task_input",
+                    json!({"workspace": ws.path(), "prompt": "go"}),
+                ),
                 node("a", "kernel", json!({"code": "print(1)"})),
             ],
             edges: vec![edge("in", "exec", "a")],
         };
         let (outcome, summary) = run(graph, "kernel-host").await;
-        assert!(matches!(outcome, RunOutcomeKind::Failed), "{outcome:?} {summary}");
+        assert!(
+            matches!(outcome, RunOutcomeKind::Failed),
+            "{outcome:?} {summary}"
+        );
         assert!(summary.contains("Docker image"), "{summary}");
     }
 }

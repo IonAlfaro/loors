@@ -24,6 +24,7 @@ use crate::models::{
     search_hf_models as do_search_hf_models, HfGgufFile, HfModelRepo, ModelDownloadEvent,
     ModelDownloadManager,
 };
+use crate::notifications;
 use crate::runtime::{
     self, check_runtime_updates as do_check_runtime_updates,
     get_runtime_status as runtime_status_snapshot, install_runtime as do_install_runtime,
@@ -39,7 +40,6 @@ use std::fs;
 use std::path::Path;
 use tauri::{AppHandle, Emitter, Listener, Manager, RunEvent, State};
 use tauri_plugin_notification::NotificationExt;
-use crate::notifications;
 
 #[tauri::command]
 async fn list_saved_workflows() -> Result<Vec<SavedWorkflowEntry>, String> {
@@ -120,7 +120,11 @@ async fn release_running_runtime(app: &AppHandle, engine: &EngineManager) {
     engine.llama.shutdown().await;
     let _ = app.emit(
         "loors://engine-event",
-        engine::types::EngineEvent::ModelState { loaded: false, model_name: None, context_size: None },
+        engine::types::EngineEvent::ModelState {
+            loaded: false,
+            model_name: None,
+            context_size: None,
+        },
     );
 }
 
@@ -191,10 +195,7 @@ fn set_custom_runtime_binary_blocking(path: String, locale: Option<String>) -> R
 }
 
 #[tauri::command]
-async fn search_hf_models(
-    query: String,
-    sort: Option<String>,
-) -> Result<Vec<HfModelRepo>, String> {
+async fn search_hf_models(query: String, sort: Option<String>) -> Result<Vec<HfModelRepo>, String> {
     do_search_hf_models(&query, sort.as_deref()).await
 }
 
@@ -286,9 +287,9 @@ async fn scan_local_models() -> Result<Vec<LocalModelFile>, String> {
 async fn open_workflow_document(workspace: String, rel_path: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         let path = crate::tools::resolve_safe_path(&workspace, &rel_path)?;
-        let allowed = path.extension().is_some_and(|ext| {
-            ext.eq_ignore_ascii_case("xlsx") || ext.eq_ignore_ascii_case("pdf")
-        });
+        let allowed = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx") || ext.eq_ignore_ascii_case("pdf"));
         if !allowed || !path.is_file() {
             return Err("The workflow document is missing or has an unsupported format.".into());
         }
@@ -435,7 +436,10 @@ async fn start_workflow(
             );
         },
     )?;
-    crate::runstore::run_started_by(&run_id, &format!("studio:{}", engine::gate_audit::local_os_user()));
+    crate::runstore::run_started_by(
+        &run_id,
+        &format!("studio:{}", engine::gate_audit::local_os_user()),
+    );
     Ok(run_id)
 }
 
@@ -514,20 +518,40 @@ async fn export_harness_file(
     if window.label() != "main" {
         return Err("Export unavailable".into());
     }
-    let safe_name: String = name.chars().take(100)
-        .map(|ch| if ch.is_alphanumeric() || matches!(ch, ' ' | '-' | '_' | '.') { ch } else { '_' })
+    let safe_name: String = name
+        .chars()
+        .take(100)
+        .map(|ch| {
+            if ch.is_alphanumeric() || matches!(ch, ' ' | '-' | '_' | '.') {
+                ch
+            } else {
+                '_'
+            }
+        })
         .collect();
     let safe_name = safe_name.trim_matches([' ', '.']);
-    let safe_name = if safe_name.is_empty() { "workflow" } else { safe_name };
+    let safe_name = if safe_name.is_empty() {
+        "workflow"
+    } else {
+        safe_name
+    };
     let filename = format!("{safe_name}.loors.json");
-    let title = if spanish { "Exportar arnés" } else { "Export harness" };
+    let title = if spanish {
+        "Exportar arnés"
+    } else {
+        "Export harness"
+    };
     let path = match pick_json_file(true, &filename, title).await {
         Ok(Some(path)) => path,
         Ok(None) => return Ok(HarnessExport::Cancelled),
         Err(_) => return Ok(HarnessExport::PickerUnavailable),
     };
-    tokio::fs::write(&path, content).await.map_err(|error| error.to_string())?;
-    Ok(HarnessExport::Saved { path: path.to_string_lossy().into_owned() })
+    tokio::fs::write(&path, content)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(HarnessExport::Saved {
+        path: path.to_string_lossy().into_owned(),
+    })
 }
 
 #[tauri::command]
@@ -542,11 +566,14 @@ async fn export_agent_sessions(
         return Ok(None);
     };
     let target = path.clone();
-    let summary =
-        tokio::task::spawn_blocking(move || agent_chat::export_sessions_in(&sessions_dir(), &target))
-            .await
-            .map_err(|_| "Export worker failed".to_string())??;
-    Ok(Some(serde_json::json!({ "summary": summary, "path": path })))
+    let summary = tokio::task::spawn_blocking(move || {
+        agent_chat::export_sessions_in(&sessions_dir(), &target)
+    })
+    .await
+    .map_err(|_| "Export worker failed".to_string())??;
+    Ok(Some(
+        serde_json::json!({ "summary": summary, "path": path }),
+    ))
 }
 
 #[tauri::command]
@@ -633,19 +660,31 @@ async fn pick_folder(initial_dir: Option<String>) -> Result<Option<String>, Stri
             .await
             .map_err(|e| format!("No se pudo abrir el selector de carpetas: {e}"))?;
         let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        Ok(if selected.is_empty() { None } else { Some(selected) })
+        Ok(if selected.is_empty() {
+            None
+        } else {
+            Some(selected)
+        })
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let _ = initial_dir;
         let output = tokio::process::Command::new("zenity")
-            .args(["--file-selection", "--directory", "--title=Selecciona Workspace"])
+            .args([
+                "--file-selection",
+                "--directory",
+                "--title=Selecciona Workspace",
+            ])
             .output()
             .await
             .map_err(|e| format!("No se pudo abrir el selector de carpetas (zenity): {e}"))?;
         let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        Ok(if selected.is_empty() { None } else { Some(selected) })
+        Ok(if selected.is_empty() {
+            None
+        } else {
+            Some(selected)
+        })
     }
 }
 
@@ -888,8 +927,7 @@ async fn architect_chat(
     let is_cloud = inference::cloud::is_cloud_model(&model_path);
     if !is_cloud && (model_path.trim().is_empty() || !Path::new(&model_path).exists()) {
         return Err(
-            "Select a valid GGUF model or a Cloud/API model to use the Architect Chat."
-                .to_string(),
+            "Select a valid GGUF model or a Cloud/API model to use the Architect Chat.".to_string(),
         );
     }
 
@@ -929,7 +967,10 @@ async fn architect_chat(
         let effective_ctx = load_cfg.context_size;
 
         let has_mmproj = load_cfg.mmproj_path.is_some();
-        let lease = engine.llama.lease_for_request(load_cfg, Some(cancel)).await?;
+        let lease = engine
+            .llama
+            .lease_for_request(load_cfg, Some(cancel))
+            .await?;
         let port = lease.port;
 
         let _ = app.emit(
@@ -1027,8 +1068,13 @@ async fn reload_model_with_profile(
         &model_path,
         Some(profile.mmproj_path.as_str()).filter(|p| !p.trim().is_empty()),
     )?;
-    let (load_cfg, normalized) =
-        inference::resolve_load_config_from_profile(rt.binary_path, &model_path, profile, None, None);
+    let (load_cfg, normalized) = inference::resolve_load_config_from_profile(
+        rt.binary_path,
+        &model_path,
+        profile,
+        None,
+        None,
+    );
     let result = engine.llama.reload(load_cfg).await;
     let active = engine.llama.active_model().await;
     let _ = app.emit(
@@ -1047,11 +1093,15 @@ async fn reload_model_with_profile(
 
 /// Reasoning levels the model's own chat template offers; `None` when it cannot be read.
 #[tauri::command]
-async fn get_reasoning_caps(model_path: String) -> Option<inference::reasoning_caps::ReasoningCaps> {
-    tokio::task::spawn_blocking(move || inference::reasoning_caps::for_model(std::path::Path::new(&model_path)))
-        .await
-        .ok()
-        .flatten()
+async fn get_reasoning_caps(
+    model_path: String,
+) -> Option<inference::reasoning_caps::ReasoningCaps> {
+    tokio::task::spawn_blocking(move || {
+        inference::reasoning_caps::for_model(std::path::Path::new(&model_path))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 #[tauri::command]
@@ -1077,8 +1127,15 @@ async fn delete_local_model(path: String) -> Result<(), String> {
     })?;
     let _filesystem_operations = models::lock_model_operations(false)?;
     let targets = crate::local_model_delete_targets(&path)?;
-    let _model_use = models::lock_model_use(targets.first().ok_or("No GGUF files to delete")?, true)
-        .map_err(|e| format!("This model is being downloaded or used; cancel the download or unload it first. ({e})"))?;
+    let _model_use = models::lock_model_use(
+        targets.first().ok_or("No GGUF files to delete")?,
+        true,
+    )
+    .map_err(|e| {
+        format!(
+            "This model is being downloaded or used; cancel the download or unload it first. ({e})"
+        )
+    })?;
     for shard in targets {
         fs::remove_file(&shard)
             .map_err(|e| format!("No se pudo eliminar {}: {e}", shard.display()))?;
@@ -1111,22 +1168,36 @@ fn resolve_human_gate(
     engine.resolve_human_gate_for(tab_id.as_deref(), decision)
 }
 
-static NOTIFICATION_PREFS: std::sync::OnceLock<std::sync::Mutex<notifications::Prefs>> = std::sync::OnceLock::new();
+static NOTIFICATION_PREFS: std::sync::OnceLock<std::sync::Mutex<notifications::Prefs>> =
+    std::sync::OnceLock::new();
 
 fn notification_prefs() -> &'static std::sync::Mutex<notifications::Prefs> {
     NOTIFICATION_PREFS.get_or_init(|| std::sync::Mutex::new(notifications::load()))
 }
 
 /// Shows a system toast for an event, unless notifications are off or the person is looking at the window.
-fn show_notification(app: &AppHandle, payload: &str, toast: fn(&serde_json::Value, &notifications::Prefs) -> Option<notifications::Toast>) {
-    let prefs = notification_prefs().lock().map(|p| p.clone()).unwrap_or_default();
+fn show_notification(
+    app: &AppHandle,
+    payload: &str,
+    toast: fn(&serde_json::Value, &notifications::Prefs) -> Option<notifications::Toast>,
+) {
+    let prefs = notification_prefs()
+        .lock()
+        .map(|p| p.clone())
+        .unwrap_or_default();
     if !prefs.enabled {
         return;
     }
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else { return };
-    let Some(toast) = toast(&value, &prefs) else { return };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else {
+        return;
+    };
+    let Some(toast) = toast(&value, &prefs) else {
+        return;
+    };
     if prefs.only_when_unfocused {
-        let looking = app.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false) && !w.is_minimized().unwrap_or(false));
+        let looking = app
+            .get_webview_window("main")
+            .is_some_and(|w| w.is_focused().unwrap_or(false) && !w.is_minimized().unwrap_or(false));
         if looking {
             return;
         }
@@ -1161,7 +1232,14 @@ $xml.AppendChild($root) | Out-Null
 "#;
     let app_id = app.config().identifier.clone();
     let spawned = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", SCRIPT])
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            SCRIPT,
+        ])
         .env("LOORS_TOAST_TITLE", &toast.title)
         .env("LOORS_TOAST_BODY", &toast.body)
         .env("LOORS_TOAST_APPID", app_id)
@@ -1174,14 +1252,23 @@ $xml.AppendChild($root) | Out-Null
 
 #[cfg(not(windows))]
 fn show_toast(app: &AppHandle, toast: &notifications::Toast) {
-    if let Err(error) = app.notification().builder().title(&toast.title).body(&toast.body).show() {
+    if let Err(error) = app
+        .notification()
+        .builder()
+        .title(&toast.title)
+        .body(&toast.body)
+        .show()
+    {
         eprintln!("Loors: the system notification could not be shown: {error}");
     }
 }
 
 #[tauri::command]
 fn get_notification_prefs() -> notifications::Prefs {
-    notification_prefs().lock().map(|p| p.clone()).unwrap_or_default()
+    notification_prefs()
+        .lock()
+        .map(|p| p.clone())
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -1198,10 +1285,19 @@ fn make_tauri_trigger_sink(app: AppHandle) -> triggers::TriggerEventSink {
         use crate::engine::types::{EngineEvent, NodeStatusKind, RunOutcomeKind};
         let entry = match &event {
             EngineEvent::RunStarted { .. } => Some(("INFO", "Workflow started")),
-            EngineEvent::RunFinished { outcome: RunOutcomeKind::Failed, .. } => Some(("ERROR", "Workflow failed")),
-            EngineEvent::RunFinished { outcome: RunOutcomeKind::Exhausted, .. } => Some(("WARN", "Workflow exhausted its iteration budget")),
+            EngineEvent::RunFinished {
+                outcome: RunOutcomeKind::Failed,
+                ..
+            } => Some(("ERROR", "Workflow failed")),
+            EngineEvent::RunFinished {
+                outcome: RunOutcomeKind::Exhausted,
+                ..
+            } => Some(("WARN", "Workflow exhausted its iteration budget")),
             EngineEvent::RunFinished { .. } => Some(("INFO", "Workflow ended")),
-            EngineEvent::NodeStatus { status: NodeStatusKind::Error, .. } => Some(("ERROR", "Workflow node reported an error")),
+            EngineEvent::NodeStatus {
+                status: NodeStatusKind::Error,
+                ..
+            } => Some(("ERROR", "Workflow node reported an error")),
             _ => None,
         };
         if let Some((level, message)) = entry {
@@ -1353,7 +1449,11 @@ fn stop_trigger_service(
     triggers: State<'_, TriggerManager>,
     service_id: Option<String>,
 ) -> Result<(), String> {
-    match service_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    match service_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(id) => {
             triggers.stop_service(id);
         }
@@ -1614,7 +1714,10 @@ async fn find_workspace_files(workspace: String, query: String) -> Result<Vec<St
 }
 
 #[tauri::command]
-async fn read_workspace_file_preview(workspace: String, rel_path: String) -> Result<String, String> {
+async fn read_workspace_file_preview(
+    workspace: String,
+    rel_path: String,
+) -> Result<String, String> {
     crate::read_workspace_file_preview(workspace, rel_path).await
 }
 
@@ -2010,9 +2113,7 @@ fn confirm_recovery_restore(
         ("replace", true, true) => {
             "Restore the original contents?\n¿Restaurar el contenido original?"
         }
-        ("create", false, true) => {
-            "Recreate the deleted file?\n¿Recuperar el archivo eliminado?"
-        }
+        ("create", false, true) => "Recreate the deleted file?\n¿Recuperar el archivo eliminado?",
         ("delete", true, false) => {
             "Undo creation by deleting this file?\n¿Deshacer la creación eliminando este archivo?"
         }
@@ -2035,7 +2136,10 @@ fn confirm_recovery_restore(
         describe(after)
     ));
     let text: Vec<u16> = message.encode_wide().chain(Some(0)).collect();
-    let caption: Vec<u16> = "Loors — File recovery".encode_utf16().chain(Some(0)).collect();
+    let caption: Vec<u16> = "Loors — File recovery"
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
     unsafe {
         MessageBoxW(
             std::ptr::null_mut(),
@@ -2084,7 +2188,10 @@ fn confirm_recovery_action(path: &std::path::Path, action: &str) -> bool {
         "\n\nA new encrypted undo record will be saved.\nSe conservará una nueva copia cifrada para deshacer la restauración."
     });
     let text: Vec<u16> = message.encode_wide().chain(Some(0)).collect();
-    let caption: Vec<u16> = "Loors — File recovery".encode_utf16().chain(Some(0)).collect();
+    let caption: Vec<u16> = "Loors — File recovery"
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
     // MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST.
     // No is the default; failure and cancellation both deny mutation.
     unsafe {
@@ -2172,7 +2279,10 @@ fn confirm_recovery_batch(
 
 #[cfg(windows)]
 fn valid_recovery_batch_id(id: &str) -> bool {
-    id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 #[tauri::command]
@@ -2361,7 +2471,11 @@ pub(crate) fn run() {
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if let Some(location) = info.location() {
-            let _ = record("ERROR", "panic", &format!("{}:{}", location.file(), location.line()));
+            let _ = record(
+                "ERROR",
+                "panic",
+                &format!("{}:{}", location.file(), location.line()),
+            );
         }
         previous_hook(info);
     }));

@@ -49,18 +49,33 @@ pub fn load_custom_runtime_path() -> Option<String> {
 pub fn save_custom_runtime_path(path: &str, spanish: bool) -> Result<(), String> {
     let trimmed = path.trim();
     if !trimmed.is_empty() && !Path::new(trimmed).exists() {
-        return Err(if spanish { format!("El binario especificado no existe: {trimmed}") } else { format!("The specified binary does not exist: {trimmed}") });
+        return Err(if spanish {
+            format!("El binario especificado no existe: {trimmed}")
+        } else {
+            format!("The specified binary does not exist: {trimmed}")
+        });
     }
     let cfg_path = custom_runtime_config_path();
     if let Some(parent) = cfg_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| if spanish { format!("No se pudo crear carpeta de configuración: {e}") } else { format!("Could not create configuration directory: {e}") })?;
+        fs::create_dir_all(parent).map_err(|e| {
+            if spanish {
+                format!("No se pudo crear carpeta de configuración: {e}")
+            } else {
+                format!("Could not create configuration directory: {e}")
+            }
+        })?;
     }
     let json = serde_json::to_string_pretty(&CustomRuntimeConfig {
         binary_path: trimmed.to_string(),
     })
     .map_err(|e| e.to_string())?;
-    fs::write(cfg_path, json).map_err(|e| if spanish { format!("No se pudo guardar runtime personalizado: {e}") } else { format!("Could not save custom runtime: {e}") })
+    fs::write(cfg_path, json).map_err(|e| {
+        if spanish {
+            format!("No se pudo guardar runtime personalizado: {e}")
+        } else {
+            format!("Could not save custom runtime: {e}")
+        }
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -172,7 +187,13 @@ pub fn uninstall_runtime(backend: RuntimeBackendKind, spanish: bool) -> Result<(
     let resolved = resolve_backend(backend);
     let dir = runtimes_base_dir().join(backend_key(&resolved));
     if dir.exists() {
-        fs::remove_dir_all(&dir).map_err(|e| if spanish { format!("No se pudo eliminar el runtime: {e}") } else { format!("Could not remove the runtime: {e}") })?;
+        fs::remove_dir_all(&dir).map_err(|e| {
+            if spanish {
+                format!("No se pudo eliminar el runtime: {e}")
+            } else {
+                format!("Could not remove the runtime: {e}")
+            }
+        })?;
     }
     Ok(())
 }
@@ -194,8 +215,11 @@ fn archive_dir(base: &Path, backend: &RuntimeBackendKind) -> PathBuf {
 }
 
 fn valid_version_name(version: &str) -> bool {
-    !version.is_empty() && version.len() <= 64
-        && version.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    !version.is_empty()
+        && version.len() <= 64
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
 fn read_manifest(dir: &Path) -> Option<RuntimeInstallInfo> {
@@ -207,7 +231,10 @@ fn read_manifest(dir: &Path) -> Option<RuntimeInstallInfo> {
 fn archive_installed(base: &Path, backend: &RuntimeBackendKind) -> Result<(), String> {
     let active = base.join(backend_key(backend));
     if active.exists() {
-        match read_manifest(&active).map(|m| m.version).filter(|v| valid_version_name(v)) {
+        match read_manifest(&active)
+            .map(|m| m.version)
+            .filter(|v| valid_version_name(v))
+        {
             Some(version) => {
                 let destination = archive_dir(base, backend).join(&version);
                 if destination.exists() {
@@ -219,9 +246,17 @@ fn archive_installed(base: &Path, backend: &RuntimeBackendKind) -> Result<(), St
             None => fs::remove_dir_all(&active).map_err(|e| e.to_string())?,
         }
     }
-    let mut kept: Vec<(u64, PathBuf)> = fs::read_dir(archive_dir(base, backend)).into_iter().flatten().flatten()
+    let mut kept: Vec<(u64, PathBuf)> = fs::read_dir(archive_dir(base, backend))
+        .into_iter()
+        .flatten()
+        .flatten()
         .filter(|entry| entry.path().is_dir())
-        .map(|entry| (build_number(&entry.file_name().to_string_lossy()).unwrap_or(0), entry.path()))
+        .map(|entry| {
+            (
+                build_number(&entry.file_name().to_string_lossy()).unwrap_or(0),
+                entry.path(),
+            )
+        })
         .collect();
     kept.sort_by_key(|item| std::cmp::Reverse(item.0));
     for (_, path) in kept.into_iter().skip(KEPT_VERSIONS) {
@@ -232,18 +267,41 @@ fn archive_installed(base: &Path, backend: &RuntimeBackendKind) -> Result<(), St
 
 /// Every installed version: the active one of each backend and the archived ones.
 pub fn list_runtime_versions() -> Vec<RuntimeVersion> {
-    let mut versions: Vec<RuntimeVersion> = get_runtime_status().installed.into_iter()
-        .map(|info| RuntimeVersion { backend: info.backend, version: info.version, binary_path: info.binary_path, active: true })
+    let mut versions: Vec<RuntimeVersion> = get_runtime_status()
+        .installed
+        .into_iter()
+        .map(|info| RuntimeVersion {
+            backend: info.backend,
+            version: info.version,
+            binary_path: info.binary_path,
+            active: true,
+        })
         .collect();
-    for kind in [RuntimeBackendKind::Cuda, RuntimeBackendKind::Vulkan, RuntimeBackendKind::Rocm, RuntimeBackendKind::Metal, RuntimeBackendKind::Cpu] {
-        let mut archived: Vec<RuntimeVersion> = fs::read_dir(archive_dir(&runtimes_base_dir(), &kind)).into_iter().flatten().flatten()
-            .filter_map(|entry| {
-                let info = read_manifest(&entry.path())?;
-                let name = entry.file_name().to_string_lossy().to_string();
-                (info.version == name && Path::new(&info.binary_path).exists())
-                    .then(|| RuntimeVersion { backend: kind.clone(), version: name, binary_path: info.binary_path, active: false })
-            })
-            .collect();
+    for kind in [
+        RuntimeBackendKind::Cuda,
+        RuntimeBackendKind::Vulkan,
+        RuntimeBackendKind::Rocm,
+        RuntimeBackendKind::Metal,
+        RuntimeBackendKind::Cpu,
+    ] {
+        let mut archived: Vec<RuntimeVersion> =
+            fs::read_dir(archive_dir(&runtimes_base_dir(), &kind))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|entry| {
+                    let info = read_manifest(&entry.path())?;
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    (info.version == name && Path::new(&info.binary_path).exists()).then(|| {
+                        RuntimeVersion {
+                            backend: kind.clone(),
+                            version: name,
+                            binary_path: info.binary_path,
+                            active: false,
+                        }
+                    })
+                })
+                .collect();
         archived.sort_by_key(|item| std::cmp::Reverse(build_number(&item.version)));
         versions.extend(archived);
     }
@@ -251,27 +309,73 @@ pub fn list_runtime_versions() -> Vec<RuntimeVersion> {
 }
 
 /// Makes an archived version the active one; the current one takes its place in the archive.
-pub fn activate_runtime_version(backend: RuntimeBackendKind, version: &str, spanish: bool) -> Result<RuntimeInstallInfo, String> {
+pub fn activate_runtime_version(
+    backend: RuntimeBackendKind,
+    version: &str,
+    spanish: bool,
+) -> Result<RuntimeInstallInfo, String> {
     activate_in(&runtimes_base_dir(), backend, version, spanish)
 }
 
-fn activate_in(base: &Path, backend: RuntimeBackendKind, version: &str, spanish: bool) -> Result<RuntimeInstallInfo, String> {
-    let message = |es: &str, en: &str| if spanish { es.to_string() } else { en.to_string() };
+fn activate_in(
+    base: &Path,
+    backend: RuntimeBackendKind,
+    version: &str,
+    spanish: bool,
+) -> Result<RuntimeInstallInfo, String> {
+    let message = |es: &str, en: &str| {
+        if spanish {
+            es.to_string()
+        } else {
+            en.to_string()
+        }
+    };
     if !valid_version_name(version) {
-        return Err(message("Versión de runtime no válida.", "Invalid runtime version."));
+        return Err(message(
+            "Versión de runtime no válida.",
+            "Invalid runtime version.",
+        ));
     }
     let backend = resolve_backend(backend);
     let source = archive_dir(base, &backend).join(version);
     if read_manifest(&source).is_none() {
-        return Err(message("Esa versión ya no está guardada.", "That version is no longer stored."));
+        return Err(message(
+            "Esa versión ya no está guardada.",
+            "That version is no longer stored.",
+        ));
     }
-    archive_installed(base, &backend).map_err(|e| format!("{}: {e}", message("No se pudo apartar el runtime actual (¿lo usa otro proceso?)", "Could not set the current runtime aside (is another process using it?)")))?;
+    archive_installed(base, &backend).map_err(|e| {
+        format!(
+            "{}: {e}",
+            message(
+                "No se pudo apartar el runtime actual (¿lo usa otro proceso?)",
+                "Could not set the current runtime aside (is another process using it?)"
+            )
+        )
+    })?;
     let active = base.join(backend_key(&backend));
-    fs::rename(&source, &active).map_err(|e| format!("{}: {e}", message("No se pudo activar esa versión", "Could not activate that version")))?;
-    let binary_name = if cfg!(target_os = "windows") { "llama-server.exe" } else { "llama-server" };
-    let binary_path = find_file_recursive(&active, binary_name)
-        .ok_or_else(|| message("La versión guardada no contiene llama-server.", "The stored version has no llama-server."))?;
-    let mut info = read_manifest(&active).ok_or_else(|| message("Manifest ilegible.", "Unreadable manifest."))?;
+    fs::rename(&source, &active).map_err(|e| {
+        format!(
+            "{}: {e}",
+            message(
+                "No se pudo activar esa versión",
+                "Could not activate that version"
+            )
+        )
+    })?;
+    let binary_name = if cfg!(target_os = "windows") {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    };
+    let binary_path = find_file_recursive(&active, binary_name).ok_or_else(|| {
+        message(
+            "La versión guardada no contiene llama-server.",
+            "The stored version has no llama-server.",
+        )
+    })?;
+    let mut info = read_manifest(&active)
+        .ok_or_else(|| message("Manifest ilegible.", "Unreadable manifest."))?;
     info.binary_path = binary_path.to_string_lossy().to_string();
     let raw = serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?;
     fs::write(active.join("manifest.json"), raw).map_err(|e| e.to_string())?;
@@ -279,13 +383,27 @@ fn activate_in(base: &Path, backend: RuntimeBackendKind, version: &str, spanish:
 }
 
 /// Deletes an archived version (never the active one).
-pub fn delete_runtime_version(backend: RuntimeBackendKind, version: &str, spanish: bool) -> Result<(), String> {
+pub fn delete_runtime_version(
+    backend: RuntimeBackendKind,
+    version: &str,
+    spanish: bool,
+) -> Result<(), String> {
     if !valid_version_name(version) {
-        return Err(if spanish { "Versión de runtime no válida.".into() } else { "Invalid runtime version.".into() });
+        return Err(if spanish {
+            "Versión de runtime no válida.".into()
+        } else {
+            "Invalid runtime version.".into()
+        });
     }
     let dir = archive_dir(&runtimes_base_dir(), &resolve_backend(backend)).join(version);
     if dir.exists() {
-        fs::remove_dir_all(&dir).map_err(|e| if spanish { format!("No se pudo eliminar esa versión: {e}") } else { format!("Could not remove that version: {e}") })?;
+        fs::remove_dir_all(&dir).map_err(|e| {
+            if spanish {
+                format!("No se pudo eliminar esa versión: {e}")
+            } else {
+                format!("Could not remove that version: {e}")
+            }
+        })?;
     }
     Ok(())
 }
@@ -294,29 +412,60 @@ fn release_client(spanish: bool) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent("loors-studio/0.1")
         .build()
-        .map_err(|e| if spanish { format!("Error creando cliente HTTP: {e}") } else { format!("Error creating HTTP client: {e}") })
+        .map_err(|e| {
+            if spanish {
+                format!("Error creando cliente HTTP: {e}")
+            } else {
+                format!("Error creating HTTP client: {e}")
+            }
+        })
 }
 
-async fn fetch_releases(client: &reqwest::Client, spanish: bool) -> Result<Vec<GithubRelease>, String> {
-    client.get(GITHUB_RELEASES_URL)
+async fn fetch_releases(
+    client: &reqwest::Client,
+    spanish: bool,
+) -> Result<Vec<GithubRelease>, String> {
+    client
+        .get(GITHUB_RELEASES_URL)
         .timeout(Duration::from_secs(10))
         .send()
         .await
-        .map_err(|e| if spanish { format!("Error consultando GitHub Releases: {e}") } else { format!("Error fetching GitHub releases: {e}") })?
+        .map_err(|e| {
+            if spanish {
+                format!("Error consultando GitHub Releases: {e}")
+            } else {
+                format!("Error fetching GitHub releases: {e}")
+            }
+        })?
         .error_for_status()
-        .map_err(|e| if spanish { format!("GitHub devolvió un error HTTP: {e}") } else { format!("GitHub returned an HTTP error: {e}") })?
+        .map_err(|e| {
+            if spanish {
+                format!("GitHub devolvió un error HTTP: {e}")
+            } else {
+                format!("GitHub returned an HTTP error: {e}")
+            }
+        })?
         .json()
         .await
-        .map_err(|e| if spanish { format!("No se pudo parsear la lista de releases de llama.cpp: {e}") } else { format!("Could not parse the llama.cpp release list: {e}") })
+        .map_err(|e| {
+            if spanish {
+                format!("No se pudo parsear la lista de releases de llama.cpp: {e}")
+            } else {
+                format!("Could not parse the llama.cpp release list: {e}")
+            }
+        })
 }
 
 fn compatible_release<'a>(
     releases: &'a [GithubRelease],
     backend: &RuntimeBackendKind,
 ) -> Option<(&'a GithubRelease, Vec<GithubAsset>)> {
-    releases.iter().filter(|release| !release.draft).find_map(|release| {
-        select_release_assets(&release.assets, backend).map(|assets| (release, assets))
-    })
+    releases
+        .iter()
+        .filter(|release| !release.draft)
+        .find_map(|release| {
+            select_release_assets(&release.assets, backend).map(|assets| (release, assets))
+        })
 }
 
 fn build_number(tag: &str) -> Option<u64> {
@@ -337,12 +486,19 @@ fn available_runtime_updates(
     installed: &[RuntimeInstallInfo],
     releases: &[GithubRelease],
 ) -> BTreeMap<String, String> {
-    installed.iter().filter_map(|runtime| {
-        let installed_build = build_number(&runtime.version)?;
-        let (release, _) = compatible_release(releases, &runtime.backend)?;
-        (build_number(&release.tag_name)? > installed_build)
-            .then(|| (backend_key(&runtime.backend).to_owned(), release.tag_name.clone()))
-    }).collect()
+    installed
+        .iter()
+        .filter_map(|runtime| {
+            let installed_build = build_number(&runtime.version)?;
+            let (release, _) = compatible_release(releases, &runtime.backend)?;
+            (build_number(&release.tag_name)? > installed_build).then(|| {
+                (
+                    backend_key(&runtime.backend).to_owned(),
+                    release.tag_name.clone(),
+                )
+            })
+        })
+        .collect()
 }
 
 pub async fn install_runtime<F>(
@@ -360,47 +516,71 @@ where
         downloaded_bytes: 0,
         total_bytes: None,
         percent: None,
-        message: if spanish { format!(
-            "Buscando la última versión oficial de llama.cpp para {}...",
-            backend_key(&backend)
-        ) } else { format!(
-            "Checking the latest official llama.cpp release for {}...",
-            backend_key(&backend)
-        ) },
+        message: if spanish {
+            format!(
+                "Buscando la última versión oficial de llama.cpp para {}...",
+                backend_key(&backend)
+            )
+        } else {
+            format!(
+                "Checking the latest official llama.cpp release for {}...",
+                backend_key(&backend)
+            )
+        },
     });
 
     let client = release_client(spanish)?;
     let releases = fetch_releases(&client, spanish).await?;
-    let (release, assets_to_download) = compatible_release(&releases, &backend).ok_or_else(|| {
-        if spanish { format!(
-            "No compatible package found in the last 10 llama.cpp releases for {} ({}-{}).",
-            backend_key(&backend),
-            std::env::consts::OS,
-            std::env::consts::ARCH
-        ) } else { format!(
+    let (release, assets_to_download) =
+        compatible_release(&releases, &backend).ok_or_else(|| {
+            if spanish {
+                format!(
+                    "No compatible package found in the last 10 llama.cpp releases for {} ({}-{}).",
+                    backend_key(&backend),
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                )
+            } else {
+                format!(
             "No compatible package was found in the last 10 llama.cpp releases for {} ({}-{}).",
             backend_key(&backend),
             std::env::consts::OS,
             std::env::consts::ARCH
-        ) }
-    })?;
+        )
+            }
+        })?;
 
     let target_dir = runtimes_base_dir().join(backend_key(&backend));
     // The version being replaced is kept so a worse update can be rolled back.
     // Failing here (a file still in use) would leave old and new files mixed.
-    archive_installed(&runtimes_base_dir(), &backend).map_err(|e| if spanish {
-        format!("No se pudo reemplazar el runtime instalado (¿lo usa otro proceso?): {e}")
-    } else {
-        format!("Could not replace the installed runtime (is another process using it?): {e}")
+    archive_installed(&runtimes_base_dir(), &backend).map_err(|e| {
+        if spanish {
+            format!("No se pudo reemplazar el runtime instalado (¿lo usa otro proceso?): {e}")
+        } else {
+            format!("Could not replace the installed runtime (is another process using it?): {e}")
+        }
     })?;
-    fs::create_dir_all(&target_dir)
-        .map_err(|e| if spanish { format!("No se pudo crear el directorio de runtime: {e}") } else { format!("Could not create the runtime directory: {e}") })?;
+    fs::create_dir_all(&target_dir).map_err(|e| {
+        if spanish {
+            format!("No se pudo crear el directorio de runtime: {e}")
+        } else {
+            format!("Could not create the runtime directory: {e}")
+        }
+    })?;
 
     let primary_name = assets_to_download[0].name.clone();
 
     for asset in &assets_to_download {
         let archive_path = target_dir.join(&asset.name);
-        download_asset(&client, asset, &archive_path, &backend, spanish, &on_progress).await?;
+        download_asset(
+            &client,
+            asset,
+            &archive_path,
+            &backend,
+            spanish,
+            &on_progress,
+        )
+        .await?;
 
         on_progress(RuntimeDownloadEvent {
             backend: backend.clone(),
@@ -408,7 +588,11 @@ where
             downloaded_bytes: asset.size,
             total_bytes: Some(asset.size),
             percent: Some(100.0),
-            message: if spanish { format!("Extrayendo {}...", asset.name) } else { format!("Extracting {}...", asset.name) },
+            message: if spanish {
+                format!("Extrayendo {}...", asset.name)
+            } else {
+                format!("Extracting {}...", asset.name)
+            },
         });
 
         extract_archive(&archive_path, &target_dir, spanish)?;
@@ -435,10 +619,20 @@ where
         asset_name: primary_name,
     };
 
-    let manifest_raw =
-        serde_json::to_string_pretty(&info).map_err(|e| if spanish { format!("Error serializando manifest: {e}") } else { format!("Error serializing manifest: {e}") })?;
-    fs::write(target_dir.join("manifest.json"), manifest_raw)
-        .map_err(|e| if spanish { format!("Error guardando manifest.json: {e}") } else { format!("Error saving manifest.json: {e}") })?;
+    let manifest_raw = serde_json::to_string_pretty(&info).map_err(|e| {
+        if spanish {
+            format!("Error serializando manifest: {e}")
+        } else {
+            format!("Error serializing manifest: {e}")
+        }
+    })?;
+    fs::write(target_dir.join("manifest.json"), manifest_raw).map_err(|e| {
+        if spanish {
+            format!("Error guardando manifest.json: {e}")
+        } else {
+            format!("Error saving manifest.json: {e}")
+        }
+    })?;
 
     on_progress(RuntimeDownloadEvent {
         backend,
@@ -446,7 +640,11 @@ where
         downloaded_bytes: 0,
         total_bytes: None,
         percent: Some(100.0),
-        message: if spanish { format!("llama.cpp {} instalado correctamente.", info.version) } else { format!("llama.cpp {} installed successfully.", info.version) },
+        message: if spanish {
+            format!("llama.cpp {} instalado correctamente.", info.version)
+        } else {
+            format!("llama.cpp {} installed successfully.", info.version)
+        },
     });
 
     Ok(info)
@@ -460,7 +658,12 @@ fn select_release_assets(
     assets: &[GithubAsset],
     backend: &RuntimeBackendKind,
 ) -> Option<Vec<GithubAsset>> {
-    select_release_assets_for(assets, backend, std::env::consts::OS, std::env::consts::ARCH)
+    select_release_assets_for(
+        assets,
+        backend,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
 }
 
 fn select_release_assets_for(
@@ -529,7 +732,9 @@ fn select_release_assets_for(
             RuntimeBackendKind::Cuda => {
                 find_archive(&["ubuntu", "cuda", arch_hint], &["cudart"]).map(|a| vec![a])
             }
-            RuntimeBackendKind::Rocm => find_archive(&["ubuntu", "rocm", arch_hint], &[]).map(|a| vec![a]),
+            RuntimeBackendKind::Rocm => {
+                find_archive(&["ubuntu", "rocm", arch_hint], &[]).map(|a| vec![a])
+            }
             _ => find_archive(
                 &["ubuntu", arch_hint],
                 &[
@@ -556,33 +761,71 @@ where
         .get(&asset.browser_download_url)
         .send()
         .await
-        .map_err(|e| if spanish { format!("Error descargando {}: {e}", asset.name) } else { format!("Error downloading {}: {e}", asset.name) })?
+        .map_err(|e| {
+            if spanish {
+                format!("Error descargando {}: {e}", asset.name)
+            } else {
+                format!("Error downloading {}: {e}", asset.name)
+            }
+        })?
         .error_for_status()
-        .map_err(|e| if spanish { format!("Error HTTP descargando {}: {e}", asset.name) } else { format!("HTTP error downloading {}: {e}", asset.name) })?;
+        .map_err(|e| {
+            if spanish {
+                format!("Error HTTP descargando {}: {e}", asset.name)
+            } else {
+                format!("HTTP error downloading {}: {e}", asset.name)
+            }
+        })?;
 
     let total = resp.content_length().or(Some(asset.size));
-    let mut file =
-        File::create(dest).map_err(|e| if spanish { format!("No se pudo crear {}: {e}", dest.display()) } else { format!("Could not create {}: {e}", dest.display()) })?;
+    let mut file = File::create(dest).map_err(|e| {
+        if spanish {
+            format!("No se pudo crear {}: {e}", dest.display())
+        } else {
+            format!("Could not create {}: {e}", dest.display())
+        }
+    })?;
     let mut stream = resp.bytes_stream();
     let mut downloaded: u64 = 0;
     let mut last_reported: u64 = 0;
 
     while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| if spanish { format!("Error leyendo descarga: {e}") } else { format!("Error reading download: {e}") })?;
-        file.write_all(&bytes)
-            .map_err(|e| if spanish { format!("Error escribiendo archivo: {e}") } else { format!("Error writing file: {e}") })?;
+        let bytes = chunk.map_err(|e| {
+            if spanish {
+                format!("Error leyendo descarga: {e}")
+            } else {
+                format!("Error reading download: {e}")
+            }
+        })?;
+        file.write_all(&bytes).map_err(|e| {
+            if spanish {
+                format!("Error escribiendo archivo: {e}")
+            } else {
+                format!("Error writing file: {e}")
+            }
+        })?;
         downloaded += bytes.len() as u64;
 
         if downloaded - last_reported >= 512 * 1024 || total == Some(downloaded) {
             last_reported = downloaded;
-            let pct = total.map(|t| if t > 0 { (downloaded as f32 / t as f32) * 100.0 } else { 0.0 });
+            let pct = total.map(|t| {
+                if t > 0 {
+                    (downloaded as f32 / t as f32) * 100.0
+                } else {
+                    0.0
+                }
+            });
             on_progress(RuntimeDownloadEvent {
                 backend: backend.clone(),
                 stage: "downloading".into(),
                 downloaded_bytes: downloaded,
                 total_bytes: total,
                 percent: pct,
-                message: if spanish { format!("Descargando {}...", asset.name) } else { format!("Downloading {}...", asset.name) },
+                message: if spanish {
+                    format!("Descargando {}...", asset.name)
+                } else {
+                    format!("Downloading {}...", asset.name)
+                },
             });
         }
     }
@@ -655,28 +898,65 @@ fn ensure_executable(path: &Path, spanish: bool) -> Result<(), String> {
 }
 
 fn extract_zip(zip_path: &Path, dest_dir: &Path, spanish: bool) -> Result<(), String> {
-    let file = File::open(zip_path).map_err(|e| if spanish { format!("Error abriendo zip: {e}") } else { format!("Error opening ZIP file: {e}") })?;
-    let mut archive =
-        zip::ZipArchive::new(file).map_err(|e| if spanish { format!("Archivo zip inválido: {e}") } else { format!("Invalid ZIP file: {e}") })?;
+    let file = File::open(zip_path).map_err(|e| {
+        if spanish {
+            format!("Error abriendo zip: {e}")
+        } else {
+            format!("Error opening ZIP file: {e}")
+        }
+    })?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| {
+        if spanish {
+            format!("Archivo zip inválido: {e}")
+        } else {
+            format!("Invalid ZIP file: {e}")
+        }
+    })?;
 
     for i in 0..archive.len() {
-        let mut entry = archive
-            .by_index(i)
-            .map_err(|e| if spanish { format!("Error leyendo entrada zip: {e}") } else { format!("Error reading ZIP entry: {e}") })?;
+        let mut entry = archive.by_index(i).map_err(|e| {
+            if spanish {
+                format!("Error leyendo entrada zip: {e}")
+            } else {
+                format!("Error reading ZIP entry: {e}")
+            }
+        })?;
         let Some(enclosed) = entry.enclosed_name() else {
             continue;
         };
         let out_path = dest_dir.join(enclosed);
         if entry.is_dir() {
-            fs::create_dir_all(&out_path).map_err(|e| if spanish { format!("Error creando carpeta: {e}") } else { format!("Error creating directory: {e}") })?;
+            fs::create_dir_all(&out_path).map_err(|e| {
+                if spanish {
+                    format!("Error creando carpeta: {e}")
+                } else {
+                    format!("Error creating directory: {e}")
+                }
+            })?;
         } else {
             if let Some(parent) = out_path.parent() {
-                fs::create_dir_all(parent).map_err(|e| if spanish { format!("Error creando carpeta: {e}") } else { format!("Error creating directory: {e}") })?;
+                fs::create_dir_all(parent).map_err(|e| {
+                    if spanish {
+                        format!("Error creando carpeta: {e}")
+                    } else {
+                        format!("Error creating directory: {e}")
+                    }
+                })?;
             }
-            let mut outfile =
-                File::create(&out_path).map_err(|e| if spanish { format!("Error creando archivo: {e}") } else { format!("Error creating file: {e}") })?;
-            io::copy(&mut entry, &mut outfile)
-                .map_err(|e| if spanish { format!("Error extrayendo archivo: {e}") } else { format!("Error extracting file: {e}") })?;
+            let mut outfile = File::create(&out_path).map_err(|e| {
+                if spanish {
+                    format!("Error creando archivo: {e}")
+                } else {
+                    format!("Error creating file: {e}")
+                }
+            })?;
+            io::copy(&mut entry, &mut outfile).map_err(|e| {
+                if spanish {
+                    format!("Error extrayendo archivo: {e}")
+                } else {
+                    format!("Error extracting file: {e}")
+                }
+            })?;
         }
     }
     Ok(())
@@ -767,23 +1047,44 @@ mod tests {
             asset("llama-b5000-bin-win-cpu-x64.zip"),
         ];
 
-        let linux_cpu = select_release_assets_for(&assets, &RuntimeBackendKind::Cpu, "linux", "x86_64").unwrap();
+        let linux_cpu =
+            select_release_assets_for(&assets, &RuntimeBackendKind::Cpu, "linux", "x86_64")
+                .unwrap();
         assert_eq!(linux_cpu[0].name, "llama-b5000-bin-ubuntu-x64.tar.gz");
 
-        let linux_vulkan = select_release_assets_for(&assets, &RuntimeBackendKind::Vulkan, "linux", "x86_64").unwrap();
-        assert_eq!(linux_vulkan[0].name, "llama-b5000-bin-ubuntu-vulkan-x64.tar.gz");
+        let linux_vulkan =
+            select_release_assets_for(&assets, &RuntimeBackendKind::Vulkan, "linux", "x86_64")
+                .unwrap();
+        assert_eq!(
+            linux_vulkan[0].name,
+            "llama-b5000-bin-ubuntu-vulkan-x64.tar.gz"
+        );
 
-        let linux_cuda = select_release_assets_for(&assets, &RuntimeBackendKind::Cuda, "linux", "x86_64").unwrap();
-        assert_eq!(linux_cuda[0].name, "llama-b5000-bin-ubuntu-cuda-12-x64.tar.gz");
+        let linux_cuda =
+            select_release_assets_for(&assets, &RuntimeBackendKind::Cuda, "linux", "x86_64")
+                .unwrap();
+        assert_eq!(
+            linux_cuda[0].name,
+            "llama-b5000-bin-ubuntu-cuda-12-x64.tar.gz"
+        );
 
-        let linux_rocm = select_release_assets_for(&assets, &RuntimeBackendKind::Rocm, "linux", "x86_64").unwrap();
+        let linux_rocm =
+            select_release_assets_for(&assets, &RuntimeBackendKind::Rocm, "linux", "x86_64")
+                .unwrap();
         assert_eq!(linux_rocm[0].name, "llama-b5000-bin-ubuntu-rocm-x64.tar.gz");
-        assert!(select_release_assets_for(&assets, &RuntimeBackendKind::Rocm, "windows", "x86_64").is_none());
+        assert!(
+            select_release_assets_for(&assets, &RuntimeBackendKind::Rocm, "windows", "x86_64")
+                .is_none()
+        );
 
-        let macos_metal =select_release_assets_for(&assets, &RuntimeBackendKind::Metal, "macos", "aarch64").unwrap();
+        let macos_metal =
+            select_release_assets_for(&assets, &RuntimeBackendKind::Metal, "macos", "aarch64")
+                .unwrap();
         assert_eq!(macos_metal[0].name, "llama-b5000-bin-macos-arm64.tar.gz");
 
-        let win_cpu = select_release_assets_for(&assets, &RuntimeBackendKind::Cpu, "windows", "x86_64").unwrap();
+        let win_cpu =
+            select_release_assets_for(&assets, &RuntimeBackendKind::Cpu, "windows", "x86_64")
+                .unwrap();
         assert_eq!(win_cpu[0].name, "llama-b5000-bin-win-cpu-x64.zip");
     }
 }
@@ -795,13 +1096,23 @@ mod version_tests {
     fn install(base: &Path, version: &str) {
         let dir = base.join("vulkan");
         fs::create_dir_all(&dir).unwrap();
-        let binary = dir.join(if cfg!(target_os = "windows") { "llama-server.exe" } else { "llama-server" });
+        let binary = dir.join(if cfg!(target_os = "windows") {
+            "llama-server.exe"
+        } else {
+            "llama-server"
+        });
         fs::write(&binary, version).unwrap();
         let info = RuntimeInstallInfo {
-            backend: RuntimeBackendKind::Vulkan, version: version.into(),
-            binary_path: binary.to_string_lossy().into(), asset_name: "a.zip".into(),
+            backend: RuntimeBackendKind::Vulkan,
+            version: version.into(),
+            binary_path: binary.to_string_lossy().into(),
+            asset_name: "a.zip".into(),
         };
-        fs::write(dir.join("manifest.json"), serde_json::to_string(&info).unwrap()).unwrap();
+        fs::write(
+            dir.join("manifest.json"),
+            serde_json::to_string(&info).unwrap(),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -810,13 +1121,22 @@ mod version_tests {
         install(base.path(), "b100");
         archive_installed(base.path(), &RuntimeBackendKind::Vulkan).unwrap();
         install(base.path(), "b200");
-        assert!(archive_dir(base.path(), &RuntimeBackendKind::Vulkan).join("b100").is_dir());
+        assert!(archive_dir(base.path(), &RuntimeBackendKind::Vulkan)
+            .join("b100")
+            .is_dir());
 
         let back = activate_in(base.path(), RuntimeBackendKind::Vulkan, "b100", false).unwrap();
         assert_eq!(back.version, "b100");
         assert_eq!(fs::read_to_string(&back.binary_path).unwrap(), "b100");
-        assert!(back.binary_path.starts_with(&*base.path().join("vulkan").to_string_lossy()));
-        assert!(archive_dir(base.path(), &RuntimeBackendKind::Vulkan).join("b200").is_dir(), "the newer one is not lost");
+        assert!(back
+            .binary_path
+            .starts_with(&*base.path().join("vulkan").to_string_lossy()));
+        assert!(
+            archive_dir(base.path(), &RuntimeBackendKind::Vulkan)
+                .join("b200")
+                .is_dir(),
+            "the newer one is not lost"
+        );
     }
 
     #[test]
@@ -826,8 +1146,12 @@ mod version_tests {
             install(base.path(), version);
             archive_installed(base.path(), &RuntimeBackendKind::Vulkan).unwrap();
         }
-        let mut left: Vec<String> = fs::read_dir(archive_dir(base.path(), &RuntimeBackendKind::Vulkan)).unwrap()
-            .flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        let mut left: Vec<String> =
+            fs::read_dir(archive_dir(base.path(), &RuntimeBackendKind::Vulkan))
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect();
         left.sort();
         assert_eq!(left, vec!["b3", "b4"]);
         assert!(activate_in(base.path(), RuntimeBackendKind::Vulkan, "../x", false).is_err());

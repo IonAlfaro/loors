@@ -46,7 +46,13 @@ fn mac(secret: &[u8], payload: &str) -> Hmac<Sha256> {
     mac
 }
 
-pub fn issue(secret: &[u8], request_id: &str, recipient: &str, approve: bool, expires_ms: u64) -> String {
+pub fn issue(
+    secret: &[u8],
+    request_id: &str,
+    recipient: &str,
+    approve: bool,
+    expires_ms: u64,
+) -> String {
     let mut nonce = [0u8; 16];
     getrandom::fill(&mut nonce).expect("Operating system random source unavailable");
     let claims = LinkClaims {
@@ -68,9 +74,16 @@ pub fn verify(secret: &[u8], token: &str, now_ms: u64) -> Result<LinkClaims, ()>
     }
     let (payload, signature) = token.split_once('.').ok_or(())?;
     let signature = URL_SAFE_NO_PAD.decode(signature).map_err(|_| ())?;
-    mac(secret, payload).verify_slice(&signature).map_err(|_| ())?;
-    let claims: LinkClaims = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).map_err(|_| ())?).map_err(|_| ())?;
-    if claims.e < now_ms || !matches!(claims.a.as_str(), "approve" | "reject") || claims.n.len() != 32 {
+    mac(secret, payload)
+        .verify_slice(&signature)
+        .map_err(|_| ())?;
+    let claims: LinkClaims =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).map_err(|_| ())?)
+            .map_err(|_| ())?;
+    if claims.e < now_ms
+        || !matches!(claims.a.as_str(), "approve" | "reject")
+        || claims.n.len() != 32
+    {
         return Err(());
     }
     Ok(claims)
@@ -84,18 +97,31 @@ pub fn url(base: &str, token: &str) -> String {
 pub fn valid_base_url(base: &str) -> bool {
     reqwest::Url::parse(base.trim()).is_ok_and(|u| {
         u.host_str().is_some()
-            && (u.scheme() == "https" || (u.scheme() == "http" && crate::email::is_loopback_host(u.host_str().unwrap_or(""))))
+            && (u.scheme() == "https"
+                || (u.scheme() == "http"
+                    && crate::email::is_loopback_host(u.host_str().unwrap_or(""))))
     })
 }
 
 /// The approve and reject links for one recipient, or `None` when links are off or the base URL
 /// is unusable.
-pub fn links_for(base: &str, request_id: &str, recipient: &str, expires_ms: u64) -> Option<(String, String)> {
+pub fn links_for(
+    base: &str,
+    request_id: &str,
+    recipient: &str,
+    expires_ms: u64,
+) -> Option<(String, String)> {
     let secret = secret()?;
     valid_base_url(base).then(|| {
         (
-            url(base, &issue(&secret, request_id, recipient, true, expires_ms)),
-            url(base, &issue(&secret, request_id, recipient, false, expires_ms)),
+            url(
+                base,
+                &issue(&secret, request_id, recipient, true, expires_ms),
+            ),
+            url(
+                base,
+                &issue(&secret, request_id, recipient, false, expires_ms),
+            ),
         )
     })
 }
@@ -149,7 +175,9 @@ pub fn notice_page(title: &str, text: &str) -> String {
 /// Pulls `feedback` out of an `application/x-www-form-urlencoded` body.
 pub fn form_feedback(body: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(body.get(..body.len().min(8 * 1024))?).ok()?;
-    let raw = text.split('&').find_map(|pair| pair.strip_prefix("feedback="))?;
+    let raw = text
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("feedback="))?;
     let mut bytes = Vec::with_capacity(raw.len());
     let mut chars = raw.bytes();
     while let Some(b) = chars.next() {
@@ -163,7 +191,12 @@ pub fn form_feedback(body: &[u8]) -> Option<String> {
             other => bytes.push(other),
         }
     }
-    let value: String = String::from_utf8(bytes).ok()?.chars().filter(|c| !c.is_control() || *c == '\n').take(2000).collect();
+    let value: String = String::from_utf8(bytes)
+        .ok()?
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .take(2000)
+        .collect();
     let value = value.trim().to_string();
     (!value.is_empty()).then_some(value)
 }
@@ -178,19 +211,38 @@ mod tests {
     fn a_link_round_trips_and_names_its_gate_recipient_and_action() {
         let token = issue(KEY, "req-1", "ana@corp.com", true, 10_000);
         let claims = verify(KEY, &token, 5_000).unwrap();
-        assert_eq!((claims.r.as_str(), claims.u.as_str(), claims.approves()), ("req-1", "ana@corp.com", true));
-        assert!(!verify(KEY, &issue(KEY, "req-1", "ana@corp.com", false, 10_000), 5_000).unwrap().approves());
-        assert_ne!(token, issue(KEY, "req-1", "ana@corp.com", true, 10_000), "every link has its own nonce");
+        assert_eq!(
+            (claims.r.as_str(), claims.u.as_str(), claims.approves()),
+            ("req-1", "ana@corp.com", true)
+        );
+        assert!(!verify(
+            KEY,
+            &issue(KEY, "req-1", "ana@corp.com", false, 10_000),
+            5_000
+        )
+        .unwrap()
+        .approves());
+        assert_ne!(
+            token,
+            issue(KEY, "req-1", "ana@corp.com", true, 10_000),
+            "every link has its own nonce"
+        );
     }
 
     #[test]
     fn tampered_expired_and_foreign_links_are_refused() {
         let token = issue(KEY, "req-1", "ana@corp.com", true, 10_000);
         assert!(verify(KEY, &token, 10_001).is_err(), "expired");
-        assert!(verify(b"another-secret-another-secret-0000", &token, 5_000).is_err(), "other key");
+        assert!(
+            verify(b"another-secret-another-secret-0000", &token, 5_000).is_err(),
+            "other key"
+        );
         let (payload, signature) = token.split_once('.').unwrap();
         let forged = URL_SAFE_NO_PAD.encode(br#"{"r":"req-2","u":"mallory","a":"approve","e":99999999999,"n":"00000000000000000000000000000000"}"#);
-        assert!(verify(KEY, &format!("{forged}.{signature}"), 5_000).is_err(), "payload swapped");
+        assert!(
+            verify(KEY, &format!("{forged}.{signature}"), 5_000).is_err(),
+            "payload swapped"
+        );
         assert!(verify(KEY, &format!("{payload}.{}", &signature[1..]), 5_000).is_err());
         assert!(verify(KEY, "garbage", 5_000).is_err());
         assert!(verify(KEY, &"a".repeat(5000), 5_000).is_err());
@@ -199,10 +251,20 @@ mod tests {
     #[test]
     fn pages_escape_what_they_show_and_the_form_reads_the_reason() {
         let page = confirm_page("<b>x</b>", "\"quoted\" <script>alert(1)</script>", 2, false);
-        assert!(!page.contains("<script>") && !page.contains("<b>x"), "{page}");
-        assert!(page.contains("&lt;script&gt;") && page.contains("method=\"post\"") && page.contains("name=\"feedback\""));
+        assert!(
+            !page.contains("<script>") && !page.contains("<b>x"),
+            "{page}"
+        );
+        assert!(
+            page.contains("&lt;script&gt;")
+                && page.contains("method=\"post\"")
+                && page.contains("name=\"feedback\"")
+        );
         assert!(!confirm_page("t", "m", 1, true).contains("<textarea"));
-        assert_eq!(form_feedback(b"feedback=falta+el+IVA%21%0A"), Some("falta el IVA!".into()));
+        assert_eq!(
+            form_feedback(b"feedback=falta+el+IVA%21%0A"),
+            Some("falta el IVA!".into())
+        );
         assert_eq!(form_feedback(b"feedback="), None);
         assert_eq!(form_feedback(b"other=1"), None);
         assert_eq!(form_feedback(b"feedback=%zz"), None);
