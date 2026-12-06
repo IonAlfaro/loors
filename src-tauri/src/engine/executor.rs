@@ -792,13 +792,7 @@ fn execute_graph_inner(
         let node_map: HashMap<String, &GraphNode> =
             graph.nodes.iter().map(|n| (n.id.clone(), n)).collect();
         if let Err(summary) = validate_graph_connections(&graph, &node_map) {
-            emit(EngineEvent::RunFinished {
-                run_id,
-                outcome: RunOutcomeKind::Failed,
-                total_iterations: 0,
-                summary,
-            });
-            return RunOutcomeKind::Failed;
+            return finish_run(&emit, run_id, RunOutcomeKind::Failed, 0, summary);
         }
 
         let requested_start = start_node_id
@@ -812,13 +806,13 @@ fn execute_graph_inner(
             .is_some_and(|id| !id.trim().is_empty())
             && requested_start.is_none()
         {
-            emit(EngineEvent::RunFinished {
+            return finish_run(
+                &emit,
                 run_id,
-                outcome: RunOutcomeKind::Failed,
-                total_iterations: 0,
-                summary: "Requested start node does not exist".into(),
-            });
-            return RunOutcomeKind::Failed;
+                RunOutcomeKind::Failed,
+                0,
+                "Requested start node does not exist".into(),
+            );
         }
         let start_node = if let Some(cp) = &checkpoint {
             cp.next_node
@@ -832,17 +826,12 @@ fn execute_graph_inner(
         };
 
         let Some(start) = start_node else {
-            emit(EngineEvent::RunFinished {
-                run_id,
-                outcome: RunOutcomeKind::Failed,
-                total_iterations: 0,
-                summary: if checkpoint.is_some() {
-                    "The checkpoint points at a node that does not exist in the graph.".to_string()
-                } else {
-                    "The graph has no nodes.".to_string()
-                },
-            });
-            return RunOutcomeKind::Failed;
+            let summary = if checkpoint.is_some() {
+                "The checkpoint points at a node that does not exist in the graph.".to_string()
+            } else {
+                "The graph has no nodes.".to_string()
+            };
+            return finish_run(&emit, run_id, RunOutcomeKind::Failed, 0, summary);
         };
 
         let mut ctx = match initial_context(
@@ -853,24 +842,18 @@ fn execute_graph_inner(
         ) {
             Ok(ctx) => ctx,
             Err((total_iterations, summary)) => {
-                emit(EngineEvent::RunFinished {
+                return finish_run(
+                    &emit,
                     run_id,
-                    outcome: RunOutcomeKind::Failed,
+                    RunOutcomeKind::Failed,
                     total_iterations,
                     summary,
-                });
-                return RunOutcomeKind::Failed;
+                );
             }
         };
 
         // A resumed run keeps counting the time it had already used, so a restart does not reset `maxRunSeconds`.
-        let run_started = {
-            let now = tokio::time::Instant::now();
-            checkpoint
-                .as_ref()
-                .and_then(|cp| now.checked_sub(std::time::Duration::from_millis(cp.elapsed_ms)))
-                .unwrap_or(now)
-        };
+        let run_started = resumed_run_start(checkpoint.as_ref());
         let run_deadline = (ctx.max_run_secs > 0)
             .then(|| run_started.checked_add(std::time::Duration::from_secs(ctx.max_run_secs)))
             .flatten();
@@ -878,71 +861,50 @@ fn execute_graph_inner(
         let mut safety_steps: u32 = checkpoint.as_ref().map_or(0, |cp| cp.steps);
 
         // Only top-level runs are checkpointed: a sub-harness or a worker re-runs with its parent.
-        let checkpoint_hash: Option<String> = if depth == 0 && crate::runstore::enabled() {
-            match (graph_fingerprint(&graph), serde_json::to_string(&graph)) {
-                (Ok(hash), Ok(json)) => {
-                    let hash = hex::encode(hash);
-                    crate::runstore::record_graph(&run_id, &hash, json);
-                    write_checkpoint(
-                        &run_id,
-                        &hash,
-                        &ctx,
-                        Some(&start.id),
-                        safety_steps,
-                        run_started,
-                    );
-                    Some(hash)
-                }
-                _ => None,
-            }
-        } else {
-            None
-        };
+        let checkpoint_hash = (depth == 0)
+            .then(|| {
+                open_run_checkpoint(&graph, &run_id, &ctx, &start.id, safety_steps, run_started)
+            })
+            .flatten();
 
         while let Some(node_id) = current_id {
             if cancel.load(Ordering::SeqCst) {
-                emit(EngineEvent::RunFinished {
+                return finish_run(
+                    &emit,
                     run_id,
-                    outcome: RunOutcomeKind::Cancelled,
-                    total_iterations: ctx.iteration,
-                    summary: "Run stopped by the user.".to_string(),
-                });
-                return RunOutcomeKind::Cancelled;
+                    RunOutcomeKind::Cancelled,
+                    ctx.iteration,
+                    "Run stopped by the user.".to_string(),
+                );
             }
 
             if ctx.max_run_secs > 0 && run_started.elapsed().as_secs() >= ctx.max_run_secs {
                 let mins = ctx.max_run_secs / 60;
                 let msg = format!("Run budget timeout reached ({mins} min).");
-                emit(EngineEvent::RunFinished {
-                    run_id,
-                    outcome: RunOutcomeKind::Exhausted,
-                    total_iterations: ctx.iteration,
-                    summary: msg,
-                });
-                return RunOutcomeKind::Exhausted;
+                return finish_run(&emit, run_id, RunOutcomeKind::Exhausted, ctx.iteration, msg);
             }
 
             safety_steps += 1;
             if safety_steps > MAX_SAFETY_STEPS {
-                emit(EngineEvent::RunFinished {
-                run_id,
-                outcome: RunOutcomeKind::Failed,
-                total_iterations: ctx.iteration,
-                summary: format!(
-                    "Safety limit reached ({MAX_SAFETY_STEPS} steps). Use a Loop Guard node to control cycles."
-                ),
-            });
-                return RunOutcomeKind::Failed;
+                return finish_run(
+                    &emit,
+                    run_id,
+                    RunOutcomeKind::Failed,
+                    ctx.iteration,
+                    format!(
+                        "Safety limit reached ({MAX_SAFETY_STEPS} steps). Use a Loop Guard node to control cycles."
+                    ),
+                );
             }
 
             let Some(node) = node_map.get(&node_id).copied() else {
-                emit(EngineEvent::RunFinished {
+                return finish_run(
+                    &emit,
                     run_id,
-                    outcome: RunOutcomeKind::Failed,
-                    total_iterations: ctx.iteration,
-                    summary: format!("Node not found: {node_id}"),
-                });
-                return RunOutcomeKind::Failed;
+                    RunOutcomeKind::Failed,
+                    ctx.iteration,
+                    format!("Node not found: {node_id}"),
+                );
             };
 
             emit(EngineEvent::NodeStatus {
@@ -960,22 +922,7 @@ fn execute_graph_inner(
                 &run_id, node, &graph, &node_map, &backend, &llama, &gate_slot, depth, &mut ctx,
                 &cancel, &emit,
             );
-            let step_result = if let Some(run_deadline) = run_deadline {
-                match tokio::time::timeout_at(run_deadline, step).await {
-                    Ok(result) => result,
-                    Err(_) => {
-                        if let Ok(mut gate) = gate_slot.lock() {
-                            gate.take();
-                        }
-                        NodeStepOutcome::Finish(
-                            RunOutcomeKind::Exhausted,
-                            "Run budget timeout reached.".into(),
-                        )
-                    }
-                }
-            } else {
-                step.await
-            };
+            let step_result = within_run_deadline(step, run_deadline, &gate_slot).await;
             let elapsed_label = format_duration_ms(node_started.elapsed().as_millis());
 
             // A node that fails but has an `error` edge hands the failure to that branch, so one
@@ -1030,24 +977,18 @@ fn execute_graph_inner(
                         }
                     }
                     report.finished(&ctx, &outcome, &summary);
-                    emit(EngineEvent::RunFinished {
-                        run_id,
-                        outcome: outcome.clone(),
-                        total_iterations: ctx.iteration,
-                        summary,
-                    });
-                    return outcome;
+                    return finish_run(&emit, run_id, outcome, ctx.iteration, summary);
                 }
             }
         }
 
-        emit(EngineEvent::RunFinished {
+        finish_run(
+            &emit,
             run_id,
-            outcome: RunOutcomeKind::Completed,
-            total_iterations: ctx.iteration,
-            summary: format!("Flow finished in {} iteration(s).", ctx.iteration),
-        });
-        RunOutcomeKind::Completed
+            RunOutcomeKind::Completed,
+            ctx.iteration,
+            format!("Flow finished in {} iteration(s).", ctx.iteration),
+        )
     };
     scope_run(
         run_inner,
@@ -1057,6 +998,86 @@ fn execute_graph_inner(
         usage_run_id,
         depth,
     )
+}
+
+/// Announces the end of the run and passes the outcome through.
+fn finish_run(
+    emit: &EventEmitter,
+    run_id: String,
+    outcome: RunOutcomeKind,
+    total_iterations: u32,
+    summary: String,
+) -> RunOutcomeKind {
+    emit(EngineEvent::RunFinished {
+        run_id,
+        outcome: outcome.clone(),
+        total_iterations,
+        summary,
+    });
+    outcome
+}
+
+/// When the run started, moved back by the time a resumed run had already used so a restart
+/// does not reset `maxRunSeconds`.
+fn resumed_run_start(checkpoint: Option<&RunCheckpoint>) -> tokio::time::Instant {
+    let now = tokio::time::Instant::now();
+    checkpoint
+        .and_then(|cp| now.checked_sub(std::time::Duration::from_millis(cp.elapsed_ms)))
+        .unwrap_or(now)
+}
+
+/// Records the graph and a first checkpoint so the run can be resumed. Only top-level runs are
+/// checkpointed: a sub-harness or a worker re-runs with its parent.
+fn open_run_checkpoint(
+    graph: &WorkflowGraph,
+    run_id: &str,
+    ctx: &ExecutionContext,
+    start_id: &str,
+    safety_steps: u32,
+    run_started: tokio::time::Instant,
+) -> Option<String> {
+    if !crate::runstore::enabled() {
+        return None;
+    }
+    match (graph_fingerprint(graph), serde_json::to_string(graph)) {
+        (Ok(hash), Ok(json)) => {
+            let hash = hex::encode(hash);
+            crate::runstore::record_graph(run_id, &hash, json);
+            write_checkpoint(
+                run_id,
+                &hash,
+                ctx,
+                Some(start_id),
+                safety_steps,
+                run_started,
+            );
+            Some(hash)
+        }
+        _ => None,
+    }
+}
+
+/// Runs a node step, ending it as exhausted if the run's deadline passes first.
+async fn within_run_deadline(
+    step: impl std::future::Future<Output = NodeStepOutcome>,
+    run_deadline: Option<tokio::time::Instant>,
+    gate_slot: &GateSlot,
+) -> NodeStepOutcome {
+    let Some(run_deadline) = run_deadline else {
+        return step.await;
+    };
+    match tokio::time::timeout_at(run_deadline, step).await {
+        Ok(result) => result,
+        Err(_) => {
+            if let Ok(mut gate) = gate_slot.lock() {
+                gate.take();
+            }
+            NodeStepOutcome::Finish(
+                RunOutcomeKind::Exhausted,
+                "Run budget timeout reached.".into(),
+            )
+        }
+    }
 }
 
 enum NodeStepOutcome {
