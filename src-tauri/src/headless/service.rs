@@ -205,17 +205,12 @@ pub(super) async fn service_health_reply(
     out
 }
 
-/// Runs one or more self-contained Loors harnesses as independent background services
-/// driven by their own embedded `trigger` nodes (cron, interval, webhook, telegram, email).
-pub async fn run_workflow_services(opts: HeadlessServiceOptions) -> i32 {
-    let targets = match collect_service_targets(&opts.targets, opts.scan_dir.as_deref()) {
-        Ok(t) => t,
-        Err(err) => {
-            eprintln!("error: {err}");
-            return 1;
-        }
-    };
-
+/// Loads, overrides and validates every workflow, gives each a unique service id and checks
+/// that no two of them (or the health endpoint) want the same port.
+fn prepare_services(
+    opts: &HeadlessServiceOptions,
+    targets: &[HeadlessServiceTarget],
+) -> Result<Vec<(String, WorkflowGraph)>, String> {
     let mut used_ids = HashSet::new();
     let mut bound_endpoints: Vec<((String, u16), String)> = Vec::new();
     if let Some(hp) = opts.health_port {
@@ -226,14 +221,8 @@ pub async fn run_workflow_services(opts: HeadlessServiceOptions) -> i32 {
     }
 
     let mut prepared = Vec::with_capacity(targets.len());
-    for target in &targets {
-        let mut graph = match load_workflow_graph(&target.workflow_ref) {
-            Ok(g) => g,
-            Err(err) => {
-                eprintln!("error: {err}");
-                return 1;
-            }
-        };
+    for target in targets {
+        let mut graph = load_workflow_graph(&target.workflow_ref)?;
         apply_workflow_overrides(
             &mut graph,
             opts.workspace.as_deref(),
@@ -242,20 +231,10 @@ pub async fn run_workflow_services(opts: HeadlessServiceOptions) -> i32 {
             opts.timeout_secs,
             opts.max_llm_calls,
         );
-        if let Err(err) = validate_workflow_graph(&graph) {
-            eprintln!("error: workflow '{}' invalid: {err}", target.workflow_ref);
-            return 1;
-        }
-        let parsed = match parse_trigger_config(&graph) {
-            Ok(p) => p,
-            Err(err) => {
-                eprintln!(
-                    "error: workflow '{}' trigger invalid: {err}",
-                    target.workflow_ref
-                );
-                return 1;
-            }
-        };
+        validate_workflow_graph(&graph)
+            .map_err(|err| format!("workflow '{}' invalid: {err}", target.workflow_ref))?;
+        let parsed = parse_trigger_config(&graph)
+            .map_err(|err| format!("workflow '{}' trigger invalid: {err}", target.workflow_ref))?;
         let service_id = derive_service_id(
             &target.workflow_ref,
             &graph.name,
@@ -267,177 +246,244 @@ pub async fn run_workflow_services(opts: HeadlessServiceOptions) -> i32 {
                 .iter()
                 .find(|(existing, _)| endpoints_conflict(existing, &ep))
             {
-                eprintln!(
-                    "error: port conflict on {}:{} between '{}' and '{}'",
+                return Err(format!(
+                    "port conflict on {}:{} between '{}' and '{}'",
                     ep.0, ep.1, existing_owner, service_id
-                );
-                return 1;
+                ));
             }
             bound_endpoints.push((ep, service_id.clone()));
         }
         prepared.push((service_id, graph));
     }
+    Ok(prepared)
+}
+
+/// Starts the `/health` and `/metrics` listener, when a port was asked for.
+async fn spawn_health_endpoint(
+    opts: &HeadlessServiceOptions,
+    triggers: &TriggerManager,
+    metrics: &Arc<RuntimeMetrics>,
+) -> Result<Option<tokio::task::JoinHandle<()>>, String> {
+    let Some(hp) = opts.health_port else {
+        return Ok(None);
+    };
+    let addr = format!("{}:{hp}", opts.health_host);
+    let listener = TcpListener::bind(&addr)
+        .await
+        .map_err(|err| format!("failed to bind health endpoint on {addr}: {err}"))?;
+    let triggers_h = triggers.clone();
+    let metrics_h = metrics.clone();
+    Ok(Some(tokio::spawn(async move {
+        let sem = Arc::new(tokio::sync::Semaphore::new(32));
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let Ok(permit) = sem.clone().try_acquire_owned() else {
+                continue;
+            };
+            let tr = triggers_h.clone();
+            let mt = metrics_h.clone();
+            tokio::spawn(async move {
+                let _permit = permit;
+                let _ = handle_service_health_connection(stream, tr, mt).await;
+            });
+        }
+    })))
+}
+
+fn count_run_metrics(metrics: &RuntimeMetrics, ev: &EngineEvent) {
+    let counter = match ev {
+        EngineEvent::RunStarted { .. } => &metrics.service_runs_started,
+        EngineEvent::RunFinished { outcome, .. } => match outcome {
+            RunOutcomeKind::Completed => &metrics.service_runs_completed,
+            RunOutcomeKind::Failed => &metrics.service_runs_failed,
+            RunOutcomeKind::Exhausted => &metrics.service_runs_exhausted,
+            RunOutcomeKind::Cancelled => &metrics.service_runs_cancelled,
+        },
+        _ => return,
+    };
+    counter.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Decides a waiting human gate the way the service was told to, unless it has a chat channel
+/// where a person will answer.
+fn apply_human_gate_policy(
+    engine: &EngineManager,
+    policy: HumanGatePolicy,
+    jsonl: bool,
+    tab_id: &str,
+    ev: &EngineEvent,
+) {
+    let EngineEvent::HumanGateWaiting {
+        request_id,
+        node_title,
+        external_channels,
+        ..
+    } = ev
+    else {
+        return;
+    };
+    // A gate with a chat channel is decided there, not by the blanket policy.
+    if !external_channels.is_empty() {
+        if !jsonl {
+            eprintln!(
+                "[{tab_id}] Human gate '{node_title}' waiting for a reply via {}",
+                external_channels.join(", ")
+            );
+        }
+        return;
+    }
+    match policy {
+        HumanGatePolicy::Fail => {
+            if !jsonl {
+                eprintln!(
+                    "[{tab_id}] Human gate '{node_title}' hit (--on-human-gate=fail); stopping run"
+                );
+            }
+            let _ = engine.stop_run_for(Some(tab_id));
+        }
+        HumanGatePolicy::Approve => {
+            let _ = engine.resolve_human_gate_for(
+                Some(tab_id),
+                HumanDecision {
+                    request_id: request_id.clone(),
+                    approved: true,
+                    feedback: None,
+                    channel: Some("policy".to_string()),
+                    decided_by: Some("service policy: approve".to_string()),
+                    data: None,
+                },
+            );
+        }
+        HumanGatePolicy::Reject => {
+            let _ = engine.resolve_human_gate_for(
+                Some(tab_id),
+                HumanDecision {
+                    request_id: request_id.clone(),
+                    approved: false,
+                    feedback: Some("Rejected automatically by service policy".to_string()),
+                    channel: Some("policy".to_string()),
+                    decided_by: Some("service policy: reject".to_string()),
+                    data: None,
+                },
+            );
+        }
+    }
+}
+
+/// Prints an event as a JSON line, or as the short human-readable form.
+fn print_service_event(jsonl: bool, tab_id: &str, ev: &EngineEvent) {
+    if jsonl {
+        if let Ok(line) = serde_json::to_string(&json!({ "tabId": tab_id, "event": ev })) {
+            println!("{line}");
+        }
+        return;
+    }
+    match ev {
+        EngineEvent::RunStarted {
+            run_id,
+            workflow_name,
+        } => {
+            eprintln!("[{tab_id}] Run {run_id} started ({workflow_name})");
+        }
+        EngineEvent::RunFinished {
+            run_id,
+            outcome,
+            summary,
+            ..
+        } => {
+            eprintln!("[{tab_id}] Run {run_id} finished ({outcome:?}): {summary}");
+        }
+        EngineEvent::NodeLog {
+            node_title,
+            stream: LogStreamKind::Stderr | LogStreamKind::System,
+            text,
+            ..
+        } => {
+            eprintln!("[{tab_id}][{node_title}] {text}");
+        }
+        _ => {}
+    }
+}
+
+fn service_event_sink(
+    engine: &EngineManager,
+    metrics: &Arc<RuntimeMetrics>,
+    on_human_gate: HumanGatePolicy,
+    jsonl: bool,
+) -> TriggerEventSink {
+    let engine = engine.clone();
+    let metrics = metrics.clone();
+    Arc::new(move |tab_id, ev| {
+        count_run_metrics(&metrics, &ev);
+        apply_human_gate_policy(&engine, on_human_gate, jsonl, &tab_id, &ev);
+        print_service_event(jsonl, &tab_id, &ev);
+    })
+}
+
+/// Tells the person (or the JSON consumer) which services are up.
+fn announce_services(
+    opts: &HeadlessServiceOptions,
+    started: &[crate::triggers::TriggerServiceStatus],
+) {
+    if opts.jsonl {
+        println!(
+            "{}",
+            json!({
+                "type": "services_ready",
+                "version": env!("CARGO_PKG_VERSION"),
+                "healthEndpoint": opts.health_port.map(|p| format!("http://{}:{p}/health", opts.health_host)),
+                "services": started,
+            })
+        );
+        return;
+    }
+    eprintln!(
+        "Loors Service Runner v{} — {} harness service(s) active",
+        env!("CARGO_PKG_VERSION"),
+        started.len()
+    );
+    for svc in started {
+        eprintln!(
+            "  [{}] {} — {} (policy={:?})",
+            svc.id, svc.workflow_name, svc.detail, svc.concurrency
+        );
+    }
+    if let Some(hp) = opts.health_port {
+        eprintln!("  Health    : http://{}:{hp}/health", opts.health_host);
+        eprintln!("  Metrics   : http://{}:{hp}/metrics", opts.health_host);
+    }
+    eprintln!("  Press Ctrl+C or send SIGTERM to stop cleanly.");
+}
+
+/// Runs one or more self-contained Loors harnesses as independent background services
+/// driven by their own embedded `trigger` nodes (cron, interval, webhook, telegram, email).
+pub async fn run_workflow_services(opts: HeadlessServiceOptions) -> i32 {
+    let prepared = match collect_service_targets(&opts.targets, opts.scan_dir.as_deref())
+        .and_then(|targets| prepare_services(&opts, &targets))
+    {
+        Ok(prepared) => prepared,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return 1;
+        }
+    };
 
     let engine = EngineManager::default();
     let triggers = TriggerManager::default();
     let metrics = Arc::new(RuntimeMetrics::default());
 
-    let health_task = if let Some(hp) = opts.health_port {
-        let addr = format!("{}:{hp}", opts.health_host);
-        let listener = match TcpListener::bind(&addr).await {
-            Ok(l) => l,
-            Err(err) => {
-                eprintln!("error: failed to bind health endpoint on {addr}: {err}");
-                return 1;
-            }
-        };
-        let triggers_h = triggers.clone();
-        let metrics_h = metrics.clone();
-        Some(tokio::spawn(async move {
-            let sem = Arc::new(tokio::sync::Semaphore::new(32));
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let Ok(permit) = sem.clone().try_acquire_owned() else {
-                    continue;
-                };
-                let tr = triggers_h.clone();
-                let mt = metrics_h.clone();
-                tokio::spawn(async move {
-                    let _permit = permit;
-                    let _ = handle_service_health_connection(stream, tr, mt).await;
-                });
-            }
-        }))
-    } else {
-        None
+    let health_task = match spawn_health_endpoint(&opts, &triggers, &metrics).await {
+        Ok(task) => task,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return 1;
+        }
     };
 
-    let engine_ev = engine.clone();
-    let metrics_ev = metrics.clone();
-    let on_human_gate = opts.on_human_gate;
     let jsonl = opts.jsonl;
-    let sink: TriggerEventSink = Arc::new(move |tab_id, ev| {
-        match &ev {
-            EngineEvent::RunStarted { .. } => {
-                metrics_ev
-                    .service_runs_started
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            EngineEvent::RunFinished { outcome, .. } => match outcome {
-                RunOutcomeKind::Completed => {
-                    metrics_ev
-                        .service_runs_completed
-                        .fetch_add(1, Ordering::Relaxed);
-                }
-                RunOutcomeKind::Failed => {
-                    metrics_ev
-                        .service_runs_failed
-                        .fetch_add(1, Ordering::Relaxed);
-                }
-                RunOutcomeKind::Exhausted => {
-                    metrics_ev
-                        .service_runs_exhausted
-                        .fetch_add(1, Ordering::Relaxed);
-                }
-                RunOutcomeKind::Cancelled => {
-                    metrics_ev
-                        .service_runs_cancelled
-                        .fetch_add(1, Ordering::Relaxed);
-                }
-            },
-            _ => {}
-        }
-        if let EngineEvent::HumanGateWaiting {
-            ref request_id,
-            ref node_title,
-            ref external_channels,
-            ..
-        } = ev
-        {
-            // A gate with a chat channel is decided there, not by the blanket policy.
-            if !external_channels.is_empty() {
-                if !jsonl {
-                    eprintln!(
-                        "[{tab_id}] Human gate '{node_title}' waiting for a reply via {}",
-                        external_channels.join(", ")
-                    );
-                }
-            } else {
-                match on_human_gate {
-                    HumanGatePolicy::Fail => {
-                        if !jsonl {
-                            eprintln!(
-                            "[{tab_id}] Human gate '{node_title}' hit (--on-human-gate=fail); stopping run"
-                        );
-                        }
-                        let _ = engine_ev.stop_run_for(Some(&tab_id));
-                    }
-                    HumanGatePolicy::Approve => {
-                        let _ = engine_ev.resolve_human_gate_for(
-                            Some(&tab_id),
-                            HumanDecision {
-                                request_id: request_id.clone(),
-                                approved: true,
-                                feedback: None,
-                                channel: Some("policy".to_string()),
-                                decided_by: Some("service policy: approve".to_string()),
-                                data: None,
-                            },
-                        );
-                    }
-                    HumanGatePolicy::Reject => {
-                        let _ = engine_ev.resolve_human_gate_for(
-                            Some(&tab_id),
-                            HumanDecision {
-                                request_id: request_id.clone(),
-                                approved: false,
-                                feedback: Some(
-                                    "Rejected automatically by service policy".to_string(),
-                                ),
-                                channel: Some("policy".to_string()),
-                                decided_by: Some("service policy: reject".to_string()),
-                                data: None,
-                            },
-                        );
-                    }
-                }
-            }
-        }
-        if jsonl {
-            if let Ok(line) = serde_json::to_string(&json!({ "tabId": tab_id, "event": ev })) {
-                println!("{line}");
-            }
-        } else {
-            match &ev {
-                EngineEvent::RunStarted {
-                    run_id,
-                    workflow_name,
-                } => {
-                    eprintln!("[{tab_id}] Run {run_id} started ({workflow_name})");
-                }
-                EngineEvent::RunFinished {
-                    run_id,
-                    outcome,
-                    summary,
-                    ..
-                } => {
-                    eprintln!("[{tab_id}] Run {run_id} finished ({outcome:?}): {summary}");
-                }
-                EngineEvent::NodeLog {
-                    node_title,
-                    stream: LogStreamKind::Stderr | LogStreamKind::System,
-                    text,
-                    ..
-                } => {
-                    eprintln!("[{tab_id}][{node_title}] {text}");
-                }
-                _ => {}
-            }
-        }
-    });
-
+    let sink = service_event_sink(&engine, &metrics, opts.on_human_gate, jsonl);
     let overrides = ServiceOverrides {
         concurrency: opts.concurrency,
         max_concurrent: opts.max_concurrent,
@@ -475,35 +521,7 @@ pub async fn run_workflow_services(opts: HeadlessServiceOptions) -> i32 {
         let sink = sink.clone();
         Arc::new(move |tab: &str, ev| sink(tab.to_string(), ev))
     });
-
-    if jsonl {
-        println!(
-            "{}",
-            json!({
-                "type": "services_ready",
-                "version": env!("CARGO_PKG_VERSION"),
-                "healthEndpoint": opts.health_port.map(|p| format!("http://{}:{p}/health", opts.health_host)),
-                "services": started,
-            })
-        );
-    } else {
-        eprintln!(
-            "Loors Service Runner v{} — {} harness service(s) active",
-            env!("CARGO_PKG_VERSION"),
-            started.len()
-        );
-        for svc in &started {
-            eprintln!(
-                "  [{}] {} — {} (policy={:?})",
-                svc.id, svc.workflow_name, svc.detail, svc.concurrency
-            );
-        }
-        if let Some(hp) = opts.health_port {
-            eprintln!("  Health    : http://{}:{hp}/health", opts.health_host);
-            eprintln!("  Metrics   : http://{}:{hp}/metrics", opts.health_host);
-        }
-        eprintln!("  Press Ctrl+C or send SIGTERM to stop cleanly.");
-    }
+    announce_services(&opts, &started);
 
     shutdown_signal().await;
 
