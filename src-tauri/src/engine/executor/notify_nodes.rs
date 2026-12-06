@@ -6,295 +6,275 @@ pub(super) async fn run_notify_node(
     ctx: &mut ExecutionContext,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    match node.data.kind.as_str() {
-        "notify" => {
-            let channel = config_str(node, "channel", "telegram");
-            let bot_token = expand_env_vars(&config_str(node, "botToken", ""));
-            let chat_id = expand_env_vars(&config_str(node, "chatId", ""));
-            let webhook_url = expand_env_vars(&config_str(node, "webhookUrl", ""));
-            let msg_tpl = config_str(node, "messageTemplate", "{{agent_output}}");
-            let rendered_msg = ctx.render_template(&msg_tpl);
-            let message = if rendered_msg.trim().is_empty() {
-                "Loors harness run finished.".to_string()
-            } else {
-                rendered_msg
-            };
-            let iter = ctx.iteration;
-
-            let client = match reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .user_agent("loors-studio/0.1")
-                .timeout(Duration::from_secs(20))
-                .build()
-            {
-                Ok(c) => c,
-                Err(e) => {
-                    log(
-                        iter,
-                        LogStreamKind::Stderr,
-                        format!("Error cliente HTTP: {e}"),
-                    );
-                    return NodeStepOutcome::Continue("exec".to_string());
-                }
-            };
-
-            match channel.as_str() {
-                "telegram" => {
-                    if bot_token.trim().is_empty() || chat_id.trim().is_empty() {
-                        log(
-                            iter,
-                            LogStreamKind::Stderr,
-                            "Notify Telegram skipped: botToken or chatId is missing.".to_string(),
-                        );
-                        return NodeStepOutcome::Continue("exec".to_string());
-                    }
-                    let url = format!(
-                        "https://api.telegram.org/bot{}/sendMessage",
-                        bot_token.trim()
-                    );
-                    // Split into <= 3900 char chunks to respect Telegram's 4096 char limit
-                    let chars: Vec<char> = message.chars().collect();
-                    let mut sent_ok = true;
-                    for chunk in chars.chunks(3900) {
-                        let part: String = chunk.iter().collect();
-                        let res = client
-                            .post(&url)
-                            .json(&serde_json::json!({
-                                "chat_id": chat_id.trim(),
-                                "text": part,
-                                "disable_web_page_preview": false
-                            }))
-                            .send()
-                            .await;
-                        match res {
-                            Ok(r) if r.status().is_success() => {}
-                            Ok(r) => {
-                                let status = r.status();
-                                let body = r.text().await.unwrap_or_default();
-                                log(
-                                    iter,
-                                    LogStreamKind::Stderr,
-                                    format!(
-                                        "Telegram returned HTTP {status}: {}",
-                                        truncate(&body, 220)
-                                    ),
-                                );
-                                sent_ok = false;
-                            }
-                            Err(e) => {
-                                log(
-                                    iter,
-                                    LogStreamKind::Stderr,
-                                    format!("Could not send to Telegram: {e}"),
-                                );
-                                sent_ok = false;
-                            }
-                        }
-                    }
-                    if sent_ok {
-                        log(
-                            iter,
-                            LogStreamKind::System,
-                            format!("Mensaje enviado a Telegram (chat_id={}).", chat_id.trim()),
-                        );
-                    }
-                }
-                "slack" => {
-                    // Bot token + channel posts into a channel or thread; a webhook URL is the simple fallback.
-                    let thread_ts = config_str(node, "threadTs", "");
-                    if !bot_token.trim().is_empty() && !chat_id.trim().is_empty() {
-                        let mut body = serde_json::json!({ "channel": chat_id.trim(), "text": truncate(&message, 39_000) });
-                        if !thread_ts.trim().is_empty() {
-                            body["thread_ts"] = serde_json::json!(thread_ts.trim());
-                        }
-                        let url = format!("{}/chat.postMessage", crate::triggers::slack_api_base());
-                        match client
-                            .post(&url)
-                            .bearer_auth(bot_token.trim())
-                            .json(&body)
-                            .send()
-                            .await
-                        {
-                            Ok(r) => match r.json::<serde_json::Value>().await {
-                                Ok(v) if v.get("ok").and_then(|o| o.as_bool()) == Some(true) => {
-                                    log(
-                                        iter,
-                                        LogStreamKind::System,
-                                        format!("Mensaje enviado a Slack ({}).", chat_id.trim()),
-                                    );
-                                }
-                                Ok(v) => {
-                                    let reason = v
-                                        .get("error")
-                                        .and_then(|e| e.as_str())
-                                        .unwrap_or("error desconocido");
-                                    log(
-                                        iter,
-                                        LogStreamKind::Stderr,
-                                        format!("Slack rejected the message: {reason}"),
-                                    );
-                                }
-                                Err(e) => log(
-                                    iter,
-                                    LogStreamKind::Stderr,
-                                    format!("Invalid Slack response: {e}"),
-                                ),
-                            },
-                            Err(e) => log(
-                                iter,
-                                LogStreamKind::Stderr,
-                                format!("Could not send to Slack: {e}"),
-                            ),
-                        }
-                    } else if webhook_url.trim().is_empty() {
-                        log(
-                            iter,
-                            LogStreamKind::Stderr,
-                            "Notify Slack skipped: botToken + chatId or webhookUrl is missing."
-                                .to_string(),
-                        );
-                    } else if let Err(err) =
-                        validate_outbound_http_url(webhook_url.trim(), env_http_allow_private())
-                            .await
-                    {
-                        log(
-                            iter,
-                            LogStreamKind::Stderr,
-                            format!("Notify Slack blocked by the SSRF policy: {err}"),
-                        );
-                    } else {
-                        match client
-                            .post(webhook_url.trim())
-                            .json(&serde_json::json!({ "text": truncate(&message, 39_000) }))
-                            .send()
-                            .await
-                        {
-                            Ok(r) if r.status().is_success() => {
-                                log(
-                                    iter,
-                                    LogStreamKind::System,
-                                    "Notification sent to the Slack Webhook.".to_string(),
-                                );
-                            }
-                            Ok(r) => log(
-                                iter,
-                                LogStreamKind::Stderr,
-                                format!("Slack Webhook returned HTTP {}.", r.status()),
-                            ),
-                            Err(e) => log(
-                                iter,
-                                LogStreamKind::Stderr,
-                                format!("Could not send to Slack: {e}"),
-                            ),
-                        }
-                    }
-                }
-                "discord" => {
-                    if webhook_url.trim().is_empty() {
-                        log(
-                            iter,
-                            LogStreamKind::Stderr,
-                            "Notify Discord skipped: webhookUrl is missing.".to_string(),
-                        );
-                    } else if let Err(err) =
-                        validate_outbound_http_url(webhook_url.trim(), env_http_allow_private())
-                            .await
-                    {
-                        log(
-                            iter,
-                            LogStreamKind::Stderr,
-                            format!("Notify Discord blocked by SSRF policy: {err}"),
-                        );
-                    } else {
-                        let content = truncate(&message, 1950);
-                        match client
-                            .post(webhook_url.trim())
-                            .json(&serde_json::json!({ "content": content }))
-                            .send()
-                            .await
-                        {
-                            Ok(r) if r.status().is_success() => {
-                                log(
-                                    iter,
-                                    LogStreamKind::System,
-                                    "Notification sent to Discord Webhook.".to_string(),
-                                );
-                            }
-                            Ok(r) => {
-                                log(
-                                    iter,
-                                    LogStreamKind::Stderr,
-                                    format!("Discord Webhook returned HTTP {}.", r.status()),
-                                );
-                            }
-                            Err(e) => {
-                                log(
-                                    iter,
-                                    LogStreamKind::Stderr,
-                                    format!("Could not send to Discord: {e}"),
-                                );
-                            }
-                        }
-                    }
-                }
-                _ => {
-                    if webhook_url.trim().is_empty() {
-                        log(
-                            iter,
-                            LogStreamKind::Stderr,
-                            "Notify Webhook skipped: webhookUrl is missing.".to_string(),
-                        );
-                    } else if let Err(err) =
-                        validate_outbound_http_url(webhook_url.trim(), env_http_allow_private())
-                            .await
-                    {
-                        log(
-                            iter,
-                            LogStreamKind::Stderr,
-                            format!("Notify Webhook blocked by SSRF policy: {err}"),
-                        );
-                    } else {
-                        match client
-                            .post(webhook_url.trim())
-                            .json(&serde_json::json!({
-                                "workflow": graph.name,
-                                "iteration": iter,
-                                "message": message
-                            }))
-                            .send()
-                            .await
-                        {
-                            Ok(r) if r.status().is_success() => {
-                                log(
-                                    iter,
-                                    LogStreamKind::System,
-                                    "Notification sent to Webhook.".to_string(),
-                                );
-                            }
-                            Ok(r) => {
-                                log(
-                                    iter,
-                                    LogStreamKind::Stderr,
-                                    format!("Webhook returned HTTP {}.", r.status()),
-                                );
-                            }
-                            Err(e) => {
-                                log(
-                                    iter,
-                                    LogStreamKind::Stderr,
-                                    format!("Could not send to the webhook: {e}"),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-            NodeStepOutcome::Continue("exec".to_string())
-        }
-        _ => NodeStepOutcome::Finish(
+    if node.data.kind != "notify" {
+        return NodeStepOutcome::Finish(
             RunOutcomeKind::Failed,
             "Invalid notify node dispatch".into(),
-        ),
+        );
+    }
+    let channel = config_str(node, "channel", "telegram");
+    let msg_tpl = config_str(node, "messageTemplate", "{{agent_output}}");
+    let rendered_msg = ctx.render_template(&msg_tpl);
+    let message = if rendered_msg.trim().is_empty() {
+        "Loors harness run finished.".to_string()
+    } else {
+        rendered_msg
+    };
+    let iter = ctx.iteration;
+
+    let client = match reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("loors-studio/0.1")
+        .timeout(Duration::from_secs(20))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            log(
+                iter,
+                LogStreamKind::Stderr,
+                format!("HTTP client error: {e}"),
+            );
+            return NodeStepOutcome::Continue("exec".to_string());
+        }
+    };
+    let job = NotifyJob {
+        node,
+        graph,
+        client,
+        message,
+        iter,
+        bot_token: expand_env_vars(&config_str(node, "botToken", "")),
+        chat_id: expand_env_vars(&config_str(node, "chatId", "")),
+        webhook_url: expand_env_vars(&config_str(node, "webhookUrl", "")),
+        log,
+    };
+    match channel.as_str() {
+        "telegram" => job.telegram().await,
+        "slack" => job.slack().await,
+        "discord" => job.discord().await,
+        _ => job.generic_webhook().await,
+    }
+    NodeStepOutcome::Continue("exec".to_string())
+}
+
+/// One notification to deliver, with the credentials of its channel already resolved.
+struct NotifyJob<'a, L: Fn(u32, LogStreamKind, String)> {
+    node: &'a GraphNode,
+    graph: &'a WorkflowGraph,
+    client: reqwest::Client,
+    message: String,
+    iter: u32,
+    bot_token: String,
+    chat_id: String,
+    webhook_url: String,
+    log: &'a L,
+}
+
+impl<L: Fn(u32, LogStreamKind, String)> NotifyJob<'_, L> {
+    fn say(&self, stream: LogStreamKind, text: impl Into<String>) {
+        (self.log)(self.iter, stream, text.into());
+    }
+
+    /// Checks a webhook address before anything is sent; logs and returns `false` when the
+    /// channel is not configured or the address is refused by the SSRF policy.
+    async fn webhook_allowed(&self, skipped: &str, blocked: &str) -> bool {
+        if self.webhook_url.trim().is_empty() {
+            self.say(LogStreamKind::Stderr, skipped);
+            return false;
+        }
+        if let Err(err) =
+            validate_outbound_http_url(self.webhook_url.trim(), env_http_allow_private()).await
+        {
+            self.say(LogStreamKind::Stderr, format!("{blocked}: {err}"));
+            return false;
+        }
+        true
+    }
+
+    /// Posts a JSON body to the webhook and logs how it went.
+    async fn post_webhook(
+        &self,
+        body: serde_json::Value,
+        sent: &str,
+        rejected: &str,
+        failed: &str,
+    ) {
+        match self
+            .client
+            .post(self.webhook_url.trim())
+            .json(&body)
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => self.say(LogStreamKind::System, sent),
+            Ok(r) => self.say(LogStreamKind::Stderr, format!("{rejected} {}.", r.status())),
+            Err(e) => self.say(LogStreamKind::Stderr, format!("{failed}: {e}")),
+        }
+    }
+
+    async fn telegram(&self) {
+        if self.bot_token.trim().is_empty() || self.chat_id.trim().is_empty() {
+            self.say(
+                LogStreamKind::Stderr,
+                "Notify Telegram skipped: botToken or chatId is missing.",
+            );
+            return;
+        }
+        let url = format!(
+            "https://api.telegram.org/bot{}/sendMessage",
+            self.bot_token.trim()
+        );
+        // Split into <= 3900 char chunks to respect Telegram's 4096 char limit
+        let chars: Vec<char> = self.message.chars().collect();
+        let mut sent_ok = true;
+        for chunk in chars.chunks(3900) {
+            let part: String = chunk.iter().collect();
+            let res = self
+                .client
+                .post(&url)
+                .json(&serde_json::json!({
+                    "chat_id": self.chat_id.trim(),
+                    "text": part,
+                    "disable_web_page_preview": false
+                }))
+                .send()
+                .await;
+            match res {
+                Ok(r) if r.status().is_success() => {}
+                Ok(r) => {
+                    let status = r.status();
+                    let body = r.text().await.unwrap_or_default();
+                    self.say(
+                        LogStreamKind::Stderr,
+                        format!("Telegram returned HTTP {status}: {}", truncate(&body, 220)),
+                    );
+                    sent_ok = false;
+                }
+                Err(e) => {
+                    self.say(
+                        LogStreamKind::Stderr,
+                        format!("Could not send to Telegram: {e}"),
+                    );
+                    sent_ok = false;
+                }
+            }
+        }
+        if sent_ok {
+            self.say(
+                LogStreamKind::System,
+                format!(
+                    "Message sent to Telegram (chat_id={}).",
+                    self.chat_id.trim()
+                ),
+            );
+        }
+    }
+
+    async fn slack(&self) {
+        // Bot token + channel posts into a channel or thread; a webhook URL is the simple fallback.
+        if !self.bot_token.trim().is_empty() && !self.chat_id.trim().is_empty() {
+            self.slack_bot_message().await;
+        } else if self
+            .webhook_allowed(
+                "Notify Slack skipped: botToken + chatId or webhookUrl is missing.",
+                "Notify Slack blocked by the SSRF policy",
+            )
+            .await
+        {
+            self.post_webhook(
+                serde_json::json!({ "text": truncate(&self.message, 39_000) }),
+                "Notification sent to the Slack Webhook.",
+                "Slack Webhook returned HTTP",
+                "Could not send to Slack",
+            )
+            .await;
+        }
+    }
+
+    async fn slack_bot_message(&self) {
+        let thread_ts = config_str(self.node, "threadTs", "");
+        let mut body = serde_json::json!({
+            "channel": self.chat_id.trim(),
+            "text": truncate(&self.message, 39_000)
+        });
+        if !thread_ts.trim().is_empty() {
+            body["thread_ts"] = serde_json::json!(thread_ts.trim());
+        }
+        let url = format!("{}/chat.postMessage", crate::triggers::slack_api_base());
+        match self
+            .client
+            .post(&url)
+            .bearer_auth(self.bot_token.trim())
+            .json(&body)
+            .send()
+            .await
+        {
+            Ok(r) => match r.json::<serde_json::Value>().await {
+                Ok(v) if v.get("ok").and_then(|o| o.as_bool()) == Some(true) => self.say(
+                    LogStreamKind::System,
+                    format!("Message sent to Slack ({}).", self.chat_id.trim()),
+                ),
+                Ok(v) => {
+                    let reason = v
+                        .get("error")
+                        .and_then(|e| e.as_str())
+                        .unwrap_or("unknown error");
+                    self.say(
+                        LogStreamKind::Stderr,
+                        format!("Slack rejected the message: {reason}"),
+                    );
+                }
+                Err(e) => self.say(
+                    LogStreamKind::Stderr,
+                    format!("Invalid Slack response: {e}"),
+                ),
+            },
+            Err(e) => self.say(
+                LogStreamKind::Stderr,
+                format!("Could not send to Slack: {e}"),
+            ),
+        }
+    }
+
+    async fn discord(&self) {
+        if self
+            .webhook_allowed(
+                "Notify Discord skipped: webhookUrl is missing.",
+                "Notify Discord blocked by SSRF policy",
+            )
+            .await
+        {
+            self.post_webhook(
+                serde_json::json!({ "content": truncate(&self.message, 1950) }),
+                "Notification sent to Discord Webhook.",
+                "Discord Webhook returned HTTP",
+                "Could not send to Discord",
+            )
+            .await;
+        }
+    }
+
+    async fn generic_webhook(&self) {
+        if self
+            .webhook_allowed(
+                "Notify Webhook skipped: webhookUrl is missing.",
+                "Notify Webhook blocked by SSRF policy",
+            )
+            .await
+        {
+            self.post_webhook(
+                serde_json::json!({
+                    "workflow": self.graph.name,
+                    "iteration": self.iter,
+                    "message": self.message
+                }),
+                "Notification sent to Webhook.",
+                "Webhook returned HTTP",
+                "Could not send to the webhook",
+            )
+            .await;
+        }
     }
 }
 
