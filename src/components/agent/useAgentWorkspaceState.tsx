@@ -37,6 +37,8 @@ import {
   loadStoredProjects,
   saveStoredProjects,
 } from "./agentHelpers";
+import { useAgentEventStream, type PermissionRequest } from "./useAgentEventStream";
+import { useModelShortlist, usePanelWidths } from "./useAgentWorkspaceLayout";
 
 export function useAgentWorkspaceState() {
   const { locale, t } = useI18n();
@@ -63,22 +65,16 @@ export function useAgentWorkspaceState() {
   const sidebarOpen = useGraphStore((s) => s.leftPanelOpen);
   const rightPanelOpen = useGraphStore((s) => s.appMode === "agent" && s.rightPanelOpen);
   const setRightPanelOpen = useGraphStore((s) => s.setRightPanelOpen);
-  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
-    const saved = Number(localStorage.getItem("loors_agent_left_w"));
-    return Number.isFinite(saved) && saved >= 190 && saved <= 420 ? saved : 252;
-  });
-  const [rightPanelWidth, setRightPanelWidth] = useState<number>(() => {
-    const saved = Number(localStorage.getItem("loors_agent_right_w"));
-    return Number.isFinite(saved) && saved >= 260 && saved <= 680 ? saved : 290;
-  });
-  const [diffPanelWidth, setDiffPanelWidth] = useState<number>(() => {
-    const saved = Number(localStorage.getItem("loors_agent_diff_w"));
-    return Number.isFinite(saved) && saved >= 320 && saved <= 680 ? saved : 420;
-  });
-  const [browserPanelWidth, setBrowserPanelWidth] = useState<number>(() => {
-    const saved = Number(localStorage.getItem("loors_agent_browser_w"));
-    return Number.isFinite(saved) && saved >= 420 && saved <= 980 ? saved : 580;
-  });
+  const {
+    sidebarWidth,
+    setSidebarWidth,
+    rightPanelWidth,
+    setRightPanelWidth,
+    diffPanelWidth,
+    setDiffPanelWidth,
+    browserPanelWidth,
+    setBrowserPanelWidth,
+  } = usePanelWidths();
 
   const [projects, setProjects] = useState<string[]>(() => loadStoredProjects());
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
@@ -166,24 +162,18 @@ export function useAgentWorkspaceState() {
   const isCurrentRunning = runningSessionIds.includes(session.id);
   const [queuedMessages, setMessageQueue] = useState<(QueuedMessageItem & { sessionId: string })[]>([]);
   const messageQueue = queuedMessages.filter((message) => message.sessionId === session.id);
-  const [pinnedModels, setPinnedModels] = useState<string[]>(() => {
-    try {
-      const raw = localStorage.getItem("loors_pinned_models");
-      return raw ? (JSON.parse(raw) as string[]) : [];
-    } catch {
-      return [];
-    }
-  });
-  const [hiddenModels, setHiddenModels] = useState<string[]>(() => {
-    try {
-      const raw = localStorage.getItem("loors_hidden_models");
-      return raw ? (JSON.parse(raw) as string[]) : [];
-    } catch {
-      return [];
-    }
-  });
-  const [showHiddenModels, setShowHiddenModels] = useState(false);
-  const [collapsedModelGroups, setCollapsedModelGroups] = useState<Record<string, boolean>>({});
+  const {
+    pinnedModels,
+    setPinnedModels,
+    hiddenModels,
+    setHiddenModels,
+    showHiddenModels,
+    setShowHiddenModels,
+    collapsedModelGroups,
+    setCollapsedModelGroups,
+    togglePinModel,
+    toggleHideModel,
+  } = useModelShortlist();
   const [error, setError] = useState<string | null>(null);
   const [gpuBusyPrompt, setGpuBusyPrompt] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -237,13 +227,6 @@ export function useAgentWorkspaceState() {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renamingDraft, setRenamingDraft] = useState("");
   const [savedShots, setSavedShots] = useState<Record<string, string>>({});
-  type PermissionRequest = {
-    requestId: string;
-    callId: string;
-    toolName: string;
-    summary: string;
-    preview: string;
-  };
   const [permissions, setPermissions] = useState<Record<string, PermissionRequest>>({});
   const pendingQuestion = questions[session.id];
   const permissionReq = permissions[session.id];
@@ -605,204 +588,32 @@ export function useAgentWorkspaceState() {
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [session.workspace, fileFilter, filesPaneVisible, fileScanRevision]);
 
-  // Listen to live Agent Chat events & Browser CDP frames
-  useEffect(() => {
-    let cancelled = false;
-    let unlistenAgent: (() => void) | undefined;
-    let unlistenBrowser: (() => void) | undefined;
-    let renderTimer: ReturnType<typeof setTimeout> | undefined;
-    const pendingTokens = new Map<string, Map<string, { content: string; thinking: string }>>();
-    discardBufferedTokens.current = (id) => { pendingTokens.delete(id); };
-    const flushTokens = (publish = true) => {
-      if (renderTimer !== undefined) clearTimeout(renderTimer);
-      renderTimer = undefined;
-      for (const [sessionId, chunks] of pendingTokens) {
-        const current = runningTurns.current.get(sessionId);
-        if (!current) continue;
-        const messages = [...current.messages];
-        const indices = new Map(messages.map((m, i) => [m.id, i]));
-        for (const [id, chunk] of chunks) {
-          const idx = indices.get(id);
-          if (idx === undefined) {
-            messages.push({ id, role: "assistant", content: chunk.content, thinking: chunk.thinking, toolCalls: [], timestamp: Math.floor(Date.now() / 1000) });
-          } else {
-            const m = messages[idx];
-            messages[idx] = { ...m, content: m.content + chunk.content, thinking: (m.thinking ?? "") + chunk.thinking };
-          }
-        }
-        const next = { ...current, messages };
-        runningTurns.current.set(sessionId, next);
-        if (publish && !cancelled && sessionId === activeSessionIdRef.current) showSession(next);
-      }
-      pendingTokens.clear();
-    };
-
-    listen<AgentChatEvent>("loors://agent-chat-event", (ev) => {
-      if (cancelled) return;
-      const p = ev.payload;
-      if (!runningTurns.current.has(p.session_id) || p.turn_id !== activeTurnIds.current.get(p.session_id)) return;
-      if (p.type !== "token" && pendingTokens.size) flushTokens();
-      if (p.type === "harness_progress") {
-        setHarnessProgress(prev => ({ ...prev, [p.session_id]: p }));
-        return;
-      }
-      if (p.type === "context_usage") {
-        setContextUsage((prev) => ({ ...prev, [p.session_id]: p }));
-        return;
-      }
-      const visible = p.session_id === activeSessionIdRef.current;
-      if (p.type === "permission_requested") {
-        setPermissionReq({
-          callId: p.call_id,
-          requestId: p.request_id,
-          toolName: p.tool_name,
-          summary: p.summary,
-          preview: p.preview,
-        }, p.session_id);
-        return;
-      }
-      if (p.type === "question_requested") {
-        setPendingQuestion({
-          callId: p.call_id,
-          requestId: p.request_id,
-          question: p.question,
-          options: p.options,
-          allowMultiple: p.allow_multiple,
-        }, p.session_id);
-        if (visible) {
-          setSelectedQuestionOpts([]);
-          setCustomQuestionAnswer("");
-        }
-        return;
-      }
-      if (p.type === "turn_finished") {
-        setTurnOutcomes(prev => ({ ...prev, [p.session_id]: p }));
-        clearHarnessProgress(p.session_id);
-        setPermissionReq(null, p.session_id);
-        setPendingQuestion(null, p.session_id);
-      } else if (p.type === "tool_finished") {
-        setPermissions(prev => {
-          if (prev[p.session_id]?.callId !== p.call.id) return prev;
-          const next = { ...prev };
-          delete next[p.session_id];
-          return next;
-        });
-        setQuestions(prev => {
-          if (prev[p.session_id]?.callId !== p.call.id) return prev;
-          const next = { ...prev };
-          delete next[p.session_id];
-          return next;
-        });
-      }
-
-      const updateTurn = (update: (session: AgentSession) => AgentSession) => {
-        const current = runningTurns.current.get(p.session_id);
-        if (!current) return;
-        const next = update(current);
-        runningTurns.current.set(p.session_id, next);
-        if (visible) showSession(next);
-      };
-
-      if (!visible && p.type !== "token" && p.type !== "tool_started" && p.type !== "tool_finished" && p.type !== "todo_updated" && p.type !== "artifact_updated") return;
-
-      if (p.type === "todo_updated") {
-        todosBySession.current.set(p.session_id, p.items); saveAgentAuxMap("loors_agent_todos_v1", todosBySession.current);
-        if (visible) setTodoItems(p.items);
-      } else if (p.type === "artifact_updated") {
-        const artifact: AgentArtifactPreview = {
-          title: p.title,
-          path: p.path,
-          kind: p.kind,
-          content: p.content,
-        };
-        artifactsBySession.current.set(p.session_id, artifact); saveAgentAuxMap("loors_agent_artifacts_v1", artifactsBySession.current);
-        if (visible) {
-          setActiveArtifact(artifact);
-          setArtifactExpanded(false);
-        }
-      } else if (p.type === "token") {
-        if (!runningTurns.current.has(p.session_id)) return;
-        let chunks = pendingTokens.get(p.session_id);
-        if (!chunks) { chunks = new Map(); pendingTokens.set(p.session_id, chunks); }
-        let chunk = chunks.get(p.message_id);
-        if (!chunk) { chunk = { content: "", thinking: "" }; chunks.set(p.message_id, chunk); }
-        if (p.is_thinking) chunk.thinking += p.token;
-        else chunk.content += p.token;
-        if (renderTimer === undefined) renderTimer = setTimeout(() => flushTokens(), 40);
-      } else if (p.type === "tool_started") {
-        updateTurn((prev) => {
-          const msgs = [...prev.messages];
-          let idx = msgs.findIndex((m) => m.id === p.message_id);
-          if (idx === -1) {
-            msgs.push({ id: p.message_id, role: "assistant", content: "", thinking: "", toolCalls: [], timestamp: Math.floor(Date.now() / 1000) });
-            idx = msgs.length - 1;
-          }
-          const target = { ...msgs[idx] };
-          target.toolCalls = target.toolCalls.some((c) => c.id === p.call.id) ? target.toolCalls : [...target.toolCalls, p.call];
-          msgs[idx] = target;
-          return { ...prev, messages: msgs };
-        });
-      } else if (p.type === "tool_finished") {
-        updateTurn((prev) => {
-          const msgs = [...prev.messages];
-          let idx = msgs.findIndex((m) => m.id === p.message_id);
-          if (idx === -1) {
-            msgs.push({ id: p.message_id, role: "assistant", content: "", thinking: "", toolCalls: [], timestamp: Math.floor(Date.now() / 1000) });
-            idx = msgs.length - 1;
-          }
-          const target = { ...msgs[idx] };
-          const cIdx = target.toolCalls.findIndex((c) => c.id === p.call.id);
-          if (cIdx >= 0) {
-            const nextCalls = [...target.toolCalls];
-            nextCalls[cIdx] = p.call;
-            target.toolCalls = nextCalls;
-          } else {
-            target.toolCalls = [...target.toolCalls, p.call];
-          }
-          msgs[idx] = target;
-          return { ...prev, messages: msgs };
-        });
-        if (!visible) return;
-        if (p.call.screenshotPath) {
-          const shotPath = p.call.screenshotPath;
-          invoke<string>("read_screenshot_base64", { path: shotPath })
-            .then((b64) =>
-              setSavedShots((prev) => ({ ...prev, [shotPath]: b64 }))
-            )
-            .catch(() => {});
-        }
-        if (p.call.diffPreview || p.call.addedLines > 0 || p.call.removedLines > 0) {
-          const workspace = runningTurns.current.get(p.session_id)?.workspace ?? sessionRef.current.workspace;
-          const eventSessionId = p.session_id;
-          if (!cancelled && activeSessionIdRef.current === eventSessionId) void refreshWorkspaceDiff(eventSessionId, workspace);
-        }
-      }
-    })
-      .then((fn) => {
-        if (cancelled) fn();
-        else unlistenAgent = fn;
-      })
-      .catch(() => {});
-
-    listen<BrowserFrameEvent>("loors://browser-frame", (ev) => {
-      if (!cancelled && ev.payload.session_id === activeSessionIdRef.current) {
-        setLiveBrowserFrame(ev.payload);
-      }
-    })
-      .then((fn) => {
-        if (cancelled) fn();
-        else unlistenBrowser = fn;
-      })
-      .catch(() => {});
-
-    return () => {
-      cancelled = true;
-      flushTokens(false);
-      discardBufferedTokens.current = () => {};
-      if (unlistenAgent) unlistenAgent();
-      if (unlistenBrowser) unlistenBrowser();
-    };
-  }, []);
+  useAgentEventStream({
+    runningTurns,
+    discardBufferedTokens,
+    activeTurnIds,
+    activeSessionIdRef,
+    sessionRef,
+    todosBySession,
+    artifactsBySession,
+    showSession,
+    setPermissionReq,
+    setPendingQuestion,
+    clearHarnessProgress,
+    refreshWorkspaceDiff,
+    setHarnessProgress,
+    setContextUsage,
+    setSelectedQuestionOpts,
+    setCustomQuestionAnswer,
+    setTurnOutcomes,
+    setPermissions,
+    setQuestions,
+    setTodoItems,
+    setActiveArtifact,
+    setArtifactExpanded,
+    setSavedShots,
+    setLiveBrowserFrame,
+  });
 
   useEffect(() => {
     const el = feedRef.current;
@@ -854,47 +665,6 @@ export function useAgentWorkspaceState() {
       if (pendingSaves.current.get(id) === write) pendingSaves.current.delete(id);
     }
   }, [locale, refreshSessions]);
-
-  const togglePinModel = useCallback((modelKey: string) => {
-    setPinnedModels((prev) => {
-      const next = prev.includes(modelKey)
-        ? prev.filter((k) => k !== modelKey)
-        : [modelKey, ...prev];
-      try {
-        localStorage.setItem("loors_pinned_models", JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  }, []);
-
-  const toggleHideModel = useCallback((modelKey: string) => {
-    setHiddenModels((prev) => {
-      const hiding = !prev.includes(modelKey);
-      const next = hiding
-        ? [...prev, modelKey]
-        : prev.filter((k) => k !== modelKey);
-      try {
-        localStorage.setItem("loors_hidden_models", JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      if (hiding) {
-        setPinnedModels((pins) => {
-          if (!pins.includes(modelKey)) return pins;
-          const nextPins = pins.filter((k) => k !== modelKey);
-          try {
-            localStorage.setItem("loors_pinned_models", JSON.stringify(nextPins));
-          } catch {
-            // ignore
-          }
-          return nextPins;
-        });
-      }
-      return next;
-    });
-  }, []);
 
   const handleNewSession = (targetWorkspace?: string) => {
     const ws = targetWorkspace ?? (session.workspace || defaultHarnessWorkspace);
