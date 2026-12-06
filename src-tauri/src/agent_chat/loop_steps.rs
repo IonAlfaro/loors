@@ -361,3 +361,137 @@ where
         Ok(StepFlow::Next(resp))
     }
 }
+
+impl<'a, F> TurnLoop<'a, F>
+where
+    F: Fn(AgentChatEvent) + Send + Sync + 'static,
+{
+    /// Tells the UI a model call is starting, with the plan task in progress.
+    pub(super) fn emit_progress(&self, session_id: &str) {
+        (self.emit)(AgentChatEvent::HarnessProgress {
+            session_id: session_id.to_string(),
+            phase: "reasoning".into(),
+            task_title: self.state.execution_plan.lock().ok().and_then(|slot| {
+                slot.as_ref().and_then(|plan| {
+                    plan.tasks
+                        .iter()
+                        .find(|task| task.status == PlanTaskStatus::InProgress)
+                        .map(|task| task.title.clone())
+                })
+            }),
+            inferences: self.state.inference_count.load(Ordering::SeqCst),
+            inference_limit: self.state.budget.total_inferences,
+        });
+    }
+
+    /// Counts how many times in a row the model asked for the same calls.
+    pub(super) fn note_call_signature(&mut self, tool_calls: &[crate::inference::ToolCall]) {
+        let sig: String = tool_calls
+            .iter()
+            .map(|c| format!("{}:{}", c.function.name, c.function.arguments))
+            .collect::<Vec<_>>()
+            .join("|");
+        if sig == self.last_call_sig {
+            self.repeat_count += 1;
+        } else {
+            self.last_call_sig = sig;
+            self.repeat_count = 1;
+        }
+    }
+
+    /// What follows a round of tool calls: stop for a pending review or a plan blocker, show
+    /// the model the screenshots and warn it about repeating itself. `true` ends the turn.
+    pub(super) fn settle_after_tools(&mut self, attach_shots: Vec<String>) -> bool {
+        if self.isolated_review_pending {
+            self.execution.finish(TurnOutcome::Incomplete);
+            self.final_summary = "Isolated changes are waiting for user review. No proposed changes have been applied. Apply or reject them in the review panel before continuing.".into();
+            return true;
+        }
+
+        if let Some(summary) = self.plan_blocker.take() {
+            self.execution.finish(TurnOutcome::Incomplete);
+            self.final_summary = summary;
+            return true;
+        }
+        if !attach_shots.is_empty() {
+            self.llm_messages.push(ChatMessage {
+                role: "user".to_string(),
+                content: Some("[Browser screenshot attached for visual inspection]".to_string()),
+                tool_calls: None,
+                tool_call_id: None,
+                image_paths: attach_shots,
+            });
+        }
+
+        if self.repeat_count >= 3 {
+            self.llm_messages.push(ChatMessage {
+                role: "user".to_string(),
+                content: Some(
+                    "Notice: you repeated the same tool call 3 times in a row. Change approach or conclude your answer now."
+                        .to_string(),
+                ),
+                tool_calls: None,
+                tool_call_id: None,
+                image_paths: Vec::new(),
+            });
+            self.repeat_count = 0;
+        }
+        false
+    }
+
+    /// Records how the turn ended on the session and tells the UI.
+    pub(super) fn conclude(mut self, session: &mut AgentSession) -> Result<(), String> {
+        if self.cancel.load(Ordering::SeqCst) && self.execution.outcome() == TurnOutcome::StepLimit
+        {
+            self.execution.finish(TurnOutcome::Cancelled);
+            self.final_summary = "Stopped by the user.".to_string();
+        }
+        if self.execution.outcome() == TurnOutcome::StepLimit
+            || self.execution.outcome() == TurnOutcome::Incomplete
+        {
+            if let Some(last) = session.messages.last_mut() {
+                last.content
+                    .push_str(&format!("\n\n[Agent: {}]", self.final_summary));
+            }
+        }
+
+        // Persist the terminal outcome with the existing plan checkpoint.
+        if let Some(checkpoint) = session
+            .execution_checkpoint
+            .as_mut()
+            .and_then(Value::as_object_mut)
+        {
+            checkpoint.insert(
+                "telemetry".into(),
+                json!({
+                    "iterations": self.execution.iterations,
+                    "iterationLimit": self.state.budget.iterations,
+                    "inferences": self.state.inference_count.load(Ordering::SeqCst),
+                    "inferenceLimit": self.state.budget.total_inferences,
+                    "recoveries": self.replans,
+                    "recoveryLimit": self.state.budget.recovery_attempts,
+                }),
+            );
+            checkpoint.insert(
+                "outcome".into(),
+                json!({
+                    "status": self.execution.outcome().as_str(),
+                    "summary": &self.final_summary,
+                    "inferences": self.state.inference_count.load(Ordering::SeqCst),
+                    "inferenceLimit": self.state.budget.total_inferences,
+                }),
+            );
+        }
+        session.updated_at = now_epoch_secs();
+        save_session_in(&self.dir, session)?;
+
+        (self.emit)(AgentChatEvent::TurnFinished {
+            session_id: session.id.clone(),
+            status: self.execution.outcome().as_str().to_string(),
+            context_used_chars: self.used_chars,
+            context_max_tokens: self.context_size,
+            summary: self.final_summary,
+        });
+        Ok(())
+    }
+}
