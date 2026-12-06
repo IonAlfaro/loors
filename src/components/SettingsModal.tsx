@@ -24,6 +24,7 @@ import { useI18n, type AppLocale } from "../i18n";
 import { useGraphStore } from "../store/useGraphStore";
 import { useTheme, type ThemePreference } from "../lib/theme";
 import { McpSettingsPanel } from "./McpSettingsPanel";
+import { WebFetchSettings } from "./WebFetchSettings";
 import { ModelsModal } from "./ModelsModal";
 import { RuntimeModal } from "./RuntimeModal";
 import { UpdateModal, type UpdateCheckResult } from "./UpdateModal";
@@ -481,6 +482,8 @@ export function SettingsModal({
                     </div>
                   </div>
                 )}
+
+                <WebFetchSettings onNotice={onNotice} />
 
                 <details className="settings-group settings-shortcuts">
                   <summary className="settings-group-title">{locale === "es" ? "Atajos de teclado" : "Keyboard shortcuts"}</summary>

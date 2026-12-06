@@ -301,7 +301,7 @@ When strict tool isolation is enabled (`LOORS_REQUIRE_ISOLATED_TOOLS=1`), set `L
 
 ## Container Deployment (Docker & Compose)
 
-The repository includes a multi-stage [`Dockerfile`](../Dockerfile) (building pure headless `loors-cli` + frontend `dist/`, running as non-root user `loors` with `bubblewrap`) and [`docker-compose.yml`](../docker-compose.yml):
+The repository includes a multi-stage [`Dockerfile`](../../Dockerfile) (building pure headless `loors-cli` + frontend `dist/`, running as non-root user `loors` with `bubblewrap`) and [`docker-compose.yml`](../../docker-compose.yml):
 
 ```bash
 export LOORS_TOKEN="$(openssl rand -hex 32)"

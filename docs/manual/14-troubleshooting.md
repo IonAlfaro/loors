@@ -22,7 +22,7 @@
 | An error about a private or loopback address on HTTP, MCP or search | SSRF guard | Set `allowPrivateNetwork` on that node/server/collection, or `LOORS_HTTP_ALLOW_PRIVATE=1` |
 | OAuth call refused | The host is not in the connection's `allowedHosts` | Add the exact host or `*.suffix` |
 | Windows: "Credential Manager rejected…" when saving sessions | Credential quota full from old deletion markers | Markers now expire (7 days); wait or lower `LOORS_DELETION_MARKER_DAYS` |
-| Shell nodes fail in a container | Unprivileged user namespaces unavailable | Run the deployment preflight; see the [Headless guide](../headless-enterprise.md#container-deployment-docker--compose) |
+| Shell nodes fail in a container | Unprivileged user namespaces unavailable | Run the deployment preflight; see the [Headless guide](16-headless-deployment.md#container-deployment-docker--compose) |
 | Run ended `exhausted` | A budget, call limit, timeout or Loop Guard was reached | Read the message: it names which one |
 
 ## Where to look
