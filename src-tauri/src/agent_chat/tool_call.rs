@@ -12,6 +12,15 @@ pub(super) struct ToolCallInput<'a> {
     pub(super) tc: &'a crate::inference::ToolCall,
 }
 
+/// Identity of the tool call being executed, shared by its sub-steps.
+pub(super) struct ToolCallRef<'a> {
+    pub(super) assistant_msg_id: &'a String,
+    pub(super) call_id: &'a String,
+    pub(super) tc: &'a crate::inference::ToolCall,
+    pub(super) parsed_args: &'a Value,
+    pub(super) tool_name: &'a str,
+}
+
 impl<'a, F> TurnLoop<'a, F>
 where
     F: Fn(AgentChatEvent) + Send + Sync + 'static,
@@ -142,64 +151,16 @@ where
                     record.status = "denied".into();
                     tool_output = "This turn selected isolated execution. Other tools are unavailable until the next user turn.".into();
                 } else if tool_name == "run_isolated_cmd" {
-                    // This operation is never dispatched through the
-                    // generic tool runner or automatic safety review.
-                    #[cfg(windows)]
-                    {
-                        if !self.owner_state.desktop_isolated_enabled {
-                            record.status = "denied".into();
-                            tool_output = "Isolated execution requires the Windows desktop.".into();
-                        } else {
-                            match run_isolated_agent_command(
-                                self.owner_state,
-                                self.state,
-                                &session.id,
-                                &session.workspace,
-                                &parsed_args,
-                                &self.cancel,
-                                self._spanish,
-                            )
-                            .await
-                            {
-                                Ok((output, pending, exit_code)) => {
-                                    self.isolated_review_pending = pending;
-                                    // Only proposals awaiting review make other tools unsafe;
-                                    // a (*denied), cancelled or no-op run must not block the (*turn).
-                                    self.isolated_command_selected |= pending;
-                                    tool_output = (*record).apply_tool_result(ToolResult::command(
-                                        Some(exit_code),
-                                        output,
-                                    ));
-                                    // Pending proposals are never treated as applied, even on exit 0.
-                                    if pending {
-                                        record.status = "pending_review".into();
-                                    }
-                                }
-                                Err(error) => {
-                                    (*denied) = true;
-                                    if self.cancel.load(Ordering::Acquire) {
-                                        tool_output = (*record)
-                                            .apply_tool_result(ToolResult::cancelled(error));
-                                    } else {
-                                        // The broker deliberately hides failure details; keep the
-                                        // conservative denial/reapproval boundary.
-                                        self.rejected_commands.record_denial(
-                                            tool_name,
-                                            commands,
-                                            &self.command_verification,
-                                        );
-                                        tool_output =
-                                            (*record).apply_tool_result(ToolResult::denied(error));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    #[cfg(not(windows))]
-                    {
-                        (*record).status = "denied".into();
-                        tool_output = "Isolated execution is unavailable on this platform.".into();
-                    }
+                    tool_output = self
+                        .run_isolated_command_tool(
+                            commands,
+                            &mut *denied,
+                            &parsed_args,
+                            &mut *record,
+                            &mut *session,
+                            tool_name,
+                        )
+                        .await;
                 } else if reapproval
                     || ((session.permission_mode == PermissionMode::Ask
                         || session.permission_mode == PermissionMode::AutoReview)
@@ -207,52 +168,9 @@ where
                         && (!session_allowable(&tc.function.name)
                             || !session.allowed_session_tools.contains(&tc.function.name)))
                 {
-                    let mut needs_user_approval = true;
-                    let mut summary = if reapproval {
-                        "Verify after editing in the project terminal".to_string()
-                    } else {
-                        format!("Run {}", tc.function.name)
-                    };
-
-                    if !reapproval
-                        && session.permission_mode == PermissionMode::AutoReview
-                        && (!requires_explicit_approval(&tc.function.name)
-                            || auto_review_may_decide(&tc.function.name))
-                        && !self.cancel.load(Ordering::SeqCst)
-                        && self.state.reserve_inference()
-                    {
-                        let (is_safe, reason) = llm_check_tool_safety(
-                            self.llama,
-                            self.port,
-                            &session.model_path,
-                            &session.workspace,
-                            &tc.function.name,
-                            &tc.function.arguments,
-                            &self.cancel,
-                        )
+                    let (needs_user_approval, summary) = self
+                        .review_tool_permission(&reapproval, &mut *session, tc)
                         .await;
-                        if is_safe {
-                            needs_user_approval = false;
-                        } else {
-                            summary = if reason.is_empty() {
-                                format!("AI Safety Review: confirmar {}", tc.function.name)
-                            } else {
-                                format!("AI Safety Review ({}): {}", tc.function.name, reason)
-                            };
-                        }
-                    }
-
-                    if !reapproval
-                        && session.permission_mode == PermissionMode::AutoReview
-                        && needs_user_approval
-                        && self.state.inference_count.load(Ordering::SeqCst)
-                            >= self.state.budget.total_inferences
-                    {
-                        summary = format!(
-                            "{} (automatic review budget exhausted; explicit approval required)",
-                            summary
-                        );
-                    }
 
                     if self.cancel.load(Ordering::SeqCst) {
                         (*denied) = true;
@@ -278,97 +196,22 @@ where
                         )
                         .await;
                     } else {
-                        let preview = truncate_chars(&tc.function.arguments, 800);
-                        let request_id = crate::headless::generate_random_token();
-                        let (tx, rx) = oneshot::channel::<PermissionDecision>();
-                        if let Ok(mut slot) = self.state.pending_permission.lock() {
-                            *slot = Some((request_id.clone(), tx));
-                        }
-                        (self.emit)(AgentChatEvent::PermissionRequested {
-                            request_id: request_id.clone(),
-                            session_id: session.id.clone(),
-                            message_id: (*assistant_msg_id).clone(),
-                            call_id: (*call_id).clone(),
-                            tool_name: tc.function.name.clone(),
-                            summary,
-                            preview,
-                        });
-
-                        let mut permission_timed_out = false;
-                        let response = tokio::select! {
-                            res = rx => res.ok(),
-                            _ = tokio::time::sleep(Duration::from_secs(300)) => { permission_timed_out = true; None },
-                            _ = async {
-                                while !self.cancel.load(Ordering::SeqCst) {
-                                    tokio::time::sleep(Duration::from_millis(90)).await;
-                                }
-                            } => None,
-                        };
-                        if let Ok(mut slot) = self.state.pending_permission.lock() {
-                            slot.take();
-                        }
-                        if response.as_ref().is_some_and(|decision| !decision.approved)
-                            && !self.cancel.load(Ordering::SeqCst)
-                        {
-                            self.rejected_commands.record_denial(
-                                tool_name,
+                        tool_output = self
+                            .ask_permission_and_dispatch(
+                                &ToolCallRef {
+                                    assistant_msg_id,
+                                    call_id,
+                                    tc,
+                                    parsed_args: &parsed_args,
+                                    tool_name,
+                                },
                                 commands,
-                                &self.command_verification,
-                            );
-                        }
-                        let decision = response.unwrap_or(PermissionDecision {
-                            request_id,
-                            approved: false,
-                            always_allow_tool: false,
-                        });
-
-                        if !decision.approved || self.cancel.load(Ordering::SeqCst) {
-                            (*denied) = true;
-                            record.status = if self.cancel.load(Ordering::SeqCst) {
-                                "cancelled"
-                            } else if permission_timed_out {
-                                "timeout"
-                            } else {
-                                "denied"
-                            }
-                            .into();
-                            tool_output = if permission_timed_out && record.status == "timeout" {
-                                "Permission request timed out; tool was not executed.".into()
-                            } else if self.cancel.load(Ordering::SeqCst) {
-                                "Cancelled by the user while waiting for approval.".to_string()
-                            } else {
-                                format!(
-                                            "Permission not granted to run '{}' ({}). Look for an alternative or ask how to proceed.",
-                                            tc.function.name,
-                                            truncate_chars(&tc.function.arguments, 120)
-                                        )
-                            };
-                        } else {
-                            if decision.always_allow_tool
-                                && session_allowable(&tc.function.name)
-                                && !session.allowed_session_tools.contains(&tc.function.name)
-                            {
-                                session.allowed_session_tools.push(tc.function.name.clone());
-                            }
-                            tool_output = dispatch_agent_tool(
-                                self.state,
-                                call_id,
-                                &session.id,
-                                &session.workspace,
-                                &session.model_path,
-                                self.llama,
-                                self.port,
-                                &tc.function.name,
-                                &parsed_args,
-                                &mut (*record),
-                                &self.rag_index,
-                                &mut self.mcp_sessions,
-                                &self.mcp_tool_routes,
-                                &self.cancel,
-                                &self.emit,
+                                summary,
+                                &mut *denied,
+                                &mut *record,
+                                &mut *session,
                             )
                             .await;
-                        }
                     }
                 } else {
                     tool_output = dispatch_agent_tool(
@@ -391,6 +234,251 @@ where
                     .await;
                 }
             }
+        }
+        tool_output
+    }
+}
+
+impl<'a, F> TurnLoop<'a, F>
+where
+    F: Fn(AgentChatEvent) + Send + Sync + 'static,
+{
+    pub(super) async fn ask_permission_and_dispatch<'b>(
+        &mut self,
+        call: &ToolCallRef<'_>,
+        commands: impl Iterator<Item = &'b str>,
+        summary: String,
+        denied: &mut bool,
+        record: &mut AgentToolCallRecord,
+        session: &mut AgentSession,
+    ) -> String {
+        let ToolCallRef {
+            assistant_msg_id,
+            call_id,
+            tc,
+            parsed_args,
+            tool_name,
+        } = *call;
+        let preview = truncate_chars(&tc.function.arguments, 800);
+        let request_id = crate::headless::generate_random_token();
+        let (tx, rx) = oneshot::channel::<PermissionDecision>();
+        if let Ok(mut slot) = self.state.pending_permission.lock() {
+            *slot = Some((request_id.clone(), tx));
+        }
+        (self.emit)(AgentChatEvent::PermissionRequested {
+            request_id: request_id.clone(),
+            session_id: session.id.clone(),
+            message_id: (*assistant_msg_id).clone(),
+            call_id: (*call_id).clone(),
+            tool_name: tc.function.name.clone(),
+            summary,
+            preview,
+        });
+
+        let mut permission_timed_out = false;
+        let response = tokio::select! {
+            res = rx => res.ok(),
+            _ = tokio::time::sleep(Duration::from_secs(300)) => { permission_timed_out = true; None },
+            _ = async {
+                while !self.cancel.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(90)).await;
+                }
+            } => None,
+        };
+        if let Ok(mut slot) = self.state.pending_permission.lock() {
+            slot.take();
+        }
+        if response.as_ref().is_some_and(|decision| !decision.approved)
+            && !self.cancel.load(Ordering::SeqCst)
+        {
+            self.rejected_commands
+                .record_denial(tool_name, commands, &self.command_verification);
+        }
+        let decision = response.unwrap_or(PermissionDecision {
+            request_id,
+            approved: false,
+            always_allow_tool: false,
+        });
+
+        let tool_output: String = if !decision.approved || self.cancel.load(Ordering::SeqCst) {
+            (*denied) = true;
+            record.status = if self.cancel.load(Ordering::SeqCst) {
+                "cancelled"
+            } else if permission_timed_out {
+                "timeout"
+            } else {
+                "denied"
+            }
+            .into();
+            if permission_timed_out && record.status == "timeout" {
+                "Permission request timed out; tool was not executed.".into()
+            } else if self.cancel.load(Ordering::SeqCst) {
+                "Cancelled by the user while waiting for approval.".to_string()
+            } else {
+                format!(
+                                                "Permission not granted to run '{}' ({}). Look for an alternative or ask how to proceed.",
+                                                tc.function.name,
+                                                truncate_chars(&tc.function.arguments, 120)
+                                            )
+            }
+        } else {
+            if decision.always_allow_tool
+                && session_allowable(&tc.function.name)
+                && !session.allowed_session_tools.contains(&tc.function.name)
+            {
+                session.allowed_session_tools.push(tc.function.name.clone());
+            }
+            dispatch_agent_tool(
+                self.state,
+                call_id,
+                &session.id,
+                &session.workspace,
+                &session.model_path,
+                self.llama,
+                self.port,
+                &tc.function.name,
+                parsed_args,
+                &mut (*record),
+                &self.rag_index,
+                &mut self.mcp_sessions,
+                &self.mcp_tool_routes,
+                &self.cancel,
+                &self.emit,
+            )
+            .await
+        };
+        tool_output
+    }
+}
+
+impl<'a, F> TurnLoop<'a, F>
+where
+    F: Fn(AgentChatEvent) + Send + Sync + 'static,
+{
+    pub(super) async fn review_tool_permission(
+        &mut self,
+        reapproval: &bool,
+        session: &mut AgentSession,
+        tc: &crate::inference::ToolCall,
+    ) -> (bool, String) {
+        let mut needs_user_approval = true;
+        let mut summary = if *reapproval {
+            "Verify after editing in the project terminal".to_string()
+        } else {
+            format!("Run {}", tc.function.name)
+        };
+
+        if !(*reapproval)
+            && session.permission_mode == PermissionMode::AutoReview
+            && (!requires_explicit_approval(&tc.function.name)
+                || auto_review_may_decide(&tc.function.name))
+            && !self.cancel.load(Ordering::SeqCst)
+            && self.state.reserve_inference()
+        {
+            let (is_safe, reason) = llm_check_tool_safety(
+                self.llama,
+                self.port,
+                &session.model_path,
+                &session.workspace,
+                &tc.function.name,
+                &tc.function.arguments,
+                &self.cancel,
+            )
+            .await;
+            if is_safe {
+                needs_user_approval = false;
+            } else {
+                summary = if reason.is_empty() {
+                    format!("AI Safety Review: confirmar {}", tc.function.name)
+                } else {
+                    format!("AI Safety Review ({}): {}", tc.function.name, reason)
+                };
+            }
+        }
+
+        if !(*reapproval)
+            && session.permission_mode == PermissionMode::AutoReview
+            && needs_user_approval
+            && self.state.inference_count.load(Ordering::SeqCst)
+                >= self.state.budget.total_inferences
+        {
+            summary = format!(
+                "{} (automatic review budget exhausted; explicit approval required)",
+                summary
+            );
+        }
+        (needs_user_approval, summary)
+    }
+}
+
+impl<'a, F> TurnLoop<'a, F>
+where
+    F: Fn(AgentChatEvent) + Send + Sync + 'static,
+{
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    pub(super) async fn run_isolated_command_tool<'b>(
+        &mut self,
+        commands: impl Iterator<Item = &'b str>,
+        denied: &mut bool,
+        parsed_args: &Value,
+        record: &mut AgentToolCallRecord,
+        session: &mut AgentSession,
+        tool_name: &str,
+    ) -> String {
+        let tool_output: String;
+        // This operation is never dispatched through the
+        // generic tool runner or automatic safety review.
+        #[cfg(windows)]
+        {
+            if !self.owner_state.desktop_isolated_enabled {
+                record.status = "denied".into();
+                tool_output = "Isolated execution requires the Windows desktop.".into();
+            } else {
+                match run_isolated_agent_command(
+                    self.owner_state,
+                    self.state,
+                    &session.id,
+                    &session.workspace,
+                    parsed_args,
+                    &self.cancel,
+                    self._spanish,
+                )
+                .await
+                {
+                    Ok((output, pending, exit_code)) => {
+                        self.isolated_review_pending = pending;
+                        // Only proposals awaiting review make other tools unsafe;
+                        // a denied, cancelled or no-op run must not block the turn.
+                        self.isolated_command_selected |= pending;
+                        tool_output = (*record)
+                            .apply_tool_result(ToolResult::command(Some(exit_code), output));
+                        // Pending proposals are never treated as applied, even on exit 0.
+                        if pending {
+                            record.status = "pending_review".into();
+                        }
+                    }
+                    Err(error) => {
+                        (*denied) = true;
+                        if self.cancel.load(Ordering::Acquire) {
+                            tool_output = (*record).apply_tool_result(ToolResult::cancelled(error));
+                        } else {
+                            // The broker deliberately hides failure details; keep the
+                            // conservative denial/reapproval boundary.
+                            self.rejected_commands.record_denial(
+                                tool_name,
+                                commands,
+                                &self.command_verification,
+                            );
+                            tool_output = (*record).apply_tool_result(ToolResult::denied(error));
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            (*record).status = "denied".into();
+            tool_output = "Isolated execution is unavailable on this platform.".into();
         }
         tool_output
     }
