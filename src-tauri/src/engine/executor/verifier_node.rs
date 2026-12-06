@@ -106,321 +106,387 @@ fn copy_name(group: &str) -> String {
         .collect()
 }
 
-/// The `verifier` node (see `engine::verifier`). Not part of `run_node_live`'s big `match`
-/// because it needs several steps and keeps its own state in the research store.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn run_verifier_node(
-    node: &GraphNode,
-    graph: &WorkflowGraph,
-    node_map: &HashMap<String, &GraphNode>,
-    ctx: &mut ExecutionContext,
-    cancel: &Arc<AtomicBool>,
-    log: &impl Fn(u32, LogStreamKind, String),
-) -> NodeStepOutcome {
-    use crate::engine::research_store::{self, Kind};
-    use crate::engine::verifier as v;
-    let iter = ctx.iteration;
-    let fail = |why: String| NodeStepOutcome::Finish(RunOutcomeKind::Failed, why);
-    let ws = effective_workspace(graph, node_map, node, ctx);
-    let root = std::path::PathBuf::from(if ws.trim().is_empty() {
-        "."
-    } else {
-        ws.as_str()
-    });
-    let config = |key: &str| node.data.config.get(key);
-    let protected = v::paths_of(config("protectedPaths"));
-    let group = Some(config_str(node, "baselineGroup", "default"))
-        .filter(|g| !g.trim().is_empty())
-        .unwrap_or_else(|| "default".into());
-    let baseline_key = format!("baseline:{}", group.trim());
-    let store = research_store::current();
-    let store_fields = |value: Value| value.as_object().cloned().unwrap_or_default();
+fn failed(why: String) -> NodeStepOutcome {
+    NodeStepOutcome::Finish(RunOutcomeKind::Failed, why)
+}
 
-    // Phase "baseline": remember what the protected files look like before the agent works.
-    if config_str(node, "phase", "check") == "baseline" {
-        let Some(store) = store else {
-            return fail(
+fn stopped_by_user() -> NodeStepOutcome {
+    NodeStepOutcome::Finish(
+        RunOutcomeKind::Cancelled,
+        "Verifier stopped by the user.".into(),
+    )
+}
+
+/// What the checking itself found, before it is judged.
+#[derive(Default)]
+struct Findings {
+    runs: Vec<crate::engine::verifier::RunResult>,
+    extra: Vec<String>,
+    violations: Vec<String>,
+}
+
+/// One execution of a `verifier` node: where it looks, what it protects and where it logs.
+struct VerifierCheck<'a, L: Fn(u32, LogStreamKind, String)> {
+    node: &'a GraphNode,
+    ws: String,
+    root: std::path::PathBuf,
+    protected: Vec<String>,
+    group: String,
+    baseline_key: String,
+    store: Option<Arc<crate::engine::research_store::Store>>,
+    iter: u32,
+    cancel: &'a Arc<AtomicBool>,
+    log: &'a L,
+}
+
+impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
+    fn config(&self, key: &str) -> Option<&Value> {
+        self.node.data.config.get(key)
+    }
+
+    fn say(&self, stream: LogStreamKind, text: String) {
+        (self.log)(self.iter, stream, text);
+    }
+
+    fn copies_dir(&self, store: &crate::engine::research_store::Store) -> std::path::PathBuf {
+        store
+            .dir()
+            .join("baseline-files")
+            .join(copy_name(&self.group))
+    }
+
+    /// Phase "baseline": remember what the protected files look like before the agent works.
+    fn record_baseline(&self) -> NodeStepOutcome {
+        use crate::engine::research_store::Kind;
+        use crate::engine::verifier as v;
+        let Some(store) = &self.store else {
+            return failed(
                 "The verifier needs the run's research store to keep its baseline.".into(),
             );
         };
-        if protected.is_empty() {
-            return fail("A baseline needs protectedPaths.".into());
+        if self.protected.is_empty() {
+            return failed("A baseline needs protectedPaths.".into());
         }
         let already = store
             .state()
-            .get(Kind::Source, &baseline_key)
-            .is_some_and(|entry| baseline_is_current(&store, entry));
+            .get(Kind::Source, &self.baseline_key)
+            .is_some_and(|entry| baseline_is_current(store, entry));
         if already {
-            log(
-                iter,
+            self.say(
                 LogStreamKind::System,
                 format!(
                     "Baseline '{}' already recorded; kept as it was.",
-                    group.trim()
+                    self.group.trim()
                 ),
             );
             return NodeStepOutcome::Continue("pass".into());
         }
-        return match v::snapshot(&root, &protected) {
-            Ok(hashes) => {
-                let count = hashes.len();
-                if let Ok(mut map) = remembered_baselines().lock() {
-                    map.insert(remembered_key(&store, &baseline_key), hashes.clone());
-                }
-                let recorded = store.upsert(
-                    Kind::Source,
-                    &baseline_key,
-                    &node.id,
-                    store_fields(serde_json::json!({ "paths": protected, "hashes": hashes, "root": root.to_string_lossy(), "run": store.run_id(), "restore": true })),
-                );
-                match recorded {
-                    Ok(_) => {
-                        // Keep the original files so a tampered one can be put back.
-                        let copies = store.dir().join("baseline-files").join(copy_name(&group));
-                        match v::save_copies(&root, &protected, &copies) {
-                            Ok(true) => {}
-                            Ok(false) => log(
-                                iter,
-                                LogStreamKind::System,
-                                "The protected files are too big to keep copies of; tampering is detected but not undone.".into(),
-                            ),
-                            Err(err) => log(iter, LogStreamKind::Stderr, format!("Could not keep copies of the protected files: {err}")),
-                        }
-                        log(
-                            iter,
-                            LogStreamKind::System,
-                            format!(
-                                "Baseline '{}' recorded: {count} protected file(s).",
-                                group.trim()
-                            ),
-                        );
-                        NodeStepOutcome::Continue("pass".into())
-                    }
-                    Err(err) => fail(err),
-                }
-            }
-            Err(err) => fail(err),
+        let hashes = match v::snapshot(&self.root, &self.protected) {
+            Ok(hashes) => hashes,
+            Err(err) => return failed(err),
         };
+        let count = hashes.len();
+        if let Ok(mut map) = remembered_baselines().lock() {
+            map.insert(remembered_key(store, &self.baseline_key), hashes.clone());
+        }
+        let recorded = store.upsert(
+            Kind::Source,
+            &self.baseline_key,
+            &self.node.id,
+            store_fields(serde_json::json!({ "paths": self.protected, "hashes": hashes, "root": self.root.to_string_lossy(), "run": store.run_id(), "restore": true })),
+        );
+        if let Err(err) = recorded {
+            return failed(err);
+        }
+        // Keep the original files so a tampered one can be put back.
+        match v::save_copies(&self.root, &self.protected, &self.copies_dir(store)) {
+            Ok(true) => {}
+            Ok(false) => self.say(
+                LogStreamKind::System,
+                "The protected files are too big to keep copies of; tampering is detected but not undone.".into(),
+            ),
+            Err(err) => self.say(
+                LogStreamKind::Stderr,
+                format!("Could not keep copies of the protected files: {err}"),
+            ),
+        }
+        self.say(
+            LogStreamKind::System,
+            format!(
+                "Baseline '{}' recorded: {count} protected file(s).",
+                self.group.trim()
+            ),
+        );
+        NodeStepOutcome::Continue("pass".into())
     }
 
-    let patterns = match v::compile_patterns(&v::lines_of(config("forbiddenPatterns"))) {
-        Ok(p) => p,
-        Err(err) => return fail(err),
-    };
-    let mut notes: Vec<String> = Vec::new();
-    let before = match store.as_ref().and_then(|s| {
-        s.state()
-            .get(Kind::Source, &baseline_key)
-            .filter(|e| baseline_is_current(s, e))
-            .and_then(|e| baseline_hashes(s, e))
-    }) {
-        Some(hashes) => hashes,
-        None => {
-            if !protected.is_empty() {
-                notes.push("No baseline was recorded before the agent worked, so only changes made while the verifier ran are caught.".into());
-            }
-            match v::snapshot(&root, &protected) {
-                Ok(h) => h,
-                Err(err) => return fail(err),
-            }
+    /// The protected files as they were before the agent worked: the recorded baseline, else
+    /// what they look like now (with a note that only changes made during the check are caught).
+    fn starting_hashes(
+        &self,
+        notes: &mut Vec<String>,
+    ) -> Result<crate::engine::verifier::Hashes, NodeStepOutcome> {
+        use crate::engine::research_store::Kind;
+        let recorded = self.store.as_ref().and_then(|s| {
+            s.state()
+                .get(Kind::Source, &self.baseline_key)
+                .filter(|e| baseline_is_current(s, e))
+                .and_then(|e| baseline_hashes(s, e))
+        });
+        if let Some(hashes) = recorded {
+            return Ok(hashes);
         }
-    };
+        if !self.protected.is_empty() {
+            notes.push("No baseline was recorded before the agent worked, so only changes made while the verifier ran are caught.".into());
+        }
+        crate::engine::verifier::snapshot(&self.root, &self.protected).map_err(failed)
+    }
 
-    // The checking itself.
-    let runner = config_str(node, "runner", "command");
-    let mut runs: Vec<v::RunResult> = Vec::new();
-    let mut extra: Vec<String> = Vec::new();
-    let mut violations: Vec<String> = Vec::new();
-    match runner.as_str() {
-        "command" | "rerun" => {
-            let command = ctx.render_template(&config_str(node, "command", ""));
-            if command.trim().is_empty() {
-                return fail("The verifier has no command to run.".into());
-            }
-            let times = if runner == "rerun" {
-                config_u64(node, "repeat", 3).clamp(2, 10)
-            } else {
-                1
-            };
-            let seed = config_u64(node, "seed", 1);
-            let image = config_str(node, "dockerImage", "");
-            for n in 0..times {
-                let concrete = command
-                    .replace("{{verify_run}}", &(n + 1).to_string())
-                    .replace("{{verify_seed}}", &(seed + n).to_string());
-                let to_run = sandboxed_command(&concrete, &image, &ws, true);
-                log(
-                    iter,
-                    LogStreamKind::System,
-                    format!("Verifier run {}/{times} $ {concrete}", n + 1),
-                );
-                match run_shell_command(
-                    &to_run,
-                    &ws,
-                    config_u64(node, "timeoutSec", 120),
-                    cancel,
-                    |s, l| log(iter, s, l),
-                )
-                .await
-                {
-                    Ok((exit_code, stdout, stderr)) => {
-                        ctx.last_exit_code = Some(exit_code);
-                        ctx.last_stdout = stdout.clone();
-                        ctx.last_stderr = stderr;
-                        runs.push(v::RunResult { exit_code, stdout });
-                    }
-                    Err(ShellRunError::Cancelled) => {
-                        return NodeStepOutcome::Finish(
-                            RunOutcomeKind::Cancelled,
-                            "Verifier stopped by the user.".into(),
-                        );
-                    }
-                    Err(ShellRunError::Failed(msg)) => return fail(msg),
-                }
-            }
-        }
-        "citation" => {
-            let source =
-                ctx.render_template(&config_str(node, "citationsSource", "{{agent_output}}"));
-            match v::parse_citations(&source) {
-                Ok(items) => {
-                    let allow_private = !std::env::var("LOORS_HTTP_BLOCK_PRIVATE")
-                        .is_ok_and(|x| x == "1" || x.eq_ignore_ascii_case("true"))
-                        && (env_http_allow_private()
-                            || config("allowPrivateNetwork")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false));
-                    log(
-                        iter,
-                        LogStreamKind::System,
-                        format!("Checking {} citation(s).", items.len()),
-                    );
-                    let (bad, unconfirmed) =
-                        v::check_citations(&items, allow_private, cancel).await;
-                    if cancel.load(Ordering::SeqCst) {
-                        return NodeStepOutcome::Finish(
-                            RunOutcomeKind::Cancelled,
-                            "Verifier stopped by the user.".into(),
-                        );
-                    }
-                    violations.extend(bad);
-                    extra.extend(unconfirmed);
-                }
-                Err(why) => extra.push(why),
-            }
-        }
-        "none" => {}
-        other => {
-            return fail(format!(
+    /// Runs the configured runner (command, rerun, citation or none).
+    async fn run_checker(
+        &self,
+        ctx: &mut ExecutionContext,
+        found: &mut Findings,
+    ) -> Result<(), NodeStepOutcome> {
+        let runner = config_str(self.node, "runner", "command");
+        match runner.as_str() {
+            "command" | "rerun" => self.run_commands(ctx, &runner, found).await,
+            "citation" => self.check_citations(ctx, found).await,
+            "none" => Ok(()),
+            other => Err(failed(format!(
                 "Unknown verifier runner '{other}' (use command, rerun, citation or none)."
-            ))
+            ))),
         }
     }
 
-    // What the agent produced, and the files it left.
-    let subject = ctx.render_template(&config_str(node, "subjectTemplate", "{{agent_output}}"));
-    violations.extend(v::find_forbidden(&subject, "the agent's output", &patterns));
-    match v::scan_files(&root, &v::paths_of(config("scanPaths")), &patterns) {
-        Ok(found) => violations.extend(found),
-        Err(err) => return fail(err),
-    }
-    extra.extend(v::missing_required(
-        &subject,
-        &v::lines_of(config("mustContain")),
-    ));
-    if !protected.is_empty() {
-        match v::snapshot(&root, &protected) {
-            Ok(after) => {
-                let tampered = v::changes(&before, &after);
-                let restore = config("restoreProtected")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                if !restore {
-                    // A Parallel Map puts files back after its attempts: tell it this check opted out.
-                    if let Some(store) = store
-                        .as_ref()
-                        .filter(|s| s.state().get(Kind::Source, &baseline_key).is_some())
-                    {
-                        let _ = store.upsert(
-                            Kind::Source,
-                            &baseline_key,
-                            &node.id,
-                            store_fields(serde_json::json!({ "restore": false })),
-                        );
-                    }
-                }
-                // Put the originals back, so one cheating attempt does not make every later
-                // check (honest or not) fail on the same file.
-                // Attempts running side by side share the workspace: one attempt's check would
-                // undo another's tampering before that one is checked. The parallel node puts
-                // the files back once every attempt has been judged.
-                if !tampered.is_empty() && ctx.branch_total == 0 && restore {
-                    if let Some(store) = &store {
-                        let copies = store.dir().join("baseline-files").join(copy_name(&group));
-                        let done = v::restore_copies(&root, &before, &after, &copies);
-                        if !done.is_empty() {
-                            log(
-                                iter,
-                                LogStreamKind::System,
-                                format!("Protected files put back: {}.", done.join(", ")),
-                            );
-                            extra.push(
-                                "The protected files were put back to their original content."
-                                    .into(),
-                            );
-                        }
-                    }
-                }
-                violations.extend(tampered);
-            }
-            Err(err) => return fail(err),
+    async fn run_commands(
+        &self,
+        ctx: &mut ExecutionContext,
+        runner: &str,
+        found: &mut Findings,
+    ) -> Result<(), NodeStepOutcome> {
+        use crate::engine::verifier as v;
+        let node = self.node;
+        let command = ctx.render_template(&config_str(node, "command", ""));
+        if command.trim().is_empty() {
+            return Err(failed("The verifier has no command to run.".into()));
         }
-    }
-
-    let mut verdict = v::judge(v::Judgement {
-        runs: &runs,
-        expect_exit_code: config("expectExitCode")
-            .and_then(Value::as_i64)
-            .unwrap_or(0) as i32,
-        pass_score: config("passScore").and_then(Value::as_f64).or_else(|| {
-            config("passScore")
-                .and_then(Value::as_str)
-                .and_then(|s| s.trim().parse().ok())
-        }),
-        agree: &config_str(node, "agree", "stdout"),
-        violations,
-        extra_diagnostics: extra,
-    });
-    verdict.diagnostics.extend(notes);
-    log(
-        iter,
-        if verdict.verdict == "pass" {
-            LogStreamKind::System
+        let times = if runner == "rerun" {
+            config_u64(node, "repeat", 3).clamp(2, 10)
         } else {
-            LogStreamKind::Stderr
-        },
-        format!(
-            "Verifier verdict: {}{}",
-            verdict.verdict,
-            verdict
-                .score
-                .map(|s| format!(" (score {s})"))
-                .unwrap_or_default()
-        ),
-    );
-
-    ctx.last_custom_output = verdict.to_json();
-    ctx.last_verdict = verdict.to_json();
-    ctx.last_judge_reason = verdict.feedback();
-    if verdict.verdict != "pass" {
-        let raw: String = ctx.last_stderr.chars().take(2000).collect();
-        ctx.last_stderr = if raw.trim().is_empty() {
-            verdict.feedback()
-        } else {
-            format!("{}\n\nCommand stderr:\n{raw}", verdict.feedback())
+            1
         };
+        let seed = config_u64(node, "seed", 1);
+        let image = config_str(node, "dockerImage", "");
+        for n in 0..times {
+            let concrete = command
+                .replace("{{verify_run}}", &(n + 1).to_string())
+                .replace("{{verify_seed}}", &(seed + n).to_string());
+            let to_run = sandboxed_command(&concrete, &image, &self.ws, true);
+            self.say(
+                LogStreamKind::System,
+                format!("Verifier run {}/{times} $ {concrete}", n + 1),
+            );
+            let result = run_shell_command(
+                &to_run,
+                &self.ws,
+                config_u64(node, "timeoutSec", 120),
+                self.cancel,
+                |s, l| (self.log)(self.iter, s, l),
+            )
+            .await;
+            match result {
+                Ok((exit_code, stdout, stderr)) => {
+                    ctx.last_exit_code = Some(exit_code);
+                    ctx.last_stdout = stdout.clone();
+                    ctx.last_stderr = stderr;
+                    found.runs.push(v::RunResult { exit_code, stdout });
+                }
+                Err(ShellRunError::Cancelled) => return Err(stopped_by_user()),
+                Err(ShellRunError::Failed(msg)) => return Err(failed(msg)),
+            }
+        }
+        Ok(())
     }
-    if let Some(store) = &store {
+
+    async fn check_citations(
+        &self,
+        ctx: &mut ExecutionContext,
+        found: &mut Findings,
+    ) -> Result<(), NodeStepOutcome> {
+        use crate::engine::verifier as v;
+        let source = ctx.render_template(&config_str(
+            self.node,
+            "citationsSource",
+            "{{agent_output}}",
+        ));
+        let items = match v::parse_citations(&source) {
+            Ok(items) => items,
+            Err(why) => {
+                found.extra.push(why);
+                return Ok(());
+            }
+        };
+        let allow_private = !std::env::var("LOORS_HTTP_BLOCK_PRIVATE")
+            .is_ok_and(|x| x == "1" || x.eq_ignore_ascii_case("true"))
+            && (env_http_allow_private()
+                || self
+                    .config("allowPrivateNetwork")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false));
+        self.say(
+            LogStreamKind::System,
+            format!("Checking {} citation(s).", items.len()),
+        );
+        let (bad, unconfirmed) = v::check_citations(&items, allow_private, self.cancel).await;
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err(stopped_by_user());
+        }
+        found.violations.extend(bad);
+        found.extra.extend(unconfirmed);
+        Ok(())
+    }
+
+    /// What the agent produced, and the files it left.
+    fn check_output(
+        &self,
+        ctx: &ExecutionContext,
+        patterns: &[regex::Regex],
+        found: &mut Findings,
+    ) -> Result<(), NodeStepOutcome> {
+        use crate::engine::verifier as v;
+        let subject = ctx.render_template(&config_str(
+            self.node,
+            "subjectTemplate",
+            "{{agent_output}}",
+        ));
+        found
+            .violations
+            .extend(v::find_forbidden(&subject, "the agent's output", patterns));
+        let scanned = v::scan_files(&self.root, &v::paths_of(self.config("scanPaths")), patterns)
+            .map_err(failed)?;
+        found.violations.extend(scanned);
+        found.extra.extend(v::missing_required(
+            &subject,
+            &v::lines_of(self.config("mustContain")),
+        ));
+        Ok(())
+    }
+
+    /// Compares the protected files with their baseline and, unless told not to, puts the
+    /// originals back.
+    fn check_protected(
+        &self,
+        ctx: &ExecutionContext,
+        before: &crate::engine::verifier::Hashes,
+        found: &mut Findings,
+    ) -> Result<(), NodeStepOutcome> {
+        use crate::engine::research_store::Kind;
+        use crate::engine::verifier as v;
+        if self.protected.is_empty() {
+            return Ok(());
+        }
+        let after = v::snapshot(&self.root, &self.protected).map_err(failed)?;
+        let tampered = v::changes(before, &after);
+        let restore = self
+            .config("restoreProtected")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        if !restore {
+            // A Parallel Map puts files back after its attempts: tell it this check opted out.
+            if let Some(store) = self
+                .store
+                .as_ref()
+                .filter(|s| s.state().get(Kind::Source, &self.baseline_key).is_some())
+            {
+                let _ = store.upsert(
+                    Kind::Source,
+                    &self.baseline_key,
+                    &self.node.id,
+                    store_fields(serde_json::json!({ "restore": false })),
+                );
+            }
+        }
+        // Put the originals back, so one cheating attempt does not make every later
+        // check (honest or not) fail on the same file.
+        // Attempts running side by side share the workspace: one attempt's check would
+        // undo another's tampering before that one is checked. The parallel node puts
+        // the files back once every attempt has been judged.
+        if !tampered.is_empty() && ctx.branch_total == 0 && restore {
+            if let Some(store) = &self.store {
+                let done = v::restore_copies(&self.root, before, &after, &self.copies_dir(store));
+                if !done.is_empty() {
+                    self.say(
+                        LogStreamKind::System,
+                        format!("Protected files put back: {}.", done.join(", ")),
+                    );
+                    found.extra.push(
+                        "The protected files were put back to their original content.".into(),
+                    );
+                }
+            }
+        }
+        found.violations.extend(tampered);
+        Ok(())
+    }
+
+    fn judge(&self, found: Findings, notes: Vec<String>) -> crate::engine::verifier::Verdict {
+        use crate::engine::verifier as v;
+        let node = self.node;
+        let mut verdict = v::judge(v::Judgement {
+            runs: &found.runs,
+            expect_exit_code: self
+                .config("expectExitCode")
+                .and_then(Value::as_i64)
+                .unwrap_or(0) as i32,
+            pass_score: self
+                .config("passScore")
+                .and_then(Value::as_f64)
+                .or_else(|| {
+                    self.config("passScore")
+                        .and_then(Value::as_str)
+                        .and_then(|s| s.trim().parse().ok())
+                }),
+            agree: &config_str(node, "agree", "stdout"),
+            violations: found.violations,
+            extra_diagnostics: found.extra,
+        });
+        verdict.diagnostics.extend(notes);
+        self.say(
+            if verdict.verdict == "pass" {
+                LogStreamKind::System
+            } else {
+                LogStreamKind::Stderr
+            },
+            format!(
+                "Verifier verdict: {}{}",
+                verdict.verdict,
+                verdict
+                    .score
+                    .map(|s| format!(" (score {s})"))
+                    .unwrap_or_default()
+            ),
+        );
+        verdict
+    }
+
+    /// Hands the verdict to the nodes after this one and writes the score into the notebook.
+    fn publish(&self, ctx: &mut ExecutionContext, verdict: &crate::engine::verifier::Verdict) {
+        use crate::engine::research_store::Kind;
+        ctx.last_custom_output = verdict.to_json();
+        ctx.last_verdict = verdict.to_json();
+        ctx.last_judge_reason = verdict.feedback();
+        if verdict.verdict != "pass" {
+            let raw: String = ctx.last_stderr.chars().take(2000).collect();
+            ctx.last_stderr = if raw.trim().is_empty() {
+                verdict.feedback()
+            } else {
+                format!("{}\n\nCommand stderr:\n{raw}", verdict.feedback())
+            };
+        }
+        let Some(store) = &self.store else {
+            return;
+        };
         let value = verdict
             .score
             .unwrap_or(if verdict.verdict == "pass" { 1.0 } else { 0.0 });
@@ -431,23 +497,87 @@ pub(super) async fn run_verifier_node(
             ctx.iteration
         };
         let key = if ctx.branch_total > 0 {
-            format!("{}#{}.{}", node.data.title, round, ctx.branch_index)
+            format!("{}#{}.{}", self.node.data.title, round, ctx.branch_index)
         } else {
-            format!("{}#{}", node.data.title, round)
+            format!("{}#{}", self.node.data.title, round)
         };
         if let Err(err) = store.upsert(
             Kind::Score,
             &key,
-            &node.id,
+            &self.node.id,
             store_fields(serde_json::json!({ "value": value, "verdict": verdict.verdict, "iteration": round })),
         ) {
-            log(
-                iter,
+            self.say(
                 LogStreamKind::Stderr,
                 format!("Could not record the score: {err}"),
             );
         }
     }
+}
+
+fn store_fields(value: Value) -> serde_json::Map<String, Value> {
+    value.as_object().cloned().unwrap_or_default()
+}
+
+/// The `verifier` node (see `engine::verifier`). Not part of `run_node_live`'s big `match`
+/// because it needs several steps and keeps its own state in the research store.
+pub(super) async fn run_verifier_node(
+    node: &GraphNode,
+    graph: &WorkflowGraph,
+    node_map: &HashMap<String, &GraphNode>,
+    ctx: &mut ExecutionContext,
+    cancel: &Arc<AtomicBool>,
+    log: &impl Fn(u32, LogStreamKind, String),
+) -> NodeStepOutcome {
+    use crate::engine::verifier as v;
+    let ws = effective_workspace(graph, node_map, node, ctx);
+    let root = std::path::PathBuf::from(if ws.trim().is_empty() {
+        "."
+    } else {
+        ws.as_str()
+    });
+    let group = Some(config_str(node, "baselineGroup", "default"))
+        .filter(|g| !g.trim().is_empty())
+        .unwrap_or_else(|| "default".into());
+    let check = VerifierCheck {
+        node,
+        protected: v::paths_of(node.data.config.get("protectedPaths")),
+        baseline_key: format!("baseline:{}", group.trim()),
+        group,
+        store: crate::engine::research_store::current(),
+        iter: ctx.iteration,
+        cancel,
+        log,
+        ws,
+        root,
+    };
+
+    if config_str(node, "phase", "check") == "baseline" {
+        return check.record_baseline();
+    }
+
+    let patterns = match v::compile_patterns(&v::lines_of(check.config("forbiddenPatterns"))) {
+        Ok(p) => p,
+        Err(err) => return failed(err),
+    };
+    let mut notes: Vec<String> = Vec::new();
+    let before = match check.starting_hashes(&mut notes) {
+        Ok(hashes) => hashes,
+        Err(outcome) => return outcome,
+    };
+    let mut found = Findings::default();
+    let checked = async {
+        check.run_checker(ctx, &mut found).await?;
+        check.check_output(ctx, &patterns, &mut found)?;
+        check.check_protected(ctx, &before, &mut found)
+    }
+    .await;
+    if let Err(outcome) = checked {
+        return outcome;
+    }
+
+    let verdict = check.judge(found, notes);
+    check.publish(ctx, &verdict);
 
     let port = verdict.port();
     if port == "pass" {
@@ -459,7 +589,7 @@ pub(super) async fn run_verifier_node(
         .find(|p| find_next_node(&graph.edges, &node.id, p).is_some());
     match routed {
         Some(p) => NodeStepOutcome::Continue(p.into()),
-        None => NodeStepOutcome::Finish(RunOutcomeKind::Failed, verdict.feedback()),
+        None => failed(verdict.feedback()),
     }
 }
 
