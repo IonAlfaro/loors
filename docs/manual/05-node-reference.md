@@ -28,7 +28,7 @@ Every node has a `kind`, a title and a `config` object. Ports are listed as `in 
 
 An agent told to loop until a check passes will sometimes make the check pass instead of doing the work: edit the test, leave a placeholder, quote a page that does not say it. The Verifier separates **what the agent may change** from **what judges it**, and routes by three ports: `pass`, `fail` (not good enough) and `cheat` (a rule was broken). A cheat always wins over a pass, and if `cheat` has no edge it leaves by `fail`; with neither wired, the run stops with the reasons.
 
-1. Put a Verifier with `phase: baseline` and `protectedPaths` (tests, specifications, reference data) **before** the agent. It records a hash of every file there in the run's research store ([chapter 4](04-harness-studio.md#variables)); recording it twice keeps the first.
+1. Put a Verifier with `phase: baseline` and `protectedPaths` (tests, specifications, reference data) **before** the agent. It records a hash of every file there in the run's research store ([chapter 4](04-harness-studio.md#variables)); recording it twice **in the same run** keeps the first. A new run of the same harness takes a fresh baseline, so files you edited between runs are never mistaken for tampering. The baseline is also kept in memory while the run lasts, so an agent that edits the notebook file cannot change what the check compares against.
 2. Put a Verifier with `phase: check` **after** the agent. It compares the protected files with the baseline (a change, a deletion or a new file is a `cheat`), searches the agent's output and `scanPaths` for `forbiddenPatterns` (regular expressions, one per line; a match is a `cheat`), and then runs its `runner`:
 
 | Runner | What it does | Passes when |

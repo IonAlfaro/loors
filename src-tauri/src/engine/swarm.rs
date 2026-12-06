@@ -377,7 +377,7 @@ fn unfit_claimed_files(
                 Path::new(workspace).join(path)
             };
             match fs::read_to_string(&full) {
-                Err(_) => Some(format!("{name} no existe")),
+                Err(_) => Some(format!("{name} does not exist")),
                 Ok(t) if t.trim().is_empty() => Some(format!("{name} is empty")),
                 Ok(t) => fmt
                     .and_then(|f| validate_file_format(&t, f))
@@ -984,8 +984,8 @@ async fn run_single_swarm_agent_turn(
             return Err("No llama.cpp runtime is installed to run the local model.".into());
         };
         if !Path::new(model_path).exists() {
-            emit_status("error", "Modelo GGUF no encontrado");
-            return Err(format!("Modelo GGUF no encontrado: {model_path}"));
+            emit_status("error", "GGUF model not found");
+            return Err(format!("GGUF model not found: {model_path}"));
         }
         let (cfg, _prof) = resolve_load_config_with_profile(
             rt.binary_path,
@@ -1433,7 +1433,7 @@ async fn run_single_swarm_agent_turn(
                         content: entry.content.clone(),
                         timestamp: entry.timestamp.clone(),
                     });
-                    emit_status("done", "Enjambre completado");
+                    emit_status("done", "Swarm completed");
                     "Swarm marked finished.".to_string()
                 }
                 _ if !enabled_tools.iter().any(|name| name == tool_name) => {
@@ -1635,7 +1635,7 @@ async fn run_single_swarm_agent_turn(
                                 content: entry.content.clone(),
                                 timestamp: entry.timestamp.clone(),
                             });
-                            emit_status("done", "Enjambre completado");
+                            emit_status("done", "Swarm completed");
                         }
                     }
                     _ => {}
@@ -1676,7 +1676,7 @@ async fn run_single_swarm_agent_turn(
             if is_coordinator {
                 "Waiting for deliveries from the workers"
             } else {
-                "Turno completado"
+                "Turn completed"
             },
         );
     }
@@ -2141,7 +2141,7 @@ pub async fn run_swarm_node(
                         agent_name: worker.name,
                         role: worker.role,
                         status: "done".into(),
-                        summary: "Entrega completada".into(),
+                        summary: "Delivery completed".into(),
                     });
                     Ok::<_, String>(mentions)
                 };
@@ -2482,7 +2482,7 @@ mod tests {
             "Guardado query-cybersecurity.txt",
         );
         assert_eq!(missing.len(), 1);
-        assert!(missing[0].contains("no existe"));
+        assert!(missing[0].contains("does not exist"));
         let too_long = unfit_claimed_files(&ws, &required, Some(&fmt), "Guardado query-tech.txt");
         assert!(too_long[0].contains("200 characters"));
         assert!(unfit_claimed_files(&ws, &required, Some(&fmt), "Me abstengo").is_empty());

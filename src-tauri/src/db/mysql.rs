@@ -56,7 +56,7 @@ pub async fn run(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
         .map_err(|_| "The MySQL URL is not valid.".to_string())?;
     let mut conn = tokio::time::timeout(Duration::from_secs(10), mysql_async::Conn::new(opts))
         .await
-        .map_err(|_| "Tiempo agotado conectando a MySQL.".to_string())?
+        .map_err(|_| "Timed out connecting to MySQL.".to_string())?
         .map_err(|e| format!("Could not connect to MySQL: {}", describe(&e, url)))?;
     let outcome = run_on(&mut conn, req, url, &sql, max_rows).await;
     let _ = conn.disconnect().await;
@@ -101,7 +101,7 @@ async fn run_on(
         check_param_count(plain.num_params() as usize, params.len())?;
         conn.exec_drop(&plain, params)
             .await
-            .map_err(|e| err("Error ejecutando SQL", e))?;
+            .map_err(|e| err("Could not run the SQL", e))?;
         let affected = conn.affected_rows() as usize;
         conn.query_drop("COMMIT")
             .await
@@ -126,7 +126,7 @@ async fn run_on(
     let rows: Vec<String> = conn
         .exec(&wrapped, params)
         .await
-        .map_err(|e| err("Error ejecutando SQL", e))?;
+        .map_err(|e| err("Could not run the SQL", e))?;
 
     let mut out: Vec<Value> = Vec::new();
     let mut bytes = 0usize;

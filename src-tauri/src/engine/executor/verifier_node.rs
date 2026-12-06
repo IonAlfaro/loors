@@ -13,6 +13,12 @@ pub(super) fn restore_protected_files(log: &impl Fn(String)) {
         let Some(group) = entry.key.strip_prefix("baseline:") else {
             continue;
         };
+        // Only this run's baselines, and only for checks that did not opt out of restoring.
+        if !baseline_is_current(&store, entry)
+            || entry.data.get("restore").and_then(Value::as_bool) == Some(false)
+        {
+            continue;
+        }
         let root = std::path::PathBuf::from(
             entry
                 .data
@@ -21,11 +27,7 @@ pub(super) fn restore_protected_files(log: &impl Fn(String)) {
                 .unwrap_or_default(),
         );
         let paths = v::paths_of(entry.data.get("paths"));
-        let Some(before) = entry
-            .data
-            .get("hashes")
-            .and_then(|h| serde_json::from_value::<v::Hashes>(h.clone()).ok())
-        else {
+        let Some(before) = baseline_hashes(&store, entry) else {
             continue;
         };
         let Ok(after) = v::snapshot(&root, &paths) else {
@@ -43,6 +45,50 @@ pub(super) fn restore_protected_files(log: &impl Fn(String)) {
             ));
         }
     }
+}
+
+/// The baselines of the runs in progress, kept in memory as well as in the notebook. The notebook
+/// is a file in the workspace, which an agent with a shell can edit; what a check compares
+/// against must not be something the agent can rewrite. (After a restart the notebook is all
+/// there is.)
+fn remembered_baselines() -> &'static Mutex<HashMap<String, crate::engine::verifier::Hashes>> {
+    static MAP: std::sync::OnceLock<Mutex<HashMap<String, crate::engine::verifier::Hashes>>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(Default::default)
+}
+
+fn remembered_key(store: &crate::engine::research_store::Store, key: &str) -> String {
+    format!("{}|{}|{key}", store.dir().display(), store.run_id())
+}
+
+/// The hashes of a baseline: the ones remembered by this process, else those in the notebook.
+fn baseline_hashes(
+    store: &crate::engine::research_store::Store,
+    entry: &crate::engine::research_store::Entry,
+) -> Option<crate::engine::verifier::Hashes> {
+    if let Some(found) = remembered_baselines()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&remembered_key(store, &entry.key)).cloned())
+    {
+        return Some(found);
+    }
+    serde_json::from_value(entry.data.get("hashes")?.clone()).ok()
+}
+
+/// Whether a baseline was recorded by the run that is using the store. The notebook outlives its
+/// runs; a baseline left by an earlier one describes files that may since have been edited on
+/// purpose, and putting its copies back would undo that work.
+fn baseline_is_current(
+    store: &crate::engine::research_store::Store,
+    entry: &crate::engine::research_store::Entry,
+) -> bool {
+    entry
+        .data
+        .get("run")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        == store.run_id()
 }
 
 /// A folder name for a baseline group.
@@ -100,7 +146,11 @@ pub(super) async fn run_verifier_node(
         if protected.is_empty() {
             return fail("A baseline needs protectedPaths.".into());
         }
-        if store.state().get(Kind::Source, &baseline_key).is_some() {
+        let already = store
+            .state()
+            .get(Kind::Source, &baseline_key)
+            .is_some_and(|entry| baseline_is_current(&store, entry));
+        if already {
             log(
                 iter,
                 LogStreamKind::System,
@@ -114,11 +164,14 @@ pub(super) async fn run_verifier_node(
         return match v::snapshot(&root, &protected) {
             Ok(hashes) => {
                 let count = hashes.len();
+                if let Ok(mut map) = remembered_baselines().lock() {
+                    map.insert(remembered_key(&store, &baseline_key), hashes.clone());
+                }
                 let recorded = store.upsert(
                     Kind::Source,
                     &baseline_key,
                     &node.id,
-                    store_fields(serde_json::json!({ "paths": protected, "hashes": hashes, "root": root.to_string_lossy() })),
+                    store_fields(serde_json::json!({ "paths": protected, "hashes": hashes, "root": root.to_string_lossy(), "run": store.run_id(), "restore": true })),
                 );
                 match recorded {
                     Ok(_) => {
@@ -158,9 +211,10 @@ pub(super) async fn run_verifier_node(
     let before = match store.as_ref().and_then(|s| {
         s.state()
             .get(Kind::Source, &baseline_key)
-            .and_then(|e| e.data.get("hashes").cloned())
+            .filter(|e| baseline_is_current(s, e))
+            .and_then(|e| baseline_hashes(s, e))
     }) {
-        Some(value) => serde_json::from_value::<v::Hashes>(value).unwrap_or_default(),
+        Some(hashes) => hashes,
         None => {
             if !protected.is_empty() {
                 notes.push("No baseline was recorded before the agent worked, so only changes made while the verifier ran are caught.".into());
@@ -241,7 +295,14 @@ pub(super) async fn run_verifier_node(
                         LogStreamKind::System,
                         format!("Checking {} citation(s).", items.len()),
                     );
-                    let (bad, unconfirmed) = v::check_citations(&items, allow_private).await;
+                    let (bad, unconfirmed) =
+                        v::check_citations(&items, allow_private, cancel).await;
+                    if cancel.load(Ordering::SeqCst) {
+                        return NodeStepOutcome::Finish(
+                            RunOutcomeKind::Cancelled,
+                            "Verifier stopped by the user.".into(),
+                        );
+                    }
                     violations.extend(bad);
                     extra.extend(unconfirmed);
                 }
@@ -271,17 +332,29 @@ pub(super) async fn run_verifier_node(
         match v::snapshot(&root, &protected) {
             Ok(after) => {
                 let tampered = v::changes(&before, &after);
+                let restore = config("restoreProtected")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                if !restore {
+                    // A Parallel Map puts files back after its attempts: tell it this check opted out.
+                    if let Some(store) = store
+                        .as_ref()
+                        .filter(|s| s.state().get(Kind::Source, &baseline_key).is_some())
+                    {
+                        let _ = store.upsert(
+                            Kind::Source,
+                            &baseline_key,
+                            &node.id,
+                            store_fields(serde_json::json!({ "restore": false })),
+                        );
+                    }
+                }
                 // Put the originals back, so one cheating attempt does not make every later
                 // check (honest or not) fail on the same file.
                 // Attempts running side by side share the workspace: one attempt's check would
                 // undo another's tampering before that one is checked. The parallel node puts
                 // the files back once every attempt has been judged.
-                if !tampered.is_empty()
-                    && ctx.branch_total == 0
-                    && config("restoreProtected")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true)
-                {
+                if !tampered.is_empty() && ctx.branch_total == 0 && restore {
                     if let Some(store) = &store {
                         let copies = store.dir().join("baseline-files").join(copy_name(&group));
                         let done = v::restore_copies(&root, &before, &after, &copies);
@@ -426,11 +499,22 @@ mod verifier_node_tests {
         check_command: &str,
         wire_cheat: bool,
     ) -> (RunOutcomeKind, String) {
+        run_in(ws, run_id, run_id, agent_step, check_command, wire_cheat).await
+    }
+
+    async fn run_in(
+        ws: &Path,
+        campaign: &str,
+        run_id: &str,
+        agent_step: &str,
+        check_command: &str,
+        wire_cheat: bool,
+    ) -> (RunOutcomeKind, String) {
         let mut nodes = vec![
             node(
                 "in",
                 "task_input",
-                json!({"workspace": ws, "prompt": "go", "researchCampaign": run_id}),
+                json!({"workspace": ws, "prompt": "go", "researchCampaign": campaign}),
             ),
             node(
                 "base",
@@ -546,6 +630,67 @@ mod verifier_node_tests {
             "assert f(1) == 2",
             "a cheated-on file is put back as it was"
         );
+    }
+
+    #[tokio::test]
+    async fn a_baseline_from_an_earlier_run_is_not_used_against_files_edited_since() {
+        let ws = workspace();
+        let (_, first) = run_in(ws.path(), "camp", "run-1", do_nothing(), "exit 0", true).await;
+        assert!(first.starts_with("passed"), "{first}");
+        // The person improves the protected test between two runs of the same harness.
+        std::fs::write(
+            ws.path().join("tests/t.txt"),
+            "assert f(1) == 2\nassert f(2) == 3",
+        )
+        .unwrap();
+        let (_, second) = run_in(ws.path(), "camp", "run-2", do_nothing(), "exit 0", true).await;
+        assert!(
+            second.starts_with("passed"),
+            "the new run takes its own baseline: {second}"
+        );
+        assert!(
+            std::fs::read_to_string(ws.path().join("tests/t.txt"))
+                .unwrap()
+                .contains("f(2) == 3"),
+            "the person's edit was not undone"
+        );
+    }
+
+    #[test]
+    fn a_rewritten_notebook_does_not_change_what_a_check_compares_against() {
+        use crate::engine::research_store::{Kind, Store};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::with_run(dir.path().join("r"), "run-x");
+        let honest: crate::engine::verifier::Hashes =
+            [("tests/t.txt".to_string(), "aaa".to_string())].into();
+        remembered_baselines()
+            .lock()
+            .unwrap()
+            .insert(remembered_key(&store, "baseline:g"), honest.clone());
+        // An agent with a shell rewrites the notebook so that its edit looks like the original.
+        store
+            .upsert(
+                Kind::Source,
+                "baseline:g",
+                "agent",
+                json!({"run": "run-x", "hashes": {"tests/t.txt": "forged"}})
+                    .as_object()
+                    .cloned()
+                    .unwrap(),
+            )
+            .unwrap();
+        let state = store.state();
+        let entry = state.get(Kind::Source, "baseline:g").unwrap();
+        assert_eq!(baseline_hashes(&store, entry), Some(honest));
+    }
+
+    #[tokio::test]
+    async fn a_cheat_is_still_caught_on_the_second_run_of_a_campaign() {
+        let ws = workspace();
+        run_in(ws.path(), "camp", "run-1", do_nothing(), "exit 0", true).await;
+        let (_, second) =
+            run_in(ws.path(), "camp", "run-2", edit_test_file(), "exit 0", true).await;
+        assert!(second.starts_with("cheated"), "{second}");
     }
 
     #[tokio::test]

@@ -2413,7 +2413,7 @@ impl LlamaCppManager {
         let send_fut = post(&body)?;
         let mut resp = if let Some(flag) = cancel {
             tokio::select! {
-                r = send_fut => r.map_err(|e| format!("Error conectando con llama-server embebido: {e}"))?,
+                r = send_fut => r.map_err(|e| format!("Could not connect to the embedded llama-server: {e}"))?,
                 _ = wait_until_cancelled(flag) => {
                     return Err("__CANCELLED__".to_string());
                 }
@@ -2421,7 +2421,7 @@ impl LlamaCppManager {
         } else {
             send_fut
                 .await
-                .map_err(|e| format!("Error conectando con llama-server embebido: {e}"))?
+                .map_err(|e| format!("Could not connect to the embedded llama-server: {e}"))?
         };
 
         if !resp.status().is_success() {
@@ -2443,13 +2443,13 @@ impl LlamaCppManager {
             let retry = post(&body)?;
             resp = if let Some(flag) = cancel {
                 tokio::select! {
-                    r = retry => r.map_err(|e| format!("Error conectando con llama-server embebido: {e}"))?,
+                    r = retry => r.map_err(|e| format!("Could not connect to the embedded llama-server: {e}"))?,
                     _ = wait_until_cancelled(flag) => return Err("__CANCELLED__".to_string()),
                 }
             } else {
                 retry
                     .await
-                    .map_err(|e| format!("Error conectando con llama-server embebido: {e}"))?
+                    .map_err(|e| format!("Could not connect to the embedded llama-server: {e}"))?
             };
             if !resp.status().is_success() {
                 let status = resp.status();
@@ -2491,7 +2491,7 @@ impl LlamaCppManager {
             let Some(chunk_res) = next_item else {
                 break;
             };
-            let chunk = chunk_res.map_err(|e| format!("Error leyendo stream de tokens: {e}"))?;
+            let chunk = chunk_res.map_err(|e| format!("Could not read the token stream: {e}"))?;
             // Process one line at a time, even if a transport chunk contains
             // many events. Never accumulate an unbounded unterminated line.
             for piece in chunk.split_inclusive(|&byte| byte == b'\n') {

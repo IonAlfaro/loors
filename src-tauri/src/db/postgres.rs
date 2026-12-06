@@ -191,7 +191,7 @@ async fn run_on(
         let affected = tx
             .execute(&plain, &refs)
             .await
-            .map_err(|e| err("Error ejecutando SQL", e))?;
+            .map_err(|e| err("Could not run the SQL", e))?;
         tx.commit().await.map_err(|e| err("Could not commit", e))?;
         return Ok(DbResult {
             affected_rows: Some(affected as usize),
@@ -220,7 +220,7 @@ async fn run_on(
     let rows = tx
         .query(&wrapped, &refs)
         .await
-        .map_err(|e| err("Error ejecutando SQL", e))?;
+        .map_err(|e| err("Could not run the SQL", e))?;
 
     let mut out: Vec<Value> = Vec::new();
     let mut bytes = 0usize;
@@ -232,7 +232,7 @@ async fn run_on(
         }
         let item: Value = row
             .try_get(0)
-            .map_err(|e| format!("Error leyendo filas: {e}"))?;
+            .map_err(|e| format!("Could not read the rows: {e}"))?;
         bytes += item.to_string().len();
         if bytes > MAX_OUTPUT_BYTES {
             truncated = true;

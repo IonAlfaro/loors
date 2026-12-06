@@ -117,7 +117,7 @@ pub async fn read_document_or_text(path: &Path) -> Result<String, String> {
     let owned = path.to_owned();
     tokio::task::spawn_blocking(move || read_document_or_text_sync(&owned))
         .await
-        .map_err(|e| format!("Error procesando documento: {e}"))?
+        .map_err(|e| format!("Could not process the document: {e}"))?
 }
 
 /// Filters extracted document text to a 1-based page/slide/chapter range if markers are present.
@@ -256,7 +256,7 @@ fn extract_odt(path: &Path) -> Result<String, String> {
         .map_err(|_| "El ODT no contiene content.xml".to_string())?;
     let mut xml = String::new();
     read_bounded_limit(&mut doc, &mut xml, MAX_ENTRY_TEXT_BYTES)
-        .map_err(|e| format!("Error leyendo content.xml de ODT: {e}"))?;
+        .map_err(|e| format!("Could not read content.xml of the ODT: {e}"))?;
 
     let xml = xml
         .replace("</text:p>", "\n")
@@ -1137,10 +1137,10 @@ pub async fn compare_documents_in_workspace(
     }
     let text_a = read_document_or_text(&abs_a)
         .await
-        .map_err(|e| format!("Error leyendo '{a_trim}': {e}"))?;
+        .map_err(|e| format!("Could not read '{a_trim}': {e}"))?;
     let text_b = read_document_or_text(&abs_b)
         .await
-        .map_err(|e| format!("Error leyendo '{b_trim}': {e}"))?;
+        .map_err(|e| format!("Could not read '{b_trim}': {e}"))?;
     Ok(compute_document_redline_diff(
         a_trim,
         &text_a,

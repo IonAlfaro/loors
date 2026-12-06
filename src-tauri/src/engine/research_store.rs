@@ -136,11 +136,28 @@ static WRITE_LOCK: Mutex<()> = Mutex::new(());
 #[derive(Debug, Clone)]
 pub struct Store {
     dir: PathBuf,
+    /// The run using this store. A notebook outlives its runs, but what only makes sense inside
+    /// one run (a verifier's baseline of the protected files) is tagged with it.
+    run: String,
 }
 
 impl Store {
+    /// A store that belongs to no run (reading a notebook, or tests).
+    #[cfg(test)]
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self::with_run(dir, "")
+    }
+
+    pub fn with_run(dir: PathBuf, run: &str) -> Self {
+        Self {
+            dir,
+            run: run.to_string(),
+        }
+    }
+
+    /// The id of the run this store was opened for (empty when none).
+    pub fn run_id(&self) -> &str {
+        &self.run
     }
 
     /// The folder of this notebook (its event log and the copies of protected files).
@@ -283,7 +300,6 @@ impl Store {
         json!({ "title": title, "sections": sections })
     }
 
-    /// The values of every score so far, oldest first.
     /// The best score of each round, oldest first. Parallel attempts of one cycle record their
     /// own scores with the same `iteration`; only the best of them says how far the cycle got.
     /// A score without an `iteration` (older logs) is a round of its own.
@@ -314,6 +330,20 @@ impl Store {
         by: &str,
         data: Map<String, Value>,
     ) -> Result<bool, String> {
+        let _guard = WRITE_LOCK
+            .lock()
+            .map_err(|_| "The research store lock is poisoned.".to_string())?;
+        self.upsert_locked(kind, key, by, data)
+    }
+
+    /// [`Store::upsert`] for a caller that already holds `WRITE_LOCK`.
+    fn upsert_locked(
+        &self,
+        kind: Kind,
+        key: &str,
+        by: &str,
+        data: Map<String, Value>,
+    ) -> Result<bool, String> {
         let key = key.trim();
         if key.is_empty()
             || key.chars().count() > MAX_KEY_CHARS
@@ -323,9 +353,6 @@ impl Store {
                 "A research key must be 1-{MAX_KEY_CHARS} characters without control characters."
             ));
         }
-        let _guard = WRITE_LOCK
-            .lock()
-            .map_err(|_| "The research store lock is poisoned.".to_string())?;
         let state = self.state();
         let delta: Map<String, Value> = match state.get(kind, key) {
             Some(existing) => data
@@ -450,6 +477,11 @@ impl Store {
                 "Keys starting with '{RESERVED_KEY_PREFIX}' are reserved for the engine."
             ));
         }
+        // Choosing a free key and writing it must not be interleaved with another writer, or two
+        // parallel branches would get the same `c1` and the second would overwrite the first.
+        let _guard = WRITE_LOCK
+            .lock()
+            .map_err(|_| "The research store lock is poisoned.".to_string())?;
         let state = self.state();
         let key = match key.map(str::trim).filter(|k| !k.is_empty()) {
             Some(k) => k.to_string(),
@@ -505,9 +537,12 @@ impl Store {
                 .map(str::trim)
                 .filter(|c| !c.is_empty())
                 .or_else(|| existing.and_then(|e| e.str_field("claim")));
-            let Some(claim) = claim else {
+            let Some(claim) = claim.map(str::to_string) else {
                 return Err("Evidence must say which claim it is about (`claim`).".into());
             };
+            let claim = claim.as_str();
+            // Saved as it was looked up, so the evidence is found under its claim.
+            fields.insert("claim".into(), Value::String(claim.to_string()));
             if state.get(Kind::Claim, claim).is_none() {
                 let known: Vec<&str> = state
                     .of_kind(Kind::Claim)
@@ -531,7 +566,7 @@ impl Store {
                 }
             }
         }
-        let changed = self.upsert(kind, &key, by, fields)?;
+        let changed = self.upsert_locked(kind, &key, by, fields)?;
         Ok(Recorded { kind, key, changed })
     }
 
@@ -805,6 +840,46 @@ mod report_tests {
 
     fn data(value: Value) -> Map<String, Value> {
         value.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn writers_at_the_same_time_get_different_keys_and_keep_each_others_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("r"));
+        std::thread::scope(|scope| {
+            for n in 0..8 {
+                let store = &store;
+                scope.spawn(move || {
+                    store
+                        .record(
+                            Kind::Claim,
+                            None,
+                            "agent",
+                            data(json!({"text": format!("claim {n}")})),
+                        )
+                        .unwrap();
+                });
+            }
+        });
+        assert_eq!(store.state().of_kind(Kind::Claim).count(), 8);
+    }
+
+    #[test]
+    fn evidence_is_saved_under_the_claim_it_was_looked_up_by() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("r"));
+        store
+            .record(Kind::Claim, Some("c1"), "a", data(json!({"text": "t"})))
+            .unwrap();
+        store
+            .record(
+                Kind::Evidence,
+                None,
+                "a",
+                data(json!({"claim": " c1 ", "text": "found"})),
+            )
+            .unwrap();
+        assert!(store.digest(2000).contains("(open, 1 evidence)"));
     }
 
     #[test]

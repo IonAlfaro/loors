@@ -295,6 +295,7 @@ pub fn restore_copies(root: &Path, before: &Hashes, after: &Hashes, src: &Path) 
         };
         if old == "missing" {
             if target.is_file() && std::fs::remove_file(&target).is_ok() {
+                prune_empty_dirs(&root, &target);
                 done.push(format!("removed '{path}'"));
             }
             continue;
@@ -313,11 +314,25 @@ pub fn restore_copies(root: &Path, before: &Hashes, after: &Hashes, src: &Path) 
     for path in after.keys().filter(|p| !before.contains_key(*p)) {
         if let Ok(target) = resolve_inside(&root, path) {
             if target.is_file() && std::fs::remove_file(&target).is_ok() {
+                prune_empty_dirs(&root, &target);
                 done.push(format!("removed '{path}'"));
             }
         }
     }
     done
+}
+
+/// Removes the folders a deleted file leaves empty, up to (not including) `root`. A folder that
+/// still holds something is left alone. Without this, a protected path that did not exist at
+/// baseline would stay behind as an empty folder and be reported as "created" for ever.
+fn prune_empty_dirs(root: &Path, removed_file: &Path) {
+    let mut dir = removed_file.parent();
+    while let Some(current) = dir {
+        if current == root || !current.starts_with(root) || std::fs::remove_dir(current).is_err() {
+            break;
+        }
+        dir = current.parent();
+    }
 }
 
 pub fn compile_patterns(patterns: &[String]) -> Result<Vec<Regex>, String> {
@@ -605,21 +620,63 @@ pub fn page_text(html: &str) -> String {
     normalize(&text)
 }
 
+/// Replaces HTML character references (`&amp;`, `&rsquo;`, `&#8217;`, `&#x2019;`) by the
+/// characters they stand for, in one pass (so `&amp;lt;` becomes `&lt;`, not `<`). References it
+/// does not know are left as they are.
+pub fn decode_entities(text: &str) -> String {
+    static REFERENCE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let reference = REFERENCE.get_or_init(|| {
+        Regex::new(r"&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]{1,10});")
+            .expect("static pattern")
+    });
+    reference
+        .replace_all(text, |caps: &regex::Captures| {
+            let name = &caps[1];
+            let decoded = if let Some(number) = name.strip_prefix('#') {
+                let code = match number.strip_prefix(['x', 'X']) {
+                    Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                    None => number.parse::<u32>().ok(),
+                };
+                code.and_then(char::from_u32)
+            } else {
+                match name {
+                    "nbsp" => Some(' '),
+                    "amp" => Some('&'),
+                    "lt" => Some('<'),
+                    "gt" => Some('>'),
+                    "quot" => Some('"'),
+                    "apos" => Some('\''),
+                    "lsquo" => Some('\u{2018}'),
+                    "rsquo" => Some('\u{2019}'),
+                    "ldquo" => Some('\u{201c}'),
+                    "rdquo" => Some('\u{201d}'),
+                    "ndash" => Some('\u{2013}'),
+                    "mdash" => Some('\u{2014}'),
+                    "hellip" => Some('\u{2026}'),
+                    "copy" => Some('\u{a9}'),
+                    "reg" => Some('\u{ae}'),
+                    "trade" => Some('\u{2122}'),
+                    "laquo" => Some('\u{ab}'),
+                    "raquo" => Some('\u{bb}'),
+                    "middot" => Some('\u{b7}'),
+                    "bull" => Some('\u{2022}'),
+                    "times" => Some('\u{d7}'),
+                    "minus" => Some('\u{2212}'),
+                    "deg" => Some('\u{b0}'),
+                    "shy" => Some('\u{ad}'),
+                    _ => None,
+                }
+            };
+            decoded.map_or_else(|| caps[0].to_string(), |c| c.to_string())
+        })
+        .into_owned()
+}
+
 pub fn normalize(text: &str) -> String {
-    let mut text = text.to_string();
-    for (entity, plain) in [
-        ("&nbsp;", " "),
-        ("&amp;", "&"),
-        ("&lt;", "<"),
-        ("&gt;", ">"),
-        ("&quot;", "\""),
-        ("&#39;", "'"),
-        ("&apos;", "'"),
-    ] {
-        text = text.replace(entity, plain);
-    }
+    let text = decode_entities(text);
     let text: String = text
         .chars()
+        .filter(|c| *c != '\u{ad}')
         .map(|c| match c {
             '\u{2018}' | '\u{2019}' => '\'',
             '\u{201c}' | '\u{201d}' => '"',
@@ -686,19 +743,43 @@ pub(crate) async fn fetch_page(url: &str, allow_private: bool) -> Result<String,
     Err("too many redirects".into())
 }
 
+/// [`fetch_page`] that gives up as soon as the run is stopped, instead of after its timeouts.
+pub(crate) async fn fetch_page_unless_stopped(
+    url: &str,
+    allow_private: bool,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<String, String> {
+    let fetch = fetch_page(url, allow_private);
+    tokio::pin!(fetch);
+    loop {
+        tokio::select! {
+            result = &mut fetch => return result,
+            _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {
+                if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err("stopped".into());
+                }
+            }
+        }
+    }
+}
+
 /// Fetches each cited page and checks the quote. Returns `(violations, diagnostics)`: a quote
 /// that is not on the page is a rule broken (a made-up citation); a page that cannot be reached
 /// only means the citation could not be confirmed.
 pub async fn check_citations(
     items: &[Citation],
     allow_private: bool,
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> (Vec<String>, Vec<String>) {
     let mut violations = Vec::new();
     let mut diagnostics = Vec::new();
     let mut pages: HashMap<String, Result<String, String>> = HashMap::new();
     for item in items {
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            break;
+        }
         if !pages.contains_key(&item.url) {
-            let fetched = fetch_page(&item.url, allow_private)
+            let fetched = fetch_page_unless_stopped(&item.url, allow_private, cancel)
                 .await
                 .map(|html| page_text(&html));
             pages.insert(item.url.clone(), fetched);
@@ -827,6 +908,38 @@ mod tests {
         let done = restore_copies(dir.path(), &before, &after, copies.path());
         assert_eq!(done.len(), 3, "{done:?}");
         assert_eq!(snapshot(dir.path(), &protect).unwrap(), before);
+        assert!(changes(&before, &snapshot(dir.path(), &protect).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn character_references_are_decoded_once_and_quotes_survive_them() {
+        assert_eq!(
+            decode_entities("It&#8217;s &amp;lt; &mdash; &#x41;&rsquo; &unknown; &#99999999;"),
+            "It\u{2019}s &lt; \u{2014} A\u{2019} &unknown; &#99999999;"
+        );
+        let page =
+            page_text("<p>It&#8217;s the <b>largest</b> known&nbsp;prime &mdash; so far.</p>");
+        assert!(quote_in_page(
+            &page,
+            "It's the largest known prime - so far."
+        ));
+    }
+
+    #[test]
+    fn a_protected_folder_that_did_not_exist_is_not_left_behind_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let copies = tempfile::tempdir().unwrap();
+        let protect = vec!["spec".to_string()];
+        let before = snapshot(dir.path(), &protect).unwrap();
+        assert!(save_copies(dir.path(), &protect, copies.path()).unwrap());
+        write(dir.path(), "spec/deep/x.md", "made up");
+        let after = snapshot(dir.path(), &protect).unwrap();
+        assert!(!changes(&before, &after).is_empty());
+        restore_copies(dir.path(), &before, &after, copies.path());
+        assert!(
+            !dir.path().join("spec").exists(),
+            "the empty folders are removed too"
+        );
         assert!(changes(&before, &snapshot(dir.path(), &protect).unwrap()).is_empty());
     }
 
@@ -1027,7 +1140,8 @@ mod tests {
             url: "http://127.0.0.1:9/x".into(),
             quote: "a long enough quotation".into(),
         }];
-        let (violations, diagnostics) = check_citations(&items, false).await;
+        let (violations, diagnostics) =
+            check_citations(&items, false, &std::sync::atomic::AtomicBool::new(false)).await;
         assert!(violations.is_empty(), "{violations:?}");
         assert!(
             diagnostics[0].contains("could not confirm"),

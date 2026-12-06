@@ -67,17 +67,7 @@ pub fn readable_text(html: &str) -> String {
         .expect("static pattern")
         .replace_all(&text, "")
         .into_owned();
-    for (entity, plain) in [
-        ("&nbsp;", " "),
-        ("&amp;", "&"),
-        ("&lt;", "<"),
-        ("&gt;", ">"),
-        ("&quot;", "\""),
-        ("&#39;", "'"),
-        ("&apos;", "'"),
-    ] {
-        text = text.replace(entity, plain);
-    }
+    text = super::verifier::decode_entities(&text);
     let lines: Vec<String> = text
         .lines()
         .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))

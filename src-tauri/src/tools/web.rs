@@ -334,7 +334,7 @@ pub(super) async fn web_search_ddg(query: &str) -> Result<String, String> {
         .timeout(std::time::Duration::from_secs(15))
         .build()
     else {
-        return Err("Error inicializando cliente HTTP.".into());
+        return Err("Could not initialise the HTTP client.".into());
     };
 
     // 1. Try DuckDuckGo Lite first

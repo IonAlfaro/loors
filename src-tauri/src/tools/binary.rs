@@ -338,7 +338,10 @@ pub(super) async fn run_binary_inspect(
     })() {
         Ok(b) => b,
         Err(e) => {
-            return ToolResult::failed(format!("Error leyendo binario '{}': {e}", target.display()))
+            return ToolResult::failed(format!(
+                "Could not read the binary '{}': {e}",
+                target.display()
+            ))
         }
     };
 
