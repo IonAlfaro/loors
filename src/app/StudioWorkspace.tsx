@@ -1,0 +1,531 @@
+import { PanelResizer } from "../components/PanelResizer";
+import { Suspense } from "react";
+import { Background, MiniMap, Panel, ReactFlow } from "@xyflow/react";
+import {
+  AlertTriangle,
+  CircleAlert,
+  Check,
+  Crosshair,
+  Eye,
+  EyeOff,
+  FolderOpen,
+  LayoutGrid,
+  Maximize,
+  Maximize2,
+  Minimize2,
+  Minus,
+  Play,
+  Plus,
+  Save,
+  Sliders,
+  Sparkles,
+  Square,
+  X,
+} from "lucide-react";
+import { arePortsCompatible } from "../components/nodePorts";
+import { Sidebar } from "../components/Sidebar";
+import { ConsolePanel } from "../components/ConsolePanel";
+import { useGraphStore } from "../store/useGraphStore";
+import { NODE_BLUEPRINTS, type LoorsNodeKind } from "../types/graph";
+import { Inspector, ArchitectChat, nodeTypes } from "./appShared";
+import type { StudioCtx } from "./useStudioState";
+
+export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
+  const { locale, t, resolvedTheme, fitView, zoomIn, zoomOut, setLauncherOpen, setStudioWelcome, setIoOpen, setWideInspector, harnessLeftWidth, setHarnessLeftWidth, harnessRightWidth, setHarnessRightWidth, renamingHarness, setRenamingHarness, harnessNotice, setHarnessNotice, canvasZoom, setCanvasZoom, setInspectorEdgeId, closingHarnessId, triggerArmed, quickAdd, setQuickAdd, justSaved, canvasRef, harnessViewports, appMode, draftPersistenceError, rightPanelTab, setRightPanelTab, dimResourceEdges, setDimResourceEdges, selectedNodeId, workflowName, setWorkflowName, nodes, onNodesChange, onEdgesChange, onConnect, addNode, autoLayout, harnessTabs, activeHarnessTabId, switchHarnessTab, savedLibraryName, dirty, pendingGate, setSelectedNodeId, importWorkflow, runStatus, consoleOpen, setConsoleOpen, sidebarCollapsed, rightPanelCollapsed, inspectorExpanded, paletteHidden, setBanner, addNodeConnected, focusHarnessNode, displayEdges, readiness, openSetupChecklist, handleRun, handleStop, handleCanvasDrop, handlePaneDoubleClick, isRunning, saveHarness, saveFailure, handleSaveWorkflow, requestHarnessClose, statusCluster } = ctx;
+  return (
+    <>
+      <div
+        className="loors-workspace"
+        style={{
+          display: appMode === "harness" ? "grid" : "none",
+          gridTemplateColumns: [
+            paletteHidden ? null : `minmax(0, min(${harnessLeftWidth}px, 22vw))`,
+            paletteHidden ? null : "4px",
+            "minmax(0, 1fr)",
+            rightPanelCollapsed ? null : "4px",
+            rightPanelCollapsed ? null : inspectorExpanded ? "min(680px, 62%)" : `minmax(0, min(${harnessRightWidth}px, 34vw))`,
+          ]
+            .filter(Boolean)
+            .join(" "),
+        }}
+      >
+        <Sidebar collapsed={paletteHidden} />
+        {!paletteHidden && (
+          <PanelResizer
+            label={locale === "es" ? "Ajustar panel izquierdo" : "Resize left panel"}
+            side="left"
+            width={harnessLeftWidth}
+            min={190}
+            max={440}
+            defaultWidth={256}
+            storageKey="loors_harness_left_w"
+            onResize={setHarnessLeftWidth}
+          />
+        )}
+
+        <div className="loors-center">
+          {appMode === "harness" && dirty && draftPersistenceError && (
+            <div role="alert" className="draft-persistence-warning" style={{
+              display: "flex", alignItems: "center", gap: 8, padding: "8px 12px",
+              color: "var(--color-warning, #fbbf24)", background: "rgba(120, 53, 15, 0.22)",
+              borderBottom: "1px solid rgba(251, 191, 36, 0.28)", fontSize: 12,
+            }}>
+              <AlertTriangle size={15} aria-hidden="true" />
+              {locale === "es"
+                ? "No se pudo guardar una copia local del borrador. Los cambios sin guardar podrían perderse al cerrar Studio."
+                : "A local draft copy could not be saved. Unsaved changes may be lost when Studio closes."}
+            </div>
+          )}
+          <div className="harness-tabbar harness-header" role="tablist" aria-label="Harness tabs">
+            <div className="harness-tabs-scroll">
+              {harnessTabs.map((tab, tabIndex) => {
+                const isActive = tab.id === activeHarnessTabId;
+                const status = isActive ? runStatus : tab.runStatus;
+                const title = isActive ? workflowName : tab.workflowName;
+                const duplicateTitle = harnessTabs.some((other) => other.id !== tab.id && (
+                  other.id === activeHarnessTabId ? workflowName : other.workflowName
+                ) === title);
+                const visibleTitle = duplicateTitle ? `${tabIndex + 1}. ${title}` : title;
+                const tabDirty = isActive ? dirty : tab.dirty;
+                const tabSavedName = isActive ? savedLibraryName : tab.savedLibraryName;
+                const documentStatus = tabDirty
+                  ? (locale === "es" ? "Cambios sin guardar" : "Unsaved changes")
+                  : tabSavedName ? (locale === "es" ? "Guardado" : "Saved") : "";
+                const hasGate = Boolean(isActive ? pendingGate : tab.pendingGate);
+                return (
+                  <div
+                    key={tab.id}
+                    role="tab"
+                    aria-selected={isActive}
+                    className={`harness-tab ${isActive ? "active" : ""} ${status === "running" ? "is-running" : ""}`}
+                    tabIndex={0}
+                    title={[visibleTitle, documentStatus].filter(Boolean).join(" · ")}
+                    onKeyDown={(event) => {
+                      if (event.target !== event.currentTarget || !["Enter", " "].includes(event.key)) return;
+                      event.preventDefault();
+                      if (!isActive) switchHarnessTab(tab.id);
+                    }}
+                    onClick={() => {
+                      if (!isActive) {
+                        switchHarnessTab(tab.id);
+                      }
+                    }}
+                  >
+                    <span
+                      className={`harness-tab-dot ${
+                        hasGate
+                          ? "gate"
+                          : status === "running"
+                            ? "running"
+                            : status === "completed"
+                              ? "done"
+                              : status === "failed"
+                                ? "failed"
+                                : ""
+                      }`}
+                    />
+                    {isActive && renamingHarness ? (
+                      <input
+                        className="harness-tab-rename"
+                        autoFocus
+                        value={workflowName}
+                        aria-label={locale === "es" ? "Nombre del arnés" : "Harness name"}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => setWorkflowName(e.target.value)}
+                        onBlur={() => setRenamingHarness(false)}
+                        onKeyDown={(e) => {
+                          e.stopPropagation();
+                          if (e.key === "Enter" || e.key === "Escape") setRenamingHarness(false);
+                        }}
+                      />
+                    ) : (
+                      <span
+                        className="harness-tab-title truncate-text"
+                        onDoubleClick={() => { if (isActive) setRenamingHarness(true); }}
+                      >
+                        {visibleTitle || (locale === "es" ? "Arnés" : "Harness")}
+                      </span>
+                    )}
+                    {tabDirty && <span className="harness-tab-unsaved" aria-label={documentStatus} />}
+                    <button
+                      type="button"
+                      className="harness-tab-close"
+                      disabled={closingHarnessId === tab.id}
+                      title={locale === "es" ? "Cerrar pestaña" : "Close tab"}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        requestHarnessClose(tab.id);
+                      }}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                );
+              })}
+              <button
+                type="button"
+                className="harness-tab-add"
+                aria-label={locale === "es" ? "Nuevo flujo" : "New workflow"}
+                title={locale === "es" ? "Nuevo flujo" : "New workflow"}
+                onClick={() => { setStudioWelcome(false); setLauncherOpen(true); }}
+              >
+                <Plus size={14} />
+              </button>
+            </div>
+            {harnessNotice?.tabId === activeHarnessTabId && (
+              <span className="harness-tab-notice" role="status" title={harnessNotice.text}>{harnessNotice.text}</span>
+            )}
+            <div className="harness-header-actions">
+              {statusCluster}
+              <button
+                type="button"
+                className="icon-btn"
+                title={t("nav.library")}
+                aria-label={t("nav.library")}
+                onClick={() => setIoOpen(true)}
+              >
+                <FolderOpen size={16} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn harness-save-btn"
+                title={justSaved ? (locale === "es" ? "Guardado" : "Saved") : (locale === "es" ? "Guardar arnés (Ctrl+S)" : "Save harness (Ctrl+S)")}
+                aria-label={locale === "es" ? "Guardar arnés" : "Save harness"}
+                onClick={() => void handleSaveWorkflow(false)}
+              >
+                {justSaved ? <Check size={16} className="u-success" /> : <Save size={16} />}
+                {dirty && !justSaved && <span className="harness-save-dot" />}
+              </button>
+              <span className="header-sep" aria-hidden="true" />
+              {isRunning || triggerArmed ? (
+                <button type="button" className="btn-danger" onClick={() => void handleStop()}>
+                  <Square size={14} />
+                  <span>{t("nav.stop")}</span>
+                </button>
+              ) : !readiness.ready ? (
+                <button
+                  type="button"
+                  className="btn-secondary run-needs-setup"
+                  title={locale === "es" ? "Completa la configuración para poder ejecutar" : "Finish setup to run"}
+                  onClick={openSetupChecklist}
+                >
+                  <CircleAlert size={16} />
+                  <span>
+                    {locale === "es"
+                      ? readiness.missing === 1 ? "Falta 1 paso" : `Faltan ${readiness.missing} pasos`
+                      : readiness.missing === 1 ? "1 step left" : `${readiness.missing} steps left`}
+                  </span>
+                </button>
+              ) : (
+                <button type="button" className="btn-primary" onClick={() => handleRun()}>
+                  <Play size={14} />
+                  <span>{t("nav.run")}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <main
+            ref={canvasRef}
+            className="loors-canvas"
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={handleCanvasDrop}
+            onDoubleClick={handlePaneDoubleClick}
+          >
+            <ReactFlow
+              className={canvasZoom < 0.7 ? "canvas-overview" : undefined}
+              nodes={nodes}
+              edges={displayEdges}
+              nodeTypes={nodeTypes}
+              onNodesChange={onNodesChange}
+              onEdgesChange={onEdgesChange}
+              onConnect={onConnect}
+              isValidConnection={(connection) => {
+                const source = connection.sourceHandle ?? "exec";
+                return arePortsCompatible(connection.sourceHandle, connection.targetHandle)
+                  && (source.endsWith("_ref") || !displayEdges.some((edge) =>
+                    edge.source === connection.source && (edge.sourceHandle ?? "exec") === source
+                  ));
+              }}
+              onConnectEnd={(_, connection) => {
+                if (connection.isValid || !connection.fromHandle || !connection.toHandle) return;
+                if (!arePortsCompatible(connection.fromHandle.id, connection.toHandle.id)) {
+                  setBanner(locale === "es"
+                    ? "Los puertos de recursos deben ser del mismo tipo."
+                    : "Resource ports must have the same type.");
+                } else {
+                  const source = connection.fromHandle.type === "source" ? connection.fromHandle : connection.toHandle;
+                  const port = source.id ?? "exec";
+                  if (!port.endsWith("_ref") && displayEdges.some((edge) =>
+                    edge.source === source.nodeId && (edge.sourceHandle ?? "exec") === port
+                  )) {
+                    setBanner(locale === "es"
+                      ? "Este puerto ya tiene una salida de flujo."
+                      : "This port already has an outgoing flow connection.");
+                  }
+                }
+              }}
+              onNodeClick={(_, node) => {
+                setSelectedNodeId(node.id);
+                setRightPanelTab("inspector");
+                setQuickAdd(null);
+              }}
+              onPaneClick={() => {
+                setSelectedNodeId(null);
+                setQuickAdd(null);
+              }}
+              deleteKeyCode={["Backspace", "Delete"]}
+              onBeforeDelete={async ({ nodes, edges }) => {
+                useGraphStore.getState().deleteGraphElements(
+                  nodes.map((node) => node.id),
+                  edges.map((edge) => edge.id),
+                );
+                return false;
+              }}
+              onViewportChange={(viewport) => setCanvasZoom(viewport.zoom)}
+              onMoveEnd={(_, viewport) => {
+                if (appMode === "harness" && canvasRef.current?.clientWidth) {
+                  harnessViewports.current.set(activeHarnessTabId, viewport);
+                }
+              }}
+              minZoom={0.2}
+              colorMode={resolvedTheme}
+            >
+              <Background gap={22} size={1} color="var(--line)" />
+              {!consoleOpen && (
+                <MiniMap
+                  nodeColor="var(--muted)"
+                  nodeStrokeWidth={0}
+                  nodeBorderRadius={3}
+                  maskColor="color-mix(in srgb, var(--scrim) 70%, transparent)"
+                  pannable
+                  zoomable
+                />
+              )}
+              <Panel position="bottom-center" className="canvas-toolbar">
+                <div className="canvas-toolbar-group">
+                  <button type="button" className="canvas-tool-btn" title={locale === "es" ? "Alejar" : "Zoom out"} aria-label={locale === "es" ? "Alejar" : "Zoom out"} onClick={() => zoomOut({ duration: 160 })}>
+                    <Minus size={16} />
+                  </button>
+                  <output className="canvas-zoom tabular-nums" aria-label={locale === "es" ? "Zoom del lienzo" : "Canvas zoom"}>
+                    {Math.round(canvasZoom * 100)}%
+                  </output>
+                  <button type="button" className="canvas-tool-btn" title={locale === "es" ? "Acercar" : "Zoom in"} aria-label={locale === "es" ? "Acercar" : "Zoom in"} onClick={() => zoomIn({ duration: 160 })}>
+                    <Plus size={16} />
+                  </button>
+                  <button type="button" className="canvas-tool-btn" title={locale === "es" ? "Ajustar a la vista" : "Fit to view"} aria-label={locale === "es" ? "Ajustar a la vista" : "Fit to view"} onClick={() => fitView({ padding: 0.16, duration: 250 })}>
+                    <Maximize size={16} />
+                  </button>
+                </div>
+                <span className="canvas-toolbar-sep" aria-hidden="true" />
+                <div className="canvas-toolbar-group">
+                  <button
+                    type="button"
+                    className="canvas-tool-btn has-label"
+                    title={t("canvas.arrange")}
+                    onClick={() => {
+                      autoLayout();
+                      setTimeout(() => fitView({ padding: 0.16, duration: 250 }), 30);
+                    }}
+                  >
+                    <LayoutGrid size={16} />
+                    <span>{t("canvas.arrange")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`canvas-tool-btn ${dimResourceEdges ? "active" : ""}`}
+                    aria-pressed={dimResourceEdges}
+                    aria-label={locale === "es" ? "Atenuar conexiones de recursos" : "Dim resource connections"}
+                    title={locale === "es" ? "Atenuar conexiones de recursos" : "Dim resource connections"}
+                    onClick={() => setDimResourceEdges(!dimResourceEdges)}
+                  >
+                    {dimResourceEdges ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
+                  {selectedNodeId && (
+                    <button
+                      type="button"
+                      className="canvas-tool-btn"
+                      title={locale === "es" ? "Centrar selección" : "Center selection"}
+                      aria-label={locale === "es" ? "Centrar selección" : "Center selection"}
+                      onClick={() => focusHarnessNode(selectedNodeId)}
+                    >
+                      <Crosshair size={16} />
+                    </button>
+                  )}
+                </div>
+              </Panel>
+            </ReactFlow>
+
+            {quickAdd && (
+              <div
+                className="quick-add-menu"
+                style={{
+                  left: Math.min(
+                    Math.max(16, quickAdd.screenX - (sidebarCollapsed ? 24 : 268)),
+                    window.innerWidth - 580
+                  ),
+                  top: Math.min(quickAdd.screenY - 52, window.innerHeight - 360),
+                }}
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  placeholder={quickAdd.fromNodeId
+                    ? (locale === "es" ? "Añadir el siguiente paso…" : "Add the next step…")
+                    : (locale === "es" ? "Añadir nodo aquí…" : "Add a node here…")}
+                  value={quickAdd.query}
+                  onChange={(e) =>
+                    setQuickAdd({ ...quickAdd, query: e.target.value })
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setQuickAdd(null);
+                  }}
+                />
+                <div className="quick-add-list">
+                  {(Object.keys(NODE_BLUEPRINTS) as LoorsNodeKind[])
+                    .filter((k) => k !== "custom")
+                    .filter((k) => {
+                      const q = quickAdd.query.trim().toLowerCase();
+                      if (!q) return true;
+                      const bp = NODE_BLUEPRINTS[k];
+                      return (
+                        bp.label.toLowerCase().includes(q) ||
+                        bp.description.toLowerCase().includes(q)
+                      );
+                    })
+                    .slice(0, 8)
+                    .map((k) => {
+                      const bp = NODE_BLUEPRINTS[k];
+                      return (
+                        <button
+                          key={k}
+                          type="button"
+                          className="quick-add-item"
+                          onClick={() => {
+                            if (quickAdd.fromNodeId) addNodeConnected(k, quickAdd.fromNodeId);
+                            else addNode(k, quickAdd.flowPos);
+                            setRightPanelTab("inspector");
+                            setQuickAdd(null);
+                          }}
+                        >
+                          <span
+                            className="loors-node-dot"
+                            style={{ background: bp.accent }}
+                          />
+                          <span>{bp.label}</span>
+                        </button>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
+          </main>
+
+          <ConsolePanel onFocusNode={focusHarnessNode} />
+        </div>
+
+        {!rightPanelCollapsed && (
+          !inspectorExpanded ? <PanelResizer
+            label={locale === "es" ? "Ajustar panel derecho" : "Resize right panel"}
+            side="right"
+            width={harnessRightWidth}
+            min={280}
+            max={640}
+            defaultWidth={360}
+            storageKey="loors_harness_right_w"
+            onResize={setHarnessRightWidth}
+          /> : <div />
+        )}
+
+        <aside
+          className={`loors-right-panel ${inspectorExpanded ? "is-wide-inspector" : ""}`}
+          style={{ display: rightPanelCollapsed ? "none" : "flex" }}
+        >
+          <div className="right-panel-heading">
+          <div className="right-panel-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={rightPanelTab === "inspector"}
+              className={`right-panel-tab ${rightPanelTab === "inspector" ? "active" : ""}`}
+              onClick={() => setRightPanelTab("inspector")}
+            >
+              <Sliders size={14} />
+              <span>{t("canvas.inspector")}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={rightPanelTab === "architect"}
+              className={`right-panel-tab ${rightPanelTab === "architect" ? "active" : ""}`}
+              onClick={() => setRightPanelTab("architect")}
+            >
+              <Sparkles size={14} className="u-accent-fg" />
+              <span>{t("canvas.architect")}</span>
+            </button>
+          </div>
+
+            {rightPanelTab === "inspector" && (
+              <button
+                type="button"
+                className="icon-btn inspector-width-toggle"
+                aria-pressed={inspectorExpanded}
+                aria-label={locale === "es" ? "Vista amplia del Inspector" : "Wide Inspector"}
+                title={locale === "es" ? "Vista amplia del Inspector" : "Wide Inspector"}
+                onClick={() => setWideInspector((wide) => !wide)}
+              >
+                {inspectorExpanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+              </button>
+            )}
+          </div>
+
+          <div
+            className="right-panel-pane"
+            style={{ display: rightPanelTab === "inspector" ? "flex" : "none" }}
+          >
+            <Suspense fallback={<div style={{ flex: 1, minHeight: 0 }} />}>
+              <Inspector key={activeHarnessTabId} onHighlightEdge={setInspectorEdgeId}
+                onShowConsole={() => setConsoleOpen(true)} onStartHarness={() => { setStudioWelcome(false); setLauncherOpen(true); }} />
+            </Suspense>
+          </div>
+          <div
+            className="right-panel-pane"
+            style={{ display: rightPanelTab === "architect" ? "flex" : "none" }}
+          >
+            <Suspense fallback={<div style={{ flex: 1, minHeight: 0 }} />}>
+              <ArchitectChat
+                open={true}
+                onApplyGraph={(wf, opts) => {
+                const state = useGraphStore.getState();
+                const { activeHarnessTabId: tabId, savedLibraryName } = state;
+                const restore = opts.restore;
+                const libraryName = restore ? restore.libraryName : opts.isPatch ? savedLibraryName : null;
+                const shouldSave = !restore || (opts.isPatch && Boolean(libraryName));
+                importWorkflow(wf, libraryName, {
+                  preserveModels: true,
+                  preserveSelection: opts.isPatch || Boolean(restore),
+                  dirty: shouldSave || Boolean(restore?.dirty),
+                });
+                if (!opts.isPatch && !restore) {
+                  autoLayout();
+                  setRightPanelTab("inspector");
+                  setTimeout(() => {
+                    if (useGraphStore.getState().activeHarnessTabId === tabId) {
+                      fitView({ padding: 0.16, duration: 250 });
+                    }
+                  }, 30);
+                }
+                const applied = opts.summary || (locale === "es" ? `Arnés aplicado: ${wf.name}` : `Harness applied: ${wf.name}`);
+                setHarnessNotice({ tabId, text: applied });
+                if (shouldSave) {
+                  void saveHarness(tabId, true).catch((error) => setBanner(saveFailure(error)));
+                }
+                }}
+              />
+            </Suspense>
+          </div>
+        </aside>
+      </div>
+    </>
+  );
+}
