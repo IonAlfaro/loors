@@ -1,0 +1,126 @@
+use super::*;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::time::Duration;
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+};
+
+#[test]
+fn job_cpu_configuration_rejects_invalid_values() {
+    assert_eq!(windows_job_cpu_rate(None).unwrap(), 5000);
+    assert_eq!(windows_job_cpu_rate(Some("1")).unwrap(), 100);
+    assert_eq!(windows_job_cpu_rate(Some("100")).unwrap(), 10000);
+    for value in ["0", "101", "-1", "unlimited", ""] {
+        assert!(windows_job_cpu_rate(Some(value)).is_err());
+    }
+}
+
+#[test]
+fn job_cpu_hard_cap_is_applied() {
+    use windows_sys::Win32::System::JobObjects::{
+        JobObjectCpuRateControlInformation, QueryInformationJobObject,
+        JOBOBJECT_CPU_RATE_CONTROL_INFORMATION, JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
+        JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+    };
+    let job = WindowsJob::new().expect("create job");
+    let mut info = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION::default();
+    let ok = unsafe {
+        QueryInformationJobObject(
+            job.0.as_raw_handle(),
+            JobObjectCpuRateControlInformation,
+            (&mut info as *mut JOBOBJECT_CPU_RATE_CONTROL_INFORMATION).cast(),
+            std::mem::size_of::<JOBOBJECT_CPU_RATE_CONTROL_INFORMATION>() as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_ne!(ok, 0);
+    let flags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
+    assert_eq!(info.ControlFlags & flags, flags);
+    let rate = unsafe { info.Anonymous.CpuRate };
+    assert!((100..=10000).contains(&rate));
+}
+
+#[test]
+fn job_memory_configuration_rejects_invalid_values() {
+    assert_eq!(
+        windows_job_memory_limit(Some("512")).unwrap(),
+        512 * 1024 * 1024
+    );
+    assert!(windows_job_memory_limit(Some("0")).is_err());
+    assert!(windows_job_memory_limit(Some("128")).is_err());
+    assert!(windows_job_memory_limit(Some("32769")).is_err());
+    assert!(windows_job_memory_limit(Some("unlimited")).is_err());
+}
+
+#[tokio::test]
+async fn atomic_job_child_can_run() {
+    let root = tempfile::tempdir().unwrap();
+    let mut cmd = Command::new("powershell");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "[Console]::Write('loors-job-ok')",
+    ])
+    .current_dir(root.path());
+    restrict_shell_environment(&mut cmd);
+    let output = bounded_output(&mut cmd, 15)
+        .await
+        .expect("atomic process output");
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"loors-job-ok");
+}
+
+#[tokio::test]
+async fn closing_job_terminates_child_and_descendant() {
+    let root = tempfile::tempdir().unwrap();
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command",
+            "$p = Start-Process powershell.exe -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 120' -WindowStyle Hidden -PassThru; [Console]::WriteLine($p.Id); Start-Sleep -Seconds 120"])
+            .current_dir(root.path());
+    restrict_shell_environment(&mut cmd);
+    let mut child = NativeBackgroundShell::start(&cmd).expect("spawn parent");
+    fn open(pid: u32) -> OwnedHandle {
+        let raw = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                0,
+                pid,
+            )
+        };
+        assert!(!raw.is_null(), "open process");
+        unsafe { OwnedHandle::from_raw_handle(raw) }
+    }
+    let parent = open(child.id());
+    let pid: u32 = tokio::time::timeout(Duration::from_secs(30), async {
+        let mut bytes = Vec::new();
+        loop {
+            let (stdout, _, status) = child.poll().expect("poll parent");
+            bytes.extend(stdout);
+            assert!(bytes.len() <= 1024, "unexpected stdout");
+            if let Some(end) = bytes.iter().position(|&byte| byte == b'\n') {
+                break String::from_utf8_lossy(&bytes[..end])
+                    .trim()
+                    .parse()
+                    .expect("descendant PID");
+            }
+            assert!(status.is_none(), "parent exited prematurely");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("descendant PID timeout");
+    let descendant = open(pid);
+    assert!(child.contains_process(parent.as_raw_handle()));
+    assert!(child.contains_process(descendant.as_raw_handle()));
+    drop(child);
+    let result = tokio::task::spawn_blocking(move || unsafe {
+        (
+            WaitForSingleObject(parent.as_raw_handle(), 15_000),
+            WaitForSingleObject(descendant.as_raw_handle(), 15_000),
+        )
+    })
+    .await
+    .expect("process wait task");
+    assert_eq!(result, (0, 0), "parent and descendant must terminate");
+}
