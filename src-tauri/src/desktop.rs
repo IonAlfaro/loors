@@ -1127,15 +1127,14 @@ async fn delete_local_model(path: String) -> Result<(), String> {
     })?;
     let _filesystem_operations = models::lock_model_operations(false)?;
     let targets = crate::local_model_delete_targets(&path)?;
-    let _model_use = models::lock_model_use(
-        targets.first().ok_or("No GGUF files to delete")?,
-        true,
-    )
-    .map_err(|e| {
-        format!(
+    let _model_use =
+        models::lock_model_use(targets.first().ok_or("No GGUF files to delete")?, true).map_err(
+            |e| {
+                format!(
             "This model is being downloaded or used; cancel the download or unload it first. ({e})"
         )
-    })?;
+            },
+        )?;
     for shard in targets {
         fs::remove_file(&shard)
             .map_err(|e| format!("No se pudo eliminar {}: {e}", shard.display()))?;
