@@ -80,171 +80,184 @@ fn parse_binary_header_summary(bytes: &[u8]) -> String {
     );
 
     if bytes.starts_with(b"MZ") && bytes.len() >= 0x40 {
-        let pe_off =
-            u32::from_le_bytes([bytes[0x3C], bytes[0x3D], bytes[0x3E], bytes[0x3F]]) as usize;
-        if pe_off + 24 <= bytes.len() && &bytes[pe_off..pe_off + 4] == b"PE\0\0" {
-            let machine = u16::from_le_bytes([bytes[pe_off + 4], bytes[pe_off + 5]]);
-            let num_sections = u16::from_le_bytes([bytes[pe_off + 6], bytes[pe_off + 7]]) as usize;
-            let opt_hdr_size =
-                u16::from_le_bytes([bytes[pe_off + 20], bytes[pe_off + 21]]) as usize;
-            let characteristics = u16::from_le_bytes([bytes[pe_off + 22], bytes[pe_off + 23]]);
-            let arch = match machine {
-                0x8664 => "x86_64 (AMD64)",
-                0x014c => "x86 (i386)",
-                0xAA64 => "ARM64 (AArch64)",
-                _ => "unknown PE",
-            };
-            let is_dll = (characteristics & 0x2000) != 0;
-            report.push_str(&format!(
-                "Formato: Windows PE ({}) | Arquitectura: {} | Secciones: {}\n",
-                if is_dll { "DLL" } else { "EXE" },
-                arch,
-                num_sections
-            ));
-
-            let opt_off = pe_off + 24;
-            if opt_off + 28 <= bytes.len() {
-                let magic = u16::from_le_bytes([bytes[opt_off], bytes[opt_off + 1]]);
-                let entry_rva = u32::from_le_bytes([
-                    bytes[opt_off + 16],
-                    bytes[opt_off + 17],
-                    bytes[opt_off + 18],
-                    bytes[opt_off + 19],
-                ]);
-                let image_base = if magic == 0x20b && opt_off + 32 <= bytes.len() {
-                    u64::from_le_bytes([
-                        bytes[opt_off + 24],
-                        bytes[opt_off + 25],
-                        bytes[opt_off + 26],
-                        bytes[opt_off + 27],
-                        bytes[opt_off + 28],
-                        bytes[opt_off + 29],
-                        bytes[opt_off + 30],
-                        bytes[opt_off + 31],
-                    ])
-                } else if opt_off + 32 <= bytes.len() {
-                    u32::from_le_bytes([
-                        bytes[opt_off + 28],
-                        bytes[opt_off + 29],
-                        bytes[opt_off + 30],
-                        bytes[opt_off + 31],
-                    ]) as u64
-                } else {
-                    0
-                };
-                report.push_str(&format!(
-                    "ImageBase: 0x{:X} | EntryPoint RVA: 0x{:X}\n",
-                    image_base, entry_rva
-                ));
-            }
-
-            let sec_table = opt_off + opt_hdr_size;
-            report.push_str("\nSECCIONES PE:\n");
-            for i in 0..num_sections.min(32) {
-                let off = sec_table + i * 40;
-                if off + 40 > bytes.len() {
-                    break;
-                }
-                let name_raw = &bytes[off..off + 8];
-                let name = String::from_utf8_lossy(name_raw)
-                    .trim_end_matches('\0')
-                    .to_string();
-                let vsize = u32::from_le_bytes([
-                    bytes[off + 8],
-                    bytes[off + 9],
-                    bytes[off + 10],
-                    bytes[off + 11],
-                ]);
-                let vrva = u32::from_le_bytes([
-                    bytes[off + 12],
-                    bytes[off + 13],
-                    bytes[off + 14],
-                    bytes[off + 15],
-                ]);
-                let raw_size = u32::from_le_bytes([
-                    bytes[off + 16],
-                    bytes[off + 17],
-                    bytes[off + 18],
-                    bytes[off + 19],
-                ]) as usize;
-                let raw_ptr = u32::from_le_bytes([
-                    bytes[off + 20],
-                    bytes[off + 21],
-                    bytes[off + 22],
-                    bytes[off + 23],
-                ]) as usize;
-                let flags = u32::from_le_bytes([
-                    bytes[off + 36],
-                    bytes[off + 37],
-                    bytes[off + 38],
-                    bytes[off + 39],
-                ]);
-                let r = if (flags & 0x40000000) != 0 { "R" } else { "-" };
-                let w = if (flags & 0x80000000) != 0 { "W" } else { "-" };
-                let x = if (flags & 0x20000000) != 0 { "X" } else { "-" };
-                let sec_ent = if raw_ptr < bytes.len() {
-                    let end = (raw_ptr + raw_size).min(bytes.len());
-                    shannon_entropy(&bytes[raw_ptr..end])
-                } else {
-                    0.0
-                };
-                report.push_str(&format!(
-                    "  {:<8} | RVA 0x{:08X} | VSize 0x{:06X} | Raw 0x{:06X} | {}{}{} | Entropy {:.2}{}\n",
-                    name,
-                    vrva,
-                    vsize,
-                    raw_size,
-                    r,
-                    w,
-                    x,
-                    sec_ent,
-                    if w == "W" && x == "X" { " [RWX!]" } else { "" }
-                ));
-            }
-        }
+        append_pe_summary(bytes, &mut report);
     } else if bytes.starts_with(b"\x7FELF") && bytes.len() >= 64 {
-        let class = match bytes[4] {
-            1 => "ELF32",
-            2 => "ELF64",
-            _ => "ELF",
-        };
-        let endian = if bytes[5] == 1 {
-            "Little-Endian"
-        } else {
-            "Big-Endian"
-        };
-        let machine = u16::from_le_bytes([bytes[18], bytes[19]]);
-        let arch = match machine {
-            0x3E => "x86_64",
-            0x03 => "x86",
-            0xB7 => "AArch64",
-            0x28 => "ARM",
-            0xF3 => "RISC-V",
-            _ => "Otra",
-        };
-        let entry = if bytes[4] == 2 {
-            u64::from_le_bytes([
-                bytes[24], bytes[25], bytes[26], bytes[27], bytes[28], bytes[29], bytes[30],
-                bytes[31],
-            ])
-        } else {
-            u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]) as u64
-        };
-        report.push_str(&format!(
-            "Formato: {} ({}) | Arquitectura: {} | EntryPoint: 0x{:X}\n",
-            class, endian, arch, entry
-        ));
+        append_elf_summary(bytes, &mut report);
     } else if bytes.len() >= 4
         && matches!(
             u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
             0xFEEDFACE | 0xFEEDFACF | 0xCAFEBABE | 0xCEFAEDFE | 0xCFFAEDFE
         )
     {
-        report.push_str("Formato: Apple Mach-O / Universal Binary\n");
+        report.push_str("Format: Apple Mach-O / Universal Binary\n");
     } else {
         report.push_str("Format: raw / unknown binary\n");
     }
 
+    append_interesting_strings(bytes, &mut report);
+    report
+}
+
+/// PE headers and section table.
+fn append_pe_summary(bytes: &[u8], report: &mut String) {
+    let pe_off = u32::from_le_bytes([bytes[0x3C], bytes[0x3D], bytes[0x3E], bytes[0x3F]]) as usize;
+    if pe_off + 24 <= bytes.len() && &bytes[pe_off..pe_off + 4] == b"PE\0\0" {
+        let machine = u16::from_le_bytes([bytes[pe_off + 4], bytes[pe_off + 5]]);
+        let num_sections = u16::from_le_bytes([bytes[pe_off + 6], bytes[pe_off + 7]]) as usize;
+        let opt_hdr_size = u16::from_le_bytes([bytes[pe_off + 20], bytes[pe_off + 21]]) as usize;
+        let characteristics = u16::from_le_bytes([bytes[pe_off + 22], bytes[pe_off + 23]]);
+        let arch = match machine {
+            0x8664 => "x86_64 (AMD64)",
+            0x014c => "x86 (i386)",
+            0xAA64 => "ARM64 (AArch64)",
+            _ => "unknown PE",
+        };
+        let is_dll = (characteristics & 0x2000) != 0;
+        report.push_str(&format!(
+            "Format: Windows PE ({}) | Architecture: {} | Sections: {}\n",
+            if is_dll { "DLL" } else { "EXE" },
+            arch,
+            num_sections
+        ));
+
+        let opt_off = pe_off + 24;
+        if opt_off + 28 <= bytes.len() {
+            let magic = u16::from_le_bytes([bytes[opt_off], bytes[opt_off + 1]]);
+            let entry_rva = u32::from_le_bytes([
+                bytes[opt_off + 16],
+                bytes[opt_off + 17],
+                bytes[opt_off + 18],
+                bytes[opt_off + 19],
+            ]);
+            let image_base = if magic == 0x20b && opt_off + 32 <= bytes.len() {
+                u64::from_le_bytes([
+                    bytes[opt_off + 24],
+                    bytes[opt_off + 25],
+                    bytes[opt_off + 26],
+                    bytes[opt_off + 27],
+                    bytes[opt_off + 28],
+                    bytes[opt_off + 29],
+                    bytes[opt_off + 30],
+                    bytes[opt_off + 31],
+                ])
+            } else if opt_off + 32 <= bytes.len() {
+                u32::from_le_bytes([
+                    bytes[opt_off + 28],
+                    bytes[opt_off + 29],
+                    bytes[opt_off + 30],
+                    bytes[opt_off + 31],
+                ]) as u64
+            } else {
+                0
+            };
+            report.push_str(&format!(
+                "ImageBase: 0x{:X} | EntryPoint RVA: 0x{:X}\n",
+                image_base, entry_rva
+            ));
+        }
+
+        let sec_table = opt_off + opt_hdr_size;
+        report.push_str("\nPE SECTIONS:\n");
+        for i in 0..num_sections.min(32) {
+            let off = sec_table + i * 40;
+            if off + 40 > bytes.len() {
+                break;
+            }
+            let name_raw = &bytes[off..off + 8];
+            let name = String::from_utf8_lossy(name_raw)
+                .trim_end_matches('\0')
+                .to_string();
+            let vsize = u32::from_le_bytes([
+                bytes[off + 8],
+                bytes[off + 9],
+                bytes[off + 10],
+                bytes[off + 11],
+            ]);
+            let vrva = u32::from_le_bytes([
+                bytes[off + 12],
+                bytes[off + 13],
+                bytes[off + 14],
+                bytes[off + 15],
+            ]);
+            let raw_size = u32::from_le_bytes([
+                bytes[off + 16],
+                bytes[off + 17],
+                bytes[off + 18],
+                bytes[off + 19],
+            ]) as usize;
+            let raw_ptr = u32::from_le_bytes([
+                bytes[off + 20],
+                bytes[off + 21],
+                bytes[off + 22],
+                bytes[off + 23],
+            ]) as usize;
+            let flags = u32::from_le_bytes([
+                bytes[off + 36],
+                bytes[off + 37],
+                bytes[off + 38],
+                bytes[off + 39],
+            ]);
+            let r = if (flags & 0x40000000) != 0 { "R" } else { "-" };
+            let w = if (flags & 0x80000000) != 0 { "W" } else { "-" };
+            let x = if (flags & 0x20000000) != 0 { "X" } else { "-" };
+            let sec_ent = if raw_ptr < bytes.len() {
+                let end = (raw_ptr + raw_size).min(bytes.len());
+                shannon_entropy(&bytes[raw_ptr..end])
+            } else {
+                0.0
+            };
+            report.push_str(&format!(
+                "  {:<8} | RVA 0x{:08X} | VSize 0x{:06X} | Raw 0x{:06X} | {}{}{} | Entropy {:.2}{}\n",
+                name,
+                vrva,
+                vsize,
+                raw_size,
+                r,
+                w,
+                x,
+                sec_ent,
+                if w == "W" && x == "X" { " [RWX!]" } else { "" }
+            ));
+        }
+    }
+}
+
+/// ELF class, endianness, architecture and entry point.
+fn append_elf_summary(bytes: &[u8], report: &mut String) {
+    let class = match bytes[4] {
+        1 => "ELF32",
+        2 => "ELF64",
+        _ => "ELF",
+    };
+    let endian = if bytes[5] == 1 {
+        "Little-Endian"
+    } else {
+        "Big-Endian"
+    };
+    let machine = u16::from_le_bytes([bytes[18], bytes[19]]);
+    let arch = match machine {
+        0x3E => "x86_64",
+        0x03 => "x86",
+        0xB7 => "AArch64",
+        0x28 => "ARM",
+        0xF3 => "RISC-V",
+        _ => "other",
+    };
+    let entry = if bytes[4] == 2 {
+        u64::from_le_bytes([
+            bytes[24], bytes[25], bytes[26], bytes[27], bytes[28], bytes[29], bytes[30], bytes[31],
+        ])
+    } else {
+        u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]) as u64
+    };
+    report.push_str(&format!(
+        "Format: {} ({}) | Architecture: {} | EntryPoint: 0x{:X}\n",
+        class, endian, arch, entry
+    ));
+}
+
+/// Libraries and sensitive API names or URLs found among the printable strings.
+fn append_interesting_strings(bytes: &[u8], report: &mut String) {
     let interesting = extract_printable_strings(bytes, 5, None, 2500);
     let mut dlls_or_libs = Vec::new();
     let mut apis_or_urls = Vec::new();
@@ -291,8 +304,6 @@ fn parse_binary_header_summary(bytes: &[u8]) -> String {
             apis_or_urls.join("\n  ")
         ));
     }
-
-    report
 }
 
 pub(super) async fn run_binary_inspect(
