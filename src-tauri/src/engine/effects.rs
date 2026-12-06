@@ -16,10 +16,11 @@
 //! "passed": true, "route": "name", "feedback": "..."}`. Everything is optional; the port
 //! defaults to the node's usual success port.
 //!
-//! Limits: the policy lives in a task-local, so it reaches every node the engine runs inside the
-//! run's own task, including the branches of a `parallel_fanout` (see the test in `suite`). Nodes
-//! the engine moves to another task (a `swarm`'s workers) do not see it and run live; keep those
-//! out of tests. Sub-workflows have not been checked.
+//! The policy remains active through awaited sub-workflows and `tokio::join!` branches (including
+//! the branches of a `parallel_fanout`) because they are polled inside the scoped task. Nodes the
+//! engine moves to another task (a `swarm`'s workers) do not see it and run live; keep those out
+//! of tests. If engine branches are moved to `tokio::spawn`, that new task must explicitly be
+//! wrapped in the same policy scope.
 use super::types::{ExecutionContext, GraphNode};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -29,8 +30,22 @@ use std::sync::{Arc, Mutex};
 
 /// Node kinds whose work reaches outside the run.
 pub const KINDS: &[&str] = &[
-    "agent", "llm_judge", "llm_dispatcher", "shell", "custom", "git_checkpoint", "email", "notify", "database",
-    "http_request", "human_gate", "create_excel", "create_csv", "create_word", "create_pdf", "verifier", "kernel", "knowledge_ingest",
+    "agent",
+    "llm_judge",
+    "llm_dispatcher",
+    "shell",
+    "custom",
+    "git_checkpoint",
+    "email",
+    "notify",
+    "database",
+    "http_request",
+    "human_gate",
+    "create_excel",
+    "create_csv",
+    "create_word",
+    "create_pdf",
+    "memory_file",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,12 +90,23 @@ impl EffectPolicy {
     pub fn new(mode: Mode, mocks: &Map<String, Value>) -> Arc<Self> {
         let mocks = mocks
             .iter()
-            .map(|(key, value)| (key.clone(), match value {
-                Value::Array(list) => list.clone(),
-                other => vec![other.clone()],
-            }))
+            .map(|(key, value)| {
+                (
+                    key.clone(),
+                    match value {
+                        Value::Array(list) => list.clone(),
+                        other => vec![other.clone()],
+                    },
+                )
+            })
             .collect();
-        Arc::new(Self { mode, mocks, used: Mutex::default(), journal: Mutex::default(), recorded: Mutex::default() })
+        Arc::new(Self {
+            mode,
+            mocks,
+            used: Mutex::default(),
+            journal: Mutex::default(),
+            recorded: Mutex::default(),
+        })
     }
 
     /// Runs `future` with this policy in force.
@@ -98,11 +124,15 @@ impl EffectPolicy {
     }
 
     fn next_fixture(&self, node: &GraphNode) -> Option<Value> {
-        let key = [node.id.as_str(), node.data.title.as_str()].into_iter().find(|k| self.mocks.contains_key(*k))?;
+        let key = [node.id.as_str(), node.data.title.as_str()]
+            .into_iter()
+            .find(|k| self.mocks.contains_key(*k))?;
         let list = &self.mocks[key];
         let mut used = self.used.lock().ok()?;
         let count = used.entry(key.to_string()).or_default();
-        let fixture = list.get((*count).min(list.len().saturating_sub(1))).cloned();
+        let fixture = list
+            .get((*count).min(list.len().saturating_sub(1)))
+            .cloned();
         *count += 1;
         fixture
     }
@@ -110,14 +140,20 @@ impl EffectPolicy {
 
 /// The cassette file's fixtures, ready for [`EffectPolicy::new`].
 pub fn mocks_from_cassette(cassette: &Value) -> Result<Map<String, Value>, String> {
-    cassette.get("nodes").and_then(Value::as_object).cloned().ok_or_else(|| "A cassette needs a \"nodes\" object".to_string())
+    cassette
+        .get("nodes")
+        .and_then(Value::as_object)
+        .cloned()
+        .ok_or_else(|| "A cassette needs a \"nodes\" object".to_string())
 }
 
 /// Local knowledge search reads files and runs normally; searching the company's service does not.
 fn is_effect(node: &GraphNode) -> bool {
     let kind = node.data.kind.as_str();
     KINDS.contains(&kind)
-        || (kind == "knowledge_rag" && node.data.config.get("mode").and_then(Value::as_str) == Some("external"))
+        || super::document_nodes::renders_pages(node)
+        || (kind == "knowledge_rag"
+            && node.data.config.get("mode").and_then(Value::as_str) == Some("external"))
 }
 
 fn current() -> Option<Arc<EffectPolicy>> {
@@ -127,9 +163,27 @@ fn current() -> Option<Arc<EffectPolicy>> {
 fn default_port(kind: &str, fixture: &Value) -> String {
     let flag = |key: &str| fixture.get(key).and_then(Value::as_bool);
     match kind {
-        "human_gate" => if flag("approved").unwrap_or(true) { "approved" } else { "rejected" },
-        "llm_judge" | "verifier" => if flag("passed").unwrap_or(true) { "pass" } else { "fail" },
-        "llm_dispatcher" => return fixture.get("route").and_then(Value::as_str).unwrap_or("fallback").to_string(),
+        "human_gate" => {
+            if flag("approved").unwrap_or(true) {
+                "approved"
+            } else {
+                "rejected"
+            }
+        }
+        "llm_judge" | "verifier" => {
+            if flag("passed").unwrap_or(true) {
+                "pass"
+            } else {
+                "fail"
+            }
+        }
+        "llm_dispatcher" => {
+            return fixture
+                .get("route")
+                .and_then(Value::as_str)
+                .unwrap_or("fallback")
+                .to_string()
+        }
         "email" | "notify" | "database" | "http_request" | "kernel" | "knowledge_ingest" => "ok",
         _ => "exec",
     }
@@ -144,7 +198,21 @@ fn text(value: Option<&Value>) -> String {
     }
 }
 
-const SUMMARY_KEYS: &[&str] = &["url", "method", "bodyTemplate", "to", "subject", "query", "sql", "command", "path", "message", "prompt", "template", "channel"];
+const SUMMARY_KEYS: &[&str] = &[
+    "url",
+    "method",
+    "bodyTemplate",
+    "to",
+    "subject",
+    "query",
+    "sql",
+    "command",
+    "path",
+    "message",
+    "prompt",
+    "template",
+    "channel",
+];
 
 fn summarise(node: &GraphNode, ctx: &ExecutionContext) -> Map<String, Value> {
     SUMMARY_KEYS
@@ -161,24 +229,42 @@ fn summarise(node: &GraphNode, ctx: &ExecutionContext) -> Map<String, Value> {
 fn apply(node: &GraphNode, ctx: &mut ExecutionContext, fixture: &Value) -> String {
     let kind = node.data.kind.as_str();
     let output = text(fixture.get("output"));
-    let port = fixture.get("port").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| default_port(kind, fixture));
+    let port = fixture
+        .get("port")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| default_port(kind, fixture));
     ctx.node_outputs.insert(node.id.clone(), output.clone());
-    ctx.node_outputs.insert(node.data.title.clone(), output.clone());
+    ctx.node_outputs
+        .insert(node.data.title.clone(), output.clone());
     match kind {
         "agent" => ctx.last_agent_output = output,
         "shell" | "kernel" => {
             ctx.last_stdout = output;
             ctx.last_stderr = text(fixture.get("stderr"));
-            ctx.last_exit_code = Some(fixture.get("exit_code").and_then(Value::as_i64).unwrap_or(0) as i32);
+            ctx.last_exit_code = Some(
+                fixture
+                    .get("exit_code")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0) as i32,
+            );
         }
         "custom" | "verifier" | "knowledge_ingest" => ctx.last_custom_output = output,
         "http_request" => {
             ctx.last_http_response = output;
-            ctx.last_http_status = Some(fixture.get("status").and_then(Value::as_u64).unwrap_or(200) as u16);
+            ctx.last_http_status =
+                Some(fixture.get("status").and_then(Value::as_u64).unwrap_or(200) as u16);
         }
         "database" => {
-            ctx.last_db_row_count = fixture.get("rows").and_then(Value::as_u64).map(|n| n as usize)
-                .or_else(|| serde_json::from_str::<Value>(&output).ok().and_then(|v| v.as_array().map(Vec::len)))
+            ctx.last_db_row_count = fixture
+                .get("rows")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .or_else(|| {
+                    serde_json::from_str::<Value>(&output)
+                        .ok()
+                        .and_then(|v| v.as_array().map(Vec::len))
+                })
                 .unwrap_or(0);
             ctx.last_db_result = output;
         }
@@ -190,7 +276,12 @@ fn apply(node: &GraphNode, ctx: &mut ExecutionContext, fixture: &Value) -> Strin
             ctx.last_dispatch_reason = output;
         }
         "human_gate" => {
-            ctx.last_gate_outcome = if port == "approved" { "approved" } else { "rejected" }.to_string();
+            ctx.last_gate_outcome = if port == "approved" {
+                "approved"
+            } else {
+                "rejected"
+            }
+            .to_string();
             ctx.last_gate_feedback = text(fixture.get("feedback"));
             ctx.last_gate_decided_by = "mock".to_string();
             ctx.last_gate_channel = "mock".to_string();
@@ -219,7 +310,14 @@ pub fn before(node: &GraphNode, ctx: &mut ExecutionContext) -> Option<Intercept>
     let summary = summarise(node, ctx);
     let port = apply(node, ctx, &fixture.unwrap_or_else(|| json!({})));
     if let Ok(mut journal) = policy.journal.lock() {
-        journal.push(Call { node_id: node.id.clone(), title: node.data.title.clone(), kind: kind.to_string(), summary, port: port.clone(), from_fixture });
+        journal.push(Call {
+            node_id: node.id.clone(),
+            title: node.data.title.clone(),
+            kind: kind.to_string(),
+            summary,
+            port: port.clone(),
+            from_fixture,
+        });
     }
     Some(Intercept::Port(port))
 }
@@ -228,7 +326,9 @@ pub fn before(node: &GraphNode, ctx: &mut ExecutionContext) -> Option<Intercept>
 pub fn after(node: &GraphNode, ctx: &ExecutionContext, port: Option<&str>) {
     let Some(policy) = current() else { return };
     let kind = node.data.kind.as_str();
-    let Some(port) = port.filter(|_| policy.mode == Mode::Record && is_effect(node)) else { return };
+    let Some(port) = port.filter(|_| policy.mode == Mode::Record && is_effect(node)) else {
+        return;
+    };
     let mut fixture = json!({ "output": ctx.node_outputs.get(&node.id).cloned().unwrap_or_default(), "port": port });
     match kind {
         "shell" => {
@@ -254,7 +354,14 @@ mod tests {
     use crate::engine::types::GraphNodeData;
 
     fn node(id: &str, kind: &str, config: Value) -> GraphNode {
-        GraphNode { id: id.into(), data: GraphNodeData { kind: kind.into(), title: format!("T-{id}"), config: serde_json::from_value(config).unwrap() } }
+        GraphNode {
+            id: id.into(),
+            data: GraphNodeData {
+                kind: kind.into(),
+                title: format!("T-{id}"),
+                config: serde_json::from_value(config).unwrap(),
+            },
+        }
     }
 
     #[tokio::test]
@@ -265,25 +372,57 @@ mod tests {
             "ask": {"approved": false, "feedback": "no"}
         });
         let policy = EffectPolicy::new(Mode::Mock, mocks.as_object().unwrap());
-        policy.scope(async {
-            let mut ctx = ExecutionContext::default();
-            let web = node("web", "http_request", json!({"url": "https://x/{{prompt}}"}));
-            ctx.initial_prompt = "items".into();
-            assert!(matches!(before(&web, &mut ctx), Some(Intercept::Port(p)) if p == "ok"));
-            assert_eq!((ctx.last_http_response.as_str(), ctx.last_http_status), ("{\"id\":1}", Some(201)));
-            assert!(matches!(before(&web, &mut ctx), Some(Intercept::Port(p)) if p == "error"));
-            assert!(matches!(before(&web, &mut ctx), Some(Intercept::Port(p)) if p == "error"), "the last fixture repeats");
-            let sh = node("sh", "shell", json!({"command": "make"}));
-            assert!(matches!(before(&sh, &mut ctx), Some(Intercept::Port(p)) if p == "exec"));
-            assert_eq!((ctx.last_stdout.as_str(), ctx.last_exit_code), ("built", Some(2)), "found by title too");
-            let ask = node("ask", "human_gate", json!({}));
-            assert!(matches!(before(&ask, &mut ctx), Some(Intercept::Port(p)) if p == "rejected"));
-            assert_eq!((ctx.last_gate_outcome.as_str(), ctx.last_gate_feedback.as_str()), ("rejected", "no"));
-            let unmocked = node("db", "database", json!({"query": "DELETE FROM t"}));
-            let Some(Intercept::Fail(why)) = before(&unmocked, &mut ctx) else { panic!("must refuse") };
-            assert!(why.contains("T-db") && why.contains("never runs it for real"), "{why}");
-            assert!(before(&node("c", "condition", json!({})), &mut ctx).is_none(), "pure nodes run normally");
-        }).await;
+        policy
+            .scope(async {
+                let mut ctx = ExecutionContext::default();
+                let web = node(
+                    "web",
+                    "http_request",
+                    json!({"url": "https://x/{{prompt}}"}),
+                );
+                ctx.initial_prompt = "items".into();
+                assert!(matches!(before(&web, &mut ctx), Some(Intercept::Port(p)) if p == "ok"));
+                assert_eq!(
+                    (ctx.last_http_response.as_str(), ctx.last_http_status),
+                    ("{\"id\":1}", Some(201))
+                );
+                assert!(matches!(before(&web, &mut ctx), Some(Intercept::Port(p)) if p == "error"));
+                assert!(
+                    matches!(before(&web, &mut ctx), Some(Intercept::Port(p)) if p == "error"),
+                    "the last fixture repeats"
+                );
+                let sh = node("sh", "shell", json!({"command": "make"}));
+                assert!(matches!(before(&sh, &mut ctx), Some(Intercept::Port(p)) if p == "exec"));
+                assert_eq!(
+                    (ctx.last_stdout.as_str(), ctx.last_exit_code),
+                    ("built", Some(2)),
+                    "found by title too"
+                );
+                let ask = node("ask", "human_gate", json!({}));
+                assert!(
+                    matches!(before(&ask, &mut ctx), Some(Intercept::Port(p)) if p == "rejected")
+                );
+                assert_eq!(
+                    (
+                        ctx.last_gate_outcome.as_str(),
+                        ctx.last_gate_feedback.as_str()
+                    ),
+                    ("rejected", "no")
+                );
+                let unmocked = node("db", "database", json!({"query": "DELETE FROM t"}));
+                let Some(Intercept::Fail(why)) = before(&unmocked, &mut ctx) else {
+                    panic!("must refuse")
+                };
+                assert!(
+                    why.contains("T-db") && why.contains("never runs it for real"),
+                    "{why}"
+                );
+                assert!(
+                    before(&node("c", "condition", json!({})), &mut ctx).is_none(),
+                    "pure nodes run normally"
+                );
+            })
+            .await;
         let calls = policy.calls();
         assert_eq!(calls.len(), 5);
         assert_eq!(calls[0].summary["url"], json!("https://x/items"));
@@ -295,12 +434,12 @@ mod tests {
         let policy = EffectPolicy::new(Mode::DryRun, &Map::new());
         policy.scope(async {
             let mut ctx = ExecutionContext::default();
-            for (id, kind, port) in [("a", "agent", "exec"), ("m", "email", "ok"), ("j", "llm_judge", "pass"), ("g", "human_gate", "approved"), ("d", "llm_dispatcher", "fallback")] {
+            for (id, kind, port) in [("a", "agent", "exec"), ("m", "email", "ok"), ("n", "notify", "exec"), ("j", "llm_judge", "pass"), ("g", "human_gate", "approved"), ("d", "llm_dispatcher", "fallback")] {
                 assert!(matches!(before(&node(id, kind, json!({"to": "x@y.z"})), &mut ctx), Some(Intercept::Port(p)) if p == port), "{kind}");
             }
         }).await;
         let calls = policy.calls();
-        assert_eq!(calls.len(), 5);
+        assert_eq!(calls.len(), 6);
         assert!(calls.iter().all(|c| !c.from_fixture));
         assert_eq!(calls[1].summary["to"], json!("x@y.z"));
     }
@@ -308,24 +447,72 @@ mod tests {
     #[tokio::test]
     async fn recording_keeps_live_results_in_the_shape_mock_mode_replays() {
         let recorder = EffectPolicy::new(Mode::Record, &Map::new());
-        recorder.scope(async {
-            let mut ctx = ExecutionContext::default();
-            let agent = node("ag", "agent", json!({}));
-            assert!(before(&agent, &mut ctx).is_none(), "recording runs live");
-            ctx.node_outputs.insert("ag".into(), "the answer".into());
-            after(&agent, &ctx, Some("exec"));
-            after(&node("c", "condition", json!({})), &ctx, Some("true"));
-            after(&agent, &ctx, None);
-        }).await;
+        recorder
+            .scope(async {
+                let mut ctx = ExecutionContext::default();
+                let agent = node("ag", "agent", json!({}));
+                assert!(before(&agent, &mut ctx).is_none(), "recording runs live");
+                ctx.node_outputs.insert("ag".into(), "the answer".into());
+                after(&agent, &ctx, Some("exec"));
+                after(&node("c", "condition", json!({})), &ctx, Some("true"));
+                after(&agent, &ctx, None);
+            })
+            .await;
         let cassette = recorder.cassette();
-        assert_eq!(cassette["nodes"]["ag"], json!([{"output": "the answer", "port": "exec"}]));
+        assert_eq!(
+            cassette["nodes"]["ag"],
+            json!([{"output": "the answer", "port": "exec"}])
+        );
         assert!(cassette["nodes"].get("c").is_none());
         let replay = EffectPolicy::new(Mode::Mock, &mocks_from_cassette(&cassette).unwrap());
-        replay.scope(async {
-            let mut ctx = ExecutionContext::default();
-            assert!(matches!(before(&node("ag", "agent", json!({})), &mut ctx), Some(Intercept::Port(_))));
-            assert_eq!(ctx.last_agent_output, "the answer");
-        }).await;
+        replay
+            .scope(async {
+                let mut ctx = ExecutionContext::default();
+                assert!(matches!(
+                    before(&node("ag", "agent", json!({})), &mut ctx),
+                    Some(Intercept::Port(_))
+                ));
+                assert_eq!(ctx.last_agent_output, "the answer");
+            })
+            .await;
         assert!(mocks_from_cassette(&json!({})).is_err());
+    }
+
+    #[tokio::test]
+    async fn policy_covers_nested_awaits_and_parallel_branches() {
+        let policy = EffectPolicy::new(
+            Mode::Mock,
+            json!({
+                "nested": {"output": "nested fixture"},
+                "parallel": {"output": "parallel fixture"}
+            })
+            .as_object()
+            .unwrap(),
+        );
+        let results = policy
+            .scope(async {
+                tokio::join!(
+                    async {
+                        tokio::task::yield_now().await;
+                        let node = node("nested", "memory_file", json!({"path":"nested.txt"}));
+                        let mut ctx = ExecutionContext::default();
+                        let result = before(&node, &mut ctx);
+                        (result, ctx.last_custom_output)
+                    },
+                    async {
+                        tokio::task::yield_now().await;
+                        let node = node("parallel", "email", json!({"to":"nobody@example.test"}));
+                        let mut ctx = ExecutionContext::default();
+                        let result = before(&node, &mut ctx);
+                        (result, ctx.last_custom_output)
+                    }
+                )
+            })
+            .await;
+
+        assert!(matches!(results.0 .0, Some(Intercept::Port(_))));
+        assert!(matches!(results.1 .0, Some(Intercept::Port(_))));
+        assert_eq!(policy.calls().len(), 2);
+        assert!(policy.calls().iter().all(|call| call.from_fixture));
     }
 }

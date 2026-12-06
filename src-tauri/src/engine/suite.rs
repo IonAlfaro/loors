@@ -145,6 +145,7 @@ pub struct Observed {
     pub visited: BTreeSet<String>,
     /// Last preview a node produced, by node id.
     pub outputs: HashMap<String, String>,
+    pub truncated_outputs: BTreeSet<String>,
     pub calls: Vec<Call>,
 }
 
@@ -197,6 +198,7 @@ pub fn check(expect: &Expect, observed: &Observed, graph: &WorkflowGraph) -> Vec
     for (name, check) in &expect.nodes {
         match id_of(name) {
             None => out.push(format!("nodes: there is no node called '{name}'")),
+            Some(id) if observed.truncated_outputs.contains(&id) => out.push(format!("node '{name}': output was truncated, so its text expectation cannot be verified")),
             Some(id) => out.extend(check.problems(&format!("node '{name}'"), observed.outputs.get(&id).map_or("", String::as_str))),
         }
     }
@@ -233,9 +235,14 @@ pub async fn observe_run(run_id: &str, graph: WorkflowGraph, policy: Option<&Arc
             EngineEvent::NodeStatus { node_id, status: NodeStatusKind::Running, .. } => {
                 seen.visited.insert(node_id);
             }
-            EngineEvent::NodeResult { node_id, value_preview: Some(preview), .. } => {
+            EngineEvent::NodeResult { node_id, value_preview: Some(preview), value_truncated, .. } => {
                 seen.visited.insert(node_id.clone());
-                seen.outputs.insert(node_id, preview);
+                seen.outputs.insert(node_id.clone(), preview);
+                if value_truncated { seen.truncated_outputs.insert(node_id); }
+            }
+            EngineEvent::NodeResult { node_id, value_truncated: true, .. } => {
+                seen.visited.insert(node_id.clone());
+                seen.truncated_outputs.insert(node_id);
             }
             EngineEvent::NodeResult { node_id, .. } => {
                 seen.visited.insert(node_id);
@@ -282,13 +289,15 @@ fn read_json(path: &Path) -> Result<Value, String> {
     serde_json::from_str(&raw).map_err(|e| format!("{} is not valid JSON: {e}", path.display()))
 }
 
+type PrepareGraph<'a> = dyn Fn(&mut WorkflowGraph, Option<&str>, Option<&str>) + Sync + 'a;
+
 /// Runs one case. `base` is the suite file's folder.
 pub async fn run_case(
     suite: &Suite,
     case: &Case,
     base: &Path,
     load: &(dyn Fn(&str) -> Result<WorkflowGraph, String> + Sync),
-    prepare: &(dyn Fn(&mut WorkflowGraph, Option<&str>, Option<&str>) + Sync),
+    prepare: &PrepareGraph<'_>,
 ) -> CaseResult {
     let started = Instant::now();
     let fail = |failures: Vec<String>, calls: usize| CaseResult { name: case.name.clone(), failures, millis: started.elapsed().as_millis(), calls };
@@ -454,6 +463,37 @@ mod tests {
         assert!(describe_calls(&seen.calls).contains("Extract [agent] -> exec"));
     }
 
+    #[tokio::test]
+    async fn dry_run_leaves_memory_and_document_outputs_unchanged_in_a_temporary_workspace() {
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::write(workspace.path().join("existing.txt"), b"keep this original").unwrap();
+        let graph: WorkflowGraph = serde_json::from_value(json!({
+            "name": "dry-run-files",
+            "nodes": [
+                {"id":"input","data":{"kind":"task_input","title":"Input","config":{"workspace":workspace.path(),"prompt":"rehearse"}}},
+                {"id":"write","data":{"kind":"memory_file","title":"Write Memory","config":{"mode":"write","filePath":"existing.txt","template":"replace"}}},
+                {"id":"append","data":{"kind":"memory_file","title":"Append Memory","config":{"mode":"append","filePath":"existing.txt","template":"duplicate"}}},
+                {"id":"pages","data":{"kind":"read_document","title":"Render","config":{"renderPages":true,"path":"missing.pdf"}}},
+                {"id":"csv","data":{"kind":"create_csv","title":"Create CSV","config":{"path":"out.csv"}}},
+                {"id":"done","data":{"kind":"output","title":"Done","config":{}}}
+            ],
+            "edges": [
+                {"id":"e1","source":"input","target":"write"},
+                {"id":"e2","source":"write","target":"append"},
+                {"id":"render","source":"append","target":"pages"},
+                {"id":"e3","source":"pages","target":"csv"},
+                {"id":"e4","source":"csv","target":"done"}
+            ]
+        })).unwrap();
+        let policy = EffectPolicy::new(Mode::DryRun, &Map::new());
+        let seen = observe(graph, &policy, Duration::from_secs(5)).await;
+        assert!(matches!(seen.outcome, Some(RunOutcomeKind::Completed)), "{}", seen.summary);
+        assert_eq!(std::fs::read(workspace.path().join("existing.txt")).unwrap(), b"keep this original");
+        assert!(!workspace.path().join("out.csv").exists());
+        let calls: Vec<&str> = seen.calls.iter().map(|call| call.node_id.as_str()).collect();
+        assert_eq!(calls, ["write", "append", "pages", "csv"]);
+    }
+
     #[test]
     fn suites_are_checked_before_anything_runs_and_report_as_junit() {
         assert!(parse_suite("{}").is_err());
@@ -468,6 +508,21 @@ mod tests {
         assert!(xml.contains(r#"tests="2" failures="1" time="1.520""#) && xml.contains("S &amp; &lt;T&gt;"), "{xml}");
         assert!(xml.contains(r#"<testcase name="ok" classname="S &amp; &lt;T&gt;" time="1.500"/>"#));
         assert!(xml.contains("bad &quot;one&quot;") && xml.contains("outcome: x &lt; y\nsecond"));
+    }
+
+    #[test]
+    fn text_expectations_fail_when_node_output_was_truncated() {
+        let graph = graph();
+        let mut observed = Observed {
+            outcome: Some(RunOutcomeKind::Completed),
+            ..Observed::default()
+        };
+        observed.truncated_outputs.insert("extract".into());
+        observed.outputs.insert("extract".into(), "prefix".into());
+        let expect: Expect = serde_json::from_value(json!({"nodes":{"Extract":{"notContains":"secret"}}})).unwrap();
+        let failures = check(&expect, &observed, &graph);
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].contains("output was truncated"));
     }
 
     #[tokio::test]

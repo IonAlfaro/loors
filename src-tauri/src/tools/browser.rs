@@ -1355,7 +1355,7 @@ async fn validate_agent_navigation(raw: &str) -> Result<(), String> {
     let addresses = tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host, port)))
         .await.map_err(|_| "Browser DNS timeout")?.map_err(|_| "Browser DNS resolution failed")?
         .collect::<Vec<_>>();
-    if addresses.is_empty() || addresses.iter().any(|a| !super::public_web_ip(a.ip())) {
+    if addresses.is_empty() || addresses.iter().any(|a| !super::web::public_web_ip(a.ip())) {
         return Err("Agent navigation to non-public destinations is blocked".into());
     }
     Ok(())
@@ -1505,7 +1505,7 @@ async fn wait_for_page_target_checked(
         }
         if let Ok(resp) = client.get(&list_url).send().await {
             if !resp.status().is_success() { continue; }
-            if let Ok(raw) = super::bounded_web_text(resp).await {
+            if let Ok(raw) = super::web::bounded_web_text(resp).await {
                 let Ok(pages) = serde_json::from_str::<Vec<Value>>(&raw) else { continue; };
                 if let Some(found) = pages.iter().find_map(|p| {
                     if p.get("type").and_then(|v| v.as_str()) == Some("page") {
@@ -2334,7 +2334,7 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
         .error_for_status()
         .map_err(|e| format!("Error HTTP consultando Chrome for Testing: {e}"))?
         ;
-    let meta: Value = serde_json::from_str(&super::bounded_web_text(meta_response).await?)
+    let meta: Value = serde_json::from_str(&super::web::bounded_web_text(meta_response).await?)
         .map_err(|e| format!("Invalid Chrome metadata: {e}"))?;
 
     let download_url = meta

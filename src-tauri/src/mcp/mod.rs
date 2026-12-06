@@ -105,7 +105,7 @@ struct HttpTransport {
 }
 
 enum Transport {
-    Stdio(StdioTransport),
+    Stdio(Box<StdioTransport>),
     Http(HttpTransport),
 }
 
@@ -128,7 +128,7 @@ impl McpSession {
             return Err("MCP server launch disabled by isolated tools policy".into());
         }
         let transport = if config.url.trim().is_empty() {
-            Transport::Stdio(Self::spawn_stdio(config, workspace).await?)
+            Transport::Stdio(Box::new(Self::spawn_stdio(config, workspace).await?))
         } else {
             Transport::Http(Self::prepare_http(config).await?)
         };
@@ -688,10 +688,11 @@ impl SavedMcpServer {
 }
 
 fn mcp_servers_path() -> std::path::PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("loors")
-        .join("mcp_servers.json")
+    crate::loors_data_dir().join("mcp_servers.json")
+}
+
+fn legacy_mcp_servers_path() -> std::path::PathBuf {
+    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("loors").join("mcp_servers.json")
 }
 
 static MCP_CONFIG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -772,11 +773,12 @@ fn mcp_native_references(servers: &[SavedMcpServer]) -> std::collections::HashSe
 
 pub fn load_saved_mcp_servers() -> Vec<SavedMcpServer> {
     let path = mcp_servers_path();
+    let legacy = legacy_mcp_servers_path();
     static LAST_ATTEMPT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
     if let Ok(mut last) = LAST_ATTEMPT.try_lock() {
         if last.is_none_or(|attempt| attempt.elapsed() >= Duration::from_secs(60)) {
             if let Ok(_guard) = MCP_CONFIG_LOCK.lock() {
-                let old = load_mcp_servers_from(&path);
+                let old = if path.exists() { load_mcp_servers_from(&path) } else { load_mcp_servers_from(&legacy) };
                 if old.iter().any(|server| server.env.values().chain(server.args.iter()).any(|v| !v.is_empty() && !v.starts_with("keyring:")))
                     && save_mcp_servers_to(&path, &old).is_err() {
                         eprintln!("Loors: MCP credential migration failed; previous settings preserved");
@@ -785,7 +787,7 @@ pub fn load_saved_mcp_servers() -> Vec<SavedMcpServer> {
             }
         }
     }
-    load_mcp_servers_from(&path)
+    if path.exists() { load_mcp_servers_from(&path) } else { load_mcp_servers_from(&legacy) }
 }
 
 pub fn public_mcp_servers() -> Vec<SavedMcpServer> {

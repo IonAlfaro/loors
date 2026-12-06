@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { applyEventToTabState } from "../src/store/harnessRunState.ts";
+
+const tab = {
+  id: "tab-1",
+  workflowName: "Example",
+  savedLibraryName: null,
+  dirty: true,
+  nodes: [{ id: "agent", data: { title: "Agent", status: "idle", statusMessage: null } }],
+  edges: [],
+  selectedNodeId: null,
+  runStatus: "running",
+  activeRunId: "run-1",
+  nodeResults: {},
+  currentIteration: 1,
+  maxIterations: null,
+  runSummary: null,
+  activeActivity: null,
+  logs: [],
+  pendingGate: null,
+};
+
+test("execution events stay tied to the active run and reject older node steps", () => {
+  const staleRun = applyEventToTabState(tab, {
+    type: "node_result", run_id: "run-old", node_id: "agent", status: "success", iteration: 1,
+    step: 4, out_port: "exec", value_port: null, value_preview: "old", value_truncated: false,
+  });
+  assert.equal(staleRun, tab);
+
+  const current = applyEventToTabState(tab, {
+    type: "node_result", run_id: "run-1", node_id: "agent", status: "success", iteration: 1,
+    step: 2, out_port: "exec", value_port: null, value_preview: "current", value_truncated: false,
+  });
+  assert.equal(current.nodeResults.agent.value_preview, "current");
+  const olderStep = applyEventToTabState(current, {
+    type: "node_result", run_id: "run-1", node_id: "agent", status: "error", iteration: 1,
+    step: 1, out_port: null, value_port: null, value_preview: "stale", value_truncated: false,
+  });
+  assert.equal(olderStep, current);
+});
+
+test("gate, status, and finish transitions update only the execution snapshot", () => {
+  const running = applyEventToTabState(tab, {
+    type: "node_status", run_id: "run-1", node_id: "agent", status: "running", iteration: 3, message: "thinking",
+  });
+  assert.equal(running.activeActivity, "Agent · thinking");
+  assert.equal(running.nodes[0].data.statusMessage, "thinking");
+  assert.equal(tab.nodes[0].data.status, "idle");
+
+  const waiting = applyEventToTabState(running, {
+    type: "human_gate_waiting", request_id: "gate-1", run_id: "run-1", node_id: "gate", node_title: "Review",
+    iteration: 3, message: "Approve?", git_diff: "diff", four_eyes: true,
+  });
+  const escalated = applyEventToTabState(waiting, {
+    type: "human_gate_sla", request_id: "gate-1", run_id: "run-1", node_id: "gate", node_title: "Review",
+    stage: "escalated", message: "Escalated",
+  });
+  assert.equal(escalated.pendingGate.slaStage, "escalated");
+
+  const finished = applyEventToTabState(escalated, {
+    type: "run_finished", run_id: "run-1", outcome: "completed", total_iterations: 3, summary: "done",
+  });
+  assert.equal(finished.runStatus, "completed");
+  assert.equal(finished.runSummary, "done");
+  assert.equal(finished.activeActivity, null);
+  assert.equal(finished.pendingGate, null);
+});
+
+test("starting a run clears old results and initializes its execution identity", () => {
+  const previous = { ...tab, nodeResults: { stale: { step: 1 } }, runSummary: "old" };
+  const next = applyEventToTabState(previous, { type: "run_started", run_id: "run-2", workflow_name: "Example" });
+  assert.equal(next.activeRunId, "run-2");
+  assert.equal(next.runStatus, "running");
+  assert.deepEqual(next.nodeResults, {});
+  assert.equal(next.currentIteration, 1);
+  assert.equal(next.runSummary, null);
+});

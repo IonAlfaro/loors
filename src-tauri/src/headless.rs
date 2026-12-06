@@ -153,6 +153,8 @@ impl RuntimeMetrics {
                 "# HELP loors_http_requests_total Total HTTP requests handled.\n",
                 "# TYPE loors_http_requests_total counter\n",
                 "loors_http_requests_total {http_req}\n",
+                "# TYPE loors_runstore_dropped_events_total counter\n",
+                "loors_runstore_dropped_events_total {dropped_events}\n",
                 "# HELP loors_auth_failures_total Total rejected authentication attempts.\n",
                 "# TYPE loors_auth_failures_total counter\n",
                 "loors_auth_failures_total {auth_fail}\n",
@@ -196,6 +198,7 @@ impl RuntimeMetrics {
             ),
             ver = env!("CARGO_PKG_VERSION"),
             uptime = uptime,
+            dropped_events = crate::runstore::dropped_events(),
             http_req = self.http_requests_total.load(Ordering::Relaxed),
             auth_fail = self.auth_failures_total.load(Ordering::Relaxed),
             rpc_calls = self.rpc_calls_total.load(Ordering::Relaxed),
@@ -989,12 +992,12 @@ pub async fn run_test_suite(suite_path: &str, junit_path: Option<&str>, only: Op
         apply_workflow_overrides(graph, workspace, prompt, None, None, None);
     };
     let mut results = Vec::new();
-    for case in parsed.cases.iter().filter(|c| only.map_or(true, |o| c.name.contains(o))) {
+    for case in parsed.cases.iter().filter(|c| only.is_none_or(|o| c.name.contains(o))) {
         let result = suite::run_case(&parsed, case, &base, &load, &prepare).await;
         if result.failures.is_empty() {
-            println!("PASS  {} ({} ms)", result.name, result.millis);
+            println!("PASS  {} ({} ms, {} calls)", result.name, result.millis, result.calls);
         } else {
-            println!("FAIL  {} ({} ms)", result.name, result.millis);
+            println!("FAIL  {} ({} ms, {} calls)", result.name, result.millis, result.calls);
             for failure in &result.failures {
                 println!("      - {failure}");
             }
@@ -1088,7 +1091,12 @@ pub async fn run_dry_run(workflow_ref: &str, prompt: Option<&str>, workspace: Op
     let seen = suite::observe(graph, &policy, std::time::Duration::from_secs(60)).await;
     println!("{}", suite::describe_calls(&seen.calls));
     println!("-- dry run: {} call(s) rehearsed, nothing was executed; ended: {}", seen.calls.len(), seen.summary);
-    0
+    match seen.outcome {
+        Some(RunOutcomeKind::Completed) => 0,
+        Some(RunOutcomeKind::Cancelled) => 130,
+        Some(RunOutcomeKind::Exhausted) => 2,
+        Some(RunOutcomeKind::Failed) | None => 1,
+    }
 }
 
 pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
@@ -1477,12 +1485,12 @@ async fn handle_service_health_connection(
     crate::gateway::serve_connection(stream, move |req, _info| {
         let triggers = triggers.clone();
         let metrics = metrics.clone();
-        async move { service_health_reply(&req, &triggers, &metrics) }
+        async move { service_health_reply(&req, &triggers, &metrics).await }
     })
     .await
 }
 
-fn service_health_reply(req: &ParsedRequest, triggers: &TriggerManager, metrics: &RuntimeMetrics) -> Reply {
+async fn service_health_reply(req: &ParsedRequest, triggers: &TriggerManager, metrics: &RuntimeMetrics) -> Reply {
     let opts = ResponseOptions { keep_alive: false, hsts: false };
     let mut out = Reply::default();
     metrics.http_requests_total.fetch_add(1, Ordering::Relaxed);
@@ -1507,12 +1515,12 @@ fn service_health_reply(req: &ParsedRequest, triggers: &TriggerManager, metrics:
                 },
             }),
             opts,
-        );
+        ).await;
     } else if req.method == "GET" && matches!(req.path.as_str(), "/metrics" | "/api/metrics") {
         let status = triggers.status();
         let active_runs = triggers.active_run_count();
         let body = metrics.render_prometheus(active_runs > 0, false, status.services.len(), active_runs);
-        let _ = write_response_opts(&mut out, 200, "OK", "text/plain; version=0.0.4; charset=utf-8", body.as_bytes(), opts);
+        let _ = write_response_opts(&mut out, 200, "OK", "text/plain; version=0.0.4; charset=utf-8", body.as_bytes(), opts).await;
     } else {
         let _ = write_json_opts(
             &mut out,
@@ -1520,7 +1528,7 @@ fn service_health_reply(req: &ParsedRequest, triggers: &TriggerManager, metrics:
             "Not Found",
             &json!({ "ok": false, "error": "Use GET /health or GET /metrics" }),
             opts,
-        );
+        ).await;
     }
     out
 }
@@ -3512,7 +3520,7 @@ async fn handle_request(
                 });
                 if !allowed {
                     let body = b"{\"ok\":false,\"error\":\"Too many authentication failures\"}";
-                    let _ = write_response_opts(out, 429, "Too Many Requests", "application/json", body, close_opts);
+                    write_response_opts(out, 429, "Too Many Requests", "application/json", body, close_opts).await?;
                     out.headers.push(("retry-after".to_string(), "60".to_string()));
                     return Ok(());
                 }

@@ -284,6 +284,7 @@ pub(super) struct RevisionAnchor {
 #[cfg(any(test, windows, target_os = "macos", target_os = "linux"))]
 impl RevisionAnchor {
     // Reserve the maximum revision for a permanent deletion marker.
+    #[cfg(test)]
     pub fn deleted() -> Self {
         Self { revision: u64::MAX, digest: [0; 32] }
     }
@@ -301,6 +302,7 @@ impl RevisionAnchor {
     }
 
     /// Seconds since the epoch when the session was deleted; 0 for legacy markers.
+    #[cfg(any(windows, test))]
     pub fn deleted_epoch_secs(&self) -> u64 {
         u64::from_be_bytes(self.digest[..8].try_into().unwrap_or([0; 8]))
     }
@@ -434,9 +436,11 @@ mod anchor_tests {
     }
 }
 
+#[cfg(any(windows, test))]
 #[derive(Debug, PartialEq, Eq)]
 enum MarkerAction { Keep, StartClock, Expire }
 
+#[cfg(any(windows, test))]
 fn marker_action(anchor: &RevisionAnchor, now_epoch_secs: u64, ttl_secs: u64) -> MarkerAction {
     if !anchor.is_deleted() { return MarkerAction::Keep; }
     match anchor.deleted_epoch_secs() {
@@ -451,7 +455,7 @@ fn marker_action(anchor: &RevisionAnchor, now_epoch_secs: u64, ttl_secs: u64) ->
 /// Markers from before they carried a date start their clock the first time
 /// they are seen. Each marker costs one Credential Manager entry, which is
 /// limited, so they must not pile up.
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 pub(super) fn expire_deletion_markers(now_epoch_secs: u64) -> Result<usize, String> {
     use crate::native_credentials::windows as store;
     const PREFIX: &str = "Loors/session-revisions/v1/";

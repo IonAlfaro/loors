@@ -34,14 +34,14 @@ fn dir_for(base: &Path, run_id: &str) -> Option<PathBuf> {
 
 /// Splits the node's setting into patterns, dropping anything that could leave the folder.
 pub fn parse_patterns(raw: &str) -> Vec<String> {
-    raw.split(|c| c == '\n' || c == ',')
+    raw.split(['\n', ','])
         .map(|p| p.trim().replace('\\', "/"))
         .filter(|p| {
             !p.is_empty()
                 && !p.starts_with('/')
                 && !p.contains(':')
                 && p.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
-                && !p.trim_end_matches('/').rsplit_once('/').map_or(false, |(dir, _)| dir.contains(['*', '?']))
+                && !p.trim_end_matches('/').rsplit_once('/').is_some_and(|(dir, _)| dir.contains(['*', '?']))
         })
         .take(32)
         .collect()
@@ -54,7 +54,7 @@ fn wildcard(pattern: &str, name: &str) -> bool {
             None => n.is_empty(),
             Some(('*', rest)) => (0..=n.len()).any(|i| go(rest, &n[i..])),
             Some(('?', rest)) => !n.is_empty() && go(rest, &n[1..]),
-            Some((c, rest)) => n.first().map_or(false, |x| x.eq_ignore_ascii_case(c)) && go(rest, &n[1..]),
+            Some((c, rest)) => n.first().is_some_and(|x| x.eq_ignore_ascii_case(c)) && go(rest, &n[1..]),
         }
     }
     go(&p, &n)

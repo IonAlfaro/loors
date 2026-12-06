@@ -1,0 +1,101 @@
+import type { StateCreator } from "zustand";
+import { remoteCloudModelsInNodes } from "../types/graph.ts";
+import { graphDocumentHistory } from "./graphCanvasSlice.ts";
+import type { GraphStoreState } from "./useGraphStore";
+
+type WorkflowIoActions = Pick<GraphStoreState, "exportWorkflow" | "importWorkflow">;
+
+function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record;
+  const { [key]: _removed, ...rest } = record;
+  return rest;
+}
+
+export const createWorkflowIoSlice: StateCreator<GraphStoreState, [], [], WorkflowIoActions> = (set, get) => ({
+  exportWorkflow: () => ({
+    schemaVersion: 1,
+    name: get().workflowName,
+    nodes: get().nodes,
+    edges: get().edges,
+  }),
+
+  importWorkflow: (file, libraryName, opts) => {
+    graphDocumentHistory.delete(get().activeHarnessTabId);
+    const activeModel = get().activeModelPath.trim();
+    const shortModelTitle =
+      activeModel.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || "";
+    const resolvedName = file.name || "imported-workflow";
+    const resolvedLib = opts?.preserveLibraryLink
+      ? (libraryName ?? get().savedLibraryName ?? null)
+      : (libraryName ?? null);
+    const nextNodes = (file.nodes || []).map((n) => {
+      const explicitModelPath = String(n.data?.config?.modelPath ?? "").trim();
+      const shouldOverrideModel =
+        !opts?.preserveModels &&
+        n.data.kind === "local_model" &&
+        activeModel &&
+        (!explicitModelPath || explicitModelPath === "models/qwen2.5-coder-7b-instruct-q4_k_m.gguf");
+      if (shouldOverrideModel) {
+        return {
+          ...n,
+          type: "loorsNode" as const,
+          data: {
+            ...n.data,
+            title: shortModelTitle || n.data.title,
+            config: { ...n.data.config, modelPath: activeModel },
+            status: "idle" as const,
+          },
+        };
+      }
+      return {
+        ...n,
+        type: "loorsNode" as const,
+        data: { ...n.data, status: "idle" as const },
+      };
+    });
+    // Only the models the file itself names count: a model filled in from the
+    // user's own active selection above is the user's choice, not the file's.
+    // Patches and restores keep whatever review the tab already had.
+    const tabId = get().activeHarnessTabId;
+    const externalCloud = opts?.external ? remoteCloudModelsInNodes(file.nodes || []) : [];
+    const cloudReviewByTab =
+      externalCloud.length > 0
+        ? { ...get().cloudReviewByTab, [tabId]: externalCloud }
+        : opts?.preserveSelection
+          ? get().cloudReviewByTab
+          : withoutKey(get().cloudReviewByTab, tabId);
+    const prevSelected = get().selectedNodeId;
+    const nextSelected =
+      opts?.preserveSelection && prevSelected && nextNodes.some((n) => n.id === prevSelected)
+        ? prevSelected
+        : null;
+    set({
+      cloudReviewByTab,
+      workflowName: resolvedName,
+      savedLibraryName: resolvedLib,
+      dirty: opts?.dirty ?? false,
+      nodes: nextNodes,
+      edges: file.edges || [],
+      selectedNodeId: nextSelected,
+      runStatus: "idle",
+      activeRunId: null,
+      nodeResults: {},
+      runSummary: null,
+      pendingGate: null,
+      harnessTabs: get().harnessTabs.map((t) =>
+        t.id === get().activeHarnessTabId
+          ? {
+              ...t,
+              workflowName: resolvedName,
+              savedLibraryName: resolvedLib,
+              dirty: opts?.dirty ?? false,
+              runStatus: "idle",
+              activeRunId: null,
+              nodeResults: {},
+              pendingGate: null,
+            }
+          : t
+      ),
+    });
+  },
+});

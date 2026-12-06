@@ -18,14 +18,29 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
       - run: npm ci
+      - name: Run frontend contract and store regressions
+        run: npm run test:frontend
       - run: npm run build
       - name: TypeScript type check
         run: npx tsc --noEmit
       - name: Verify lockfile
         run: test -f package-lock.json && echo "package-lock.json exists" || exit 1
+
+  desktop:
+    name: Desktop build (Tauri)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm run tauri -- build --debug --no-bundle --ci
 
   rust:
     name: Backend (Rust & loors-cli)
@@ -49,6 +64,7 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml -- -D warnings
       - name: Run cargo audit
+        if: ${{ !cancelled() }}
         working-directory: src-tauri
         run: |
           cargo install cargo-audit --locked
@@ -70,6 +86,7 @@ jobs:
       - name: Clippy pure headless loors-cli
         run: cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml --bin loors-cli -- -D warnings
       - name: Run CLI E2E integration tests (pure headless)
+        if: ${{ !cancelled() }}
         run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test cli_e2e -- --test-threads=1
 
   container:
@@ -108,8 +125,10 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - name: Run Clippy (pure headless loors-cli)
+        if: ${{ !cancelled() }}
         run: cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml --bin loors-cli -- -D warnings
       - name: Run Rust unit & CLI E2E tests
+        if: ${{ !cancelled() }}
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --skip e2e_browser --test-threads=1
 
   npm-audit:

@@ -455,6 +455,7 @@ pub fn email_subject(code: &str, title: &str) -> String {
 
 /// A reminder or an escalation for a gate that is still waiting. It only informs: the answer
 /// goes through the usual channels (the panel, or the code in the original message).
+#[allow(clippy::too_many_arguments)]
 pub async fn notify_sla_email(
     cfg: &EmailGateConfig,
     to: Vec<String>,
@@ -541,6 +542,7 @@ pub fn reply_from_email(body: &str, code: &str) -> Option<GateReply> {
 
 /// Sends the notification email, verifies the mailbox is reachable, and starts
 /// polling for the reply. Errors are returned (sanitised) so the node can log them.
+#[allow(clippy::too_many_arguments)]
 pub async fn notify_email(
     cfg: &EmailGateConfig,
     slot: GateSlot,

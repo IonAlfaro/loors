@@ -3,8 +3,8 @@ import {
   type LoorsFlowEdge,
   type LoorsFlowNode,
   type LoorsNodeKind,
-} from "../types/graph";
-import { ECC_BUNDLE_B64 } from "./eccBundle";
+} from "../types/graph.ts";
+import { ECC_BUNDLE_B64 } from "./eccBundle.ts";
 
 type TemplateCopy = { title: string; input: string; output: string };
 
