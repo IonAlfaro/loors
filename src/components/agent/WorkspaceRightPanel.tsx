@@ -1,0 +1,204 @@
+import { AgentDiff } from "../AgentDiff";
+import { PanelResizer } from "../PanelResizer";
+import { Folder, GitBranch, Pin, RefreshCw, Search } from "lucide-react";
+import { InteractiveBrowserPane } from "../InteractiveBrowserPane";
+import { WorkspaceFileTree } from "../ChatActivity";
+import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
+
+export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
+  const { locale, setRightPanelWidth, setDiffPanelWidth, setBrowserPanelWidth, session, rightPanelTab, workspaceFiles, fileScanState, setFileScanRevision, fileFilter, setFileFilter, selectedPreviewFile, setSelectedPreviewFile, selectedPreviewContent, gitDiffText, liveBrowserFrame, browserExpanded, setBrowserExpanded, rightPanelOpen, setRightPanelOpen, running, browserPanel, diffPanel, activePanelWidth, refreshWorkspaceDiff, activeSessionIdRef, sessionRef, togglePinFile, handlePreviewWorkspaceFile, activeWsShort } = ctx;
+  return (
+    <>
+          {rightPanelOpen && (
+            <>
+              {!(browserPanel && browserExpanded) && (
+              <PanelResizer
+                key={rightPanelTab}
+                label={locale === "es" ? "Ajustar panel derecho" : "Resize right panel"}
+                side="right"
+                width={activePanelWidth}
+                min={browserPanel ? 420 : diffPanel ? 320 : 260}
+                max={browserPanel ? 980 : 680}
+                defaultWidth={browserPanel ? 580 : diffPanel ? 420 : 290}
+                storageKey={browserPanel ? "loors_agent_browser_w" : diffPanel ? "loors_agent_diff_w" : "loors_agent_right_w"}
+                onResize={browserPanel ? setBrowserPanelWidth : diffPanel ? setDiffPanelWidth : setRightPanelWidth}
+              />
+              )}
+              <aside
+                className={`agent-workbench-drawer ${rightPanelTab === "browser" ? "browser-mode" : ""} ${rightPanelTab === "browser" && browserExpanded ? "expanded" : ""}`}
+                style={browserPanel && browserExpanded ? undefined : {
+                  width: `max(280px, min(${activePanelWidth}px, ${browserPanel ? 58 : diffPanel ? 46 : 34}vw, calc(100vw - 660px)))`,
+                  minWidth: 0,
+                }}
+              >
+              {rightPanelTab !== "browser" && (
+              <div className="workbench-drawer-head">
+                <div className="workbench-drawer-title">
+                  {rightPanelTab === "files" && (
+                    <>
+                      <Folder size={14} />
+                      <span>
+                        {activeWsShort}
+                      </span>
+                    </>
+                  )}
+                  {rightPanelTab === "diff" && (
+                    <>
+                      <GitBranch size={14} />
+                      <span>Git Diff · {activeWsShort}</span>
+                    </>
+                  )}
+                </div>
+                {rightPanelTab === "files" && session.workspace && session.workspace !== "." && (
+                  <div className="workbench-file-controls">
+                    {fileScanState === "ready" && <span>{workspaceFiles.length === 100 ? "100+" : workspaceFiles.length}</span>}
+                    <button type="button" className="btn-mini"
+                      aria-label={locale === "es" ? "Actualizar archivos" : "Refresh files"}
+                      title={locale === "es" ? "Actualizar archivos" : "Refresh files"}
+                      onClick={() => setFileScanRevision(value => value + 1)}>
+                      <RefreshCw size={14} />
+                    </button>
+                  </div>
+                )}
+              </div>
+              )}
+
+              {rightPanelTab === "files" && (
+                <div className="workbench-pane">
+                  <div className="workbench-search-bar">
+                    <Search size={12} />
+                    <input
+                      type="text"
+                      aria-label={locale === "es" ? "Filtrar archivos" : "Filter files"}
+                      placeholder={
+                        locale === "es"
+                          ? "Filtrar archivos del proyecto…"
+                          : "Filter project files…"
+                      }
+                      value={fileFilter}
+                      onChange={(e) => {
+                        const q = e.target.value;
+                        setFileFilter(q);
+                      }}
+                    />
+                  </div>
+
+                  {selectedPreviewFile ? (
+                    <div className="workbench-file-preview">
+                      <div className="workbench-file-preview-head">
+                        <button
+                          type="button"
+                          className="btn-mini"
+                          onClick={() => setSelectedPreviewFile(null)}
+                          title={locale === "es" ? "Volver al árbol de archivos" : "Back to file tree"}
+                        >
+                          ← {locale === "es" ? "Archivos" : "Files"}
+                        </button>
+                        <span className="truncate-text" title={selectedPreviewFile} style={{ flex: 1, fontSize: 11.5, fontWeight: 600 }}>
+                          {selectedPreviewFile}
+                        </span>
+                        <button
+                          type="button"
+                          className={`btn-mini ${session.pinnedFiles.includes(selectedPreviewFile) ? "btn-active" : ""}`}
+                          onClick={() => togglePinFile(selectedPreviewFile)}
+                          title={locale === "es" ? "Fijar archivo al contexto del chat" : "Pin file to chat context"}
+                        >
+                          <Pin size={12} />
+                          <span>
+                            {session.pinnedFiles.includes(selectedPreviewFile) ? (locale === "es" ? "Fijado" : "Pinned") : (locale === "es" ? "Fijar" : "Pin")}
+                          </span>
+                        </button>
+                      </div>
+                      <pre className="workbench-code-pre">{selectedPreviewContent}</pre>
+                    </div>
+                  ) : (
+                    <div className="workbench-files-list">
+                      {(!session.workspace || session.workspace === ".") ? (
+                        <div className="muted-empty" style={{ padding: 14 }}>
+                          {locale === "es"
+                          ? "Elige un proyecto a la izquierda para ver su árbol de archivos."
+                          : "Select a project on the left to browse its file tree."}
+                        </div>
+                      ) : fileScanState !== "ready" || workspaceFiles.length === 0 ? (
+                        <div className="workbench-files-state" role="status">
+                          {fileScanState === "loading"
+                            ? (locale === "es" ? "Cargando archivos…" : "Loading files…")
+                            : fileScanState === "error"
+                              ? (locale === "es" ? "No se pudieron cargar los archivos." : "Could not load files.")
+                              : fileFilter.trim()
+                                ? (locale === "es" ? `Sin resultados para «${fileFilter.trim()}».` : `No results for “${fileFilter.trim()}”.`)
+                                : (locale === "es" ? "No hay archivos para mostrar en esta carpeta." : "There are no files to display in this folder.")}
+                          {fileScanState === "error" && (
+                            <button type="button" className="btn-mini" onClick={() => setFileScanRevision(value => value + 1)}>
+                              {locale === "es" ? "Reintentar" : "Retry"}
+                            </button>
+                          )}
+                          {fileScanState === "ready" && fileFilter.trim() && (
+                            <button type="button" className="btn-mini" onClick={() => setFileFilter("")}>
+                              {locale === "es" ? "Limpiar filtro" : "Clear filter"}
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <WorkspaceFileTree
+                          files={workspaceFiles}
+                          pinnedFiles={session.pinnedFiles}
+                          filterActive={fileFilter.trim().length > 0}
+                          onOpenFile={(rel) => void handlePreviewWorkspaceFile(rel)}
+                          onTogglePin={togglePinFile}
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {rightPanelTab === "diff" && (
+                <div className="workbench-pane">
+                  <div className="workbench-subbar">
+                    <span>
+                      {locale === "es"
+                        ? "Cambios sin confirmar en el repositorio"
+                        : "Uncommitted repository changes"}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-mini"
+                      onClick={() => {
+                        void refreshWorkspaceDiff(activeSessionIdRef.current, sessionRef.current.workspace);
+                      }}
+                    >
+                      <RefreshCw size={12} />
+                      <span>{locale === "es" ? "Actualizar" : "Refresh"}</span>
+                    </button>
+                  </div>
+                  <div className="agent-diff-body">
+                    {gitDiffText.trim() ? (
+                      <AgentDiff diff={gitDiffText} locale={locale} />
+                    ) : (
+                      <div className="muted-empty" style={{ padding: 14 }}>
+                        {locale === "es"
+                          ? "Sin cambios pendientes en Git. Cuando el agente edite archivos verás el diff aquí automáticamente."
+                          : "No pending Git changes. File diffs will appear here automatically when the agent edits files."}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {rightPanelTab === "browser" && (
+                <InteractiveBrowserPane
+                  sessionId={session.id}
+                  agentFrame={liveBrowserFrame}
+                  agentBusy={running}
+                  expanded={browserExpanded}
+                  onToggleExpand={() => setBrowserExpanded((v) => !v)}
+                  onClosePane={() => setRightPanelOpen(false)}
+                />
+              )}
+            </aside>
+            </>
+          )}
+    </>
+  );
+}

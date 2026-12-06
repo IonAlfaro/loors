@@ -184,7 +184,7 @@ impl Drop for SessionReadKey {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(super) fn decode_session_storage(path: &Path, raw: Vec<u8>) -> Result<Vec<u8>, String> {
     decode_session_storage_with_key(path, raw, &mut SessionReadKey::default())
 }
