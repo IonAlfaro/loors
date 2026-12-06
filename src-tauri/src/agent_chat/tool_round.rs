@@ -1,5 +1,13 @@
 use super::*;
 
+/// How a tool call ran, handed to `settle_tool_record`.
+pub(super) struct ToolRunInfo {
+    pub(super) step: usize,
+    pub(super) denied: bool,
+    pub(super) journaled: bool,
+    pub(super) started: Instant,
+}
+
 impl<'a, F> TurnLoop<'a, F>
 where
     F: Fn(AgentChatEvent) + Send + Sync + 'static,
@@ -126,156 +134,18 @@ where
             )
             .await;
 
-        if !denied && record.status == "running" {
-            record.status = crate::tools::ToolStatus::Success.record_status().into();
-        }
-        record.duration_ms = t0.elapsed().as_millis() as u64;
-        record.output_preview = local_tool_preview(&tool_output, 3600);
-        self.command_verification
-            .observe(&record, &self.trimmed_prompt);
-        // A file mutation invalidates earlier command verification for the active task.
-        if let Some(task_id) = &record.task_id {
-            if let Ok(mut checks) = self.state.task_verification.lock() {
-                if matches!(
-                    record.name.as_str(),
-                    "edit_file"
-                        | "write_file"
-                        | "delete_file"
-                        | "create_excel"
-                        | "create_csv"
-                        | "create_word"
-                        | "create_pdf"
-                ) && record.status != "denied"
-                {
-                    checks.insert(task_id.clone(), false);
-                } else if record.successful_command() {
-                    if let Some(verified) = checks.get_mut(task_id) {
-                        *verified = true;
-                    }
-                }
-            }
-        }
-        if record.name == "run_cmd" {
-            if let Some(task_id) = &record.task_id {
-                if let Ok(mut failures) = self.state.task_failed_checks.lock() {
-                    if !record.successful_command() {
-                        failures
-                            .entry(task_id.clone())
-                            .or_default()
-                            .insert(command_identity(&record.args_json));
-                    } else if let Some(commands) = failures.get_mut(task_id) {
-                        commands.remove(&command_identity(&record.args_json));
-                    }
-                }
-            }
-        }
-        let work_tool = !matches!(
-            record.name.as_str(),
-            "set_execution_plan" | "update_todo_list" | tool_catalog::ENABLE_TOOL
-        );
-        if record.name == "set_execution_plan" {
-            self.plan_blocker = self.plan_errors.observe(
-                &record.status,
-                &tool_output,
-                self.state.budget.identical_results,
-                &self.command_verification,
-            );
-        }
-        if record.status == "success" && work_tool {
-            if let Some(task_id) = &record.task_id {
-                if let Ok(mut evidence) = self.state.task_evidence.lock() {
-                    evidence
-                        .entry(task_id.clone())
-                        .or_default()
-                        .push(record.id.clone());
-                }
-            }
-        }
-
-        if self.has_mmproj {
-            if let Some(ref shot) = record.screenshot_path {
-                if Path::new(shot).exists() {
-                    attach_shots.push(shot.clone());
-                }
-            }
-        }
-
-        let check_recovered = if record.name == "run_cmd" {
-            let key = (record.task_id.clone(), command_identity(&record.args_json));
-            if record.successful_command() {
-                self.failed_commands.remove(&key)
-            } else {
-                self.failed_commands.insert(key);
-                false
-            }
-        } else {
-            false
-        };
-        if check_recovered
-            || (record.status == "success"
-                && matches!(
-                    record.name.as_str(),
-                    "edit_file" | "write_file" | "delete_file"
-                )
-                && (record.added_lines > 0
-                    || record.removed_lines > 0
-                    || (record.name == "write_file" && !record.file_existed)))
-        {
-            self.observed_results.clear();
-            self.stagnant = false;
-        }
-        // Compare actual tool results within the current period of progress.
-        if work_tool {
-            use std::hash::{Hash, Hasher};
-            let mut hash = std::collections::hash_map::DefaultHasher::new();
-            record.task_id.hash(&mut hash);
-            record.name.hash(&mut hash);
-            record.args_json.hash(&mut hash);
-            record.status.hash(&mut hash);
-            tool_output.hash(&mut hash);
-            let count = self.observed_results.entry(hash.finish()).or_default();
-            *count += 1;
-            if *count >= self.state.budget.identical_results {
-                self.stagnant = true;
-            }
-        }
-        if let Some(last) = session.messages.last_mut() {
-            if journaled {
-                *last.tool_calls.last_mut().ok_or("Missing tool intent")? = record.clone();
-            } else {
-                last.tool_calls.push(record.clone());
-            }
-        }
-        if let (Ok(plan), Ok(evidence), Ok(failures), Ok(verification), Ok(review_attempts)) = (
-            self.state.execution_plan.lock(),
-            self.state.task_evidence.lock(),
-            self.state.task_failed_checks.lock(),
-            self.state.task_verification.lock(),
-            self.state.task_review_attempts.lock(),
-        ) {
-            if let Some(plan) = plan.as_ref() {
-                session.execution_checkpoint = Some(json!({
-                    "version": 1,
-                    "awaitingApproval": self.work_mode == AgentWorkMode::Plan,
-                    "workspace": session.workspace,
-                    "originalRequestId": &self.original_request_id,
-                    "plan": plan,
-                    "evidence": &*evidence,
-                    "failedChecks": &*failures,
-                    "verification": &*verification,
-                    "commandVerification": &self.command_verification,
-                    "reviewAttempts": &*review_attempts,
-                    "telemetry": {
-                        "iterations": _step,
-                        "iterationLimit": self.state.budget.iterations,
-                        "inferences": self.state.inference_count.load(Ordering::SeqCst),
-                        "inferenceLimit": self.state.budget.total_inferences,
-                        "recoveries": self.replans,
-                        "recoveryLimit": self.state.budget.recovery_attempts,
-                    },
-                }));
-            }
-        }
+        self.settle_tool_record(
+            &ToolRunInfo {
+                step: _step,
+                denied,
+                journaled,
+                started: t0,
+            },
+            &mut *attach_shots,
+            &mut record,
+            &mut *session,
+            &tool_output,
+        )?;
         session.updated_at = now_epoch_secs();
         save_session_in(&self.dir, &mut (*session)).map_err(|error| {
                     format!("Could not confirm the tool result in session storage. Reload and inspect the target before retrying. {error}")
@@ -316,5 +186,177 @@ where
             return Ok(StepFlow::Break);
         }
         Ok(StepFlow::Next(()))
+    }
+}
+
+impl<'a, F> TurnLoop<'a, F>
+where
+    F: Fn(AgentChatEvent) + Send + Sync + 'static,
+{
+    pub(super) fn settle_tool_record(
+        &mut self,
+        info: &ToolRunInfo,
+        attach_shots: &mut Vec<String>,
+        record: &mut AgentToolCallRecord,
+        session: &mut AgentSession,
+        tool_output: &String,
+    ) -> Result<(), String> {
+        let ToolRunInfo {
+            step: _step,
+            denied,
+            journaled,
+            started: t0,
+        } = info;
+        if !(*denied) && record.status == "running" {
+            record.status = crate::tools::ToolStatus::Success.record_status().into();
+        }
+        record.duration_ms = (*t0).elapsed().as_millis() as u64;
+        record.output_preview = local_tool_preview(tool_output, 3600);
+        self.command_verification
+            .observe(&(*record), &self.trimmed_prompt);
+        // A file mutation invalidates earlier command verification for the active task.
+        if let Some(task_id) = &record.task_id {
+            if let Ok(mut checks) = self.state.task_verification.lock() {
+                if matches!(
+                    record.name.as_str(),
+                    "edit_file"
+                        | "write_file"
+                        | "delete_file"
+                        | "create_excel"
+                        | "create_csv"
+                        | "create_word"
+                        | "create_pdf"
+                ) && record.status != "denied"
+                {
+                    checks.insert(task_id.clone(), false);
+                } else if (*record).successful_command() {
+                    if let Some(verified) = checks.get_mut(task_id) {
+                        *verified = true;
+                    }
+                }
+            }
+        }
+        if record.name == "run_cmd" {
+            if let Some(task_id) = &record.task_id {
+                if let Ok(mut failures) = self.state.task_failed_checks.lock() {
+                    if !(*record).successful_command() {
+                        failures
+                            .entry(task_id.clone())
+                            .or_default()
+                            .insert(command_identity(&record.args_json));
+                    } else if let Some(commands) = failures.get_mut(task_id) {
+                        commands.remove(&command_identity(&record.args_json));
+                    }
+                }
+            }
+        }
+        let work_tool = !matches!(
+            record.name.as_str(),
+            "set_execution_plan" | "update_todo_list" | tool_catalog::ENABLE_TOOL
+        );
+        if record.name == "set_execution_plan" {
+            self.plan_blocker = self.plan_errors.observe(
+                &record.status,
+                tool_output,
+                self.state.budget.identical_results,
+                &self.command_verification,
+            );
+        }
+        if record.status == "success" && work_tool {
+            if let Some(task_id) = &record.task_id {
+                if let Ok(mut evidence) = self.state.task_evidence.lock() {
+                    evidence
+                        .entry(task_id.clone())
+                        .or_default()
+                        .push(record.id.clone());
+                }
+            }
+        }
+
+        if self.has_mmproj {
+            if let Some(ref shot) = record.screenshot_path {
+                if Path::new(shot).exists() {
+                    attach_shots.push(shot.clone());
+                }
+            }
+        }
+
+        let check_recovered = if record.name == "run_cmd" {
+            let key = (record.task_id.clone(), command_identity(&record.args_json));
+            if (*record).successful_command() {
+                self.failed_commands.remove(&key)
+            } else {
+                self.failed_commands.insert(key);
+                false
+            }
+        } else {
+            false
+        };
+        if check_recovered
+            || (record.status == "success"
+                && matches!(
+                    record.name.as_str(),
+                    "edit_file" | "write_file" | "delete_file"
+                )
+                && (record.added_lines > 0
+                    || record.removed_lines > 0
+                    || (record.name == "write_file" && !record.file_existed)))
+        {
+            self.observed_results.clear();
+            self.stagnant = false;
+        }
+        // Compare actual tool results within the current period of progress.
+        if work_tool {
+            use std::hash::{Hash, Hasher};
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            record.task_id.hash(&mut hash);
+            record.name.hash(&mut hash);
+            record.args_json.hash(&mut hash);
+            record.status.hash(&mut hash);
+            (*tool_output).hash(&mut hash);
+            let count = self.observed_results.entry(hash.finish()).or_default();
+            *count += 1;
+            if *count >= self.state.budget.identical_results {
+                self.stagnant = true;
+            }
+        }
+        if let Some(last) = session.messages.last_mut() {
+            if *journaled {
+                *last.tool_calls.last_mut().ok_or("Missing tool intent")? = (*record).clone();
+            } else {
+                last.tool_calls.push((*record).clone());
+            }
+        }
+        if let (Ok(plan), Ok(evidence), Ok(failures), Ok(verification), Ok(review_attempts)) = (
+            self.state.execution_plan.lock(),
+            self.state.task_evidence.lock(),
+            self.state.task_failed_checks.lock(),
+            self.state.task_verification.lock(),
+            self.state.task_review_attempts.lock(),
+        ) {
+            if let Some(plan) = plan.as_ref() {
+                session.execution_checkpoint = Some(json!({
+                    "version": 1,
+                    "awaitingApproval": self.work_mode == AgentWorkMode::Plan,
+                    "workspace": session.workspace,
+                    "originalRequestId": &self.original_request_id,
+                    "plan": plan,
+                    "evidence": &*evidence,
+                    "failedChecks": &*failures,
+                    "verification": &*verification,
+                    "commandVerification": &self.command_verification,
+                    "reviewAttempts": &*review_attempts,
+                    "telemetry": {
+                        "iterations": (*_step),
+                        "iterationLimit": self.state.budget.iterations,
+                        "inferences": self.state.inference_count.load(Ordering::SeqCst),
+                        "inferenceLimit": self.state.budget.total_inferences,
+                        "recoveries": self.replans,
+                        "recoveryLimit": self.state.budget.recovery_attempts,
+                    },
+                }));
+            }
+        }
+        Ok(())
     }
 }

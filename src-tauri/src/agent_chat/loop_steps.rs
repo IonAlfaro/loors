@@ -77,7 +77,7 @@ where
         );
         let mut measured_tokens = None;
         if let Some(p) = self.port {
-            // The (*runtime) lease acquired above keeps the tokenizer and
+            // The runtime lease acquired above keeps the tokenizer and
             // generation on the same loaded model.
             measured_tokens = self
                 .llama
