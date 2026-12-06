@@ -387,78 +387,7 @@ pub async fn run(args: &[String]) -> Result<i32, String> {
     let state = HeadlessState::new_local();
     let usage_before = inference_usage_snapshot();
 
-    let (id, mut session_json) = if let Some(ref existing_id) = options.session_id {
-        let mut loaded = dispatch_rpc(
-            state.clone(),
-            "load_agent_session",
-            json!({ "id": existing_id }),
-        )
-        .await
-        .map_err(|err| format!("Could not load session '{existing_id}': {err}"))?;
-        if let Some(obj) = loaded.as_object_mut() {
-            if options.workspace_explicit {
-                let ws = options
-                    .workspace
-                    .to_str()
-                    .ok_or("Workspace path must be valid UTF-8")?;
-                obj.insert("workspace".into(), json!(ws));
-            }
-            if options.model_explicit {
-                obj.insert("modelPath".into(), json!(options.model));
-            }
-            if options.permission_explicit {
-                obj.insert("permissionMode".into(), json!(options.permission_mode));
-            }
-            if let Some(ref reasoning) = options.reasoning {
-                obj.insert("reasoningEffort".into(), json!(reasoning));
-            }
-        }
-        let ws = loaded["workspace"].as_str().unwrap_or("");
-        if !Path::new(ws).is_dir() {
-            return Err(format!("Session workspace directory not found: {ws}"));
-        }
-        if !options.jsonl && !options.quiet {
-            eprintln!(
-                "Resuming session: {} ({existing_id})\nWorkspace: {ws}",
-                loaded["title"].as_str().unwrap_or("CLI agent")
-            );
-        }
-        (existing_id.clone(), loaded)
-    } else {
-        let id = generate_random_token();
-        let title: String = options
-            .prompt
-            .lines()
-            .next()
-            .unwrap_or("CLI agent")
-            .chars()
-            .take(80)
-            .collect();
-        let workspace = if options.worktree {
-            let path = data_dir()?.join("worktrees").join(&id);
-            create_worktree(&options.workspace, &path).await?;
-            path
-        } else {
-            options.workspace.clone()
-        };
-        let workspace = workspace
-            .to_str()
-            .ok_or("Workspace path must be valid UTF-8")?;
-        if !options.jsonl && !options.quiet {
-            eprintln!("Session: {title} ({id})\nWorkspace: {workspace}");
-        }
-        let mut session = json!({
-            "id": id,
-            "title": title,
-            "workspace": workspace,
-            "modelPath": options.model,
-            "permissionMode": options.permission_mode,
-        });
-        if let (Some(reasoning), Some(obj)) = (&options.reasoning, session.as_object_mut()) {
-            obj.insert("reasoningEffort".into(), json!(reasoning));
-        }
-        (id, session)
-    };
+    let (id, mut session_json) = open_session(&state, &options).await?;
     apply_agent_limits(
         &mut session_json,
         options.max_iterations,
@@ -510,72 +439,10 @@ pub async fn run(args: &[String]) -> Result<i32, String> {
                         if channel != "loors://agent-chat-event" {
                             continue;
                         }
-                        let decision = match event["type"].as_str() {
-                            Some("token") => {
-                                if !jsonl {
-                                    print_token(&event);
-                                }
-                                continue;
-                            }
-                            Some("tool_started") => {
-                                if !jsonl && !quiet {
-                                    let name = event["call"]["name"].as_str().unwrap_or("tool");
-                                    eprintln!("\n[tool] {name} ...");
-                                }
-                                continue;
-                            }
-                            Some("tool_finished") => {
-                                if !jsonl && !quiet {
-                                    let name = event["call"]["name"].as_str().unwrap_or("tool");
-                                    let status = event["call"]["status"].as_str().unwrap_or("done");
-                                    let ms = event["call"]["durationMs"].as_u64().unwrap_or(0);
-                                    eprintln!("[tool] {name} ({status}, {ms}ms)");
-                                }
-                                continue;
-                            }
-                            Some("turn_finished") => {
-                                if let Ok(mut guard) = captured_finish_cb.lock() {
-                                    *guard = Some(status_from_turn_finished(&event));
-                                }
-                                continue;
-                            }
-                            Some("permission_requested") => {
-                                let tool = event["tool_name"].as_str().unwrap_or_default();
-                                let preview = event["preview"].as_str().unwrap_or_default();
-                                let response = answer(format!(
-                                    "\n{tool} {preview}\nAllow? [y(es)/a(lways)/N] "
-                                ))
-                                .await;
-                                let trimmed = response.trim().to_ascii_lowercase();
-                                let always = matches!(trimmed.as_str(), "a" | "always");
-                                let approved = always || matches!(trimmed.as_str(), "y" | "yes");
-                                (
-                                    "resolve_agent_permission",
-                                    json!({
-                                        "approved": approved,
-                                        "alwaysAllowTool": always,
-                                        "requestId": event["request_id"],
-                                    }),
-                                )
-                            }
-                            Some("question_requested") => {
-                                let question = event["question"].as_str().unwrap_or_default();
-                                let response = answer(format!(
-                                    "\n{question}\nOptions: {}\n> ",
-                                    event["options"]
-                                ))
-                                .await;
-                                let answers: Vec<_> =
-                                    response.trim().lines().filter(|s| !s.is_empty()).collect();
-                                (
-                                    "resolve_agent_question",
-                                    json!({
-                                        "requestId": event["request_id"],
-                                        "answers": answers,
-                                    }),
-                                )
-                            }
-                            _ => continue,
+                        let Some(decision) =
+                            react_to_event(&event, jsonl, quiet, &captured_finish_cb).await
+                        else {
+                            continue;
                         };
                         dispatch_rpc(
                             state.clone(),
@@ -622,30 +489,194 @@ pub async fn run(args: &[String]) -> Result<i32, String> {
     let captured = captured_finish.lock().ok().and_then(|mut g| g.take());
     let status = finish_turn(result, captured, &mut events, jsonl);
     let usage = inference_usage_snapshot().delta(usage_before);
+    print_usage(
+        usage.calls,
+        usage.prompt_tokens,
+        usage.completion_tokens,
+        usage.estimated_cost_usd(),
+        jsonl,
+        quiet,
+    );
+    status
+}
+
+/// Loads the session named by `--session`, or creates the one this run will use.
+async fn open_session(
+    state: &Arc<HeadlessState>,
+    options: &Options,
+) -> Result<(String, Value), String> {
+    if let Some(ref existing_id) = options.session_id {
+        let mut loaded = dispatch_rpc(
+            state.clone(),
+            "load_agent_session",
+            json!({ "id": existing_id }),
+        )
+        .await
+        .map_err(|err| format!("Could not load session '{existing_id}': {err}"))?;
+        if let Some(obj) = loaded.as_object_mut() {
+            if options.workspace_explicit {
+                let ws = options
+                    .workspace
+                    .to_str()
+                    .ok_or("Workspace path must be valid UTF-8")?;
+                obj.insert("workspace".into(), json!(ws));
+            }
+            if options.model_explicit {
+                obj.insert("modelPath".into(), json!(options.model));
+            }
+            if options.permission_explicit {
+                obj.insert("permissionMode".into(), json!(options.permission_mode));
+            }
+            if let Some(ref reasoning) = options.reasoning {
+                obj.insert("reasoningEffort".into(), json!(reasoning));
+            }
+        }
+        let ws = loaded["workspace"].as_str().unwrap_or("");
+        if !Path::new(ws).is_dir() {
+            return Err(format!("Session workspace directory not found: {ws}"));
+        }
+        if !options.jsonl && !options.quiet {
+            eprintln!(
+                "Resuming session: {} ({existing_id})\nWorkspace: {ws}",
+                loaded["title"].as_str().unwrap_or("CLI agent")
+            );
+        }
+        Ok((existing_id.clone(), loaded))
+    } else {
+        let id = generate_random_token();
+        let title: String = options
+            .prompt
+            .lines()
+            .next()
+            .unwrap_or("CLI agent")
+            .chars()
+            .take(80)
+            .collect();
+        let workspace = if options.worktree {
+            let path = data_dir()?.join("worktrees").join(&id);
+            create_worktree(&options.workspace, &path).await?;
+            path
+        } else {
+            options.workspace.clone()
+        };
+        let workspace = workspace
+            .to_str()
+            .ok_or("Workspace path must be valid UTF-8")?;
+        if !options.jsonl && !options.quiet {
+            eprintln!("Session: {title} ({id})\nWorkspace: {workspace}");
+        }
+        let mut session = json!({
+            "id": id,
+            "title": title,
+            "workspace": workspace,
+            "modelPath": options.model,
+            "permissionMode": options.permission_mode,
+        });
+        if let (Some(reasoning), Some(obj)) = (&options.reasoning, session.as_object_mut()) {
+            obj.insert("reasoningEffort".into(), json!(reasoning));
+        }
+        Ok((id, session))
+    }
+}
+
+/// Prints what the run cost, as a JSON line or a short summary.
+fn print_usage(
+    calls: u64,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    cost_usd: f64,
+    jsonl: bool,
+    quiet: bool,
+) {
     if jsonl {
         println!(
             "{}",
             json!({
                 "type": "run_usage",
-                "calls": usage.calls,
-                "promptTokens": usage.prompt_tokens,
-                "completionTokens": usage.completion_tokens,
-                "estimatedCostUsd": usage.estimated_cost_usd(),
+                "calls": calls,
+                "promptTokens": prompt_tokens,
+                "completionTokens": completion_tokens,
+                "estimatedCostUsd": cost_usd,
             })
         );
     } else {
         println!();
-        if !quiet && usage.calls > 0 {
+        if !quiet && calls > 0 {
             eprintln!(
                 "[loors-cli] Usage: {} LLM call(s), {} prompt + {} completion tokens (est. ${:.4})",
-                usage.calls,
-                usage.prompt_tokens,
-                usage.completion_tokens,
-                usage.estimated_cost_usd()
+                calls, prompt_tokens, completion_tokens, cost_usd
             );
         }
     }
-    status
+}
+
+/// What the CLI does about one agent event: print it, remember how the turn ended, or ask the
+/// user and return the RPC that carries the answer back.
+async fn react_to_event(
+    event: &Value,
+    jsonl: bool,
+    quiet: bool,
+    captured_finish: &Mutex<Option<Result<i32, String>>>,
+) -> Option<(&'static str, Value)> {
+    Some(match event["type"].as_str() {
+        Some("token") => {
+            if !jsonl {
+                print_token(event);
+            }
+            return None;
+        }
+        Some("tool_started") => {
+            if !jsonl && !quiet {
+                let name = event["call"]["name"].as_str().unwrap_or("tool");
+                eprintln!("\n[tool] {name} ...");
+            }
+            return None;
+        }
+        Some("tool_finished") => {
+            if !jsonl && !quiet {
+                let name = event["call"]["name"].as_str().unwrap_or("tool");
+                let status = event["call"]["status"].as_str().unwrap_or("done");
+                let ms = event["call"]["durationMs"].as_u64().unwrap_or(0);
+                eprintln!("[tool] {name} ({status}, {ms}ms)");
+            }
+            return None;
+        }
+        Some("turn_finished") => {
+            if let Ok(mut guard) = captured_finish.lock() {
+                *guard = Some(status_from_turn_finished(event));
+            }
+            return None;
+        }
+        Some("permission_requested") => {
+            let tool = event["tool_name"].as_str().unwrap_or_default();
+            let preview = event["preview"].as_str().unwrap_or_default();
+            let response = answer(format!("\n{tool} {preview}\nAllow? [y(es)/a(lways)/N] ")).await;
+            let trimmed = response.trim().to_ascii_lowercase();
+            let always = matches!(trimmed.as_str(), "a" | "always");
+            let approved = always || matches!(trimmed.as_str(), "y" | "yes");
+            (
+                "resolve_agent_permission",
+                json!({
+                    "approved": approved,
+                    "alwaysAllowTool": always,
+                    "requestId": event["request_id"],
+                }),
+            )
+        }
+        Some("question_requested") => {
+            let question = event["question"].as_str().unwrap_or_default();
+            let response = answer(format!("\n{question}\nOptions: {}\n> ", event["options"])).await;
+            let answers: Vec<_> = response.trim().lines().filter(|s| !s.is_empty()).collect();
+            (
+                "resolve_agent_question",
+                json!({
+                    "requestId": event["request_id"],
+                    "answers": answers,
+                }),
+            )
+        }
+        _ => return None,
+    })
 }
 
 fn finish_turn(
