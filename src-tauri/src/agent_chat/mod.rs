@@ -3,6 +3,7 @@ pub(crate) mod context;
 mod harness_plan_tests;
 #[cfg(test)]
 mod local_model_benchmark;
+mod loop_steps;
 #[cfg(any(test, windows, target_os = "macos", target_os = "linux"))]
 mod storage_crypto;
 mod tool_call;
@@ -611,43 +612,8 @@ where
             lp.final_summary = "Stopped by the user.".to_string();
             break;
         }
-        if lp.stagnant {
-            if lp.work_mode == AgentWorkMode::Agent
-                && lp.replans < lp.state.budget.recovery_attempts
-            {
-                lp.replans += 1;
-                (lp.emit)(AgentChatEvent::HarnessProgress {
-                    session_id: session.id.clone(),
-                    phase: "recovering".into(),
-                    task_title: lp.state.execution_plan.lock().ok().and_then(|slot| {
-                        slot.as_ref().and_then(|plan| {
-                            plan.tasks
-                                .iter()
-                                .find(|task| task.status == PlanTaskStatus::InProgress)
-                                .map(|task| task.title.clone())
-                        })
-                    }),
-                    inferences: lp.state.inference_count.load(Ordering::SeqCst),
-                    inference_limit: lp.state.budget.total_inferences,
-                });
-                lp.stagnant = false;
-                lp.observed_results.clear();
-                lp.last_call_sig.clear();
-                lp.repeat_count = 0;
-                lp.llm_messages.push(ChatMessage {
-                    role: "user".into(),
-                    content: Some(format!(
-                        "Harness detected repeated identical tool results. Recovery attempt {replans}/{}. Diagnose the blocker, inspect relevant evidence, and choose a materially different strategy. Preserve the approved objective and completed tasks. Update the plan only if needed. Do not repeat the same failed operation without new evidence. If blocked, report failure.", lp.state.budget.recovery_attempts
-                    )),
-                    tool_calls: None,
-                    tool_call_id: None,
-                    image_paths: Vec::new(),
-                });
-            } else {
-                lp.execution.finish(TurnOutcome::Incomplete);
-                lp.final_summary = "Repeated identical tool results after recovery budget exhausted. Execution paused; inspect the blocker before resuming.".into();
-                break;
-            }
+        if lp.recover_from_stagnation(&mut session)?.is_none() {
+            break;
         }
         if !lp.execution.begin_iteration() {
             break;
@@ -698,288 +664,26 @@ where
             id
         };
 
-        let ephemeral_state = build_ephemeral_turn_state(
-            &lp.command_verification,
-            lp.has_workspace,
-            lp.work_mode,
-            lp.adaptive_tools,
-            lp.state,
-        )?;
-        let request_tools = lp.tool_catalog.request_tools();
-        let tool_bytes = chat_tool_bytes(&request_tools);
-        let mut request_messages = context::project_for_request(
-            &lp.llm_messages,
-            &session.messages,
-            tool_bytes,
-            lp.effective_compact_budget,
-            lp.bounded_context,
-            &ephemeral_state,
-        );
-        let mut measured_tokens = None;
-        if let Some(p) = lp.port {
-            // The runtime lease acquired above keeps the tokenizer and
-            // generation on the same loaded model.
-            measured_tokens = lp
-                .llama
-                .count_chat_prompt(
-                    p,
-                    &request_messages,
-                    &request_tools,
-                    session.reasoning_effort.as_deref(),
-                    Some(&lp.cancel),
-                )
-                .await
-                .ok()
-                .flatten();
-            if let Some(measured) = measured_tokens {
-                if let Some(threshold) = context::measured_compaction_threshold(
-                    chat_prompt_tokens(&request_messages, tool_bytes),
-                    measured,
-                    lp.effective_compact_budget,
-                ) {
-                    let candidate = context::project_for_request(
-                        &lp.llm_messages,
-                        &session.messages,
-                        tool_bytes,
-                        threshold,
-                        lp.bounded_context,
-                        &ephemeral_state,
-                    );
-                    // Accept a stricter projection only if the model's own
-                    // tokenizer confirms it is shorter. Never edit the transcript.
-                    if let Ok(Some(tokens)) = lp
-                        .llama
-                        .count_chat_prompt(
-                            p,
-                            &candidate,
-                            &request_tools,
-                            session.reasoning_effort.as_deref(),
-                            Some(&lp.cancel),
-                        )
-                        .await
-                    {
-                        if tokens < measured {
-                            request_messages = candidate;
-                            measured_tokens = Some(tokens);
-                        }
-                    }
-                }
-            }
-        }
-        if lp.cancel.load(Ordering::SeqCst) {
-            lp.execution.finish(TurnOutcome::Cancelled);
-            lp.final_summary = "Stopped by the user.".to_string();
+        let Some((request_tools, request_messages, prompt_tokens)) =
+            lp.prepare_request(&mut session).await?
+        else {
             break;
-        }
-        let prompt_tokens = measured_tokens
-            .map(|n| n as usize)
-            .unwrap_or_else(|| chat_prompt_tokens(&request_messages, tool_bytes));
-        lp.used_chars = request_messages
-            .iter()
-            .filter_map(|message| message.content.as_ref())
-            .map(String::len)
-            .sum();
-        (lp.emit)(AgentChatEvent::ContextUsage {
-            session_id: session.id.clone(),
-            model_path: session.model_path.clone(),
-            used_tokens: prompt_tokens,
-            max_tokens: lp.context_size,
-            compact_at_tokens: lp.effective_compact_budget,
-        });
-        if lp.context_size > 0
-            && (lp.is_cloud || measured_tokens.is_some())
-            && prompt_tokens >= lp.context_size as usize
-        {
-            lp.execution.finish(TurnOutcome::Error);
-            let source = if measured_tokens.is_some() {
-                "measured by the tokenizer"
-            } else {
-                "estimado"
-            };
-            lp.final_summary = format!(
-                "The {source} context ({prompt_tokens} tokens) leaves no room for the reply ({context_size} tokens). Reduce the content of the turn or adjust the agent's budget to the server's active context."
-            );
-            if let Some(last) = session.messages.last_mut() {
-                last.content = lp.final_summary.clone();
-            }
-            break;
-        }
-
-        let sid_clone = session.id.clone();
-        let mid_clone = assistant_msg_id.clone();
-
-        let chat_req = ChatRequest {
-            messages: request_messages,
-            tools: request_tools.clone(),
-            temperature: lp.profile.temperature,
-            top_p: Some(lp.profile.top_p),
-            max_tokens: if lp.context_size > 0 && prompt_tokens < lp.context_size as usize {
-                let available = lp.context_size - prompt_tokens as u32;
-                Some(if lp.profile.max_tokens == 0 {
-                    available
-                } else {
-                    lp.profile.max_tokens.min(available)
-                })
-            } else if lp.profile.max_tokens > 0 {
-                Some(lp.profile.max_tokens)
-            } else {
-                None
-            },
-            min_p: Some(lp.profile.min_p),
-            repeat_penalty: Some(if lp.degenerate_retries > 0 {
-                lp.profile.repeat_penalty.max(1.1) + 0.05 * lp.degenerate_retries as f32
-            } else {
-                lp.profile.repeat_penalty
-            }),
-            seed: Some(if lp.profile.seed >= 0 {
-                lp.profile.seed.wrapping_add(lp.degenerate_retries as i64)
-            } else {
-                lp.profile.seed
-            }),
-            reasoning_effort: step_down_reasoning(
-                session.reasoning_effort.as_deref(),
-                lp.degenerate_retries,
-            ),
         };
 
-        let inference_start = Instant::now();
-        let mut first_token_ms = None;
-        let mut step_started_content = true;
-        let chat_res = if let Some(p) = lp.port {
-            lp.llama
-                .chat_stream(p, chat_req, Some(&lp.cancel), |is_thinking, tok| {
-                    if !tok.is_empty() && first_token_ms.is_none() {
-                        first_token_ms = Some(inference_start.elapsed().as_millis() as u64);
-                    }
-                    if let Some(last) = session.messages.last_mut() {
-                        if is_thinking {
-                            last.thinking.push_str(tok);
-                        } else {
-                            if !last.content.is_empty()
-                                && !last.content.ends_with('\n')
-                                && !last.content.ends_with(' ')
-                                && _step > 1
-                                && step_started_content
-                            {
-                                last.content.push_str("\n\n");
-                                (lp.emit)(AgentChatEvent::Token {
-                                    session_id: sid_clone.clone(),
-                                    message_id: mid_clone.clone(),
-                                    is_thinking: false,
-                                    token: "\n\n".to_string(),
-                                });
-                            }
-                            step_started_content = false;
-                            last.content.push_str(tok);
-                        }
-                    }
-                    (lp.emit)(AgentChatEvent::Token {
-                        session_id: sid_clone.clone(),
-                        message_id: mid_clone.clone(),
-                        is_thinking,
-                        token: tok.to_string(),
-                    });
-                })
-                .await
-        } else {
-            crate::inference::cloud::chat_stream_cloud(
-                &session.model_path,
-                chat_req,
-                Some(&lp.cancel),
-                |is_thinking, tok| {
-                    if !tok.is_empty() && first_token_ms.is_none() {
-                        first_token_ms = Some(inference_start.elapsed().as_millis() as u64);
-                    }
-                    if let Some(last) = session.messages.last_mut() {
-                        if is_thinking {
-                            last.thinking.push_str(tok);
-                        } else {
-                            if !last.content.is_empty()
-                                && !last.content.ends_with('\n')
-                                && !last.content.ends_with(' ')
-                                && _step > 1
-                                && step_started_content
-                            {
-                                last.content.push_str("\n\n");
-                                (lp.emit)(AgentChatEvent::Token {
-                                    session_id: sid_clone.clone(),
-                                    message_id: mid_clone.clone(),
-                                    is_thinking: false,
-                                    token: "\n\n".to_string(),
-                                });
-                            }
-                            step_started_content = false;
-                            last.content.push_str(tok);
-                        }
-                    }
-                    (lp.emit)(AgentChatEvent::Token {
-                        session_id: sid_clone.clone(),
-                        message_id: mid_clone.clone(),
-                        is_thinking,
-                        token: tok.to_string(),
-                    });
-                },
+        let resp = match lp
+            .run_inference(
+                _step,
+                &assistant_msg_id,
+                request_messages,
+                &request_tools,
+                prompt_tokens,
+                &mut session,
             )
-            .await
-        };
-
-        if let Some(last) = session.messages.last_mut() {
-            last.inference_ms = Some(inference_start.elapsed().as_millis() as u64);
-            last.first_token_ms = first_token_ms;
-        }
-        let resp = match chat_res {
-            result
-                if lp.cancel.load(Ordering::SeqCst)
-                    || result.as_ref().is_err_and(|err| err == "__CANCELLED__") =>
-            {
-                lp.execution.finish(TurnOutcome::Cancelled);
-                lp.final_summary = "Stopped by the user.".to_string();
-                break;
-            }
-            Ok(r) => r,
-            Err(err) => {
-                if let Some(rejected) = crate::inference::llama_cpp::rejected_tool_name(&err) {
-                    // Revealing a permitted hidden tool is bounded by the catalog
-                    // size and is progress, so it does not consume the budget
-                    // reserved for genuinely unknown tool names.
-                    let loaded = rejected.is_some_and(|name| {
-                        lp.tool_catalog.reveal_rejected_tool(&request_tools, name)
-                    });
-                    if _step < lp.max_steps
-                        && (loaded
-                            || lp.rejected_tool_recoveries
-                                < lp.state.budget.recovery_attempts.max(2))
-                        && lp.state.inference_count.load(Ordering::SeqCst)
-                            < lp.state.budget.total_inferences
-                    {
-                        if !loaded {
-                            lp.rejected_tool_recoveries += 1;
-                        }
-                        let correction = if loaded {
-                            "A tool call was rejected because its definition had not been loaded. The tool is now available in the next request. Reissue it using the provided schema if still needed. No tool from the rejected response was executed."
-                        } else {
-                            "A tool call was rejected because it was not offered. No tool from that response was executed. Use only the currently advertised functions, call enable_tools if advertised to load an available function, or explain the blocker. Do not invent tool names."
-                        };
-                        lp.llm_messages.push(ChatMessage {
-                            role: "user".into(),
-                            content: Some(correction.into()),
-                            tool_calls: None,
-                            tool_call_id: None,
-                            image_paths: Vec::new(),
-                        });
-                        continue;
-                    }
-                }
-                lp.execution.finish(TurnOutcome::Error);
-                lp.final_summary = err.clone();
-                if let Some(last) = session.messages.last_mut() {
-                    if !last.content.is_empty() {
-                        last.content.push_str("\n\n");
-                    }
-                    last.content.push_str(&format!("Error: {err}"));
-                }
-                break;
-            }
+            .await?
+        {
+            StepFlow::Next(v) => v,
+            StepFlow::Break => break,
+            StepFlow::Continue => continue,
         };
 
         if let Some(last) = session.messages.last_mut() {
