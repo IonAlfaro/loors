@@ -1,5 +1,65 @@
 use super::*;
 
+/// Puts back every protected file that differs from its recorded baseline. Called by the
+/// parallel node after all of its attempts have been checked.
+pub(super) fn restore_protected_files(log: &impl Fn(String)) {
+    use crate::engine::research_store::{self, Kind};
+    use crate::engine::verifier as v;
+    let Some(store) = research_store::current() else {
+        return;
+    };
+    let state = store.state();
+    for entry in state.entries.iter().filter(|e| e.kind == Kind::Source) {
+        let Some(group) = entry.key.strip_prefix("baseline:") else {
+            continue;
+        };
+        let root = std::path::PathBuf::from(
+            entry
+                .data
+                .get("root")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        );
+        let paths = v::paths_of(entry.data.get("paths"));
+        let Some(before) = entry
+            .data
+            .get("hashes")
+            .and_then(|h| serde_json::from_value::<v::Hashes>(h.clone()).ok())
+        else {
+            continue;
+        };
+        let Ok(after) = v::snapshot(&root, &paths) else {
+            continue;
+        };
+        if v::changes(&before, &after).is_empty() {
+            continue;
+        }
+        let copies = store.dir().join("baseline-files").join(copy_name(group));
+        let done = v::restore_copies(&root, &before, &after, &copies);
+        if !done.is_empty() {
+            log(format!(
+                "Protected files put back after the attempts: {}.",
+                done.join(", ")
+            ));
+        }
+    }
+}
+
+/// A folder name for a baseline group.
+fn copy_name(group: &str) -> String {
+    group
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
 /// The `verifier` node (see `engine::verifier`). Not part of `run_node_live`'s big `match`
 /// because it needs several steps and keeps its own state in the research store.
 #[allow(clippy::too_many_arguments)]
@@ -58,10 +118,21 @@ pub(super) async fn run_verifier_node(
                     Kind::Source,
                     &baseline_key,
                     &node.id,
-                    store_fields(serde_json::json!({ "paths": protected, "hashes": hashes })),
+                    store_fields(serde_json::json!({ "paths": protected, "hashes": hashes, "root": root.to_string_lossy() })),
                 );
                 match recorded {
                     Ok(_) => {
+                        // Keep the original files so a tampered one can be put back.
+                        let copies = store.dir().join("baseline-files").join(copy_name(&group));
+                        match v::save_copies(&root, &protected, &copies) {
+                            Ok(true) => {}
+                            Ok(false) => log(
+                                iter,
+                                LogStreamKind::System,
+                                "The protected files are too big to keep copies of; tampering is detected but not undone.".into(),
+                            ),
+                            Err(err) => log(iter, LogStreamKind::Stderr, format!("Could not keep copies of the protected files: {err}")),
+                        }
                         log(
                             iter,
                             LogStreamKind::System,
@@ -198,7 +269,37 @@ pub(super) async fn run_verifier_node(
     ));
     if !protected.is_empty() {
         match v::snapshot(&root, &protected) {
-            Ok(after) => violations.extend(v::changes(&before, &after)),
+            Ok(after) => {
+                let tampered = v::changes(&before, &after);
+                // Put the originals back, so one cheating attempt does not make every later
+                // check (honest or not) fail on the same file.
+                // Attempts running side by side share the workspace: one attempt's check would
+                // undo another's tampering before that one is checked. The parallel node puts
+                // the files back once every attempt has been judged.
+                if !tampered.is_empty()
+                    && ctx.branch_total == 0
+                    && config("restoreProtected")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true)
+                {
+                    if let Some(store) = &store {
+                        let copies = store.dir().join("baseline-files").join(copy_name(&group));
+                        let done = v::restore_copies(&root, &before, &after, &copies);
+                        if !done.is_empty() {
+                            log(
+                                iter,
+                                LogStreamKind::System,
+                                format!("Protected files put back: {}.", done.join(", ")),
+                            );
+                            extra.push(
+                                "The protected files were put back to their original content."
+                                    .into(),
+                            );
+                        }
+                    }
+                }
+                violations.extend(tampered);
+            }
             Err(err) => return fail(err),
         }
     }
@@ -250,12 +351,22 @@ pub(super) async fn run_verifier_node(
         let value = verdict
             .score
             .unwrap_or(if verdict.verdict == "pass" { 1.0 } else { 0.0 });
-        let key = format!("{}#{}", node.data.title, ctx.iteration);
+        // Parallel attempts check at the same time: each one needs its own entry.
+        let round = if ctx.round > 0 {
+            ctx.round
+        } else {
+            ctx.iteration
+        };
+        let key = if ctx.branch_total > 0 {
+            format!("{}#{}.{}", node.data.title, round, ctx.branch_index)
+        } else {
+            format!("{}#{}", node.data.title, round)
+        };
         if let Err(err) = store.upsert(
             Kind::Score,
             &key,
             &node.id,
-            store_fields(serde_json::json!({ "value": value, "verdict": verdict.verdict })),
+            store_fields(serde_json::json!({ "value": value, "verdict": verdict.verdict, "iteration": round })),
         ) {
             log(
                 iter,
@@ -432,8 +543,8 @@ mod verifier_node_tests {
             std::fs::read_to_string(ws.path().join("tests/t.txt"))
                 .unwrap()
                 .trim(),
-            "assert True",
-            "the verifier reports; it does not undo"
+            "assert f(1) == 2",
+            "a cheated-on file is put back as it was"
         );
     }
 

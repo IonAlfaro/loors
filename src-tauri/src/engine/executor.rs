@@ -902,6 +902,7 @@ fn execute_graph_inner(
             if requested_start.is_some() {
                 ctx.branch_index = config_u64(entry_node, "branchIndex", 0) as usize;
                 ctx.branch_total = config_u64(entry_node, "branchTotal", 0) as usize;
+                ctx.round = config_u64(entry_node, "round", 0) as u32;
                 ctx.variant = config_str(entry_node, "variant", "");
                 ctx.workspace = config_str(entry_node, "workspace", ".");
                 let p = config_str(entry_node, "prompt", "");
@@ -1519,7 +1520,7 @@ async fn run_node_live(
                                     format!("Skill '{}' registrada (on_demand).", sk.name),
                                 );
                                 system_prompt.push_str(&format!(
-                                    "\n\n[Skill disponible bajo demanda: '{}' — {} (usa load_skill para leerla)]",
+                                    "\n\n[Skill available on demand: '{}' — {} (use load_skill to read it)]",
                                     sk.name, sk.description
                                 ));
                                 on_demand_skills.insert(sk.name.clone(), sk);
@@ -1750,7 +1751,7 @@ async fn run_node_live(
                         log(
                             iter,
                             LogStreamKind::System,
-                            format!("Usando proveedor Cloud/API '{model_short}'..."),
+                            format!("Using cloud/API provider '{model_short}'..."),
                         );
                         None
                     };
@@ -1819,9 +1820,9 @@ async fn run_node_live(
                         }
 
                         let step_tag = if auto_steps {
-                            format!("Paso {step} (auto)")
+                            format!("step {step} (auto)")
                         } else {
-                            format!("Paso {step}/{max_steps}")
+                            format!("step {step}/{max_steps}")
                         };
 
                         // Inject any live instructions sent by the user from the chat drawer
@@ -1844,11 +1845,7 @@ async fn run_node_live(
                             });
                         }
 
-                        log(
-                            iter,
-                            LogStreamKind::System,
-                            format!("Agent {step_tag} (llama.cpp local)..."),
-                        );
+                        log(iter, LogStreamKind::System, format!("Agent {step_tag}..."));
 
                         let mut req_messages = messages.clone();
                         crate::agent_chat::context::deduplicate_file_reads(&mut req_messages);
@@ -2170,7 +2167,7 @@ async fn run_node_live(
 
                             let result = match parsed_res {
                                 Err(parse_err) => ToolResult::failed(format!(
-                                    "Error de sintaxis JSON en arguments para '{}': {parse_err}. Recibido: {}. Corrige el JSON y reintenta.",
+                                    "JSON syntax error in arguments for '{}': {parse_err}. Received: {}. Fix the JSON and retry.",
                                     tc.function.name,
                                     truncate(&tc.function.arguments, 240)
                                 )),
@@ -2888,7 +2885,7 @@ async fn run_node_live(
             log(
                 iter,
                 LogStreamKind::System,
-                format!("Human Gate en pausa: {prompt_msg}"),
+                format!("Human Gate paused: {prompt_msg}"),
             );
             if let Some(cfg) = email_cfg.filter(|_| predecided.is_none()) {
                 match super::gate_channels::notify_email(
@@ -3135,7 +3132,7 @@ async fn run_node_live(
                         log(
                             iter,
                             LogStreamKind::System,
-                            format!("Human Gate: APROBADO por {who}."),
+                            format!("Human Gate: APPROVED by {who}."),
                         );
                         NodeStepOutcome::Continue("approved".to_string())
                     } else {
@@ -3150,7 +3147,7 @@ async fn run_node_live(
                             iter,
                             LogStreamKind::System,
                             format!(
-                                "Human Gate: RECHAZADO por {who} con feedback -> {}",
+                                "Human Gate: REJECTED by {who} with feedback -> {}",
                                 truncate(&fb, 180)
                             ),
                         );
@@ -5342,7 +5339,7 @@ fn email_port(node: &GraphNode, key: &str, default: u16) -> Result<u16, String> 
     u16::try_from(port)
         .ok()
         .filter(|p| *p > 0)
-        .ok_or_else(|| format!("{key}: puerto fuera de rango"))
+        .ok_or_else(|| format!("{key}: port out of range"))
 }
 
 /// Email channel of a Human Gate: needs recipients plus SMTP (send) and IMAP (read replies).
@@ -7725,9 +7722,9 @@ mod tests {
         let mut ctx = ExecutionContext::default();
         ctx.node_outputs
             .insert("wk-auditor".into(), "Hallazgo en Foo.cpp:42".into());
-        ctx.loop_ledger.push("- Ciclo #1: PASS".into());
+        ctx.loop_ledger.push("- Cycle #1: PASS".into());
         let rendered = ctx.render_template("A={{node:wk-auditor}} | L={{loop_ledger}}");
-        assert_eq!(rendered, "A=Hallazgo en Foo.cpp:42 | L=- Ciclo #1: PASS");
+        assert_eq!(rendered, "A=Hallazgo en Foo.cpp:42 | L=- Cycle #1: PASS");
 
         let rescued = parse_inline_tool_calls(
             "Voy a leerlo\n<tool_call>\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.rs\"}}\n</tool_call>",

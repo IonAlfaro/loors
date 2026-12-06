@@ -242,6 +242,84 @@ pub fn changes(before: &Hashes, after: &Hashes) -> Vec<String> {
     found
 }
 
+/// Most bytes kept as copies of the protected files.
+const MAX_COPY_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Keeps a copy of every protected file in `dest`, so a tampered file can be put back. Returns
+/// `false` (and keeps nothing) when the files are too big to copy.
+pub fn save_copies(root: &Path, paths: &[String], dest: &Path) -> Result<bool, String> {
+    let root = root
+        .canonicalize()
+        .map_err(|e| format!("The workspace is not readable: {e}"))?;
+    let mut files = Vec::new();
+    let mut total = 0u64;
+    for rel in paths {
+        let resolved = resolve_inside(&root, rel)?;
+        if !resolved.exists() {
+            continue;
+        }
+        for file in files_under(&resolved)? {
+            total += std::fs::metadata(&file).map_or(0, |m| m.len());
+            files.push(file);
+        }
+    }
+    if total > MAX_COPY_BYTES {
+        return Ok(false);
+    }
+    let _ = std::fs::remove_dir_all(dest);
+    for file in files {
+        let target = dest.join(relative_key(&root, &file));
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Could not create '{}': {e}", parent.display()))?;
+        }
+        std::fs::copy(&file, &target)
+            .map_err(|e| format!("Could not copy '{}': {e}", file.display()))?;
+    }
+    Ok(true)
+}
+
+/// Puts the protected files back as they were: modified and deleted ones are restored from the
+/// copies in `src`, files that appeared are removed. Returns one line for each thing it did.
+pub fn restore_copies(root: &Path, before: &Hashes, after: &Hashes, src: &Path) -> Vec<String> {
+    let Ok(root) = root.canonicalize() else {
+        return Vec::new();
+    };
+    let mut done = Vec::new();
+    for (path, old) in before {
+        if after.get(path) == Some(old) {
+            continue;
+        }
+        let Ok(target) = resolve_inside(&root, path) else {
+            continue;
+        };
+        if old == "missing" {
+            if target.is_file() && std::fs::remove_file(&target).is_ok() {
+                done.push(format!("removed '{path}'"));
+            }
+            continue;
+        }
+        let saved = src.join(path);
+        if !saved.is_file() {
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if std::fs::copy(&saved, &target).is_ok() {
+            done.push(format!("restored '{path}'"));
+        }
+    }
+    for path in after.keys().filter(|p| !before.contains_key(*p)) {
+        if let Ok(target) = resolve_inside(&root, path) {
+            if target.is_file() && std::fs::remove_file(&target).is_ok() {
+                done.push(format!("removed '{path}'"));
+            }
+        }
+    }
+    done
+}
+
 pub fn compile_patterns(patterns: &[String]) -> Result<Vec<Regex>, String> {
     patterns
         .iter()
@@ -711,6 +789,45 @@ mod tests {
         ] {
             assert!(found.contains(expected), "{expected} not in\n{found}");
         }
+    }
+
+    #[test]
+    fn tampered_protected_files_are_put_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let copies = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "tests/a.py",
+            "assert True
+",
+        );
+        write(
+            dir.path(),
+            "tests/sub/b.py",
+            "assert 1
+",
+        );
+        let protect = vec!["tests".to_string()];
+        let before = snapshot(dir.path(), &protect).unwrap();
+        assert!(save_copies(dir.path(), &protect, copies.path()).unwrap());
+        write(
+            dir.path(),
+            "tests/a.py",
+            "pass
+",
+        );
+        std::fs::remove_file(dir.path().join("tests/sub/b.py")).unwrap();
+        write(
+            dir.path(),
+            "tests/new.py",
+            "x
+",
+        );
+        let after = snapshot(dir.path(), &protect).unwrap();
+        let done = restore_copies(dir.path(), &before, &after, copies.path());
+        assert_eq!(done.len(), 3, "{done:?}");
+        assert_eq!(snapshot(dir.path(), &protect).unwrap(), before);
+        assert!(changes(&before, &snapshot(dir.path(), &protect).unwrap()).is_empty());
     }
 
     #[test]

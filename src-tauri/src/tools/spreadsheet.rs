@@ -66,7 +66,7 @@ fn stage_table(
         .as_array()
         .ok_or("A JSON list of objects was expected.")?;
     if matches!(format, TableFormat::Excel) && rows.len() > 1_048_575 {
-        return Err("Excel admite hasta 1.048.575 filas de datos con encabezado.".into());
+        return Err("Excel supports up to 1,048,575 data rows with a header.".into());
     }
     let rows = rows
         .iter()

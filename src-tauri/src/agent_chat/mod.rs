@@ -614,7 +614,7 @@ impl AgentTurnState {
             tx.send(decision)
                 .map_err(|_| "Permission request expired".to_string())
         } else {
-            Err("No hay ninguna solicitud de permiso pendiente.".to_string())
+            Err("There is no pending permission request.".to_string())
         }
     }
 }
@@ -4931,7 +4931,7 @@ where
         {
             execution.finish(TurnOutcome::Error);
             let source = if measured_tokens.is_some() {
-                "medido por el tokenizador"
+                "measured by the tokenizer"
             } else {
                 "estimado"
             };
@@ -5472,7 +5472,7 @@ where
                 Err(parse_err) => {
                     record.status = "error".to_string();
                     tool_output = format!(
-                        "Error de sintaxis JSON en arguments para '{}': {parse_err}. Corrige el JSON y reintenta.",
+                        "JSON syntax error in arguments for '{}': {parse_err}. Fix the JSON and retry.",
                         tc.function.name
                     );
                 }
