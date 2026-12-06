@@ -1,4 +1,5 @@
 import type { Edge, Node } from "@xyflow/react";
+import workflowContract from "./workflow-contract.json" with { type: "json" };
 
 export type LoorsNodeKind =
   | "task_input"
@@ -648,13 +649,7 @@ export function getDispatcherRoutes(config: Record<string, unknown>): Dispatcher
 }
 
 export function isResourceKind(kind: LoorsNodeKind): boolean {
-  return (
-    kind === "local_model" ||
-    kind === "skill" ||
-    kind === "mcp_server" ||
-    kind === "workspace" ||
-    kind === "knowledge_rag"
-  );
+  return (workflowContract.resourceKinds as string[]).includes(kind);
 }
 
 export interface LoorsNodeData extends Record<string, unknown> {
@@ -692,20 +687,130 @@ function uiSpanish(): boolean {
 }
 
 export function parseWorkflowJson(raw: string): LoorsWorkflowFile {
-  const parsed = JSON.parse(raw) as Partial<LoorsWorkflowFile>;
-  if (!Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) {
+  const parsed: unknown = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(uiSpanish() ? "El workflow debe ser un objeto JSON." : "The workflow must be a JSON object.");
+  }
+  const input = parsed as Record<string, unknown>;
+  if (!Array.isArray(input.nodes) || !Array.isArray(input.edges)) {
     throw new Error(uiSpanish()
       ? "El JSON no contiene arrays válidos de 'nodes' y 'edges'."
       : "The JSON has no valid 'nodes' and 'edges' arrays.");
   }
+  if (input.name !== undefined && typeof input.name !== "string") {
+    throw new Error(uiSpanish() ? "El nombre del workflow debe ser texto." : "Workflow name must be a string.");
+  }
+  if (input.nodes.length > 512 || input.edges.length > 4096) {
+    throw new Error(uiSpanish() ? "El workflow supera el límite de nodos o conexiones." : "Workflow exceeds the node or connection limit.");
+  }
+  const currentVersion = workflowContract.schemaVersion as 1;
+  const version = input.schemaVersion === undefined ? currentVersion : input.schemaVersion;
+  const unsupportedVersion = uiSpanish()
+    ? `Versión de workflow no compatible: ${String(version)}. Esta versión de Loors admite la 1.`
+    : `Unsupported workflow version: ${String(version)}. This Loors version supports 1.`;
+  if (!Number.isInteger(version) || version !== currentVersion) throw new Error(unsupportedVersion);
+
+  const knownNodes = workflowContract.nodes as Record<string, { inputs: string[]; outputs: string[]; dynamicOutputs?: string }>;
+  const ids = new Set<string>();
+  for (const [index, rawNode] of input.nodes.entries()) {
+    if (!rawNode || typeof rawNode !== "object" || Array.isArray(rawNode)) {
+      throw new Error(uiSpanish() ? `Nodo inválido en posición ${index}.` : `Invalid node at position ${index}.`);
+    }
+    const node = rawNode as Record<string, unknown>;
+    const data = node.data && typeof node.data === "object" && !Array.isArray(node.data)
+      ? node.data as Record<string, unknown>
+      : null;
+    if (!data || typeof data.kind !== "string" || typeof data.title !== "string") {
+      throw new Error(uiSpanish() ? `El nodo #${index + 1} debe incluir tipo y título.` : `Node #${index + 1} must include a kind and title.`);
+    }
+    const id = typeof node.id === "string" ? node.id : "";
+    const kind = data.kind;
+    const title = data.title.trim() ? data.title : id || `#${index + 1}`;
+    if (!id || id.length > 256 || /[\u0000-\u001f\u007f-\u009f]/.test(id) || ids.has(id)) {
+      throw new Error(uiSpanish() ? `Identificador inválido o duplicado en el nodo '${title}'.` : `Invalid or duplicate ID on node '${title}'.`);
+    }
+    ids.add(id);
+    if (!knownNodes[kind]) {
+      throw new Error(uiSpanish() ? `El nodo '${title}' tiene un tipo desconocido: '${kind}'.` : `Node '${title}' has unknown type '${kind}'.`);
+    }
+    if (data.config !== undefined && (!data.config || typeof data.config !== "object" || Array.isArray(data.config))) {
+      throw new Error(uiSpanish() ? `La configuración del nodo '${title}' debe ser un objeto.` : `Configuration for node '${title}' must be an object.`);
+    }
+  }
+  const configBytes = input.nodes.reduce((total, node) => {
+    const data = (node as Record<string, unknown>).data as Record<string, unknown>;
+    return total + new TextEncoder().encode(JSON.stringify(data.config ?? {})).byteLength;
+  }, 0);
+  if (configBytes > 4 * 1024 * 1024) {
+    throw new Error(uiSpanish() ? "La configuración del workflow supera el límite de tamaño." : "Workflow configuration exceeds the size limit.");
+  }
+
+  const edgeIds = new Set<string>();
+  const usedFlowOutputs = new Set<string>();
+  const nodesById = new Map((input.nodes as Array<Record<string, unknown>>).map((node) => [String(node.id), node]));
+  for (const [index, rawEdge] of input.edges.entries()) {
+    if (!rawEdge || typeof rawEdge !== "object" || Array.isArray(rawEdge)) {
+      throw new Error(uiSpanish() ? `Conexión inválida en posición ${index}.` : `Invalid connection at position ${index}.`);
+    }
+    const edge = rawEdge as Record<string, unknown>;
+    const source = typeof edge.source === "string" ? edge.source : "";
+    const target = typeof edge.target === "string" ? edge.target : "";
+    const sourceNode = nodesById.get(source);
+    const targetNode = nodesById.get(target);
+    if (!sourceNode || !targetNode) {
+      throw new Error(uiSpanish() ? `La conexión '${String(edge.id ?? index)}' apunta a un nodo inexistente.` : `Connection '${String(edge.id ?? index)}' references a missing node.`);
+    }
+    const edgeId = typeof edge.id === "string" ? edge.id : "";
+    if (!edgeId || edgeIds.has(edgeId)) {
+      throw new Error(uiSpanish() ? `Identificador de conexión inválido o duplicado: '${edgeId}'.` : `Invalid or duplicate connection ID: '${edgeId}'.`);
+    }
+    edgeIds.add(edgeId);
+    const sourceData = sourceNode.data as Record<string, unknown>;
+    const targetData = targetNode.data as Record<string, unknown>;
+    const sourceKind = String(sourceData.kind);
+    const targetKind = String(targetData.kind);
+    const sourceContract = knownNodes[sourceKind];
+    const targetContract = knownNodes[targetKind];
+    if (edge.sourceHandle != null && typeof edge.sourceHandle !== "string" || edge.targetHandle != null && typeof edge.targetHandle !== "string") {
+      throw new Error(uiSpanish() ? `La conexión '${edgeId}' tiene un puerto inválido.` : `Connection '${edgeId}' has an invalid port.`);
+    }
+    const sourcePort = typeof edge.sourceHandle === "string" ? edge.sourceHandle : "exec";
+    const targetPort = typeof edge.targetHandle === "string" ? edge.targetHandle : "exec";
+    const sourceConfig = sourceData.config && typeof sourceData.config === "object" && !Array.isArray(sourceData.config)
+      ? sourceData.config as Record<string, unknown>
+      : {};
+    const dynamicSourcePorts = sourceContract.dynamicOutputs === "dispatcherRoutes"
+      ? getDispatcherRoutes(sourceConfig).map((route) => route.id)
+      : [];
+    const hasFlowPort = sourceContract.inputs.includes("exec") || sourceContract.outputs.includes("exec");
+    const implicitError = workflowContract.implicitErrorOutputForFlowNodes && hasFlowPort ? ["error"] : [];
+    if (![...sourceContract.outputs, ...dynamicSourcePorts, ...implicitError].includes(sourcePort)) {
+      throw new Error(uiSpanish() ? `La conexión usa el puerto '${sourcePort}', que no existe en '${String(sourceData.title ?? source)}'.` : `Connection uses port '${sourcePort}', which does not exist on '${String(sourceData.title ?? source)}'.`);
+    }
+    if (!targetContract.inputs.includes(targetPort)) {
+      throw new Error(uiSpanish() ? `La conexión usa el puerto '${targetPort}', que no existe en '${String(targetData.title ?? target)}'.` : `Connection uses port '${targetPort}', which does not exist on '${String(targetData.title ?? target)}'.`);
+    }
+    const isResource = sourcePort.endsWith("_ref") || targetPort.endsWith("_ref");
+    if (isResource && sourcePort !== targetPort) {
+      throw new Error(uiSpanish() ? `Puertos de recurso incompatibles: '${sourcePort}' → '${targetPort}'.` : `Incompatible resource ports: '${sourcePort}' → '${targetPort}'.`);
+    }
+    if (!isResource) {
+      const key = `${source}:${sourcePort}`;
+      if (usedFlowOutputs.has(key)) {
+        throw new Error(uiSpanish() ? `El puerto '${sourcePort}' de '${String(sourceData.title ?? source)}' tiene varias salidas.` : `Port '${sourcePort}' on '${String(sourceData.title ?? source)}' has multiple connections.`);
+      }
+      usedFlowOutputs.add(key);
+    }
+  }
+
   return {
-    schemaVersion: 1,
+    schemaVersion: currentVersion,
     name:
-      typeof parsed.name === "string" && parsed.name.trim()
-        ? parsed.name
+      typeof input.name === "string" && input.name.trim()
+        ? input.name
         : "imported-workflow",
-    nodes: parsed.nodes,
-    edges: parsed.edges,
+    nodes: (input.nodes as Array<LoorsFlowNode>).map((node) => ({ ...node, type: "loorsNode" })),
+    edges: input.edges as LoorsFlowEdge[],
   };
 }
 
@@ -1669,6 +1774,28 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     },
   },
 };
+
+// Keep editor handles sourced from the same versioned catalog the import path
+// and Rust executor validate. Labels and visual kinds stay local to Studio.
+for (const kind of Object.keys(workflowContract.nodes) as LoorsNodeKind[]) {
+  const contract = workflowContract.nodes[kind];
+  const blueprint = NODE_BLUEPRINTS[kind];
+  const existingPorts = new Map([...blueprint.inputs, ...blueprint.outputs].map((port) => [port.id, port]));
+  const toPort = (id: string): PortSpec => existingPorts.get(id) ?? {
+    id,
+    label: id,
+    kind: id === "exec" ? "exec"
+      : id === "model_ref" ? "model"
+      : id === "skill_ref" ? "skill"
+      : id === "mcp_ref" ? "mcp"
+      : id === "true" || id === "pass" || id === "approved" || id.startsWith("branch_") ? "true"
+      : id === "false" || id === "fail" || id === "rejected" || id === "error" || id === "fallback" ? "false"
+      : id === "retry" || id === "feedback" || id === "exhausted" ? "retry"
+      : "data",
+  };
+  blueprint.inputs = contract.inputs.map(toPort);
+  blueprint.outputs = contract.outputs.map(toPort);
+}
 
 export function validateGraphBeforeRun(
   nodes: LoorsFlowNode[],

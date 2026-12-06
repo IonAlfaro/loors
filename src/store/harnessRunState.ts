@@ -1,0 +1,142 @@
+import type {
+  EngineEvent,
+  HumanGatePrompt,
+  LoorsFlowEdge,
+  LoorsFlowNode,
+  NodeExecutionResult,
+  RunLogEntry,
+  RunStatus,
+} from "../types/graph";
+
+/** Execution state attached to one open Studio document. */
+export interface HarnessTabState {
+  id: string;
+  workflowName: string;
+  savedLibraryName: string | null;
+  dirty: boolean;
+  nodes: LoorsFlowNode[];
+  edges: LoorsFlowEdge[];
+  selectedNodeId: string | null;
+  runStatus: RunStatus;
+  activeRunId: string | null;
+  nodeResults: Record<string, NodeExecutionResult>;
+  currentIteration: number;
+  maxIterations: number | null;
+  runSummary: string | null;
+  activeActivity: string | null;
+  logs: RunLogEntry[];
+  pendingGate: HumanGatePrompt | null;
+}
+
+type ActiveTabSource = Omit<HarnessTabState, "id"> & { activeHarnessTabId: string };
+
+export function snapshotActiveTab(state: ActiveTabSource): HarnessTabState {
+  const {
+    activeHarnessTabId: id,
+    workflowName,
+    savedLibraryName,
+    dirty,
+    nodes,
+    edges,
+    selectedNodeId,
+    runStatus,
+    activeRunId,
+    nodeResults,
+    currentIteration,
+    maxIterations,
+    runSummary,
+    activeActivity,
+    logs,
+    pendingGate,
+  } = state;
+  return {
+    id, workflowName, savedLibraryName, dirty, nodes, edges, selectedNodeId,
+    runStatus, activeRunId, nodeResults, currentIteration, maxIterations,
+    runSummary, activeActivity, logs, pendingGate,
+  };
+}
+
+export function applyEventToTabState(tab: HarnessTabState, event: EngineEvent): HarnessTabState {
+  switch (event.type) {
+    case "run_started":
+      return {
+        ...tab,
+        activeRunId: event.run_id,
+        nodeResults: {},
+        runStatus: "running",
+        currentIteration: 1,
+        runSummary: null,
+      };
+    case "node_result": {
+      if (tab.activeRunId !== event.run_id || !tab.nodes.some((node) => node.id === event.node_id)
+        || (tab.nodeResults[event.node_id]?.step ?? 0) >= event.step) return tab;
+      return { ...tab, nodeResults: { ...tab.nodeResults, [event.node_id]: event } };
+    }
+    case "node_status": {
+      const targetNode = tab.nodes.find((node) => node.id === event.node_id);
+      const activity = event.status === "running"
+        ? `${targetNode?.data.title ?? event.node_id}${event.message ? ` · ${event.message}` : ""}`
+        : tab.activeActivity;
+      return {
+        ...tab,
+        currentIteration: event.iteration,
+        activeActivity: activity,
+        nodes: tab.nodes.map((node) => node.id === event.node_id
+          ? {
+              ...node,
+              data: {
+                ...node.data,
+                status: event.status,
+                statusMessage: event.status === "running" ? event.message : null,
+              },
+            }
+          : node),
+      };
+    }
+    case "node_log": {
+      const entry: RunLogEntry = {
+        id: `${event.run_id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: new Date().toTimeString().slice(0, 8),
+        nodeId: event.node_id,
+        nodeTitle: event.node_title,
+        iteration: event.iteration,
+        stream: event.stream,
+        text: event.text,
+      };
+      return { ...tab, logs: [...tab.logs.slice(-500), entry] };
+    }
+    case "iteration_changed":
+      return { ...tab, currentIteration: event.iteration, maxIterations: event.max_iterations };
+    case "human_gate_waiting":
+      return {
+        ...tab,
+        pendingGate: {
+          requestId: event.request_id,
+          runId: event.run_id,
+          nodeId: event.node_id,
+          nodeTitle: event.node_title,
+          iteration: event.iteration,
+          message: event.message,
+          gitDiff: event.git_diff,
+          formSchema: event.form_schema ?? null,
+          formInitial: event.form_initial ?? null,
+          fourEyes: event.four_eyes ?? false,
+        },
+      };
+    case "human_gate_sla":
+      return tab.pendingGate && tab.pendingGate.requestId === event.request_id
+        ? { ...tab, pendingGate: { ...tab.pendingGate, slaStage: event.stage } }
+        : tab;
+    case "run_finished":
+      return {
+        ...tab,
+        runStatus: event.outcome,
+        currentIteration: event.total_iterations,
+        runSummary: event.summary,
+        activeActivity: null,
+        pendingGate: null,
+      };
+    default:
+      return tab;
+  }
+}

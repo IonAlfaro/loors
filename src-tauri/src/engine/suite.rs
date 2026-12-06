@@ -453,6 +453,37 @@ mod tests {
         assert!(describe_calls(&seen.calls).contains("Extract [agent] -> exec"));
     }
 
+    #[tokio::test]
+    async fn dry_run_leaves_memory_and_document_outputs_unchanged_in_a_temporary_workspace() {
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::write(workspace.path().join("existing.txt"), b"keep this original").unwrap();
+        let graph: WorkflowGraph = serde_json::from_value(json!({
+            "name": "dry-run-files",
+            "nodes": [
+                {"id":"input","data":{"kind":"task_input","title":"Input","config":{"workspace":workspace.path(),"prompt":"rehearse"}}},
+                {"id":"write","data":{"kind":"memory_file","title":"Write Memory","config":{"mode":"write","filePath":"existing.txt","template":"replace"}}},
+                {"id":"append","data":{"kind":"memory_file","title":"Append Memory","config":{"mode":"append","filePath":"existing.txt","template":"duplicate"}}},
+                {"id":"pages","data":{"kind":"read_document","title":"Render","config":{"renderPages":true,"path":"missing.pdf"}}},
+                {"id":"csv","data":{"kind":"create_csv","title":"Create CSV","config":{"path":"out.csv"}}},
+                {"id":"done","data":{"kind":"output","title":"Done","config":{}}}
+            ],
+            "edges": [
+                {"id":"e1","source":"input","target":"write"},
+                {"id":"e2","source":"write","target":"append"},
+                {"id":"render","source":"append","target":"pages"},
+                {"id":"e3","source":"pages","target":"csv"},
+                {"id":"e4","source":"csv","target":"done"}
+            ]
+        })).unwrap();
+        let policy = EffectPolicy::new(Mode::DryRun, &Map::new());
+        let seen = observe(graph, &policy, Duration::from_secs(5)).await;
+        assert!(matches!(seen.outcome, Some(RunOutcomeKind::Completed)), "{}", seen.summary);
+        assert_eq!(std::fs::read(workspace.path().join("existing.txt")).unwrap(), b"keep this original");
+        assert!(!workspace.path().join("out.csv").exists());
+        let calls: Vec<&str> = seen.calls.iter().map(|call| call.node_id.as_str()).collect();
+        assert_eq!(calls, ["write", "append", "pages", "csv"]);
+    }
+
     #[test]
     fn suites_are_checked_before_anything_runs_and_report_as_junit() {
         assert!(parse_suite("{}").is_err());
@@ -472,8 +503,10 @@ mod tests {
     #[test]
     fn text_expectations_fail_when_node_output_was_truncated() {
         let graph = graph();
-        let mut observed = Observed::default();
-        observed.outcome = Some(RunOutcomeKind::Completed);
+        let mut observed = Observed {
+            outcome: Some(RunOutcomeKind::Completed),
+            ..Observed::default()
+        };
         observed.truncated_outputs.insert("extract".into());
         observed.outputs.insert("extract".into(), "prefix".into());
         let expect: Expect = serde_json::from_value(json!({"nodes":{"Extract":{"notContains":"secret"}}})).unwrap();

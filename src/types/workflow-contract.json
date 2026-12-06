@@ -1,0 +1,371 @@
+{
+  "schemaVersion": 1,
+  "implicitErrorOutputForFlowNodes": true,
+  "resourceKinds": [
+    "local_model",
+    "skill",
+    "mcp_server",
+    "workspace",
+    "knowledge_rag"
+  ],
+  "nodes": {
+    "task_input": {
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [
+        "exec",
+        "prompt"
+      ],
+      "resumePolicy": "repeatable"
+    },
+    "trigger": {
+      "inputs": [],
+      "outputs": [
+        "exec",
+        "payload"
+      ],
+      "resumePolicy": "repeatable"
+    },
+    "workspace": {
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [
+        "exec",
+        "workspace_ref"
+      ],
+      "resumePolicy": "repeatable"
+    },
+    "local_model": {
+      "inputs": [],
+      "outputs": [
+        "model_ref"
+      ],
+      "resumePolicy": "repeatable"
+    },
+    "skill": {
+      "inputs": [],
+      "outputs": [
+        "skill_ref"
+      ],
+      "resumePolicy": "repeatable"
+    },
+    "mcp_server": {
+      "inputs": [],
+      "outputs": [
+        "mcp_ref"
+      ],
+      "resumePolicy": "repeatable"
+    },
+    "agent": {
+      "inputs": [
+        "exec",
+        "model_ref",
+        "skill_ref",
+        "mcp_ref",
+        "knowledge_ref",
+        "workspace_ref",
+        "feedback"
+      ],
+      "outputs": [
+        "exec",
+        "response"
+      ],
+      "resumePolicy": "unsafe",
+      "resumeReason": "An agent may invoke tools with external side effects."
+    },
+    "shell": {
+      "inputs": [
+        "exec",
+        "workspace_ref"
+      ],
+      "outputs": [
+        "exec",
+        "stderr"
+      ],
+      "resumePolicy": "unsafe",
+      "resumeReason": "A shell command may have side effects."
+    },
+    "condition": {
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [
+        "true",
+        "false"
+      ],
+      "resumePolicy": "repeatable"
+    },
+    "loop_guard": {
+      "inputs": [
+        "exec",
+        "feedback"
+      ],
+      "outputs": [
+        "retry",
+        "exhausted"
+      ],
+      "resumePolicy": "repeatable"
+    },
+    "git_checkpoint": {
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [
+        "exec"
+      ],
+      "resumePolicy": "conditional"
+    },
+    "knowledge_rag": {
+      "inputs": [
+        "exec",
+        "workspace_ref"
+      ],
+      "outputs": [
+        "exec",
+        "knowledge_ref"
+      ],
+      "resumePolicy": "repeatable"
+    },
+    "context_compactor": {
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [
+        "exec"
+      ],
+      "resumePolicy": "repeatable"
+    },
+    "human_gate": {
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [
+        "approved",
+        "rejected"
+      ],
+      "resumePolicy": "repeatable"
+    },
+    "memory_file": {
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [
+        "exec"
+      ],
+      "resumePolicy": "conditional"
+    },
+    "llm_judge": {
+      "inputs": [
+        "exec",
+        "model_ref"
+      ],
+      "outputs": [
+        "pass",
+        "fail"
+      ],
+      "resumePolicy": "repeatable"
+    },
+    "llm_dispatcher": {
+      "inputs": [
+        "exec",
+        "model_ref"
+      ],
+      "outputs": [
+        "fallback"
+      ],
+      "dynamicOutputs": "dispatcherRoutes",
+      "resumePolicy": "repeatable"
+    },
+    "email": {
+      "inputs": [
+        "exec",
+        "workspace_ref"
+      ],
+      "outputs": [
+        "ok",
+        "error"
+      ],
+      "resumePolicy": "unsafe",
+      "resumeReason": "An email could be sent or collected twice."
+    },
+    "http_request": {
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [
+        "ok",
+        "error"
+      ],
+      "resumePolicy": "conditional"
+    },
+    "database": {
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [
+        "ok",
+        "error"
+      ],
+      "resumePolicy": "conditional"
+    },
+    "parallel_fanout": {
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [
+        "branch_a",
+        "branch_b",
+        "merged"
+      ],
+      "resumePolicy": "unsafe",
+      "resumeReason": "This node runs other nodes whose effects are not tracked."
+    },
+    "swarm": {
+      "inputs": [
+        "exec",
+        "model_ref",
+        "skill_ref",
+        "mcp_ref",
+        "knowledge_ref",
+        "workspace_ref",
+        "feedback"
+      ],
+      "outputs": [
+        "exec",
+        "error"
+      ],
+      "resumePolicy": "unsafe",
+      "resumeReason": "This node runs other nodes whose effects are not tracked."
+    },
+    "subgraph": {
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [
+        "ok",
+        "error"
+      ],
+      "resumePolicy": "unsafe",
+      "resumeReason": "This node runs other nodes whose effects are not tracked."
+    },
+    "custom": {
+      "inputs": [
+        "exec",
+        "model_ref"
+      ],
+      "outputs": [
+        "ok",
+        "error"
+      ],
+      "resumePolicy": "unsafe",
+      "resumeReason": "This node runs other nodes whose effects are not tracked."
+    },
+    "notify": {
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [
+        "exec"
+      ],
+      "resumePolicy": "unsafe",
+      "resumeReason": "A notification could be sent twice."
+    },
+    "for_each": {
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [
+        "each",
+        "done"
+      ],
+      "resumePolicy": "repeatable"
+    },
+    "create_excel": {
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [
+        "exec"
+      ],
+      "resumePolicy": "unsafe",
+      "resumeReason": "A document output may already exist after an interrupted write."
+    },
+    "create_csv": {
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [
+        "exec"
+      ],
+      "resumePolicy": "unsafe",
+      "resumeReason": "A document output may already exist after an interrupted write."
+    },
+    "create_word": {
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [
+        "exec"
+      ],
+      "resumePolicy": "unsafe",
+      "resumeReason": "A document output may already exist after an interrupted write."
+    },
+    "create_pdf": {
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [
+        "exec"
+      ],
+      "resumePolicy": "unsafe",
+      "resumeReason": "A document output may already exist after an interrupted write."
+    },
+    "read_document": {
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [
+        "exec"
+      ],
+      "resumePolicy": "conditional"
+    },
+    "compare_documents": {
+      "inputs": [
+        "exec",
+        "workspace_ref"
+      ],
+      "outputs": [
+        "exec"
+      ],
+      "resumePolicy": "repeatable"
+    },
+    "data_transform": {
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [
+        "exec"
+      ],
+      "resumePolicy": "repeatable"
+    },
+    "json_validator": {
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [
+        "valid",
+        "invalid"
+      ],
+      "resumePolicy": "repeatable"
+    },
+    "output": {
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [],
+      "resumePolicy": "repeatable"
+    }
+  }
+}

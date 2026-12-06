@@ -13,6 +13,12 @@ export const PORT_COLORS: Record<PortKind, string> = {
 
 export function getVisibleNodePorts(id: string, data: LoorsFlowNode["data"], edges: LoorsFlowEdge[]) {
   const { inputs, outputs } = NODE_BLUEPRINTS[data.kind];
+  const withImplicitError = (visibleInputs: PortSpec[], visibleOutputs: PortSpec[]) => {
+    const hasFlowPort = visibleInputs.some((port) => port.id === "exec") || visibleOutputs.some((port) => port.id === "exec");
+    return hasFlowPort && !visibleOutputs.some((port) => port.id === "error")
+      ? [...visibleOutputs, { id: "error", label: "error", kind: "false" as const }]
+      : visibleOutputs;
+  };
   if (data.kind === "llm_dispatcher") {
     const dynamicOutputs: PortSpec[] = [
       ...getDispatcherRoutes(data.config).map((route) => ({
@@ -22,9 +28,9 @@ export function getVisibleNodePorts(id: string, data: LoorsFlowNode["data"], edg
       })),
       { id: "fallback", label: "Fallback", kind: "false" as const },
     ];
-    return { inputs, outputs: dynamicOutputs };
+    return { inputs, outputs: withImplicitError(inputs, dynamicOutputs) };
   }
-  if (data.kind !== "workspace" && data.kind !== "knowledge_rag") return { inputs, outputs };
+  if (data.kind !== "workspace" && data.kind !== "knowledge_rag") return { inputs, outputs: withImplicitError(inputs, outputs) };
   const usesInlineFlow = data.config.inlineExec === true || edges.some((edge) =>
     (edge.source === id && (edge.sourceHandle ?? "exec") === "exec") ||
     (edge.target === id && (edge.targetHandle ?? "exec") === "exec"),
@@ -32,7 +38,7 @@ export function getVisibleNodePorts(id: string, data: LoorsFlowNode["data"], edg
   if (!usesInlineFlow) {
     return { inputs: inputs.filter((port) => port.kind !== "exec"), outputs: outputs.filter((port) => port.kind !== "exec") };
   }
-  return { inputs, outputs };
+  return { inputs, outputs: withImplicitError(inputs, outputs) };
 }
 
 export function arePortsCompatible(source: string | null | undefined, target: string | null | undefined) {

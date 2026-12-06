@@ -3,7 +3,7 @@ import {
   type LoorsFlowEdge,
   type LoorsFlowNode,
   type LoorsNodeKind,
-} from "../types/graph";
+} from "../types/graph.ts";
 
 type TemplateCopy = { title: string; input: string; output: string };
 

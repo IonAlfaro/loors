@@ -1,5 +1,5 @@
 import { PanelResizer } from "./components/PanelResizer";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   MiniMap,
@@ -60,9 +60,7 @@ import { OperatorInbox } from "./components/OperatorInbox";
 import { WorkflowIoModal } from "./components/WorkflowIoModal";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { type UpdateCheckResult } from "./components/UpdateModal";
-import { ArchitectChat } from "./components/ArchitectChat";
 import { DownloadsDock } from "./components/DownloadsDock";
-import { AgentWorkspaceView } from "./components/AgentWorkspaceView";
 import { ModelTuningModal } from "./components/ModelTuningModal";
 import { useGraphStore } from "./store/useGraphStore";
 import { useI18n } from "./i18n";
@@ -80,6 +78,9 @@ import {
   type ModelLoadProgressEvent,
   type RuntimeStatusSnapshot,
 } from "./types/graph";
+
+const ArchitectChat = lazy(() => import("./components/ArchitectChat").then((module) => ({ default: module.ArchitectChat })));
+const AgentWorkspaceView = lazy(() => import("./components/AgentWorkspaceView").then((module) => ({ default: module.AgentWorkspaceView })));
 
 const nodeTypes: NodeTypes = {
   loorsNode: LoorsNode,
@@ -633,6 +634,7 @@ function LoorsStudioInner() {
     void setViewport({ x, y, zoom });
   }, [getNodes, getNodesBounds, setViewport]);
   const appMode = useGraphStore((s) => s.appMode);
+  const draftPersistenceError = useGraphStore((s) => s.draftPersistenceError);
   const setAppMode = useGraphStore((s) => s.setAppMode);
   const rightPanelTab = useGraphStore((s) => s.rightPanelTab);
   const setRightPanelTab = useGraphStore((s) => s.setRightPanelTab);
@@ -1675,7 +1677,9 @@ function LoorsStudioInner() {
         className="agent-mode-shell"
         style={{ display: appMode === "agent" ? "flex" : "none" }}
       >
-        <AgentWorkspaceView headerExtras={statusCluster} />
+        <Suspense fallback={<div style={{ flex: 1, minHeight: 0 }} />}>
+          <AgentWorkspaceView headerExtras={statusCluster} />
+        </Suspense>
       </div>
 
       <div
@@ -1708,6 +1712,18 @@ function LoorsStudioInner() {
         )}
 
         <div className="loors-center">
+          {appMode === "harness" && dirty && draftPersistenceError && (
+            <div role="alert" className="draft-persistence-warning" style={{
+              display: "flex", alignItems: "center", gap: 8, padding: "8px 12px",
+              color: "var(--color-warning, #fbbf24)", background: "rgba(120, 53, 15, 0.22)",
+              borderBottom: "1px solid rgba(251, 191, 36, 0.28)", fontSize: 12,
+            }}>
+              <AlertTriangle size={15} aria-hidden="true" />
+              {locale === "es"
+                ? "No se pudo guardar una copia local del borrador. Los cambios sin guardar podrían perderse al cerrar Studio."
+                : "A local draft copy could not be saved. Unsaved changes may be lost when Studio closes."}
+            </div>
+          )}
           <div className="harness-tabbar harness-header" role="tablist" aria-label="Harness tabs">
             <div className="harness-tabs-scroll">
               {harnessTabs.map((tab, tabIndex) => {
@@ -2122,9 +2138,10 @@ function LoorsStudioInner() {
             className="right-panel-pane"
             style={{ display: rightPanelTab === "architect" ? "flex" : "none" }}
           >
-            <ArchitectChat
-              open={true}
-              onApplyGraph={(wf, opts) => {
+            <Suspense fallback={<div style={{ flex: 1, minHeight: 0 }} />}>
+              <ArchitectChat
+                open={true}
+                onApplyGraph={(wf, opts) => {
                 const state = useGraphStore.getState();
                 const { activeHarnessTabId: tabId, savedLibraryName } = state;
                 const restore = opts.restore;
@@ -2149,8 +2166,9 @@ function LoorsStudioInner() {
                 if (shouldSave) {
                   void saveHarness(tabId, true).catch((error) => setBanner(saveFailure(error)));
                 }
-              }}
-            />
+                }}
+              />
+            </Suspense>
           </div>
         </aside>
       </div>

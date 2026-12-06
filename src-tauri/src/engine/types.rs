@@ -1,13 +1,90 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::ser::SerializeStruct;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+fn workflow_schema_version() -> u64 {
+    static VERSION: OnceLock<u64> = OnceLock::new();
+    *VERSION.get_or_init(|| {
+        serde_json::from_str::<Value>(include_str!("../../../src/types/workflow-contract.json"))
+            .expect("shared workflow contract must be valid JSON")
+            .get("schemaVersion")
+            .and_then(Value::as_u64)
+            .expect("shared workflow contract must define an integer schemaVersion")
+    })
+}
+
+#[derive(Debug, Clone)]
 pub struct WorkflowGraph {
-    #[serde(default)]
     pub name: String,
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<GraphEdge>,
+}
+
+impl Serialize for WorkflowGraph {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut state = serializer.serialize_struct("WorkflowGraph", 4)?;
+        state.serialize_field("schemaVersion", &workflow_schema_version())?;
+        state.serialize_field("name", &self.name)?;
+        state.serialize_field("nodes", &self.nodes)?;
+        state.serialize_field("edges", &self.edges)?;
+        state.end()
+    }
+}
+
+#[derive(Deserialize)]
+struct WorkflowGraphWire {
+    #[serde(default)]
+    name: String,
+    nodes: Vec<GraphNode>,
+    edges: Vec<GraphEdge>,
+}
+
+impl<'de> Deserialize<'de> for WorkflowGraph {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let mut value = serde_json::Value::deserialize(deserializer)?;
+        if let Some(version) = value.get("schemaVersion") {
+            let version = version.as_u64().ok_or_else(|| {
+                serde::de::Error::custom(format!("Invalid workflow schemaVersion; expected integer {}", workflow_schema_version()))
+            })?;
+            if version != workflow_schema_version() {
+                return Err(serde::de::Error::custom(format!(
+                    "Unsupported workflow schemaVersion {version}; this Loors version supports {}",
+                    workflow_schema_version()
+                )));
+            }
+        }
+        let wire: WorkflowGraphWire = serde_json::from_value(value.take())
+            .map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            name: wire.name,
+            nodes: wire.nodes,
+            edges: wire.edges,
+        })
+    }
+}
+
+#[cfg(test)]
+mod workflow_graph_version_tests {
+    use super::*;
+
+    #[test]
+    fn workflow_versions_are_checked_and_legacy_files_remain_supported() {
+        let legacy: WorkflowGraph = serde_json::from_str(r#"{"nodes":[],"edges":[]}"#).unwrap();
+        assert_eq!(legacy.name, "");
+        let current: WorkflowGraph = serde_json::from_str(r#"{"schemaVersion":1,"nodes":[],"edges":[]}"#).unwrap();
+        assert!(serde_json::to_value(current).unwrap()["schemaVersion"] == 1);
+        let error = serde_json::from_str::<WorkflowGraph>(r#"{"schemaVersion":2,"nodes":[],"edges":[]}"#).unwrap_err();
+        assert!(error.to_string().contains("schemaVersion 2"));
+        assert!(serde_json::from_str::<WorkflowGraph>(r#"{"schemaVersion":"1","nodes":[],"edges":[]}"#).is_err());
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
