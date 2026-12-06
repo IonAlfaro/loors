@@ -28,10 +28,34 @@ export const AgentHistory = memo(function AgentHistory(props: Props) {
     for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === "user") return i;
     return -1;
   }, [messages]);
+  // Consecutive tool-only steps collapse into one block: a single Activity
+  // card and one reasoning row, instead of a heading + card per step.
+  const rows = useMemo(() => {
+    const out: { msg: AgentChatMessage; index: number; owners?: Record<string, string> }[] = [];
+    let i = 0;
+    while (i < messages.length) {
+      const first = messages[i];
+      if (first.role !== "assistant") { out.push({ msg: first, index: i }); i++; continue; }
+      let j = i;
+      while (j + 1 < messages.length && messages[j].role === "assistant" && !messages[j].content && messages[j + 1].role === "assistant") j++;
+      if (j === i) { out.push({ msg: first, index: i }); i++; continue; }
+      const run = messages.slice(i, j + 1);
+      const owners: Record<string, string> = {};
+      for (const m of run) for (const c of m.toolCalls) owners[c.id] = m.id;
+      const lastMsg = run[run.length - 1];
+      out.push({
+        index: i,
+        owners,
+        msg: { ...lastMsg, id: first.id, timestamp: first.timestamp, thinking: run.map(m => m.thinking).filter(Boolean).join("\n"), toolCalls: run.flatMap(m => m.toolCalls) },
+      });
+      i = j + 1;
+    }
+    return out;
+  }, [messages]);
   const [limit, setLimit] = useState(80);
   const anchor = useRef<HTMLDivElement>(null);
   const pendingAnchor = useRef<{ element: HTMLElement; top: number } | null>(null);
-  const start = Math.max(0, messages.length - limit);
+  const start = Math.max(0, rows.length - limit);
   useLayoutEffect(() => {
     const pending = pendingAnchor.current;
     if (pending) {
@@ -50,11 +74,11 @@ export const AgentHistory = memo(function AgentHistory(props: Props) {
     }}>{locale === "es" ? "Cargar mensajes anteriores" : "Load older messages"} ({start})</button>
   </div>}
   <div ref={anchor} style={{ height: 0 }} aria-hidden="true" />
-  {messages.slice(start).map((msg, offset) => {
+  {rows.slice(start).map(({ msg, index, owners }, offset) => {
     const idx = start + offset;
-    const deferred = idx < messages.length - 20;
-    const last = idx === messages.length - 1;
-    if (msg.role === "user") return <AgentUserMessage key={msg.id} msg={msg} locale={locale} canRetry={idx === lastUserIndex && !running && !messages.slice(idx + 1).some(m => m.toolCalls.length > 0)} deferred={deferred} onRetry={onRetry} />;
-    return <AgentAssistantMessage key={msg.id} msg={msg} sessionId={sessionId} active={running && last} continuation={idx > 0 && messages[idx - 1].role === "assistant"} deferred={deferred} locale={locale} modelPath={modelPath} thinkingOpen={expandedThinking[msg.id] ?? false} copied={copiedId === msg.id} modelLoadProgress={last ? modelLoadProgress : null} expandedTools={expandedTools} savedShots={savedShots} onCopy={onCopy} onToggleThinking={onToggleThinking} onToggleTool={onToggleTool} onUndo={onUndo} />;
+    const deferred = idx < rows.length - 20;
+    const last = idx === rows.length - 1;
+    if (msg.role === "user") return <AgentUserMessage key={msg.id} msg={msg} locale={locale} canRetry={index === lastUserIndex && !running && !messages.slice(index + 1).some(m => m.toolCalls.length > 0)} deferred={deferred} onRetry={onRetry} />;
+    return <AgentAssistantMessage key={msg.id} msg={msg} sessionId={sessionId} active={running && last} continuation={index > 0 && messages[index - 1].role === "assistant"} callOwners={owners} deferred={deferred} locale={locale} modelPath={modelPath} thinkingOpen={expandedThinking[msg.id] ?? false} copied={copiedId === msg.id} modelLoadProgress={last ? modelLoadProgress : null} expandedTools={expandedTools} savedShots={savedShots} onCopy={onCopy} onToggleThinking={onToggleThinking} onToggleTool={onToggleTool} onUndo={onUndo} />;
   })}</>;
 });
