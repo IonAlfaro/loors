@@ -17,7 +17,7 @@ where
         _step: usize,
         assistant_msg_id: &String,
         attach_shots: &mut Vec<String>,
-        request_tools: &Vec<Value>,
+        request_tools: &[Value],
         session: &mut AgentSession,
         tc: &crate::inference::ToolCall,
     ) -> Result<StepFlow<()>, String> {
@@ -92,7 +92,7 @@ where
         }
         (self.emit)(AgentChatEvent::ToolStarted {
             session_id: session.id.clone(),
-            message_id: (*assistant_msg_id).clone(),
+            message_id: assistant_msg_id.clone(),
             call: record.clone(),
         });
 
@@ -154,7 +154,7 @@ where
         let model_tool_status = record.status.clone();
         (self.emit)(AgentChatEvent::ToolFinished {
             session_id: session.id.clone(),
-            message_id: (*assistant_msg_id).clone(),
+            message_id: assistant_msg_id.clone(),
             call: record,
         });
 
@@ -210,7 +210,7 @@ where
         if !(*denied) && record.status == "running" {
             record.status = crate::tools::ToolStatus::Success.record_status().into();
         }
-        record.duration_ms = (*t0).elapsed().as_millis() as u64;
+        record.duration_ms = t0.elapsed().as_millis() as u64;
         record.output_preview = local_tool_preview(tool_output, 3600);
         self.command_verification
             .observe(&(*record), &self.trimmed_prompt);
@@ -229,7 +229,7 @@ where
                 ) && record.status != "denied"
                 {
                     checks.insert(task_id.clone(), false);
-                } else if (*record).successful_command() {
+                } else if record.successful_command() {
                     if let Some(verified) = checks.get_mut(task_id) {
                         *verified = true;
                     }
@@ -239,7 +239,7 @@ where
         if record.name == "run_cmd" {
             if let Some(task_id) = &record.task_id {
                 if let Ok(mut failures) = self.state.task_failed_checks.lock() {
-                    if !(*record).successful_command() {
+                    if !record.successful_command() {
                         failures
                             .entry(task_id.clone())
                             .or_default()
@@ -283,7 +283,7 @@ where
 
         let check_recovered = if record.name == "run_cmd" {
             let key = (record.task_id.clone(), command_identity(&record.args_json));
-            if (*record).successful_command() {
+            if record.successful_command() {
                 self.failed_commands.remove(&key)
             } else {
                 self.failed_commands.insert(key);
@@ -313,7 +313,7 @@ where
             record.name.hash(&mut hash);
             record.args_json.hash(&mut hash);
             record.status.hash(&mut hash);
-            (*tool_output).hash(&mut hash);
+            tool_output.hash(&mut hash);
             let count = self.observed_results.entry(hash.finish()).or_default();
             *count += 1;
             if *count >= self.state.budget.identical_results {
@@ -322,9 +322,9 @@ where
         }
         if let Some(last) = session.messages.last_mut() {
             if *journaled {
-                *last.tool_calls.last_mut().ok_or("Missing tool intent")? = (*record).clone();
+                *last.tool_calls.last_mut().ok_or("Missing tool intent")? = record.clone();
             } else {
-                last.tool_calls.push((*record).clone());
+                last.tool_calls.push(record.clone());
             }
         }
         if let (Ok(plan), Ok(evidence), Ok(failures), Ok(verification), Ok(review_attempts)) = (

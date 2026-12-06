@@ -8,7 +8,7 @@ where
         &mut self,
         _step: usize,
         output_truncated: &bool,
-        request_tools: &Vec<Value>,
+        request_tools: &[Value],
         resp: &crate::inference::ChatResponse,
         session: &mut AgentSession,
         turn: &Arc<AgentTurnState>,
@@ -186,7 +186,7 @@ where
                             .into();
                 }
                 Some(CompletionVerdict::Continue) => {
-                    if !(*request_tools).is_empty()
+                    if !request_tools.is_empty()
                         && _step < self.max_steps
                         && self.premature_finish_recoveries < self.state.budget.recovery_attempts
                         && self.state.inference_count.load(Ordering::SeqCst)

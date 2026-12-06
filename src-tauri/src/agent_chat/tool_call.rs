@@ -123,7 +123,7 @@ where
                     record.status = "denied".into();
                     tool_output = "Tool unavailable in the selected work mode.".into();
                 } else if plan_requires_task
-                    && (*active_task_id).is_none()
+                    && active_task_id.is_none()
                     && tool_requires_permission(&tc.function.name)
                 {
                     (*denied) = true;
@@ -268,8 +268,8 @@ where
         (self.emit)(AgentChatEvent::PermissionRequested {
             request_id: request_id.clone(),
             session_id: session.id.clone(),
-            message_id: (*assistant_msg_id).clone(),
-            call_id: (*call_id).clone(),
+            message_id: assistant_msg_id.clone(),
+            call_id: call_id.clone(),
             tool_name: tc.function.name.clone(),
             summary,
             preview,
@@ -460,7 +460,7 @@ where
                     Err(error) => {
                         (*denied) = true;
                         if self.cancel.load(Ordering::Acquire) {
-                            tool_output = (*record).apply_tool_result(ToolResult::cancelled(error));
+                            tool_output = record.apply_tool_result(ToolResult::cancelled(error));
                         } else {
                             // The broker deliberately hides failure details; keep the
                             // conservative denial/reapproval boundary.
@@ -469,7 +469,7 @@ where
                                 commands,
                                 &self.command_verification,
                             );
-                            tool_output = (*record).apply_tool_result(ToolResult::denied(error));
+                            tool_output = record.apply_tool_result(ToolResult::denied(error));
                         }
                     }
                 }
@@ -477,7 +477,7 @@ where
         }
         #[cfg(not(windows))]
         {
-            (*record).status = "denied".into();
+            record.status = "denied".into();
             tool_output = "Isolated execution is unavailable on this platform.".into();
         }
         tool_output
