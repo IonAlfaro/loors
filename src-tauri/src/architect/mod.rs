@@ -863,6 +863,233 @@ fn is_image_file(path: &str) -> bool {
         || lower.ends_with(".bmp")
 }
 
+fn chat_message(role: impl Into<String>, content: Option<String>) -> ChatMessage {
+    ChatMessage {
+        role: role.into(),
+        content,
+        tool_calls: None,
+        tool_call_id: None,
+        image_paths: Vec::new(),
+    }
+}
+
+fn stopped_by_user() -> String {
+    "Generation stopped by the user.".to_string()
+}
+
+fn is_cancelled(cancel: Option<&Arc<AtomicBool>>) -> bool {
+    cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false)
+}
+
+/// What the Architect is told before the conversation: the skill, the node index, the reference
+/// for the nodes on the canvas, what the workspace offers and the graph itself.
+fn architect_system_prompt(
+    skill_body: &str,
+    skill_info: &ArchitectSkillInfo,
+    workspace: &str,
+    current_graph_json: &str,
+) -> String {
+    let inventory = build_environment_inventory(workspace, skill_info);
+    let compact_graph = serde_json::from_str::<Value>(current_graph_json)
+        .and_then(|v| serde_json::to_string(&v))
+        .unwrap_or_else(|_| current_graph_json.to_string());
+    format!(
+        "{skill_body}\n\n{index}\n\n{canvas_reference}\n\n{inventory}\n\n## CURRENT GRAPH ON THE CANVAS\n```json\n{compact_graph}\n```",
+        index = node_index(),
+        canvas_reference = canvas_node_reference(current_graph_json),
+    )
+}
+
+/// Lists a folder the person attached, without the usual noise.
+fn attached_folder_block(p: &Path, fname: &str, att: &str) -> String {
+    let mut entries = Vec::new();
+    if let Ok(rd) = fs::read_dir(p) {
+        for e in rd.flatten().take(40) {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n == ".git" || n == "node_modules" || n == "target" {
+                continue;
+            }
+            let is_d = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            entries.push(if is_d { format!("{n}/") } else { n });
+        }
+    }
+    entries.sort();
+    format!(
+        "\n\n<attached_folder name=\"{fname}\" path=\"{att}\">\n{}\n</attached_folder>",
+        entries.join("\n")
+    )
+}
+
+/// The text a message gains for one attachment; images go to `img_paths` when the model can
+/// see them.
+async fn attachment_note(att: &str, has_mmproj: bool, img_paths: &mut Vec<String>) -> String {
+    let p = Path::new(att);
+    let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or(att);
+    if p.is_dir() {
+        attached_folder_block(p, fname, att)
+    } else if is_image_file(att) {
+        if has_mmproj {
+            img_paths.push(att.to_string());
+            format!("\n\n[Image attached for vision: `{fname}` ({att})]")
+        } else {
+            format!(
+                "\n\n[Image attached: `{fname}` ({att}). Note: the current model has no multimodal mmproj projector configured.]"
+            )
+        }
+    } else {
+        match crate::tools::docs::read_document_or_text(p).await {
+            Ok(doc_text) => {
+                let snippet: String = doc_text.chars().take(6000).collect();
+                format!(
+                    "\n\n<attached_file name=\"{fname}\" path=\"{att}\">\n{snippet}\n</attached_file>"
+                )
+            }
+            Err(err) => format!("\n\n[Attached file `{fname}` ({att}): read error: {err}]"),
+        }
+    }
+}
+
+/// The conversation so far as chat messages. Only the newest user message gets its attachments
+/// read; older ones just name them.
+async fn conversation_messages(
+    system_prompt: String,
+    messages: Vec<ArchitectMessageInput>,
+    has_mmproj: bool,
+) -> Vec<ChatMessage> {
+    let mut chat_msgs = vec![chat_message("system", Some(system_prompt))];
+    let total_msgs = messages.len();
+    for (idx, m) in messages.into_iter().enumerate() {
+        let is_latest_user = idx + 1 == total_msgs && m.role == "user";
+        let mut txt = m.content;
+        if is_latest_user && !m.attachments.is_empty() {
+            let mut img_paths = Vec::new();
+            for att in &m.attachments {
+                txt.push_str(&attachment_note(att, has_mmproj, &mut img_paths).await);
+            }
+            let mut message = chat_message(m.role, Some(txt));
+            message.image_paths = img_paths;
+            chat_msgs.push(message);
+        } else {
+            if !m.attachments.is_empty() {
+                let names: Vec<String> = m
+                    .attachments
+                    .iter()
+                    .map(|a| {
+                        Path::new(a)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(a)
+                            .to_string()
+                    })
+                    .collect();
+                txt.push_str(&format!("\n[Adjuntos: {}]", names.join(", ")));
+            }
+            chat_msgs.push(chat_message(m.role, Some(txt)));
+        }
+    }
+    chat_msgs
+}
+
+/// The model the Architect talks to: a cloud model, or the local one on `port`.
+struct ArchitectBackend<'a> {
+    llama: &'a LlamaCppManager,
+    cloud_model: Option<&'a str>,
+    port: u16,
+    cancel: Option<&'a Arc<AtomicBool>>,
+}
+
+impl ArchitectBackend<'_> {
+    async fn chat(
+        &self,
+        req: ChatRequest,
+        on_event: &mut impl FnMut(ArchitectStreamEvent),
+    ) -> Result<crate::inference::ChatResponse, String> {
+        let on_token = |is_thinking: bool, tok: &str| {
+            on_event(ArchitectStreamEvent::Token {
+                is_thinking,
+                token: tok.to_string(),
+            });
+        };
+        if let Some(cm) = self.cloud_model {
+            crate::inference::cloud::chat_stream_cloud(cm, req, self.cancel, on_token).await
+        } else {
+            self.llama
+                .chat_stream(self.port, req, self.cancel, on_token)
+                .await
+        }
+    }
+}
+
+/// Runs one tool the Architect asked for and returns the message that carries its result.
+async fn run_architect_tool_call(
+    workspace: &str,
+    skill_info: &ArchitectSkillInfo,
+    call: &crate::inference::ToolCall,
+    log_file: &mut Option<std::fs::File>,
+    on_event: &mut impl FnMut(ArchitectStreamEvent),
+) -> ChatMessage {
+    let preview_args: String = call.function.arguments.chars().take(160).collect();
+    append_architect_log(
+        log_file,
+        &format!("[TOOL] {}({})", call.function.name, preview_args),
+    );
+    on_event(ArchitectStreamEvent::ToolStarted {
+        id: call.id.clone(),
+        name: call.function.name.clone(),
+        args_json: call.function.arguments.clone(),
+    });
+
+    let started = Instant::now();
+    let args_val: Value =
+        serde_json::from_str(&call.function.arguments).unwrap_or_else(|_| json!({}));
+    let mut result =
+        execute_architect_tool(workspace, skill_info, &call.function.name, &args_val).await;
+    let duration_ms = started.elapsed().as_millis() as u64;
+
+    // Cap tool output to keep architect context crisp
+    if result.len() > 8000 {
+        let end = result.floor_char_boundary(8000);
+        result = format!("{}\n... [truncado]", &result[..end]);
+    }
+    let status = if result.starts_with("Error:") || result.starts_with("Tool not allowed") {
+        "error"
+    } else {
+        "success"
+    };
+    let out_preview: String = result.chars().take(1200).collect();
+    append_architect_log(
+        log_file,
+        &format!(
+            "[TOOL RESULT] {}",
+            result.chars().take(300).collect::<String>()
+        ),
+    );
+    on_event(ArchitectStreamEvent::ToolFinished {
+        id: call.id.clone(),
+        name: call.function.name.clone(),
+        output_preview: out_preview,
+        duration_ms,
+        status: status.to_string(),
+    });
+
+    let mut message = chat_message("tool", Some(result));
+    message.tool_call_id = Some(call.id.clone());
+    message
+}
+
+/// What to tell the model when the JSON it produced did not validate.
+fn repair_prompt(is_patch: bool, validation_err: &str) -> String {
+    if is_patch {
+        format!(
+            "The surgical JSON patch has a validation error: {validation_err}. Fix only the ```json ... ``` block with \"patch\": true (do NOT regenerate the whole graph)."
+        )
+    } else {
+        format!(
+            "The generated JSON has a validation error: {validation_err}. Fix the JSON and return the complete, valid ```json ... ``` block."
+        )
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn run_architect_chat<F>(
     llama: &LlamaCppManager,
@@ -881,110 +1108,15 @@ where
     let run_started = Instant::now();
     let workspace = extract_workspace_from_graph(&current_graph_json);
     let (skill_body, skill_info) = ensure_and_load_architect_skill(&workspace);
-    let inventory = build_environment_inventory(&workspace, &skill_info);
-    let compact_graph = serde_json::from_str::<Value>(&current_graph_json)
-        .and_then(|v| serde_json::to_string(&v))
-        .unwrap_or_else(|_| current_graph_json.clone());
-
-    let system_prompt = format!(
-        "{skill_body}\n\n{index}\n\n{canvas_reference}\n\n{inventory}\n\n## CURRENT GRAPH ON THE CANVAS\n```json\n{compact_graph}\n```",
-        index = node_index(),
-        canvas_reference = canvas_node_reference(&current_graph_json),
-    );
-
-    let mut chat_msgs = vec![ChatMessage {
-        role: "system".into(),
-        content: Some(system_prompt),
-        tool_calls: None,
-        tool_call_id: None,
-        image_paths: Vec::new(),
-    }];
-
-    let total_msgs = messages.len();
-    for (idx, m) in messages.into_iter().enumerate() {
-        let is_latest_user = idx + 1 == total_msgs && m.role == "user";
-        if is_latest_user && !m.attachments.is_empty() {
-            let mut txt = m.content;
-            let mut img_paths = Vec::new();
-            for att in &m.attachments {
-                let p = Path::new(att);
-                let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or(att);
-                if p.is_dir() {
-                    let mut entries = Vec::new();
-                    if let Ok(rd) = fs::read_dir(p) {
-                        for e in rd.flatten().take(40) {
-                            let n = e.file_name().to_string_lossy().to_string();
-                            if n == ".git" || n == "node_modules" || n == "target" {
-                                continue;
-                            }
-                            let is_d = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
-                            entries.push(if is_d { format!("{n}/") } else { n });
-                        }
-                    }
-                    entries.sort();
-                    txt.push_str(&format!(
-                        "\n\n<attached_folder name=\"{fname}\" path=\"{att}\">\n{}\n</attached_folder>",
-                        entries.join("\n")
-                    ));
-                } else if is_image_file(att) {
-                    if has_mmproj {
-                        img_paths.push(att.clone());
-                        txt.push_str(&format!(
-                            "\n\n[Image attached for vision: `{fname}` ({att})]"
-                        ));
-                    } else {
-                        txt.push_str(&format!(
-                            "\n\n[Image attached: `{fname}` ({att}). Note: the current model has no multimodal mmproj projector configured.]"
-                        ));
-                    }
-                } else {
-                    match crate::tools::docs::read_document_or_text(p).await {
-                        Ok(doc_text) => {
-                            let snippet: String = doc_text.chars().take(6000).collect();
-                            txt.push_str(&format!(
-                                "\n\n<attached_file name=\"{fname}\" path=\"{att}\">\n{snippet}\n</attached_file>"
-                            ));
-                        }
-                        Err(err) => {
-                            txt.push_str(&format!(
-                                "\n\n[Attached file `{fname}` ({att}): read error: {err}]"
-                            ));
-                        }
-                    }
-                }
-            }
-            chat_msgs.push(ChatMessage {
-                role: m.role,
-                content: Some(txt),
-                tool_calls: None,
-                tool_call_id: None,
-                image_paths: img_paths,
-            });
-        } else {
-            let mut txt = m.content;
-            if !m.attachments.is_empty() {
-                let names: Vec<String> = m
-                    .attachments
-                    .iter()
-                    .map(|a| {
-                        Path::new(a)
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or(a)
-                            .to_string()
-                    })
-                    .collect();
-                txt.push_str(&format!("\n[Adjuntos: {}]", names.join(", ")));
-            }
-            chat_msgs.push(ChatMessage {
-                role: m.role,
-                content: Some(txt),
-                tool_calls: None,
-                tool_call_id: None,
-                image_paths: Vec::new(),
-            });
-        }
-    }
+    let system_prompt =
+        architect_system_prompt(&skill_body, &skill_info, &workspace, &current_graph_json);
+    let mut chat_msgs = conversation_messages(system_prompt, messages, has_mmproj).await;
+    let backend = ArchitectBackend {
+        llama,
+        cloud_model,
+        port,
+        cancel,
+    };
 
     let mut log_file = open_architect_log();
     append_architect_log(
@@ -997,8 +1129,8 @@ where
     let mut self_repair_attempts = 0u8;
 
     for step in 0..=max_tool_steps {
-        if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
-            return Err("Generation stopped by the user.".to_string());
+        if is_cancelled(cancel) {
+            return Err(stopped_by_user());
         }
         let allow_tools = step < max_tool_steps;
         append_architect_log(
@@ -1025,28 +1157,10 @@ where
             seed: None,
             reasoning_effort: reasoning_effort.clone(),
         };
+        let resp = backend.chat(req, &mut on_event).await?;
 
-        let resp = if let Some(cm) = cloud_model {
-            crate::inference::cloud::chat_stream_cloud(cm, req, cancel, |is_thinking, tok| {
-                on_event(ArchitectStreamEvent::Token {
-                    is_thinking,
-                    token: tok.to_string(),
-                });
-            })
-            .await?
-        } else {
-            llama
-                .chat_stream(port, req, cancel, |is_thinking, tok| {
-                    on_event(ArchitectStreamEvent::Token {
-                        is_thinking,
-                        token: tok.to_string(),
-                    });
-                })
-                .await?
-        };
-
-        if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
-            return Err("Generation stopped by the user.".to_string());
+        if is_cancelled(cancel) {
+            return Err(stopped_by_user());
         }
 
         if resp.tool_calls.is_empty() || !allow_tools {
@@ -1074,103 +1188,37 @@ where
                             "\nValidating the harness JSON: fixing {validation_err}...\n"
                         ),
                     });
-                    chat_msgs.push(ChatMessage {
-                        role: "assistant".into(),
-                        content: Some(resp.content),
-                        tool_calls: None,
-                        tool_call_id: None,
-                        image_paths: Vec::new(),
-                    });
-                    let repair_prompt = if is_patch {
-                        format!(
-                            "The surgical JSON patch has a validation error: {validation_err}. Fix only the ```json ... ``` block with \"patch\": true (do NOT regenerate the whole graph)."
-                        )
-                    } else {
-                        format!(
-                            "The generated JSON has a validation error: {validation_err}. Fix the JSON and return the complete, valid ```json ... ``` block."
-                        )
-                    };
-                    chat_msgs.push(ChatMessage {
-                        role: "user".into(),
-                        content: Some(repair_prompt),
-                        tool_calls: None,
-                        tool_call_id: None,
-                        image_paths: Vec::new(),
-                    });
+                    chat_msgs.push(chat_message("assistant", Some(resp.content)));
+                    chat_msgs.push(chat_message(
+                        "user",
+                        Some(repair_prompt(is_patch, &validation_err)),
+                    ));
                     continue;
                 }
             }
             return Ok(resp.content);
         }
 
-        chat_msgs.push(ChatMessage {
-            role: "assistant".into(),
-            content: if resp.content.is_empty() {
-                None
-            } else {
-                Some(resp.content)
-            },
-            tool_calls: Some(resp.tool_calls.clone()),
-            tool_call_id: None,
-            image_paths: Vec::new(),
-        });
+        let mut asked = chat_message(
+            "assistant",
+            (!resp.content.is_empty()).then_some(resp.content),
+        );
+        asked.tool_calls = Some(resp.tool_calls.clone());
+        chat_msgs.push(asked);
 
         for call in &resp.tool_calls {
-            if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
-                return Err("Generation stopped by the user.".to_string());
+            if is_cancelled(cancel) {
+                return Err(stopped_by_user());
             }
-            let preview_args: String = call.function.arguments.chars().take(160).collect();
-            append_architect_log(
+            let result = run_architect_tool_call(
+                &workspace,
+                &skill_info,
+                call,
                 &mut log_file,
-                &format!("[TOOL] {}({})", call.function.name, preview_args),
-            );
-            on_event(ArchitectStreamEvent::ToolStarted {
-                id: call.id.clone(),
-                name: call.function.name.clone(),
-                args_json: call.function.arguments.clone(),
-            });
-
-            let started = Instant::now();
-            let args_val: Value =
-                serde_json::from_str(&call.function.arguments).unwrap_or_else(|_| json!({}));
-            let mut result =
-                execute_architect_tool(&workspace, &skill_info, &call.function.name, &args_val)
-                    .await;
-            let duration_ms = started.elapsed().as_millis() as u64;
-
-            // Cap tool output to keep architect context crisp
-            if result.len() > 8000 {
-                let end = result.floor_char_boundary(8000);
-                result = format!("{}\n... [truncado]", &result[..end]);
-            }
-            let status = if result.starts_with("Error:") || result.starts_with("Tool not allowed") {
-                "error"
-            } else {
-                "success"
-            };
-            let out_preview: String = result.chars().take(1200).collect();
-            append_architect_log(
-                &mut log_file,
-                &format!(
-                    "[TOOL RESULT] {}",
-                    result.chars().take(300).collect::<String>()
-                ),
-            );
-            on_event(ArchitectStreamEvent::ToolFinished {
-                id: call.id.clone(),
-                name: call.function.name.clone(),
-                output_preview: out_preview,
-                duration_ms,
-                status: status.to_string(),
-            });
-
-            chat_msgs.push(ChatMessage {
-                role: "tool".into(),
-                content: Some(result),
-                tool_calls: None,
-                tool_call_id: Some(call.id.clone()),
-                image_paths: Vec::new(),
-            });
+                &mut on_event,
+            )
+            .await;
+            chat_msgs.push(result);
         }
     }
 
