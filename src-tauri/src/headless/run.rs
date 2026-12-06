@@ -537,9 +537,7 @@ pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
                 }
             }
             EngineEvent::NodeStatus {
-                node_id,
-                status,
-                ..
+                node_id, status, ..
             } => {
                 if !jsonl && !quiet {
                     eprintln!("[node:{node_id}] {status:?}");
@@ -561,44 +559,18 @@ pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
                 request_id,
                 node_title,
                 ..
-            } => match on_human_gate {
-                HumanGatePolicy::Fail => {
-                    human_gate_failed_cb.store(true, Ordering::SeqCst);
-                    if !jsonl {
-                        eprintln!(
-                            "[loors-cli] Human gate '{node_title}' requires interactive approval (--on-human-gate=fail); stopping run."
-                        );
-                    }
-                    let _ = engine_cb.stop_run();
-                }
-                HumanGatePolicy::Approve => {
-                    if !jsonl && !quiet {
-                        eprintln!("[loors-cli] Auto-approving human gate '{node_title}'");
-                    }
-                    let _ = engine_cb.resolve_human_gate(HumanDecision {
-                        request_id: request_id.clone(),
-                        approved: true,
-                        feedback: None,
-                        channel: Some("policy".to_string()),
-                        decided_by: Some("--on-human-gate=approve".to_string()),
-                        data: None,
-                    });
-                }
-                HumanGatePolicy::Reject => {
-                    if !jsonl && !quiet {
-                        eprintln!("[loors-cli] Auto-rejecting human gate '{node_title}'");
-                    }
-                    let _ = engine_cb.resolve_human_gate(HumanDecision {
-                        request_id: request_id.clone(),
-                        approved: false,
-                        feedback: Some("Rejected automatically by CLI policy".to_string()),
-                        channel: Some("policy".to_string()),
-                        decided_by: Some("--on-human-gate=reject".to_string()),
-                        data: None,
-                    });
-                }
-            },
-            EngineEvent::RunFinished { outcome, summary, .. } => {
+            } => answer_human_gate(
+                on_human_gate,
+                &engine_cb,
+                request_id,
+                node_title,
+                &human_gate_failed_cb,
+                jsonl,
+                quiet,
+            ),
+            EngineEvent::RunFinished {
+                outcome, summary, ..
+            } => {
                 let _ = done_tx.send((outcome.clone(), summary.clone()));
             }
             _ => {}
@@ -615,64 +587,7 @@ pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
             if human_gate_failed.load(Ordering::SeqCst) {
                 1
             } else {
-                match res {
-                    Some((RunOutcomeKind::Completed, summary)) => {
-                        let final_text = last_output
-                            .lock()
-                            .ok()
-                            .map(|s| s.clone())
-                            .filter(|s| !s.trim().is_empty())
-                            .unwrap_or(summary);
-                        let write_res: Result<(), String> = match opts.output_file.as_ref() {
-                            Some(out_path) => {
-                                if let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                                    fs::create_dir_all(parent).map_err(|err| {
-                                        format!(
-                                            "failed to create parent directory for '{}': {err}",
-                                            out_path.display()
-                                        )
-                                    })
-                                } else {
-                                    Ok(())
-                                }
-                                .and_then(|()| {
-                                    fs::write(out_path, &final_text).map_err(|err| {
-                                        format!("failed to write --output '{}': {err}", out_path.display())
-                                    })
-                                })
-                            }
-                            None => Ok(()),
-                        };
-                        if let Err(err) = write_res {
-                            eprintln!("error: {err}");
-                            1
-                        } else {
-                            if !jsonl {
-                                println!("{final_text}");
-                            }
-                            0
-                        }
-                    }
-                    Some((RunOutcomeKind::Exhausted, summary)) => {
-                        if !jsonl {
-                            eprintln!("[loors-cli] Exhausted: {summary}");
-                        }
-                        2
-                    }
-                    Some((RunOutcomeKind::Cancelled, summary)) => {
-                        if !jsonl {
-                            eprintln!("[loors-cli] Cancelled: {summary}");
-                        }
-                        130
-                    }
-                    Some((RunOutcomeKind::Failed, summary)) => {
-                        if !jsonl {
-                            eprintln!("[loors-cli] Failed: {summary}");
-                        }
-                        1
-                    }
-                    None => 1,
-                }
+                exit_code_for(res, &last_output, opts.output_file.as_deref(), jsonl)
             }
         }
         _ = shutdown_signal() => {
@@ -686,6 +601,131 @@ pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
     };
 
     let usage = inference::inference_usage_snapshot().delta(usage_before);
+    print_run_usage(&usage, jsonl, quiet);
+
+    engine.llama.shutdown().await;
+    shutdown_browser().await;
+    exit_code
+}
+
+/// Answers a human gate according to `--on-human-gate`.
+fn answer_human_gate(
+    policy: HumanGatePolicy,
+    engine: &EngineManager,
+    request_id: &str,
+    node_title: &str,
+    failed: &AtomicBool,
+    jsonl: bool,
+    quiet: bool,
+) {
+    match policy {
+        HumanGatePolicy::Fail => {
+            failed.store(true, Ordering::SeqCst);
+            if !jsonl {
+                eprintln!(
+                "[loors-cli] Human gate '{node_title}' requires interactive approval (--on-human-gate=fail); stopping run."
+            );
+            }
+            let _ = engine.stop_run();
+        }
+        HumanGatePolicy::Approve => {
+            if !jsonl && !quiet {
+                eprintln!("[loors-cli] Auto-approving human gate '{node_title}'");
+            }
+            let _ = engine.resolve_human_gate(HumanDecision {
+                request_id: request_id.to_string(),
+                approved: true,
+                feedback: None,
+                channel: Some("policy".to_string()),
+                decided_by: Some("--on-human-gate=approve".to_string()),
+                data: None,
+            });
+        }
+        HumanGatePolicy::Reject => {
+            if !jsonl && !quiet {
+                eprintln!("[loors-cli] Auto-rejecting human gate '{node_title}'");
+            }
+            let _ = engine.resolve_human_gate(HumanDecision {
+                request_id: request_id.to_string(),
+                approved: false,
+                feedback: Some("Rejected automatically by CLI policy".to_string()),
+                channel: Some("policy".to_string()),
+                decided_by: Some("--on-human-gate=reject".to_string()),
+                data: None,
+            });
+        }
+    }
+}
+
+/// The process exit code for how the run ended, writing `--output` when it completed.
+fn exit_code_for(
+    res: Option<(RunOutcomeKind, String)>,
+    last_output: &std::sync::Mutex<String>,
+    output_file: Option<&Path>,
+    jsonl: bool,
+) -> i32 {
+    match res {
+        Some((RunOutcomeKind::Completed, summary)) => {
+            let final_text = last_output
+                .lock()
+                .ok()
+                .map(|s| s.clone())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(summary);
+            let write_res: Result<(), String> = match output_file {
+                Some(out_path) => {
+                    if let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                        fs::create_dir_all(parent).map_err(|err| {
+                            format!(
+                                "failed to create parent directory for '{}': {err}",
+                                out_path.display()
+                            )
+                        })
+                    } else {
+                        Ok(())
+                    }
+                    .and_then(|()| {
+                        fs::write(out_path, &final_text).map_err(|err| {
+                            format!("failed to write --output '{}': {err}", out_path.display())
+                        })
+                    })
+                }
+                None => Ok(()),
+            };
+            if let Err(err) = write_res {
+                eprintln!("error: {err}");
+                1
+            } else {
+                if !jsonl {
+                    println!("{final_text}");
+                }
+                0
+            }
+        }
+        Some((RunOutcomeKind::Exhausted, summary)) => {
+            if !jsonl {
+                eprintln!("[loors-cli] Exhausted: {summary}");
+            }
+            2
+        }
+        Some((RunOutcomeKind::Cancelled, summary)) => {
+            if !jsonl {
+                eprintln!("[loors-cli] Cancelled: {summary}");
+            }
+            130
+        }
+        Some((RunOutcomeKind::Failed, summary)) => {
+            if !jsonl {
+                eprintln!("[loors-cli] Failed: {summary}");
+            }
+            1
+        }
+        None => 1,
+    }
+}
+
+/// Prints what the run cost, as a JSON line or a short summary.
+fn print_run_usage(usage: &inference::InferenceUsageSnapshot, jsonl: bool, quiet: bool) {
     if jsonl {
         println!(
             "{}",
@@ -706,8 +746,4 @@ pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
             usage.estimated_cost_usd()
         );
     }
-
-    engine.llama.shutdown().await;
-    shutdown_browser().await;
-    exit_code
 }
