@@ -22,10 +22,28 @@ pub(super) struct CompletionReview {
     pub(super) required_effects: Vec<String>,
 }
 
+/// Records why a completion review could not be used. Only reasons are logged, never the
+/// conversation.
+fn note_review(message: &str) {
+    #[cfg(feature = "desktop")]
+    let _ = crate::diagnostics::record("WARN", "completion-review", message);
+    #[cfg(not(feature = "desktop"))]
+    eprintln!("Completion review: {message}");
+}
+
+#[cfg(test)]
 pub(super) fn parse_completion_review(
     raw: &str,
     successful_ids: &HashMap<String, &'static str>,
 ) -> Option<CompletionVerdict> {
+    parse_review_reason(raw, successful_ids).ok()
+}
+
+/// The reviewer's verdict, or why its answer cannot be used.
+pub(super) fn parse_review_reason(
+    raw: &str,
+    successful_ids: &HashMap<String, &'static str>,
+) -> Result<CompletionVerdict, &'static str> {
     let mut raw = raw.trim();
     // Small local models often wrap the object in prose, fences or a leaked
     // reasoning block. Only the outermost JSON object is considered.
@@ -36,7 +54,8 @@ pub(super) fn parse_completion_review(
         (Some(start), Some(end)) if start < end => &raw[start..=end],
         _ => raw,
     };
-    let review: CompletionReview = serde_json::from_str(raw).ok()?;
+    let review: CompletionReview = serde_json::from_str(raw)
+        .map_err(|_| "the reviewer did not return a valid JSON verdict")?;
     // A reviewer cannot manufacture execution receipts. Other verdicts must
     // not cite execution receipts as a substitute for their actual decision.
     if review.status == CompletionVerdict::CompletedAction {
@@ -54,12 +73,12 @@ pub(super) fn parse_completion_review(
                     .any(|id| successful_ids.get(id).copied() == Some(effect.as_str()))
             })
         {
-            return None;
+            return Err("the reviewer cited evidence that does not match the receipts");
         }
     } else if !review.evidence_ids.is_empty() || !review.required_effects.is_empty() {
-        return None;
+        return Err("the reviewer cited evidence for a verdict that needs none");
     }
-    Some(review.status)
+    Ok(review.status)
 }
 
 pub(super) fn is_resume_command(content: &str) -> bool {
@@ -315,7 +334,7 @@ For completed_action copy only non-null evidence_id values into evidence_ids. An
     let response = match result {
         Ok(response) => response,
         Err(error) => {
-            eprintln!("Completion review inference failed: {error}");
+            note_review(&format!("the review call failed: {error}"));
             return None;
         }
     };
@@ -326,9 +345,20 @@ For completed_action copy only non-null evidence_id values into evidence_ids. An
             Some("length" | "tool_calls" | "function_call")
         )
     {
+        note_review("the review was cancelled or cut off before it finished");
         return None;
     }
-    parse_completion_review(&response.content, successful_ids)
+    match parse_review_reason(&response.content, successful_ids) {
+        Ok(CompletionVerdict::Uncertain) => {
+            note_review("the reviewer judged the evidence insufficient");
+            Some(CompletionVerdict::Uncertain)
+        }
+        Ok(verdict) => Some(verdict),
+        Err(reason) => {
+            note_review(reason);
+            None
+        }
+    }
 }
 
 #[cfg(test)]

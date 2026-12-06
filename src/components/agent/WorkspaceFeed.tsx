@@ -183,6 +183,7 @@ export function WorkspaceFeed({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     needs_input: locale === "es" ? "Necesita información" : "Input required",
                     blocked: locale === "es" ? "Ejecución bloqueada" : "Blocked",
                     incomplete: locale === "es" ? "Trabajo incompleto" : "Incomplete work",
+                    unverified: locale === "es" ? "Sin verificar" : "Not verified",
                     cancelled: locale === "es" ? "Cancelado" : "Cancelled",
                     step_limit: locale === "es" ? "Límite de iteraciones" : "Iteration limit",
                     error: locale === "es" ? "Error de ejecución" : "Execution error",
