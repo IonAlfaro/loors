@@ -112,7 +112,11 @@ pub fn paths_of(value: Option<&Value>) -> Vec<String> {
 /// the root through a link. A path that does not exist yet is allowed (it may be created).
 pub(crate) fn resolve_inside(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let rel_path = Path::new(rel);
-    if rel_path.is_absolute()
+    // A Windows drive or UNC path is not absolute on Linux, but it is still not a workspace path.
+    let foreign_absolute = rel.starts_with('\\')
+        || rel.as_bytes().get(1) == Some(&b':') && rel.as_bytes()[0].is_ascii_alphabetic();
+    if foreign_absolute
+        || rel_path.is_absolute()
         || rel_path.components().any(|c| {
             matches!(
                 c,
@@ -124,7 +128,8 @@ pub(crate) fn resolve_inside(root: &Path, rel: &str) -> Result<PathBuf, String> 
     }
     let joined = root.join(rel_path);
     if let Ok(real) = joined.canonicalize() {
-        if !real.starts_with(root) {
+        let real_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        if !real.starts_with(&real_root) {
             return Err(format!("'{rel}' leads outside the workspace."));
         }
         return Ok(real);

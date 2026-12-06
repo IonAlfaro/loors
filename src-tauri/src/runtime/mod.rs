@@ -838,7 +838,7 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path, spanish: bool) -> Result
 }
 
 #[cfg(unix)]
-fn ensure_executable(path: &Path, spanish: bool) -> Result<(), String> {
+fn ensure_executable(path: &Path, _spanish: bool) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let meta = fs::metadata(path)
         .map_err(|e| format!("Could not read permissions of {}: {e}", path.display()))?;
