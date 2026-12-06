@@ -92,8 +92,8 @@ where
                 resp.finish_reason.as_deref(),
                 Some("tool_calls" | "function_call")
             );
-            let verdict = if missing_tool_call {
-                Some(CompletionVerdict::Continue)
+            let (verdict, changes_made) = if missing_tool_call {
+                (Some(CompletionVerdict::Continue), false)
             } else {
                 self.review_completion(session, &resp.content).await
             };
@@ -102,7 +102,7 @@ where
                 self.final_summary = "Stopped by the user.".into();
                 return Ok(StepFlow::Break);
             }
-            return Ok(self.apply_verdict(verdict, step, request_tools, resp));
+            return Ok(self.apply_verdict(verdict, changes_made, step, request_tools, resp));
         } else {
             self.execution.finish(TurnOutcome::Completed);
             self.final_summary.clear();
@@ -115,9 +115,9 @@ where
         &mut self,
         session: &AgentSession,
         candidate: &str,
-    ) -> Option<CompletionVerdict> {
+    ) -> (Option<CompletionVerdict>, bool) {
         if !self.state.reserve_inference() {
-            return None;
+            return (None, false);
         }
         self.execution.verify_completion();
         (self.emit)(AgentChatEvent::HarnessProgress {
@@ -148,7 +148,10 @@ where
             char_budget,
             self.original_request_id.as_deref(),
         );
-        review_turn_completion(
+        // Files changed or outside actions taken this turn: the kind of work a missing
+        // verdict must not wave through.
+        let changes_made = ids.values().any(|effect| *effect != "command");
+        let verdict = review_turn_completion(
             self.llama,
             self.port,
             &session.model_path,
@@ -156,13 +159,15 @@ where
             &ids,
             &self.cancel,
         )
-        .await
+        .await;
+        (verdict, changes_made)
     }
 
     /// Turns the reviewer's verdict into the turn outcome, or a recovery nudge.
     fn apply_verdict(
         &mut self,
         verdict: Option<CompletionVerdict>,
+        changes_made: bool,
         step: usize,
         request_tools: &[Value],
         resp: &crate::inference::ChatResponse,
@@ -197,6 +202,14 @@ where
                 }
                 self.execution.finish(TurnOutcome::Incomplete);
                 self.final_summary = "The completion check found unfinished work; the recovery budget or available tools were insufficient.".into();
+            }
+            Some(CompletionVerdict::Uncertain) | None if !changes_made => {
+                // A reply with nothing changed behind it: the answer stands, the check just
+                // could not confirm it. Say so without calling the work incomplete.
+                self.execution.finish(TurnOutcome::Unverified);
+                self.final_summary =
+                    "The completion check could not confirm this reply. Nothing was changed, so review the answer yourself."
+                        .into();
             }
             Some(CompletionVerdict::Uncertain) | None => {
                 // Do not blindly retry operations when evidence may be

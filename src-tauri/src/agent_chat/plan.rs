@@ -310,6 +310,9 @@ pub(super) enum TurnOutcome {
     NeedsInput,
     Blocked,
     Incomplete,
+    /// The reply was delivered but the completion check could not judge it, and the turn made
+    /// no changes that needed checking.
+    Unverified,
     StepLimit,
     Cancelled,
     Error,
@@ -322,6 +325,7 @@ impl TurnOutcome {
             Self::NeedsInput => "needs_input",
             Self::Blocked => "blocked",
             Self::Incomplete => "incomplete",
+            Self::Unverified => "unverified",
             Self::StepLimit => "step_limit",
             Self::Cancelled => "cancelled",
             Self::Error => "error",
@@ -441,6 +445,20 @@ mod execution_state_tests {
         ] {
             assert_eq!(parse_completion_review(raw, &ids), expected, "{raw}");
         }
+    }
+
+    #[test]
+    fn an_unusable_review_says_why_and_a_reply_with_no_changes_is_only_unverified() {
+        let ids = HashMap::new();
+        assert!(parse_review_reason("PASS", &ids)
+            .unwrap_err()
+            .contains("valid JSON"));
+        assert!(
+            parse_review_reason(r#"{"status":"answered","evidence_ids":["x"]}"#, &ids)
+                .unwrap_err()
+                .contains("needs none")
+        );
+        assert_eq!(TurnOutcome::Unverified.as_str(), "unverified");
     }
 
     #[test]
