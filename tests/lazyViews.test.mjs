@@ -11,6 +11,6 @@ test("every lazy import in App.tsx resolves to a component that exports the expe
   for (const [, path, name] of lazies) {
     const file = ["tsx", "ts"].map((ext) => new URL(`../src/${path}.${ext}`, import.meta.url)).find(existsSync);
     assert.ok(file, `${path} does not exist`);
-    assert.match(readFileSync(file, "utf8"), new RegExp(`export (function|const) ${name}[\s(<=]`), `${path} must export ${name}`);
+    assert.match(readFileSync(file, "utf8"), new RegExp(`export (function|const) ${name}[\\s(<=]`), `${path} must export ${name}`);
   }
 });
