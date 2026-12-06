@@ -525,7 +525,7 @@ mod verifier_node_tests {
             node(
                 "check",
                 "verifier",
-                json!({"runner": "command", "command": check_command, "protectedPaths": "tests", "forbiddenPatterns": "sorry"}),
+                json!({"runner": "command", "command": check_command, "protectedPaths": "tests", "forbiddenPatterns": "TODO"}),
             ),
             node("ok", "output", json!({"label": "passed"})),
             node("bad", "output", json!({"label": "failed"})),

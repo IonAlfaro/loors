@@ -2,7 +2,7 @@
 //!
 //! An agent that is told "keep going until the check passes" will, sooner or later, make the
 //! check pass instead of making the work right: edit the test, delete the failing case, leave a
-//! `sorry` in a proof, quote a paper that does not say that. The pieces here catch exactly that,
+//! `TODO` placeholder in the result, quote a paper that does not say that. The pieces here catch exactly that,
 //! and have nothing to do with any one field:
 //!
 //! * **Protected paths**: files whose content is hashed before the agent works (`baseline`
@@ -963,34 +963,30 @@ mod tests {
 
     #[test]
     fn forbidden_patterns_are_found_in_text_and_in_files() {
-        let patterns = compile_patterns(&["\\bsorry\\b".into(), "assert\\s+True".into()]).unwrap();
-        let hits = find_forbidden(
-            "theorem t : 1 = 1 := by\n  sorry\n",
-            "the output",
-            &patterns,
-        );
+        let patterns = compile_patterns(&["\\bTODO\\b".into(), "assert\\s+True".into()]).unwrap();
+        let hits = find_forbidden("step one\nTODO fill in\n", "the output", &patterns);
         assert_eq!(hits.len(), 1);
         assert!(
-            hits[0].contains("the output:2") && hits[0].contains("sorry"),
+            hits[0].contains("the output:2") && hits[0].contains("TODO"),
             "{hits:?}"
         );
         assert!(
-            find_forbidden("sorrynot a word", "x", &patterns).is_empty(),
+            find_forbidden("TODOnot a word", "x", &patterns).is_empty(),
             "word boundaries apply"
         );
 
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "proofs/a.lean", "by simp\n");
-        write(dir.path(), "proofs/b.lean", "by\n  sorry\n");
-        write(dir.path(), ".git/hooks/x", "sorry\n");
+        write(dir.path(), "notes/a.txt", "all good\n");
+        write(dir.path(), "notes/b.txt", "pending\n  TODO\n");
+        write(dir.path(), ".git/hooks/x", "TODO\n");
         let found = scan_files(
             dir.path(),
-            &["proofs".into(), "nothing-here".into(), ".".into()],
+            &["notes".into(), "nothing-here".into(), ".".into()],
             &patterns,
         )
         .unwrap();
         assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].contains("proofs/b.lean:2"), "{found:?}");
+        assert!(found[0].contains("notes/b.txt:2"), "{found:?}");
         assert!(compile_patterns(&["(".into()]).is_err());
     }
 
