@@ -52,16 +52,12 @@ import {
 import { arePortsCompatible } from "./components/nodePorts";
 import { LoorsNode } from "./components/nodes/LoorsNode";
 import { Sidebar } from "./components/Sidebar";
-import { Inspector } from "./components/Inspector";
 import { ConsolePanel } from "./components/ConsolePanel";
 import { ModalBackdrop } from "./components/ModalBackdrop";
 import { HumanGateModal } from "./components/HumanGateModal";
-import { OperatorInbox } from "./components/OperatorInbox";
-import { WorkflowIoModal } from "./components/WorkflowIoModal";
-import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
+import type { SettingsTab } from "./components/SettingsModal";
 import { type UpdateCheckResult } from "./components/UpdateModal";
 import { DownloadsDock } from "./components/DownloadsDock";
-import { ModelTuningModal } from "./components/ModelTuningModal";
 import { useGraphStore } from "./store/useGraphStore";
 import { useI18n } from "./i18n";
 import {
@@ -79,6 +75,11 @@ import {
   type RuntimeStatusSnapshot,
 } from "./types/graph";
 
+const Inspector = lazy(() => import("./components/Inspector").then((module) => ({ default: module.Inspector })));
+const OperatorInbox = lazy(() => import("./components/OperatorInbox").then((module) => ({ default: module.OperatorInbox })));
+const WorkflowIoModal = lazy(() => import("./components/WorkflowIoModal").then((module) => ({ default: module.WorkflowIoModal })));
+const SettingsModal = lazy(() => import("./components/SettingsModal").then((module) => ({ default: module.SettingsModal })));
+const ModelTuningModal = lazy(() => import("./components/ModelTuningModal").then((module) => ({ default: module.ModelTuningModal })));
 const ArchitectChat = lazy(() => import("./components/ArchitectChat").then((module) => ({ default: module.ArchitectChat })));
 const AgentWorkspaceView = lazy(() => import("./components/AgentWorkspaceView").then((module) => ({ default: module.AgentWorkspaceView })));
 
@@ -2131,8 +2132,10 @@ function LoorsStudioInner() {
             className="right-panel-pane"
             style={{ display: rightPanelTab === "inspector" ? "flex" : "none" }}
           >
-            <Inspector key={activeHarnessTabId} onHighlightEdge={setInspectorEdgeId}
-              onShowConsole={() => setConsoleOpen(true)} onStartHarness={() => { setStudioWelcome(false); setLauncherOpen(true); }} />
+            <Suspense fallback={<div style={{ flex: 1, minHeight: 0 }} />}>
+              <Inspector key={activeHarnessTabId} onHighlightEdge={setInspectorEdgeId}
+                onShowConsole={() => setConsoleOpen(true)} onStartHarness={() => { setStudioWelcome(false); setLauncherOpen(true); }} />
+            </Suspense>
           </div>
           <div
             className="right-panel-pane"
@@ -2175,21 +2178,23 @@ function LoorsStudioInner() {
 
       </div>
 
+      <Suspense fallback={null}>
       {inboxOpen && <OperatorInbox onClose={() => setInboxOpen(false)} />}
-      <SettingsModal
+      {settingsOpen && <SettingsModal
         open={settingsOpen}
         initialTab={settingsTab}
         updateInfo={updateInfo}
         onUpdateChecked={setUpdateInfo}
         onClose={() => setSettingsOpen(false)}
         onNotice={(msg) => setBanner(msg)}
-      />
-      <WorkflowIoModal
+      />}
+      {ioOpen && <WorkflowIoModal
         open={ioOpen}
         onSave={() => saveHarness(activeHarnessTabId)}
         onClose={() => setIoOpen(false)}
         onNotice={(msg) => setBanner(msg)}
-      />
+      />}
+      </Suspense>
       {pendingHarnessClose && (
         <ModalBackdrop
           label={locale === "es" ? "Cerrar arnés" : "Close harness"}
@@ -2220,7 +2225,7 @@ function LoorsStudioInner() {
         </ModalBackdrop>
       )}
       <NewHarnessLauncher open={launcherOpen} welcome={studioWelcome} onClose={() => setLauncherOpen(false)} {...launcherHandlers} />
-      <ModelTuningModal />
+      <Suspense fallback={null}><ModelTuningModal /></Suspense>
       <HumanGateModal />
       <DownloadsDock onNotice={(msg) => setBanner(msg)} />
       <div className="app-toast-region" role="status" aria-live="polite">
