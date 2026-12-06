@@ -265,8 +265,28 @@ fn archive_installed(base: &Path, backend: &RuntimeBackendKind) -> Result<(), St
     Ok(())
 }
 
+/// An archived copy of the version that is active is a leftover (reinstalling the same release
+/// archives it first): it would be offered as "another version" to switch to.
+fn drop_archived_copy_of_active(base: &Path, backend: &RuntimeBackendKind) {
+    let Some(active) = read_manifest(&base.join(backend_key(backend))) else {
+        return;
+    };
+    if valid_version_name(&active.version) {
+        let _ = fs::remove_dir_all(archive_dir(base, backend).join(&active.version));
+    }
+}
+
 /// Every installed version: the active one of each backend and the archived ones.
 pub fn list_runtime_versions() -> Vec<RuntimeVersion> {
+    for kind in [
+        RuntimeBackendKind::Cuda,
+        RuntimeBackendKind::Vulkan,
+        RuntimeBackendKind::Rocm,
+        RuntimeBackendKind::Metal,
+        RuntimeBackendKind::Cpu,
+    ] {
+        drop_archived_copy_of_active(&runtimes_base_dir(), &kind);
+    }
     let mut versions: Vec<RuntimeVersion> = get_runtime_status()
         .installed
         .into_iter()
@@ -344,17 +364,25 @@ fn activate_in(
             "That version is no longer stored.",
         ));
     }
-    archive_installed(base, &backend).map_err(|e| {
-        format!(
+    // Take the chosen version out of the archive first: setting the current one aside prunes the
+    // archive to its newest entries, and an older version would be deleted before it is used.
+    let staged = base.join("_activating").join(backend_key(&backend));
+    let _ = fs::remove_dir_all(&staged);
+    fs::create_dir_all(staged.parent().unwrap_or(base)).map_err(|e| e.to_string())?;
+    fs::rename(&source, &staged).map_err(|e| e.to_string())?;
+    let archived = archive_installed(base, &backend);
+    if let Err(e) = archived {
+        let _ = fs::rename(&staged, &source);
+        return Err(format!(
             "{}: {e}",
             message(
                 "Could not set the current runtime aside (is another process using it?)",
                 "Could not set the current runtime aside (is another process using it?)"
             )
-        )
-    })?;
+        ));
+    }
     let active = base.join(backend_key(&backend));
-    fs::rename(&source, &active).map_err(|e| {
+    fs::rename(&staged, &active).map_err(|e| {
         format!(
             "{}: {e}",
             message(
@@ -608,6 +636,7 @@ where
             format!("Error saving manifest.json: {e}")
         }
     })?;
+    drop_archived_copy_of_active(&runtimes_base_dir(), &backend);
 
     on_progress(RuntimeDownloadEvent {
         backend,
@@ -1082,6 +1111,41 @@ mod version_tests {
                 .is_dir(),
             "the newer one is not lost"
         );
+    }
+
+    #[test]
+    fn the_active_version_is_never_offered_as_another_one_to_switch_to() {
+        let base = tempfile::tempdir().unwrap();
+        let kind = RuntimeBackendKind::Vulkan;
+        // Updating to a release that is already installed archives it before installing it again.
+        install(base.path(), "b200");
+        archive_installed(base.path(), &kind).unwrap();
+        install(base.path(), "b200");
+        assert!(archive_dir(base.path(), &kind).join("b200").is_dir());
+        drop_archived_copy_of_active(base.path(), &kind);
+        assert!(!archive_dir(base.path(), &kind).join("b200").exists());
+    }
+
+    #[test]
+    fn an_older_version_can_be_chosen_even_when_the_archive_is_full() {
+        let base = tempfile::tempdir().unwrap();
+        let kind = RuntimeBackendKind::Vulkan;
+        for version in ["b1", "b2", "b3"] {
+            install(base.path(), version);
+            archive_installed(base.path(), &kind).unwrap();
+        }
+        install(base.path(), "b4");
+        // b1 was pruned; b2 and b3 are kept. Choosing the oldest kept one must work, and the
+        // version it replaces must still be there to go back to.
+        let back = activate_in(base.path(), kind.clone(), "b2", false).unwrap();
+        assert_eq!(back.version, "b2");
+        let mut left: Vec<String> = fs::read_dir(archive_dir(base.path(), &kind))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        left.sort();
+        assert_eq!(left, vec!["b3", "b4"]);
     }
 
     #[test]
