@@ -768,14 +768,7 @@ fn execute_graph_inner(
     // every node and branch of the run, wherever its worktree is.
     let research = run_research_store(&graph, &run_id, depth);
     let run_inner = async move {
-        let _live_guard = if depth == 0 {
-            if let Ok(mut queues) = live_instructions_queue().lock() {
-                queues.insert(run_id.clone(), Arc::new(Mutex::new(Vec::new())));
-            }
-            Some(LiveQueueGuard(run_id.clone()))
-        } else {
-            None
-        };
+        let _live_guard = open_live_queue(&run_id, depth);
         match &checkpoint {
             Some(cp) => emit(EngineEvent::RunResumed {
                 run_id: run_id.clone(),
@@ -795,43 +788,16 @@ fn execute_graph_inner(
             return finish_run(&emit, run_id, RunOutcomeKind::Failed, 0, summary);
         }
 
-        let requested_start = start_node_id
-            .as_deref()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .and_then(|id| node_map.get(id).copied());
-
-        if start_node_id
-            .as_deref()
-            .is_some_and(|id| !id.trim().is_empty())
-            && requested_start.is_none()
-        {
-            return finish_run(
-                &emit,
-                run_id,
-                RunOutcomeKind::Failed,
-                0,
-                "Requested start node does not exist".into(),
-            );
-        }
-        let start_node = if let Some(cp) = &checkpoint {
-            cp.next_node
-                .as_deref()
-                .and_then(|id| node_map.get(id).copied())
-        } else {
-            requested_start
-                .or_else(|| graph.nodes.iter().find(|n| n.data.kind == "trigger"))
-                .or_else(|| graph.nodes.iter().find(|n| n.data.kind == "task_input"))
-                .or_else(|| graph.nodes.first())
-        };
-
-        let Some(start) = start_node else {
-            let summary = if checkpoint.is_some() {
-                "The checkpoint points at a node that does not exist in the graph.".to_string()
-            } else {
-                "The graph has no nodes.".to_string()
-            };
-            return finish_run(&emit, run_id, RunOutcomeKind::Failed, 0, summary);
+        let (requested_start, start) = match pick_start_node(
+            &graph,
+            &node_map,
+            start_node_id.as_deref(),
+            checkpoint.as_ref(),
+        ) {
+            Ok(found) => found,
+            Err(summary) => {
+                return finish_run(&emit, run_id, RunOutcomeKind::Failed, 0, summary);
+            }
         };
 
         let mut ctx = match initial_context(
@@ -878,23 +844,11 @@ fn execute_graph_inner(
                 );
             }
 
-            if ctx.max_run_secs > 0 && run_started.elapsed().as_secs() >= ctx.max_run_secs {
-                let mins = ctx.max_run_secs / 60;
-                let msg = format!("Run budget timeout reached ({mins} min).");
-                return finish_run(&emit, run_id, RunOutcomeKind::Exhausted, ctx.iteration, msg);
-            }
-
             safety_steps += 1;
-            if safety_steps > MAX_SAFETY_STEPS {
-                return finish_run(
-                    &emit,
-                    run_id,
-                    RunOutcomeKind::Failed,
-                    ctx.iteration,
-                    format!(
-                        "Safety limit reached ({MAX_SAFETY_STEPS} steps). Use a Loop Guard node to control cycles."
-                    ),
-                );
+            if let Some((outcome, summary)) =
+                run_limit_reached(ctx.max_run_secs, run_started, safety_steps)
+            {
+                return finish_run(&emit, run_id, outcome, ctx.iteration, summary);
             }
 
             let Some(node) = node_map.get(&node_id).copied() else {
@@ -970,11 +924,7 @@ fn execute_graph_inner(
                     // An attempt of a parallel branch that stops here (a verifier that said `fail` with no
                     // port wired, say) still tells its parent what it had, notably the verdict and score.
                     if depth > 0 && !matches!(outcome, RunOutcomeKind::Cancelled) {
-                        if let Some(slot) = &resume_slot {
-                            if let Ok(mut saved) = slot.lock() {
-                                *saved = Some(LastRunSnapshot::from_ctx(&ctx));
-                            }
-                        }
+                        keep_branch_snapshot(resume_slot.as_ref(), &ctx);
                     }
                     report.finished(&ctx, &outcome, &summary);
                     return finish_run(&emit, run_id, outcome, ctx.iteration, summary);
@@ -998,6 +948,84 @@ fn execute_graph_inner(
         usage_run_id,
         depth,
     )
+}
+
+/// Registers the queue that live instructions to a running top-level run are put in.
+fn open_live_queue(run_id: &str, depth: u8) -> Option<LiveQueueGuard> {
+    if depth != 0 {
+        return None;
+    }
+    if let Ok(mut queues) = live_instructions_queue().lock() {
+        queues.insert(run_id.to_string(), Arc::new(Mutex::new(Vec::new())));
+    }
+    Some(LiveQueueGuard(run_id.to_string()))
+}
+
+/// The node a run starts at, with the one that was asked for by id (if any). A resumed run
+/// starts where its checkpoint says; otherwise the trigger, the task input or the first node.
+fn pick_start_node<'a>(
+    graph: &'a WorkflowGraph,
+    node_map: &HashMap<String, &'a GraphNode>,
+    start_node_id: Option<&str>,
+    checkpoint: Option<&RunCheckpoint>,
+) -> Result<(Option<&'a GraphNode>, &'a GraphNode), String> {
+    let requested_start = start_node_id
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .and_then(|id| node_map.get(id).copied());
+    if start_node_id.is_some_and(|id| !id.trim().is_empty()) && requested_start.is_none() {
+        return Err("Requested start node does not exist".into());
+    }
+    let start_node = if let Some(cp) = checkpoint {
+        cp.next_node
+            .as_deref()
+            .and_then(|id| node_map.get(id).copied())
+    } else {
+        requested_start
+            .or_else(|| graph.nodes.iter().find(|n| n.data.kind == "trigger"))
+            .or_else(|| graph.nodes.iter().find(|n| n.data.kind == "task_input"))
+            .or_else(|| graph.nodes.first())
+    };
+    match start_node {
+        Some(start) => Ok((requested_start, start)),
+        None if checkpoint.is_some() => {
+            Err("The checkpoint points at a node that does not exist in the graph.".to_string())
+        }
+        None => Err("The graph has no nodes.".to_string()),
+    }
+}
+
+/// The outcome and summary when the run has used up its time budget or its step allowance.
+fn run_limit_reached(
+    max_run_secs: u64,
+    run_started: tokio::time::Instant,
+    safety_steps: u32,
+) -> Option<(RunOutcomeKind, String)> {
+    if max_run_secs > 0 && run_started.elapsed().as_secs() >= max_run_secs {
+        let mins = max_run_secs / 60;
+        return Some((
+            RunOutcomeKind::Exhausted,
+            format!("Run budget timeout reached ({mins} min)."),
+        ));
+    }
+    (safety_steps > MAX_SAFETY_STEPS).then(|| {
+        (
+            RunOutcomeKind::Failed,
+            format!(
+                "Safety limit reached ({MAX_SAFETY_STEPS} steps). Use a Loop Guard node to control cycles."
+            ),
+        )
+    })
+}
+
+/// An attempt of a parallel branch that stops early still tells its parent what it had,
+/// notably the verdict and score.
+fn keep_branch_snapshot(slot: Option<&ResumeSlot>, ctx: &ExecutionContext) {
+    if let Some(slot) = slot {
+        if let Ok(mut saved) = slot.lock() {
+            *saved = Some(LastRunSnapshot::from_ctx(ctx));
+        }
+    }
 }
 
 /// Announces the end of the run and passes the outcome through.
