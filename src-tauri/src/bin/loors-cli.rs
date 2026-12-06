@@ -376,182 +376,8 @@ async fn async_main(args: Vec<String>) -> i32 {
     }
 
     match args[0].as_str() {
-        "agent" => {
-            if matches!(args.get(1).map(String::as_str), Some("--help" | "-h")) {
-                println!("{}", agent_command::HELP);
-                return 0;
-            }
-            match agent_command::run(&args[1..]).await {
-                Ok(code) => code,
-                Err(err) => {
-                    eprintln!("error: {err}");
-                    1
-                }
-            }
-        }
-        "run" => {
-            if matches!(args.get(1).map(String::as_str), Some("--help" | "-h")) {
-                print_help();
-                return 0;
-            }
-            if args.len() < 2 {
-                eprintln!("error: missing workflow path or library name.\nUsage: loors-cli run <workflow.loors.json|name> [options]");
-                return 1;
-            }
-            let mut workflow_ref: Option<String> = None;
-            let mut workspace = None;
-            let mut prompt = None;
-            let mut model = None;
-            let mut backend = RuntimeBackendKind::Auto;
-            let mut timeout_secs = None;
-            let mut max_llm_calls = None;
-            let mut on_human_gate = HumanGatePolicy::Fail;
-            let mut output_file: Option<PathBuf> = None;
-            let mut jsonl = false;
-            let mut quiet = false;
-
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "-h" | "--help" => {
-                        print_help();
-                        return 0;
-                    }
-                    "--workspace" | "-w" => {
-                        let Some(v) = args.get(i + 1) else {
-                            eprintln!("error: missing value for {}", args[i]);
-                            return 1;
-                        };
-                        workspace = Some(v.clone());
-                        i += 2;
-                    }
-                    "--prompt" | "-p" => {
-                        let Some(v) = args.get(i + 1) else {
-                            eprintln!("error: missing value for {}", args[i]);
-                            return 1;
-                        };
-                        prompt = Some(v.clone());
-                        i += 2;
-                    }
-                    "--model" | "-m" => {
-                        let Some(v) = args.get(i + 1) else {
-                            eprintln!("error: missing value for {}", args[i]);
-                            return 1;
-                        };
-                        model = Some(v.clone());
-                        i += 2;
-                    }
-                    "--backend" | "-b" => {
-                        let Some(v) = args.get(i + 1) else {
-                            eprintln!("error: missing value for {}", args[i]);
-                            return 1;
-                        };
-                        match parse_backend(v) {
-                            Ok(b) => backend = b,
-                            Err(err) => {
-                                eprintln!("error: {err}");
-                                return 1;
-                            }
-                        }
-                        i += 2;
-                    }
-                    "--timeout" => {
-                        let Some(v) = args.get(i + 1) else {
-                            eprintln!("error: missing value for --timeout");
-                            return 1;
-                        };
-                        match parse_positive_u64("--timeout", v) {
-                            Ok(secs) => timeout_secs = Some(secs),
-                            Err(err) => {
-                                eprintln!("error: {err}");
-                                return 1;
-                            }
-                        }
-                        i += 2;
-                    }
-                    "--max-llm-calls" => {
-                        let Some(v) = args.get(i + 1) else {
-                            eprintln!("error: missing value for --max-llm-calls");
-                            return 1;
-                        };
-                        match parse_positive_u32("--max-llm-calls", v) {
-                            Ok(n) => max_llm_calls = Some(n),
-                            Err(err) => {
-                                eprintln!("error: {err}");
-                                return 1;
-                            }
-                        }
-                        i += 2;
-                    }
-                    "--on-human-gate" => {
-                        let Some(v) = args.get(i + 1) else {
-                            eprintln!("error: missing value for --on-human-gate");
-                            return 1;
-                        };
-                        match HumanGatePolicy::parse(v) {
-                            Ok(p) => on_human_gate = p,
-                            Err(err) => {
-                                eprintln!("error: {err}");
-                                return 1;
-                            }
-                        }
-                        i += 2;
-                    }
-                    "--output" | "-o" => {
-                        let Some(v) = args.get(i + 1) else {
-                            eprintln!("error: missing value for {}", args[i]);
-                            return 1;
-                        };
-                        if v.trim().is_empty() {
-                            eprintln!("error: --output path cannot be empty");
-                            return 1;
-                        }
-                        output_file = Some(PathBuf::from(v));
-                        i += 2;
-                    }
-                    "--jsonl" | "--json" => {
-                        jsonl = true;
-                        i += 1;
-                    }
-                    "--quiet" | "-q" => {
-                        quiet = true;
-                        i += 1;
-                    }
-                    option if option.starts_with('-') => {
-                        eprintln!("error: unknown option '{option}'");
-                        return 1;
-                    }
-                    wf if workflow_ref.is_none() => {
-                        workflow_ref = Some(wf.to_string());
-                        i += 1;
-                    }
-                    extra => {
-                        eprintln!("error: unexpected positional argument '{extra}'");
-                        return 1;
-                    }
-                }
-            }
-
-            let Some(workflow_ref) = workflow_ref else {
-                eprintln!("error: missing workflow path or library name");
-                return 1;
-            };
-
-            run_workflow_headless(HeadlessRunOptions {
-                workflow_ref,
-                workspace,
-                prompt,
-                model,
-                backend,
-                timeout_secs,
-                max_llm_calls,
-                on_human_gate,
-                output_file,
-                jsonl,
-                quiet,
-            })
-            .await
-        }
+        "agent" => cmd_agent(&args).await,
+        "run" => cmd_run(&args).await,
         "up" => match parse_service_args(&args[1..], false) {
             Ok(opts) => run_workflow_services(opts).await,
             Err(err) => {
@@ -566,451 +392,648 @@ async fn async_main(args: Vec<String>) -> i32 {
                 1
             }
         },
-        "test" => {
-            let (mut suite, mut junit, mut only): (Option<String>, Option<String>, Option<String>) =
-                (None, None, None);
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "-h" | "--help" => {
-                        println!("Usage: loors-cli test <suite.json> [--junit <file.xml>] [--only <text>]\n\nRuns each case of the suite with every model call, command, request, database, e-mail and gate answered by a fixture (nothing real is touched), checks the expectations and exits 1 if any case fails.");
-                        return 0;
-                    }
-                    "--junit" | "--only" if i + 1 < args.len() => {
-                        if args[i] == "--junit" {
-                            junit = Some(args[i + 1].clone())
-                        } else {
-                            only = Some(args[i + 1].clone())
-                        }
-                        i += 1;
-                    }
-                    option if option.starts_with('-') => {
-                        eprintln!("error: unknown option '{option}'");
-                        return 1;
-                    }
-                    path if suite.is_none() => suite = Some(path.to_string()),
-                    extra => {
-                        eprintln!("error: unexpected argument '{extra}'");
-                        return 1;
-                    }
-                }
-                i += 1;
-            }
-            let Some(suite) = suite else {
-                eprintln!("error: missing suite file.\nUsage: loors-cli test <suite.json> [--junit <file.xml>] [--only <text>]");
-                return 1;
-            };
-            run_test_suite(&suite, junit.as_deref(), only.as_deref()).await
-        }
-        "eval" => {
-            let (mut spec, mut out, mut min): (Option<String>, Option<String>, Option<f64>) =
-                (None, None, None);
-            let usage =
-                "Usage: loors-cli eval <eval.json> [--out <report.json>] [--min-pass-rate <0-1>]";
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "-h" | "--help" => {
-                        println!("{usage}
-
-Runs the workflow for real (models, commands and requests are NOT mocked), several times for each task and model, checks each run against the task's expectations and prints the pass rate, pass@k, cost and time. With --min-pass-rate it exits 1 when the overall pass rate is lower.");
-                        return 0;
-                    }
-                    "--out" if i + 1 < args.len() => {
-                        out = Some(args[i + 1].clone());
-                        i += 1;
-                    }
-                    "--min-pass-rate" if i + 1 < args.len() => {
-                        match args[i + 1].parse::<f64>() {
-                            Ok(v) if (0.0..=1.0).contains(&v) => min = Some(v),
-                            _ => {
-                                eprintln!("error: --min-pass-rate needs a number between 0 and 1");
-                                return 1;
-                            }
-                        }
-                        i += 1;
-                    }
-                    option if option.starts_with('-') => {
-                        eprintln!("error: unknown option '{option}'");
-                        return 1;
-                    }
-                    path if spec.is_none() => spec = Some(path.to_string()),
-                    extra => {
-                        eprintln!("error: unexpected argument '{extra}'");
-                        return 1;
-                    }
-                }
-                i += 1;
-            }
-            let Some(spec) = spec else {
-                eprintln!(
-                    "error: missing eval file.
-{usage}"
-                );
-                return 1;
-            };
-            run_eval(&spec, out.as_deref(), min).await
-        }
-        "dry-run" => {
-            let (mut workflow, mut prompt, mut workspace): (
-                Option<String>,
-                Option<String>,
-                Option<String>,
-            ) = (None, None, None);
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "-h" | "--help" => {
-                        println!("Usage: loors-cli dry-run <workflow.loors.json|name> [-p <prompt>] [-w <dir>]\n\nWalks the workflow without executing anything and prints what each model, command, request, database, e-mail and gate node would have done.");
-                        return 0;
-                    }
-                    "--prompt" | "-p" | "--workspace" | "-w" if i + 1 < args.len() => {
-                        if matches!(args[i].as_str(), "--prompt" | "-p") {
-                            prompt = Some(args[i + 1].clone())
-                        } else {
-                            workspace = Some(args[i + 1].clone())
-                        }
-                        i += 1;
-                    }
-                    option if option.starts_with('-') => {
-                        eprintln!("error: unknown option '{option}'");
-                        return 1;
-                    }
-                    wf if workflow.is_none() => workflow = Some(wf.to_string()),
-                    extra => {
-                        eprintln!("error: unexpected argument '{extra}'");
-                        return 1;
-                    }
-                }
-                i += 1;
-            }
-            let Some(workflow) = workflow else {
-                eprintln!("error: missing workflow path or library name.\nUsage: loors-cli dry-run <workflow.loors.json|name> [-p <prompt>] [-w <dir>]");
-                return 1;
-            };
-            run_dry_run(&workflow, prompt.as_deref(), workspace.as_deref()).await
-        }
-        "validate" => {
-            let mut workflow_ref: Option<String> = None;
-            let mut require_trigger = false;
-            let mut json_mode = false;
-            for arg in &args[1..] {
-                match arg.as_str() {
-                    "-h" | "--help" => {
-                        println!("Usage: loors-cli validate <workflow.loors.json|name> [--service] [--json]");
-                        return 0;
-                    }
-                    "--service" => require_trigger = true,
-                    "--json" => json_mode = true,
-                    option if option.starts_with('-') => {
-                        eprintln!("error: unknown option '{option}'");
-                        return 1;
-                    }
-                    wf if workflow_ref.is_none() => workflow_ref = Some(wf.to_string()),
-                    extra => {
-                        eprintln!("error: unexpected argument '{extra}'");
-                        return 1;
-                    }
-                }
-            }
-            let Some(workflow_ref) = workflow_ref else {
-                eprintln!("error: missing workflow path or library name.\nUsage: loors-cli validate <workflow.loors.json|name> [--service] [--json]");
-                return 1;
-            };
-            match validate_workflow_headless(&workflow_ref, require_trigger) {
-                Ok(report) => {
-                    if json_mode {
-                        println!("{}", serde_json::to_string_pretty(&report).unwrap());
-                    } else {
-                        println!(
-                            "OK: '{}' ({} nodes, {} edges)",
-                            report["workflow"].as_str().unwrap_or(""),
-                            report["nodes"].as_u64().unwrap_or(0),
-                            report["edges"].as_u64().unwrap_or(0)
-                        );
-                        if !report["trigger"].is_null() {
-                            println!(
-                                "  Trigger : {} — {} (concurrency={})",
-                                report["trigger"]["type"].as_str().unwrap_or(""),
-                                report["trigger"]["detail"].as_str().unwrap_or(""),
-                                report["trigger"]["concurrency"].as_str().unwrap_or("")
-                            );
-                        }
-                        if let Some(warnings) = report["warnings"].as_array() {
-                            for w in warnings {
-                                if let Some(msg) = w.as_str() {
-                                    eprintln!("  warning : {msg}");
-                                }
-                            }
-                        }
-                    }
-                    0
-                }
-                Err(err) => {
-                    if json_mode {
-                        println!("{}", serde_json::json!({ "ok": false, "error": err }));
-                    } else {
-                        eprintln!("error: {err}");
-                    }
-                    1
-                }
-            }
-        }
-        "serve" => {
-            let mut host = "127.0.0.1".to_string();
-            let mut port: u16 = 7700;
-            let mut token = std::env::var("LOORS_TOKEN")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            let mut tokens_file = std::env::var("LOORS_TOKENS_FILE")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from);
-            let mut explicit_single_token = false;
-            let mut no_auth = false;
-            let mut explicit_dist: Option<PathBuf> = None;
-
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "-h" | "--help" => {
-                        print_help();
-                        return 0;
-                    }
-                    "--host" => {
-                        let Some(v) = args.get(i + 1) else {
-                            eprintln!("error: missing value for --host");
-                            return 1;
-                        };
-                        host = v.clone();
-                        i += 2;
-                    }
-                    "--port" | "-p" => {
-                        let Some(v) = args.get(i + 1) else {
-                            eprintln!("error: missing value for {}", args[i]);
-                            return 1;
-                        };
-                        match parse_port("--port", v) {
-                            Ok(p) => port = p,
-                            Err(err) => {
-                                eprintln!("error: {err}");
-                                return 1;
-                            }
-                        }
-                        i += 2;
-                    }
-                    "--token" | "-t" => {
-                        let Some(v) = args.get(i + 1) else {
-                            eprintln!("error: missing value for {}", args[i]);
-                            return 1;
-                        };
-                        token = Some(v.trim().to_string());
-                        explicit_single_token = true;
-                        i += 2;
-                    }
-                    "--token-file" => {
-                        let Some(v) = args.get(i + 1) else {
-                            eprintln!("error: missing value for --token-file");
-                            return 1;
-                        };
-                        match fs::read_to_string(v) {
-                            Ok(raw) => {
-                                let trimmed = raw.trim().to_string();
-                                if trimmed.is_empty() {
-                                    eprintln!("error: token file '{v}' is empty");
-                                    return 1;
-                                }
-                                token = Some(trimmed);
-                                explicit_single_token = true;
-                            }
-                            Err(err) => {
-                                eprintln!("error: failed to read --token-file '{v}': {err}");
-                                return 1;
-                            }
-                        }
-                        i += 2;
-                    }
-                    "--tokens-file" => {
-                        let Some(v) = args.get(i + 1) else {
-                            eprintln!("error: missing value for --tokens-file");
-                            return 1;
-                        };
-                        tokens_file = Some(PathBuf::from(v));
-                        i += 2;
-                    }
-                    "--dist" => {
-                        let Some(v) = args.get(i + 1) else {
-                            eprintln!("error: missing value for --dist");
-                            return 1;
-                        };
-                        explicit_dist = Some(PathBuf::from(v));
-                        i += 2;
-                    }
-                    "--no-auth" => {
-                        no_auth = true;
-                        i += 1;
-                    }
-                    other => {
-                        eprintln!("error: unknown option '{other}'");
-                        return 1;
-                    }
-                }
-            }
-
-            let is_loopback = is_loopback_host(&host);
-            if no_auth && !is_loopback {
-                eprintln!("error: --no-auth is only permitted on loopback addresses (127.0.0.1, localhost, ::1)");
-                return 1;
-            }
-            if explicit_single_token && tokens_file.is_some() {
-                eprintln!("error: --tokens-file cannot be combined with --token or --token-file");
-                return 1;
-            }
-            let (effective_token, effective_tokens, token_auto_generated) = if no_auth {
-                (None, Vec::new(), false)
-            } else if let Some(ref path) = tokens_file {
-                match load_tokens_file(path) {
-                    Ok(entries) => (None, entries, false),
-                    Err(err) => {
-                        eprintln!("error: {err}");
-                        return 1;
-                    }
-                }
-            } else if token.is_some() {
-                (token, Vec::new(), false)
-            } else if !is_loopback {
-                (Some(generate_random_token()), Vec::new(), true)
-            } else {
-                (None, Vec::new(), false)
-            };
-
-            let dist_dir = resolve_dist_dir(explicit_dist);
-            if let Err(err) = run_headless_server(HeadlessServerConfig {
-                host,
-                port,
-                token: effective_token,
-                tokens: effective_tokens,
-                token_auto_generated,
-                dist_dir,
-            })
-            .await
-            {
-                eprintln!("error: {err}");
-                return 1;
-            }
-            0
-        }
-        "workflows" => {
-            let json_mode = match parse_json_only_command("workflows", &args[1..]) {
-                Ok(v) => v,
-                Err(err) => {
-                    eprintln!("error: {err}");
-                    return 1;
-                }
-            };
-            let val = list_workflows_json();
-            if json_mode {
-                println!("{}", serde_json::to_string_pretty(&val).unwrap());
-            } else if let Some(arr) = val.as_array() {
-                if arr.is_empty() {
-                    println!("No saved harnesses in library.");
-                } else {
-                    for w in arr {
-                        println!(
-                            "  {}  ({})",
-                            w["name"].as_str().unwrap_or(""),
-                            w["path"].as_str().unwrap_or("")
-                        );
-                    }
-                }
-            }
-            0
-        }
-        "models" => {
-            let json_mode = match parse_json_only_command("models", &args[1..]) {
-                Ok(v) => v,
-                Err(err) => {
-                    eprintln!("error: {err}");
-                    return 1;
-                }
-            };
-            let val = list_models_json();
-            if json_mode {
-                println!("{}", serde_json::to_string_pretty(&val).unwrap());
-            } else {
-                println!("Local GGUF models:");
-                if let Some(arr) = val["local"].as_array() {
-                    if arr.is_empty() {
-                        println!("  (none)");
-                    } else {
-                        for m in arr {
-                            println!(
-                                "  {} ({:.1} GB) — {}",
-                                m["name"].as_str().unwrap_or(""),
-                                m["size_mb"].as_u64().unwrap_or(0) as f64 / 1024.0,
-                                m["path"].as_str().unwrap_or("")
-                            );
-                        }
-                    }
-                }
-                println!("\nCloud / Local API providers:");
-                if let Some(arr) = val["cloudProviders"].as_array() {
-                    for p in arr {
-                        let enabled = p["enabled"].as_bool().unwrap_or(false);
-                        let count = p["models"].as_array().map(|a| a.len()).unwrap_or(0);
-                        println!(
-                            "  [{}] {} ({} models)",
-                            if enabled { "ON " } else { "OFF" },
-                            p["name"].as_str().unwrap_or(""),
-                            count
-                        );
-                    }
-                }
-            }
-            0
-        }
-        "status" => {
-            let json_mode = match parse_json_only_command("status", &args[1..]) {
-                Ok(v) => v,
-                Err(err) => {
-                    eprintln!("error: {err}");
-                    return 1;
-                }
-            };
-            let val = status_json();
-            if json_mode {
-                println!("{}", serde_json::to_string_pretty(&val).unwrap());
-            } else {
-                println!("Loors v{}", val["version"].as_str().unwrap_or("0.1.0"));
-                println!(
-                    "  RAM       : {:.1} GB",
-                    val["hardware"]["total_ram_mb"].as_u64().unwrap_or(0) as f64 / 1024.0
-                );
-                if let Some(gpus) = val["hardware"]["gpus"].as_array() {
-                    for g in gpus {
-                        println!(
-                            "  GPU       : {} ({})",
-                            g["name"].as_str().unwrap_or(""),
-                            g["vendor"].as_str().unwrap_or("")
-                        );
-                    }
-                }
-                let installed = val["runtime"]["installed"]
-                    .as_array()
-                    .map(|a| a.len())
-                    .unwrap_or(0);
-                println!("  Runtimes  : {installed} llama.cpp binary(ies) installed");
-            }
-            0
-        }
+        "test" => cmd_test(&args).await,
+        "eval" => cmd_eval(&args).await,
+        "dry-run" => cmd_dry_run(&args).await,
+        "validate" => cmd_validate(&args).await,
+        "serve" => cmd_serve(&args).await,
+        "workflows" => cmd_workflows(&args).await,
+        "models" => cmd_models(&args).await,
+        "status" => cmd_status(&args).await,
         other => {
             eprintln!("error: unknown command '{other}'\n");
             print_help();
             1
         }
     }
+}
+
+async fn cmd_agent(args: &[String]) -> i32 {
+    if matches!(args.get(1).map(String::as_str), Some("--help" | "-h")) {
+        println!("{}", agent_command::HELP);
+        return 0;
+    }
+    match agent_command::run(&args[1..]).await {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("error: {err}");
+            1
+        }
+    }
+}
+
+async fn cmd_run(args: &[String]) -> i32 {
+    if matches!(args.get(1).map(String::as_str), Some("--help" | "-h")) {
+        print_help();
+        return 0;
+    }
+    if args.len() < 2 {
+        eprintln!("error: missing workflow path or library name.\nUsage: loors-cli run <workflow.loors.json|name> [options]");
+        return 1;
+    }
+    let mut workflow_ref: Option<String> = None;
+    let mut workspace = None;
+    let mut prompt = None;
+    let mut model = None;
+    let mut backend = RuntimeBackendKind::Auto;
+    let mut timeout_secs = None;
+    let mut max_llm_calls = None;
+    let mut on_human_gate = HumanGatePolicy::Fail;
+    let mut output_file: Option<PathBuf> = None;
+    let mut jsonl = false;
+    let mut quiet = false;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                print_help();
+                return 0;
+            }
+            "--workspace" | "-w" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: missing value for {}", args[i]);
+                    return 1;
+                };
+                workspace = Some(v.clone());
+                i += 2;
+            }
+            "--prompt" | "-p" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: missing value for {}", args[i]);
+                    return 1;
+                };
+                prompt = Some(v.clone());
+                i += 2;
+            }
+            "--model" | "-m" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: missing value for {}", args[i]);
+                    return 1;
+                };
+                model = Some(v.clone());
+                i += 2;
+            }
+            "--backend" | "-b" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: missing value for {}", args[i]);
+                    return 1;
+                };
+                match parse_backend(v) {
+                    Ok(b) => backend = b,
+                    Err(err) => {
+                        eprintln!("error: {err}");
+                        return 1;
+                    }
+                }
+                i += 2;
+            }
+            "--timeout" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: missing value for --timeout");
+                    return 1;
+                };
+                match parse_positive_u64("--timeout", v) {
+                    Ok(secs) => timeout_secs = Some(secs),
+                    Err(err) => {
+                        eprintln!("error: {err}");
+                        return 1;
+                    }
+                }
+                i += 2;
+            }
+            "--max-llm-calls" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: missing value for --max-llm-calls");
+                    return 1;
+                };
+                match parse_positive_u32("--max-llm-calls", v) {
+                    Ok(n) => max_llm_calls = Some(n),
+                    Err(err) => {
+                        eprintln!("error: {err}");
+                        return 1;
+                    }
+                }
+                i += 2;
+            }
+            "--on-human-gate" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: missing value for --on-human-gate");
+                    return 1;
+                };
+                match HumanGatePolicy::parse(v) {
+                    Ok(p) => on_human_gate = p,
+                    Err(err) => {
+                        eprintln!("error: {err}");
+                        return 1;
+                    }
+                }
+                i += 2;
+            }
+            "--output" | "-o" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: missing value for {}", args[i]);
+                    return 1;
+                };
+                if v.trim().is_empty() {
+                    eprintln!("error: --output path cannot be empty");
+                    return 1;
+                }
+                output_file = Some(PathBuf::from(v));
+                i += 2;
+            }
+            "--jsonl" | "--json" => {
+                jsonl = true;
+                i += 1;
+            }
+            "--quiet" | "-q" => {
+                quiet = true;
+                i += 1;
+            }
+            option if option.starts_with('-') => {
+                eprintln!("error: unknown option '{option}'");
+                return 1;
+            }
+            wf if workflow_ref.is_none() => {
+                workflow_ref = Some(wf.to_string());
+                i += 1;
+            }
+            extra => {
+                eprintln!("error: unexpected positional argument '{extra}'");
+                return 1;
+            }
+        }
+    }
+
+    let Some(workflow_ref) = workflow_ref else {
+        eprintln!("error: missing workflow path or library name");
+        return 1;
+    };
+
+    run_workflow_headless(HeadlessRunOptions {
+        workflow_ref,
+        workspace,
+        prompt,
+        model,
+        backend,
+        timeout_secs,
+        max_llm_calls,
+        on_human_gate,
+        output_file,
+        jsonl,
+        quiet,
+    })
+    .await
+}
+
+async fn cmd_test(args: &[String]) -> i32 {
+    let (mut suite, mut junit, mut only): (Option<String>, Option<String>, Option<String>) =
+        (None, None, None);
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                println!("Usage: loors-cli test <suite.json> [--junit <file.xml>] [--only <text>]\n\nRuns each case of the suite with every model call, command, request, database, e-mail and gate answered by a fixture (nothing real is touched), checks the expectations and exits 1 if any case fails.");
+                return 0;
+            }
+            "--junit" | "--only" if i + 1 < args.len() => {
+                if args[i] == "--junit" {
+                    junit = Some(args[i + 1].clone())
+                } else {
+                    only = Some(args[i + 1].clone())
+                }
+                i += 1;
+            }
+            option if option.starts_with('-') => {
+                eprintln!("error: unknown option '{option}'");
+                return 1;
+            }
+            path if suite.is_none() => suite = Some(path.to_string()),
+            extra => {
+                eprintln!("error: unexpected argument '{extra}'");
+                return 1;
+            }
+        }
+        i += 1;
+    }
+    let Some(suite) = suite else {
+        eprintln!("error: missing suite file.\nUsage: loors-cli test <suite.json> [--junit <file.xml>] [--only <text>]");
+        return 1;
+    };
+    run_test_suite(&suite, junit.as_deref(), only.as_deref()).await
+}
+
+async fn cmd_eval(args: &[String]) -> i32 {
+    let (mut spec, mut out, mut min): (Option<String>, Option<String>, Option<f64>) =
+        (None, None, None);
+    let usage = "Usage: loors-cli eval <eval.json> [--out <report.json>] [--min-pass-rate <0-1>]";
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                println!("{usage}
+
+Runs the workflow for real (models, commands and requests are NOT mocked), several times for each task and model, checks each run against the task's expectations and prints the pass rate, pass@k, cost and time. With --min-pass-rate it exits 1 when the overall pass rate is lower.");
+                return 0;
+            }
+            "--out" if i + 1 < args.len() => {
+                out = Some(args[i + 1].clone());
+                i += 1;
+            }
+            "--min-pass-rate" if i + 1 < args.len() => {
+                match args[i + 1].parse::<f64>() {
+                    Ok(v) if (0.0..=1.0).contains(&v) => min = Some(v),
+                    _ => {
+                        eprintln!("error: --min-pass-rate needs a number between 0 and 1");
+                        return 1;
+                    }
+                }
+                i += 1;
+            }
+            option if option.starts_with('-') => {
+                eprintln!("error: unknown option '{option}'");
+                return 1;
+            }
+            path if spec.is_none() => spec = Some(path.to_string()),
+            extra => {
+                eprintln!("error: unexpected argument '{extra}'");
+                return 1;
+            }
+        }
+        i += 1;
+    }
+    let Some(spec) = spec else {
+        eprintln!(
+            "error: missing eval file.
+{usage}"
+        );
+        return 1;
+    };
+    run_eval(&spec, out.as_deref(), min).await
+}
+
+async fn cmd_dry_run(args: &[String]) -> i32 {
+    let (mut workflow, mut prompt, mut workspace): (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = (None, None, None);
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                println!("Usage: loors-cli dry-run <workflow.loors.json|name> [-p <prompt>] [-w <dir>]\n\nWalks the workflow without executing anything and prints what each model, command, request, database, e-mail and gate node would have done.");
+                return 0;
+            }
+            "--prompt" | "-p" | "--workspace" | "-w" if i + 1 < args.len() => {
+                if matches!(args[i].as_str(), "--prompt" | "-p") {
+                    prompt = Some(args[i + 1].clone())
+                } else {
+                    workspace = Some(args[i + 1].clone())
+                }
+                i += 1;
+            }
+            option if option.starts_with('-') => {
+                eprintln!("error: unknown option '{option}'");
+                return 1;
+            }
+            wf if workflow.is_none() => workflow = Some(wf.to_string()),
+            extra => {
+                eprintln!("error: unexpected argument '{extra}'");
+                return 1;
+            }
+        }
+        i += 1;
+    }
+    let Some(workflow) = workflow else {
+        eprintln!("error: missing workflow path or library name.\nUsage: loors-cli dry-run <workflow.loors.json|name> [-p <prompt>] [-w <dir>]");
+        return 1;
+    };
+    run_dry_run(&workflow, prompt.as_deref(), workspace.as_deref()).await
+}
+
+async fn cmd_validate(args: &[String]) -> i32 {
+    let mut workflow_ref: Option<String> = None;
+    let mut require_trigger = false;
+    let mut json_mode = false;
+    for arg in &args[1..] {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!(
+                    "Usage: loors-cli validate <workflow.loors.json|name> [--service] [--json]"
+                );
+                return 0;
+            }
+            "--service" => require_trigger = true,
+            "--json" => json_mode = true,
+            option if option.starts_with('-') => {
+                eprintln!("error: unknown option '{option}'");
+                return 1;
+            }
+            wf if workflow_ref.is_none() => workflow_ref = Some(wf.to_string()),
+            extra => {
+                eprintln!("error: unexpected argument '{extra}'");
+                return 1;
+            }
+        }
+    }
+    let Some(workflow_ref) = workflow_ref else {
+        eprintln!("error: missing workflow path or library name.\nUsage: loors-cli validate <workflow.loors.json|name> [--service] [--json]");
+        return 1;
+    };
+    match validate_workflow_headless(&workflow_ref, require_trigger) {
+        Ok(report) => {
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&report).unwrap());
+            } else {
+                println!(
+                    "OK: '{}' ({} nodes, {} edges)",
+                    report["workflow"].as_str().unwrap_or(""),
+                    report["nodes"].as_u64().unwrap_or(0),
+                    report["edges"].as_u64().unwrap_or(0)
+                );
+                if !report["trigger"].is_null() {
+                    println!(
+                        "  Trigger : {} — {} (concurrency={})",
+                        report["trigger"]["type"].as_str().unwrap_or(""),
+                        report["trigger"]["detail"].as_str().unwrap_or(""),
+                        report["trigger"]["concurrency"].as_str().unwrap_or("")
+                    );
+                }
+                if let Some(warnings) = report["warnings"].as_array() {
+                    for w in warnings {
+                        if let Some(msg) = w.as_str() {
+                            eprintln!("  warning : {msg}");
+                        }
+                    }
+                }
+            }
+            0
+        }
+        Err(err) => {
+            if json_mode {
+                println!("{}", serde_json::json!({ "ok": false, "error": err }));
+            } else {
+                eprintln!("error: {err}");
+            }
+            1
+        }
+    }
+}
+
+async fn cmd_serve(args: &[String]) -> i32 {
+    let mut host = "127.0.0.1".to_string();
+    let mut port: u16 = 7700;
+    let mut token = std::env::var("LOORS_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let mut tokens_file = std::env::var("LOORS_TOKENS_FILE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let mut explicit_single_token = false;
+    let mut no_auth = false;
+    let mut explicit_dist: Option<PathBuf> = None;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                print_help();
+                return 0;
+            }
+            "--host" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: missing value for --host");
+                    return 1;
+                };
+                host = v.clone();
+                i += 2;
+            }
+            "--port" | "-p" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: missing value for {}", args[i]);
+                    return 1;
+                };
+                match parse_port("--port", v) {
+                    Ok(p) => port = p,
+                    Err(err) => {
+                        eprintln!("error: {err}");
+                        return 1;
+                    }
+                }
+                i += 2;
+            }
+            "--token" | "-t" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: missing value for {}", args[i]);
+                    return 1;
+                };
+                token = Some(v.trim().to_string());
+                explicit_single_token = true;
+                i += 2;
+            }
+            "--token-file" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: missing value for --token-file");
+                    return 1;
+                };
+                match fs::read_to_string(v) {
+                    Ok(raw) => {
+                        let trimmed = raw.trim().to_string();
+                        if trimmed.is_empty() {
+                            eprintln!("error: token file '{v}' is empty");
+                            return 1;
+                        }
+                        token = Some(trimmed);
+                        explicit_single_token = true;
+                    }
+                    Err(err) => {
+                        eprintln!("error: failed to read --token-file '{v}': {err}");
+                        return 1;
+                    }
+                }
+                i += 2;
+            }
+            "--tokens-file" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: missing value for --tokens-file");
+                    return 1;
+                };
+                tokens_file = Some(PathBuf::from(v));
+                i += 2;
+            }
+            "--dist" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("error: missing value for --dist");
+                    return 1;
+                };
+                explicit_dist = Some(PathBuf::from(v));
+                i += 2;
+            }
+            "--no-auth" => {
+                no_auth = true;
+                i += 1;
+            }
+            other => {
+                eprintln!("error: unknown option '{other}'");
+                return 1;
+            }
+        }
+    }
+
+    let is_loopback = is_loopback_host(&host);
+    if no_auth && !is_loopback {
+        eprintln!(
+            "error: --no-auth is only permitted on loopback addresses (127.0.0.1, localhost, ::1)"
+        );
+        return 1;
+    }
+    if explicit_single_token && tokens_file.is_some() {
+        eprintln!("error: --tokens-file cannot be combined with --token or --token-file");
+        return 1;
+    }
+    let (effective_token, effective_tokens, token_auto_generated) = if no_auth {
+        (None, Vec::new(), false)
+    } else if let Some(ref path) = tokens_file {
+        match load_tokens_file(path) {
+            Ok(entries) => (None, entries, false),
+            Err(err) => {
+                eprintln!("error: {err}");
+                return 1;
+            }
+        }
+    } else if token.is_some() {
+        (token, Vec::new(), false)
+    } else if !is_loopback {
+        (Some(generate_random_token()), Vec::new(), true)
+    } else {
+        (None, Vec::new(), false)
+    };
+
+    let dist_dir = resolve_dist_dir(explicit_dist);
+    if let Err(err) = run_headless_server(HeadlessServerConfig {
+        host,
+        port,
+        token: effective_token,
+        tokens: effective_tokens,
+        token_auto_generated,
+        dist_dir,
+    })
+    .await
+    {
+        eprintln!("error: {err}");
+        return 1;
+    }
+    0
+}
+
+async fn cmd_workflows(args: &[String]) -> i32 {
+    let json_mode = match parse_json_only_command("workflows", &args[1..]) {
+        Ok(v) => v,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return 1;
+        }
+    };
+    let val = list_workflows_json();
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&val).unwrap());
+    } else if let Some(arr) = val.as_array() {
+        if arr.is_empty() {
+            println!("No saved harnesses in library.");
+        } else {
+            for w in arr {
+                println!(
+                    "  {}  ({})",
+                    w["name"].as_str().unwrap_or(""),
+                    w["path"].as_str().unwrap_or("")
+                );
+            }
+        }
+    }
+    0
+}
+
+async fn cmd_models(args: &[String]) -> i32 {
+    let json_mode = match parse_json_only_command("models", &args[1..]) {
+        Ok(v) => v,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return 1;
+        }
+    };
+    let val = list_models_json();
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&val).unwrap());
+    } else {
+        println!("Local GGUF models:");
+        if let Some(arr) = val["local"].as_array() {
+            if arr.is_empty() {
+                println!("  (none)");
+            } else {
+                for m in arr {
+                    println!(
+                        "  {} ({:.1} GB) — {}",
+                        m["name"].as_str().unwrap_or(""),
+                        m["size_mb"].as_u64().unwrap_or(0) as f64 / 1024.0,
+                        m["path"].as_str().unwrap_or("")
+                    );
+                }
+            }
+        }
+        println!("\nCloud / Local API providers:");
+        if let Some(arr) = val["cloudProviders"].as_array() {
+            for p in arr {
+                let enabled = p["enabled"].as_bool().unwrap_or(false);
+                let count = p["models"].as_array().map(|a| a.len()).unwrap_or(0);
+                println!(
+                    "  [{}] {} ({} models)",
+                    if enabled { "ON " } else { "OFF" },
+                    p["name"].as_str().unwrap_or(""),
+                    count
+                );
+            }
+        }
+    }
+    0
+}
+
+async fn cmd_status(args: &[String]) -> i32 {
+    let json_mode = match parse_json_only_command("status", &args[1..]) {
+        Ok(v) => v,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return 1;
+        }
+    };
+    let val = status_json();
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&val).unwrap());
+    } else {
+        println!("Loors v{}", val["version"].as_str().unwrap_or("0.1.0"));
+        println!(
+            "  RAM       : {:.1} GB",
+            val["hardware"]["total_ram_mb"].as_u64().unwrap_or(0) as f64 / 1024.0
+        );
+        if let Some(gpus) = val["hardware"]["gpus"].as_array() {
+            for g in gpus {
+                println!(
+                    "  GPU       : {} ({})",
+                    g["name"].as_str().unwrap_or(""),
+                    g["vendor"].as_str().unwrap_or("")
+                );
+            }
+        }
+        let installed = val["runtime"]["installed"]
+            .as_array()
+            .map(|a| a.len())
+            .unwrap_or(0);
+        println!("  Runtimes  : {installed} llama.cpp binary(ies) installed");
+    }
+    0
 }
 
 #[cfg(test)]
