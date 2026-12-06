@@ -31,6 +31,28 @@ cargo clippy --locked --all-targets --manifest-path src-tauri/Cargo.toml -- -D w
 cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml --bin loors-cli -- -D warnings
 ```
 
+## Understanding the code
+Read [docs/architecture.md](docs/architecture.md) first: it maps the backend modules, the agent turn, the harness run and the frontend.
+
+## Extending Loors
+
+**A new node kind**
+1. Declare its ports and resume policy in `src/types/workflow-contract.json`; the UI, CLI validation, executor and resume policy all read it.
+2. Add its display blueprint in `src/types/graph/blueprints.ts` and an Inspector section in `src/components/inspector/sections/`.
+3. Add its arm to `run_node_live` in `src-tauri/src/engine/executor.rs`, with the logic in its own file (see `engine/executor/nodes/` or the `*_node.rs` files). Return `NodeStepOutcome::Continue(port)` or `Finish(outcome, summary)`.
+4. Add the UI strings to `src/i18n.ts` (English and Spanish) and document the node in `docs/manual/05-node-reference.md`; the AI Architect reads that chapter.
+5. Cover it with an engine test that runs a small graph (see `engine/executor/ingest_node.rs` for an example).
+
+**A new agent tool**
+1. Define it in the tool catalog (`agent_chat/tool_catalog.rs`) and give it a handler under `src-tauri/src/tools/` (and `tools/dispatch.rs` if it needs routing).
+2. Decide whether it needs a permission prompt or a safety review (`agent_chat/tool_call.rs`, `tool_safety.rs`). Tools that touch the network or the shell go through the existing guards; do not bypass them.
+
+**A new command for the UI**
+Register it for the desktop in `src-tauri/src/desktop.rs` and for the server in `src-tauri/src/headless/rpc_commands.rs`; the UI calls it through `invoke` in `src/lib/bridge.ts`, which reaches both.
+
+## Code style for larger changes
+Keep functions short. When one grows past a screen, split it into a struct that carries the context with one method per phase, plus small helpers; turn early returns into `Result` with `?`. Do not refactor `windows_appcontainer.rs` or `broker_workspace/source.rs` for style.
+
 ## Pull Request Guidelines
 1. Keep PRs focused on a single feature, fix, or refactor.
 2. Add unit tests for new Rust engine, inference, or tool logic.

@@ -46,7 +46,7 @@ With a local model, inference happens on your machine. Cloud inference and tools
 
 ## Documentation
 
-The **[Loors Manual](docs/manual/README.md)** explains how every part works and how to configure it: architecture, Agent Mode, Harness Studio, the node reference, models, integrations, human gates, the operator Inbox, documents and data, testing and operations, security, the full configuration reference, troubleshooting and a feature map. The AI Architect has the same manual built in, so you can ask it how something works.
+The **[Loors Manual](docs/manual/README.md)** explains how every part works and how to configure it: architecture, Agent Mode, Harness Studio, the node reference, models, integrations, human gates, the operator Inbox, documents and data, testing and operations, security, the full configuration reference, troubleshooting and a feature map. The AI Architect has the same manual built in, so you can ask it how something works. Contributors can start with the [architecture map](docs/architecture.md).
 
 ## Get started
 
