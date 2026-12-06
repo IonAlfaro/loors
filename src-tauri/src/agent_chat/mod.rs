@@ -5,10 +5,14 @@ mod harness_plan_tests;
 mod local_model_benchmark;
 #[cfg(any(test, windows, target_os = "macos", target_os = "linux"))]
 mod storage_crypto;
+mod tool_call;
+use self::tool_call::*;
 mod tool_catalog;
 mod tool_handlers;
+mod turn_loop;
 mod turn_setup;
 use self::tool_handlers::*;
+use self::turn_loop::*;
 use self::turn_setup::*;
 
 mod checkpoints;
@@ -494,24 +498,24 @@ where
         base_system_prompt.push_str("\nIn Agent mode, when the user requests an action, execute the necessary advertised tools in this turn. Do not stop after announcing an intention to act. A final response should report actual results, ask a necessary question, or state the concrete blocker. Never bypass approvals or tool availability.");
     }
 
-    let mut observed_results: HashMap<u64, usize> = HashMap::new();
-    let mut failed_commands = HashSet::new();
-    let mut stagnant = false;
-    let mut replans = 0usize;
-    let mut last_call_sig = String::new();
-    let mut repeat_count: u32 = 0;
+    let observed_results: HashMap<u64, usize> = HashMap::new();
+    let failed_commands = HashSet::new();
+    let stagnant = false;
+    let replans = 0usize;
+    let last_call_sig = String::new();
+    let repeat_count: u32 = 0;
     // A response that ran out of tokens without output (reasoning loop) is retried with less reasoning and a firmer repeat penalty.
-    let mut degenerate_retries: u32 = 0;
+    let degenerate_retries: u32 = 0;
     // A turn is only completed after an explicit non-truncated final response.
-    let mut execution = ExecutionState::new(max_steps);
-    let mut plan_reminders = 0usize;
-    let mut plan_errors = PlanUpdateFailures::default();
-    let mut plan_blocker = None;
-    let mut retried_tool_summary = false;
-    let mut rejected_tool_recoveries = 0usize;
-    let mut premature_finish_recoveries = 0usize;
-    let mut prompted_additional_check = false;
-    let mut command_verification = if resume_requested {
+    let execution = ExecutionState::new(max_steps);
+    let plan_reminders = 0usize;
+    let plan_errors = PlanUpdateFailures::default();
+    let plan_blocker = None;
+    let retried_tool_summary = false;
+    let rejected_tool_recoveries = 0usize;
+    let premature_finish_recoveries = 0usize;
+    let prompted_additional_check = false;
+    let command_verification = if resume_requested {
         session
             .execution_checkpoint
             .as_ref()
@@ -531,20 +535,19 @@ where
     if !command_verification.pending_before_edit.is_empty() {
         initial_tools.push("run_cmd");
     }
-    let mut tool_catalog =
-        tool_catalog::ToolCatalog::new(tool_defs, adaptive_tools, &initial_tools);
-    let mut rejected_commands = RejectedCommands::default();
-    let mut final_summary =
+    let tool_catalog = tool_catalog::ToolCatalog::new(tool_defs, adaptive_tools, &initial_tools);
+    let rejected_commands = RejectedCommands::default();
+    let final_summary =
         format!("Iteration budget exhausted ({max_steps}); work may be incomplete.");
-    let mut used_chars = 0;
+    let used_chars = 0;
     // Only mutated by the Windows isolated-execution path.
     #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut isolated_review_pending = false;
+    let isolated_review_pending = false;
     // Do not allow the same turn to fall back to host tools after the
     // isolated execution boundary has been selected.
     // Only mutated by the Windows isolated-execution path.
     #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut isolated_command_selected = false;
+    let isolated_command_selected = false;
 
     // Freeze the system prompt once before the loop so local KV-cache and
     // provider prompt-cache prefixes remain invariant across steps.
@@ -552,19 +555,71 @@ where
         system.content = Some(base_system_prompt);
     }
 
-    for _step in 1..=max_steps {
-        if cancel.load(Ordering::SeqCst) {
-            execution.finish(TurnOutcome::Cancelled);
-            final_summary = "Stopped by the user.".to_string();
+    let mut lp = TurnLoop {
+        _spanish,
+        adaptive_tools,
+        bounded_context,
+        cancel,
+        command_verification,
+        context_size,
+        degenerate_retries,
+        desktop_broker,
+        dir,
+        effective_compact_budget,
+        emit,
+        execution,
+        failed_commands,
+        final_summary,
+        has_mmproj,
+        has_workspace,
+        is_cloud,
+        isolated_command_selected,
+        isolated_review_pending,
+        last_call_sig,
+        llama,
+        llm_messages,
+        max_steps,
+        mcp_sessions,
+        mcp_tool_routes,
+        observed_results,
+        original_request_id,
+        owner_state,
+        plan_blocker,
+        plan_errors,
+        plan_reminders,
+        port,
+        premature_finish_recoveries,
+        profile,
+        prompted_additional_check,
+        rag_index,
+        rejected_commands,
+        rejected_tool_recoveries,
+        repeat_count,
+        replans,
+        retried_tool_summary,
+        stagnant,
+        state,
+        strict_isolation,
+        tool_catalog,
+        trimmed_prompt,
+        used_chars,
+        work_mode,
+    };
+    for _step in 1..=lp.max_steps {
+        if lp.cancel.load(Ordering::SeqCst) {
+            lp.execution.finish(TurnOutcome::Cancelled);
+            lp.final_summary = "Stopped by the user.".to_string();
             break;
         }
-        if stagnant {
-            if work_mode == AgentWorkMode::Agent && replans < state.budget.recovery_attempts {
-                replans += 1;
-                emit(AgentChatEvent::HarnessProgress {
+        if lp.stagnant {
+            if lp.work_mode == AgentWorkMode::Agent
+                && lp.replans < lp.state.budget.recovery_attempts
+            {
+                lp.replans += 1;
+                (lp.emit)(AgentChatEvent::HarnessProgress {
                     session_id: session.id.clone(),
                     phase: "recovering".into(),
-                    task_title: state.execution_plan.lock().ok().and_then(|slot| {
+                    task_title: lp.state.execution_plan.lock().ok().and_then(|slot| {
                         slot.as_ref().and_then(|plan| {
                             plan.tasks
                                 .iter()
@@ -572,43 +627,43 @@ where
                                 .map(|task| task.title.clone())
                         })
                     }),
-                    inferences: state.inference_count.load(Ordering::SeqCst),
-                    inference_limit: state.budget.total_inferences,
+                    inferences: lp.state.inference_count.load(Ordering::SeqCst),
+                    inference_limit: lp.state.budget.total_inferences,
                 });
-                stagnant = false;
-                observed_results.clear();
-                last_call_sig.clear();
-                repeat_count = 0;
-                llm_messages.push(ChatMessage {
+                lp.stagnant = false;
+                lp.observed_results.clear();
+                lp.last_call_sig.clear();
+                lp.repeat_count = 0;
+                lp.llm_messages.push(ChatMessage {
                     role: "user".into(),
                     content: Some(format!(
-                        "Harness detected repeated identical tool results. Recovery attempt {replans}/{}. Diagnose the blocker, inspect relevant evidence, and choose a materially different strategy. Preserve the approved objective and completed tasks. Update the plan only if needed. Do not repeat the same failed operation without new evidence. If blocked, report failure.", state.budget.recovery_attempts
+                        "Harness detected repeated identical tool results. Recovery attempt {replans}/{}. Diagnose the blocker, inspect relevant evidence, and choose a materially different strategy. Preserve the approved objective and completed tasks. Update the plan only if needed. Do not repeat the same failed operation without new evidence. If blocked, report failure.", lp.state.budget.recovery_attempts
                     )),
                     tool_calls: None,
                     tool_call_id: None,
                     image_paths: Vec::new(),
                 });
             } else {
-                execution.finish(TurnOutcome::Incomplete);
-                final_summary = "Repeated identical tool results after recovery budget exhausted. Execution paused; inspect the blocker before resuming.".into();
+                lp.execution.finish(TurnOutcome::Incomplete);
+                lp.final_summary = "Repeated identical tool results after recovery budget exhausted. Execution paused; inspect the blocker before resuming.".into();
                 break;
             }
         }
-        if !execution.begin_iteration() {
+        if !lp.execution.begin_iteration() {
             break;
         }
-        if !state.reserve_inference() {
-            execution.finish(TurnOutcome::Incomplete);
-            final_summary = format!(
+        if !lp.state.reserve_inference() {
+            lp.execution.finish(TurnOutcome::Incomplete);
+            lp.final_summary = format!(
                 "Total model call budget exhausted ({}); work may be incomplete.",
-                state.budget.total_inferences,
+                lp.state.budget.total_inferences,
             );
             break;
         }
-        emit(AgentChatEvent::HarnessProgress {
+        (lp.emit)(AgentChatEvent::HarnessProgress {
             session_id: session.id.clone(),
             phase: "reasoning".into(),
-            task_title: state.execution_plan.lock().ok().and_then(|slot| {
+            task_title: lp.state.execution_plan.lock().ok().and_then(|slot| {
                 slot.as_ref().and_then(|plan| {
                     plan.tasks
                         .iter()
@@ -616,8 +671,8 @@ where
                         .map(|task| task.title.clone())
                 })
             }),
-            inferences: state.inference_count.load(Ordering::SeqCst),
-            inference_limit: state.budget.total_inferences,
+            inferences: lp.state.inference_count.load(Ordering::SeqCst),
+            inference_limit: lp.state.budget.total_inferences,
         });
         // Preserve each model iteration as its own chronological assistant message.
         let assistant_msg_id = if _step == 1 {
@@ -644,33 +699,34 @@ where
         };
 
         let ephemeral_state = build_ephemeral_turn_state(
-            &command_verification,
-            has_workspace,
-            work_mode,
-            adaptive_tools,
-            state,
+            &lp.command_verification,
+            lp.has_workspace,
+            lp.work_mode,
+            lp.adaptive_tools,
+            lp.state,
         )?;
-        let request_tools = tool_catalog.request_tools();
+        let request_tools = lp.tool_catalog.request_tools();
         let tool_bytes = chat_tool_bytes(&request_tools);
         let mut request_messages = context::project_for_request(
-            &llm_messages,
+            &lp.llm_messages,
             &session.messages,
             tool_bytes,
-            effective_compact_budget,
-            bounded_context,
+            lp.effective_compact_budget,
+            lp.bounded_context,
             &ephemeral_state,
         );
         let mut measured_tokens = None;
-        if let Some(p) = port {
+        if let Some(p) = lp.port {
             // The runtime lease acquired above keeps the tokenizer and
             // generation on the same loaded model.
-            measured_tokens = llama
+            measured_tokens = lp
+                .llama
                 .count_chat_prompt(
                     p,
                     &request_messages,
                     &request_tools,
                     session.reasoning_effort.as_deref(),
-                    Some(&cancel),
+                    Some(&lp.cancel),
                 )
                 .await
                 .ok()
@@ -679,25 +735,26 @@ where
                 if let Some(threshold) = context::measured_compaction_threshold(
                     chat_prompt_tokens(&request_messages, tool_bytes),
                     measured,
-                    effective_compact_budget,
+                    lp.effective_compact_budget,
                 ) {
                     let candidate = context::project_for_request(
-                        &llm_messages,
+                        &lp.llm_messages,
                         &session.messages,
                         tool_bytes,
                         threshold,
-                        bounded_context,
+                        lp.bounded_context,
                         &ephemeral_state,
                     );
                     // Accept a stricter projection only if the model's own
                     // tokenizer confirms it is shorter. Never edit the transcript.
-                    if let Ok(Some(tokens)) = llama
+                    if let Ok(Some(tokens)) = lp
+                        .llama
                         .count_chat_prompt(
                             p,
                             &candidate,
                             &request_tools,
                             session.reasoning_effort.as_deref(),
-                            Some(&cancel),
+                            Some(&lp.cancel),
                         )
                         .await
                     {
@@ -709,41 +766,41 @@ where
                 }
             }
         }
-        if cancel.load(Ordering::SeqCst) {
-            execution.finish(TurnOutcome::Cancelled);
-            final_summary = "Stopped by the user.".to_string();
+        if lp.cancel.load(Ordering::SeqCst) {
+            lp.execution.finish(TurnOutcome::Cancelled);
+            lp.final_summary = "Stopped by the user.".to_string();
             break;
         }
         let prompt_tokens = measured_tokens
             .map(|n| n as usize)
             .unwrap_or_else(|| chat_prompt_tokens(&request_messages, tool_bytes));
-        used_chars = request_messages
+        lp.used_chars = request_messages
             .iter()
             .filter_map(|message| message.content.as_ref())
             .map(String::len)
             .sum();
-        emit(AgentChatEvent::ContextUsage {
+        (lp.emit)(AgentChatEvent::ContextUsage {
             session_id: session.id.clone(),
             model_path: session.model_path.clone(),
             used_tokens: prompt_tokens,
-            max_tokens: context_size,
-            compact_at_tokens: effective_compact_budget,
+            max_tokens: lp.context_size,
+            compact_at_tokens: lp.effective_compact_budget,
         });
-        if context_size > 0
-            && (is_cloud || measured_tokens.is_some())
-            && prompt_tokens >= context_size as usize
+        if lp.context_size > 0
+            && (lp.is_cloud || measured_tokens.is_some())
+            && prompt_tokens >= lp.context_size as usize
         {
-            execution.finish(TurnOutcome::Error);
+            lp.execution.finish(TurnOutcome::Error);
             let source = if measured_tokens.is_some() {
                 "measured by the tokenizer"
             } else {
                 "estimado"
             };
-            final_summary = format!(
+            lp.final_summary = format!(
                 "The {source} context ({prompt_tokens} tokens) leaves no room for the reply ({context_size} tokens). Reduce the content of the turn or adjust the agent's budget to the server's active context."
             );
             if let Some(last) = session.messages.last_mut() {
-                last.content = final_summary.clone();
+                last.content = lp.final_summary.clone();
             }
             break;
         }
@@ -754,43 +811,43 @@ where
         let chat_req = ChatRequest {
             messages: request_messages,
             tools: request_tools.clone(),
-            temperature: profile.temperature,
-            top_p: Some(profile.top_p),
-            max_tokens: if context_size > 0 && prompt_tokens < context_size as usize {
-                let available = context_size - prompt_tokens as u32;
-                Some(if profile.max_tokens == 0 {
+            temperature: lp.profile.temperature,
+            top_p: Some(lp.profile.top_p),
+            max_tokens: if lp.context_size > 0 && prompt_tokens < lp.context_size as usize {
+                let available = lp.context_size - prompt_tokens as u32;
+                Some(if lp.profile.max_tokens == 0 {
                     available
                 } else {
-                    profile.max_tokens.min(available)
+                    lp.profile.max_tokens.min(available)
                 })
-            } else if profile.max_tokens > 0 {
-                Some(profile.max_tokens)
+            } else if lp.profile.max_tokens > 0 {
+                Some(lp.profile.max_tokens)
             } else {
                 None
             },
-            min_p: Some(profile.min_p),
-            repeat_penalty: Some(if degenerate_retries > 0 {
-                profile.repeat_penalty.max(1.1) + 0.05 * degenerate_retries as f32
+            min_p: Some(lp.profile.min_p),
+            repeat_penalty: Some(if lp.degenerate_retries > 0 {
+                lp.profile.repeat_penalty.max(1.1) + 0.05 * lp.degenerate_retries as f32
             } else {
-                profile.repeat_penalty
+                lp.profile.repeat_penalty
             }),
-            seed: Some(if profile.seed >= 0 {
-                profile.seed.wrapping_add(degenerate_retries as i64)
+            seed: Some(if lp.profile.seed >= 0 {
+                lp.profile.seed.wrapping_add(lp.degenerate_retries as i64)
             } else {
-                profile.seed
+                lp.profile.seed
             }),
             reasoning_effort: step_down_reasoning(
                 session.reasoning_effort.as_deref(),
-                degenerate_retries,
+                lp.degenerate_retries,
             ),
         };
 
         let inference_start = Instant::now();
         let mut first_token_ms = None;
         let mut step_started_content = true;
-        let chat_res = if let Some(p) = port {
-            llama
-                .chat_stream(p, chat_req, Some(&cancel), |is_thinking, tok| {
+        let chat_res = if let Some(p) = lp.port {
+            lp.llama
+                .chat_stream(p, chat_req, Some(&lp.cancel), |is_thinking, tok| {
                     if !tok.is_empty() && first_token_ms.is_none() {
                         first_token_ms = Some(inference_start.elapsed().as_millis() as u64);
                     }
@@ -805,7 +862,7 @@ where
                                 && step_started_content
                             {
                                 last.content.push_str("\n\n");
-                                emit(AgentChatEvent::Token {
+                                (lp.emit)(AgentChatEvent::Token {
                                     session_id: sid_clone.clone(),
                                     message_id: mid_clone.clone(),
                                     is_thinking: false,
@@ -816,7 +873,7 @@ where
                             last.content.push_str(tok);
                         }
                     }
-                    emit(AgentChatEvent::Token {
+                    (lp.emit)(AgentChatEvent::Token {
                         session_id: sid_clone.clone(),
                         message_id: mid_clone.clone(),
                         is_thinking,
@@ -828,7 +885,7 @@ where
             crate::inference::cloud::chat_stream_cloud(
                 &session.model_path,
                 chat_req,
-                Some(&cancel),
+                Some(&lp.cancel),
                 |is_thinking, tok| {
                     if !tok.is_empty() && first_token_ms.is_none() {
                         first_token_ms = Some(inference_start.elapsed().as_millis() as u64);
@@ -844,7 +901,7 @@ where
                                 && step_started_content
                             {
                                 last.content.push_str("\n\n");
-                                emit(AgentChatEvent::Token {
+                                (lp.emit)(AgentChatEvent::Token {
                                     session_id: sid_clone.clone(),
                                     message_id: mid_clone.clone(),
                                     is_thinking: false,
@@ -855,7 +912,7 @@ where
                             last.content.push_str(tok);
                         }
                     }
-                    emit(AgentChatEvent::Token {
+                    (lp.emit)(AgentChatEvent::Token {
                         session_id: sid_clone.clone(),
                         message_id: mid_clone.clone(),
                         is_thinking,
@@ -872,11 +929,11 @@ where
         }
         let resp = match chat_res {
             result
-                if cancel.load(Ordering::SeqCst)
+                if lp.cancel.load(Ordering::SeqCst)
                     || result.as_ref().is_err_and(|err| err == "__CANCELLED__") =>
             {
-                execution.finish(TurnOutcome::Cancelled);
-                final_summary = "Stopped by the user.".to_string();
+                lp.execution.finish(TurnOutcome::Cancelled);
+                lp.final_summary = "Stopped by the user.".to_string();
                 break;
             }
             Ok(r) => r,
@@ -886,23 +943,24 @@ where
                     // size and is progress, so it does not consume the budget
                     // reserved for genuinely unknown tool names.
                     let loaded = rejected.is_some_and(|name| {
-                        tool_catalog.reveal_rejected_tool(&request_tools, name)
+                        lp.tool_catalog.reveal_rejected_tool(&request_tools, name)
                     });
-                    if _step < max_steps
+                    if _step < lp.max_steps
                         && (loaded
-                            || rejected_tool_recoveries < state.budget.recovery_attempts.max(2))
-                        && state.inference_count.load(Ordering::SeqCst)
-                            < state.budget.total_inferences
+                            || lp.rejected_tool_recoveries
+                                < lp.state.budget.recovery_attempts.max(2))
+                        && lp.state.inference_count.load(Ordering::SeqCst)
+                            < lp.state.budget.total_inferences
                     {
                         if !loaded {
-                            rejected_tool_recoveries += 1;
+                            lp.rejected_tool_recoveries += 1;
                         }
                         let correction = if loaded {
                             "A tool call was rejected because its definition had not been loaded. The tool is now available in the next request. Reissue it using the provided schema if still needed. No tool from the rejected response was executed."
                         } else {
                             "A tool call was rejected because it was not offered. No tool from that response was executed. Use only the currently advertised functions, call enable_tools if advertised to load an available function, or explain the blocker. Do not invent tool names."
                         };
-                        llm_messages.push(ChatMessage {
+                        lp.llm_messages.push(ChatMessage {
                             role: "user".into(),
                             content: Some(correction.into()),
                             tool_calls: None,
@@ -912,8 +970,8 @@ where
                         continue;
                     }
                 }
-                execution.finish(TurnOutcome::Error);
-                final_summary = err.clone();
+                lp.execution.finish(TurnOutcome::Error);
+                lp.final_summary = err.clone();
                 if let Some(last) = session.messages.last_mut() {
                     if !last.content.is_empty() {
                         last.content.push_str("\n\n");
@@ -929,7 +987,7 @@ where
             last.prefill_ms = resp.prefill_ms;
             last.generation_ms = resp.generation_ms;
             last.prompt_tokens = resp.prompt_tokens;
-            last.context_capacity = (context_size > 0).then_some(context_size);
+            last.context_capacity = (lp.context_size > 0).then_some(lp.context_size);
         }
         let output_truncated = resp.finish_reason.as_deref() == Some("length");
         let mut tool_calls = if output_truncated {
@@ -938,7 +996,7 @@ where
             resp.tool_calls.clone()
         };
         if !output_truncated && !resp.content.trim().is_empty() || !tool_calls.is_empty() {
-            degenerate_retries = 0;
+            lp.degenerate_retries = 0;
         }
         if !output_truncated && tool_calls.is_empty() && resp.content.contains("<tool_call>") {
             tool_calls = parse_inline_tool_calls(&resp.content);
@@ -946,9 +1004,9 @@ where
 
         if tool_calls.is_empty() {
             if resp.content.contains(LEGACY_TOOL_SUMMARY) {
-                if _step < max_steps && !retried_tool_summary {
-                    retried_tool_summary = true;
-                    llm_messages.push(ChatMessage {
+                if _step < lp.max_steps && !lp.retried_tool_summary {
+                    lp.retried_tool_summary = true;
+                    lp.llm_messages.push(ChatMessage {
                         role: "user".into(),
                         content: Some("Answer the original question directly with the results available. If they do not provide enough data, explain what is missing.".into()),
                         tool_calls: None,
@@ -957,17 +1015,17 @@ where
                     });
                     continue;
                 }
-                execution.finish(TurnOutcome::Incomplete);
-                final_summary =
+                lp.execution.finish(TurnOutcome::Incomplete);
+                lp.final_summary =
                     "The model returned an internal summary instead of answering.".into();
                 break;
             }
             let truncated = output_truncated || resp.content.trim().is_empty();
-            if truncated && _step < max_steps && repeat_count < 3 {
-                repeat_count += 1;
-                degenerate_retries += 1;
+            if truncated && _step < lp.max_steps && lp.repeat_count < 3 {
+                lp.repeat_count += 1;
+                lp.degenerate_retries += 1;
                 if !resp.content.trim().is_empty() {
-                    llm_messages.push(ChatMessage {
+                    lp.llm_messages.push(ChatMessage {
                         role: "assistant".to_string(),
                         content: Some(resp.content.clone()),
                         tool_calls: None,
@@ -975,7 +1033,7 @@ where
                         image_paths: Vec::new(),
                     });
                 }
-                llm_messages.push(ChatMessage {
+                lp.llm_messages.push(ChatMessage {
                     role: "user".to_string(),
                     content: Some(
                         "Your previous turn was cut off by the length limit while reasoning. Continue by running the pending tool or give your final answer."
@@ -999,25 +1057,25 @@ where
                             .join("; ")
                     })
             });
-            if let Some(remaining) = unfinished.filter(|_| work_mode == AgentWorkMode::Agent) {
-                if _step < max_steps && plan_reminders < 3 {
-                    plan_reminders += 1;
-                    llm_messages.push(ChatMessage {
+            if let Some(remaining) = unfinished.filter(|_| lp.work_mode == AgentWorkMode::Agent) {
+                if _step < lp.max_steps && lp.plan_reminders < 3 {
+                    lp.plan_reminders += 1;
+                    lp.llm_messages.push(ChatMessage {
                         role: "assistant".into(),
                         content: Some(resp.content.clone()),
                         tool_calls: None,
                         tool_call_id: None,
                         image_paths: Vec::new(),
                     });
-                    llm_messages.push(ChatMessage {
+                    lp.llm_messages.push(ChatMessage {
                         role: "user".into(),
                         content: Some(format!("Execution plan is unfinished: {remaining}. Continue the next ready task, verify results, and update set_execution_plan. If blocked, explain the blocker without claiming completion.")),
                         tool_calls: None, tool_call_id: None, image_paths: Vec::new(),
                     });
                     continue;
                 }
-                execution.finish(TurnOutcome::Incomplete);
-                final_summary = format!("Unfinished plan: {remaining}");
+                lp.execution.finish(TurnOutcome::Incomplete);
+                lp.final_summary = format!("Unfinished plan: {remaining}");
                 break;
             }
             // Protocol-level missing calls can be detected without a reviewer.
@@ -1025,51 +1083,54 @@ where
                 resp.finish_reason.as_deref(),
                 Some("tool_calls" | "function_call")
             );
-            if let Some(summary) = command_verification.incomplete_summary() {
-                execution.finish(TurnOutcome::Incomplete);
-                final_summary = summary.into();
+            if let Some(summary) = lp.command_verification.incomplete_summary() {
+                lp.execution.finish(TurnOutcome::Incomplete);
+                lp.final_summary = summary.into();
             } else if truncated {
-                execution.finish(TurnOutcome::Incomplete);
-                final_summary = "The model did not produce a complete final response.".to_string();
-            } else if work_mode == AgentWorkMode::Agent
-                && command_verification.needs_additional_check()
+                lp.execution.finish(TurnOutcome::Incomplete);
+                lp.final_summary =
+                    "The model did not produce a complete final response.".to_string();
+            } else if lp.work_mode == AgentWorkMode::Agent
+                && lp.command_verification.needs_additional_check()
             {
-                if !prompted_additional_check
-                    && _step < max_steps
-                    && state.inference_count.load(Ordering::SeqCst) < state.budget.total_inferences
+                if !lp.prompted_additional_check
+                    && _step < lp.max_steps
+                    && lp.state.inference_count.load(Ordering::SeqCst)
+                        < lp.state.budget.total_inferences
                 {
-                    prompted_additional_check = true;
-                    llm_messages.push(ChatMessage {
+                    lp.prompted_additional_check = true;
+                    lp.llm_messages.push(ChatMessage {
                         role: "user".into(),
                         content: Some("The failing check passed after your edit. Before closing, run a distinct check that exercises a related behavior the fix should preserve. Use an existing test or a focused runtime check. Repeating the same command with a wrapper, inspecting a diff, or reporting expected behavior does not establish additional coverage. If you cannot run a suitable check, explain what remains unverified.".into()),
                         tool_calls: None, tool_call_id: None, image_paths: Vec::new(),
                     });
                     continue;
                 }
-                execution.finish(TurnOutcome::Incomplete);
-                final_summary = "Partial verification: the original failure was checked after the fix, but there is no separate passing check for related behavior.".into();
-            } else if work_mode == AgentWorkMode::Agent {
+                lp.execution.finish(TurnOutcome::Incomplete);
+                lp.final_summary = "Partial verification: the original failure was checked after the fix, but there is no separate passing check for related behavior.".into();
+            } else if lp.work_mode == AgentWorkMode::Agent {
                 // All deterministic plan and verification gates have passed.
                 // Evaluate the candidate semantically in a separate, tool-free
                 // inference on the same provider and under the same budget.
                 let verdict = if missing_tool_call {
                     Some(CompletionVerdict::Continue)
-                } else if state.reserve_inference() {
-                    execution.verify_completion();
-                    emit(AgentChatEvent::HarnessProgress {
+                } else if lp.state.reserve_inference() {
+                    lp.execution.verify_completion();
+                    (lp.emit)(AgentChatEvent::HarnessProgress {
                         session_id: session.id.clone(),
                         phase: "verifying".into(),
                         task_title: None,
-                        inferences: state.inference_count.load(Ordering::SeqCst),
-                        inference_limit: state.budget.total_inferences,
+                        inferences: lp.state.inference_count.load(Ordering::SeqCst),
+                        inference_limit: lp.state.budget.total_inferences,
                     });
-                    let plan = state
+                    let plan = lp
+                        .state
                         .execution_plan
                         .lock()
                         .ok()
                         .and_then(|slot| slot.clone());
-                    let char_budget = if bounded_context && context_size > 0 {
-                        (context_size as usize)
+                    let char_budget = if lp.bounded_context && lp.context_size > 0 {
+                        (lp.context_size as usize)
                             .saturating_sub(1024)
                             .saturating_mul(2)
                             .clamp(1200, 12000)
@@ -1081,41 +1142,49 @@ where
                         &resp.content,
                         plan.as_ref(),
                         char_budget,
-                        original_request_id.as_deref(),
+                        lp.original_request_id.as_deref(),
                     );
-                    review_turn_completion(llama, port, &session.model_path, data, &ids, &cancel)
-                        .await
+                    review_turn_completion(
+                        lp.llama,
+                        lp.port,
+                        &session.model_path,
+                        data,
+                        &ids,
+                        &lp.cancel,
+                    )
+                    .await
                 } else {
                     None
                 };
-                if cancel.load(Ordering::SeqCst) {
-                    execution.finish(TurnOutcome::Cancelled);
-                    final_summary = "Stopped by the user.".into();
+                if lp.cancel.load(Ordering::SeqCst) {
+                    lp.execution.finish(TurnOutcome::Cancelled);
+                    lp.final_summary = "Stopped by the user.".into();
                     break;
                 }
                 match verdict {
                     Some(CompletionVerdict::Answered | CompletionVerdict::CompletedAction) => {
-                        execution.finish(TurnOutcome::Completed);
-                        final_summary.clear();
+                        lp.execution.finish(TurnOutcome::Completed);
+                        lp.final_summary.clear();
                     }
                     Some(CompletionVerdict::NeedsInput) => {
-                        execution.finish(TurnOutcome::NeedsInput);
-                        final_summary = "The agent requires user input before proceeding.".into();
+                        lp.execution.finish(TurnOutcome::NeedsInput);
+                        lp.final_summary =
+                            "The agent requires user input before proceeding.".into();
                     }
                     Some(CompletionVerdict::Blocked) => {
-                        execution.finish(TurnOutcome::Blocked);
-                        final_summary = "The agent reported a blocker; the requested objective is not complete.".into();
+                        lp.execution.finish(TurnOutcome::Blocked);
+                        lp.final_summary = "The agent reported a blocker; the requested objective is not complete.".into();
                     }
                     Some(CompletionVerdict::Continue) => {
                         if !request_tools.is_empty()
-                            && _step < max_steps
-                            && premature_finish_recoveries < state.budget.recovery_attempts
-                            && state.inference_count.load(Ordering::SeqCst)
-                                < state.budget.total_inferences
+                            && _step < lp.max_steps
+                            && lp.premature_finish_recoveries < lp.state.budget.recovery_attempts
+                            && lp.state.inference_count.load(Ordering::SeqCst)
+                                < lp.state.budget.total_inferences
                         {
-                            premature_finish_recoveries += 1;
+                            lp.premature_finish_recoveries += 1;
                             if !resp.content.trim().is_empty() {
-                                llm_messages.push(ChatMessage {
+                                lp.llm_messages.push(ChatMessage {
                                     role: "assistant".into(),
                                     content: Some(resp.content.clone()),
                                     tool_calls: None,
@@ -1123,33 +1192,33 @@ where
                                     image_paths: Vec::new(),
                                 });
                             }
-                            llm_messages.push(ChatMessage {
+                            lp.llm_messages.push(ChatMessage {
                                 role: "user".into(),
                                 content: Some("Completion check found the original objective unfinished. Continue only the remaining work using the appropriate advertised tools; do not repeat already successful side effects. Respect all permissions. Report actual results, a concrete blocker, or a necessary question.".into()),
                                 tool_calls: None, tool_call_id: None, image_paths: Vec::new(),
                             });
                             continue;
                         }
-                        execution.finish(TurnOutcome::Incomplete);
-                        final_summary = "The completion check found unfinished work; the recovery budget or available tools were insufficient.".into();
+                        lp.execution.finish(TurnOutcome::Incomplete);
+                        lp.final_summary = "The completion check found unfinished work; the recovery budget or available tools were insufficient.".into();
                     }
                     Some(CompletionVerdict::Uncertain) | None => {
                         // Do not blindly retry operations when evidence may be
                         // missing or the reviewer returned invalid output.
-                        execution.finish(TurnOutcome::Incomplete);
-                        final_summary =
+                        lp.execution.finish(TurnOutcome::Incomplete);
+                        lp.final_summary =
                             "The agent could not verify completion from the available evidence."
                                 .into();
                     }
                 }
             } else {
-                execution.finish(TurnOutcome::Completed);
-                final_summary.clear();
+                lp.execution.finish(TurnOutcome::Completed);
+                lp.final_summary.clear();
             }
             break;
         }
 
-        llm_messages.push(ChatMessage {
+        lp.llm_messages.push(ChatMessage {
             role: "assistant".to_string(),
             content: if resp.content.is_empty() {
                 None
@@ -1166,19 +1235,19 @@ where
             .map(|c| format!("{}:{}", c.function.name, c.function.arguments))
             .collect::<Vec<_>>()
             .join("|");
-        if sig == last_call_sig {
-            repeat_count += 1;
+        if sig == lp.last_call_sig {
+            lp.repeat_count += 1;
         } else {
-            last_call_sig = sig;
-            repeat_count = 1;
+            lp.last_call_sig = sig;
+            lp.repeat_count = 1;
         }
 
-        execution.execute_tools();
+        lp.execution.execute_tools();
         let mut attach_shots: Vec<String> = Vec::new();
 
         for tc in tool_calls {
             let call_id = tc.id.clone();
-            let active_task_id = state.execution_plan.lock().ok().and_then(|slot| {
+            let active_task_id = lp.state.execution_plan.lock().ok().and_then(|slot| {
                 slot.as_ref().and_then(|plan| {
                     plan.tasks
                         .iter()
@@ -1208,10 +1277,10 @@ where
                 undone: false,
             };
 
-            emit(AgentChatEvent::HarnessProgress {
+            (lp.emit)(AgentChatEvent::HarnessProgress {
                 session_id: session.id.clone(),
                 phase: "executing".into(),
-                task_title: state.execution_plan.lock().ok().and_then(|slot| {
+                task_title: lp.state.execution_plan.lock().ok().and_then(|slot| {
                     slot.as_ref().and_then(|plan| {
                         plan.tasks
                             .iter()
@@ -1219,8 +1288,8 @@ where
                             .map(|task| task.title.clone())
                     })
                 }),
-                inferences: state.inference_count.load(Ordering::SeqCst),
-                inference_limit: state.budget.total_inferences,
+                inferences: lp.state.inference_count.load(Ordering::SeqCst),
+                inference_limit: lp.state.budget.total_inferences,
             });
             let journaled = !READONLY_TOOLS.contains(&record.name.as_str())
                 && !matches!(
@@ -1244,9 +1313,9 @@ where
                     .ok_or("Missing assistant message")?
                     .tool_calls
                     .push(intent);
-                save_session_in(&dir, &mut session)?;
+                save_session_in(&lp.dir, &mut session)?;
             }
-            emit(AgentChatEvent::ToolStarted {
+            (lp.emit)(AgentChatEvent::ToolStarted {
                 session_id: session.id.clone(),
                 message_id: assistant_msg_id.clone(),
                 call: record.clone(),
@@ -1270,374 +1339,34 @@ where
 
             let t0 = Instant::now();
             let mut denied = false;
-            let tool_output: String;
 
-            match parsed_res {
-                Err(parse_err) => {
-                    record.status = "error".to_string();
-                    tool_output = format!(
-                        "JSON syntax error in arguments for '{}': {parse_err}. Fix the JSON and retry.",
-                        tc.function.name
-                    );
-                }
-                Ok(parsed_args) => {
-                    let tool_name = tc.function.name.as_str();
-                    let commands = permission_commands(tool_name, &parsed_args);
-                    let permission = rejected_commands.permission(
-                        tool_name,
-                        commands.clone(),
-                        command_verification.edited,
-                    );
-                    let reapproval = permission == RejectedCommandPermission::AskAfterEdit;
-                    // Once a plan exists, side-effecting tools require an active task.
-                    let plan_requires_task = state
-                        .execution_plan
-                        .lock()
-                        .map(|slot| slot.is_some())
-                        .unwrap_or(true);
-                    // A missing file cannot return a successful read_file receipt.
-                    // Its verified absence also resolves whether creation is needed.
-                    let confirmed_absent = needs_inspection
-                        && !strict_isolation
-                        && parsed_args["path"].as_str().is_some_and(|path| {
-                            capture_file_state(&session.workspace, path)
-                                .is_ok_and(|(_, content)| content.is_none())
-                        });
-                    if needs_inspection && !confirmed_absent {
-                        denied = true;
-                        record.status = "denied".into();
-                        tool_output = "An interrupted mutation has an unknown outcome. Inspect this path with read_file before retrying.".into();
-                    } else if strict_isolation
-                        && !isolated_agent_tool_allowed(tool_name, desktop_broker)
-                    {
-                        denied = true;
-                        record.status = "denied".into();
-                        tool_output = "Tool unavailable under strict isolation policy.".into();
-                    } else if let Some(route) =
-                        tool_catalog.route(&request_tools, tool_name, &parsed_args)
-                    {
-                        tool_output = match route {
-                            Ok(message) => message,
-                            Err(message) => {
-                                record.status = "error".into();
-                                message
-                            }
-                        };
-                    } else if let Some(message) = benchmark_rejection {
-                        denied = true;
-                        record.status = "denied".into();
-                        tool_output = message;
-                    } else if permission == RejectedCommandPermission::Blocked {
-                        denied = true;
-                        record.status = "denied".into();
-                        tool_output = "The user already rejected this command during this turn. Report the block and do not repeat the execution with another tool.".into();
-                    } else if work_mode == AgentWorkMode::Plan
-                        && tc.function.name == "set_execution_plan"
-                        && serde_json::from_value::<ExecutionPlan>(parsed_args.clone()).map_or(
-                            true,
-                            |plan| {
-                                plan.tasks
-                                    .iter()
-                                    .any(|task| task.status != PlanTaskStatus::Pending)
-                            },
-                        )
-                    {
-                        denied = true;
-                        record.status = "denied".into();
-                        tool_output = "Plan mode permits only pending tasks. Use /approve to execute the proposal.".into();
-                    } else if !work_mode.allows_tool(&tc.function.name) {
-                        denied = true;
-                        record.status = "denied".into();
-                        tool_output = "Tool unavailable in the selected work mode.".into();
-                    } else if plan_requires_task
-                        && active_task_id.is_none()
-                        && tool_requires_permission(&tc.function.name)
-                    {
-                        denied = true;
-                        record.status = "denied".into();
-                        tool_output =
-                            "Start a ready task with set_execution_plan before using this tool."
-                                .into();
-                    } else if session.permission_mode == PermissionMode::ReadOnly
-                        && !(READONLY_TOOLS.contains(&tool_name)
-                            || matches!(
-                                tool_name,
-                                "search_knowledge" | "knowledge_tree" | "set_execution_plan"
-                            ))
-                    {
-                        denied = true;
-                        record.status = "denied".to_string();
-                        tool_output = format!(
-                            "Permission denied: the session is in Read-only mode; '{}' is not allowed.",
-                            tc.function.name
-                        );
-                    } else if isolated_command_selected
-                        && tool_name != "run_isolated_cmd"
-                        && !matches!(tool_name, "update_todo_list" | "ask_question")
-                    {
-                        denied = true;
-                        record.status = "denied".into();
-                        tool_output = "This turn selected isolated execution. Other tools are unavailable until the next user turn.".into();
-                    } else if tool_name == "run_isolated_cmd" {
-                        // This operation is never dispatched through the
-                        // generic tool runner or automatic safety review.
-                        #[cfg(windows)]
-                        {
-                            if !owner_state.desktop_isolated_enabled {
-                                record.status = "denied".into();
-                                tool_output =
-                                    "Isolated execution requires the Windows desktop.".into();
-                            } else {
-                                match run_isolated_agent_command(
-                                    owner_state,
-                                    state,
-                                    &session.id,
-                                    &session.workspace,
-                                    &parsed_args,
-                                    &cancel,
-                                    _spanish,
-                                )
-                                .await
-                                {
-                                    Ok((output, pending, exit_code)) => {
-                                        isolated_review_pending = pending;
-                                        // Only proposals awaiting review make other tools unsafe;
-                                        // a denied, cancelled or no-op run must not block the turn.
-                                        isolated_command_selected |= pending;
-                                        tool_output = record.apply_tool_result(
-                                            ToolResult::command(Some(exit_code), output),
-                                        );
-                                        // Pending proposals are never treated as applied, even on exit 0.
-                                        if pending {
-                                            record.status = "pending_review".into();
-                                        }
-                                    }
-                                    Err(error) => {
-                                        denied = true;
-                                        if cancel.load(Ordering::Acquire) {
-                                            tool_output = record
-                                                .apply_tool_result(ToolResult::cancelled(error));
-                                        } else {
-                                            // The broker deliberately hides failure details; keep the
-                                            // conservative denial/reapproval boundary.
-                                            rejected_commands.record_denial(
-                                                tool_name,
-                                                commands,
-                                                &command_verification,
-                                            );
-                                            tool_output =
-                                                record.apply_tool_result(ToolResult::denied(error));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        #[cfg(not(windows))]
-                        {
-                            record.status = "denied".into();
-                            tool_output =
-                                "Isolated execution is unavailable on this platform.".into();
-                        }
-                    } else if reapproval
-                        || ((session.permission_mode == PermissionMode::Ask
-                            || session.permission_mode == PermissionMode::AutoReview)
-                            && tool_requires_permission(&tc.function.name)
-                            && (!session_allowable(&tc.function.name)
-                                || !session.allowed_session_tools.contains(&tc.function.name)))
-                    {
-                        let mut needs_user_approval = true;
-                        let mut summary = if reapproval {
-                            "Verify after editing in the project terminal".to_string()
-                        } else {
-                            format!("Run {}", tc.function.name)
-                        };
-
-                        if !reapproval
-                            && session.permission_mode == PermissionMode::AutoReview
-                            && (!requires_explicit_approval(&tc.function.name)
-                                || auto_review_may_decide(&tc.function.name))
-                            && !cancel.load(Ordering::SeqCst)
-                            && state.reserve_inference()
-                        {
-                            let (is_safe, reason) = llm_check_tool_safety(
-                                llama,
-                                port,
-                                &session.model_path,
-                                &session.workspace,
-                                &tc.function.name,
-                                &tc.function.arguments,
-                                &cancel,
-                            )
-                            .await;
-                            if is_safe {
-                                needs_user_approval = false;
-                            } else {
-                                summary = if reason.is_empty() {
-                                    format!("AI Safety Review: confirmar {}", tc.function.name)
-                                } else {
-                                    format!("AI Safety Review ({}): {}", tc.function.name, reason)
-                                };
-                            }
-                        }
-
-                        if !reapproval
-                            && session.permission_mode == PermissionMode::AutoReview
-                            && needs_user_approval
-                            && state.inference_count.load(Ordering::SeqCst)
-                                >= state.budget.total_inferences
-                        {
-                            summary = format!("{} (automatic review budget exhausted; explicit approval required)", summary);
-                        }
-
-                        if cancel.load(Ordering::SeqCst) {
-                            denied = true;
-                            record.status = "cancelled".into();
-                            tool_output = "Cancelled before tool execution.".into();
-                        } else if !needs_user_approval {
-                            tool_output = dispatch_agent_tool(
-                                state,
-                                &call_id,
-                                &session.id,
-                                &session.workspace,
-                                &session.model_path,
-                                llama,
-                                port,
-                                &tc.function.name,
-                                &parsed_args,
-                                &mut record,
-                                &rag_index,
-                                &mut mcp_sessions,
-                                &mcp_tool_routes,
-                                &cancel,
-                                &emit,
-                            )
-                            .await;
-                        } else {
-                            let preview = truncate_chars(&tc.function.arguments, 800);
-                            let request_id = crate::headless::generate_random_token();
-                            let (tx, rx) = oneshot::channel::<PermissionDecision>();
-                            if let Ok(mut slot) = state.pending_permission.lock() {
-                                *slot = Some((request_id.clone(), tx));
-                            }
-                            emit(AgentChatEvent::PermissionRequested {
-                                request_id: request_id.clone(),
-                                session_id: session.id.clone(),
-                                message_id: assistant_msg_id.clone(),
-                                call_id: call_id.clone(),
-                                tool_name: tc.function.name.clone(),
-                                summary,
-                                preview,
-                            });
-
-                            let mut permission_timed_out = false;
-                            let response = tokio::select! {
-                                res = rx => res.ok(),
-                                _ = tokio::time::sleep(Duration::from_secs(300)) => { permission_timed_out = true; None },
-                                _ = async {
-                                    while !cancel.load(Ordering::SeqCst) {
-                                        tokio::time::sleep(Duration::from_millis(90)).await;
-                                    }
-                                } => None,
-                            };
-                            if let Ok(mut slot) = state.pending_permission.lock() {
-                                slot.take();
-                            }
-                            if response.as_ref().is_some_and(|decision| !decision.approved)
-                                && !cancel.load(Ordering::SeqCst)
-                            {
-                                rejected_commands.record_denial(
-                                    tool_name,
-                                    commands,
-                                    &command_verification,
-                                );
-                            }
-                            let decision = response.unwrap_or(PermissionDecision {
-                                request_id,
-                                approved: false,
-                                always_allow_tool: false,
-                            });
-
-                            if !decision.approved || cancel.load(Ordering::SeqCst) {
-                                denied = true;
-                                record.status = if cancel.load(Ordering::SeqCst) {
-                                    "cancelled"
-                                } else if permission_timed_out {
-                                    "timeout"
-                                } else {
-                                    "denied"
-                                }
-                                .into();
-                                tool_output = if permission_timed_out && record.status == "timeout"
-                                {
-                                    "Permission request timed out; tool was not executed.".into()
-                                } else if cancel.load(Ordering::SeqCst) {
-                                    "Cancelled by the user while waiting for approval.".to_string()
-                                } else {
-                                    format!(
-                                        "Permission not granted to run '{}' ({}). Look for an alternative or ask how to proceed.",
-                                        tc.function.name,
-                                        truncate_chars(&tc.function.arguments, 120)
-                                    )
-                                };
-                            } else {
-                                if decision.always_allow_tool
-                                    && session_allowable(&tc.function.name)
-                                    && !session.allowed_session_tools.contains(&tc.function.name)
-                                {
-                                    session.allowed_session_tools.push(tc.function.name.clone());
-                                }
-                                tool_output = dispatch_agent_tool(
-                                    state,
-                                    &call_id,
-                                    &session.id,
-                                    &session.workspace,
-                                    &session.model_path,
-                                    llama,
-                                    port,
-                                    &tc.function.name,
-                                    &parsed_args,
-                                    &mut record,
-                                    &rag_index,
-                                    &mut mcp_sessions,
-                                    &mcp_tool_routes,
-                                    &cancel,
-                                    &emit,
-                                )
-                                .await;
-                            }
-                        }
-                    } else {
-                        tool_output = dispatch_agent_tool(
-                            state,
-                            &call_id,
-                            &session.id,
-                            &session.workspace,
-                            &session.model_path,
-                            llama,
-                            port,
-                            &tc.function.name,
-                            &parsed_args,
-                            &mut record,
-                            &rag_index,
-                            &mut mcp_sessions,
-                            &mcp_tool_routes,
-                            &cancel,
-                            &emit,
-                        )
-                        .await;
-                    }
-                }
-            }
+            let tool_output = lp
+                .run_tool_call(
+                    ToolCallInput {
+                        active_task_id: &active_task_id,
+                        assistant_msg_id: &assistant_msg_id,
+                        benchmark_rejection,
+                        call_id: &call_id,
+                        needs_inspection: &needs_inspection,
+                        parsed_res,
+                        request_tools: &request_tools,
+                        tc: &tc,
+                    },
+                    &mut denied,
+                    &mut record,
+                    &mut session,
+                )
+                .await;
 
             if !denied && record.status == "running" {
                 record.status = crate::tools::ToolStatus::Success.record_status().into();
             }
             record.duration_ms = t0.elapsed().as_millis() as u64;
             record.output_preview = local_tool_preview(&tool_output, 3600);
-            command_verification.observe(&record, &trimmed_prompt);
+            lp.command_verification.observe(&record, &lp.trimmed_prompt);
             // A file mutation invalidates earlier command verification for the active task.
             if let Some(task_id) = &record.task_id {
-                if let Ok(mut checks) = state.task_verification.lock() {
+                if let Ok(mut checks) = lp.state.task_verification.lock() {
                     if matches!(
                         record.name.as_str(),
                         "edit_file"
@@ -1659,7 +1388,7 @@ where
             }
             if record.name == "run_cmd" {
                 if let Some(task_id) = &record.task_id {
-                    if let Ok(mut failures) = state.task_failed_checks.lock() {
+                    if let Ok(mut failures) = lp.state.task_failed_checks.lock() {
                         if !record.successful_command() {
                             failures
                                 .entry(task_id.clone())
@@ -1676,16 +1405,16 @@ where
                 "set_execution_plan" | "update_todo_list" | tool_catalog::ENABLE_TOOL
             );
             if record.name == "set_execution_plan" {
-                plan_blocker = plan_errors.observe(
+                lp.plan_blocker = lp.plan_errors.observe(
                     &record.status,
                     &tool_output,
-                    state.budget.identical_results,
-                    &command_verification,
+                    lp.state.budget.identical_results,
+                    &lp.command_verification,
                 );
             }
             if record.status == "success" && work_tool {
                 if let Some(task_id) = &record.task_id {
-                    if let Ok(mut evidence) = state.task_evidence.lock() {
+                    if let Ok(mut evidence) = lp.state.task_evidence.lock() {
                         evidence
                             .entry(task_id.clone())
                             .or_default()
@@ -1694,7 +1423,7 @@ where
                 }
             }
 
-            if has_mmproj {
+            if lp.has_mmproj {
                 if let Some(ref shot) = record.screenshot_path {
                     if Path::new(shot).exists() {
                         attach_shots.push(shot.clone());
@@ -1705,9 +1434,9 @@ where
             let check_recovered = if record.name == "run_cmd" {
                 let key = (record.task_id.clone(), command_identity(&record.args_json));
                 if record.successful_command() {
-                    failed_commands.remove(&key)
+                    lp.failed_commands.remove(&key)
                 } else {
-                    failed_commands.insert(key);
+                    lp.failed_commands.insert(key);
                     false
                 }
             } else {
@@ -1723,8 +1452,8 @@ where
                         || record.removed_lines > 0
                         || (record.name == "write_file" && !record.file_existed)))
             {
-                observed_results.clear();
-                stagnant = false;
+                lp.observed_results.clear();
+                lp.stagnant = false;
             }
             // Compare actual tool results within the current period of progress.
             if work_tool {
@@ -1735,10 +1464,10 @@ where
                 record.args_json.hash(&mut hash);
                 record.status.hash(&mut hash);
                 tool_output.hash(&mut hash);
-                let count = observed_results.entry(hash.finish()).or_default();
+                let count = lp.observed_results.entry(hash.finish()).or_default();
                 *count += 1;
-                if *count >= state.budget.identical_results {
-                    stagnant = true;
+                if *count >= lp.state.budget.identical_results {
+                    lp.stagnant = true;
                 }
             }
             if let Some(last) = session.messages.last_mut() {
@@ -1749,50 +1478,50 @@ where
                 }
             }
             if let (Ok(plan), Ok(evidence), Ok(failures), Ok(verification), Ok(review_attempts)) = (
-                state.execution_plan.lock(),
-                state.task_evidence.lock(),
-                state.task_failed_checks.lock(),
-                state.task_verification.lock(),
-                state.task_review_attempts.lock(),
+                lp.state.execution_plan.lock(),
+                lp.state.task_evidence.lock(),
+                lp.state.task_failed_checks.lock(),
+                lp.state.task_verification.lock(),
+                lp.state.task_review_attempts.lock(),
             ) {
                 if let Some(plan) = plan.as_ref() {
                     session.execution_checkpoint = Some(json!({
                         "version": 1,
-                        "awaitingApproval": work_mode == AgentWorkMode::Plan,
+                        "awaitingApproval": lp.work_mode == AgentWorkMode::Plan,
                         "workspace": session.workspace,
-                        "originalRequestId": &original_request_id,
+                        "originalRequestId": &lp.original_request_id,
                         "plan": plan,
                         "evidence": &*evidence,
                         "failedChecks": &*failures,
                         "verification": &*verification,
-                        "commandVerification": &command_verification,
+                        "commandVerification": &lp.command_verification,
                         "reviewAttempts": &*review_attempts,
                         "telemetry": {
                             "iterations": _step,
-                            "iterationLimit": state.budget.iterations,
-                            "inferences": state.inference_count.load(Ordering::SeqCst),
-                            "inferenceLimit": state.budget.total_inferences,
-                            "recoveries": replans,
-                            "recoveryLimit": state.budget.recovery_attempts,
+                            "iterationLimit": lp.state.budget.iterations,
+                            "inferences": lp.state.inference_count.load(Ordering::SeqCst),
+                            "inferenceLimit": lp.state.budget.total_inferences,
+                            "recoveries": lp.replans,
+                            "recoveryLimit": lp.state.budget.recovery_attempts,
                         },
                     }));
                 }
             }
             session.updated_at = now_epoch_secs();
-            save_session_in(&dir, &mut session).map_err(|error| {
+            save_session_in(&lp.dir, &mut session).map_err(|error| {
                 format!("Could not confirm the tool result in session storage. Reload and inspect the target before retrying. {error}")
             })?;
 
             let model_tool_status = record.status.clone();
-            emit(AgentChatEvent::ToolFinished {
+            (lp.emit)(AgentChatEvent::ToolFinished {
                 session_id: session.id.clone(),
                 message_id: assistant_msg_id.clone(),
                 call: record,
             });
 
             let mut tool_message =
-                tool_result_for_model(&tool_output, tool_result_limit(context_size));
-            if adaptive_tools
+                tool_result_for_model(&tool_output, tool_result_limit(lp.context_size));
+            if lp.adaptive_tools
                 && tool_message != tool_output
                 && matches!(
                     tc.function.name.as_str(),
@@ -1801,7 +1530,7 @@ where
             {
                 tool_message.push_str("\n[Output shortened. Use grep_search to find a symbol or phrase, then read only the matching line range. For directory listings, scope the path.]");
             }
-            llm_messages.push(ChatMessage {
+            lp.llm_messages.push(ChatMessage {
                 role: "tool".to_string(),
                 content: Some(format!(
                     "[Tool status: {model_tool_status}]\n{tool_message}"
@@ -1811,24 +1540,27 @@ where
                 image_paths: Vec::new(),
             });
 
-            if cancel.load(Ordering::SeqCst) || isolated_review_pending || plan_blocker.is_some() {
+            if lp.cancel.load(Ordering::SeqCst)
+                || lp.isolated_review_pending
+                || lp.plan_blocker.is_some()
+            {
                 break;
             }
         }
 
-        if isolated_review_pending {
-            execution.finish(TurnOutcome::Incomplete);
-            final_summary = "Isolated changes are waiting for user review. No proposed changes have been applied. Apply or reject them in the review panel before continuing.".into();
+        if lp.isolated_review_pending {
+            lp.execution.finish(TurnOutcome::Incomplete);
+            lp.final_summary = "Isolated changes are waiting for user review. No proposed changes have been applied. Apply or reject them in the review panel before continuing.".into();
             break;
         }
 
-        if let Some(summary) = plan_blocker.take() {
-            execution.finish(TurnOutcome::Incomplete);
-            final_summary = summary;
+        if let Some(summary) = lp.plan_blocker.take() {
+            lp.execution.finish(TurnOutcome::Incomplete);
+            lp.final_summary = summary;
             break;
         }
         if !attach_shots.is_empty() {
-            llm_messages.push(ChatMessage {
+            lp.llm_messages.push(ChatMessage {
                 role: "user".to_string(),
                 content: Some("[Browser screenshot attached for visual inspection]".to_string()),
                 tool_calls: None,
@@ -1837,8 +1569,8 @@ where
             });
         }
 
-        if repeat_count >= 3 {
-            llm_messages.push(ChatMessage {
+        if lp.repeat_count >= 3 {
+            lp.llm_messages.push(ChatMessage {
                 role: "user".to_string(),
                 content: Some(
                     "Notice: you repeated the same tool call 3 times in a row. Change approach or conclude your answer now."
@@ -1848,20 +1580,20 @@ where
                 tool_call_id: None,
                 image_paths: Vec::new(),
             });
-            repeat_count = 0;
+            lp.repeat_count = 0;
         }
     }
 
-    if cancel.load(Ordering::SeqCst) && execution.outcome() == TurnOutcome::StepLimit {
-        execution.finish(TurnOutcome::Cancelled);
-        final_summary = "Stopped by the user.".to_string();
+    if lp.cancel.load(Ordering::SeqCst) && lp.execution.outcome() == TurnOutcome::StepLimit {
+        lp.execution.finish(TurnOutcome::Cancelled);
+        lp.final_summary = "Stopped by the user.".to_string();
     }
-    if execution.outcome() == TurnOutcome::StepLimit
-        || execution.outcome() == TurnOutcome::Incomplete
+    if lp.execution.outcome() == TurnOutcome::StepLimit
+        || lp.execution.outcome() == TurnOutcome::Incomplete
     {
         if let Some(last) = session.messages.last_mut() {
             last.content
-                .push_str(&format!("\n\n[Agent: {}]", final_summary));
+                .push_str(&format!("\n\n[Agent: {}]", lp.final_summary));
         }
     }
 
@@ -1874,33 +1606,33 @@ where
         checkpoint.insert(
             "telemetry".into(),
             json!({
-                "iterations": execution.iterations,
-                "iterationLimit": state.budget.iterations,
-                "inferences": state.inference_count.load(Ordering::SeqCst),
-                "inferenceLimit": state.budget.total_inferences,
-                "recoveries": replans,
-                "recoveryLimit": state.budget.recovery_attempts,
+                "iterations": lp.execution.iterations,
+                "iterationLimit": lp.state.budget.iterations,
+                "inferences": lp.state.inference_count.load(Ordering::SeqCst),
+                "inferenceLimit": lp.state.budget.total_inferences,
+                "recoveries": lp.replans,
+                "recoveryLimit": lp.state.budget.recovery_attempts,
             }),
         );
         checkpoint.insert(
             "outcome".into(),
             json!({
-                "status": execution.outcome().as_str(),
-                "summary": &final_summary,
-                "inferences": state.inference_count.load(Ordering::SeqCst),
-                "inferenceLimit": state.budget.total_inferences,
+                "status": lp.execution.outcome().as_str(),
+                "summary": &lp.final_summary,
+                "inferences": lp.state.inference_count.load(Ordering::SeqCst),
+                "inferenceLimit": lp.state.budget.total_inferences,
             }),
         );
     }
     session.updated_at = now_epoch_secs();
-    save_session_in(&dir, &mut session)?;
+    save_session_in(&lp.dir, &mut session)?;
 
-    emit(AgentChatEvent::TurnFinished {
+    (lp.emit)(AgentChatEvent::TurnFinished {
         session_id: session.id.clone(),
-        status: execution.outcome().as_str().to_string(),
-        context_used_chars: used_chars,
-        context_max_tokens: context_size,
-        summary: final_summary,
+        status: lp.execution.outcome().as_str().to_string(),
+        context_used_chars: lp.used_chars,
+        context_max_tokens: lp.context_size,
+        summary: lp.final_summary,
     });
 
     Ok(session)
