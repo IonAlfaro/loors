@@ -206,13 +206,16 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Gives a loaded workflow its workspace, prompt and model (each `None` keeps the workflow's own).
+type Prepare<'a> = &'a (dyn Fn(&mut WorkflowGraph, Option<&str>, Option<&str>, Option<&str>) + Sync);
+
 /// Runs every task `repetitions` times for each model. `load` reads the workflow; `prepare`
 /// gives it its workspace, prompt and model. `progress` is told after each run.
 pub async fn run(
     spec: &Spec,
     base: &Path,
     load: &(dyn Fn(&str) -> Result<WorkflowGraph, String> + Sync),
-    prepare: &(dyn Fn(&mut WorkflowGraph, Option<&str>, Option<&str>, Option<&str>) + Sync),
+    prepare: Prepare<'_>,
     progress: &(dyn Fn(&RunRecord) + Sync),
 ) -> Result<Vec<RunRecord>, String> {
     let workflow_path = base.join(&spec.workflow);

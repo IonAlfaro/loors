@@ -828,6 +828,7 @@ fn powershell_host_script(script: &str) -> String {
         "try {{ [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) }} catch {{ }}\n\
          $OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n\
          $ErrorActionPreference = 'Continue'\n\
+         $ProgressPreference = 'SilentlyContinue'\n\
          $global:LASTEXITCODE = 0\n\
          $Error.Clear()\n\
          {script}\n\
