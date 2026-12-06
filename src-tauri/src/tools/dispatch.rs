@@ -36,7 +36,7 @@ pub(super) fn handles_tool(name: &str) -> bool {
 
 pub(super) async fn execute_tool_typed(workspace: &str, name: &str, args: &Value) -> ToolResult {
     if !handles_tool(name) {
-        return ToolResult::failed(format!("Herramienta desconocida: '{name}'"));
+        return ToolResult::failed(format!("Unknown tool: '{name}'"));
     }
     match name {
         "list_files" | "find_files" | "grep_search" => {
@@ -99,14 +99,14 @@ pub(super) async fn execute_tool_typed(workspace: &str, name: &str, args: &Value
 
         "fetch_url" => {
             let Some(url) = args.get("url").and_then(|v| v.as_str()) else {
-                return ToolResult::failed("Falta el parámetro obligatorio 'url'.");
+                return ToolResult::failed("Missing required parameter 'url'.");
             };
             typed_read(web::fetch_clean_text(url).await)
         }
 
         "web_search" => {
             let Some(query) = args.get("query").and_then(|v| v.as_str()) else {
-                return ToolResult::failed("Falta el parámetro obligatorio 'query'.");
+                return ToolResult::failed("Missing required parameter 'query'.");
             };
             typed_read(web::web_search_ddg(query).await)
         }
@@ -121,7 +121,7 @@ pub(super) async fn execute_tool_typed(workspace: &str, name: &str, args: &Value
 
         "debug_crash" => {
             let Some(cmd_str) = args.get("command").and_then(|v| v.as_str()) else {
-                return ToolResult::failed("Falta el parámetro obligatorio 'command'.");
+                return ToolResult::failed("Missing required parameter 'command'.");
             };
             let timeout_sec = args
                 .get("timeout_sec")
@@ -132,17 +132,17 @@ pub(super) async fn execute_tool_typed(workspace: &str, name: &str, args: &Value
 
         "differential_test" => {
             let Some(cmd_a) = args.get("cmd_a").and_then(|v| v.as_str()) else {
-                return ToolResult::failed("Falta el parámetro obligatorio 'cmd_a'.");
+                return ToolResult::failed("Missing required parameter 'cmd_a'.");
             };
             let Some(cmd_b) = args.get("cmd_b").and_then(|v| v.as_str()) else {
-                return ToolResult::failed("Falta el parámetro obligatorio 'cmd_b'.");
+                return ToolResult::failed("Missing required parameter 'cmd_b'.");
             };
             commands::run_differential_test(workspace, cmd_a, cmd_b).await
         }
 
         "binary_inspect" => {
             let Some(path) = args.get("path").and_then(|v| v.as_str()) else {
-                return ToolResult::failed("Falta el parámetro obligatorio 'path'.");
+                return ToolResult::failed("Missing required parameter 'path'.");
             };
             let mode = args
                 .get("mode")
@@ -190,20 +190,20 @@ pub(super) async fn execute_tool_typed(workspace: &str, name: &str, args: &Value
                 .and_then(|v| v.as_str())
                 .unwrap_or("sqlite");
             let Some(target) = args.get("target").and_then(|v| v.as_str()) else {
-                return ToolResult::failed("Falta el parámetro obligatorio 'target'.");
+                return ToolResult::failed("Missing required parameter 'target'.");
             };
             let Some(query) = args.get("query").and_then(|v| v.as_str()) else {
-                return ToolResult::failed("Falta el parámetro obligatorio 'query'.");
+                return ToolResult::failed("Missing required parameter 'query'.");
             };
             commands::run_sql_query(workspace, engine, target, query).await
         }
 
         "docker_exec" => {
             let Some(image) = args.get("image").and_then(|v| v.as_str()) else {
-                return ToolResult::failed("Falta el parámetro obligatorio 'image'.");
+                return ToolResult::failed("Missing required parameter 'image'.");
             };
             let Some(command) = args.get("command").and_then(|v| v.as_str()) else {
-                return ToolResult::failed("Falta el parámetro obligatorio 'command'.");
+                return ToolResult::failed("Missing required parameter 'command'.");
             };
             commands::run_docker_exec(workspace, image, command).await
         }

@@ -375,12 +375,12 @@ async fn mushimu_real_agent_run() -> Result<(), Box<dyn std::error::Error>> {
         "agentLimits": {"iterations": 20, "totalInferences": 24, "recoveryAttempts": 1},
     }))?;
     let prompt = format!(
-        "Hay una regresión intermitente en el historial de chat de Mushimu. Con el chat abierto, cuando otra persona edita o retira un mensaje, a veces la vista conserva el contenido antiguo hasta que llega un mensaje nuevo. Investiga la causa y corrígela con el menor cambio posible. Antes de editar, ejecuta `{CHAT_TEST}`. Después ejecuta la misma prueba y explica qué casos verificaste. Limita el trabajo a esta regresión y no cambies las pruebas."
+        "There is an intermittent regression in Mushimu's chat history. With the chat open, when another person edits or removes a message, the view sometimes keeps the old content until a new message arrives. Investigate the cause and fix it with the smallest possible change. Before editing, run `{CHAT_TEST}`. Afterwards run the same test and explain which cases you verified. Limit the work to this regression and do not change the tests."
     );
     let (session, prompt, log_name, session_name) = if followup {
         (
             serde_json::from_slice(&fs::read(root.join("agent-session.json"))?)?,
-            format!("La prueba original está verde, pero el parche aún deja obsoletos el retiro de mensajes, las preferencias y los participantes cuando la revisión no cambia. Antes de editar, ejecuta `{SNAPSHOT_TEST}` exactamente. Corrige la clave de caché preservando todos los datos del snapshot y el ahorro de renderizado para snapshots idénticos. Tras editar, ejecuta `{SNAPSHOT_TEST}` y `{CHAT_TEST}` tal cual. No cambies las pruebas."),
+            format!("The original test is green, but the patch still leaves message removals, preferences and participants stale when the revision does not change. Before editing, run `{SNAPSHOT_TEST}` exactly. Fix the cache key, preserving all the snapshot's data and the rendering savings for identical snapshots. After editing, run `{SNAPSHOT_TEST}` and `{CHAT_TEST}` as they are. Do not change the tests."),
             "followup-events.jsonl",
             "followup-session.json",
         )
@@ -418,7 +418,7 @@ async fn mushimu_real_agent_run() -> Result<(), Box<dyn std::error::Error>> {
                 AgentChatEvent::QuestionRequested { session_id, request_id, .. } => {
                     let _ = event_state.resolve_question(Some(&session_id), QuestionDecision {
                         request_id,
-                        answers: vec!["Continúa con el diagnóstico y la verificación de la regresión.".into()],
+                        answers: vec!["Continue with the diagnosis and the verification of the regression.".into()],
                     });
                 }
                 AgentChatEvent::ContextUsage { used_tokens, max_tokens, compact_at_tokens, .. } => {

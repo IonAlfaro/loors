@@ -123,7 +123,7 @@ pub(crate) fn advance_loop_guard(
     let template = config_str(
         node,
         "feedbackTemplate",
-        "Intento anterior fallido:\n{{stderr}}",
+        "Previous attempt failed:\n{{stderr}}",
     );
 
     let count = ctx.loop_counts.entry(node.id.clone()).or_insert(0);

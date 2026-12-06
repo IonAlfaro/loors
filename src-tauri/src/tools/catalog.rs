@@ -9,12 +9,12 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "list_files",
-                "description": "Lista archivos y directorios dentro del workspace.",
+                "description": "Lists files and directories inside the workspace.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Ruta relativa (por defecto '.')" },
-                        "recursive": { "type": "boolean", "description": "Si true, lista subcarpetas ignorando node_modules/target/.git" }
+                        "path": { "type": "string", "description": "Relative path (default '.')" },
+                        "recursive": { "type": "boolean", "description": "If true, lists subfolders, ignoring node_modules/target/.git" }
                     }
                 }
             }
@@ -26,11 +26,11 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "find_files",
-                "description": "Busca archivos en el workspace cuyo nombre o ruta contenga el patrón indicado.",
+                "description": "Finds files in the workspace whose name or path contains the given pattern.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "pattern": { "type": "string", "description": "Subcadena o extensión (ej. '.rs', 'App.tsx', 'test')" }
+                        "pattern": { "type": "string", "description": "Substring or extension (e.g. '.rs', 'App.tsx', 'test')" }
                     },
                     "required": ["pattern"]
                 }
@@ -43,12 +43,12 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "grep_search",
-                "description": "Busca texto o expresiones regulares (regex case-insensitive) en un archivo o carpeta del workspace y devuelve archivo:línea: contenido.",
+                "description": "Searches for text or regular expressions (case-insensitive regex) in a file or folder of the workspace and returns file:line: content.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "pattern": { "type": "string", "description": "Texto o regex (ej. 'boundsCheck|checkBounds', 'WasmBoundsCheckValue')" },
-                        "path": { "type": "string", "description": "Archivo o subcarpeta opcional donde buscar" }
+                        "pattern": { "type": "string", "description": "Text or regex (e.g. 'boundsCheck|checkBounds', 'WasmBoundsCheckValue')" },
+                        "path": { "type": "string", "description": "Optional file or subfolder to search in" }
                     },
                     "required": ["pattern"]
                 }
@@ -61,15 +61,15 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "Lee un archivo de texto, documento (.pdf con páginas y OCR automático, .docx, .xlsx, .csv, .pptx, .odt, .epub) o imagen (.png/.jpg vía OCR) del workspace con números de línea (soporta start_line..end_line y start_page..end_page).",
+                "description": "Reads a text file, document (.pdf with pages and automatic OCR, .docx, .xlsx, .csv, .pptx, .odt, .epub) or image (.png/.jpg via OCR) from the workspace with line numbers (supports start_line..end_line and start_page..end_page).",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Ruta relativa del archivo" },
-                        "start_line": { "type": "integer", "description": "Línea inicial (1-indexed, opcional)" },
-                        "end_line": { "type": "integer", "description": "Línea final inclusiva (opcional)" },
-                        "start_page": { "type": "integer", "description": "Página/slide inicial para PDF/PPTX/EPUB (1-indexed, opcional)" },
-                        "end_page": { "type": "integer", "description": "Página/slide final inclusiva (opcional)" }
+                        "path": { "type": "string", "description": "Relative path of the file" },
+                        "start_line": { "type": "integer", "description": "Start line (1-indexed, optional)" },
+                        "end_line": { "type": "integer", "description": "End line, inclusive (optional)" },
+                        "start_page": { "type": "integer", "description": "Start page/slide for PDF/PPTX/EPUB (1-indexed, optional)" },
+                        "end_page": { "type": "integer", "description": "End page/slide, inclusive (optional)" }
                     },
                     "required": ["path"]
                 }
@@ -82,13 +82,13 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "compare_documents",
-                "description": "Compara dos documentos o archivos del workspace (.pdf, .docx, .odt, .xlsx, .csv, .md, .txt...) y devuelve un diff estructurado multi-sección (redline) indicando cláusulas o líneas añadidas, eliminadas y modificadas con su página o sección.",
+                "description": "Compares two documents or files in the workspace (.pdf, .docx, .odt, .xlsx, .csv, .md, .txt...) and returns a structured multi-section diff (redline) listing added, removed and modified clauses or lines with their page or section.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path_a": { "type": "string", "description": "Ruta relativa del documento base (versión A)" },
-                        "path_b": { "type": "string", "description": "Ruta relativa del documento revisado (versión B)" },
-                        "context_lines": { "type": "integer", "description": "Líneas de contexto alrededor de cada cambio (por defecto 3)" }
+                        "path_a": { "type": "string", "description": "Relative path of the base document (version A)" },
+                        "path_b": { "type": "string", "description": "Relative path of the revised document (version B)" },
+                        "context_lines": { "type": "integer", "description": "Lines of context around each change (default 3)" }
                     },
                     "required": ["path_a", "path_b"]
                 }
@@ -104,13 +104,13 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": name,
-                "description": format!("Crea un archivo .{extension} nuevo en el workspace a partir de una lista de objetos JSON. Devuelve la ruta relativa del archivo."),
+                "description": format!("Creates a new .{extension} file in the workspace from a list of JSON objects. Returns the file's relative path."),
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": format!("Ruta relativa del nuevo archivo .{extension}") },
+                        "path": { "type": "string", "description": format!("Relative path of the new .{extension} file") },
                         "rows": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
-                        "columns": { "type": "array", "items": { "type": "string" }, "description": "Claves de las columnas en orden. Si se omiten, se usan todas las claves." }
+                        "columns": { "type": "array", "items": { "type": "string" }, "description": "Column keys in order. If omitted, all keys are used." }
                     },
                     "required": ["path", "rows"]
                 }
@@ -124,11 +124,11 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
                 "type": "function",
                 "function": {
                     "name": name,
-                    "description": format!("Crea un informe .{extension} nuevo en el workspace y devuelve su ruta."),
+                    "description": format!("Creates a new .{extension} report in the workspace and returns its path."),
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "path": { "type": "string", "description": format!("Ruta relativa del nuevo archivo .{extension}") },
+                            "path": { "type": "string", "description": format!("Relative path of the new .{extension} file") },
                             "content": {
                                 "type": "object",
                                 "properties": {
@@ -159,13 +159,13 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "edit_file",
-                "description": "Edita quirúrgicamente un archivo reemplazando exactamente old_text por new_text.",
+                "description": "Edits a file surgically by replacing old_text with new_text exactly.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Ruta relativa del archivo" },
-                        "old_text": { "type": "string", "description": "Fragmento exacto existente a reemplazar" },
-                        "new_text": { "type": "string", "description": "Nuevo contenido de reemplazo" }
+                        "path": { "type": "string", "description": "Relative path of the file" },
+                        "old_text": { "type": "string", "description": "Exact existing fragment to replace" },
+                        "new_text": { "type": "string", "description": "New replacement content" }
                     },
                     "required": ["path", "old_text", "new_text"]
                 }
@@ -185,12 +185,12 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "write_file",
-                "description": "Crea o sobrescribe un archivo completo dentro del workspace.",
+                "description": "Creates or overwrites a whole file inside the workspace.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Ruta relativa del archivo" },
-                        "content": { "type": "string", "description": "Contenido completo del archivo" }
+                        "path": { "type": "string", "description": "Relative path of the file" },
+                        "content": { "type": "string", "description": "Complete content of the file" }
                     },
                     "required": ["path", "content"]
                 }
@@ -203,11 +203,11 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "delete_file",
-                "description": "Elimina un archivo dentro del workspace.",
+                "description": "Deletes a file inside the workspace.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Ruta relativa del archivo a eliminar" }
+                        "path": { "type": "string", "description": "Relative path of the file to delete" }
                     },
                     "required": ["path"]
                 }
@@ -225,11 +225,11 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "run_cmd",
-                "description": format!("Ejecuta un comando con {shell} desde la raíz del workspace. Devuelve exit_code, stdout y stderr; no hace falta cambiar de directorio ni redirigir la salida."),
+                "description": format!("Runs a command with {shell} from the workspace root. Returns exit_code, stdout and stderr; there is no need to change directory or redirect the output."),
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "command": { "type": "string", "description": "Si el usuario dio un comando exacto, usa ese texto sin añadir envoltorios." }
+                        "command": { "type": "string", "description": "If the user gave an exact command, use that text without adding wrappers." }
                     },
                     "required": ["command"]
                 }
@@ -242,11 +242,11 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "git_diff",
-                "description": "Muestra git status y git diff actuales del workspace (o de un archivo concreto).",
+                "description": "Shows the current git status and git diff of the workspace (or of one file).",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Archivo opcional para filtrar el diff" }
+                        "path": { "type": "string", "description": "Optional file to filter the diff" }
                     }
                 }
             }
@@ -258,11 +258,11 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "web_search",
-                "description": "Busca información técnica, documentación o errores en Internet.",
+                "description": "Searches the Internet for technical information, documentation or errors.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "query": { "type": "string", "description": "Consulta de búsqueda" }
+                        "query": { "type": "string", "description": "Search query" }
                     },
                     "required": ["query"]
                 }
@@ -275,11 +275,11 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "fetch_url",
-                "description": "Descarga y lee el texto limpio de una URL (documentación, APIs, páginas).",
+                "description": "Downloads and reads the clean text of a URL (documentation, APIs, pages).",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "url": { "type": "string", "description": "URL completa (https://...)" }
+                        "url": { "type": "string", "description": "Full URL (https://...)" }
                     },
                     "required": ["url"]
                 }
@@ -292,22 +292,22 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "browser_action",
-                "description": "Controla un navegador real persistente (Edge/Chrome) con puntero visual en vivo: abrir URLs, ver elementos interactivos, hacer click, hover, escribir en inputs, pulsar teclas, scroll, evaluar JS, auditar errores de consola/red y sacar screenshots.",
+                "description": "Controls a real, persistent browser (Edge/Chrome) with a live visual pointer: open URLs, list interactive elements, click, hover, type into inputs, press keys, scroll, evaluate JS, audit console/network errors and take screenshots.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "action": {
                             "type": "string",
                             "enum": ["goto", "snapshot", "click", "hover", "type", "press", "scroll", "evaluate", "screenshot", "close"],
-                            "description": "Acción a ejecutar en el navegador"
+                            "description": "Action to run in the browser"
                         },
-                        "url": { "type": "string", "description": "URL a abrir (obligatorio en goto o primera acción)" },
-                        "selector": { "type": "string", "description": "Selector CSS, índice '[3]' del snapshot o texto visible del botón/input" },
-                        "text": { "type": "string", "description": "Texto a escribir (para type)" },
-                        "key": { "type": "string", "description": "Tecla a pulsar (Enter, Tab, Escape...)" },
-                        "direction": { "type": "string", "enum": ["down", "up"], "description": "Dirección del scroll" },
-                        "script": { "type": "string", "description": "Código JS a ejecutar (para evaluate)" },
-                        "screenshotPath": { "type": "string", "description": "Ruta relativa donde guardar captura PNG" }
+                        "url": { "type": "string", "description": "URL to open (required for goto or the first action)" },
+                        "selector": { "type": "string", "description": "CSS selector, snapshot index '[3]' or the visible text of the button/input" },
+                        "text": { "type": "string", "description": "Text to type (for type)" },
+                        "key": { "type": "string", "description": "Key to press (Enter, Tab, Escape...)" },
+                        "direction": { "type": "string", "enum": ["down", "up"], "description": "Scroll direction" },
+                        "script": { "type": "string", "description": "JS code to run (for evaluate)" },
+                        "screenshotPath": { "type": "string", "description": "Relative path where the PNG screenshot is saved" }
                     },
                     "required": ["action"]
                 }
@@ -320,12 +320,12 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "code_symbols",
-                "description": "Busca definiciones (class/struct/fn/function/method) y callers de un símbolo en C++/Rust/TS/Python dentro del workspace.",
+                "description": "Finds definitions (class/struct/fn/function/method) and callers of a symbol in C++/Rust/TS/Python inside the workspace.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "symbol": { "type": "string", "description": "Nombre del símbolo, clase o función" },
-                        "path": { "type": "string", "description": "Subcarpeta opcional para acotar la búsqueda" }
+                        "symbol": { "type": "string", "description": "Name of the symbol, class or function" },
+                        "path": { "type": "string", "description": "Optional subfolder to narrow the search" }
                     },
                     "required": ["symbol"]
                 }
@@ -338,13 +338,13 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "git_log",
-                "description": "Muestra los últimos commits del repo (o el diff de un commit concreto con 'commit') para auditar regresiones.",
+                "description": "Shows the repository's latest commits (or the diff of one commit with 'commit') to audit regressions.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "count": { "type": "integer", "description": "Número de commits a listar (por defecto 15)" },
-                        "path": { "type": "string", "description": "Subcarpeta o archivo opcional" },
-                        "commit": { "type": "string", "description": "Hash de commit opcional para ver git show" }
+                        "count": { "type": "integer", "description": "Number of commits to list (default 15)" },
+                        "path": { "type": "string", "description": "Optional subfolder or file" },
+                        "commit": { "type": "string", "description": "Optional commit hash for git show" }
                     }
                 }
             }
@@ -356,12 +356,12 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "debug_crash",
-                "description": "Ejecuta un binario o PoC con opciones de ASan/UBSan simbolizadas (ej. jsc, test binario, fuzzer target) y reporta crashes, assertions y stacktraces.",
+                "description": "Runs a binary or PoC with symbolised ASan/UBSan options (e.g. jsc, a test binary, a fuzzer target) and reports crashes, assertions and stack traces.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "command": { "type": "string", "description": "Comando completo a ejecutar (ej. './WebKitBuild/Debug/bin/jsc poc.js')" },
-                        "timeout_sec": { "type": "integer", "description": "Timeout en segundos (por defecto 30)" }
+                        "command": { "type": "string", "description": "Full command to run (e.g. './WebKitBuild/Debug/bin/jsc poc.js')" },
+                        "timeout_sec": { "type": "integer", "description": "Timeout in seconds (default 30)" }
                     },
                     "required": ["command"]
                 }
@@ -374,12 +374,12 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "differential_test",
-                "description": "Ejecuta dos comandos (ej. intérprete vs JIT, o dos versiones) y detecta discrepancias de exit_code o stdout (differential testing).",
+                "description": "Runs two commands (e.g. interpreter vs JIT, or two versions) and detects differences in exit_code or stdout (differential testing).",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "cmd_a": { "type": "string", "description": "Primer comando (ej. 'jsc --useJIT=false poc.js')" },
-                        "cmd_b": { "type": "string", "description": "Segundo comando (ej. 'jsc --useJIT=true poc.js')" }
+                        "cmd_a": { "type": "string", "description": "First command (e.g. 'jsc --useJIT=false poc.js')" },
+                        "cmd_b": { "type": "string", "description": "Second command (e.g. 'jsc --useJIT=true poc.js')" }
                     },
                     "required": ["cmd_a", "cmd_b"]
                 }
@@ -392,18 +392,18 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "binary_inspect",
-                "description": "Analiza un binario ejecutable o librería (PE .exe/.dll, ELF, Mach-O) estilo Ghidra/Reverse Engineering: cabeceras, arquitectura, secciones, entropía, imports/exports, strings, desensamblado (objdump/llvm-objdump/dumpbin) o análisis con Ghidra Headless (analyzeHeadless).",
+                "description": "Analyses an executable binary or library (PE .exe/.dll, ELF, Mach-O) Ghidra-style: headers, architecture, sections, entropy, imports/exports, strings, disassembly (objdump/llvm-objdump/dumpbin) or Ghidra Headless analysis (analyzeHeadless).",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Ruta al binario a analizar" },
+                        "path": { "type": "string", "description": "Path of the binary to analyse" },
                         "mode": {
                             "type": "string",
                             "enum": ["summary", "strings", "disasm", "ghidra_headless"],
-                            "description": "Modo: 'summary' (cabeceras PE/ELF/Mach-O, secciones, entropía, imports/símbolos), 'strings' (cadenas ASCII/UTF-16 con filtro opcional), 'disasm' (desensamblado de sección o símbolo), 'ghidra_headless' (ejecuta analyzeHeadless de Ghidra si está instalado)"
+                            "description": "Mode: 'summary' (PE/ELF/Mach-O headers, sections, entropy, imports/symbols), 'strings' (ASCII/UTF-16 strings with an optional filter), 'disasm' (disassembly of a section or symbol), 'ghidra_headless' (runs Ghidra's analyzeHeadless if installed)"
                         },
-                        "filter": { "type": "string", "description": "Filtro opcional (para 'strings') o nombre de función/símbolo (para 'disasm')" },
-                        "ghidra_script": { "type": "string", "description": "Script postScript opcional para ghidra_headless" }
+                        "filter": { "type": "string", "description": "Optional filter (for 'strings') or function/symbol name (for 'disasm')" },
+                        "ghidra_script": { "type": "string", "description": "Optional postScript for ghidra_headless" }
                     },
                     "required": ["path"]
                 }
@@ -416,13 +416,13 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "sql_query",
-                "description": "Ejecuta una consulta SQL en SQLite (archivo .db/.sqlite) o PostgreSQL (connection string).",
+                "description": "Runs a SQL query on SQLite (.db/.sqlite file) or PostgreSQL (connection string).",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "engine": { "type": "string", "enum": ["sqlite", "postgres"], "description": "Motor de base de datos" },
-                        "target": { "type": "string", "description": "Ruta relativa del .db/.sqlite o URL postgres://..." },
-                        "query": { "type": "string", "description": "Consulta SQL a ejecutar" }
+                        "engine": { "type": "string", "enum": ["sqlite", "postgres"], "description": "Database engine" },
+                        "target": { "type": "string", "description": "Relative path of the .db/.sqlite file or a postgres://... URL" },
+                        "query": { "type": "string", "description": "SQL query to run" }
                     },
                     "required": ["engine", "target", "query"]
                 }
@@ -435,12 +435,12 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "docker_exec",
-                "description": "Ejecuta un comando de forma aislada dentro de un contenedor Docker efímero montando el workspace en /workspace.",
+                "description": "Runs a command in isolation inside an ephemeral Docker container with the workspace mounted at /workspace.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "image": { "type": "string", "description": "Imagen Docker (ej. 'ubuntu:24.04', 'python:3.12-slim', 'node:22-alpine')" },
-                        "command": { "type": "string", "description": "Comando a ejecutar dentro del contenedor" }
+                        "image": { "type": "string", "description": "Docker image (e.g. 'ubuntu:24.04', 'python:3.12-slim', 'node:22-alpine')" },
+                        "command": { "type": "string", "description": "Command to run inside the container" }
                     },
                     "required": ["image", "command"]
                 }

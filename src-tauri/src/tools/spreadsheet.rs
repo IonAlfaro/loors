@@ -43,19 +43,16 @@ pub(crate) async fn create_table(
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
     {
-        return Err(format!("La ruta de salida debe terminar en .{extension}."));
+        return Err(format!("The output path must end in .{extension}."));
     }
     let target = super::resolve_safe_path(workspace, path)?;
     let destination = target.clone();
     let staged = tokio::task::spawn_blocking(move || stage_table(&target, rows, columns, format))
         .await
         .map_err(|error| error.to_string())??;
-    staged.persist_noclobber(destination).map_err(|error| {
-        format!(
-            "No se pudo guardar el archivo .{extension}: {}",
-            error.error
-        )
-    })?;
+    staged
+        .persist_noclobber(destination)
+        .map_err(|error| format!("Could not save the .{extension} file: {}", error.error))?;
     Ok(path.to_owned())
 }
 
@@ -67,7 +64,7 @@ fn stage_table(
 ) -> Result<tempfile::NamedTempFile, String> {
     let rows = rows
         .as_array()
-        .ok_or("Se esperaba una lista JSON de objetos.")?;
+        .ok_or("A JSON list of objects was expected.")?;
     if matches!(format, TableFormat::Excel) && rows.len() > 1_048_575 {
         return Err("Excel admite hasta 1.048.575 filas de datos con encabezado.".into());
     }
@@ -76,7 +73,7 @@ fn stage_table(
         .enumerate()
         .map(|(index, row)| {
             row.as_object()
-                .ok_or_else(|| format!("La fila {} debe ser un objeto JSON.", index + 1))
+                .ok_or_else(|| format!("Row {} must be a JSON object.", index + 1))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut columns = columns
@@ -96,21 +93,19 @@ fn stage_table(
         return Err("Excel admite hasta 16.384 columnas.".into());
     }
     if columns.iter().collect::<BTreeSet<_>>().len() != columns.len() {
-        return Err("Las columnas deben ser únicas.".into());
+        return Err("Columns must be unique.".into());
     }
 
-    let parent = path
-        .parent()
-        .ok_or("La ruta necesita un directorio padre.")?;
+    let parent = path.parent().ok_or("The path needs a parent directory.")?;
     std::fs::create_dir_all(parent)
-        .map_err(|error| format!("No se pudo crear la carpeta de destino: {error}"))?;
+        .map_err(|error| format!("Could not create the destination folder: {error}"))?;
     let mut staged = tempfile::NamedTempFile::new_in(parent)
-        .map_err(|error| format!("No se pudo preparar el archivo: {error}"))?;
+        .map_err(|error| format!("Could not prepare the file: {error}"))?;
     match format {
         TableFormat::Excel => write_workbook(staged.as_file_mut(), &rows, &columns),
         TableFormat::Csv => write_csv(staged.as_file_mut(), &rows, &columns),
     }
-    .map_err(|error| format!("No se pudo generar el archivo: {error}"))?;
+    .map_err(|error| format!("Could not generate the file: {error}"))?;
     Ok(staged)
 }
 
@@ -217,7 +212,7 @@ fn write_text(writer: &mut impl Write, value: &str) -> io::Result<()> {
     if value.encode_utf16().count() > 32_767 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Una celda supera los 32.767 caracteres.",
+            "A cell exceeds 32,767 characters.",
         ));
     }
     write!(writer, r#"<c t="inlineStr"><is><t xml:space="preserve">"#)?;

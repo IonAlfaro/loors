@@ -40,10 +40,7 @@ fn percent_decode(s: &str) -> String {
 pub(super) fn target_from_url(url: &Url) -> Result<Target, String> {
     let user = percent_decode(url.username());
     if user.is_empty() {
-        return Err(
-            "La URL de Oracle necesita un usuario: oracle://usuario:clave@host:1521/SERVICIO"
-                .into(),
-        );
+        return Err("The Oracle URL needs a user: oracle://user:password@host:1521/SERVICE".into());
     }
     let service = url.path().trim_start_matches('/').to_string();
     if service.is_empty()
@@ -170,13 +167,13 @@ fn run_once(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
 
     let conn = oracle::Connector::new(&target.user, &target.password, &target.connect)
         .connect()
-        .map_err(|e| err("No se pudo conectar a Oracle", e))?;
+        .map_err(|e| err("Could not connect to Oracle", e))?;
     // Needs client 18.1+; older clients simply keep the overall timeout.
     let _ = conn.set_call_timeout(Some(req.timeout));
     if !req.write {
         // First statement of the transaction: the server then refuses every write.
         conn.execute("SET TRANSACTION READ ONLY", &[])
-            .map_err(|e| err("No se pudo activar el modo solo lectura", e))?;
+            .map_err(|e| err("Could not enable read-only mode", e))?;
     }
 
     let params = to_params(&req.params);
@@ -189,8 +186,7 @@ fn run_once(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
     if !plain.is_query() {
         if !req.write {
             return Err(
-                "En modo lectura solo se permiten consultas que devuelven filas (usa SELECT)."
-                    .into(),
+                "In read mode only queries that return rows are allowed (use SELECT).".into(),
             );
         }
         let mut stmt = plain;
@@ -199,7 +195,7 @@ fn run_once(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
         let affected = stmt
             .row_count()
             .map_err(|e| err("Error ejecutando SQL", e))? as usize;
-        conn.commit().map_err(|e| err("No se pudo confirmar", e))?;
+        conn.commit().map_err(|e| err("Could not commit", e))?;
         return Ok(DbResult {
             affected_rows: Some(affected),
             ..DbResult::default()
@@ -249,7 +245,7 @@ fn run_once(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
         out.push(item);
     }
     if req.write {
-        conn.commit().map_err(|e| err("No se pudo confirmar", e))?;
+        conn.commit().map_err(|e| err("Could not commit", e))?;
     } else {
         let _ = conn.rollback();
     }

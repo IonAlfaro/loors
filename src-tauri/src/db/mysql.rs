@@ -57,7 +57,7 @@ pub async fn run(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
     let mut conn = tokio::time::timeout(Duration::from_secs(10), mysql_async::Conn::new(opts))
         .await
         .map_err(|_| "Tiempo agotado conectando a MySQL.".to_string())?
-        .map_err(|e| format!("No se pudo conectar a MySQL: {}", describe(&e, url)))?;
+        .map_err(|e| format!("Could not connect to MySQL: {}", describe(&e, url)))?;
     let outcome = run_on(&mut conn, req, url, &sql, max_rows).await;
     let _ = conn.disconnect().await;
     outcome
@@ -82,7 +82,7 @@ async fn run_on(
     if !req.write {
         conn.query_drop("SET SESSION TRANSACTION READ ONLY")
             .await
-            .map_err(|e| err("No se pudo activar el modo solo lectura", e))?;
+            .map_err(|e| err("Could not enable read-only mode", e))?;
     }
     conn.query_drop(if req.write {
         "START TRANSACTION"
@@ -96,7 +96,7 @@ async fn run_on(
     let plain = conn.prep(sql).await.map_err(|e| err("Invalid SQL", e))?;
     if plain.columns().is_empty() {
         if !req.write {
-            return Err("En modo lectura solo se permiten consultas que devuelven filas.".into());
+            return Err("In read mode only queries that return rows are allowed.".into());
         }
         check_param_count(plain.num_params() as usize, params.len())?;
         conn.exec_drop(&plain, params)
@@ -105,7 +105,7 @@ async fn run_on(
         let affected = conn.affected_rows() as usize;
         conn.query_drop("COMMIT")
             .await
-            .map_err(|e| err("No se pudo confirmar", e))?;
+            .map_err(|e| err("Could not commit", e))?;
         return Ok(DbResult {
             affected_rows: Some(affected),
             ..DbResult::default()
@@ -146,7 +146,7 @@ async fn run_on(
     if req.write {
         conn.query_drop("COMMIT")
             .await
-            .map_err(|e| err("No se pudo confirmar", e))?;
+            .map_err(|e| err("Could not commit", e))?;
     } else {
         let _ = conn.query_drop("ROLLBACK").await;
     }

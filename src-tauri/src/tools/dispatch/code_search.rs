@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn code_symbols(workspace: &str, args: &Value) -> ToolResult {
     let Some(symbol) = args.get("symbol").and_then(|v| v.as_str()) else {
-        return ToolResult::failed("Falta el parámetro obligatorio 'symbol'.");
+        return ToolResult::failed("Missing required parameter 'symbol'.");
     };
     let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
     match resolve_safe_path(workspace, rel) {

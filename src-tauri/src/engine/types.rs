@@ -617,10 +617,10 @@ pub fn extract_output_section(text: &str, marker: &str) -> String {
     let leads = leads.join("\n").trim().to_string();
     let gaps = gaps.join("\n");
     match (leads.is_empty(), gaps.is_empty()) {
-        (true, true) => "(sin pistas RSS para esta mesa)".to_string(),
+        (true, true) => "(no RSS leads for this desk)".to_string(),
         (false, true) => leads,
-        (true, false) => format!("(sin titulares RSS)\n\nHuecos que las fuentes no cubren (usa búsqueda web o navegador):\n{gaps}"),
-        (false, false) => format!("{leads}\n\nHuecos que las fuentes no cubren (usa búsqueda web o navegador):\n{gaps}"),
+        (true, false) => format!("(no RSS headlines)\n\nGaps the sources do not cover (use web search or the browser):\n{gaps}"),
+        (false, false) => format!("{leads}\n\nGaps the sources do not cover (use web search or the browser):\n{gaps}"),
     }
 }
 
@@ -636,7 +636,7 @@ mod section_tests {
             "[y] B\n  https://b"
         );
         assert_eq!(extract_output_section(rss, "gaming"), "[x] A\n  https://a");
-        assert!(extract_output_section(rss, "cybersecurity").contains("sin pistas"));
+        assert!(extract_output_section(rss, "cybersecurity").contains("no RSS leads"));
     }
 
     #[test]

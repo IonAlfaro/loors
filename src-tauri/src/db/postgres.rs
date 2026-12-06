@@ -138,12 +138,12 @@ pub async fn run(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
     let connector = native_tls::TlsConnector::builder()
         .danger_accept_invalid_certs(accept_invalid)
         .build()
-        .map_err(|e| format!("No se pudo preparar TLS: {e}"))?;
+        .map_err(|e| format!("Could not prepare TLS: {e}"))?;
     let tls = postgres_native_tls::MakeTlsConnector::new(connector);
     let (mut client, connection) = cfg
         .connect(tls)
         .await
-        .map_err(|e| format!("No se pudo conectar a PostgreSQL: {}", describe(&e, url)))?;
+        .map_err(|e| format!("Could not connect to PostgreSQL: {}", describe(&e, url)))?;
     let driver = tokio::spawn(async move {
         let _ = connection.await;
     });
@@ -177,13 +177,13 @@ async fn run_on(
         // First statement of the transaction: the server then refuses every write.
         tx.batch_execute("SET TRANSACTION READ ONLY")
             .await
-            .map_err(|e| err("No se pudo activar el modo solo lectura", e))?;
+            .map_err(|e| err("Could not enable read-only mode", e))?;
     }
 
     let plain = tx.prepare(sql).await.map_err(|e| err("Invalid SQL", e))?;
     if plain.columns().is_empty() {
         if !req.write {
-            return Err("En modo lectura solo se permiten consultas que devuelven filas.".into());
+            return Err("In read mode only queries that return rows are allowed.".into());
         }
         let params = build_params(plain.params(), &req.params)?;
         let refs: Vec<&(dyn ToSql + Sync)> =
@@ -192,9 +192,7 @@ async fn run_on(
             .execute(&plain, &refs)
             .await
             .map_err(|e| err("Error ejecutando SQL", e))?;
-        tx.commit()
-            .await
-            .map_err(|e| err("No se pudo confirmar", e))?;
+        tx.commit().await.map_err(|e| err("Could not commit", e))?;
         return Ok(DbResult {
             affected_rows: Some(affected as usize),
             ..DbResult::default()
@@ -243,9 +241,7 @@ async fn run_on(
         out.push(item);
     }
     if req.write {
-        tx.commit()
-            .await
-            .map_err(|e| err("No se pudo confirmar", e))?;
+        tx.commit().await.map_err(|e| err("Could not commit", e))?;
     } else {
         let _ = tx.rollback().await;
     }

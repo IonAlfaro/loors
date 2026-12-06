@@ -104,7 +104,7 @@ async fn embed_texts_local_gguf(
         ));
     }
     let listener = TcpListener::bind("127.0.0.1:0")
-        .map_err(|e| format!("No se pudo asignar puerto local para embeddings: {e}"))?;
+        .map_err(|e| format!("Could not assign a local port for embeddings: {e}"))?;
     let port = listener
         .local_addr()
         .map_err(|e| format!("Error leyendo puerto local: {e}"))?
@@ -138,7 +138,7 @@ async fn embed_texts_local_gguf(
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("No se pudo iniciar llama-server --embeddings: {e}"))?;
+        .map_err(|e| format!("Could not start llama-server --embeddings: {e}"))?;
 
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -234,8 +234,7 @@ pub async fn embed_with_workspace_cache(
             crate::inference::cloud::embed_texts_cloud(trimmed_model, &raw_inputs).await?
         } else {
             let bin = binary_path.ok_or_else(|| {
-                "Para usar un modelo GGUF local de embeddings, instala llama.cpp en Runtime."
-                    .to_string()
+                "To use a local GGUF embeddings model, install llama.cpp in Runtime.".to_string()
             })?;
             embed_texts_local_gguf(bin, Path::new(trimmed_model), &raw_inputs).await?
         };

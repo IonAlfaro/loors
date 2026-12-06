@@ -98,14 +98,14 @@ pub fn read_document_or_text_sync(path: &Path) -> Result<String, String> {
             let mut text = String::new();
             File::open(path)
                 .and_then(|f| read_bounded_limit(f, &mut text, MAX_ENTRY_TEXT_BYTES))
-                .map_err(|e| format!("Error leyendo archivo: {e}"))?;
+                .map_err(|e| format!("Error reading file: {e}"))?;
             Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
         }
         _ => {
             let mut text = String::new();
             File::open(path)
                 .and_then(|f| read_bounded(f, &mut text))
-                .map_err(|e| format!("Error leyendo archivo: {e}"))?;
+                .map_err(|e| format!("Error reading file: {e}"))?;
             Ok(text)
         }
     }
@@ -132,7 +132,7 @@ pub fn slice_document_pages(
     let min_p = start_page.unwrap_or(1).max(1);
     let max_p = end_page.unwrap_or(usize::MAX);
     let re_marker =
-        Regex::new(r"^(?:---\s*\[(?:P[áa]gina|Cap[íi]tulo)\s+(\d+)|##\s*Slide\s+(\d+))").unwrap();
+        Regex::new(r"^(?:---\s*\[(?:Page|Chapter)\s+(\d+)|##\s*Slide\s+(\d+))").unwrap();
 
     let mut sections: Vec<(usize, Vec<&str>)> = Vec::new();
     let mut preamble: Vec<&str> = Vec::new();
@@ -222,14 +222,14 @@ fn decode_xml_entities(input: &str) -> String {
 }
 
 fn extract_docx(path: &Path) -> Result<String, String> {
-    let file = File::open(path).map_err(|e| format!("No se pudo abrir DOCX: {e}"))?;
+    let file = File::open(path).map_err(|e| format!("Could not open DOCX: {e}"))?;
     let mut archive = checked_archive(file)?;
     let mut doc = archive
         .by_name("word/document.xml")
         .map_err(|_| "El DOCX no contiene word/document.xml".to_string())?;
     let mut xml = String::new();
     read_bounded_limit(&mut doc, &mut xml, MAX_ENTRY_TEXT_BYTES)
-        .map_err(|e| format!("Error leyendo XML del DOCX: {e}"))?;
+        .map_err(|e| format!("Error reading the DOCX XML: {e}"))?;
 
     let xml = xml
         .replace("</w:p>", "\n")
@@ -249,7 +249,7 @@ fn extract_docx(path: &Path) -> Result<String, String> {
 }
 
 fn extract_odt(path: &Path) -> Result<String, String> {
-    let file = File::open(path).map_err(|e| format!("No se pudo abrir ODT: {e}"))?;
+    let file = File::open(path).map_err(|e| format!("Could not open ODT: {e}"))?;
     let mut archive = checked_archive(file)?;
     let mut doc = archive
         .by_name("content.xml")
@@ -275,7 +275,7 @@ fn extract_odt(path: &Path) -> Result<String, String> {
 }
 
 fn extract_xlsx(path: &Path) -> Result<String, String> {
-    let file = File::open(path).map_err(|e| format!("No se pudo abrir XLSX: {e}"))?;
+    let file = File::open(path).map_err(|e| format!("Could not open XLSX: {e}"))?;
     let mut archive = checked_archive(file)?;
 
     // Load shared strings if present
@@ -307,7 +307,7 @@ fn extract_xlsx(path: &Path) -> Result<String, String> {
     sheet_names.sort();
 
     if sheet_names.is_empty() {
-        return Err("No se encontraron hojas xl/worksheets/sheet*.xml en el XLSX.".to_string());
+        return Err("No xl/worksheets/sheet*.xml sheets found in the XLSX.".to_string());
     }
 
     let re_row = Regex::new(r"(?s)<row[^>]*>(.*?)</row>").unwrap();
@@ -378,7 +378,7 @@ fn extract_xlsx(path: &Path) -> Result<String, String> {
 }
 
 fn extract_pptx(path: &Path) -> Result<String, String> {
-    let file = File::open(path).map_err(|e| format!("No se pudo abrir PPTX: {e}"))?;
+    let file = File::open(path).map_err(|e| format!("Could not open PPTX: {e}"))?;
     let mut archive = checked_archive(file)?;
     let mut slide_names: Vec<String> = (0..archive.len())
         .filter_map(|i| {
@@ -425,7 +425,7 @@ fn extract_pptx(path: &Path) -> Result<String, String> {
 }
 
 fn extract_epub(path: &Path) -> Result<String, String> {
-    let file = File::open(path).map_err(|e| format!("No se pudo abrir EPUB: {e}"))?;
+    let file = File::open(path).map_err(|e| format!("Could not open EPUB: {e}"))?;
     let mut archive = checked_archive(file)?;
     let mut html_files: Vec<String> = (0..archive.len())
         .filter_map(|i| {
@@ -449,7 +449,7 @@ fn extract_epub(path: &Path) -> Result<String, String> {
             let md = html_to_clean_markdown(&raw);
             if !md.trim().is_empty() {
                 chap_idx += 1;
-                out.push_str(&format!("--- [Capítulo {chap_idx}] ---\n"));
+                out.push_str(&format!("--- [Chapter {chap_idx}] ---\n"));
                 out.push_str(&md);
                 out.push_str("\n\n");
             }
@@ -701,7 +701,7 @@ pub fn ocr_image_file(image_path: &Path) -> Result<String, String> {
     }
     let canon = image_path
         .canonicalize()
-        .map_err(|e| format!("No se pudo acceder a la imagen para OCR: {e}"))?;
+        .map_err(|e| format!("Could not access the image for OCR: {e}"))?;
     if !canon.is_file() {
         return Err("The image path for OCR is not a valid file.".into());
     }
@@ -806,12 +806,12 @@ for obs in req.results ?? [] {
         }
     }
 
-    Err("No se pudo extraer texto por OCR (instala Tesseract OCR o usa una imagen legible).".into())
+    Err("Could not extract text by OCR (install Tesseract OCR or use a legible image).".into())
 }
 
 fn extract_pdf_sync(path: &Path) -> Result<String, String> {
     let document = lopdf::Document::load(path)
-        .map_err(|error| format!("No se pudo procesar el PDF: {error}"))?;
+        .map_err(|error| format!("Could not process the PDF: {error}"))?;
     let pages = document.get_pages();
     if pages.is_empty() {
         return Err("The PDF contains no pages.".into());
@@ -827,21 +827,21 @@ fn extract_pdf_sync(path: &Path) -> Result<String, String> {
         let alpha_count = cleaned.chars().filter(|c| c.is_alphanumeric()).count();
 
         if alpha_count >= 10 {
-            out.push_str(&format!("--- [Página {page_num}] ---\n{cleaned}\n\n"));
+            out.push_str(&format!("--- [Page {page_num}] ---\n{cleaned}\n\n"));
         } else if !isolated && ocr_pages_used < 40 {
             ocr_pages_used += 1;
             if let Some(ocr_txt) = ocr_pdf_page(&document, path, *page_num, page_id) {
                 let t = ocr_txt.trim();
                 if !t.is_empty() {
-                    out.push_str(&format!("--- [Página {page_num} · OCR] ---\n{t}\n\n"));
+                    out.push_str(&format!("--- [Page {page_num} · OCR] ---\n{t}\n\n"));
                     continue;
                 }
             }
             if !cleaned.is_empty() {
-                out.push_str(&format!("--- [Página {page_num}] ---\n{cleaned}\n\n"));
+                out.push_str(&format!("--- [Page {page_num}] ---\n{cleaned}\n\n"));
             }
         } else if !cleaned.is_empty() {
-            out.push_str(&format!("--- [Página {page_num}] ---\n{cleaned}\n\n"));
+            out.push_str(&format!("--- [Page {page_num}] ---\n{cleaned}\n\n"));
         }
     }
 
@@ -988,7 +988,7 @@ fn compute_line_diff_ops<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<DiffOp> {
 fn nearest_section_hint(lines: &[&str], up_to_line: usize) -> Option<String> {
     static HEADING: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
         Regex::new(
-        r"(?i)^(?:---\s*\[(?:P[áa]gina|Cap[íi]tulo)[^\]]+\]\s*---|#{1,4}\s+.+|(?:art[íi]culo|cl[áa]usula|cap[íi]tulo|secci[óo]n|anexo|t[íi]tulo|disposici[óo]n|section|article|clause|chapter)\s+[0-9IVXLCDMivxlcdmªº.\-]+.*)",
+        r"(?i)^(?:---\s*\[(?:Page|Chapter)[^\]]+\]\s*---|#{1,4}\s+.+|(?:art[íi]culo|cl[áa]usula|cap[íi]tulo|secci[óo]n|anexo|t[íi]tulo|disposici[óo]n|section|article|clause|chapter)\s+[0-9IVXLCDMivxlcdmªº.\-]+.*)",
     )
     .expect("valid section heading regex")
     });
@@ -1127,12 +1127,12 @@ pub async fn compare_documents_in_workspace(
     let abs_b = crate::tools::resolve_safe_path(workspace, b_trim)?;
     if !abs_a.is_file() {
         return Err(format!(
-            "El documento base '{a_trim}' no existe o no es un archivo."
+            "The base document '{a_trim}' does not exist or is not a file."
         ));
     }
     if !abs_b.is_file() {
         return Err(format!(
-            "El documento revisado '{b_trim}' no existe o no es un archivo."
+            "The revised document '{b_trim}' does not exist or is not a file."
         ));
     }
     let text_a = read_document_or_text(&abs_a)
@@ -1252,10 +1252,7 @@ pub fn extract_html_page_meta(html: &str) -> String {
     if lines.is_empty() {
         String::new()
     } else {
-        format!(
-            "[Metadatos e imágenes de la página]\n{}\n\n",
-            lines.join("\n")
-        )
+        format!("[Page metadata and images]\n{}\n\n", lines.join("\n"))
     }
 }
 
@@ -1394,18 +1391,18 @@ mod tests {
             let opts = zip::write::SimpleFileOptions::default();
             zw.start_file("word/document.xml", opts).unwrap();
             zw.write_all(
-                br#"<w:document><w:body><w:p><w:r><w:t>Contrato Alfa</w:t></w:r></w:p><w:p><w:r><w:t>Importe: 500 &amp; IVA</w:t></w:r></w:p></w:body></w:document>"#,
+                br#"<w:document><w:body><w:p><w:r><w:t>Contract Alpha</w:t></w:r></w:p><w:p><w:r><w:t>Amount: 500 &amp; VAT</w:t></w:r></w:p></w:body></w:document>"#,
             )
             .unwrap();
             zw.finish().unwrap();
         }
         let text = read_document_or_text(&p).await.unwrap();
         assert_eq!(
-            decode_xml_entities("Cl&#225;usula &#xF1; &amp;lt;"),
-            "Cláusula ñ &lt;"
+            decode_xml_entities("Caf&#233; &#xF1; &amp;lt;"),
+            "Café ñ &lt;"
         );
-        assert!(text.contains("Contrato Alfa"));
-        assert!(text.contains("Importe: 500 & IVA"));
+        assert!(text.contains("Contract Alpha"));
+        assert!(text.contains("Amount: 500 & VAT"));
         let _ = fs::remove_file(&p);
     }
 
@@ -1435,11 +1432,11 @@ mod tests {
 
         let c1_id = doc.add_object(Stream::new(
             lopdf::Dictionary::new(),
-            b"BT /F1 12 Tf 72 720 Td (Clausula Primera del Contrato) Tj ET".to_vec(),
+            b"BT /F1 12 Tf 72 720 Td (Clause One of the Contract) Tj ET".to_vec(),
         ));
         let c2_id = doc.add_object(Stream::new(
             lopdf::Dictionary::new(),
-            b"BT /F1 12 Tf 72 720 Td (Clausula Segunda de Rescision) Tj ET".to_vec(),
+            b"BT /F1 12 Tf 72 720 Td (Clause Two of Termination) Tj ET".to_vec(),
         ));
 
         let p1_id = doc.add_object(lopdf::Dictionary::from_iter(vec![
@@ -1481,14 +1478,14 @@ mod tests {
         doc.save(&p).unwrap();
 
         let text = read_document_or_text(&p).await.unwrap();
-        assert!(text.contains("--- [Página 1] ---"), "got: {text}");
-        assert!(text.contains("Clausula Primera"), "got: {text}");
-        assert!(text.contains("--- [Página 2] ---"), "got: {text}");
-        assert!(text.contains("Clausula Segunda"), "got: {text}");
+        assert!(text.contains("--- [Page 1] ---"), "got: {text}");
+        assert!(text.contains("Clause One"), "got: {text}");
+        assert!(text.contains("--- [Page 2] ---"), "got: {text}");
+        assert!(text.contains("Clause Two"), "got: {text}");
 
         let p2_only = slice_document_pages(&text, Some(2), Some(2));
-        assert!(!p2_only.contains("Clausula Primera"));
-        assert!(p2_only.contains("Clausula Segunda"));
+        assert!(!p2_only.contains("Clause One"));
+        assert!(p2_only.contains("Clause Two"));
 
         let _ = fs::remove_file(&p);
     }
@@ -1511,21 +1508,21 @@ mod tests {
         };
 
         let mut a_lines = vec![
-            "Clausula 1. Objeto del contrato.",
-            "Plazo de entrega: 30 dias.",
+            "Clause 1. Subject of the contract.",
+            "Delivery term: 30 days.",
         ];
         let mut b_lines = vec![
-            "Clausula 1. Objeto del contrato.",
-            "Plazo de entrega: 15 dias.",
+            "Clause 1. Subject of the contract.",
+            "Delivery term: 15 days.",
         ];
         for i in 1..=25 {
-            let s = Box::leak(format!("Clausula intermedia {i} sin cambios.").into_boxed_str());
+            let s = Box::leak(format!("Intermediate clause {i} unchanged.").into_boxed_str());
             a_lines.push(s);
             b_lines.push(s);
         }
-        a_lines.push("Clausula 12. Penalizacion por demora.");
+        a_lines.push("Clause 12. Penalty for delay.");
         a_lines.push("Importe maximo: 1000 EUR.");
-        b_lines.push("Clausula 12. Penalizacion por demora.");
+        b_lines.push("Clause 12. Penalty for delay.");
         b_lines.push("Importe maximo: 5000 EUR.");
 
         make_docx("v1.docx", &a_lines);
@@ -1540,9 +1537,9 @@ mod tests {
             diff.contains("+2 lines added, -2 lines removed in 2 change block(s)"),
             "got: {diff}"
         );
-        assert!(diff.contains("- Plazo de entrega: 30 dias."), "got: {diff}");
-        assert!(diff.contains("+ Plazo de entrega: 15 dias."), "got: {diff}");
-        assert!(diff.contains("Clausula 12"), "got: {diff}");
+        assert!(diff.contains("- Delivery term: 30 days."), "got: {diff}");
+        assert!(diff.contains("+ Delivery term: 15 days."), "got: {diff}");
+        assert!(diff.contains("Clause 12"), "got: {diff}");
         assert!(diff.contains("+ Importe maximo: 5000 EUR."), "got: {diff}");
     }
 }

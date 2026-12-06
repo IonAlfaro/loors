@@ -1010,7 +1010,7 @@ fn execute_graph_inner(
                     run_id,
                     outcome: RunOutcomeKind::Failed,
                     total_iterations: ctx.iteration,
-                    summary: format!("Nodo no encontrado: {node_id}"),
+                    summary: format!("Node not found: {node_id}"),
                 });
                 return RunOutcomeKind::Failed;
             };
@@ -1374,7 +1374,7 @@ async fn run_node_live(
             {
                 return NodeStepOutcome::Finish(
                     RunOutcomeKind::Failed,
-                    "Introduce el encargo en el nodo de entrada.".to_string(),
+                    "Enter the task in the input node.".to_string(),
                 );
             }
             ctx.initial_prompt = merged_prompt.clone();
@@ -1392,7 +1392,7 @@ async fn run_node_live(
             let rendered = ctx.render_template(raw_path.trim());
             let iter = ctx.iteration;
             if rendered.trim().is_empty() {
-                let msg = "Nodo Workspace sin carpeta configurada.".to_string();
+                let msg = "Workspace node has no folder configured.".to_string();
                 log(iter, LogStreamKind::Stderr, msg.clone());
                 return NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg);
             }
@@ -1552,7 +1552,7 @@ async fn run_node_live(
                             "type": "function",
                             "function": {
                                 "name": "load_skill",
-                                "description": "Carga las instrucciones completas de una skill disponible bajo demanda.",
+                                "description": "Loads the full instructions of an available skill on demand.",
                                 "parameters": {
                                     "type": "object",
                                     "properties": {
@@ -1588,24 +1588,24 @@ async fn run_node_live(
                                     iter,
                                     LogStreamKind::System,
                                     format!(
-                                        "Knowledge / RAG conectado ({} archivos, {} chunks, {} reindexados) -> herramientas search_knowledge y knowledge_tree activas.",
+                                        "Knowledge / RAG connected ({} files, {} chunks, {} reindexed) -> search_knowledge and knowledge_tree tools active.",
                                         stats.total_files, stats.total_chunks, stats.reindexed_files
                                     ),
                                 );
                                 knowledge_index = Some(idx);
                                 system_prompt.push_str(
-                                    "\n\n[Base de conocimiento RAG / Árbol conectada]\nTienes disponibles `search_knowledge(query, top_k)` para buscar fragmentos relevantes por BM25 y `knowledge_tree(path)` para ver el mapa compacto de archivos y símbolos. Úsalas primero para ahorrar contexto.",
+                                    "\n\n[RAG knowledge base / tree connected]\nYou have `search_knowledge(query, top_k)` to find relevant fragments by BM25 and `knowledge_tree(path)` to see the compact map of files and symbols. Use them first to save context.",
                                 );
                                 tool_defs.push(serde_json::json!({
                                     "type": "function",
                                     "function": {
                                         "name": "search_knowledge",
-                                        "description": "Busca fragmentos de código o documentación relevantes en el índice RAG local (BM25).",
+                                        "description": "Finds relevant code or documentation fragments in the local RAG index (BM25).",
                                         "parameters": {
                                             "type": "object",
                                             "properties": {
-                                                "query": { "type": "string", "description": "Consulta técnica, símbolo o concepto a buscar" },
-                                                "top_k": { "type": "integer", "description": "Número máximo de fragmentos (por defecto 5)" }
+                                                "query": { "type": "string", "description": "Technical query, symbol or concept to look for" },
+                                                "top_k": { "type": "integer", "description": "Maximum number of fragments (default 5)" }
                                             },
                                             "required": ["query"]
                                         }
@@ -1615,11 +1615,11 @@ async fn run_node_live(
                                     "type": "function",
                                     "function": {
                                         "name": "knowledge_tree",
-                                        "description": "Devuelve el árbol de conocimiento compacto (archivos y símbolos principales) del repositorio o subcarpeta.",
+                                        "description": "Returns the compact knowledge tree (main files and symbols) of the repository or a subfolder.",
                                         "parameters": {
                                             "type": "object",
                                             "properties": {
-                                                "path": { "type": "string", "description": "Subcarpeta opcional para filtrar el árbol" }
+                                                "path": { "type": "string", "description": "Optional subfolder to filter the tree" }
                                             }
                                         }
                                     }
@@ -1629,7 +1629,7 @@ async fn run_node_live(
                                 log(
                                     iter,
                                     LogStreamKind::Stderr,
-                                    format!("No se pudo inicializar Knowledge / RAG: {err}"),
+                                    format!("Could not initialise Knowledge / RAG: {err}"),
                                 );
                             }
                         }
@@ -1829,16 +1829,14 @@ async fn run_node_live(
                             log(
                                 iter,
                                 LogStreamKind::System,
-                                format!("💬 Instrucción en vivo del usuario: {inst}"),
+                                format!("💬 Live instruction from the user: {inst}"),
                             );
-                            ctx.current_prompt = format!(
-                                "{}\n\n[Instrucción del usuario]: {}",
-                                ctx.current_prompt, inst
-                            );
+                            ctx.current_prompt =
+                                format!("{}\n\n[User instruction]: {}", ctx.current_prompt, inst);
                             messages.push(ChatMessage {
                                 role: "user".into(),
                                 content: Some(format!(
-                                    "[INSTRUCCIÓN EN VIVO DEL USUARIO — PRIORIDAD ALTA]: {inst}"
+                                    "[LIVE USER INSTRUCTION — HIGH PRIORITY]: {inst}"
                                 )),
                                 tool_calls: None,
                                 tool_call_id: None,
@@ -2086,7 +2084,7 @@ async fn run_node_live(
                                 messages.push(ChatMessage {
                                     role: "user".into(),
                                     content: Some(
-                                        "Tu respuesta anterior se cortó antes de emitir la llamada a herramienta o el informe final. Ejecuta ahora la herramienta necesaria (ej. read_file / write_file) o escribe la conclusión directamente."
+                                        "Your previous reply was cut off before emitting the tool call or the final report. Run the necessary tool now (e.g. read_file / write_file) or write the conclusion directly."
                                             .into(),
                                     ),
                                     tool_calls: None,
@@ -2133,7 +2131,7 @@ async fn run_node_live(
                                 log(
                                     iter,
                                     LogStreamKind::Stderr,
-                                    format!("Herramienta deshabilitada: {}", tc.function.name),
+                                    format!("Tool disabled: {}", tc.function.name),
                                 );
                                 messages.push(ChatMessage {
                                     role: "tool".into(),
@@ -2260,7 +2258,7 @@ async fn run_node_live(
                         if let Some(shot_path) = screenshot_to_attach {
                             messages.push(ChatMessage {
                                 role: "user".into(),
-                                content: Some("[Captura actual del navegador adjunta para inspección visual VLM]".into()),
+                                content: Some("[Current browser screenshot attached for VLM visual inspection]".into()),
                                 tool_calls: None,
                                 tool_call_id: None,
                                 image_paths: vec![shot_path],
@@ -2283,7 +2281,7 @@ async fn run_node_live(
                             messages.push(ChatMessage {
                                 role: "user".into(),
                                 content: Some(
-                                    "Aviso del motor: has repetido exactamente la misma llamada a herramienta 3 veces seguidas sin nuevos resultados. Cambia de archivo/enfoque o concluye ya tu informe final sin llamar más herramientas."
+                                    "Engine notice: you have repeated exactly the same tool call 3 times in a row with no new results. Change file/approach or conclude your final report now without calling more tools."
                                         .into(),
                                 ),
                                 tool_calls: None,
@@ -2304,7 +2302,7 @@ async fn run_node_live(
                         );
                         messages.push(ChatMessage {
                             role: "user".into(),
-                            content: Some("Has alcanzado el límite de pasos de herramientas. NO emitas etiquetas <tool_call> ni intentes llamar funciones; responde directamente en Markdown limpio resumiendo tus hallazgos concretos.".into()),
+                            content: Some("You have reached the tool-step limit. Do NOT emit <tool_call> tags or try to call functions; answer directly in clean Markdown summarising your concrete findings.".into()),
                             tool_calls: None,
                             tool_call_id: None,
                             image_paths: Vec::new(),
@@ -2419,7 +2417,7 @@ async fn run_node_live(
             if command_str.trim().is_empty() {
                 return NodeStepOutcome::Finish(
                     RunOutcomeKind::Failed,
-                    "Shell Node sin comando configurado.".to_string(),
+                    "The Shell node has no command configured.".to_string(),
                 );
             }
 
@@ -2433,7 +2431,7 @@ async fn run_node_live(
                 if !docker_image.trim().is_empty() {
                     format!("Docker Sandbox ({}) $ {}", docker_image.trim(), command_str)
                 } else {
-                    format!("Ejecutando en '{}': $ {}", node_ws, command_str)
+                    format!("Running in '{}': $ {}", node_ws, command_str)
                 },
             );
 
@@ -2453,13 +2451,13 @@ async fn run_node_live(
                     log(
                         iter,
                         LogStreamKind::System,
-                        format!("Comando finalizado con exit_code = {exit_code}"),
+                        format!("Command finished with exit_code = {exit_code}"),
                     );
                     NodeStepOutcome::Continue("exec".to_string())
                 }
                 Err(ShellRunError::Cancelled) => NodeStepOutcome::Finish(
                     RunOutcomeKind::Cancelled,
-                    "Comando detenido por el usuario.".to_string(),
+                    "Command stopped by the user.".to_string(),
                 ),
                 Err(ShellRunError::Failed(msg)) => {
                     ctx.last_exit_code = Some(-1);
@@ -2550,7 +2548,7 @@ async fn run_node_live(
                     let plan = validate_json_output(&ctx.last_agent_output, "object", &[])
                         .and_then(|json| {
                             serde_json::from_str::<super::delivery::DeliveryPlan>(&json)
-                                .map_err(|err| format!("Faltan datos para crear la rama: {err}"))
+                                .map_err(|err| format!("Missing data to create the branch: {err}"))
                         });
                     let plan = match plan {
                         Ok(plan) => plan,
@@ -2567,7 +2565,7 @@ async fn run_node_live(
                             log(
                                 iter,
                                 LogStreamKind::System,
-                                format!("Rama {} creada en {}", delivery.branch, ctx.workspace),
+                                format!("Branch {} created in {}", delivery.branch, ctx.workspace),
                             );
                         }
                         Err(err) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, err),
@@ -2581,7 +2579,7 @@ async fn run_node_live(
                     let Some(delivery) = delivery else {
                         return NodeStepOutcome::Finish(
                             RunOutcomeKind::Failed,
-                            "Falta el worktree de la rama de entrega.".to_string(),
+                            "The delivery branch's worktree is missing.".to_string(),
                         );
                     };
                     match super::delivery::publish(&delivery).await {
@@ -2610,7 +2608,7 @@ async fn run_node_live(
                     let diff = capture_git_diff(&node_ws).await;
                     ctx.last_git_diff = diff;
                     let label = if hash.trim().is_empty() {
-                        "working tree limpio (sin cambios)".to_string()
+                        "clean working tree (no changes)".to_string()
                     } else {
                         format!("snapshot {}", hash.trim())
                     };
@@ -2638,7 +2636,7 @@ async fn run_node_live(
             let template = config_str(
                 node,
                 "template",
-                "Objetivo: {{prompt}}\nIteración: {{iteration}}\nÚltimo error:\n{{stderr}}\nDiff actual:\n{{git_diff}}",
+                "Goal: {{prompt}}\nIteration: {{iteration}}\nLast error:\n{{stderr}}\nCurrent diff:\n{{git_diff}}",
             );
             let max_chars = config_u64(node, "maxChars", 4000) as usize;
             let rendered = ctx.render_template(&template);
@@ -2727,7 +2725,7 @@ async fn run_node_live(
             let (telegram_cfg, email_cfg) = if form_schema.is_some()
                 && (telegram_cfg.is_some() || email_cfg.is_some())
             {
-                log(iter, LogStreamKind::System, "Human Gate con formulario: se responde en el panel; Telegram y correo no se usan.".to_string());
+                log(iter, LogStreamKind::System, "Human Gate with a form: it is answered in the panel; Telegram and email are not used.".to_string());
                 (None, None)
             } else {
                 (telegram_cfg, email_cfg)
@@ -2908,12 +2906,12 @@ async fn run_node_live(
                     Ok(code) => log(
                         iter,
                         LogStreamKind::System,
-                        format!("Correo enviado a {}. Se espera la respuesta «aprobar {code}» o «rechazar {code}».", cfg.to.join(", ")),
+                        format!("Email sent to {}. Waiting for the reply «approve {code}» or «reject {code}».", cfg.to.join(", ")),
                     ),
                     Err(e) => log(
                         iter,
                         LogStreamKind::Stderr,
-                        format!("No se pudo avisar por correo: {e}. El gate sigue esperando otra respuesta o la caducidad."),
+                        format!("Could not notify by email: {e}. The gate keeps waiting for another reply or for expiry."),
                     ),
                 }
             }
@@ -2932,12 +2930,12 @@ async fn run_node_live(
                     Ok(code) => log(
                         iter,
                         LogStreamKind::System,
-                        format!("Aviso enviado a Telegram. Se espera la respuesta «aprobar {code}» o «rechazar {code}»."),
+                        format!("Notice sent to Telegram. Waiting for the reply «approve {code}» or «reject {code}»."),
                     ),
                     Err(e) => log(
                         iter,
                         LogStreamKind::Stderr,
-                        format!("No se pudo avisar por Telegram: {e}. El gate sigue esperando otra respuesta o la caducidad."),
+                        format!("Could not notify by Telegram: {e}. The gate keeps waiting for another reply or for expiry."),
                     ),
                 }
             }
@@ -2987,7 +2985,7 @@ async fn run_node_live(
                                         message: prompt_msg.clone(),
                                     });
                                     log(iter, LogStreamKind::System, format!(
-                                        "Human Gate {}: lleva {} min esperando una decisión.",
+                                        "Human Gate {}: has been waiting {} min for a decision.",
                                         if is_escalation { "ESCALADO" } else { "recordatorio" },
                                         now_ms().saturating_sub(created_ms) / 60_000,
                                     ));
@@ -3012,7 +3010,7 @@ async fn run_node_live(
                                             cfg, to, &request_id, &node.data.title, is_escalation, &prompt_msg,
                                             now_ms().saturating_sub(created_ms) / 60_000, link_plan.as_ref(),
                                         ).await {
-                                            log(iter, LogStreamKind::Stderr, format!("No se pudo enviar el aviso de SLA por correo: {err}"));
+                                            log(iter, LogStreamKind::Stderr, format!("Could not send the SLA notice by email: {err}"));
                                         }
                                     }
                                 }
@@ -3142,10 +3140,10 @@ async fn run_node_live(
                         NodeStepOutcome::Continue("approved".to_string())
                     } else {
                         let fb = decision.feedback.unwrap_or_else(|| {
-                            "El usuario solicitó ajustes en los cambios.".to_string()
+                            "The user requested adjustments to the changes.".to_string()
                         });
                         ctx.current_prompt = format!(
-                            "Feedback humano (iteración {iter}):\n{fb}\n\nObjetivo original:\n{}",
+                            "Human feedback (iteration {iter}):\n{fb}\n\nOriginal goal:\n{}",
                             ctx.initial_prompt
                         );
                         log(
@@ -3239,7 +3237,7 @@ async fn run_node_live(
                         iter,
                         LogStreamKind::System,
                         format!(
-                            "Knowledge / RAG ({mode}): {} archivos ({} reindexados, {} chunks) -> {} chars disponibles en {{{{rag_context}}}}.",
+                            "Knowledge / RAG ({mode}): {} files ({} reindexed, {} chunks) -> {} chars available in {{{{rag_context}}}}.",
                             stats.total_files, stats.reindexed_files, stats.total_chunks, chars
                         ),
                     );
@@ -3258,7 +3256,7 @@ async fn run_node_live(
             let template = config_str(
                 node,
                 "template",
-                "## Iteración {{iteration}}\n- Resultado: {{agent_output}}\n- Evaluación: {{judge_reason}}\n",
+                "## Iteration {{iteration}}\n- Result: {{agent_output}}\n- Evaluation: {{judge_reason}}\n",
             );
             let iter = ctx.iteration;
             let node_ws = effective_workspace(graph, node_map, node, ctx);
@@ -3332,7 +3330,7 @@ async fn run_node_live(
             let rubric = config_str(
                 node,
                 "rubric",
-                "Evalúa si el cambio actual resuelve el objetivo sin regresiones. Responde JSON: {\"decision\":\"pass\"|\"fail\",\"reason\":\"...\"}",
+                "Evaluate whether the current change solves the goal without regressions. Reply with JSON: {\"decision\":\"pass\"|\"fail\",\"reason\":\"...\"}",
             );
             let input_tpl = config_str(
                 node,
@@ -3346,7 +3344,7 @@ async fn run_node_live(
                 && eval_input.trim().len() < 80
             {
                 eval_input.push_str(&format!(
-                    "\n\nEvidencia automática del agente:\n{}",
+                    "\n\nAutomatic evidence from the agent:\n{}",
                     truncate(&ctx.last_agent_output, 2500)
                 ));
             }
@@ -3421,7 +3419,7 @@ async fn run_node_live(
                                     ChatMessage {
                                         role: "system".into(),
                                         content: Some(format!(
-                                            "{rubric}\nResponde EXCLUSIVAMENTE un objeto JSON válido con las claves \"decision\" (\"pass\" o \"fail\") y \"reason\" (string breve)."
+                                            "{rubric}\nReply ONLY with a valid JSON object with the keys \"decision\" (\"pass\" or \"fail\") and \"reason\" (short string)."
                                         )),
                                         tool_calls: None,
                                         tool_call_id: None,
@@ -3464,7 +3462,7 @@ async fn run_node_live(
                             match judge_res {
                                 Ok(resp) => {
                                     if resp.finish_reason.as_deref() == Some("length") {
-                                        return judge_unavailable("respuesta truncada");
+                                        return judge_unavailable("truncated response");
                                     }
                                     match structured_verdict(&resp.content, strict_verdict) {
                                         Some(verdict) => verdict,
@@ -3511,7 +3509,7 @@ async fn run_node_live(
             let instructions = ctx.render_template(&config_str(
                 node,
                 "instructions",
-                "Clasifica el contenido en la ruta más adecuada según la descripción de cada destino.",
+                "Classify the content into the most suitable route according to each destination's description.",
             ));
             let input_tpl = config_str(node, "inputTemplate", "{{current_prompt}}");
             let iter = ctx.iteration;
@@ -3521,7 +3519,7 @@ async fn run_node_live(
                 && eval_input.trim().len() < 80
             {
                 eval_input.push_str(&format!(
-                    "\n\nContexto del agente:\n{}",
+                    "\n\nAgent context:\n{}",
                     truncate(&ctx.last_agent_output, 2500)
                 ));
             }
@@ -3582,14 +3580,14 @@ async fn run_node_live(
                     r.id, r.label, r.description
                 ));
             }
-            route_lines.push_str("- \"fallback\": Solo si ninguna ruta anterior encaja.\n");
+            route_lines.push_str("- \"fallback\": Only if no earlier route fits.\n");
 
             let req = ChatRequest {
                 messages: vec![
                     ChatMessage {
                         role: "system".into(),
                         content: Some(format!(
-                            "{instructions}\n\nRutas disponibles:\n{route_lines}\nResponde EXCLUSIVAMENTE un objeto JSON válido con las claves \"route\" (uno de los IDs exactos anteriores o \"fallback\") y \"reason\" (explicación breve)."
+                            "{instructions}\n\nAvailable routes:\n{route_lines}\nReply ONLY with a valid JSON object with the keys \"route\" (one of the exact IDs above or \"fallback\") and \"reason\" (brief explanation)."
                         )),
                         tool_calls: None,
                         tool_call_id: None,
@@ -3633,7 +3631,7 @@ async fn run_node_live(
             let (chosen_route, reason) = match disp_res {
                 Ok(resp) => {
                     if resp.finish_reason.as_deref() == Some("length") {
-                        return judge_unavailable("respuesta truncada");
+                        return judge_unavailable("truncated response");
                     }
                     match parse_dispatcher_verdict(&resp.content, &routes) {
                         Some(v) => v,
@@ -3674,7 +3672,7 @@ async fn run_node_live(
                 log(
                     iter,
                     LogStreamKind::System,
-                    format!("Ruta '{chosen_route}' sin salida conectada; usando 'fallback'."),
+                    format!("Route '{chosen_route}' has no connected output; using 'fallback'."),
                 );
                 NodeStepOutcome::Continue("fallback".to_string())
             } else {
@@ -3871,8 +3869,7 @@ async fn run_node_live(
                                         Err(err) if err == "__CANCELLED__" => {
                                             return NodeStepOutcome::Finish(
                                                 RunOutcomeKind::Cancelled,
-                                                "Custom Prompt detenido por el usuario."
-                                                    .to_string(),
+                                                "Custom Prompt stopped by the user.".to_string(),
                                             );
                                         }
                                         Err(err) => {
@@ -3968,7 +3965,7 @@ async fn run_node_live(
                         log(
                             iter,
                             LogStreamKind::Stderr,
-                            "Custom node sin comando.".into(),
+                            "Custom node has no command.".into(),
                         );
                         return NodeStepOutcome::Continue("error".to_string());
                     }
@@ -3998,7 +3995,7 @@ async fn run_node_live(
                         }
                         Err(ShellRunError::Cancelled) => NodeStepOutcome::Finish(
                             RunOutcomeKind::Cancelled,
-                            "Custom Node detenido por el usuario.".to_string(),
+                            "Custom Node stopped by the user.".to_string(),
                         ),
                         Err(ShellRunError::Failed(msg)) => {
                             log(iter, LogStreamKind::Stderr, msg);
@@ -4188,7 +4185,7 @@ async fn run_node_live(
             let raw_coord_prompt = config_str(
                 node,
                 "coordinatorPrompt",
-                "Eres el coordinador del enjambre. Descompón el objetivo, asigna tareas claras con @worker, revisa sus entregas y llama a swarm_finish con la síntesis final.",
+                "You are the swarm coordinator. Break the goal down, assign clear tasks with @worker, review their deliveries and call swarm_finish with the final synthesis.",
             );
             let rendered_coord_prompt = ctx.render_template(&raw_coord_prompt);
 
@@ -4213,7 +4210,7 @@ async fn run_node_live(
                     .iter()
                     .all(|w| w.model_path.trim().is_empty())
             {
-                let msg = "El nodo Swarm necesita un nodo 'local_model' conectado al puerto 'model_ref' (o un modelo configurado en sus workers).".to_string();
+                let msg = "The Swarm node needs a 'local_model' node connected to the 'model_ref' port (or a model configured in its workers).".to_string();
                 log(iter, LogStreamKind::Stderr, msg.clone());
                 ctx.last_swarm_output = msg;
                 if find_next_node(&graph.edges, &node.id, "error").is_some() {
@@ -4317,7 +4314,7 @@ async fn run_node_live(
                         iter,
                         LogStreamKind::System,
                         format!(
-                            "Swarm finalizado (converged={}). Resultado disponible en {{{{swarm_output}}}} y {{{{agent_output}}}}.",
+                            "Swarm finished (converged={}). Result available in {{{{swarm_output}}}} y {{{{agent_output}}}}.",
                             res.converged
                         ),
                     );
@@ -4967,7 +4964,7 @@ fn validate_graph_connections(
         }
     }
     if nodes.len() != graph.nodes.len() {
-        return Err("El grafo contiene IDs de nodo duplicados.".into());
+        return Err("The graph contains duplicate node IDs.".into());
     }
     let mut flow_outputs = HashSet::new();
     let mut edge_ids = HashSet::new();
@@ -5005,7 +5002,7 @@ fn validate_graph_connections(
         }
         if !source.ends_with("_ref") && !flow_outputs.insert((edge.source.as_str(), source)) {
             return Err(format!(
-                "El puerto '{source}' de '{}' tiene varias salidas.",
+                "Port '{source}' of '{}' has several outputs.",
                 edge.source
             ));
         }
@@ -5217,11 +5214,13 @@ fn resolve_workspace_file(workspace: &str, rel: &str) -> Result<std::path::PathB
     };
     let rel_path = Path::new(rel);
     if rel_path.is_absolute() {
-        return Err("Memory File solo acepta rutas relativas dentro del workspace.".to_string());
+        return Err("Memory File only accepts relative paths inside the workspace.".to_string());
     }
     for comp in rel_path.components() {
         if matches!(comp, std::path::Component::ParentDir) {
-            return Err("Ruta rechazada: no se permite salir del workspace con '..'.".to_string());
+            return Err(
+                "Path rejected: leaving the workspace with '..' is not allowed.".to_string(),
+            );
         }
     }
     Ok(base.join(rel_path))
@@ -5910,10 +5909,10 @@ fn compact_tool_outputs(
                 break;
             }
             if let Some(text) = &mut msg.content {
-                if text.contains("[salida de herramienta compactada]") {
+                if text.contains("[tool output compacted]") {
                     continue;
                 }
-                let replacement = format!("{}\n[salida de herramienta compactada]", preview(text));
+                let replacement = format!("{}\n[tool output compacted]", preview(text));
                 if replacement.len() < text.len() {
                     total_bytes -= text.len() - replacement.len();
                     *text = replacement;
@@ -6210,7 +6209,7 @@ mod tests {
                         "{summary}"
                     );
                     assert!(
-                        summary.contains("Objetivo original:\noriginal goal"),
+                        summary.contains("Original goal:\noriginal goal"),
                         "{summary}"
                     );
                 }
@@ -6663,12 +6662,12 @@ mod tests {
         let routes = vec![
             DispatcherRoute {
                 id: "facturacion".into(),
-                label: "Facturación".into(),
+                label: "Billing".into(),
                 description: "".into(),
             },
             DispatcherRoute {
                 id: "soporte".into(),
-                label: "Soporte Técnico".into(),
+                label: "Technical Support".into(),
                 description: "".into(),
             },
         ];
@@ -6681,10 +6680,10 @@ mod tests {
         );
         assert_eq!(
             parse_dispatcher_verdict(
-                r#"{"route":"Soporte Técnico","reason":"Error login"}"#,
+                r#"{"route":"Technical Support","reason":"Login error"}"#,
                 &routes
             ),
-            Some(("soporte".into(), "Error login".into()))
+            Some(("soporte".into(), "Login error".into()))
         );
         assert_eq!(
             parse_dispatcher_verdict(r#"{"route":"fallback","reason":"Otro tema"}"#, &routes),
@@ -6887,7 +6886,7 @@ mod tests {
     fn local_compaction_keeps_terminal_diagnostics() {
         let output = format!(
             "exit_code: 1\n{}\nerror[E0308]: tipos incompatibles",
-            "compilación de dependencias\n".repeat(500)
+            "dependency build\n".repeat(500)
         );
         let mut original = vec![ChatMessage {
             role: "tool".into(),
@@ -7328,7 +7327,7 @@ mod tests {
                             ("workspace".into(), json!(ws)),
                             (
                                 "prompt".into(),
-                                json!("Audita Source/JavaScriptCore/wasm en WebKit 605. Usa list_files o find_files para ver archivos, lee 1 archivo clave con read_file (usa start_line y end_line para no leer todo) y busca un posible bug de bounds-check, integer overflow o UAF. Escribe un reporte conciso en .loors/REPORT.md con write_file."),
+                                json!("Audit Source/JavaScriptCore/wasm in WebKit 605. Use list_files or find_files to see the files, read 1 key file with read_file (use start_line and end_line to avoid reading everything) and look for a possible bounds-check bug, integer overflow or UAF. Write a concise report to .loors/REPORT.md with write_file."),
                             ),
                         ]),
                     },
@@ -7355,7 +7354,7 @@ mod tests {
                             ("mode".into(), json!("inject")),
                             (
                                 "inlineInstructions".into(),
-                                json!("En WebKit WASM busca unchecked integer arithmetic, raw pointers sin RefPtr, o bounds checks faltantes. Sé breve y concreto."),
+                                json!("In WebKit WASM look for unchecked integer arithmetic, raw pointers without RefPtr, or missing bounds checks. Be brief and concrete."),
                             ),
                         ]),
                     },
@@ -7368,7 +7367,7 @@ mod tests {
                         config: HashMap::from([
                             (
                                 "systemPrompt".into(),
-                                json!("Eres un auditor de seguridad de WebKit/C++. Usa las herramientas de forma eficiente (máximo 5 pasos) y escribe el hallazgo en .loors/REPORT.md."),
+                                json!("You are a WebKit/C++ security auditor. Use the tools efficiently (at most 5 steps) and write the finding to .loors/REPORT.md."),
                             ),
                             (
                                 "tools".into(),
@@ -7386,9 +7385,9 @@ mod tests {
                         config: HashMap::from([
                             (
                                 "rubric".into(),
-                                json!("Aprueba (pass) si el auditor analizó código real de WebKit y produjo un análisis técnico concreto."),
+                                json!("Pass if the auditor analysed real WebKit code and produced a concrete technical analysis."),
                             ),
-                            ("inputTemplate".into(), json!("Análisis del auditor:\n{{agent_output}}")),
+                            ("inputTemplate".into(), json!("Auditor analysis:\n{{agent_output}}")),
                         ]),
                     },
                 },
@@ -7397,7 +7396,7 @@ mod tests {
                     data: GraphNodeData {
                         kind: "output".into(),
                         title: "Fin E2E".into(),
-                        config: HashMap::from([("label".into(), json!("Auditoría WebKit completada"))]),
+                        config: HashMap::from([("label".into(), json!("WebKit audit completed"))]),
                     },
                 },
             ],
@@ -7530,7 +7529,7 @@ mod tests {
                             ("workspace".into(), json!(ws)),
                             (
                                 "prompt".into(),
-                                json!("Audita Source/JavaScriptCore/wasm y Source/JavaScriptCore/dfg en AppleWebKit 605. En cada ciclo: 1) revisa la memoria para no repetir, 2) inspecciona un archivo con grep_search/read_file, 3) escribe tu hallazgo concreto en .loors/REPORT.md usando write_file, y responde un resumen breve."),
+                                json!("Audit Source/JavaScriptCore/wasm and Source/JavaScriptCore/dfg in AppleWebKit 605. In each cycle: 1) review the memory so you do not repeat yourself, 2) inspect a file with grep_search/read_file, 3) write your concrete finding to .loors/REPORT.md using write_file, and reply with a brief summary."),
                             ),
                         ]),
                     },
@@ -7559,7 +7558,7 @@ mod tests {
                             ("mode".into(), json!("inject")),
                             (
                                 "inlineInstructions".into(),
-                                json!("En WebKit/JSC busca integer overflows, bounds checks faltantes o raw pointers sin RefPtr/CheckedPtr. Usa como máximo 4 tool calls antes de escribir .loors/REPORT.md con write_file."),
+                                json!("In WebKit/JSC look for integer overflows, missing bounds checks or raw pointers without RefPtr/CheckedPtr. Use at most 4 tool calls before writing .loors/REPORT.md with write_file."),
                             ),
                         ]),
                     },
@@ -7583,7 +7582,7 @@ mod tests {
                         config: HashMap::from([
                             (
                                 "systemPrompt".into(),
-                                json!("Eres un auditor de seguridad C++/WebKit. Memoria previa:\n{{memory}}\nNo repitas archivos ya auditados. Escribe el reporte en .loors/REPORT.md y devuelve un resumen concreto."),
+                                json!("You are a C++/WebKit security auditor. Previous memory:\n{{memory}}\nDo not repeat files already audited. Write the report to .loors/REPORT.md and return a concrete summary."),
                             ),
                             (
                                 "tools".into(),
@@ -7601,9 +7600,9 @@ mod tests {
                         config: HashMap::from([
                             (
                                 "rubric".into(),
-                                json!("Aprueba (pass) si el auditor analizó código real de WebKit citando archivo, función y líneas concretas."),
+                                json!("Pass if the auditor analysed real WebKit code, citing the file, function and concrete lines."),
                             ),
-                            ("inputTemplate".into(), json!("Análisis del auditor:\n{{agent_output}}")),
+                            ("inputTemplate".into(), json!("Auditor analysis:\n{{agent_output}}")),
                         ]),
                     },
                 },
@@ -7631,7 +7630,7 @@ mod tests {
                             ("maxIterations".into(), json!(2)),
                             (
                                 "feedbackTemplate".into(),
-                                json!("Ciclo {{iteration}}: audita OTRO archivo distinto en Source/JavaScriptCore/dfg o wasm. Evaluación anterior: {{judge_reason}}"),
+                                json!("Cycle {{iteration}}: audit a DIFFERENT file in Source/JavaScriptCore/dfg or wasm. Previous evaluation: {{judge_reason}}"),
                             ),
                         ]),
                     },
@@ -7640,8 +7639,8 @@ mod tests {
                     id: "out".into(),
                     data: GraphNodeData {
                         kind: "output".into(),
-                        title: "Fin Auditoría".into(),
-                        config: HashMap::from([("label".into(), json!("2 ciclos de auditoría completados"))]),
+                        title: "End of audit".into(),
+                        config: HashMap::from([("label".into(), json!("2 audit cycles completed"))]),
                     },
                 },
             ],
@@ -8373,7 +8372,7 @@ mod tests {
                     ("maxRunMinutes", json!(2)),
                 ]),
                 node("gate", "human_gate", "Validar", vec![
-                    ("message", json!("¿Apruebas?")),
+                    ("message", json!("Do you approve?")),
                     ("previewTemplate", json!("contenido a validar")),
                 ]),
                 node("log", "database", "Registrar", vec![
@@ -8803,7 +8802,7 @@ mod tests {
         }
         assert!(validate_graph_connections(&graph, &nodes)
             .unwrap_err()
-            .contains("varias salidas"));
+            .contains("has several outputs"));
         graph.edges.pop();
         graph.edges[0].target = "missing".into();
         assert!(validate_graph_connections(&graph, &nodes)

@@ -66,7 +66,7 @@ pub(super) async fn execute_file_tool(workspace: &str, name: &str, args: &Value)
 
         "find_files" => {
             let Some(pattern) = args.get("pattern").and_then(|v| v.as_str()) else {
-                return ToolResult::failed("Falta el parámetro obligatorio 'pattern'.");
+                return ToolResult::failed("Missing required parameter 'pattern'.");
             };
             let needle = pattern.to_lowercase();
             #[cfg(any(target_os = "linux", windows))]
@@ -99,9 +99,7 @@ pub(super) async fn execute_file_tool(workspace: &str, name: &str, args: &Value)
                         .take(100)
                         .collect();
                     if matches.is_empty() {
-                        ToolResult::success(format!(
-                            "No se encontraron archivos que coincidan con '{pattern}'."
-                        ))
+                        ToolResult::success(format!("No files found matching con '{pattern}'."))
                     } else {
                         ToolResult::success(matches.join("\n"))
                     }
@@ -112,7 +110,7 @@ pub(super) async fn execute_file_tool(workspace: &str, name: &str, args: &Value)
 
         "grep_search" => {
             let Some(pattern) = args.get("pattern").and_then(|v| v.as_str()) else {
-                return ToolResult::failed("Falta el parámetro obligatorio 'pattern'.");
+                return ToolResult::failed("Missing required parameter 'pattern'.");
             };
             let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
             #[cfg(any(target_os = "linux", windows))]
@@ -196,7 +194,7 @@ pub(super) async fn execute_file_tool(workspace: &str, name: &str, args: &Value)
                         for (idx, line) in content.lines().enumerate() {
                             let trimmed = line.trim();
                             if is_rich
-                                && (trimmed.starts_with("--- [Página ")
+                                && (trimmed.starts_with("--- [Page ")
                                     || trimmed.starts_with("## Slide "))
                             {
                                 current_page_tag = Some(
@@ -231,7 +229,7 @@ pub(super) async fn execute_file_tool(workspace: &str, name: &str, args: &Value)
                         }
                     }
                     if hits.is_empty() {
-                        ToolResult::success(format!("Sin coincidencias para '{pattern}'."))
+                        ToolResult::success(format!("No matches for '{pattern}'."))
                     } else {
                         ToolResult::success(hits.join("\n"))
                     }
@@ -242,20 +240,20 @@ pub(super) async fn execute_file_tool(workspace: &str, name: &str, args: &Value)
 
         "edit_file" => {
             let Some(rel) = args.get("path").and_then(|v| v.as_str()) else {
-                return ToolResult::failed("Falta el parámetro obligatorio 'path'.");
+                return ToolResult::failed("Missing required parameter 'path'.");
             };
             let Some(old_text) = args.get("old_text").and_then(|v| v.as_str()) else {
-                return ToolResult::failed("Falta el parámetro obligatorio 'old_text'.");
+                return ToolResult::failed("Missing required parameter 'old_text'.");
             };
             let Some(new_text) = args.get("new_text").and_then(|v| v.as_str()) else {
-                return ToolResult::failed("Falta el parámetro obligatorio 'new_text'.");
+                return ToolResult::failed("Missing required parameter 'new_text'.");
             };
 
             #[cfg(target_os = "linux")]
             if commands::isolated_tools_required() {
                 return match isolated_mutate_text(workspace, rel, "edit", old_text, new_text).await
                 {
-                    Ok(_) => ToolResult::success(format!("Archivo '{rel}' editado correctamente.")),
+                    Ok(_) => ToolResult::success(format!("File '{rel}' edited successfully.")),
                     Err(e) => ToolResult::failed(format!("Error: {e}")),
                 };
             }
@@ -273,7 +271,7 @@ pub(super) async fn execute_file_tool(workspace: &str, name: &str, args: &Value)
                             apply_fuzzy_edit(&content, old_text, new_text)
                         else {
                             return ToolResult::failed(format!(
-                                "No se encontró el bloque 'old_text' en '{rel}' (ni con normalización CRLF ni por líneas). Lee el archivo primero con read_file."
+                                "The 'old_text' block was not found in '{rel}' (neither with CRLF normalisation nor line by line). Read the file first with read_file."
                             ));
                         };
                         match atomic_write_workspace_file_checked(&path, &updated, Some(&content)) {
@@ -290,7 +288,7 @@ pub(super) async fn execute_file_tool(workspace: &str, name: &str, args: &Value)
                                     .collect::<Vec<_>>()
                                     .join("\n");
                                 ToolResult::success(format!(
-                                    "Archivo '{rel}' editado correctamente.\nLíneas actualizadas ({}..{}):\n{snippet}",
+                                    "File '{rel}' edited successfully.\nUpdated lines ({}..{}):\n{snippet}",
                                     snippet_start + 1,
                                     snippet_end
                                 ))
@@ -306,10 +304,10 @@ pub(super) async fn execute_file_tool(workspace: &str, name: &str, args: &Value)
 
         "write_file" => {
             let Some(rel) = args.get("path").and_then(|v| v.as_str()) else {
-                return ToolResult::failed("Falta el parámetro obligatorio 'path'.");
+                return ToolResult::failed("Missing required parameter 'path'.");
             };
             let Some(content) = args.get("content").and_then(|v| v.as_str()) else {
-                return ToolResult::failed("Falta el parámetro obligatorio 'content'.");
+                return ToolResult::failed("Missing required parameter 'content'.");
             };
             let _mutation = match WORKSPACE_MUTATIONS.lock() {
                 Ok(guard) => guard,
@@ -321,7 +319,7 @@ pub(super) async fn execute_file_tool(workspace: &str, name: &str, args: &Value)
                     .and_then(|root| isolated_create_text(&root, Path::new(rel), content));
                 return match result {
                     Ok(()) => ToolResult::success(format!(
-                        "Archivo '{rel}' creado ({} bytes).",
+                        "File '{rel}' created ({} bytes).",
                         content.len()
                     )),
                     Err(e) => ToolResult::failed(format!("Error: {e}")),
@@ -330,7 +328,7 @@ pub(super) async fn execute_file_tool(workspace: &str, name: &str, args: &Value)
             match resolve_safe_path(workspace, rel) {
                 Ok(path) => match atomic_write_workspace_file(&path, content) {
                     Ok(_) => ToolResult::success(format!(
-                        "Archivo '{}' escrito ({} bytes).",
+                        "File '{}' written ({} bytes).",
                         rel,
                         content.len()
                     )),
@@ -342,12 +340,12 @@ pub(super) async fn execute_file_tool(workspace: &str, name: &str, args: &Value)
 
         "delete_file" => {
             let Some(rel) = args.get("path").and_then(|v| v.as_str()) else {
-                return ToolResult::failed("Falta el parámetro obligatorio 'path'.");
+                return ToolResult::failed("Missing required parameter 'path'.");
             };
             #[cfg(target_os = "linux")]
             if commands::isolated_tools_required() {
                 return match isolated_mutate_text(workspace, rel, "delete", "", "").await {
-                    Ok(_) => ToolResult::success(format!("Archivo '{rel}' eliminado.")),
+                    Ok(_) => ToolResult::success(format!("File '{rel}' deleted.")),
                     Err(e) => ToolResult::failed(format!("Error: {e}")),
                 };
             }
@@ -357,7 +355,7 @@ pub(super) async fn execute_file_tool(workspace: &str, name: &str, args: &Value)
             };
             match resolve_safe_path(workspace, rel) {
                 Ok(path) if path.is_file() => match fs::remove_file(&path) {
-                    Ok(_) => ToolResult::success(format!("Archivo '{rel}' eliminado.")),
+                    Ok(_) => ToolResult::success(format!("File '{rel}' deleted.")),
                     Err(e) => ToolResult::failed(format!("Error eliminando '{rel}': {e}")),
                 },
                 Ok(_) => ToolResult::failed("Error: deletion requires a regular file"),
@@ -1138,7 +1136,7 @@ pub(super) async fn read_file_result(workspace: &str, args: &Value) -> Result<St
     let rel = args
         .get("path")
         .and_then(Value::as_str)
-        .ok_or("Falta el parámetro obligatorio 'path'.")?;
+        .ok_or("Missing required parameter 'path'.")?;
     let start = args
         .get("start_line")
         .and_then(Value::as_u64)
@@ -1181,7 +1179,7 @@ pub(super) async fn read_file_result(workspace: &str, args: &Value) -> Result<St
         };
         if !path.starts_with(&root) || !path.is_file() {
             return Err(
-                "Ruta rechazada: read_file requires a regular file inside the workspace.".into(),
+                "Path rejected: read_file requires a regular file inside the workspace.".into(),
             );
         }
         docs::read_document_or_text(&path)
@@ -1204,7 +1202,7 @@ pub(super) async fn read_file_result(workspace: &str, args: &Value) -> Result<St
         .join("\n");
     if end < total {
         output.push_str(&format!(
-            "\n... [Mostrando líneas {}..{} de {} totales; usa start_line/end_line para leer más]",
+            "\n... [Showing lines {}..{} of {} in total; use start_line/end_line to read more]",
             start + 1,
             end,
             total,

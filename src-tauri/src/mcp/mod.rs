@@ -184,7 +184,7 @@ impl McpSession {
         workspace: &str,
     ) -> Result<StdioTransport, String> {
         if config.command.trim().is_empty() {
-            return Err(format!("MCP '{}' sin comando configurado.", config.name));
+            return Err(format!("MCP '{}' has no command configured.", config.name));
         }
 
         let mut cmd = Command::new(&config.command);
@@ -245,7 +245,7 @@ impl McpSession {
 
         let mut child = cmd
             .spawn()
-            .map_err(|e| format!("No se pudo arrancar servidor MCP '{}': {e}", config.name))?;
+            .map_err(|e| format!("Could not start MCP server '{}': {e}", config.name))?;
 
         #[cfg(unix)]
         let process_group = McpProcessGroup(child.id());

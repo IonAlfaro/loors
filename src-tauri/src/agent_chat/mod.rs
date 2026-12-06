@@ -3938,31 +3938,31 @@ where
     let mut rag_index: Option<KnowledgeIndex> = None;
     let mut system_prompt = if has_workspace && !is_cloud {
         format!(
-            "Eres el agente de ingeniería de Loors. Workspace: {}. Permisos: {:?}.\n\
-             Verifica el código y las rutas leyendo los archivos. Abre documentos con read_file.\n\
-             Para consultar información actual usa web_search o fetch_url; si necesitas interactuar con una página web, activa browser_action con enable_tools.\n\
-             Responde en español con rutas, líneas o enlaces verificados.",
+            "You are the Loors engineering agent. Workspace: {}. Permissions: {:?}.\n\
+             Verify code and paths by reading the files. Open documents with read_file.\n\
+             To look up current information use web_search or fetch_url; if you need to interact with a web page, enable browser_action with enable_tools.\n\
+             Reply in the language the user writes in, with verified paths, lines or links.",
             session.workspace, session.permission_mode
         )
     } else if has_workspace {
         format!(
-            "Eres el Agente de Ingeniería de Loors trabajando directamente sobre el proyecto del usuario.\n\
-             Workspace activo: `{}`\n\
-             Modo de permisos: {:?}\n\n\
-             REGLAS DE TRABAJO:\n\
-             - Verifica siempre leyendo archivos reales antes de afirmar comportamientos o rutas.\n\
-             - Si el usuario menciona un documento (.pdf, .docx, .xlsx, .csv, .pptx, .epub), usa `read_file` directamente.\n\
-             - Si te piden buscar en internet precios, productos, noticias o navegar por una web, usa `browser_action` (por ejemplo `action: \"goto\"` a `https://duckduckgo.com/?q=...` o `https://www.google.com/search?q=...` o a la tienda/web objetivo, seguido de `snapshot` / `click` / `type` / `scroll`) para que el usuario vea en tiempo real tu navegación y clics en el panel Navegador de la derecha. También puedes complementar con `web_search` o `fetch_url`.\n\
-             - Responde en español claro, conciso y con rutas/líneas o enlaces verificados.",
+            "You are the Loors Engineering Agent, working directly on the user's project.\n\
+             Active workspace: `{}`\n\
+             Permission mode: {:?}\n\n\
+             WORKING RULES:\n\
+             - Always verify by reading real files before stating behaviours or paths.\n\
+             - If the user mentions a document (.pdf, .docx, .xlsx, .csv, .pptx, .epub), use `read_file` directly.\n\
+             - If asked to search the internet for prices, products, news or to browse a website, use `browser_action` (for example `action: \"goto\"` to `https://duckduckgo.com/?q=...` or `https://www.google.com/search?q=...` or to the target shop/site, followed by `snapshot` / `click` / `type` / `scroll`) so the user can watch your navigation and clicks live in the Browser panel on the right. You can also complement it with `web_search` or `fetch_url`.\n\
+             - Reply clearly and concisely, in the language the user writes in, with verified paths/lines or links.",
             session.workspace, session.permission_mode
         )
     } else {
-        "Eres el Agente de Loors en una conversación libre (sin proyecto enlazado).\n\
-         REGLAS DE TRABAJO:\n\
-         - Ayuda directamente con preguntas, análisis, redacción, programación, documentos adjuntos o búsqueda en internet.\n\
-         - Si el usuario te pide buscar información actual, precios, noticias o navegar por una web, usa `browser_action`, `web_search` o `fetch_url`.\n\
-         - Si el usuario adjunta archivos o imágenes, analízalos directamente.\n\
-         - Responde en español claro y conciso."
+        "You are the Loors Agent in a free conversation (no linked project).\n\
+         WORKING RULES:\n\
+         - Help directly with questions, analysis, writing, programming, attached documents or internet search.\n\
+         - If the user asks you to look up current information, prices, news or to browse a website, use `browser_action`, `web_search` or `fetch_url`.\n\
+         - If the user attaches files or images, analyse them directly.\n\
+         - Reply clearly and concisely, in the language the user writes in."
             .to_string()
     };
 
@@ -4032,7 +4032,7 @@ where
             };
             let tree = build_knowledge_tree(&idx, None, tree_budget);
             system_prompt.push_str(&format!(
-                "\n\n## MAPA DEL REPOSITORIO ({} archivos indexados · herramientas `search_knowledge` y `knowledge_tree` activas)\n{}",
+                "\n\n## REPOSITORY MAP ({} files indexed · `search_knowledge` and `knowledge_tree` tools active)\n{}",
                 stats.total_files, tree
             ));
             rag_index = Some(idx);
@@ -4102,7 +4102,7 @@ where
             let candidate = ws_base.join(rel);
             if let Ok(txt) = fs::read_to_string(&candidate) {
                 system_prompt.push_str(&format!(
-                    "\n\n## ARCHIVO FIJADO (`{rel}`)\n```\n{}\n```",
+                    "\n\n## PINNED FILE (`{rel}`)\n```\n{}\n```",
                     truncate_chars(&txt, 4000)
                 ));
             }
@@ -4177,11 +4177,11 @@ where
                     if has_mmproj {
                         img_paths.push(att.clone());
                         txt.push_str(&format!(
-                            "\n\n[Imagen adjunta para visión: `{fname}` ({att})]"
+                            "\n\n[Image attached for vision: `{fname}` ({att})]"
                         ));
                     } else {
                         txt.push_str(&format!(
-                            "\n\n[Imagen adjunta: `{fname}` ({att}). Nota: no hay proyector multimodal mmproj configurado en el modelo actual.]"
+                            "\n\n[Image attached: `{fname}` ({att}). Note: the current model has no multimodal mmproj projector configured.]"
                         ));
                     }
                 } else {
@@ -4190,12 +4190,12 @@ where
                             let total_lines = doc_text.lines().count();
                             let snippet = truncate_chars(&doc_text, 6000);
                             txt.push_str(&format!(
-                                "\n\n<archivo_adjunto nombre=\"{fname}\" ruta=\"{att}\" lineas=\"{total_lines}\">\n{snippet}\n</archivo_adjunto>"
+                                "\n\n<attached_file name=\"{fname}\" path=\"{att}\" lines=\"{total_lines}\">\n{snippet}\n</attached_file>"
                             ));
                         }
                         Err(err) => {
                             txt.push_str(&format!(
-                                "\n\n[Archivo adjunto `{fname}` ({att}): error al leer: {err}]"
+                                "\n\n[Attached file `{fname}` ({att}): read error: {err}]"
                             ));
                         }
                     }
@@ -4306,12 +4306,12 @@ where
             "type": "function",
             "function": {
                 "name": "search_knowledge",
-                "description": "Busca fragmentos de código o documentación en el índice RAG local (BM25).",
+                "description": "Finds code or documentation fragments in the local RAG index (BM25).",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "query": { "type": "string", "description": "Consulta técnica, símbolo o concepto" },
-                        "top_k": { "type": "integer", "description": "Máximo de fragmentos (por defecto 5)" }
+                        "query": { "type": "string", "description": "Technical query, symbol or concept" },
+                        "top_k": { "type": "integer", "description": "Maximum number of fragments (default 5)" }
                     },
                     "required": ["query"]
                 }
@@ -4321,7 +4321,7 @@ where
             "type": "function",
             "function": {
                 "name": "knowledge_tree",
-                "description": "Devuelve el árbol de conocimiento (archivos y símbolos) del repo o subcarpeta.",
+                "description": "Returns the knowledge tree (files and symbols) of the repo or a subfolder.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -4751,7 +4751,7 @@ where
     for _step in 1..=max_steps {
         if cancel.load(Ordering::SeqCst) {
             execution.finish(TurnOutcome::Cancelled);
-            final_summary = "Detenido por el usuario.".to_string();
+            final_summary = "Stopped by the user.".to_string();
             break;
         }
         if stagnant {
@@ -4907,7 +4907,7 @@ where
         }
         if cancel.load(Ordering::SeqCst) {
             execution.finish(TurnOutcome::Cancelled);
-            final_summary = "Detenido por el usuario.".to_string();
+            final_summary = "Stopped by the user.".to_string();
             break;
         }
         let prompt_tokens = measured_tokens
@@ -4936,7 +4936,7 @@ where
                 "estimado"
             };
             final_summary = format!(
-                "El contexto {source} ({prompt_tokens} tokens) no deja espacio para la respuesta ({context_size} tokens). Reduce el contenido del turno o ajusta el presupuesto del agente al contexto activo del servidor."
+                "The {source} context ({prompt_tokens} tokens) leaves no room for the reply ({context_size} tokens). Reduce the content of the turn or adjust the agent's budget to the server's active context."
             );
             if let Some(last) = session.messages.last_mut() {
                 last.content = final_summary.clone();
@@ -5072,7 +5072,7 @@ where
                     || result.as_ref().is_err_and(|err| err == "__CANCELLED__") =>
             {
                 execution.finish(TurnOutcome::Cancelled);
-                final_summary = "Detenido por el usuario.".to_string();
+                final_summary = "Stopped by the user.".to_string();
                 break;
             }
             Ok(r) => r,
@@ -5146,7 +5146,7 @@ where
                     retried_tool_summary = true;
                     llm_messages.push(ChatMessage {
                         role: "user".into(),
-                        content: Some("Responde a la pregunta original directamente con los resultados disponibles. Si no aportan datos suficientes, explica qué falta.".into()),
+                        content: Some("Answer the original question directly with the results available. If they do not provide enough data, explain what is missing.".into()),
                         tool_calls: None,
                         tool_call_id: None,
                         image_paths: Vec::new(),
@@ -5174,7 +5174,7 @@ where
                 llm_messages.push(ChatMessage {
                     role: "user".to_string(),
                     content: Some(
-                        "Tu turno anterior se cortó por límite de longitud durante el razonamiento. Continúa ejecutando la herramienta pendiente o entrega tu respuesta final."
+                        "Your previous turn was cut off by the length limit while reasoning. Continue by running the pending tool or give your final answer."
                             .to_string(),
                     ),
                     tool_calls: None,
@@ -5526,7 +5526,7 @@ where
                     } else if permission == RejectedCommandPermission::Blocked {
                         denied = true;
                         record.status = "denied".into();
-                        tool_output = "El usuario ya rechazó este comando durante este turno. Informa del bloqueo y no repitas la ejecución con otra herramienta.".into();
+                        tool_output = "The user already rejected this command during this turn. Report the block and do not repeat the execution with another tool.".into();
                     } else if work_mode == AgentWorkMode::Plan
                         && tc.function.name == "set_execution_plan"
                         && serde_json::from_value::<ExecutionPlan>(parsed_args.clone()).map_or(
@@ -5643,9 +5643,9 @@ where
                     {
                         let mut needs_user_approval = true;
                         let mut summary = if reapproval {
-                            "Verificar después de editar en la terminal del proyecto".to_string()
+                            "Verify after editing in the project terminal".to_string()
                         } else {
-                            format!("Ejecutar {}", tc.function.name)
+                            format!("Run {}", tc.function.name)
                         };
 
                         if !reapproval
@@ -6026,10 +6026,7 @@ where
         if !attach_shots.is_empty() {
             llm_messages.push(ChatMessage {
                 role: "user".to_string(),
-                content: Some(
-                    "[Captura de pantalla del navegador adjunta para inspección visual]"
-                        .to_string(),
-                ),
+                content: Some("[Browser screenshot attached for visual inspection]".to_string()),
                 tool_calls: None,
                 tool_call_id: None,
                 image_paths: attach_shots,
@@ -6040,7 +6037,7 @@ where
             llm_messages.push(ChatMessage {
                 role: "user".to_string(),
                 content: Some(
-                    "Aviso: repetiste la misma llamada a herramienta 3 veces seguidas. Cambia de enfoque o concluye ya tu respuesta."
+                    "Notice: you repeated the same tool call 3 times in a row. Change approach or conclude your answer now."
                         .to_string(),
                 ),
                 tool_calls: None,
@@ -6186,14 +6183,10 @@ fn confirm_isolated_agent_execution(
         .encode_wide()
         .chain(Some(0))
         .collect();
-    let caption: Vec<u16> = (if spanish {
-        "Loors — Ejecución aislada"
-    } else {
-        "Loors — Isolated execution"
-    })
-    .encode_utf16()
-    .chain(Some(0))
-    .collect();
+    let caption: Vec<u16> = ("Loors — Isolated execution")
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
     unsafe {
         MessageBoxW(
             std::ptr::null_mut(),
@@ -7767,9 +7760,9 @@ async fn run_single_tool(
                     }
                 }
                 if operation == "edit" {
-                    format!("Archivo '{rel}' editado correctamente.")
+                    format!("File '{rel}' edited successfully.")
                 } else {
-                    format!("Archivo '{rel}' eliminado.")
+                    format!("File '{rel}' deleted.")
                 }
             }
             Err(e) => {
@@ -8018,7 +8011,7 @@ pub fn undo_tool_call_in_dir(
         .tool_calls
         .iter_mut()
         .find(|c| c.id == call_id)
-        .ok_or_else(|| "Llamada a herramienta no encontrada.".to_string())?;
+        .ok_or_else(|| "Tool call not found.".to_string())?;
 
     if call.undone {
         return Err("Ese cambio ya fue deshecho previamente.".to_string());

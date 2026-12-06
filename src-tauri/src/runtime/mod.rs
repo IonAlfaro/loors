@@ -59,7 +59,7 @@ pub fn save_custom_runtime_path(path: &str, spanish: bool) -> Result<(), String>
     if let Some(parent) = cfg_path.parent() {
         fs::create_dir_all(parent).map_err(|e| {
             if spanish {
-                format!("No se pudo crear carpeta de configuración: {e}")
+                format!("Could not create the configuration folder: {e}")
             } else {
                 format!("Could not create configuration directory: {e}")
             }
@@ -71,7 +71,7 @@ pub fn save_custom_runtime_path(path: &str, spanish: bool) -> Result<(), String>
     .map_err(|e| e.to_string())?;
     fs::write(cfg_path, json).map_err(|e| {
         if spanish {
-            format!("No se pudo guardar runtime personalizado: {e}")
+            format!("Could not save the custom runtime: {e}")
         } else {
             format!("Could not save custom runtime: {e}")
         }
@@ -189,7 +189,7 @@ pub fn uninstall_runtime(backend: RuntimeBackendKind, spanish: bool) -> Result<(
     if dir.exists() {
         fs::remove_dir_all(&dir).map_err(|e| {
             if spanish {
-                format!("No se pudo eliminar el runtime: {e}")
+                format!("Could not delete the runtime: {e}")
             } else {
                 format!("Could not remove the runtime: {e}")
             }
@@ -332,7 +332,7 @@ fn activate_in(
     };
     if !valid_version_name(version) {
         return Err(message(
-            "Versión de runtime no válida.",
+            "Invalid runtime version.",
             "Invalid runtime version.",
         ));
     }
@@ -340,7 +340,7 @@ fn activate_in(
     let source = archive_dir(base, &backend).join(version);
     if read_manifest(&source).is_none() {
         return Err(message(
-            "Esa versión ya no está guardada.",
+            "That version is no longer saved.",
             "That version is no longer stored.",
         ));
     }
@@ -348,7 +348,7 @@ fn activate_in(
         format!(
             "{}: {e}",
             message(
-                "No se pudo apartar el runtime actual (¿lo usa otro proceso?)",
+                "Could not set the current runtime aside (is another process using it?)",
                 "Could not set the current runtime aside (is another process using it?)"
             )
         )
@@ -358,7 +358,7 @@ fn activate_in(
         format!(
             "{}: {e}",
             message(
-                "No se pudo activar esa versión",
+                "Could not activate that version",
                 "Could not activate that version"
             )
         )
@@ -370,7 +370,7 @@ fn activate_in(
     };
     let binary_path = find_file_recursive(&active, binary_name).ok_or_else(|| {
         message(
-            "La versión guardada no contiene llama-server.",
+            "The saved version does not contain llama-server.",
             "The stored version has no llama-server.",
         )
     })?;
@@ -389,17 +389,13 @@ pub fn delete_runtime_version(
     spanish: bool,
 ) -> Result<(), String> {
     if !valid_version_name(version) {
-        return Err(if spanish {
-            "Versión de runtime no válida.".into()
-        } else {
-            "Invalid runtime version.".into()
-        });
+        return Err("Invalid runtime version.".into());
     }
     let dir = archive_dir(&runtimes_base_dir(), &resolve_backend(backend)).join(version);
     if dir.exists() {
         fs::remove_dir_all(&dir).map_err(|e| {
             if spanish {
-                format!("No se pudo eliminar esa versión: {e}")
+                format!("Could not delete that version: {e}")
             } else {
                 format!("Could not remove that version: {e}")
             }
@@ -438,22 +434,10 @@ async fn fetch_releases(
             }
         })?
         .error_for_status()
-        .map_err(|e| {
-            if spanish {
-                format!("GitHub devolvió un error HTTP: {e}")
-            } else {
-                format!("GitHub returned an HTTP error: {e}")
-            }
-        })?
+        .map_err(|e| format!("GitHub returned an HTTP error: {e}"))?
         .json()
         .await
-        .map_err(|e| {
-            if spanish {
-                format!("No se pudo parsear la lista de releases de llama.cpp: {e}")
-            } else {
-                format!("Could not parse the llama.cpp release list: {e}")
-            }
-        })
+        .map_err(|e| format!("Could not parse the llama.cpp release list: {e}"))
 }
 
 fn compatible_release<'a>(
@@ -518,7 +502,7 @@ where
         percent: None,
         message: if spanish {
             format!(
-                "Buscando la última versión oficial de llama.cpp para {}...",
+                "Looking for the latest official llama.cpp release for {}...",
                 backend_key(&backend)
             )
         } else {
@@ -554,19 +538,10 @@ where
     // The version being replaced is kept so a worse update can be rolled back.
     // Failing here (a file still in use) would leave old and new files mixed.
     archive_installed(&runtimes_base_dir(), &backend).map_err(|e| {
-        if spanish {
-            format!("No se pudo reemplazar el runtime instalado (¿lo usa otro proceso?): {e}")
-        } else {
-            format!("Could not replace the installed runtime (is another process using it?): {e}")
-        }
+        format!("Could not replace the installed runtime (is another process using it?): {e}")
     })?;
-    fs::create_dir_all(&target_dir).map_err(|e| {
-        if spanish {
-            format!("No se pudo crear el directorio de runtime: {e}")
-        } else {
-            format!("Could not create the runtime directory: {e}")
-        }
-    })?;
+    fs::create_dir_all(&target_dir)
+        .map_err(|e| format!("Could not create the runtime directory: {e}"))?;
 
     let primary_name = assets_to_download[0].name.clone();
 
@@ -778,13 +753,8 @@ where
         })?;
 
     let total = resp.content_length().or(Some(asset.size));
-    let mut file = File::create(dest).map_err(|e| {
-        if spanish {
-            format!("No se pudo crear {}: {e}", dest.display())
-        } else {
-            format!("Could not create {}: {e}", dest.display())
-        }
-    })?;
+    let mut file =
+        File::create(dest).map_err(|e| format!("Could not create {}: {e}", dest.display()))?;
     let mut stream = resp.bytes_stream();
     let mut downloaded: u64 = 0;
     let mut last_reported: u64 = 0;
@@ -797,13 +767,8 @@ where
                 format!("Error reading download: {e}")
             }
         })?;
-        file.write_all(&bytes).map_err(|e| {
-            if spanish {
-                format!("Error escribiendo archivo: {e}")
-            } else {
-                format!("Error writing file: {e}")
-            }
-        })?;
+        file.write_all(&bytes)
+            .map_err(|e| format!("Error writing file: {e}"))?;
         downloaded += bytes.len() as u64;
 
         if downloaded - last_reported >= 512 * 1024 || total == Some(downloaded) {
@@ -864,7 +829,7 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path, spanish: bool) -> Result
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(if spanish {
-            format!("Error extrayendo archivo .tar.gz: {stderr}")
+            format!("Error extracting the .tar.gz file: {stderr}")
         } else {
             format!("Error extracting .tar.gz archive: {stderr}")
         });
@@ -875,24 +840,14 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path, spanish: bool) -> Result
 #[cfg(unix)]
 fn ensure_executable(path: &Path, spanish: bool) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    let meta = fs::metadata(path).map_err(|e| {
-        if spanish {
-            format!("No se pudieron leer permisos de {}: {e}", path.display())
-        } else {
-            format!("Could not read permissions of {}: {e}", path.display())
-        }
-    })?;
+    let meta = fs::metadata(path)
+        .map_err(|e| format!("Could not read permissions of {}: {e}", path.display()))?;
     let mut perms = meta.permissions();
     let mode = perms.mode();
     if mode & 0o111 == 0 {
         perms.set_mode(mode | 0o755);
-        fs::set_permissions(path, perms).map_err(|e| {
-            if spanish {
-                format!("No se pudo marcar como ejecutable {}: {e}", path.display())
-            } else {
-                format!("Could not mark {} as executable: {e}", path.display())
-            }
-        })?;
+        fs::set_permissions(path, perms)
+            .map_err(|e| format!("Could not mark {} as executable: {e}", path.display()))?;
     }
     Ok(())
 }
@@ -907,7 +862,7 @@ fn extract_zip(zip_path: &Path, dest_dir: &Path, spanish: bool) -> Result<(), St
     })?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| {
         if spanish {
-            format!("Archivo zip inválido: {e}")
+            format!("Invalid zip file: {e}")
         } else {
             format!("Invalid ZIP file: {e}")
         }
@@ -928,7 +883,7 @@ fn extract_zip(zip_path: &Path, dest_dir: &Path, spanish: bool) -> Result<(), St
         if entry.is_dir() {
             fs::create_dir_all(&out_path).map_err(|e| {
                 if spanish {
-                    format!("Error creando carpeta: {e}")
+                    format!("Error creating folder: {e}")
                 } else {
                     format!("Error creating directory: {e}")
                 }
@@ -937,26 +892,16 @@ fn extract_zip(zip_path: &Path, dest_dir: &Path, spanish: bool) -> Result<(), St
             if let Some(parent) = out_path.parent() {
                 fs::create_dir_all(parent).map_err(|e| {
                     if spanish {
-                        format!("Error creando carpeta: {e}")
+                        format!("Error creating folder: {e}")
                     } else {
                         format!("Error creating directory: {e}")
                     }
                 })?;
             }
-            let mut outfile = File::create(&out_path).map_err(|e| {
-                if spanish {
-                    format!("Error creando archivo: {e}")
-                } else {
-                    format!("Error creating file: {e}")
-                }
-            })?;
-            io::copy(&mut entry, &mut outfile).map_err(|e| {
-                if spanish {
-                    format!("Error extrayendo archivo: {e}")
-                } else {
-                    format!("Error extracting file: {e}")
-                }
-            })?;
+            let mut outfile =
+                File::create(&out_path).map_err(|e| format!("Error creating file: {e}"))?;
+            io::copy(&mut entry, &mut outfile)
+                .map_err(|e| format!("Error extracting file: {e}"))?;
         }
     }
     Ok(())

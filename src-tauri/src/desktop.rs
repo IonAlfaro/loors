@@ -495,7 +495,7 @@ async fn pick_json_file(
             cmd.output().await
         }
     }
-    .map_err(|e| format!("No se pudo abrir el selector de archivos: {e}"))?;
+    .map_err(|e| format!("Could not open the file picker: {e}"))?;
     let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
     Ok((!selected.is_empty()).then(|| std::path::PathBuf::from(selected)))
 }
@@ -709,7 +709,7 @@ async fn pick_files(initial_dir: Option<String>) -> Result<Vec<String>, String> 
         let output = cmd
             .output()
             .await
-            .map_err(|e| format!("No se pudo abrir el selector de archivos: {e}"))?;
+            .map_err(|e| format!("Could not open the file picker: {e}"))?;
         let raw = String::from_utf8_lossy(&output.stdout);
         Ok(raw
             .lines()
@@ -728,7 +728,7 @@ async fn pick_files(initial_dir: Option<String>) -> Result<Vec<String>, String> 
             ])
             .output()
             .await
-            .map_err(|e| format!("No se pudo abrir el selector de archivos: {e}"))?;
+            .map_err(|e| format!("Could not open the file picker: {e}"))?;
         Ok(String::from_utf8_lossy(&output.stdout)
             .lines()
             .map(|l| l.trim().to_string())
@@ -748,7 +748,7 @@ async fn pick_files(initial_dir: Option<String>) -> Result<Vec<String>, String> 
             ])
             .output()
             .await
-            .map_err(|e| format!("No se pudo abrir el selector de archivos (zenity): {e}"))?;
+            .map_err(|e| format!("Could not open the file picker (zenity): {e}"))?;
         Ok(String::from_utf8_lossy(&output.stdout)
             .lines()
             .map(|l| l.trim().to_string())

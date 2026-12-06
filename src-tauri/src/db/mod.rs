@@ -94,7 +94,7 @@ pub async fn execute(req: DbRequest) -> Result<DbResult, String> {
             let overall = req.timeout + Duration::from_secs(30);
             tokio::time::timeout(overall, mssql::run(&req, &url))
                 .await
-                .map_err(|_| "La base de datos no respondió a tiempo.".to_string())?
+                .map_err(|_| "The database did not respond in time.".to_string())?
         }
         Engine::Postgres | Engine::Mysql => {
             let url = policy::validate_connection(req.engine, &req.url)?;
@@ -205,14 +205,14 @@ mod sqlite {
         let existed = req.path.is_file();
         if !existed && !(req.write && req.create_if_missing) {
             return Err(
-                "La base de datos SQLite no existe. Activa «crear si no existe» con modo escritura."
+                "The SQLite database does not exist. Enable the create-if-missing option in write mode."
                     .into(),
             );
         }
         if !existed {
             if let Some(parent) = req.path.parent() {
                 std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("No se pudo crear la carpeta: {e}"))?;
+                    .map_err(|e| format!("Could not create the folder: {e}"))?;
             }
         }
 
@@ -226,7 +226,7 @@ mod sqlite {
         };
         // A plain path, never a URI built from user text.
         let mut conn = Connection::open_with_flags(&req.path, flags)
-            .map_err(|e| format!("No se pudo abrir la base de datos: {e}"))?;
+            .map_err(|e| format!("Could not open the database: {e}"))?;
         conn.busy_timeout(Duration::from_secs(5)).ok();
 
         // If the safety policy cannot be installed, refuse to run rather than run unprotected.
@@ -250,9 +250,7 @@ mod sqlite {
 
         if column_count == 0 {
             if !req.write {
-                return Err(
-                    "En modo lectura solo se permiten consultas que devuelven filas.".into(),
-                );
+                return Err("In read mode only queries that return rows are allowed.".into());
             }
             let affected = stmt
                 .execute(rusqlite::params_from_iter(params))

@@ -1692,10 +1692,7 @@ impl LlamaCppManager {
 
         let mut child = cmd.spawn().map_err(|e| {
             emit_load_progress("error", &target_name, None, "Could not start llama-server");
-            format!(
-                "No se pudo arrancar llama-server ({}): {e}",
-                config.binary_path
-            )
+            format!("Could not start llama-server ({}): {e}", config.binary_path)
         })?;
 
         let progress_gate = LoadProgressGate::new();
@@ -2641,9 +2638,7 @@ impl LlamaCppManager {
                                 if entry.name.is_empty() && !name.is_empty() {
                                     on_token(
                                         true,
-                                        &format!(
-                                            "\n[Preparando llamada a herramienta: {name}...]\n"
-                                        ),
+                                        &format!("\n[Preparing tool call: {name}...]\n"),
                                     );
                                 }
                                 entry.name.push_str(name);
@@ -3698,11 +3693,11 @@ async fn wait_until_cancelled(flag: &std::sync::Arc<std::sync::atomic::AtomicBoo
 
 fn pick_free_port() -> Result<u16, String> {
     let listener = TcpListener::bind("127.0.0.1:0")
-        .map_err(|e| format!("No se pudo asignar puerto local libre: {e}"))?;
+        .map_err(|e| format!("Could not assign a free local port: {e}"))?;
     listener
         .local_addr()
         .map(|addr| addr.port())
-        .map_err(|e| format!("No se pudo leer puerto local: {e}"))
+        .map_err(|e| format!("Could not read the local port: {e}"))
 }
 
 #[cfg(test)]

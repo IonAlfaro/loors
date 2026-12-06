@@ -41,7 +41,7 @@ fn clean_token(raw: &str) -> String {
         .to_string()
 }
 
-/// Parses `aprobar ABC123`, `/rechazar abc123: falta el caso vacío`, `yes ABC123`, ...
+/// Parses `approve ABC123`, `/reject abc123: the empty case is missing`, `yes ABC123`, ...
 /// The code is mandatory; text without a code never decides a gate.
 pub fn parse_reply(text: &str) -> Option<GateReply> {
     let trimmed = text.trim().trim_start_matches('/');
@@ -50,7 +50,7 @@ pub fn parse_reply(text: &str) -> Option<GateReply> {
         .trim_start()
         .split_once(char::is_whitespace)
         .unwrap_or((after_verb.trim_start(), ""));
-    // Telegram appends the bot name to commands: `/aprobar@mi_bot`.
+    // Telegram appends the bot name to commands: `/approve@my_bot`.
     let verb = clean_token(verb_raw.split('@').next().unwrap_or(verb_raw)).to_lowercase();
     let code = clean_token(code_raw).to_ascii_uppercase();
     if code.is_empty() || !code.chars().all(|c| c.is_ascii_alphanumeric()) {
@@ -443,9 +443,9 @@ fn link_block(approve: &str, reject: &str) -> String {
     format!(
         "
 
-También puedes decidir con un clic (cada enlace sirve una sola vez y es solo para ti):
-  Aprobar:  {approve}
-  Rechazar: {reject}"
+You can also decide with one click (each link works once and is only for you):
+  Approve: {approve}
+  Reject:  {reject}"
     )
 }
 

@@ -239,6 +239,97 @@ pub fn search(query: &str) -> String {
     out
 }
 
+/// Splits a Markdown table row into its cells, keeping `\|` inside a cell.
+fn table_cells(row: &str) -> Vec<String> {
+    let mut cells = Vec::new();
+    let mut current = String::new();
+    let mut chars = row.trim().trim_start_matches('|').chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek() == Some(&'|') {
+            current.push('|');
+            chars.next();
+        } else if c == '|' {
+            cells.push(current.trim().to_string());
+            current.clear();
+        } else {
+            current.push(c);
+        }
+    }
+    if !current.trim().is_empty() {
+        cells.push(current.trim().to_string());
+    }
+    cells
+}
+
+/// The node kinds named in the first cell of a row, e.g. "`create_excel`, `create_csv`".
+fn kinds_in(cell: &str) -> Vec<&str> {
+    cell.split('`').skip(1).step_by(2).collect()
+}
+
+/// The node-reference rows (key settings and notes) of the given node kinds, taken from chapter
+/// 5 so the manual is the only place where the settings are documented. Ports come from the
+/// shared workflow contract.
+pub fn node_rows(kinds: &[String]) -> String {
+    use crate::engine::workflow_contract as contract;
+    let Some((_, _, text)) = TOPICS.iter().find(|(slug, _, _)| *slug == "node-reference") else {
+        return "The node reference is not available.".to_string();
+    };
+    let mut out = Vec::new();
+    for kind in kinds {
+        let kind = kind.trim().trim_matches('`');
+        let mut header: Vec<String> = Vec::new();
+        let mut found = None;
+        for line in text.lines().filter(|l| l.trim_start().starts_with('|')) {
+            let cells = table_cells(line);
+            if cells
+                .first()
+                .is_some_and(|c| c.eq_ignore_ascii_case("kind"))
+            {
+                header = cells;
+            } else if cells.first().is_some_and(|c| kinds_in(c).contains(&kind)) {
+                found = Some((header.clone(), cells));
+                break;
+            }
+        }
+        let ports = |side: &str| format!("[{}]", contract::ports(kind, side).join(", "));
+        match found {
+            Some((header, cells)) => {
+                let mut entry = format!(
+                    "- `{kind}`: in {} out {}",
+                    ports("inputs"),
+                    ports("outputs")
+                );
+                for (i, cell) in cells.iter().enumerate().skip(1) {
+                    let name = header.get(i).map(|h| h.to_lowercase()).unwrap_or_default();
+                    if name == "ports" || cell.is_empty() {
+                        continue;
+                    }
+                    entry.push_str(&format!(
+                        "
+  {name}: {cell}"
+                    ));
+                }
+                out.push(entry);
+            }
+            None => out.push(format!(
+                "- `{kind}`: no entry in the node reference. Known kinds: {}.",
+                contract::kinds().join(", ")
+            )),
+        }
+    }
+    if out.is_empty() {
+        return "Give at least one node kind.".to_string();
+    }
+    out.push(
+        "Longer explanations: read_manual with topic \"node-reference\" and the section named in the notes."
+            .to_string(),
+    );
+    out.join(
+        "
+",
+    )
+}
+
 /// Entry point for tool calls: `query` searches, `topic` reads, neither lists.
 pub fn answer(topic: Option<&str>, section: Option<&str>, query: Option<&str>) -> String {
     match (
@@ -263,6 +354,17 @@ mod tests {
             assert!(
                 sections(text).iter().any(|s| !s.heading.is_empty()),
                 "{slug} has no headings"
+            );
+        }
+    }
+
+    #[test]
+    fn every_node_kind_of_the_contract_has_a_reference_row() {
+        for kind in crate::engine::workflow_contract::kinds() {
+            let rows = node_rows(&[kind.to_string()]);
+            assert!(
+                !rows.contains("no entry in the node reference"),
+                "{kind} is not documented in chapter 5"
             );
         }
     }

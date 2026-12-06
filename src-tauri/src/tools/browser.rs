@@ -285,7 +285,7 @@ impl CdpActor {
             .map_err(|_| format!("Canal CDP cerrado enviando '{method}'"))?;
         tokio::time::timeout(Duration::from_secs(15), reply_rx)
             .await
-            .map_err(|_| format!("Timeout esperando respuesta CDP '{method}'."))?
+            .map_err(|_| format!("Timed out waiting for CDP response '{method}'."))?
             .map_err(|_| format!("CDP connection closed while waiting for '{method}'."))?
     }
 
@@ -2310,7 +2310,7 @@ where
 
 fn check_navigation(result: Value) -> Result<(), String> {
     match result.get("errorText").and_then(Value::as_str) {
-        Some(error) => Err(format!("No se pudo navegar: {error}")),
+        Some(error) => Err(format!("Could not navigate: {error}")),
         None => Ok(()),
     }
 }
@@ -2393,7 +2393,7 @@ where
 
     tokio::time::timeout(Duration::from_secs(20), fut)
         .await
-        .map_err(|_| format!("Timeout esperando respuesta CDP '{method}'."))?
+        .map_err(|_| format!("Timed out waiting for CDP response '{method}'."))?
 }
 
 fn portable_browser_dir() -> PathBuf {
@@ -2481,7 +2481,7 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
         .get(meta_url)
         .send()
         .await
-        .map_err(|e| format!("No se pudo consultar Chrome for Testing: {e}"))?
+        .map_err(|e| format!("Could not query Chrome for Testing: {e}"))?
         .error_for_status()
         .map_err(|e| format!("Error HTTP consultando Chrome for Testing: {e}"))?;
     let meta: Value = serde_json::from_str(&super::web::bounded_web_text(meta_response).await?)
@@ -2527,7 +2527,7 @@ async fn ensure_portable_browser() -> Result<PathBuf, String> {
 
     let target_dir = portable_browser_dir();
     fs::create_dir_all(&target_dir)
-        .map_err(|e| format!("No se pudo crear directorio {}: {e}", target_dir.display()))?;
+        .map_err(|e| format!("Could not create directory {}: {e}", target_dir.display()))?;
 
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         let staging = tempfile::Builder::new()

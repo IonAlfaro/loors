@@ -68,12 +68,12 @@ fn parse_binary_header_summary(bytes: &[u8]) -> String {
     let size = bytes.len();
     let overall_ent = shannon_entropy(bytes);
     let mut report = format!(
-        "Tamaño: {} bytes ({:.2} KB) | Entropía global: {:.2}/8.00{}\n",
+        "Size: {} bytes ({:.2} KB) | Overall entropy: {:.2}/8.00{}\n",
         size,
         size as f64 / 1024.0,
         overall_ent,
         if overall_ent > 7.2 {
-            " [ALTA ENTROPÍA: posible empaquetado/cifrado UPX o secciones comprimidas]"
+            " [HIGH ENTROPY: possible UPX packing/encryption or compressed sections]"
         } else {
             ""
         }
@@ -92,7 +92,7 @@ fn parse_binary_header_summary(bytes: &[u8]) -> String {
                 0x8664 => "x86_64 (AMD64)",
                 0x014c => "x86 (i386)",
                 0xAA64 => "ARM64 (AArch64)",
-                _ => "PE desconocido",
+                _ => "unknown PE",
             };
             let is_dll = (characteristics & 0x2000) != 0;
             report.push_str(&format!(
@@ -189,7 +189,7 @@ fn parse_binary_header_summary(bytes: &[u8]) -> String {
                     0.0
                 };
                 report.push_str(&format!(
-                    "  {:<8} | RVA 0x{:08X} | VSize 0x{:06X} | Raw 0x{:06X} | {}{}{} | Entropía {:.2}{}\n",
+                    "  {:<8} | RVA 0x{:08X} | VSize 0x{:06X} | Raw 0x{:06X} | {}{}{} | Entropy {:.2}{}\n",
                     name,
                     vrva,
                     vsize,
@@ -242,7 +242,7 @@ fn parse_binary_header_summary(bytes: &[u8]) -> String {
     {
         report.push_str("Formato: Apple Mach-O / Universal Binary\n");
     } else {
-        report.push_str("Formato: Binario raw / desconocido\n");
+        report.push_str("Format: raw / unknown binary\n");
     }
 
     let interesting = extract_printable_strings(bytes, 5, None, 2500);
@@ -279,14 +279,14 @@ fn parse_binary_header_summary(bytes: &[u8]) -> String {
 
     if !dlls_or_libs.is_empty() {
         report.push_str(&format!(
-            "\nLIBRERÍAS / DLLS DETECTADAS ({}):\n  {}\n",
+            "\nLIBRARIES / DLLS DETECTED ({}):\n  {}\n",
             dlls_or_libs.len(),
             dlls_or_libs.join(", ")
         ));
     }
     if !apis_or_urls.is_empty() {
         report.push_str(&format!(
-            "\nSÍMBOLOS / APIS SENSIBLES / URLS ({}):\n  {}\n",
+            "\nSYMBOLS / SENSITIVE APIS / URLS ({}):\n  {}\n",
             apis_or_urls.len(),
             apis_or_urls.join("\n  ")
         ));
@@ -314,10 +314,7 @@ pub(super) async fn run_binary_inspect(
         }
     };
     if !target.exists() {
-        return ToolResult::failed(format!(
-            "Archivo binario no encontrado: '{}'",
-            target.display()
-        ));
+        return ToolResult::failed(format!("Binary file not found: '{}'", target.display()));
     }
 
     let bytes = match (|| -> std::io::Result<Vec<u8>> {
@@ -351,10 +348,10 @@ pub(super) async fn run_binary_inspect(
         "strings" => {
             let list = extract_printable_strings(&bytes, 4, filter, 150);
             if list.is_empty() {
-                ToolResult::success("No se encontraron strings con ese criterio.")
+                ToolResult::success("No strings found with that criterion.")
             } else {
                 ToolResult::success(format!(
-                    "STRINGS EXTRAÍDAS ({} mostradas):\n{}",
+                    "EXTRACTED STRINGS ({} shown):\n{}",
                     list.len(),
                     list.join("\n")
                 ))
@@ -387,13 +384,13 @@ pub(super) async fn run_binary_inspect(
                         }
                         let snippet: String = text.lines().take(220).collect::<Vec<_>>().join("\n");
                         return ToolResult::success(format!(
-                            "DESENSAMBLADO ({bin}, primeras 220 líneas):\n{snippet}"
+                            "DISASSEMBLY ({bin}, first 220 lines):\n{snippet}"
                         ));
                     }
                 }
             }
             ToolResult::failed(format!(
-                "No se encontró llvm-objdump, objdump ni dumpbin en PATH para desensamblar.\n\n{}",
+                "Neither llvm-objdump, objdump nor dumpbin was found in PATH for disassembly.\n\n{}",
                 parse_binary_header_summary(&bytes)
             ))
         }
@@ -436,14 +433,14 @@ pub(super) async fn run_binary_inspect(
                     let stdout = String::from_utf8_lossy(&out.stdout);
                     let stderr = String::from_utf8_lossy(&out.stderr);
                     ToolResult::command(out.status.code(), format!(
-                        "Ghidra Headless finalizó (exit_code={:?}):\n{}\n{}",
+                        "Ghidra Headless finished (exit_code={:?}):\n{}\n{}",
                         out.status.code(),
                         stdout.chars().take(8000).collect::<String>(),
                         stderr.chars().take(4000).collect::<String>()
                     ))
                 }
                 Ok(Err(e)) => ToolResult::failed(format!(
-                    "No se pudo lanzar Ghidra analyzeHeadless ({}): {e}. Define GHIDRA_INSTALL_DIR o conecta un nodo MCP Server con el preset 'Ghidra (GhidraMCP)'.\n\nResumen estático nativo:\n{}",
+                    "Could not launch Ghidra analyzeHeadless ({}): {e}. Set GHIDRA_INSTALL_DIR or connect an MCP Server node with the 'Ghidra (GhidraMCP)' preset.\n\nNative static summary:\n{}",
                     ghidra_headless.display(),
                     parse_binary_header_summary(&bytes)
                 )),

@@ -38,14 +38,14 @@ pub fn validate_file_format(text: &str, fmt: &FileFormat) -> Option<String> {
     let lines: Vec<&str> = text.trim().lines().collect();
     if fmt.min_lines > 0 && lines.len() < fmt.min_lines {
         return Some(format!(
-            "tiene {} línea(s) y necesita al menos {}",
+            "has {} line(s) and needs at least {}",
             lines.len(),
             fmt.min_lines
         ));
     }
     if fmt.max_lines > 0 && lines.len() > fmt.max_lines {
         return Some(format!(
-            "tiene {} líneas y el máximo es {}",
+            "has {} lines and the maximum is {}",
             lines.len(),
             fmt.max_lines
         ));
@@ -59,13 +59,13 @@ pub fn validate_file_format(text: &str, fmt: &FileFormat) -> Option<String> {
         };
         if n == 0 {
             return Some(format!(
-                "la línea {} está vacía (no dejes líneas en blanco)",
+                "line {} is empty (do not leave blank lines)",
                 i + 1
             ));
         }
         if limit > 0 && n > limit {
             return Some(format!(
-                "la línea {} tiene {n} caracteres y el máximo es {limit}",
+                "line {} has {n} characters and the maximum is {limit}",
                 i + 1
             ));
         }
@@ -378,7 +378,7 @@ fn unfit_claimed_files(
             };
             match fs::read_to_string(&full) {
                 Err(_) => Some(format!("{name} no existe")),
-                Ok(t) if t.trim().is_empty() => Some(format!("{name} está vacío")),
+                Ok(t) if t.trim().is_empty() => Some(format!("{name} is empty")),
                 Ok(t) => fmt
                     .and_then(|f| validate_file_format(&t, f))
                     .map(|why| format!("{name}: {why}")),
@@ -412,7 +412,7 @@ pub fn compute_hardware_concurrency(
         let cap = if use_worktrees { 6 } else { 12 };
         let slots = (cores / 2).clamp(4, cap);
         let note = format!(
-            "Cloud API · {} CPU cores · {} GB RAM => pool paralelo automático de {} slots{}",
+            "Cloud API · {} CPU cores · {} GB RAM => automatic parallel pool of {} slots{}",
             cores,
             total_ram_mb / 1024,
             slots,
@@ -443,7 +443,7 @@ pub fn compute_hardware_concurrency(
         String::new()
     };
     let note = format!(
-        "Local GGUF ({} MB) · {} CPU cores · {} GB RAM{} => GPU serializada + {} slots paralelos de I/O{}",
+        "Local GGUF ({} MB) · {} CPU cores · {} GB RAM{} => serialized GPU + {} parallel I/O slots{}",
         model_mb,
         cores,
         total_ram_mb / 1024,
@@ -981,7 +981,7 @@ async fn run_single_swarm_agent_turn(
     if !is_cloud {
         let Some(rt) = find_installed_binary(backend.clone()) else {
             emit_status("error", "Runtime llama.cpp no instalado");
-            return Err("No hay runtime llama.cpp instalado para ejecutar el modelo local.".into());
+            return Err("No llama.cpp runtime is installed to run the local model.".into());
         };
         if !Path::new(model_path).exists() {
             emit_status("error", "Modelo GGUF no encontrado");
@@ -1116,7 +1116,7 @@ async fn run_single_swarm_agent_turn(
                     let msg = args.get("message").and_then(|v| v.as_str()).unwrap_or("");
                     let problems = unfit_claimed_files(workspace, required_files, file_format, msg);
                     format!(
-                        "NO publicado: el fichero que citas no es válido ({}). Corrígelo con write_file y vuelve a informar; si te abstienes, no cites el fichero.",
+                        "NOT published: the file you cite is not valid ({}). Fix it with write_file and report again; if you abstain, do not cite the file.",
                         problems.join("; ")
                     )
                 }
@@ -1374,7 +1374,7 @@ async fn run_single_swarm_agent_turn(
                             role: wrole.clone(),
                             status: "queued".into(),
                             summary: if wtask.is_empty() {
-                                "En cola del pool".into()
+                                "Queued in the pool".into()
                             } else {
                                 wtask.chars().take(80).collect()
                             },
@@ -1470,7 +1470,7 @@ async fn run_single_swarm_agent_turn(
                             if is_deliverable {
                                 if let Some(why) = validate_file_format(content, fmt) {
                                     res.push_str(&format!(
-                                        "\n⚠ FORMATO INVÁLIDO: {why}. Reescribe {written_name} con write_file respetando el formato exacto indicado en tus instrucciones; mientras no sea válido, tu entrega no cuenta."
+                                        "\n⚠ INVALID FORMAT: {why}. Rewrite {written_name} with write_file following the exact format given in your instructions; until it is valid, your delivery does not count."
                                     ));
                                 }
                             }
@@ -1509,9 +1509,9 @@ async fn run_single_swarm_agent_turn(
         messages.push(ChatMessage {
             role: "user".into(),
             content: Some(if is_coordinator {
-                "Límite de pasos de exploración alcanzado. Publica ya tus asignaciones con `swarm_post(message, mentions)` o cierra con `swarm_finish(summary)`.".into()
+                "Exploration step limit reached. Publish your assignments now with `swarm_post(message, mentions)` or close with `swarm_finish(summary)`.".into()
             } else {
-                "Límite de pasos de exploración alcanzado. Resume ahora lo que has encontrado (archivos, líneas, hallazgos o bloqueos) y publícalo con `swarm_post(message, mentions: [\"coordinator\"])`.".into()
+                "Exploration step limit reached. Summarise now what you found (files, lines, findings or blockers) and publish it with `swarm_post(message, mentions: [\"coordinator\"])`.".into()
             }),
             tool_calls: None,
             tool_call_id: None,
@@ -1674,7 +1674,7 @@ async fn run_single_swarm_agent_turn(
         emit_status(
             "waiting",
             if is_coordinator {
-                "Esperando entregas de los workers"
+                "Waiting for deliveries from the workers"
             } else {
                 "Turno completado"
             },
@@ -1748,12 +1748,12 @@ pub async fn run_swarm_node(
             agent_name: w.name.clone(),
             role: w.role.clone(),
             status: "waiting".into(),
-            summary: "En espera de asignación".into(),
+            summary: "Waiting for an assignment".into(),
         });
     }
 
     let roster_desc = if cfg.workers.is_empty() {
-        "(Sin workers fijos aún — eres el Planner: analiza la tarea y créalos dinámicamente con `swarm_spawn_worker` o `swarm_spawn_batch`)".to_string()
+        "(No fixed workers yet — you are the Planner: analyse the task and create them dynamically with `swarm_spawn_worker` or `swarm_spawn_batch`)".to_string()
     } else {
         cfg.workers
             .iter()
@@ -1772,18 +1772,18 @@ pub async fn run_swarm_node(
 
     let coord_rules = if allow_spawn {
         format!(
-            "## Capacidad del Hardware\n- {}\n- Pool de ejecución paralela: {} workers simultáneos (si creas 10, 50 o 200 tareas con `swarm_spawn_batch`, Loors las encola y ejecuta automáticamente de {} en {}).\n\n## Reglas de Planificación y Coordinación (Modo Auto)\n1. En la Ronda 1, analiza la complejidad real de la tarea (puedes usar `list_files` / `read_file` si necesitas ver el proyecto) y decide cuántos workers hacen falta.\n2. Usa `swarm_spawn_worker` (para 1–3 especialistas) o `swarm_spawn_batch` (para muchas subtareas independientes en una sola llamada) especificando `id`, `role`, `task`, `system_prompt` y `tools` mínimas.\n3. Opcionalmente publica instrucciones adicionales con `swarm_post(message, mentions)`.\n4. Revisa entregas en la pizarra; cuando todo esté completo y verificado, llama OBLIGATORIAMENTE a `swarm_finish(summary)`.",
+            "## Hardware capacity\n- {}\n- Parallel execution pool: {} simultaneous workers (if you create 10, 50 or 200 tasks with `swarm_spawn_batch`, Loors queues them and runs them automatically in batches of {}, never more than {} at once).\n\n## Planning and coordination rules (Auto mode)\n1. In Round 1, analyse the real complexity of the task (you can use `list_files` / `read_file` if you need to see the project) and decide how many workers are needed.\n2. Use `swarm_spawn_worker` (for 1–3 specialists) or `swarm_spawn_batch` (for many independent subtasks in a single call), specifying `id`, `role`, `task`, `system_prompt` and the minimum `tools`.\n3. Optionally publish additional instructions with `swarm_post(message, mentions)`.\n4. Review deliveries on the board; when everything is complete and verified, you MUST call `swarm_finish(summary)`.",
             hw_note, effective_concurrency, effective_concurrency, effective_concurrency
         )
     } else {
         let first_id = cfg.workers.first().map(|s| s.id.as_str()).unwrap_or("all");
         format!(
-            "## Reglas de Coordinación\n1. En la primera ronda, divide el objetivo y asigna tareas concretas usando `swarm_post` con `mentions` (ej. `mentions: [\"{first_id}\"]` o `[\"all\"]`).\n2. Revisa las respuestas de los workers en la pizarra. Si falta algo o hay errores, vuelve a mencionar al worker correspondiente.\n3. Cuando el objetivo esté cumplido y verificado, llama OBLIGATORIAMENTE a `swarm_finish(summary)` con la síntesis final completa."
+            "## Coordination rules\n1. In the first round, split the goal and assign concrete tasks using `swarm_post` with `mentions` (e.g. `mentions: [\"{first_id}\"]` or `[\"all\"]`).\n2. Review the workers' replies on the board. If something is missing or there are errors, mention the relevant worker again.\n3. When the goal is met and verified, you MUST call `swarm_finish(summary)` with the complete final synthesis."
         )
     };
 
     let coord_system = format!(
-        "{}\n\n## Equipo Inicial del Enjambre\n{}\n\n{}",
+        "{}\n\n## Initial Swarm Team\n{}\n\n{}",
         cfg.coordinator_prompt, roster_desc, coord_rules
     );
 
@@ -1819,7 +1819,7 @@ pub async fn run_swarm_node(
             iteration,
             stream: LogStreamKind::System,
             text: format!(
-                "Swarm ronda {round}/{} — turno del Coordinador...",
+                "Swarm round {round}/{} — Coordinator's turn...",
                 cfg.max_rounds
             ),
         });
@@ -1840,21 +1840,21 @@ pub async fn run_swarm_node(
             let extra = if extra_context.trim().is_empty() {
                 String::new()
             } else {
-                format!("\n\n## Contexto adicional del arnés\n{extra_context}")
+                format!("\n\n## Additional harness context\n{extra_context}")
             };
             format!(
-                "## Objetivo del Enjambre\n{}{}\n\n{}",
+                "## Swarm Objective\n{}{}\n\n{}",
                 cfg.objective,
                 extra,
                 if allow_spawn {
-                    "Planifica el equipo necesario según la tarea y el hardware, créalo con `swarm_spawn_worker` o `swarm_spawn_batch` y arranca la ejecución."
+                    "Plan the team needed for the task and the hardware, create it with `swarm_spawn_worker` or `swarm_spawn_batch` and start the execution."
                 } else {
-                    "Inicia la coordinación ahora: asigna las tareas iniciales a tus workers con `swarm_post`."
+                    "Start coordinating now: assign the initial tasks to your workers with `swarm_post`."
                 }
             )
         } else {
             let delta_text = if delta.is_empty() {
-                "(Sin mensajes nuevos desde tu último turno)".to_string()
+                "(No new messages since your last turn)".to_string()
             } else {
                 delta
                     .iter()
@@ -1864,22 +1864,22 @@ pub async fn run_swarm_node(
             };
             let duplicates = dup_report
                 .clone()
-                .map(|d| format!("\n\n## ⚠ Posibles duplicados entre mesas (misma URL)\nAsigna cada noticia a una sola mesa; ordena a las demás que elijan otra pista o se abstengan antes de terminar:\n{d}"))
+                .map(|d| format!("\n\n## ⚠ Possible duplicates between desks (same URL)\nAssign each story to a single desk; tell the others to pick another lead or abstain before finishing:\n{d}"))
                 .unwrap_or_default();
             let settle_note = if settle_only {
-                "\n\n## Cierre\nTodas las mesas han entregado y no hay duplicados. NO escribas a las mesas (despertarías sus turnos y cambiarían sus pistas): llama ahora a `swarm_finish` con el resumen."
+                "\n\n## Closing\nAll desks have delivered and there are no duplicates. Do NOT write to the desks (you would wake their turns and they would change their leads): call `swarm_finish` now with the summary."
             } else {
                 ""
             };
             let objective_note = if cfg.auto_start {
-                format!("## Objetivo del Enjambre\n{}\n\n", cfg.objective)
+                format!("## Swarm Objective\n{}\n\n", cfg.objective)
             } else {
                 String::new()
             };
             format!(
-                "{objective_note}Ronda {round}/{}. Nuevos mensajes en la pizarra:\n{delta_text}{duplicates}{settle_note}\n\nEvalúa el progreso. Reintenta las tareas fallidas mencionando al worker. Despacha las tareas dependientes, como QA, tras recibir la entrega que necesitan. Cuando todo esté verificado llama a `swarm_finish(summary)`; usa `swarm_post` para asignar los siguientes pasos{}.",
+                "{objective_note}Round {round}/{}. New messages on the board:\n{delta_text}{duplicates}{settle_note}\n\nEvaluate progress. Retry failed tasks by mentioning the worker. Dispatch dependent tasks, such as QA, after receiving the delivery they need. When everything is verified call `swarm_finish(summary)`; use `swarm_post` to assign the next steps{}.",
                 cfg.max_rounds,
-                if allow_spawn { " (o crea nuevos workers si hacen falta)" } else { "" }
+                if allow_spawn { " (or spawn new workers if needed)" } else { "" }
             )
         };
 
@@ -2048,21 +2048,21 @@ pub async fn run_swarm_node(
                     };
 
                     let worker_sys = format!(
-                        "Eres @{} ({}, rol: {}) en un enjambre coordinado de Loors.\n{}\n\nUsa `swarm_post(message, mentions)` para reportar resultados concretos a `@coordinator`{}. Sé directo, basado en evidencia y conciso.",
+                        "You are @{} ({}, role: {}) in a coordinated Loors swarm.\n{}\n\nUse `swarm_post(message, mentions)` to report concrete results to `@coordinator`{}. Be direct, evidence-based and concise.",
                         worker.id, worker.name, worker.role, worker.system_prompt,
                         if limit_mentions_c {
-                            ". Solo puedes escribir al coordinador: no menciones a otros compañeros, él decide los solapes"
+                            ". You can only write to the coordinator: do not mention other teammates, the coordinator decides the overlaps"
                         } else {
-                            " (o a otro compañero si necesitas algo)"
+                            " (or to another teammate if you need something)"
                         }
                     );
                     let task_block = if worker.task.trim().is_empty() {
                         String::new()
                     } else {
-                        format!("\n\n## Tu tarea asignada\n{}", worker.task)
+                        format!("\n\n## Your assigned task\n{}", worker.task)
                     };
                     let worker_prompt = format!(
-                        "## Objetivo general\n{objective_c}{task_block}\n\n## Mensajes recientes en la pizarra\n{board_snapshot}\n\nEjecuta tu parte ahora y reporta en la pizarra con `swarm_post`."
+                        "## Overall goal\n{objective_c}{task_block}\n\n## Recent messages on the board\n{board_snapshot}\n\nDo your part now and report on the board with `swarm_post`."
                     );
 
                     let mut attempt_prompt = worker_prompt.clone();
@@ -2108,11 +2108,11 @@ pub async fn run_swarm_node(
                         break res;
                     }
                     if attempt >= 1 {
-                        break Err(format!("Mesa sin entrega válida: {}", problems.join("; ")));
+                        break Err(format!("Desk without a valid delivery: {}", problems.join("; ")));
                     }
                     attempt += 1;
                     attempt_prompt = format!(
-                        "{worker_prompt}\n\n## Corrección necesaria\nTu entrega anterior no es válida: {}. Escribe con `write_file` el fichero exacto y con el formato indicado en tus instrucciones y vuelve a informar con `swarm_post`.",
+                        "{worker_prompt}\n\n## Correction needed\nYour previous delivery is not valid: {}. Write the exact file with `write_file`, in the format given in your instructions, and report again with `swarm_post`.",
                         problems.join("; ")
                     );
                     };
@@ -2224,7 +2224,7 @@ pub async fn run_swarm_node(
             .collect();
         return Ok(SwarmRunResult {
             output: format!(
-                "Entrega parcial; sin entrega válida de: {}.\n\n{}",
+                "Partial delivery; no valid delivery from: {}.\n\n{}",
                 if missing.is_empty() {
                     "ninguna".to_string()
                 } else {
@@ -2240,7 +2240,7 @@ pub async fn run_swarm_node(
         // Every desk reported and none failed: the coordinator only forgot to close it.
         return Ok(SwarmRunResult {
             output: format!(
-                "Todas las mesas entregaron; el coordinador no llegó a cerrar formalmente en {} rondas.\n\n{}",
+                "All desks delivered; the coordinator did not formally close within {} rounds.\n\n{}",
                 cfg.max_rounds, transcript
             ),
             board_transcript: transcript,
@@ -2249,7 +2249,7 @@ pub async fn run_swarm_node(
     }
     Ok(SwarmRunResult {
         output: format!(
-            "Enjambre alcanzó el límite de {} rondas. Última actividad:\n\n{}",
+            "The swarm reached the limit of {} rounds. Latest activity:\n\n{}",
             cfg.max_rounds, transcript
         ),
         board_transcript: transcript,
@@ -2484,7 +2484,7 @@ mod tests {
         assert_eq!(missing.len(), 1);
         assert!(missing[0].contains("no existe"));
         let too_long = unfit_claimed_files(&ws, &required, Some(&fmt), "Guardado query-tech.txt");
-        assert!(too_long[0].contains("200 caracteres"));
+        assert!(too_long[0].contains("200 characters"));
         assert!(unfit_claimed_files(&ws, &required, Some(&fmt), "Me abstengo").is_empty());
     }
 
@@ -2496,16 +2496,16 @@ mod tests {
             max_first_line_chars: 300,
             max_line_chars: 160,
         };
-        assert!(validate_file_format("Titular\nuna frase", &fmt).is_none());
-        assert!(validate_file_format("Solo titular", &fmt)
+        assert!(validate_file_format("Headline\none sentence", &fmt).is_none());
+        assert!(validate_file_format("Headline only", &fmt)
             .unwrap()
-            .contains("al menos 2"));
+            .contains("at least 2"));
         assert!(validate_file_format("a\nb\nc\nd\ne", &fmt)
             .unwrap()
-            .contains("máximo es 4"));
+            .contains("maximum is 4"));
         assert!(validate_file_format("a\n\nb", &fmt)
             .unwrap()
-            .contains("vacía"));
+            .contains("empty"));
     }
 
     #[test]

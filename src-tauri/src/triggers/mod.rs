@@ -1229,7 +1229,7 @@ fn merge_trigger_template(existing: &str, header: &str, payload: &str) -> String
     if trimmed.contains("{{payload}}") {
         return trimmed.replace("{{payload}}", payload);
     }
-    if trimmed.is_empty() || trimmed == "Ejecución automática por evento" {
+    if trimmed.is_empty() || trimmed == "Automatic run on event" {
         format!("[{header}]:\n{payload}")
     } else {
         format!("{trimmed}\n\n[{header}]:\n{payload}")
@@ -2121,11 +2121,11 @@ impl TriggerManager {
     ) -> Result<(), String> {
         let token = expand_env_vars(&bot_token).trim().to_string();
         if token.is_empty() {
-            return Err("Falta el Bot Token de Telegram en el nodo Trigger.".to_string());
+            return Err("The Telegram Bot Token is missing in the Trigger node.".to_string());
         }
         let allowed = parse_csv_list(&allowed_chat_id);
         if allowed.is_empty() {
-            return Err("Falta el Chat ID permitido en el nodo Trigger de Telegram.".to_string());
+            return Err("The allowed Chat ID is missing in the Telegram Trigger node.".to_string());
         }
         let (policy, limit) = trigger_concurrency(&graph, ConcurrencyPolicy::Queue)?;
         self.start_spec(
@@ -2673,15 +2673,14 @@ async fn run_telegram_loop(
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                let merged = if existing.trim().is_empty()
-                    || existing.trim() == "Ejecución automática por evento"
-                {
-                    text.clone()
-                } else if existing.contains("{{payload}}") {
-                    existing.replace("{{payload}}", &text)
-                } else {
-                    format!("{}\n\n[Telegram]:\n{text}", existing.trim())
-                };
+                let merged =
+                    if existing.trim().is_empty() || existing.trim() == "Automatic run on event" {
+                        text.clone()
+                    } else if existing.contains("{{payload}}") {
+                        existing.replace("{{payload}}", &text)
+                    } else {
+                        format!("{}\n\n[Telegram]:\n{text}", existing.trim())
+                    };
                 trig.data
                     .config
                     .insert("payloadTemplate".to_string(), Value::String(merged));
