@@ -142,10 +142,10 @@ The right panel then shows a **setup checklist** — project folder, task and mo
 
 | Group | Nodes |
 | :--- | :--- |
-| **Essentials** | Task Input, Trigger (webhook, cron, interval, Telegram, email), Agent, Shell / Test, LLM Judge / Router, Loop Guard, For Each, JSON Validator, Transform Data, Output |
-| **Documents** | Read Document, Create Excel, Create CSV, Create Word, Create PDF |
+| **Essentials** | Task Input, Trigger (webhook, cron, interval, Telegram, email), Agent, Shell / Test, LLM Judge / Router, LLM Dispatcher, Loop Guard, For Each, JSON Validator, Transform Data, Output |
+| **Documents** | Read Document, Compare Documents, Create Excel, Create CSV, Create Word, Create PDF |
 | **Context & resources** | Model (GGUF or API), Knowledge / RAG, Memory / State File, Workspace |
-| **Advanced** | Condition, Human Gate, Git Checkpoint, Context Compactor, HTTP Request, Notify, Skill, MCP Server, Parallel Fan-Out, Swarm, Subgraph |
+| **Advanced** | Condition, Human Gate, Git Checkpoint, Context Compactor, HTTP Request, Email, Database, Notify, Skill, MCP Server, Parallel Fan-Out, Swarm, Subgraph |
 | **Research** | Verifier (independent check that catches cheating), Research Notes, Knowledge Ingest, Python Kernel, Parallel Map, Select |
 | **Custom** | Your own nodes, created from the palette |
 
@@ -315,28 +315,31 @@ GGUF runs use the installed `llama.cpp` runtime; Ollama and LM Studio runs use t
 ```text
 loors/
 ├── src/                          React 19 + TypeScript UI (React Flow, Zustand)
-│   ├── App.tsx                   App shell, harness canvas and run controls
-│   ├── components/               Agent Mode, Inspector, AI Architect, Settings, dialogs
-│   ├── lib/                      Desktop/web transport, theme, harness readiness
-│   ├── store/useGraphStore.ts    Canvas, tabs, models and settings state
+│   ├── App.tsx                   Entry of the app shell
+│   ├── app/                      Studio shell: state hook, rail, workspace, overlays
+│   ├── components/               Agent Mode (agent/), Inspector, Models, AI Architect, Settings, dialogs
+│   ├── lib/bridge.ts             Desktop (Tauri) / web (HTTP RPC) transport
+│   ├── store/                    Zustand store, one slice per concern (canvas, runs, tabs, persistence)
 │   ├── templates/harnesses.ts    Built-in harness templates
 │   ├── types/workflow-contract.json  Node ports and resume policies shared by Studio, CLI and engine
 │   └── i18n.ts                   English and Spanish strings
 ├── src-tauri/                    Rust backend (Tauri v2 desktop + pure headless CLI)
 │   ├── src/
-│   │   ├── agent_chat/           Agent loop, subagents, permissions, artifacts
+│   │   ├── agent_chat/           Agent loop, sub-agents, permissions, sessions, checkpoints
 │   │   ├── architect/            AI Architect and its read-only workspace tools
-│   │   ├── engine/               Harness executor, SSRF guard, judges, loops, RAG, swarm, research store, verifier, kernel
-│   │   ├── inference/            llama.cpp manager, streaming APIs, token/cost accounting
-│   │   ├── runtime/              GPU detection and llama.cpp installer
-│   │   ├── tools/                Files, shell sandbox, CDP browser, background tasks
-│   │   ├── triggers/             Webhook, cron, interval, Telegram and email services
-│   │   ├── mcp/                  Model Context Protocol client
+│   │   ├── engine/               Harness executor, gates, verifier, kernel, ingest, research store, swarm, data rules
+│   │   ├── inference/            llama.cpp manager, cloud APIs, GGUF metadata, token/cost accounting
+│   │   ├── runtime/, models/     GPU detection, llama.cpp installer, model files and downloads
+│   │   ├── tools/                Files, shell sandbox, CDP browser, documents, web, background tasks
+│   │   ├── triggers/             Webhook, cron, interval, Telegram, Slack and email services
+│   │   ├── knowledge/, mcp/, db/ Local RAG, Model Context Protocol client, database connectors
+│   │   ├── runstore/             SQLite run history, checkpoints, gates, trigger events
+│   │   ├── headless/             CLI commands, HTTP/SSE server, RPC, RBAC, audit, Prometheus metrics
 │   │   ├── desktop.rs            Desktop Tauri commands & window setup (`desktop` feature)
-│   │   ├── headless.rs           HTTP/1.1 keep-alive/SSE server, RBAC, audit, Prometheus & runner
 │   │   └── bin/loors-cli.rs      Headless CLI entry point
 │   └── tests/cli_e2e.rs          Subprocess E2E tests for `loors-cli`
 ├── docs/manual/                  The Loors Manual (also built into the AI Architect)
+├── docs/architecture.md          Code map for contributors
 ├── Dockerfile                    Multi-stage pure headless container build
 ├── docker-compose.yml            Reference headless server + daemon stack
 └── .github/workflows/            CI (desktop + headless) and signed multi-platform releases
