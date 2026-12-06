@@ -506,3 +506,148 @@ where
         Ok(())
     }
 }
+
+impl<'a, F> TurnLoop<'a, F>
+where
+    F: Fn(AgentChatEvent) + Send + Sync + 'static,
+{
+    /// One model round: budget checks, a model call, then either the final answer or its tool
+    /// calls. `Break` ends the turn; `Next` and `Continue` both go on to the next round.
+    pub(super) async fn run_round(
+        &mut self,
+        step: usize,
+        base_msg_id: &str,
+        session: &mut AgentSession,
+        turn: &Arc<AgentTurnState>,
+    ) -> Result<StepFlow<()>, String> {
+        if self.cancel.load(Ordering::SeqCst) {
+            self.execution.finish(TurnOutcome::Cancelled);
+            self.final_summary = "Stopped by the user.".to_string();
+            return Ok(StepFlow::Break);
+        }
+        if self.recover_from_stagnation(&mut *session)?.is_none() {
+            return Ok(StepFlow::Break);
+        }
+        if !self.execution.begin_iteration() {
+            return Ok(StepFlow::Break);
+        }
+        if !self.state.reserve_inference() {
+            self.execution.finish(TurnOutcome::Incomplete);
+            self.final_summary = format!(
+                "Total model call budget exhausted ({}); work may be incomplete.",
+                self.state.budget.total_inferences,
+            );
+            return Ok(StepFlow::Break);
+        }
+        self.emit_progress(&session.id);
+        // Preserve each model iteration as its own chronological assistant message.
+        let assistant_msg_id = if step == 1 {
+            base_msg_id.to_string()
+        } else {
+            let id = format!("{}-{}", base_msg_id, step);
+            session.messages.push(new_assistant_message(id.clone()));
+            id
+        };
+
+        let Some((request_tools, request_messages, prompt_tokens)) =
+            self.prepare_request(&mut *session).await?
+        else {
+            return Ok(StepFlow::Break);
+        };
+
+        let resp = match self
+            .run_inference(
+                step,
+                &assistant_msg_id,
+                request_messages,
+                &request_tools,
+                prompt_tokens,
+                &mut *session,
+            )
+            .await?
+        {
+            StepFlow::Next(v) => v,
+            StepFlow::Break => return Ok(StepFlow::Break),
+            StepFlow::Continue => return Ok(StepFlow::Continue),
+        };
+
+        if let Some(last) = session.messages.last_mut() {
+            last.tokens_per_second = resp.tokens_per_second;
+            last.prefill_ms = resp.prefill_ms;
+            last.generation_ms = resp.generation_ms;
+            last.prompt_tokens = resp.prompt_tokens;
+            last.context_capacity = (self.context_size > 0).then_some(self.context_size);
+        }
+        let output_truncated = resp.finish_reason.as_deref() == Some("length");
+        let mut tool_calls = if output_truncated {
+            Vec::new()
+        } else {
+            resp.tool_calls.clone()
+        };
+        if !output_truncated && !resp.content.trim().is_empty() || !tool_calls.is_empty() {
+            self.degenerate_retries = 0;
+        }
+        if !output_truncated && tool_calls.is_empty() && resp.content.contains("<tool_call>") {
+            tool_calls = parse_inline_tool_calls(&resp.content);
+        }
+
+        if tool_calls.is_empty() {
+            match self
+                .finish_without_tool_calls(
+                    step,
+                    &output_truncated,
+                    &request_tools,
+                    &resp,
+                    &mut *session,
+                    turn,
+                )
+                .await?
+            {
+                StepFlow::Next(()) => {}
+                StepFlow::Break => return Ok(StepFlow::Break),
+                StepFlow::Continue => return Ok(StepFlow::Continue),
+            }
+            return Ok(StepFlow::Break);
+        }
+
+        self.llm_messages.push(ChatMessage {
+            role: "assistant".to_string(),
+            content: if resp.content.is_empty() {
+                None
+            } else {
+                Some(resp.content.clone())
+            },
+            tool_calls: Some(tool_calls.clone()),
+            tool_call_id: None,
+            image_paths: Vec::new(),
+        });
+
+        self.note_call_signature(&tool_calls);
+
+        self.execution.execute_tools();
+        let mut attach_shots: Vec<String> = Vec::new();
+
+        for tc in tool_calls {
+            match self
+                .execute_tool_call(
+                    step,
+                    &assistant_msg_id,
+                    &mut attach_shots,
+                    &request_tools,
+                    &mut *session,
+                    &tc,
+                )
+                .await?
+            {
+                StepFlow::Next(()) => {}
+                StepFlow::Break => break,
+                StepFlow::Continue => continue,
+            }
+        }
+
+        if self.settle_after_tools(attach_shots) {
+            return Ok(StepFlow::Break);
+        }
+        Ok(StepFlow::Next(()))
+    }
+}

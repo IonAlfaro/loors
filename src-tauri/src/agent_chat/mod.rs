@@ -374,31 +374,22 @@ where
     )
     .await;
 
-    let mut tool_defs =
-        build_agent_tool_definitions(&session, owner_state, work_mode, rag_index.is_some());
-
-    // Connect enabled global MCP servers and expose their tools directly to Agent Mode
-    let mut mcp_sessions: Vec<McpSession> = Vec::new();
-    let mut mcp_tool_routes: std::collections::HashMap<String, (usize, String)> =
-        std::collections::HashMap::new();
-    // Connecting a server can itself spawn a host executable. Do not
-    // connect first and filter its advertised tools afterwards.
-    let use_mcp = !strict_isolation
-        && work_mode == AgentWorkMode::Agent
-        && session.permission_mode != PermissionMode::ReadOnly;
-    #[cfg(test)]
-    let use_mcp = use_mcp && benchmark.is_none();
-    if use_mcp {
-        connect_mcp_servers(
-            &session,
-            &cancel,
-            &mut tool_defs,
-            &mut mcp_sessions,
-            &mut mcp_tool_routes,
-        )
-        .await;
-    }
-
+    let ToolSetup {
+        tool_defs,
+        mcp_sessions,
+        mcp_tool_routes,
+    } = prepare_tools(ToolSetupInput {
+        session: &session,
+        owner_state,
+        work_mode,
+        has_index: rag_index.is_some(),
+        strict_isolation,
+        desktop_broker,
+        cancel: &cancel,
+        #[cfg(test)]
+        benchmark,
+    })
+    .await;
     let max_steps = state.budget.iterations;
     let target_compact_tokens = if session.compact_at_tokens > 0 {
         session.compact_at_tokens
@@ -414,21 +405,6 @@ where
     } else {
         compaction_threshold(context_size, target_compact_tokens)
     };
-    tool_defs.retain(|tool| {
-        tool["function"]["name"].as_str().is_some_and(|name| {
-            work_mode.allows_tool(name)
-                && (!strict_isolation || isolated_agent_tool_allowed(name, desktop_broker))
-        })
-    });
-    #[cfg(test)]
-    if benchmark.is_some_and(|config| config.reduced_tools) {
-        tool_defs.retain(|tool| {
-            matches!(
-                tool["function"]["name"].as_str(),
-                Some("read_file" | "edit_file")
-            )
-        });
-    }
     let adaptive_tools = bounded_context && work_mode == AgentWorkMode::Agent;
     #[cfg(test)]
     let adaptive_tools = benchmark.map_or(adaptive_tools, |config| config.adaptive_tools);
@@ -439,23 +415,6 @@ where
         work_mode,
     );
 
-    let observed_results: HashMap<u64, usize> = HashMap::new();
-    let failed_commands = HashSet::new();
-    let stagnant = false;
-    let replans = 0usize;
-    let last_call_sig = String::new();
-    let repeat_count: u32 = 0;
-    // A response that ran out of tokens without output (reasoning loop) is retried with less reasoning and a firmer repeat penalty.
-    let degenerate_retries: u32 = 0;
-    // A turn is only completed after an explicit non-truncated final response.
-    let execution = ExecutionState::new(max_steps);
-    let plan_reminders = 0usize;
-    let plan_errors = PlanUpdateFailures::default();
-    let plan_blocker = None;
-    let retried_tool_summary = false;
-    let rejected_tool_recoveries = 0usize;
-    let premature_finish_recoveries = 0usize;
-    let prompted_additional_check = false;
     let command_verification =
         command_verification_for(&session, resume_requested, &trimmed_prompt)?;
     let mut initial_tools = Vec::new();
@@ -466,18 +425,9 @@ where
         initial_tools.push("run_cmd");
     }
     let tool_catalog = tool_catalog::ToolCatalog::new(tool_defs, adaptive_tools, &initial_tools);
-    let rejected_commands = RejectedCommands::default();
+    let execution = ExecutionState::new(max_steps);
     let final_summary =
         format!("Iteration budget exhausted ({max_steps}); work may be incomplete.");
-    let used_chars = 0;
-    // Only mutated by the Windows isolated-execution path.
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    let isolated_review_pending = false;
-    // Do not allow the same turn to fall back to host tools after the
-    // isolated execution boundary has been selected.
-    // Only mutated by the Windows isolated-execution path.
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    let isolated_command_selected = false;
 
     // Freeze the system prompt once before the loop so local KV-cache and
     // provider prompt-cache prefixes remain invariant across steps.
@@ -494,176 +444,58 @@ where
         cancel,
         command_verification,
         context_size,
-        degenerate_retries,
+        // A response that ran out of tokens without output (reasoning loop) is retried with
+        // less reasoning and a firmer repeat penalty.
+        degenerate_retries: 0,
         desktop_broker,
         dir,
         effective_compact_budget,
         emit,
         execution,
-        failed_commands,
+        failed_commands: HashSet::new(),
         final_summary,
         has_mmproj,
         has_workspace,
         is_cloud,
-        isolated_command_selected,
-        isolated_review_pending,
-        last_call_sig,
+        // Once the isolated execution boundary is selected, the turn never falls back to host
+        // tools. Only the Windows isolated-execution path sets these two.
+        isolated_command_selected: false,
+        isolated_review_pending: false,
+        last_call_sig: String::new(),
         llama,
         llm_messages,
         max_steps,
         mcp_sessions,
         mcp_tool_routes,
-        observed_results,
+        observed_results: HashMap::new(),
         original_request_id,
         owner_state,
-        plan_blocker,
-        plan_errors,
-        plan_reminders,
+        plan_blocker: None,
+        plan_errors: PlanUpdateFailures::default(),
+        plan_reminders: 0,
         port,
-        premature_finish_recoveries,
+        premature_finish_recoveries: 0,
         profile,
-        prompted_additional_check,
+        prompted_additional_check: false,
         rag_index,
-        rejected_commands,
-        rejected_tool_recoveries,
-        repeat_count,
-        replans,
-        retried_tool_summary,
-        stagnant,
+        rejected_commands: RejectedCommands::default(),
+        rejected_tool_recoveries: 0,
+        repeat_count: 0,
+        replans: 0,
+        retried_tool_summary: false,
+        stagnant: false,
         state,
         strict_isolation,
         tool_catalog,
         trimmed_prompt,
-        used_chars,
+        used_chars: 0,
         work_mode,
     };
-    for _step in 1..=lp.max_steps {
-        if lp.cancel.load(Ordering::SeqCst) {
-            lp.execution.finish(TurnOutcome::Cancelled);
-            lp.final_summary = "Stopped by the user.".to_string();
-            break;
-        }
-        if lp.recover_from_stagnation(&mut session)?.is_none() {
-            break;
-        }
-        if !lp.execution.begin_iteration() {
-            break;
-        }
-        if !lp.state.reserve_inference() {
-            lp.execution.finish(TurnOutcome::Incomplete);
-            lp.final_summary = format!(
-                "Total model call budget exhausted ({}); work may be incomplete.",
-                lp.state.budget.total_inferences,
-            );
-            break;
-        }
-        lp.emit_progress(&session.id);
-        // Preserve each model iteration as its own chronological assistant message.
-        let assistant_msg_id = if _step == 1 {
-            assistant_msg_id.clone()
-        } else {
-            let id = format!("{}-{}", assistant_msg_id, _step);
-            session.messages.push(new_assistant_message(id.clone()));
-            id
-        };
-
-        let Some((request_tools, request_messages, prompt_tokens)) =
-            lp.prepare_request(&mut session).await?
-        else {
-            break;
-        };
-
-        let resp = match lp
-            .run_inference(
-                _step,
-                &assistant_msg_id,
-                request_messages,
-                &request_tools,
-                prompt_tokens,
-                &mut session,
-            )
+    for step in 1..=lp.max_steps {
+        if let StepFlow::Break = lp
+            .run_round(step, &assistant_msg_id, &mut session, &turn)
             .await?
         {
-            StepFlow::Next(v) => v,
-            StepFlow::Break => break,
-            StepFlow::Continue => continue,
-        };
-
-        if let Some(last) = session.messages.last_mut() {
-            last.tokens_per_second = resp.tokens_per_second;
-            last.prefill_ms = resp.prefill_ms;
-            last.generation_ms = resp.generation_ms;
-            last.prompt_tokens = resp.prompt_tokens;
-            last.context_capacity = (lp.context_size > 0).then_some(lp.context_size);
-        }
-        let output_truncated = resp.finish_reason.as_deref() == Some("length");
-        let mut tool_calls = if output_truncated {
-            Vec::new()
-        } else {
-            resp.tool_calls.clone()
-        };
-        if !output_truncated && !resp.content.trim().is_empty() || !tool_calls.is_empty() {
-            lp.degenerate_retries = 0;
-        }
-        if !output_truncated && tool_calls.is_empty() && resp.content.contains("<tool_call>") {
-            tool_calls = parse_inline_tool_calls(&resp.content);
-        }
-
-        if tool_calls.is_empty() {
-            match lp
-                .finish_without_tool_calls(
-                    _step,
-                    &output_truncated,
-                    &request_tools,
-                    &resp,
-                    &mut session,
-                    &turn,
-                )
-                .await?
-            {
-                StepFlow::Next(()) => {}
-                StepFlow::Break => break,
-                StepFlow::Continue => continue,
-            }
-            break;
-        }
-
-        lp.llm_messages.push(ChatMessage {
-            role: "assistant".to_string(),
-            content: if resp.content.is_empty() {
-                None
-            } else {
-                Some(resp.content.clone())
-            },
-            tool_calls: Some(tool_calls.clone()),
-            tool_call_id: None,
-            image_paths: Vec::new(),
-        });
-
-        lp.note_call_signature(&tool_calls);
-
-        lp.execution.execute_tools();
-        let mut attach_shots: Vec<String> = Vec::new();
-
-        for tc in tool_calls {
-            match lp
-                .execute_tool_call(
-                    _step,
-                    &assistant_msg_id,
-                    &mut attach_shots,
-                    &request_tools,
-                    &mut session,
-                    &tc,
-                )
-                .await?
-            {
-                StepFlow::Next(()) => {}
-                StepFlow::Break => break,
-                StepFlow::Continue => continue,
-            }
-        }
-
-        if lp.settle_after_tools(attach_shots) {
             break;
         }
     }
@@ -671,6 +503,85 @@ where
     lp.conclude(&mut session)?;
 
     Ok(session)
+}
+
+/// What `prepare_tools` needs to decide which tools the turn is offered.
+struct ToolSetupInput<'a> {
+    session: &'a AgentSession,
+    owner_state: &'a AgentChatState,
+    work_mode: AgentWorkMode,
+    has_index: bool,
+    strict_isolation: bool,
+    desktop_broker: bool,
+    cancel: &'a Arc<AtomicBool>,
+    #[cfg(test)]
+    benchmark: Option<&'a local_model_benchmark::BenchmarkConfig>,
+}
+
+/// The tools offered to the model and the MCP servers that back some of them.
+struct ToolSetup {
+    tool_defs: Vec<Value>,
+    mcp_sessions: Vec<McpSession>,
+    mcp_tool_routes: std::collections::HashMap<String, (usize, String)>,
+}
+
+/// Builds the tool definitions, connects the enabled MCP servers and drops what the work mode
+/// or isolation policy does not allow.
+async fn prepare_tools(input: ToolSetupInput<'_>) -> ToolSetup {
+    let ToolSetupInput {
+        session,
+        owner_state,
+        work_mode,
+        has_index,
+        strict_isolation,
+        desktop_broker,
+        cancel,
+        #[cfg(test)]
+        benchmark,
+    } = input;
+    let mut tool_defs = build_agent_tool_definitions(session, owner_state, work_mode, has_index);
+
+    // Connect enabled global MCP servers and expose their tools directly to Agent Mode
+    let mut mcp_sessions: Vec<McpSession> = Vec::new();
+    let mut mcp_tool_routes: std::collections::HashMap<String, (usize, String)> =
+        std::collections::HashMap::new();
+    // Connecting a server can itself spawn a host executable. Do not
+    // connect first and filter its advertised tools afterwards.
+    let use_mcp = !strict_isolation
+        && work_mode == AgentWorkMode::Agent
+        && session.permission_mode != PermissionMode::ReadOnly;
+    #[cfg(test)]
+    let use_mcp = use_mcp && benchmark.is_none();
+    if use_mcp {
+        connect_mcp_servers(
+            session,
+            cancel,
+            &mut tool_defs,
+            &mut mcp_sessions,
+            &mut mcp_tool_routes,
+        )
+        .await;
+    }
+    tool_defs.retain(|tool| {
+        tool["function"]["name"].as_str().is_some_and(|name| {
+            work_mode.allows_tool(name)
+                && (!strict_isolation || isolated_agent_tool_allowed(name, desktop_broker))
+        })
+    });
+    #[cfg(test)]
+    if benchmark.is_some_and(|config| config.reduced_tools) {
+        tool_defs.retain(|tool| {
+            matches!(
+                tool["function"]["name"].as_str(),
+                Some("read_file" | "edit_file")
+            )
+        });
+    }
+    ToolSetup {
+        tool_defs,
+        mcp_sessions,
+        mcp_tool_routes,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
