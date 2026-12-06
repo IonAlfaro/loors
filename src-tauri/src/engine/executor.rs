@@ -66,6 +66,11 @@ use self::isolated_policy::{
 mod http_guard;
 use self::http_guard::env_http_allow_private;
 pub(crate) use self::http_guard::{env_http_allow_private_pub, validate_outbound_http_url};
+mod graph_run;
+use graph_run::{
+    artifact_collection_plan, initial_context, new_run_budget, node_output_preview,
+    reroute_failure, run_research_store, save_resume_snapshot, scope_run, StepReport,
+};
 mod ingest_node;
 mod kernel_node;
 mod parallel_node;
@@ -755,61 +760,13 @@ fn execute_graph_inner(
     resume_slot: Option<ResumeSlot>,
     checkpoint: Option<RunCheckpoint>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKind> + Send>> {
-    let root_budget = (depth == 0).then(|| {
-        let limit = graph
-            .nodes
-            .iter()
-            .find(|node| matches!(node.data.kind.as_str(), "task_input" | "trigger"))
-            .map_or(0, |node| config_u64(node, "maxLlmCalls", 0) as usize);
-        // A resumed run keeps the calls it had left, so a restart cannot be used to reset the budget.
-        let remaining = checkpoint
-            .as_ref()
-            .and_then(|cp| cp.llm_budget_remaining)
-            .map_or(limit, |left| (left as usize).min(limit));
-        Arc::new(RunLlmBudget {
-            limit,
-            remaining: Mutex::new(remaining),
-        })
-    });
+    let root_budget = (depth == 0).then(|| new_run_budget(&graph, checkpoint.as_ref()));
     let usage_run_id = run_id.clone();
     // Files the run should keep (entry node `artifacts`), collected once it ends.
-    let keep_files = (depth == 0)
-        .then(|| {
-            let entry = graph
-                .nodes
-                .iter()
-                .find(|n| matches!(n.data.kind.as_str(), "task_input" | "trigger"))?;
-            let patterns = super::artifacts::parse_patterns(&config_str(entry, "artifacts", ""));
-            (!patterns.is_empty()).then(|| {
-                (
-                    patterns,
-                    config_str(entry, "workspace", "."),
-                    run_id.clone(),
-                    std::time::SystemTime::now(),
-                )
-            })
-        })
-        .flatten();
+    let keep_files = artifact_collection_plan(&graph, &run_id, depth);
     // Shared research state (see `research_store`): one store per run or campaign, found by
     // every node and branch of the run, wherever its worktree is.
-    let research = (depth == 0)
-        .then(|| {
-            let entry = graph
-                .nodes
-                .iter()
-                .find(|n| matches!(n.data.kind.as_str(), "task_input" | "trigger"))?;
-            let dir = super::research_store::campaign_dir(
-                &config_str(entry, "workspace", "."),
-                // The notebook belongs to the harness, not to one run: pressing Run again continues
-                // from what the previous runs recorded (claims, dead ends, scores, sources).
-                &config_str(entry, "researchCampaign", &graph.name),
-                &run_id,
-            );
-            Some(Arc::new(super::research_store::Store::with_run(
-                dir, &run_id,
-            )))
-        })
-        .flatten();
+    let research = run_research_store(&graph, &run_id, depth);
     let run_inner = async move {
         let _live_guard = if depth == 0 {
             if let Ok(mut queues) = live_instructions_queue().lock() {
@@ -888,69 +845,23 @@ fn execute_graph_inner(
             return RunOutcomeKind::Failed;
         };
 
-        let mut ctx = match &checkpoint {
-            Some(cp) => cp.ctx.clone(),
-            None => ExecutionContext {
-                iteration: 1,
-                ..Default::default()
-            },
+        let mut ctx = match initial_context(
+            &graph,
+            checkpoint.as_ref(),
+            requested_start,
+            resume_slot.as_ref(),
+        ) {
+            Ok(ctx) => ctx,
+            Err((total_iterations, summary)) => {
+                emit(EngineEvent::RunFinished {
+                    run_id,
+                    outcome: RunOutcomeKind::Failed,
+                    total_iterations,
+                    summary,
+                });
+                return RunOutcomeKind::Failed;
+            }
         };
-        if checkpoint.is_some() && !ctx.workspace.is_empty() && !Path::new(&ctx.workspace).is_dir()
-        {
-            emit(EngineEvent::RunFinished {
-                run_id,
-                outcome: RunOutcomeKind::Failed,
-                total_iterations: ctx.iteration,
-                summary: "The working folder of the interrupted run is no longer available.".into(),
-            });
-            return RunOutcomeKind::Failed;
-        }
-
-        // Read global run budget from task_input or trigger node (a resumed run already carries it)
-        if let Some(entry_node) = graph.nodes.iter().find(|n| {
-            (n.data.kind == "task_input" || n.data.kind == "trigger") && checkpoint.is_none()
-        }) {
-            ctx.max_llm_calls = config_u64(entry_node, "maxLlmCalls", 0) as usize;
-            let explicit_secs = config_u64(entry_node, "maxRunSeconds", 0);
-            ctx.max_run_secs = if explicit_secs > 0 {
-                explicit_secs
-            } else {
-                config_u64(entry_node, "maxRunMinutes", 0).saturating_mul(60)
-            };
-            if requested_start.is_some() {
-                ctx.branch_index = config_u64(entry_node, "branchIndex", 0) as usize;
-                ctx.branch_total = config_u64(entry_node, "branchTotal", 0) as usize;
-                ctx.round = config_u64(entry_node, "round", 0) as u32;
-                ctx.variant = config_str(entry_node, "variant", "");
-                ctx.workspace = config_str(entry_node, "workspace", ".");
-                let p = config_str(entry_node, "prompt", "");
-                if !p.is_empty() {
-                    ctx.initial_prompt = p.clone();
-                    ctx.current_prompt = p;
-                }
-            }
-        }
-
-        if requested_start.is_some() {
-            if let Some(slot) = &resume_slot {
-                if let Ok(snapshot) = slot.lock() {
-                    if let Some(snapshot) = snapshot.as_ref() {
-                        if !snapshot.workspace.is_empty()
-                            && !Path::new(&snapshot.workspace).is_dir()
-                        {
-                            emit(EngineEvent::RunFinished {
-                                run_id,
-                                outcome: RunOutcomeKind::Failed,
-                                total_iterations: 0,
-                                summary: "The saved working folder is no longer available.".into(),
-                            });
-                            return RunOutcomeKind::Failed;
-                        }
-                        snapshot.hydrate_into(&mut ctx);
-                    }
-                }
-            }
-        }
 
         // A resumed run keeps counting the time it had already used, so a restart does not reset `maxRunSeconds`.
         let run_started = {
@@ -1069,96 +980,31 @@ fn execute_graph_inner(
 
             // A node that fails but has an `error` edge hands the failure to that branch, so one
             // bad item in a loop does not end the whole run. Budget exhaustion and cancellation still end it.
-            let step_result = match step_result {
-                NodeStepOutcome::Finish(RunOutcomeKind::Failed, message)
-                    if find_next_node(&graph.edges, &node.id, "error").is_some() =>
-                {
-                    ctx.last_stderr = message;
-                    NodeStepOutcome::Continue("error".to_string())
-                }
-                // An agent whose final answer was cut off is a failure of that item, not of the run.
-                // Only that explicit local outcome is routed: every run-wide budget or timeout
-                // exhaustion (LLM calls, tokens, time) keeps ending the run.
-                NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, message)
-                    if message == AGENT_SYNTHESIS_TRUNCATED
-                        && find_next_node(&graph.edges, &node.id, "error").is_some() =>
-                {
-                    ctx.last_stderr = message;
-                    NodeStepOutcome::Continue("error".to_string())
-                }
-                other => other,
-            };
+            let step_result = reroute_failure(step_result, &graph, node, &mut ctx);
 
+            let report = StepReport {
+                emit: &emit,
+                run_id: &run_id,
+                node,
+                step_iteration,
+                step: safety_steps,
+            };
             match step_result {
                 NodeStepOutcome::Continue(out_port) => {
                     record_node_output(&mut ctx, node);
-                    let value = match node.data.kind.as_str() {
-                        "agent" => Some(("response", ctx.last_agent_output.as_str())),
-                        "shell" => Some(("stderr", ctx.last_stderr.as_str())),
-                        "email" => Some((out_port.as_str(), ctx.last_email_output.as_str())),
-                        "data_transform" | "llm_dispatcher" | "compare_documents" => ctx
-                            .node_outputs
-                            .get(&node.id)
-                            .map(|value| (out_port.as_str(), value.as_str())),
-                        "create_excel" | "create_csv" | "create_word" | "create_pdf"
-                        | "read_document" => ctx
-                            .node_outputs
-                            .get(&node.id)
-                            .map(|value| ("exec", value.as_str())),
-                        _ => None,
-                    };
-                    const PREVIEW_CHARS: usize = 2000;
-                    let (value_preview, value_truncated) =
-                        value.map_or((None, false), |(_, text)| {
-                            let mut chars = text.chars();
-                            let preview = chars.by_ref().take(PREVIEW_CHARS).collect();
-                            (Some(preview), chars.next().is_some())
-                        });
-                    emit(EngineEvent::NodeResult {
-                        run_id: run_id.clone(),
-                        node_id: node.id.clone(),
-                        status: NodeStatusKind::Success,
-                        iteration: step_iteration,
-                        step: safety_steps,
-                        out_port: Some(out_port.clone()),
-                        value_port: value.map(|(port, _)| port.into()),
+                    let (value_port, value_preview, value_truncated) =
+                        node_output_preview(&ctx, node, &out_port);
+                    report.success(
+                        &ctx,
+                        &out_port,
+                        value_port,
                         value_preview,
                         value_truncated,
-                    });
-                    emit(EngineEvent::NodeStatus {
-                        run_id: run_id.clone(),
-                        node_id: node.id.clone(),
-                        status: NodeStatusKind::Success,
-                        iteration: ctx.iteration,
-                        message: Some(elapsed_label),
-                    });
+                        elapsed_label,
+                    );
                     if !cancel.load(Ordering::SeqCst) {
                         if let Some(slot) = &resume_slot {
-                            if let Ok(mut saved) = slot.lock() {
-                                let size = ctx.node_outputs.iter().fold(0usize, |n, (k, v)| {
-                                    n.saturating_add(k.len()).saturating_add(v.len())
-                                });
-                                let extra = [
-                                    &ctx.workspace,
-                                    &ctx.last_agent_output,
-                                    &ctx.last_stdout,
-                                    &ctx.last_stderr,
-                                    &ctx.last_custom_output,
-                                    &ctx.last_http_response,
-                                    &ctx.last_memory,
-                                    &ctx.last_rag_context,
-                                    &ctx.last_git_diff,
-                                    &ctx.last_judge_reason,
-                                    &ctx.current_item,
-                                ]
-                                .iter()
-                                .fold(0usize, |n, v| n.saturating_add(v.len()));
-                                *saved = if size.saturating_add(extra) <= 4 * 1024 * 1024 {
-                                    Some(LastRunSnapshot::from_ctx(&ctx))
-                                } else {
-                                    None
-                                };
-                            }
+                            save_resume_snapshot(slot, &ctx);
                         }
                     }
                     current_id = find_next_node(&graph.edges, &node.id, &out_port);
@@ -1183,29 +1029,7 @@ fn execute_graph_inner(
                             }
                         }
                     }
-                    let node_status = match outcome {
-                        RunOutcomeKind::Completed => NodeStatusKind::Success,
-                        RunOutcomeKind::Exhausted => NodeStatusKind::Paused,
-                        RunOutcomeKind::Failed | RunOutcomeKind::Cancelled => NodeStatusKind::Error,
-                    };
-                    emit(EngineEvent::NodeResult {
-                        run_id: run_id.clone(),
-                        node_id: node.id.clone(),
-                        status: node_status.clone(),
-                        iteration: step_iteration,
-                        step: safety_steps,
-                        out_port: None,
-                        value_port: None,
-                        value_preview: None,
-                        value_truncated: false,
-                    });
-                    emit(EngineEvent::NodeStatus {
-                        run_id: run_id.clone(),
-                        node_id: node.id.clone(),
-                        status: node_status,
-                        iteration: ctx.iteration,
-                        message: Some(summary.clone()),
-                    });
+                    report.finished(&ctx, &outcome, &summary);
                     emit(EngineEvent::RunFinished {
                         run_id,
                         outcome: outcome.clone(),
@@ -1225,38 +1049,14 @@ fn execute_graph_inner(
         });
         RunOutcomeKind::Completed
     };
-    let run = async move {
-        let outcome = run_inner.await;
-        if let Some((patterns, workspace, id, since)) = keep_files {
-            let base = super::artifacts::base();
-            let kept = tokio::task::spawn_blocking(move || {
-                super::artifacts::collect(&base, &id, &workspace, &patterns, since)
-            })
-            .await;
-            if let Ok(Err(err)) = kept {
-                eprintln!("[artifacts] {err}");
-            }
-        }
-        outcome
-    };
-    // Kernel sessions (see `kernel`): one set per run, shared by its branches, killed with the run.
-    let run: std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKind> + Send>> =
-        if depth == 0 {
-            Box::pin(super::kernel::scope(super::kernel::Sessions::new(), run))
-        } else {
-            Box::pin(run)
-        };
-    let run: std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKind> + Send>> =
-        match research {
-            Some(store) => Box::pin(super::research_store::scope(store, run)),
-            None => Box::pin(run),
-        };
-    match root_budget {
-        Some(budget) => Box::pin(
-            RUN_LLM_BUDGET.scope(budget, crate::runstore::with_run_scope(usage_run_id, run)),
-        ),
-        None => run,
-    }
+    scope_run(
+        run_inner,
+        keep_files,
+        research,
+        root_budget,
+        usage_run_id,
+        depth,
+    )
 }
 
 enum NodeStepOutcome {
@@ -1339,90 +1139,11 @@ async fn run_node_live(
     }
 
     match node.data.kind.as_str() {
-        "trigger" => {
-            let trigger_type = config_str(node, "triggerType", "webhook");
-            let ws = config_str(node, "workspace", "");
-            if !ws.trim().is_empty() && (ctx.workspace.trim().is_empty() || ctx.workspace == ".") {
-                ctx.workspace = ws.trim().to_string();
-            }
-            let payload = config_str(node, "payloadTemplate", "");
-            if !payload.trim().is_empty() && ctx.initial_prompt.is_empty() {
-                ctx.initial_prompt = payload.clone();
-                ctx.current_prompt = payload.clone();
-            }
-            let e_from = config_str(node, "lastEmailFrom", "");
-            if !e_from.is_empty() {
-                ctx.last_email_from = e_from;
-            }
-            let e_subj = config_str(node, "lastEmailSubject", "");
-            if !e_subj.is_empty() {
-                ctx.last_email_subject = e_subj;
-            }
-            let e_mid = config_str(node, "lastEmailMessageId", "");
-            if !e_mid.is_empty() {
-                ctx.last_email_message_id = e_mid;
-            }
-            let e_att = config_str(node, "lastEmailAttachments", "");
-            if !e_att.is_empty() {
-                ctx.last_email_attachments = e_att;
-            }
-            log(
-                ctx.iteration,
-                LogStreamKind::System,
-                format!("Trigger ({trigger_type}) disparado."),
-            );
-            NodeStepOutcome::Continue("exec".to_string())
-        }
+        "trigger" => run_trigger_node(node, ctx, &log),
 
-        "task_input" => {
-            let workspace = config_str(node, "workspace", ".");
-            let prompt = config_str(node, "prompt", "");
-            ctx.workspace = workspace.clone();
-            let merged_prompt = if !ctx.initial_prompt.is_empty() && ctx.initial_prompt != prompt {
-                format!("{prompt}\n\n{}", ctx.initial_prompt)
-            } else {
-                prompt.clone()
-            };
-            if merged_prompt.trim().is_empty()
-                && node
-                    .data
-                    .config
-                    .get("requirePrompt")
-                    .and_then(|value| value.as_bool())
-                    == Some(true)
-            {
-                return NodeStepOutcome::Finish(
-                    RunOutcomeKind::Failed,
-                    "Enter the task in the input node.".to_string(),
-                );
-            }
-            ctx.initial_prompt = merged_prompt.clone();
-            ctx.current_prompt = merged_prompt;
-            log(
-                ctx.iteration,
-                LogStreamKind::System,
-                format!("Workspace: {workspace} | Prompt: {prompt}"),
-            );
-            NodeStepOutcome::Continue("exec".to_string())
-        }
+        "task_input" => run_task_input_node(node, ctx, &log),
 
-        "workspace" => {
-            let raw_path = config_str(node, "path", "");
-            let rendered = ctx.render_template(raw_path.trim());
-            let iter = ctx.iteration;
-            if rendered.trim().is_empty() {
-                let msg = "Workspace node has no folder configured.".to_string();
-                log(iter, LogStreamKind::Stderr, msg.clone());
-                return NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg);
-            }
-            ctx.workspace = rendered.trim().to_string();
-            log(
-                iter,
-                LogStreamKind::System,
-                format!("📁 Workspace activo cambiado a: {}", ctx.workspace),
-            );
-            NodeStepOutcome::Continue("exec".to_string())
-        }
+        "workspace" => run_workspace_node(node, ctx, &log),
 
         "agent" => {
             run_agent_node(
@@ -1433,186 +1154,21 @@ async fn run_node_live(
 
         "shell" => run_shell_node(node, graph, node_map, ctx, cancel, &log).await,
 
-        "condition" => {
-            let expr = super::control_flow_nodes::condition_expression(node);
-            let passed = super::control_flow_nodes::evaluate_condition(&expr, ctx);
-            log(
-                ctx.iteration,
-                LogStreamKind::System,
-                format!(
-                    "Evaluando '{}' (exit_code={:?}, iter={}) => {}",
-                    expr, ctx.last_exit_code, ctx.iteration, passed
-                ),
-            );
-            NodeStepOutcome::Continue(if passed { "true" } else { "false" }.to_string())
-        }
+        "condition" => run_condition_node(node, ctx, &log),
 
-        "loop_guard" => match super::control_flow_nodes::advance_loop_guard(node, ctx) {
-            super::control_flow_nodes::LoopGuardProgress::Retry {
-                max_iterations,
-                infinite_loop,
-                iteration,
-            } => {
-                emit(EngineEvent::IterationChanged {
-                    run_id: run_id.to_string(),
-                    iteration,
-                    max_iterations,
-                });
-                log(
-                    iteration,
-                    LogStreamKind::System,
-                    if infinite_loop {
-                        format!("Continuous cycle #{iteration}: advancing to the next autonomous cycle.")
-                    } else {
-                        format!("Retrying loop: iteration {iteration}/{max_iterations} — injecting feedback.")
-                    },
-                );
-                NodeStepOutcome::Continue("retry".to_string())
-            }
-            super::control_flow_nodes::LoopGuardProgress::Stalled { reason } => {
-                log(
-                    ctx.iteration,
-                    LogStreamKind::System,
-                    format!("Loop Guard stalled. {reason}"),
-                );
-                ctx.last_judge_reason = reason.clone();
-                if find_next_node(&graph.edges, &node.id, "stalled").is_some() {
-                    NodeStepOutcome::Continue("stalled".to_string())
-                } else {
-                    NodeStepOutcome::Finish(
-                        RunOutcomeKind::Exhausted,
-                        format!("Loop Guard stalled. {reason}"),
-                    )
-                }
-            }
-            super::control_flow_nodes::LoopGuardProgress::Exhausted { max_iterations } => {
-                let msg = format!(
-                    "Loop Guard exhausted: reached the maximum of {max_iterations} iterations."
-                );
-                log(ctx.iteration, LogStreamKind::System, msg.clone());
-                if find_next_node(&graph.edges, &node.id, "exhausted").is_some() {
-                    NodeStepOutcome::Continue("exhausted".to_string())
-                } else {
-                    let summary = if ctx.last_judge_reason.is_empty() {
-                        msg
-                    } else {
-                        format!("{msg} Last evaluation: {}", ctx.last_judge_reason)
-                    };
-                    NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, summary)
-                }
-            }
-        },
+        "loop_guard" => run_loop_guard_node(run_id, node, graph, ctx, emit, &log),
 
         "git_checkpoint" => run_git_checkpoint_node(node, graph, node_map, ctx, &log).await,
 
-        "context_compactor" => {
-            let template = config_str(
-                node,
-                "template",
-                "Goal: {{prompt}}\nIteration: {{iteration}}\nLast error:\n{{stderr}}\nCurrent diff:\n{{git_diff}}",
-            );
-            let max_chars = config_u64(node, "maxChars", 4000) as usize;
-            let rendered = ctx.render_template(&template);
-            let compacted = truncate(&rendered, max_chars);
-            ctx.current_prompt = compacted.clone();
-            log(
-                ctx.iteration,
-                LogStreamKind::System,
-                format!(
-                    "Context Compactor: contexto compactado a {} caracteres.",
-                    compacted.chars().count()
-                ),
-            );
-            NodeStepOutcome::Continue("exec".to_string())
-        }
+        "context_compactor" => run_context_compactor_node(node, ctx, &log),
 
         "human_gate" => run_human_gate_node(run_id, node, gate_slot, ctx, cancel, emit, &log).await,
 
         "knowledge_rag" if config_str(node, "mode", "") == "external" => {
-            // The company's own search service, declared by the administrator in rag-collections.json.
-            let iter = ctx.iteration;
-            let name = config_str(node, "collection", "");
-            let query =
-                ctx.render_template(&config_str(node, "queryTemplate", "{{current_prompt}}"));
-            let principal = crate::runstore::with_current(|store| store.run_starter(run_id))
-                .and_then(Result::ok)
-                .flatten()
-                .unwrap_or_else(|| "local".to_string());
-            let found = match crate::knowledge::external::load_collection(name.trim()) {
-                Ok(collection) => {
-                    crate::knowledge::external::search(
-                        &collection,
-                        &principal,
-                        &query,
-                        config_u64(node, "topK", 5) as usize,
-                        config_u64(node, "maxChars", 6000) as usize,
-                    )
-                    .await
-                }
-                Err(err) => Err(err),
-            };
-            match found {
-                Ok(content) => {
-                    log(iter, LogStreamKind::System, format!("Knowledge / RAG (external '{}'): {} chars available in {{{{rag_context}}}}.", name.trim(), content.len()));
-                    ctx.last_rag_context = content;
-                    NodeStepOutcome::Continue("exec".to_string())
-                }
-                Err(err) => {
-                    log(iter, LogStreamKind::Stderr, err.clone());
-                    NodeStepOutcome::Finish(RunOutcomeKind::Failed, err)
-                }
-            }
+            run_external_rag_node(run_id, node, ctx, &log).await
         }
 
-        "knowledge_rag" => {
-            let mode = config_str(node, "mode", "hybrid");
-            let subpath = config_str(node, "subpath", "");
-            let query_tpl = config_str(node, "queryTemplate", "{{current_prompt}}");
-            let query = ctx.render_template(&query_tpl);
-            let top_k = config_u64(node, "topK", 5) as usize;
-            let max_chars = config_u64(node, "maxChars", 6000) as usize;
-            let mut embedding_model = config_str(node, "embeddingModel", "");
-            if embedding_model.trim().is_empty() {
-                if let Some(model_node) = find_connected_model_node(graph, node_map, &node.id) {
-                    embedding_model = config_str(model_node, "modelPath", "");
-                }
-            }
-            let llama_bin =
-                find_installed_binary(backend.clone()).map(|rt| PathBuf::from(rt.binary_path));
-            let node_ws = effective_workspace(graph, node_map, node, ctx);
-            let iter = ctx.iteration;
-
-            match crate::knowledge::query_knowledge_with_embeddings(
-                &node_ws,
-                &subpath,
-                &mode,
-                &query,
-                top_k,
-                max_chars,
-                (!embedding_model.trim().is_empty()).then_some(embedding_model.trim()),
-                llama_bin.as_deref(),
-            )
-            .await
-            {
-                Ok((content, stats)) => {
-                    let chars = content.len();
-                    ctx.last_rag_context = content;
-                    log(
-                        iter,
-                        LogStreamKind::System,
-                        format!(
-                            "Knowledge / RAG ({mode}): {} files ({} reindexed, {} chunks) -> {} chars available in {{{{rag_context}}}}.",
-                            stats.total_files, stats.reindexed_files, stats.total_chunks, chars
-                        ),
-                    );
-                    NodeStepOutcome::Continue("exec".to_string())
-                }
-                Err(err) => {
-                    log(iter, LogStreamKind::Stderr, err.clone());
-                    NodeStepOutcome::Finish(RunOutcomeKind::Failed, err)
-                }
-            }
-        }
+        "knowledge_rag" => run_rag_node(node, graph, node_map, backend, ctx, &log).await,
 
         "memory_file" => run_memory_file_node(node, graph, node_map, ctx, &log).await,
 
@@ -1664,110 +1220,17 @@ async fn run_node_live(
             .await
         }
 
-        "for_each" => {
-            let iter = ctx.iteration;
-            match super::control_flow_nodes::advance_for_each(node, ctx) {
-                super::control_flow_nodes::ForEachProgress::Item {
-                    index,
-                    total,
-                    value,
-                } => {
-                    log(
-                        iter,
-                        LogStreamKind::System,
-                        format!("For Each [{index}/{total}]: {}", truncate(&value, 160)),
-                    );
-                    NodeStepOutcome::Continue("each".to_string())
-                }
-                super::control_flow_nodes::ForEachProgress::Done { total } => {
-                    log(
-                        iter,
-                        LogStreamKind::System,
-                        format!("For Each completed ({total} items)."),
-                    );
-                    NodeStepOutcome::Continue("done".to_string())
-                }
-            }
-        }
+        "for_each" => run_for_each_node(node, ctx, &log),
 
         "create_excel" | "create_csv" | "create_word" | "create_pdf" | "read_document" => {
-            let workspace = effective_workspace(graph, node_map, node, ctx);
-            let result = super::document_nodes::execute(node, &workspace, run_id, ctx).await;
-            match result {
-                Ok(output) => {
-                    ctx.node_outputs.insert(node.id.clone(), output.clone());
-                    ctx.node_outputs.insert(node.data.title.clone(), output);
-                    NodeStepOutcome::Continue("exec".into())
-                }
-                Err(error) => {
-                    log(ctx.iteration, LogStreamKind::Stderr, error.clone());
-                    NodeStepOutcome::Finish(RunOutcomeKind::Failed, error)
-                }
-            }
+            run_document_node(run_id, node, graph, node_map, ctx, &log).await
         }
 
         "compare_documents" => {
-            let workspace = effective_workspace(graph, node_map, node, ctx);
-            let path_a =
-                ctx.render_template(&config_str(node, "pathA", "").replace("{{run_id}}", run_id));
-            let path_b =
-                ctx.render_template(&config_str(node, "pathB", "").replace("{{run_id}}", run_id));
-            let context_lines = config_u64(node, "contextLines", 3) as usize;
-            let iter = ctx.iteration;
-            match crate::tools::docs::compare_documents_in_workspace(
-                &workspace,
-                &path_a,
-                &path_b,
-                context_lines,
-            )
-            .await
-            {
-                Ok(diff_text) => {
-                    log(
-                        iter,
-                        LogStreamKind::System,
-                        format!(
-                            "Compare Documents ('{}' vs '{}'): {} chars generados en {{{{node:{}}}}}.",
-                            path_a.trim(),
-                            path_b.trim(),
-                            diff_text.len(),
-                            node.id
-                        ),
-                    );
-                    if ctx.current_prompt.trim().is_empty() {
-                        ctx.current_prompt = diff_text.clone();
-                    }
-                    ctx.node_outputs.insert(node.id.clone(), diff_text.clone());
-                    ctx.node_outputs.insert(node.data.title.clone(), diff_text);
-                    NodeStepOutcome::Continue("exec".into())
-                }
-                Err(error) => {
-                    log(iter, LogStreamKind::Stderr, error.clone());
-                    NodeStepOutcome::Finish(RunOutcomeKind::Failed, error)
-                }
-            }
+            run_compare_documents_node(run_id, node, graph, node_map, ctx, &log).await
         }
 
-        "data_transform" => {
-            let source = config_str(node, "sourceTemplate", "{{agent_output}}");
-            let root = config_str(node, "rootPointer", "");
-            match transform_json(
-                &ctx.render_template(&source),
-                &root,
-                node.data.config.get("fields"),
-            ) {
-                Ok(output) => {
-                    ctx.node_outputs.insert(node.id.clone(), output.clone());
-                    ctx.node_outputs.insert(node.data.title.clone(), output);
-                    NodeStepOutcome::Continue("exec".into())
-                }
-                Err(error) => {
-                    let message = format!("Transform Data: {error}");
-                    log(ctx.iteration, LogStreamKind::Stderr, message.clone());
-                    NodeStepOutcome::Finish(RunOutcomeKind::Failed, message)
-                }
-            }
-        }
+        "data_transform" => run_data_transform_node(node, ctx, &log),
 
         "verifier" => run_verifier_node(node, graph, node_map, ctx, cancel, &log).await,
 
@@ -1779,17 +1242,7 @@ async fn run_node_live(
 
         "json_validator" => run_json_validator_node(node, graph, ctx, &log).await,
 
-        "output" => {
-            let label = opt_config_str(node, "labelTemplate")
-                .map(|template| ctx.render_template(&template))
-                .unwrap_or_else(|| config_str(node, "label", "Completed"));
-            let summary = format!(
-                "{label} after {} iteration(s) (exit_code={:?}).",
-                ctx.iteration, ctx.last_exit_code
-            );
-            log(ctx.iteration, LogStreamKind::System, summary.clone());
-            NodeStepOutcome::Finish(RunOutcomeKind::Completed, summary)
-        }
+        "output" => run_output_node(node, ctx, &log),
 
         other => {
             log(
