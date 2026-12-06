@@ -18,8 +18,6 @@ Full documentation: the new [Loors Manual](docs/manual/README.md) (also built in
 - **Verifier node**: an independent check of the agent's work with three outcomes, `pass`, `fail` and `cheat`. It protects files (tests, specifications) with a baseline taken before the agent works, searches for forbidden patterns, runs a command (once, or several times that must agree) and confirms that cited quotes are really on their pages.
 - **Parallel attempts**: a `parallel_map` node runs N attempts of a set of steps side by side, each with its own variant and budget, and a `select` node chooses the best verified one, the first that passed, or merges them. Attempts that cheat are never selected.
 - **Research loop template**: a built-in harness that wires the verifier, parallel attempts, selection, stagnation pause and notebook report together.
-- **Elliptic-curve research template** (toy ECDLP) with its own independent checker, and a notebook that belongs to the harness: running a harness again continues its research (the folder is named after the harness unless `researchCampaign` says otherwise).
-- **Lean research example** under `examples/research/lean`, with a Mathlib lemma index builder.
 
 ### Fixed
 - A parallel attempt that stops at a failing verifier keeps its verdict and score for `select`.

@@ -160,7 +160,6 @@ Harnesses can also set global run budgets (time and model calls), transform JSON
 | **Inspect a binary** | A local PE, ELF or Mach-O file | A PDF inventory of format, architecture, sections, symbols and relevant strings |
 | **Review a repository with a swarm** | A repository and an optional focus area | A prioritised PDF report with file references and the swarm board transcript |
 | **Research loop** | A question and a check an independent verifier can run | Parallel attempts that share one research notebook (claims, evidence, dead ends, scores); the loop stops when scores stall, and Run again continues the same notebook |
-| **Elliptic-curve research (toy ECDLP)** | Nothing: the task and checker are bundled | Attempts to solve discrete logarithms on toy curves, scored by a verifier that counts group operations |
 
 ### AI Architect
 
