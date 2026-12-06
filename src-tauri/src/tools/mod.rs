@@ -4,6 +4,8 @@ mod dispatch;
 mod files;
 #[allow(unused_imports)] // Public to the rest of the crate for secure workspace reads.
 pub(crate) use files::{isolated_list_paths, isolated_read_text_with_limit};
+#[cfg(target_os = "linux")]
+pub(crate) use files::{isolated_mutate_text, undo_isolated_mutation};
 mod web;
 pub use catalog::tool_definitions;
 #[allow(unused_imports)] // Public settings API is consumed by the desktop feature.
