@@ -1,4 +1,92 @@
 use super::*;
+use crate::engine::ingest::{self, Ingested};
+
+/// One source read successfully: where it was saved, its title, text and whether it changed.
+struct Fetched {
+    path: String,
+    title: Option<String>,
+    text: String,
+    changed: bool,
+}
+
+/// Where the sources are read from and saved to.
+struct IngestSite<'a> {
+    root: &'a Path,
+    folder_path: &'a Path,
+    allow_private: bool,
+    cancel: &'a Arc<AtomicBool>,
+}
+
+impl IngestSite<'_> {
+    /// Reads one source: a web page is saved as a document in the folder, a project file is read
+    /// in place.
+    async fn fetch(&self, source: &str) -> Result<Fetched, String> {
+        if ingest::is_url(source) {
+            self.fetch_page(source).await
+        } else {
+            self.read_project_file(source)
+        }
+    }
+
+    async fn fetch_page(&self, source: &str) -> Result<Fetched, String> {
+        let fetched_at = ingest::now_rfc3339();
+        let html = crate::engine::verifier::fetch_page_unless_stopped(
+            source,
+            self.allow_private,
+            self.cancel,
+        )
+        .await?;
+        let text = ingest::clip(&ingest::readable_text(&html));
+        if text.trim().is_empty() {
+            return Err("the page has no readable text".to_string());
+        }
+        let file = self
+            .folder_path
+            .join(format!("{}.md", ingest::short_id(source)));
+        let hash = ingest::sha256_hex(&text);
+        let changed = ingest::previous_hash(&file).as_deref() != Some(hash.as_str());
+        if changed {
+            std::fs::create_dir_all(self.folder_path)
+                .and_then(|_| {
+                    std::fs::write(
+                        &file,
+                        ingest::document(
+                            source,
+                            ingest::page_title(&html).as_deref(),
+                            &fetched_at,
+                            &text,
+                        ),
+                    )
+                })
+                .map_err(|e| format!("could not save it: {e}"))?;
+        }
+        Ok(Fetched {
+            path: file
+                .strip_prefix(self.root)
+                .unwrap_or(&file)
+                .to_string_lossy()
+                .replace('\\', "/"),
+            title: ingest::page_title(&html),
+            text,
+            changed,
+        })
+    }
+
+    fn read_project_file(&self, source: &str) -> Result<Fetched, String> {
+        match crate::engine::verifier::resolve_inside(self.root, source) {
+            Ok(file) if file.is_file() => std::fs::read(&file)
+                .map(|bytes| Fetched {
+                    path: source.replace('\\', "/"),
+                    title: None,
+                    text: String::from_utf8_lossy(&bytes).into_owned(),
+                    changed: false,
+                })
+                .map_err(|e| format!("could not read it: {e}")),
+            Ok(_) => Err("no such file in the project".to_string()),
+            Err(why) => Err(why),
+        }
+    }
+}
 
 /// The `knowledge_ingest` node (see `engine::ingest`): saves web pages as text in a folder of the
 /// project, notes each one as a `source` in the research notebook and refreshes the knowledge
@@ -12,8 +100,6 @@ pub(super) async fn run_ingest_node(
     cancel: &Arc<AtomicBool>,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    use crate::engine::ingest::{self, Ingested};
-    use crate::engine::research_store::Kind;
     let iter = ctx.iteration;
     let sources = crate::engine::verifier::lines_of(Some(&Value::String(
         ctx.render_template(&config_str(node, "sources", "")),
@@ -50,7 +136,12 @@ pub(super) async fn run_ingest_node(
             )
         }
     };
-    let allow_private = config_bool(node, "allowPrivateNetwork", false) || env_http_allow_private();
+    let site = IngestSite {
+        root: &root,
+        folder_path: &folder_path,
+        allow_private: config_bool(node, "allowPrivateNetwork", false) || env_http_allow_private(),
+        cancel,
+    };
     let store = crate::engine::research_store::current();
     let (mut done, mut failed): (Vec<Ingested>, Vec<(String, String)>) = (Vec::new(), Vec::new());
     for source in sources.iter().take(50) {
@@ -60,122 +151,15 @@ pub(super) async fn run_ingest_node(
                 "Knowledge Ingest stopped by the user.".into(),
             );
         }
-        let fetched_at = ingest::now_rfc3339();
-        let outcome: Result<(String, Option<String>, String, bool), String> =
-            if ingest::is_url(source) {
-                match crate::engine::verifier::fetch_page_unless_stopped(
-                    source,
-                    allow_private,
-                    cancel,
-                )
-                .await
-                {
-                    Ok(html) => {
-                        let text = ingest::clip(&ingest::readable_text(&html));
-                        if text.trim().is_empty() {
-                            Err("the page has no readable text".to_string())
-                        } else {
-                            let file = folder_path.join(format!("{}.md", ingest::short_id(source)));
-                            let hash = ingest::sha256_hex(&text);
-                            let changed =
-                                ingest::previous_hash(&file).as_deref() != Some(hash.as_str());
-                            let saved = if changed {
-                                std::fs::create_dir_all(&folder_path)
-                                    .and_then(|_| {
-                                        std::fs::write(
-                                            &file,
-                                            ingest::document(
-                                                source,
-                                                ingest::page_title(&html).as_deref(),
-                                                &fetched_at,
-                                                &text,
-                                            ),
-                                        )
-                                    })
-                                    .map_err(|e| format!("could not save it: {e}"))
-                            } else {
-                                Ok(())
-                            };
-                            saved.map(|_| {
-                                (
-                                    file.strip_prefix(&root)
-                                        .unwrap_or(&file)
-                                        .to_string_lossy()
-                                        .replace('\\', "/"),
-                                    ingest::page_title(&html),
-                                    text,
-                                    changed,
-                                )
-                            })
-                        }
-                    }
-                    Err(why) => Err(why),
-                }
-            } else {
-                match crate::engine::verifier::resolve_inside(&root, source) {
-                    Ok(file) if file.is_file() => std::fs::read(&file)
-                        .map(|bytes| {
-                            (
-                                source.replace('\\', "/"),
-                                None,
-                                String::from_utf8_lossy(&bytes).into_owned(),
-                                false,
-                            )
-                        })
-                        .map_err(|e| format!("could not read it: {e}")),
-                    Ok(_) => Err("no such file in the project".to_string()),
-                    Err(why) => Err(why),
-                }
-            };
-        match outcome {
-            Ok((path, title, text, changed)) => {
-                let key = ingest::source_key(source);
-                let hash = ingest::sha256_hex(&text);
-                if let Some(store) = &store {
-                    let mut fields = serde_json::Map::new();
-                    fields.insert(
-                        if ingest::is_url(source) {
-                            "url"
-                        } else {
-                            "path"
-                        }
-                        .into(),
-                        Value::String(source.clone()),
-                    );
-                    fields.insert(
-                        "text".into(),
-                        Value::String(title.clone().unwrap_or_else(|| source.clone())),
-                    );
-                    fields.insert("saved_as".into(), Value::String(path.clone()));
-                    fields.insert("sha256".into(), Value::String(hash.clone()));
-                    if let Err(why) = store.record(Kind::Source, Some(&key), &node.id, fields) {
-                        log(
-                            iter,
-                            LogStreamKind::Stderr,
-                            format!(
-                                "Knowledge Ingest: could not note {source} in the notebook: {why}"
-                            ),
-                        );
-                    }
-                }
-                log(
-                    iter,
-                    LogStreamKind::System,
-                    format!(
-                        "Ingested {source} ({} characters{}).",
-                        text.chars().count(),
-                        if changed { "" } else { ", unchanged" }
-                    ),
-                );
-                done.push(Ingested {
-                    source: source.clone(),
-                    path,
-                    key,
-                    chars: text.chars().count(),
-                    sha256: hash,
-                    changed,
-                });
-            }
+        match site.fetch(source).await {
+            Ok(fetched) => done.push(note_ingested(
+                source,
+                fetched,
+                store.as_deref(),
+                &node.id,
+                iter,
+                log,
+            )),
             Err(why) => {
                 log(
                     iter,
@@ -187,30 +171,7 @@ pub(super) async fn run_ingest_node(
         }
     }
     if config_bool(node, "index", true) && !done.is_empty() {
-        let (workspace, subpath) = (
-            root.to_string_lossy().to_string(),
-            folder.trim().to_string(),
-        );
-        match tokio::task::spawn_blocking(move || {
-            crate::knowledge::build_or_update_index(&workspace, &subpath)
-        })
-        .await
-        {
-            Ok(Ok((_, stats))) => log(
-                iter,
-                LogStreamKind::System,
-                format!(
-                    "Knowledge index: {} files, {} chunks.",
-                    stats.total_files, stats.total_chunks
-                ),
-            ),
-            Ok(Err(why)) => log(
-                iter,
-                LogStreamKind::Stderr,
-                format!("Knowledge index not refreshed: {why}"),
-            ),
-            Err(_) => {}
-        }
+        refresh_knowledge_index(&root, folder.trim(), iter, log).await;
     }
     ctx.last_custom_output = serde_json::json!({
         "ingested": done,
@@ -227,6 +188,98 @@ pub(super) async fn run_ingest_node(
         return NodeStepOutcome::Continue("error".into());
     }
     NodeStepOutcome::Continue("ok".into())
+}
+
+/// Notes a fetched source in the research notebook and logs it.
+fn note_ingested(
+    source: &str,
+    fetched: Fetched,
+    store: Option<&crate::engine::research_store::Store>,
+    node_id: &str,
+    iter: u32,
+    log: &impl Fn(u32, LogStreamKind, String),
+) -> Ingested {
+    use crate::engine::research_store::Kind;
+    let Fetched {
+        path,
+        title,
+        text,
+        changed,
+    } = fetched;
+    let key = ingest::source_key(source);
+    let hash = ingest::sha256_hex(&text);
+    if let Some(store) = store {
+        let mut fields = serde_json::Map::new();
+        fields.insert(
+            if ingest::is_url(source) {
+                "url"
+            } else {
+                "path"
+            }
+            .into(),
+            Value::String(source.to_string()),
+        );
+        fields.insert(
+            "text".into(),
+            Value::String(title.unwrap_or_else(|| source.to_string())),
+        );
+        fields.insert("saved_as".into(), Value::String(path.clone()));
+        fields.insert("sha256".into(), Value::String(hash.clone()));
+        if let Err(why) = store.record(Kind::Source, Some(&key), node_id, fields) {
+            log(
+                iter,
+                LogStreamKind::Stderr,
+                format!("Knowledge Ingest: could not note {source} in the notebook: {why}"),
+            );
+        }
+    }
+    log(
+        iter,
+        LogStreamKind::System,
+        format!(
+            "Ingested {source} ({} characters{}).",
+            text.chars().count(),
+            if changed { "" } else { ", unchanged" }
+        ),
+    );
+    Ingested {
+        source: source.to_string(),
+        path,
+        key,
+        chars: text.chars().count(),
+        sha256: hash,
+        changed,
+    }
+}
+
+/// Refreshes the knowledge index over the ingest folder, logging how it went.
+async fn refresh_knowledge_index(
+    root: &Path,
+    folder: &str,
+    iter: u32,
+    log: &impl Fn(u32, LogStreamKind, String),
+) {
+    let (workspace, subpath) = (root.to_string_lossy().to_string(), folder.to_string());
+    match tokio::task::spawn_blocking(move || {
+        crate::knowledge::build_or_update_index(&workspace, &subpath)
+    })
+    .await
+    {
+        Ok(Ok((_, stats))) => log(
+            iter,
+            LogStreamKind::System,
+            format!(
+                "Knowledge index: {} files, {} chunks.",
+                stats.total_files, stats.total_chunks
+            ),
+        ),
+        Ok(Err(why)) => log(
+            iter,
+            LogStreamKind::Stderr,
+            format!("Knowledge index not refreshed: {why}"),
+        ),
+        Err(_) => {}
+    }
 }
 
 #[cfg(test)]
