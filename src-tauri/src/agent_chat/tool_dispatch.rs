@@ -90,42 +90,6 @@ where
         return tool_update_todo_list(session_id, parsed_args, emit).await;
     }
 
-    if name == "spawn_parallel_subagents" {
-        return tool_spawn_parallel_subagents(
-            state,
-            workspace,
-            model_path,
-            llama,
-            port,
-            parsed_args,
-            record,
-            rag_index,
-            cancel,
-        )
-        .await;
-    }
-
-    if name == "set_execution_plan" {
-        return tool_set_execution_plan(
-            state,
-            session_id,
-            workspace,
-            model_path,
-            llama,
-            port,
-            parsed_args,
-            record,
-            rag_index,
-            cancel,
-            emit,
-        )
-        .await;
-    }
-
-    if name == "update_todo_list" {
-        return tool_update_todo_list(session_id, parsed_args, emit).await;
-    }
-
     if let Some(output) =
         dispatch_background_tool(session_id, workspace, name, parsed_args, record).await
     {

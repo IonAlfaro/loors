@@ -460,7 +460,7 @@ async fn pick_json_file(
                  Add-Type -AssemblyName System.Windows.Forms; \
                  $d = New-Object System.Windows.Forms.{dialog}; \
                  $d.Title = '{title}'; \
-                 $d.Filter = 'JSON|*.json|Todos (*.*)|*.*'; \
+                 $d.Filter = 'JSON|*.json|All files (*.*)|*.*'; \
                  $d.FileName = '{name}'; \
                  $f = New-Object System.Windows.Forms.Form -Property @{{ TopMost = $true }}; \
                  if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $d.FileName }}"
@@ -696,9 +696,9 @@ async fn pick_files(initial_dir: Option<String>) -> Result<Vec<String>, String> 
         let script = format!(
             "Add-Type -AssemblyName System.Windows.Forms; \
              $d = New-Object System.Windows.Forms.OpenFileDialog; \
-             $d.Title = 'Adjuntar archivos, documentos o imágenes'; \
+             $d.Title = 'Attach files, documents or images'; \
              $d.Multiselect = $true; \
-             $d.Filter = 'Soportados|*.pdf;*.docx;*.xlsx;*.pptx;*.epub;*.odt;*.txt;*.md;*.csv;*.json;*.png;*.jpg;*.jpeg;*.webp;*.rs;*.ts;*.tsx;*.js;*.py;*.cpp;*.c;*.h;*.html;*.css|Documentos (PDF, Office, EPUB)|*.pdf;*.docx;*.xlsx;*.pptx;*.epub;*.odt;*.txt;*.md;*.csv|Imágenes|*.png;*.jpg;*.jpeg;*.webp|Todos (*.*)|*.*'; \
+             $d.Filter = 'Supported|*.pdf;*.docx;*.xlsx;*.pptx;*.epub;*.odt;*.txt;*.md;*.csv;*.json;*.png;*.jpg;*.jpeg;*.webp;*.rs;*.ts;*.tsx;*.js;*.py;*.cpp;*.c;*.h;*.html;*.css|Documents (PDF, Office, EPUB)|*.pdf;*.docx;*.xlsx;*.pptx;*.epub;*.odt;*.txt;*.md;*.csv|Images|*.png;*.jpg;*.jpeg;*.webp|All files (*.*)|*.*'; \
              if ('{init}' -ne '' -and (Test-Path '{init}')) {{ $d.InitialDirectory = (Resolve-Path '{init}').Path }}; \
              $f = New-Object System.Windows.Forms.Form -Property @{{ TopMost = $true }}; \
              if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {{ $d.FileNames }}"

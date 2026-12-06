@@ -1189,8 +1189,8 @@ dialog.loors-dialog::backdrop {
 .message-metrics summary { cursor: pointer; }
 .message-metrics-values { display: flex; flex-wrap: wrap; gap: 4px 8px; padding-block: 4px; }
 .tool-state-label { color: var(--text-2); font-size: var(--fs-xs); }
-.codex-tool-row:is(.status-error, .status-denied, .status-timeout) .tool-state-label { color: var(--danger-fg); }
-:is(.message-metrics summary, .log-filters input, .log-filters select, .codex-tool-head,
+.activity-tool-row:is(.status-error, .status-denied, .status-timeout) .tool-state-label { color: var(--danger-fg); }
+:is(.message-metrics summary, .log-filters input, .log-filters select, .activity-tool-head,
     .console-outcome-action, .console-icon-btn, .harness-demo-action, .app-rail-btn):focus-visible {
   outline: 2px solid var(--accent-fg);
   outline-offset: 1px;
@@ -7008,11 +7008,11 @@ dialog.loors-dialog::backdrop {
 
 /* ── Antigravity / Codex-style Thinking, Tool Activity & Message Queue ── */
 
-.codex-think {
+.activity-think {
   margin: 4px 0 8px;
 }
 
-.codex-think-head {
+.activity-think-head {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -7028,29 +7028,29 @@ dialog.loors-dialog::backdrop {
   transition: color 0.15s ease, background 0.15s ease;
 }
 
-.codex-think-head:hover {
+.activity-think-head:hover {
   color: var(--text);
   background: color-mix(in srgb, var(--overlay) 8%, transparent);
 }
 
-.codex-think-chevron {
+.activity-think-chevron {
   display: inline-flex;
   align-items: center;
   color: var(--subtle);
   flex-shrink: 0;
 }
 
-.codex-think-dot {
+.activity-think-dot {
   width: 6px;
   height: 6px;
   border-radius: 999px;
   background: var(--accent-fg);
   box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 75%, transparent);
-  animation: codexPulse 1.3s ease-in-out infinite;
+  animation: activityPulse 1.3s ease-in-out infinite;
   flex-shrink: 0;
 }
 
-@keyframes codexPulse {
+@keyframes activityPulse {
   0%, 100% {
     opacity: 0.35;
     transform: scale(0.85);
@@ -7061,24 +7061,24 @@ dialog.loors-dialog::backdrop {
   }
 }
 
-.codex-think.is-live .codex-think-label {
+.activity-think.is-live .activity-think-label {
   color: var(--text-2);
 }
 
-.codex-think-meta {
+.activity-think-meta {
   font-size: var(--fs-xs);
   color: var(--subtle);
   font-weight: 400;
 }
 
-.codex-think-preview {
+.activity-think-preview {
   font-size: var(--fs-sm);
   color: var(--subtle);
   font-weight: 400;
   max-width: 340px;
 }
 
-.codex-think-body {
+.activity-think-body {
   margin: 4px 0 6px 7px;
   padding: 6px 12px;
   border-left: 2px solid color-mix(in srgb, var(--accent) 32%, transparent);
@@ -7092,20 +7092,20 @@ dialog.loors-dialog::backdrop {
   font-family: inherit;
 }
 
-.codex-tool-list {
+.activity-tool-list {
   display: flex;
   flex-direction: column;
   gap: 3px;
   margin: 4px 0 8px;
 }
 
-.codex-tool-list--grouped {
+.activity-tool-list--grouped {
   margin: 0;
 }
 
 /* ── Grouped tool activity (last 3 visible, rest collapsible) ── */
 
-.codex-tool-group {
+.activity-tool-group {
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -7116,12 +7116,12 @@ dialog.loors-dialog::backdrop {
   background: color-mix(in srgb, var(--overlay) 1.8%, transparent);
 }
 
-.codex-tool-group.is-open {
+.activity-tool-group.is-open {
   background: color-mix(in srgb, var(--overlay) 2.6%, transparent);
   border-color: color-mix(in srgb, var(--overlay) 10%, transparent);
 }
 
-.codex-tool-group-head {
+.activity-tool-group-head {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -7138,37 +7138,37 @@ dialog.loors-dialog::backdrop {
   transition: background 0.14s ease, color 0.14s ease;
 }
 
-.codex-tool-group-head:hover {
+.activity-tool-group-head:hover {
   background: color-mix(in srgb, var(--overlay) 5.5%, transparent);
   color: var(--text-primary);
 }
 
-.codex-tool-group-chev {
+.activity-tool-group-chev {
   display: inline-flex;
   align-items: center;
   color: var(--text-muted);
   flex-shrink: 0;
 }
 
-.codex-tool-group-head > .spin {
+.activity-tool-group-head > .spin {
   color: var(--accent-fg);
   flex-shrink: 0;
 }
 
-.codex-tool-group-title {
+.activity-tool-group-title {
   font-weight: 600;
   color: var(--text-primary);
   flex-shrink: 0;
 }
 
-.codex-tool-group-summary {
+.activity-tool-group-summary {
   flex: 1;
   min-width: 0;
   color: var(--text-muted);
   font-size: var(--fs-xs);
 }
 
-.codex-tool-group-meta {
+.activity-tool-group-meta {
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -7177,13 +7177,13 @@ dialog.loors-dialog::backdrop {
   color: var(--text-muted);
 }
 
-.codex-tool-group-fail {
+.activity-tool-group-fail {
   font-style: normal;
   color: var(--danger);
   font-weight: 600;
 }
 
-.codex-tool-group-count {
+.activity-tool-group-count {
   font-style: normal;
   font-weight: 600;
   color: var(--text-secondary);
@@ -7195,7 +7195,7 @@ dialog.loors-dialog::backdrop {
   font-variant-numeric: tabular-nums;
 }
 
-.codex-tool-group-more {
+.activity-tool-group-more {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -7212,31 +7212,31 @@ dialog.loors-dialog::backdrop {
   transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
 }
 
-.codex-tool-group-more:hover {
+.activity-tool-group-more:hover {
   color: var(--text-primary);
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
   background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
-.codex-tool-group-more.is-collapse {
+.activity-tool-group-more.is-collapse {
   align-self: center;
   border-style: solid;
   margin-top: 1px;
 }
 
 /* Grouped rows are visually lighter to avoid a wall of boxes */
-.codex-tool-list--grouped .codex-tool-row {
+.activity-tool-list--grouped .activity-tool-row {
   border-color: color-mix(in srgb, var(--overlay) 7.5%, transparent);
   background: color-mix(in srgb, var(--scrim) 34%, transparent);
 }
 
-.codex-tool-list--grouped .codex-tool-head {
+.activity-tool-list--grouped .activity-tool-head {
   padding: 3px 7px;
   min-height: 25px;
   font-size: var(--fs-sm);
 }
 
-.codex-tool-row {
+.activity-tool-row {
   border-radius: var(--r-sm);
   border: 1px solid color-mix(in srgb, var(--overlay) 12%, transparent);
   background: color-mix(in srgb, var(--scrim) 42%, transparent);
@@ -7244,20 +7244,20 @@ dialog.loors-dialog::backdrop {
   transition: border-color 0.15s ease, background 0.15s ease;
 }
 
-.codex-tool-row.status-running {
+.activity-tool-row.status-running {
   border-color: color-mix(in srgb, var(--accent) 32%, transparent);
   background: color-mix(in srgb, var(--info) 6%, transparent);
 }
 
-.codex-tool-row.status-error,
-.codex-tool-row.status-rejected,
-.codex-tool-row.status-denied,
-.codex-tool-row.status-cancelled,
-.codex-tool-row.status-timeout {
+.activity-tool-row.status-error,
+.activity-tool-row.status-rejected,
+.activity-tool-row.status-denied,
+.activity-tool-row.status-cancelled,
+.activity-tool-row.status-timeout {
   border-color: color-mix(in srgb, var(--danger) 30%, transparent);
 }
 
-.codex-tool-head {
+.activity-tool-head {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -7266,15 +7266,15 @@ dialog.loors-dialog::backdrop {
   min-height: 28px;
 }
 
-.codex-tool-head.is-clickable {
+.activity-tool-head.is-clickable {
   cursor: pointer;
 }
 
-.codex-tool-head.is-clickable:hover {
+.activity-tool-head.is-clickable:hover {
   background: color-mix(in srgb, var(--overlay) 6%, transparent);
 }
 
-.codex-tool-status {
+.activity-tool-status {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -7284,36 +7284,36 @@ dialog.loors-dialog::backdrop {
   color: var(--success);
 }
 
-.codex-tool-row.status-running .codex-tool-status {
+.activity-tool-row.status-running .activity-tool-status {
   color: var(--accent-fg);
 }
 
-.codex-tool-row.status-error .codex-tool-status,
-.codex-tool-row.status-rejected .codex-tool-status,
-.codex-tool-row.status-denied .codex-tool-status,
-.codex-tool-row.status-cancelled .codex-tool-status,
-.codex-tool-row.status-timeout .codex-tool-status {
+.activity-tool-row.status-error .activity-tool-status,
+.activity-tool-row.status-rejected .activity-tool-status,
+.activity-tool-row.status-denied .activity-tool-status,
+.activity-tool-row.status-cancelled .activity-tool-status,
+.activity-tool-row.status-timeout .activity-tool-status {
   color: var(--danger);
 }
 
-.codex-tool-row.status-pending_review .codex-tool-status {
+.activity-tool-row.status-pending_review .activity-tool-status {
   color: var(--warning);
 }
 
-.codex-tool-icon {
+.activity-tool-icon {
   display: inline-flex;
   align-items: center;
   color: var(--muted);
   flex-shrink: 0;
 }
 
-.codex-tool-verb {
+.activity-tool-verb {
   color: var(--text-2);
   font-weight: 500;
   flex-shrink: 0;
 }
 
-.codex-tool-target {
+.activity-tool-target {
   color: var(--muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: var(--fs-sm);
@@ -7321,7 +7321,7 @@ dialog.loors-dialog::backdrop {
   min-width: 0;
 }
 
-.codex-tool-right {
+.activity-tool-right {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -7329,18 +7329,18 @@ dialog.loors-dialog::backdrop {
   flex-shrink: 0;
 }
 
-.codex-tool-ms {
+.activity-tool-ms {
   font-size: var(--fs-xs);
   color: var(--subtle);
 }
 
-.codex-tool-chev {
+.activity-tool-chev {
   display: inline-flex;
   align-items: center;
   color: var(--subtle);
 }
 
-.codex-tool-body {
+.activity-tool-body {
   border-top: 1px solid color-mix(in srgb, var(--overlay) 10%, transparent);
   padding: 6px 9px;
   background: color-mix(in srgb, var(--accent) 45%, transparent);
@@ -13259,13 +13259,13 @@ button.log-node-link {
 }
 
 /* Reasoning: quiet, indented text instead of a box */
-.codex-think {
+.activity-think {
   margin: 2px 0 8px;
   border: none;
   background: transparent;
 }
 
-.codex-think-head {
+.activity-think-head {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -13280,20 +13280,20 @@ button.log-node-link {
   cursor: pointer;
 }
 
-.codex-think-head:hover {
+.activity-think-head:hover {
   background: var(--hover);
   color: var(--text-2);
 }
 
-.codex-think-label { font-weight: 500; }
+.activity-think-label { font-weight: 500; }
 
-.codex-think-meta,
-.codex-think-preview {
+.activity-think-meta,
+.activity-think-preview {
   color: var(--subtle);
   font-size: var(--fs-xs);
 }
 
-.codex-think-dot {
+.activity-think-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -13301,7 +13301,7 @@ button.log-node-link {
   animation: loors-pulse 1.2s ease-in-out infinite;
 }
 
-.codex-think-body {
+.activity-think-body {
   margin: 4px 0 0 8px;
   padding: 2px 0 2px 12px;
   max-height: 260px;
@@ -13316,8 +13316,8 @@ button.log-node-link {
 }
 
 /* Tool activity: one card, rows separated by hairlines */
-.codex-tool-list,
-.codex-tool-group {
+.activity-tool-list,
+.activity-tool-group {
   margin: 6px 0 10px;
   border: 1px solid var(--border-strong);
   border-radius: var(--r-md);
@@ -13325,74 +13325,74 @@ button.log-node-link {
   overflow: hidden;
 }
 
-.codex-tool-group .codex-tool-list {
+.activity-tool-group .activity-tool-list {
   margin: 0;
   border: none;
   border-top: 1px solid var(--border);
   border-radius: 0;
 }
 
-.codex-tool-list .codex-tool-row,
-.codex-tool-list--grouped .codex-tool-row {
+.activity-tool-list .activity-tool-row,
+.activity-tool-list--grouped .activity-tool-row {
   border: none;
   border-radius: 0;
   background: transparent;
 }
 
-.codex-tool-list .codex-tool-row + .codex-tool-row {
+.activity-tool-list .activity-tool-row + .activity-tool-row {
   border-top: 1px solid var(--border);
 }
 
-.codex-tool-head,
-.codex-tool-list--grouped .codex-tool-head {
+.activity-tool-head,
+.activity-tool-list--grouped .activity-tool-head {
   gap: 8px;
   min-height: 32px;
   padding: 5px 10px;
   font-size: var(--fs-sm);
 }
 
-.codex-tool-head.is-clickable:hover { background: var(--hover); }
+.activity-tool-head.is-clickable:hover { background: var(--hover); }
 
-.codex-tool-icon { color: var(--subtle); }
-.codex-tool-verb { color: var(--text-2); font-weight: 500; }
+.activity-tool-icon { color: var(--subtle); }
+.activity-tool-verb { color: var(--text-2); font-weight: 500; }
 
-.codex-tool-target {
+.activity-tool-target {
   font-family: var(--mono);
   font-size: var(--fs-xs);
   color: var(--muted);
 }
 
-.codex-tool-status { color: var(--success); }
-.codex-tool-row.status-running .codex-tool-status { color: var(--accent-fg); }
-.codex-tool-row.status-pending_review .codex-tool-status { color: var(--warning); }
+.activity-tool-status { color: var(--success); }
+.activity-tool-row.status-running .activity-tool-status { color: var(--accent-fg); }
+.activity-tool-row.status-pending_review .activity-tool-status { color: var(--warning); }
 
-.codex-tool-row.status-running {
+.activity-tool-row.status-running {
   background: color-mix(in srgb, var(--accent) 5%, transparent);
 }
 
-.codex-tool-row.status-error,
-.codex-tool-row.status-rejected,
-.codex-tool-row.status-denied,
-.codex-tool-row.status-cancelled,
-.codex-tool-row.status-timeout {
+.activity-tool-row.status-error,
+.activity-tool-row.status-rejected,
+.activity-tool-row.status-denied,
+.activity-tool-row.status-cancelled,
+.activity-tool-row.status-timeout {
   background: color-mix(in srgb, var(--danger) 6%, transparent);
 }
 
-.codex-tool-row.status-error .codex-tool-verb,
-.codex-tool-row.status-denied .codex-tool-verb,
-.codex-tool-row.status-timeout .codex-tool-verb {
+.activity-tool-row.status-error .activity-tool-verb,
+.activity-tool-row.status-denied .activity-tool-verb,
+.activity-tool-row.status-timeout .activity-tool-verb {
   color: var(--danger-fg);
 }
 
-.codex-tool-body {
+.activity-tool-body {
   padding: 8px 10px 10px;
   border-top: 1px solid var(--border);
   background: var(--bg);
 }
 
-.codex-tool-body .agent-diff--preview { margin: 0; }
+.activity-tool-body .agent-diff--preview { margin: 0; }
 
-.codex-tool-body .tool-output-pre {
+.activity-tool-body .tool-output-pre {
   margin: 4px 0 0;
   padding: 8px 10px;
   max-height: 260px;
@@ -13406,12 +13406,12 @@ button.log-node-link {
   overflow: auto;
 }
 
-.codex-tool-row.status-error .tool-output-pre {
+.activity-tool-row.status-error .tool-output-pre {
   border-color: color-mix(in srgb, var(--danger) 30%, transparent);
 }
 
 /* Group header */
-.codex-tool-group-head {
+.activity-tool-group-head {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -13427,13 +13427,13 @@ button.log-node-link {
   cursor: pointer;
 }
 
-.codex-tool-group-head:hover { background: var(--hover); }
-.codex-tool-group-head > svg { color: var(--success); flex-shrink: 0; }
-.codex-tool-group-title { font-weight: 600; color: var(--text); }
-.codex-tool-group-summary { color: var(--muted); }
-.codex-tool-group-chev { color: var(--subtle); display: inline-flex; }
+.activity-tool-group-head:hover { background: var(--hover); }
+.activity-tool-group-head > svg { color: var(--success); flex-shrink: 0; }
+.activity-tool-group-title { font-weight: 600; color: var(--text); }
+.activity-tool-group-summary { color: var(--muted); }
+.activity-tool-group-chev { color: var(--subtle); display: inline-flex; }
 
-.codex-tool-group-meta {
+.activity-tool-group-meta {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -13442,12 +13442,12 @@ button.log-node-link {
   font-size: var(--fs-xs);
 }
 
-.codex-tool-group-fail {
+.activity-tool-group-fail {
   font-style: normal;
   color: var(--danger-fg);
 }
 
-.codex-tool-group-count {
+.activity-tool-group-count {
   min-width: 20px;
   padding: 1px 6px;
   border-radius: 999px;
@@ -13457,7 +13457,7 @@ button.log-node-link {
   text-align: center;
 }
 
-.codex-tool-group-more {
+.activity-tool-group-more {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -13472,7 +13472,7 @@ button.log-node-link {
   cursor: pointer;
 }
 
-.codex-tool-group-more:hover { background: var(--hover); color: var(--text); }
+.activity-tool-group-more:hover { background: var(--hover); color: var(--text); }
 
 /* Per-row actions and counters */
 .diff-count-badge {
@@ -13484,7 +13484,7 @@ button.log-node-link {
 .diff-count-badge .minus { color: var(--danger-fg); font-style: normal; }
 
 .undo-btn,
-.codex-tool-right .micro-action-btn {
+.activity-tool-right .micro-action-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -13500,7 +13500,7 @@ button.log-node-link {
 }
 
 .undo-btn:hover,
-.codex-tool-right .micro-action-btn:hover {
+.activity-tool-right .micro-action-btn:hover {
   background: var(--hover);
   color: var(--text);
 }
@@ -14002,15 +14002,15 @@ button.log-node-link {
 .agent-assistant-continuation .message-metrics { opacity: 0; transition: opacity .14s ease; }
 .agent-assistant-continuation:hover .message-metrics { opacity: 1; }
 .agent-assistant-head { margin-bottom: 2px; }
-.codex-think { margin: 0 0 2px; }
-.codex-think-head { padding-block: 1px; }
-.codex-think-body { margin-top: 2px; }
+.activity-think { margin: 0 0 2px; }
+.activity-think-head { padding-block: 1px; }
+.activity-think-body { margin-top: 2px; }
 .tool-group { padding: 4px 6px; }
 .tool-group-title { margin-bottom: 2px; }
 .tool-groups { gap: 4px; }
-.codex-tool-list, .codex-tool-group { margin: 2px 0 4px; }
-.codex-tool-head,
-.codex-tool-list--grouped .codex-tool-head { min-height: 26px; padding: 2px 10px; }
+.activity-tool-list, .activity-tool-group { margin: 2px 0 4px; }
+.activity-tool-head,
+.activity-tool-list--grouped .activity-tool-head { min-height: 26px; padding: 2px 10px; }
 
 /* ── Conversation settings popover + context meter ─────────────── */
 .cs-popover {

@@ -283,14 +283,14 @@ export function ToolCallGroup({
   };
 
   if (!hiddenCount) {
-    return <div className="codex-tool-list">{calls.map(renderRow)}</div>;
+    return <div className="activity-tool-list">{calls.map(renderRow)}</div>;
   }
 
   return (
-    <div className={`codex-tool-group ${groupOpen ? "is-open" : ""}`}>
+    <div className={`activity-tool-group ${groupOpen ? "is-open" : ""}`}>
       <button
         type="button"
-        className="codex-tool-group-head"
+        className="activity-tool-group-head"
         aria-expanded={groupOpen}
         onClick={() => setGroupOpen((v) => !v)}
         title={
@@ -303,7 +303,7 @@ export function ToolCallGroup({
               : "Expand all activity"
         }
       >
-        <span className="codex-tool-group-chev">
+        <span className="activity-tool-group-chev">
           {groupOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
         </span>
         {running > 0 ? (
@@ -315,27 +315,27 @@ export function ToolCallGroup({
         ) : (
           <Check size={12} />
         )}
-        <span className="codex-tool-group-title">
+        <span className="activity-tool-group-title">
           {running > 0 ? (isEs ? "Trabajando" : "Working") : isEs ? "Actividad" : "Activity"}
         </span>
-        <span className="codex-tool-group-summary truncate-text">
+        <span className="activity-tool-group-summary truncate-text">
           {summarizeToolGroup(calls, labels)}
         </span>
-        <span className="codex-tool-group-meta">
+        <span className="activity-tool-group-meta">
           {failed > 0 && (
-            <em className="codex-tool-group-fail">
+            <em className="activity-tool-group-fail">
               {failed} {failed === 1 ? (isEs ? "fallo" : "failure") : isEs ? "fallos" : "failures"}
             </em>
           )}
           {totalMs > 0 && <span className="tabular-nums">{formatDuration(totalMs)}</span>}
-          <em className="codex-tool-group-count">{calls.length}</em>
+          <em className="activity-tool-group-count">{calls.length}</em>
         </span>
       </button>
 
       {!collapseSuccessful && !groupOpen && hiddenCount > 0 && (
         <button
           type="button"
-          className="codex-tool-group-more"
+          className="activity-tool-group-more"
           onClick={() => setGroupOpen(true)}
         >
           +{hiddenCount}{" "}
@@ -349,12 +349,12 @@ export function ToolCallGroup({
         </button>
       )}
 
-      <div className="codex-tool-list codex-tool-list--grouped">{visible.map(renderRow)}</div>
+      <div className="activity-tool-list activity-tool-list--grouped">{visible.map(renderRow)}</div>
 
       {!collapseSuccessful && groupOpen && hiddenCount > 0 && (
         <button
           type="button"
-          className="codex-tool-group-more is-collapse"
+          className="activity-tool-group-more is-collapse"
           onClick={() => setGroupOpen(false)}
         >
           <ChevronUp size={12} />
@@ -395,27 +395,27 @@ export function ThinkingDisclosure({
   const tailPreview = lines.length > 0 ? lines[lines.length - 1].trim() : "";
 
   return (
-    <div className={`codex-think ${isStreaming ? "is-live" : ""}`}>
-      <button type="button" className="codex-think-head" aria-expanded={open} onClick={onToggle}>
-        <span className="codex-think-chevron">
+    <div className={`activity-think ${isStreaming ? "is-live" : ""}`}>
+      <button type="button" className="activity-think-head" aria-expanded={open} onClick={onToggle}>
+        <span className="activity-think-chevron">
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </span>
-        {isStreaming && <span className="codex-think-dot" />}
-        <span className="codex-think-label">
+        {isStreaming && <span className="activity-think-dot" />}
+        <span className="activity-think-label">
           {isStreaming ? (locale === "es" ? "Pensando…" : "Thinking…") : (locale === "es" ? "Razonamiento" : "Reasoning")}
         </span>
         {!open && isStreaming && tailPreview && (
-          <span className="codex-think-preview truncate-text">{tailPreview}</span>
+          <span className="activity-think-preview truncate-text">{tailPreview}</span>
         )}
         {!isStreaming && (
-          <span className="codex-think-meta">
+          <span className="activity-think-meta">
             {Math.max(1, lines.length)} {locale === "es" ? (lines.length === 1 ? "línea" : "líneas") : (lines.length === 1 ? "line" : "lines")}
           </span>
         )}
       </button>
       {open && (
         <div
-          className="codex-think-body"
+          className="activity-think-body"
           ref={preRef}
           onScroll={() => {
             const el = preRef.current;
@@ -498,9 +498,9 @@ export function ToolActivityRow({
   const hasBody = Boolean(call.diffPreview || shotB64 || call.outputPreview);
 
   return (
-    <div className={`codex-tool-row status-${call.status}`}>
+    <div className={`activity-tool-row status-${call.status}`}>
       <div
-        className={`codex-tool-head ${hasBody ? "is-clickable" : ""}`}
+        className={`activity-tool-head ${hasBody ? "is-clickable" : ""}`}
         role={hasBody ? "button" : undefined}
         tabIndex={hasBody ? 0 : undefined}
         aria-expanded={hasBody ? open : undefined}
@@ -512,7 +512,7 @@ export function ToolActivityRow({
           }
         }}
       >
-        <span className="codex-tool-status" title={call.exitCode == null ? statusLabel : `${statusLabel} · exit ${call.exitCode}`} aria-label={statusLabel}>
+        <span className="activity-tool-status" title={call.exitCode == null ? statusLabel : `${statusLabel} · exit ${call.exitCode}`} aria-label={statusLabel}>
           {isRunning ? (
             <RefreshCw size={12} className="spin" />
           ) : isPending || call.status === "timeout" ? (
@@ -525,15 +525,15 @@ export function ToolActivityRow({
             <AlertCircle size={12} />
           )}
         </span>
-        <span className="codex-tool-icon">{pres.icon}</span>
-        <span className="codex-tool-verb">{documentTool && isError ? (locale === "es" ? "Error al crear documento" : "Document creation failed") : pres.verb}</span>
+        <span className="activity-tool-icon">{pres.icon}</span>
+        <span className="activity-tool-verb">{documentTool && isError ? (locale === "es" ? "Error al crear documento" : "Document creation failed") : pres.verb}</span>
         {target && (
-          <span className="codex-tool-target truncate-text" title={target}>
+          <span className="activity-tool-target truncate-text" title={target}>
             {target}
           </span>
         )}
 
-        <div className="codex-tool-right">
+        <div className="activity-tool-right">
           {(isRunning || isPending || isError || isUncertain) && <span className="tool-state-label">{statusLabel}</span>}
           {((call.addedLines ?? 0) > 0 || (call.removedLines ?? 0) > 0) && (
             <span className="diff-count-badge">
@@ -578,14 +578,14 @@ export function ToolActivityRow({
           )}
           {call.undone && <span className="undone-pill">{locale === "es" ? "Deshecho" : "Undone"}</span>}
           {typeof call.durationMs === "number" && !isRunning && (
-            <span className="codex-tool-ms tabular-nums">
+            <span className="activity-tool-ms tabular-nums">
               {call.durationMs >= 1000
                 ? `${(call.durationMs / 1000).toFixed(1)}s`
                 : `${call.durationMs}ms`}
             </span>
           )}
           {hasBody && (
-            <span className="codex-tool-chev">
+            <span className="activity-tool-chev">
               {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
             </span>
           )}
@@ -593,12 +593,12 @@ export function ToolActivityRow({
       </div>
 
       {downloadError && !call.undone && (
-        <div className="codex-tool-body" role="alert">
+        <div className="activity-tool-body" role="alert">
           {locale === "es" ? "Error al descargar" : "Download failed"}: {downloadError}
         </div>
       )}
       {open && hasBody && (
-        <div className="codex-tool-body">
+        <div className="activity-tool-body">
           {call.diffPreview && <AgentDiff diff={call.diffPreview} locale={locale} preview />}
           {shotB64 && (
             <div className="shot-preview-box">
