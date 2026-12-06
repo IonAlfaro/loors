@@ -6,6 +6,8 @@ where
 {
     pub(super) _spanish: bool,
     pub(super) adaptive_tools: bool,
+    #[cfg(test)]
+    pub(super) benchmark: Option<&'a local_model_benchmark::BenchmarkConfig>,
     pub(super) bounded_context: bool,
     pub(super) cancel: Arc<AtomicBool>,
     pub(super) command_verification: TurnCommandVerification,
