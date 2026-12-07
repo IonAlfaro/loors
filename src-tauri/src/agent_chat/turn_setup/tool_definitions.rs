@@ -155,7 +155,7 @@ pub(super) fn planning_and_delegation_tools() -> Vec<Value> {
                 "type": "function",
                 "function": {
                     "name": "set_execution_plan",
-                    "description": "Create a plan: every task MUST include id, title, acceptance (non-empty array of strings) and status. For status changes send only the changed tasks with id, status and evidence for done tasks. Existing scope and other tasks are preserved.",
+                    "description": "Create a plan: every task should include id, title, acceptance (array of strings saying what proves it done; defaults to the title if omitted) and status. For status changes send only the changed tasks with id, status and evidence for done tasks. Existing scope and other tasks are preserved.",
                     "parameters": {
                         "type": "object",
                         "properties": {

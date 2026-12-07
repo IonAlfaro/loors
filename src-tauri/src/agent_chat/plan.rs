@@ -27,37 +27,40 @@ pub(super) struct ExecutionPlan {
     pub(super) tasks: Vec<PlanTask>,
 }
 
+/// Ensures a task object has a non-empty `acceptance` array, deriving one from
+/// its title when the model left it out.
+fn default_acceptance(task: &mut Value) {
+    let Some(obj) = task.as_object_mut() else {
+        return;
+    };
+    let mut criteria: Vec<Value> = match obj.get("acceptance") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter(|c| c.as_str().is_some_and(|c| !c.trim().is_empty()))
+            .cloned()
+            .collect(),
+        Some(Value::String(text)) if !text.trim().is_empty() => vec![Value::String(text.clone())],
+        _ => Vec::new(),
+    };
+    if criteria.is_empty() {
+        let title = obj.get("title").and_then(Value::as_str).unwrap_or("").trim();
+        criteria.push(Value::String(format!("Done: {title}")));
+    }
+    obj.insert("acceptance".into(), Value::Array(criteria));
+}
+
 impl ExecutionPlan {
     pub(super) fn from_update(args: &Value, previous: Option<&Self>) -> Result<Self, String> {
         let Some(previous) = previous else {
-            // Make the model think of real criteria; name the offending tasks so one retry fixes it.
-            if let Some(tasks) = args.get("tasks").and_then(Value::as_array) {
-                let missing: Vec<String> = tasks
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| {
-                        !t.get("acceptance")
-                            .and_then(Value::as_array)
-                            .is_some_and(|a| {
-                                a.iter()
-                                    .any(|c| c.as_str().is_some_and(|c| !c.trim().is_empty()))
-                            })
-                    })
-                    .map(|(i, t)| {
-                        t.get("id")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| format!("#{}", i + 1))
-                    })
-                    .collect();
-                if !missing.is_empty() {
-                    return Err(format!(
-                        "Every task needs `acceptance`: a non-empty array of observable criteria saying what proves it done; missing or empty on: {}. Decide the criteria and resend the full plan, e.g. {{\"tasks\":[{{\"id\":\"a\",\"title\":\"...\",\"acceptance\":[\"what proves it done\"],\"status\":\"in_progress\"}}]}}.",
-                        missing.join(", ")
-                    ));
+            // Models often omit `acceptance` (or send a bare string). Rejecting the
+            // plan only makes them loop, so fill a default criterion from the title.
+            let mut args = args.clone();
+            if let Some(tasks) = args.get_mut("tasks").and_then(Value::as_array_mut) {
+                for task in tasks {
+                    default_acceptance(task);
                 }
             }
-            return serde_json::from_value(args.clone()).map_err(|err| err.to_string());
+            return serde_json::from_value(args).map_err(|err| err.to_string());
         };
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -109,12 +112,16 @@ impl ExecutionPlan {
                     existing.evidence = evidence;
                 }
             } else {
-                let (Some(title), Some(acceptance)) = (patch.title, patch.acceptance) else {
+                let Some(title) = patch.title else {
                     return Err(format!(
-                        "Unknown task {} (new tasks require title and acceptance).",
+                        "Unknown task {} (new tasks require a title).",
                         patch.id
                     ));
                 };
+                let acceptance = patch
+                    .acceptance
+                    .filter(|a| a.iter().any(|c| !c.trim().is_empty()))
+                    .unwrap_or_else(|| vec![format!("Done: {}", title.trim())]);
                 plan.tasks.push(PlanTask {
                     id: patch.id,
                     title,
