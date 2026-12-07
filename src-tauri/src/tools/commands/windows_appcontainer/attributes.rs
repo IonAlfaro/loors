@@ -21,6 +21,9 @@ impl<'a> Attributes<'a> {
     ) -> io::Result<Self> {
         let count = if profile.is_some() { 3 } else { 2 };
         let mut bytes = 0usize;
+        // SAFETY: a null list with a valid `bytes` out-pointer is the documented way to query
+        // the required size; the expected ERROR_INSUFFICIENT_BUFFER result is ignored and
+        // `bytes` is validated right after.
         unsafe {
             InitializeProcThreadAttributeList(null_mut(), count, 0, &mut bytes);
         }
@@ -31,6 +34,9 @@ impl<'a> Attributes<'a> {
         }
         let mut storage = vec![0usize; bytes.div_ceil(std::mem::size_of::<usize>())];
         let list: LPPROC_THREAD_ATTRIBUTE_LIST = storage.as_mut_ptr().cast();
+        // SAFETY: `list` points to `storage`, which is zero-initialised, suitably aligned for a
+        // pointer and at least `bytes` long (the size the API reported), and `count` matches
+        // the attributes added later.
         if unsafe { InitializeProcThreadAttributeList(list, count, 0, &mut bytes) } == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -53,6 +59,9 @@ impl<'a> Attributes<'a> {
             jobs: Box::new([job.0.as_raw_handle()]),
         };
         if let Some(capabilities) = &attributes._capabilities {
+            // SAFETY: `attributes.list` was initialised above; the value points to a boxed
+            // SECURITY_CAPABILITIES that is owned by `attributes` and outlives the list, and
+            // the size passed is that of the struct.
             let ok = unsafe {
                 UpdateProcThreadAttribute(
                     attributes.list,
@@ -68,6 +77,8 @@ impl<'a> Attributes<'a> {
                 return Err(io::Error::last_os_error());
             }
         }
+        // SAFETY: `attributes.list` is initialised; the handle array is boxed inside
+        // `attributes`, so it outlives the list, and the size passed is the size of that array.
         let ok = unsafe {
             UpdateProcThreadAttribute(
                 attributes.list,
@@ -86,6 +97,9 @@ impl<'a> Attributes<'a> {
         // JOB_LIST associates the process with the job during creation.
         // No fallback to a post-creation assignment on older systems.
         const PROC_THREAD_ATTRIBUTE_JOB_LIST: usize = 0x0002_000d;
+        // SAFETY: `attributes.list` is initialised; the one-element job handle array is boxed
+        // inside `attributes`, so it outlives the list, and the size passed is the size of that
+        // array.
         let ok = unsafe {
             UpdateProcThreadAttribute(
                 attributes.list,
@@ -110,6 +124,8 @@ impl<'a> Attributes<'a> {
 
 impl Drop for Attributes<'_> {
     fn drop(&mut self) {
+        // SAFETY: `self.list` was initialised by InitializeProcThreadAttributeList and is
+        // deleted exactly once, on drop, before its storage is freed.
         unsafe {
             DeleteProcThreadAttributeList(self.list);
         }
@@ -122,15 +138,21 @@ pub(in crate::tools::commands) fn verify_appcontainer_token(
     profile: &Profile,
 ) -> io::Result<()> {
     let mut raw: HANDLE = null_mut();
+    // SAFETY: the process handle is valid for the call and `raw` is a valid out-pointer for the
+    // returned token handle.
     if unsafe { OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut raw) } == 0 {
         return Err(io::Error::last_os_error());
     }
     if raw.is_null() {
         return Err(io::Error::other("Missing process token"));
     }
+    // SAFETY: `raw` is a non-null token handle just returned by OpenProcessToken that nothing
+    // else owns, so OwnedHandle closes it exactly once.
     let token = unsafe { OwnedHandle::from_raw_handle(raw) };
     let mut enabled = 0u32;
     let mut returned = 0u32;
+    // SAFETY: the token handle is live and the output buffer is a `u32` whose exact size is
+    // passed.
     if unsafe {
         GetTokenInformation(
             token.as_raw_handle(),
@@ -149,6 +171,8 @@ pub(in crate::tools::commands) fn verify_appcontainer_token(
         ));
     }
     let mut bytes = 0u32;
+    // SAFETY: a null buffer of length 0 is the documented size query; the expected
+    // ERROR_INSUFFICIENT_BUFFER result is ignored and `bytes` is validated right after.
     unsafe {
         GetTokenInformation(
             token.as_raw_handle(),
@@ -162,6 +186,8 @@ pub(in crate::tools::commands) fn verify_appcontainer_token(
         return Err(io::Error::other("Invalid AppContainer SID buffer size"));
     }
     let mut storage = vec![0usize; (bytes as usize).div_ceil(std::mem::size_of::<usize>())];
+    // SAFETY: `storage` is zero-initialised, pointer-aligned and at least `bytes` long, which
+    // is the size the previous query reported.
     if unsafe {
         GetTokenInformation(
             token.as_raw_handle(),
@@ -174,8 +200,13 @@ pub(in crate::tools::commands) fn verify_appcontainer_token(
     {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: the call above succeeded, so `storage` holds an initialised
+    // TOKEN_APPCONTAINER_INFORMATION; it is large enough (checked against `bytes`) and
+    // pointer-aligned.
     let info = unsafe { &*storage.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>() };
     if info.TokenAppContainer.is_null()
+        // SAFETY: `info.TokenAppContainer` is non-null (checked on the previous line) and
+        // points into `storage`; `profile.sid` is a valid SID owned by the profile.
         || unsafe { EqualSid(info.TokenAppContainer, profile.sid) } == 0
     {
         return Err(io::Error::other("Unexpected AppContainer identity"));

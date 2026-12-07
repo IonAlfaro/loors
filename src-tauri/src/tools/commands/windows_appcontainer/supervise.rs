@@ -223,6 +223,7 @@ pub(in crate::tools::commands) async fn supervise_broker_request(
     getrandom::fill(&mut nonce)
         .map_err(|_| io::Error::other("Cannot generate diagnostic pipe identity"))?;
     let (job, process, pipe) = launch_pipe_broker(&hex::encode(nonce))?;
+    // SAFETY: `process` is a live handle owned by this function.
     let expected_pid = unsafe { GetProcessId(process.as_raw_handle()) };
     if expected_pid == 0 {
         return Err(io::Error::last_os_error());
@@ -248,6 +249,8 @@ pub(in crate::tools::commands) async fn supervise_broker_request(
             ));
         }
         if !connected {
+            // SAFETY: `pipe` is a live server pipe handle owned by this function; a null
+            // OVERLAPPED makes the call synchronous.
             let ok = unsafe { ConnectNamedPipe(pipe.as_raw_handle(), null_mut()) };
             if ok == 0 {
                 let error = io::Error::last_os_error();
@@ -264,6 +267,7 @@ pub(in crate::tools::commands) async fn supervise_broker_request(
                 }
             }
             let mut peer = 0;
+            // SAFETY: `pipe` is a live handle and `peer` is a valid out-pointer.
             if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut peer) } == 0
                 || peer != expected_pid
             {
@@ -277,6 +281,9 @@ pub(in crate::tools::commands) async fn supervise_broker_request(
         if request_offset < request.len() {
             let end = (request_offset + 16384).min(request.len());
             let mut written = 0u32;
+            // SAFETY: `pipe` is live; the buffer is the slice `request[request_offset..end]`,
+            // which is in bounds, and the length passed is its exact length; `written` is a
+            // valid out-pointer and OVERLAPPED is null (synchronous).
             if unsafe {
                 WriteFile(
                     pipe.as_raw_handle(),
@@ -304,6 +311,8 @@ pub(in crate::tools::commands) async fn supervise_broker_request(
         let mut receiving_progress = false;
         if !acknowledged {
             let mut available = 0u32;
+            // SAFETY: `pipe` is live and `available` is a valid out-pointer; the buffer,
+            // bytes-read and bytes-left pointers are null, which PeekNamedPipe allows.
             if unsafe {
                 PeekNamedPipe(
                     pipe.as_raw_handle(),
@@ -327,6 +336,9 @@ pub(in crate::tools::commands) async fn supervise_broker_request(
                 let mut buffer = [0u8; 8192];
                 let wanted = available.min(buffer.len() as u32);
                 let mut read = 0u32;
+                // SAFETY: `pipe` is live; `buffer` is a local array of at least `wanted` bytes
+                // (`wanted` is capped at its length) and `read` is a valid out-pointer;
+                // OVERLAPPED is null (synchronous).
                 if unsafe {
                     ReadFile(
                         pipe.as_raw_handle(),
@@ -366,6 +378,9 @@ pub(in crate::tools::commands) async fn supervise_broker_request(
                     Err(error) => break Err(error),
                 };
                 let mut written = 0u32;
+                // SAFETY: `pipe` is live; the buffer is a one-byte array that lives until the
+                // call returns and the length passed is 1; `written` is a valid out-pointer and
+                // OVERLAPPED is null.
                 if unsafe {
                     WriteFile(
                         pipe.as_raw_handle(),
@@ -387,6 +402,8 @@ pub(in crate::tools::commands) async fn supervise_broker_request(
                 break Err(io::Error::other("Broker exited without verified response"));
             }
             let mut code = 0u32;
+            // SAFETY: `process` is a live handle owned by this function and `code` is a valid
+            // out-pointer.
             if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } == 0 {
                 break Err(io::Error::last_os_error());
             }
@@ -403,6 +420,8 @@ pub(in crate::tools::commands) async fn supervise_broker_request(
     // On cancellation of this future, kill-on-close remains the fallback.
     drop(pipe);
     use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+    // SAFETY: `job` is a live job handle owned by this function; terminating it is the intended
+    // cleanup.
     unsafe {
         TerminateJobObject(job.0.as_raw_handle(), 1);
     }

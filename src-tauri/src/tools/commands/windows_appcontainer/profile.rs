@@ -20,12 +20,17 @@ pub(in crate::tools::commands) fn read_native_wide(
     }
     // Windows owns this NUL-terminated allocation until the caller frees it.
     let mut len = 0;
+    // SAFETY: `ptr` is non-null (checked above) and points to a NUL-terminated UTF-16 string
+    // from a Windows API; the scan stops at the first NUL or after 32767 units, so it never
+    // reads past the string's allocation.
     while len < 32767 && unsafe { *ptr.add(len) } != 0 {
         len += 1;
     }
     if len == 32767 {
         return Err(io::Error::other("Oversized native string"));
     }
+    // SAFETY: `ptr` is non-null and `len` units, found by the scan above, are initialised
+    // UTF-16 before the NUL terminator.
     Ok(std::ffi::OsString::from_wide(unsafe {
         std::slice::from_raw_parts(ptr, len)
     }))
@@ -49,6 +54,8 @@ impl Profile {
             .collect();
         let mut sid: PSID = null_mut();
         // No network or other optional capabilities are granted.
+        // SAFETY: `name` and `display` are NUL-terminated UTF-16 buffers that outlive the call,
+        // there are no capabilities (null, 0), and `sid` is a valid out-pointer.
         let hr = unsafe {
             CreateAppContainerProfile(
                 name.as_ptr(),
@@ -67,15 +74,21 @@ impl Profile {
             )));
         }
         if sid.is_null() {
+            // SAFETY: `name` is the NUL-terminated profile name that was just passed to
+            // CreateAppContainerProfile.
             if unsafe { DeleteAppContainerProfile(name.as_ptr()) } >= 0 {
                 let _ = lease.remove();
             }
             return Err(io::Error::other("AppContainer profile returned no SID"));
         }
         if let Err(error) = lease.mark(true) {
+            // SAFETY: `sid` is non-null (checked above) and was allocated by
+            // CreateAppContainerProfile, which requires FreeSid; it is not used afterwards on
+            // this path.
             unsafe {
                 FreeSid(sid);
             }
+            // SAFETY: `name` is the NUL-terminated profile name that was just created.
             if unsafe { DeleteAppContainerProfile(name.as_ptr()) } >= 0 {
                 let _ = lease.remove();
             }
@@ -98,18 +111,27 @@ impl Profile {
         use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
         use windows_sys::Win32::System::Com::CoTaskMemFree;
         let mut sid_text = null_mut();
+        // SAFETY: `self.sid` is a valid SID owned by the profile and `sid_text` is a valid
+        // out-pointer; the returned string is released with LocalFree below.
         if unsafe { ConvertSidToStringSidW(self.sid, &mut sid_text) } == 0 {
             return Err(io::Error::last_os_error());
         }
         let sid = read_native_wide(sid_text);
+        // SAFETY: `sid_text` was allocated by ConvertSidToStringSidW, which requires LocalFree;
+        // it was copied by `read_native_wide` and is not used afterwards.
         unsafe {
             LocalFree(sid_text.cast());
         }
         let sid: Vec<u16> = sid?.encode_wide().chain(Some(0)).collect();
         let mut raw_path = null_mut();
+        // SAFETY: `sid` is a NUL-terminated UTF-16 string that outlives the call and `raw_path`
+        // is a valid out-pointer; the returned string is released with CoTaskMemFree.
         let hr = unsafe { GetAppContainerFolderPath(sid.as_ptr(), &mut raw_path) };
         if hr < 0 || raw_path.is_null() {
             if !raw_path.is_null() {
+                // SAFETY: `raw_path` is non-null and was allocated by
+                // GetAppContainerFolderPath, which requires CoTaskMemFree; it is not used
+                // afterwards.
                 unsafe {
                     CoTaskMemFree(raw_path.cast());
                 }
@@ -119,6 +141,9 @@ impl Profile {
             ));
         }
         let path = read_native_wide(raw_path);
+        // SAFETY: `raw_path` is non-null (checked above) and was allocated by
+        // GetAppContainerFolderPath, which requires CoTaskMemFree; it was copied by
+        // `read_native_wide` and is not used afterwards.
         unsafe {
             CoTaskMemFree(raw_path.cast());
         }
@@ -146,6 +171,9 @@ impl Drop for Profile {
     fn drop(&mut self) {
         // The eventual launcher must terminate and reap all contained
         // processes before dropping the profile.
+        // SAFETY: `self.sid` is the SID allocated by CreateAppContainerProfile and is freed
+        // exactly once, here; `self.name` is a NUL-terminated UTF-16 string that outlives the
+        // profile deletion call.
         unsafe {
             FreeSid(self.sid);
             if !self.cleanup_safe {

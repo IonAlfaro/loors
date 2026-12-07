@@ -26,12 +26,15 @@ impl NativeBackgroundShell {
     }
 
     pub(crate) fn id(&self) -> u32 {
+        // SAFETY: `self.process` is a live handle owned by `self`.
         unsafe { windows_sys::Win32::System::Threading::GetProcessId(self.process.as_raw_handle()) }
     }
 
     #[cfg(test)]
     pub(crate) fn contains_process(&self, process: HANDLE) -> bool {
         let mut member = 0;
+        // SAFETY: `process` is a handle supplied by the test and `self._job` holds a live job
+        // handle; `member` is a valid out-pointer.
         (unsafe {
             windows_sys::Win32::System::JobObjects::IsProcessInJob(
                 process,
@@ -51,10 +54,14 @@ impl NativeBackgroundShell {
         self.capture.stderr.drain_chunk()?;
         let stdout = std::mem::take(&mut self.capture.stdout.bytes);
         let stderr = std::mem::take(&mut self.capture.stderr.bytes);
+        // SAFETY: `self.process` is a live handle owned by `self`; a zero timeout makes the
+        // wait a non-blocking poll.
         let status = match unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) } {
             WAIT_TIMEOUT => None,
             WAIT_OBJECT_0 => {
                 let mut code = 0u32;
+                // SAFETY: `self.process` is a live handle owned by `self` and `code` is a valid
+                // out-pointer.
                 if unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &mut code) } == 0 {
                     return Err(io::Error::last_os_error());
                 }
@@ -199,6 +206,8 @@ impl ContainedProcess {
         profile.cleanup_safe = false;
         let launch = child_stdio.with_inheritance(|child_stdio| {
             let attrs = profile.attributes(child_stdio, &job)?;
+            // SAFETY: STARTUPINFOEXW is a plain C struct of integers and pointers for which the
+            // all-zero bit pattern is valid.
             let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
             startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
             startup.lpAttributeList = attrs.as_ptr();
@@ -206,9 +215,15 @@ impl ContainedProcess {
             startup.StartupInfo.hStdInput = child_stdio.stdin.as_raw_handle();
             startup.StartupInfo.hStdOutput = child_stdio.stdout.as_raw_handle();
             startup.StartupInfo.hStdError = child_stdio.stderr.as_raw_handle();
+            // SAFETY: PROCESS_INFORMATION is a plain C struct of handles and integers for which
+            // the all-zero bit pattern is valid.
             let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
             // An explicit Unicode environment prevents inheriting secrets.
             let environment = container_environment_block();
+            // SAFETY: `app`, `line`, `cwd` and `environment` are NUL-terminated UTF-16 buffers
+            // that outlive the call; `startup` is fully initialised, its attribute list and
+            // standard handles stay alive until the call returns, and `info` is a valid
+            // out-pointer.
             let ok = unsafe {
                 CreateProcessW(
                     app.as_ptr(),
@@ -229,7 +244,11 @@ impl ContainedProcess {
             if ok == 0 {
                 return Err(io::Error::last_os_error());
             }
+            // SAFETY: CreateProcessW succeeded, so `info.hProcess` is a valid process handle
+            // that nothing else owns; OwnedHandle closes it exactly once.
             let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
+            // SAFETY: CreateProcessW succeeded, so `info.hThread` is a valid thread handle that
+            // nothing else owns; OwnedHandle closes it exactly once.
             let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
             Ok((process, thread))
         });
@@ -244,6 +263,8 @@ impl ContainedProcess {
         };
         let prepared = verify_appcontainer_token(&process, &profile).and_then(|_| {
             let mut member = 0;
+            // SAFETY: both handles are live and owned by this function, and `member` is a valid
+            // out-pointer.
             if unsafe {
                 IsProcessInJob(process.as_raw_handle(), job.0.as_raw_handle(), &mut member)
             } == 0
@@ -260,6 +281,8 @@ impl ContainedProcess {
         if let Err(error) = prepared {
             // Never resume an unverified child. Explicit termination is
             // also required if the membership query itself failed.
+            // SAFETY: `process` is a live handle owned by this function; terminating the
+            // unverified child is the intended outcome.
             unsafe {
                 TerminateProcess(process.as_raw_handle(), 1);
             }
@@ -268,6 +291,8 @@ impl ContainedProcess {
             profile.cleanup_safe = exited && drained;
             return Err(error);
         }
+        // SAFETY: `thread` is the live primary-thread handle of the suspended child owned by
+        // this function.
         if unsafe { ResumeThread(thread.as_raw_handle()) } != 1 {
             // A failed resume can leave the entire job in an uncertain state.
             profile.cleanup_safe = terminate_and_drain_job(&job);
@@ -426,10 +451,13 @@ impl ContainedProcess {
     pub(in crate::tools::commands) fn wait(&self, milliseconds: u32) -> io::Result<Option<u32>> {
         use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
         use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+        // SAFETY: `self.process` is a live handle owned by `self`.
         match unsafe { WaitForSingleObject(self.process.as_raw_handle(), milliseconds) } {
             WAIT_TIMEOUT => Ok(None),
             WAIT_OBJECT_0 => {
                 let mut code = 0;
+                // SAFETY: `self.process` is a live handle owned by `self` and `code` is a valid
+                // out-pointer.
                 if unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &mut code) } == 0 {
                     Err(io::Error::last_os_error())
                 } else {
@@ -447,6 +475,7 @@ pub(in crate::tools::commands) fn process_has_exited(
 ) -> bool {
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    // SAFETY: `process` is a live handle owned by the caller.
     (unsafe { WaitForSingleObject(process.as_raw_handle(), timeout_ms) }) == WAIT_OBJECT_0
 }
 
@@ -455,7 +484,12 @@ pub(in crate::tools::commands) fn job_is_empty(job: &super::super::WindowsJob) -
         JobObjectBasicAccountingInformation, QueryInformationJobObject,
         JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
     };
+    // SAFETY: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION is a plain C struct of integers for which
+    // the all-zero bit pattern is valid.
     let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the job handle is live and owned by the caller; `info` is a valid, writable
+    // struct whose exact size is passed, and the return-length pointer is null, which the API
+    // allows.
     if unsafe {
         QueryInformationJobObject(
             job.0.as_raw_handle(),
@@ -477,6 +511,8 @@ pub(in crate::tools::commands) fn terminate_and_drain_job(job: &super::super::Wi
     use std::time::{Duration, Instant};
     use windows_sys::Win32::System::JobObjects::TerminateJobObject;
     // Even if termination reports an error, an already empty job is safe.
+    // SAFETY: `job` holds a live job handle owned by the caller; terminating it is the intended
+    // cleanup.
     unsafe {
         TerminateJobObject(job.0.as_raw_handle(), 1);
     }

@@ -253,7 +253,10 @@ pub(in crate::tools::commands::broker_workspace) fn verify_completed_inverse(
         if recovery_security(&file)? != security {
             return Ok(false);
         }
+        // SAFETY: BY_HANDLE_FILE_INFORMATION is a plain C struct of integers for which the
+        // all-zero bit pattern is valid.
         let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: `file` is a live handle and `info` is a valid, writable struct.
         if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
             return Err(io::Error::last_os_error());
         }
