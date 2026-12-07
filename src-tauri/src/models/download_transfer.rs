@@ -1,17 +1,11 @@
-#![allow(unused_imports)]
-
 use super::*;
-use futures_util::StreamExt;
 use gguf_download::download_single_gguf_inner;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::Arc;
 
 // Reuse only files whose size and cryptographic digest match the pinned revision.
 pub(super) async fn verify_cached_gguf(

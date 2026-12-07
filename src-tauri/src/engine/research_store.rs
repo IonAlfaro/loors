@@ -16,23 +16,6 @@
 //! same campaign at once are not (each event is one `write`, so lines do not interleave, but
 //! two writers can both decide an entry is new).
 
-#[allow(unused_imports)]
-use serde::{Deserialize, Serialize};
-#[allow(unused_imports)]
-use serde_json::{json, Map, Value};
-#[allow(unused_imports)]
-use std::collections::BTreeMap;
-#[allow(unused_imports)]
-use std::future::Future;
-#[allow(unused_imports)]
-use std::io::Write;
-#[allow(unused_imports)]
-use std::path::PathBuf;
-#[allow(unused_imports)]
-use std::sync::{Arc, Mutex};
-#[allow(unused_imports)]
-use std::time::{SystemTime, UNIX_EPOCH};
-
 mod digest;
 mod events;
 #[cfg(test)]
@@ -41,7 +24,5 @@ mod report_tests;
 mod stagnation_tests;
 #[cfg(test)]
 mod tests;
-#[allow(unused_imports)]
 pub use self::digest::*;
-#[allow(unused_imports)]
 pub use self::events::*;

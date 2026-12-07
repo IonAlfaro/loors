@@ -1,12 +1,6 @@
-#![allow(unused_imports)]
-
 use super::*;
 use regex::Regex;
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{Read, Write};
-use std::path::Path;
-use zip::ZipArchive;
 
 pub(super) fn lcs_diff_range(
     a: &[&str],

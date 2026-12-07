@@ -1,11 +1,3 @@
-#![allow(unused_imports)]
-
-use self::host_shell::*;
-#[cfg(windows)]
-use self::windows_job::*;
-use super::super::{resolve_safe_path, workspace_root};
-use super::*;
-use serde_json::{json, Value};
 use tokio::process::Command;
 
 // Host shell commands should not inherit provider tokens or application secrets.

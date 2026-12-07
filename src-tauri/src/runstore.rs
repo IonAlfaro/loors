@@ -12,29 +12,9 @@
 //! - `LOORS_RUN_STORE=off` disables the store entirely.
 //! - `LOORS_RUN_RETENTION_DAYS` (default 30, `0` keeps everything) prunes old runs at startup.
 
-#[allow(unused_imports)]
-use crate::engine::types::{EngineEvent, RunCheckpoint};
-#[allow(unused_imports)]
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-#[allow(unused_imports)]
-use serde::Serialize;
-#[allow(unused_imports)]
+use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
-#[allow(unused_imports)]
-use std::collections::HashMap;
-#[allow(unused_imports)]
-use std::path::{Path, PathBuf};
-#[allow(unused_imports)]
-use std::sync::atomic::{AtomicU64, Ordering};
-#[allow(unused_imports)]
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-#[cfg(not(test))]
-#[allow(unused_imports)]
-use std::sync::OnceLock;
-#[allow(unused_imports)]
-use std::sync::{Arc, Mutex};
-#[allow(unused_imports)]
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::Ordering;
 
 mod gates;
 mod maintenance;
@@ -44,9 +24,8 @@ mod schema;
 mod tests;
 mod trigger_events;
 mod usage;
-#[allow(unused_imports)]
+#[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.
 pub use self::maintenance::*;
-#[allow(unused_imports)]
+#[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.
 pub use self::queries::*;
-#[allow(unused_imports)]
 pub use self::schema::*;

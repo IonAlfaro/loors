@@ -1,7 +1,4 @@
-#![allow(unused_imports)]
-
 use super::*;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[test]
 pub(super) fn rpc_policy_rejects_unlisted_and_mutating_methods() {

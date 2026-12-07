@@ -1,21 +1,12 @@
-#![allow(unused_imports)]
-
-use super::super::executor::reserve_run_llm_call;
 use super::*;
-use crate::engine::executor::{parse_inline_tool_calls, EventEmitter};
 use crate::hardware::HardwareProfile;
-#[cfg(test)]
-use crate::hardware::RuntimeBackendKind;
 use crate::inference::ChatMessage;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
-use turn::run_single_swarm_agent_turn;
 
 /// Shape a worker's deliverable file must have (checked when it writes the file).
 #[derive(Debug, Clone, Serialize, Deserialize)]

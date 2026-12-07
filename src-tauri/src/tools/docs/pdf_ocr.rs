@@ -1,12 +1,6 @@
-#![allow(unused_imports)]
-
-use super::*;
-use regex::Regex;
-use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::fs::{self};
+use std::io::Write;
 use std::path::Path;
-use zip::ZipArchive;
 
 pub(super) fn clean_pdf_page_text(raw: &str) -> String {
     let mut out = Vec::new();

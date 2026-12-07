@@ -1,4 +1,7 @@
 use super::*;
+use crate::headless::RuntimeBackendKind;
+use std::fs;
+use std::path::Path;
 
 fn install(base: &Path, version: &str) {
     let dir = base.join("vulkan");

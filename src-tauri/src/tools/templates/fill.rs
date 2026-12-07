@@ -1,12 +1,8 @@
-#![allow(unused_imports)]
-
 use super::*;
-use regex::Regex;
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::Path;
-use std::sync::OnceLock;
 
 pub(super) fn is_sheet(name: &str) -> bool {
     name.starts_with("xl/worksheets/") && name.ends_with(".xml")
@@ -153,6 +149,7 @@ pub(crate) async fn fill_template(
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::io::Read;
 
     fn zip_of(entries: &[(&str, &str)]) -> Vec<u8> {
         let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));

@@ -1,13 +1,10 @@
-#![allow(unused_imports)]
-
 use super::*;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::process::Command;
 
 pub fn compute_compact_diff(
     old: Option<&str>,

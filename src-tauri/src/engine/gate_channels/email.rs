@@ -1,11 +1,5 @@
-#![allow(unused_imports)]
-
 use super::*;
 use crate::engine::executor::GateSlot;
-use crate::engine::types::HumanDecision;
-use serde_json::Value;
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 pub(super) const EMAIL_DIFF_PREVIEW_CHARS: usize = 20_000;
@@ -271,7 +265,9 @@ pub async fn notify_email(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::HumanDecision;
     use std::sync::Arc;
+    use std::sync::Mutex;
     use tokio::sync::oneshot;
 
     #[test]

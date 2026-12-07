@@ -1,4 +1,5 @@
 use super::*;
+use crate::skills::parse_skill_md;
 
 #[test]
 fn extracts_workspace_from_graph_json() {

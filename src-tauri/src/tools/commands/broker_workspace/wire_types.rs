@@ -1,8 +1,6 @@
-#![allow(unused_imports)]
-
 use super::*;
 use std::collections::{HashMap, HashSet};
-use std::io::{self, Write};
+use std::io::{self};
 use std::path::Path;
 
 pub(super) const MAX_FILES: usize = 512;

@@ -9,6 +9,8 @@ fn file_tools_reject_links_outside_workspace() {
     assert!(super::resolve_safe_path(root, "local/new-file").is_ok());
 }
 use super::*;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 #[tokio::test]
 async fn document_tools_write_and_read_csv_with_quoted_fields() {

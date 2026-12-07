@@ -1,14 +1,10 @@
-#![allow(unused_imports)]
-
 use super::*;
-use crate::hardware::{detect_hardware_profile, RuntimeBackendKind};
+use crate::hardware::RuntimeBackendKind;
 use futures_util::StreamExt;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 pub async fn check_runtime_updates(spanish: bool) -> Result<BTreeMap<String, String>, String> {
     let installed = get_runtime_status().installed;

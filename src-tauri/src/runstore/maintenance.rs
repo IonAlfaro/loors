@@ -1,18 +1,10 @@
-#![allow(unused_imports)]
-
 use super::*;
-use crate::engine::types::{EngineEvent, RunCheckpoint};
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-use serde::Serialize;
-use serde_json::{json, Value};
+use crate::engine::types::EngineEvent;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::Value;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-#[cfg(not(test))]
-use std::sync::OnceLock;
+use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(super) fn migrate(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn

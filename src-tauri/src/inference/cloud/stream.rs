@@ -1,16 +1,7 @@
-#![allow(unused_imports)]
-
-use self::anthropic::*;
-use self::openai::*;
 use super::*;
-use crate::inference::{ChatMessage, ChatRequest, ChatResponse, ToolCall, ToolCallFunction};
-use base64::Engine as _;
-use futures_util::StreamExt;
-use serde::{Deserialize, Serialize};
+use crate::inference::ToolCall;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;

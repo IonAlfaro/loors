@@ -1,6 +1,3 @@
-#![allow(unused_imports)]
-
-use super::*;
 use super::*;
 
 #[cfg_attr(not(test), allow(unused_variables))]

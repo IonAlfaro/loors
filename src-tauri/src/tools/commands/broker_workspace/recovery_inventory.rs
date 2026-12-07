@@ -1,7 +1,4 @@
-#![allow(unused_imports)]
-
 use super::*;
-use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::Path;
 

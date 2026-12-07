@@ -1,9 +1,7 @@
-#![allow(unused_imports)]
-
 use super::*;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::BufReader;
 use std::path::Path;
 
 #[cfg(test)]

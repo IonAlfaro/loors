@@ -1,14 +1,11 @@
-#![allow(unused_imports)]
-
 use super::super::{
     compute_hardware_concurrency, create_worker_checkout, integrate_worker_checkout, run_git_cmd,
     run_single_swarm_agent_turn, unfit_claimed_files, EventEmitter, FileFormat, SwarmBoard,
     SwarmConfig, SwarmModelDefaults, SwarmRunResult, SwarmWorkerSpec,
 };
-use super::*;
 use crate::engine::executor::{LLM_BUDGET_EXHAUSTED, RUN_LLM_BUDGET};
 use crate::engine::research_store;
-use crate::engine::types::{EngineEvent, LogStreamKind};
+use crate::engine::types::EngineEvent;
 use crate::hardware::{detect_hardware_profile, RuntimeBackendKind};
 use crate::inference::llama_cpp::LlamaCppManager;
 use std::collections::{HashMap, HashSet};

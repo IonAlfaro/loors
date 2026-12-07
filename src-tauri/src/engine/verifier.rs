@@ -17,26 +17,9 @@
 //! The node's verdict is `pass`, `fail` (the work is not good enough) or `cheat` (the rules of
 //! the check were broken). `cheat` wins over `fail`: a pass obtained by breaking a rule is not one.
 
-#[allow(unused_imports)]
-use regex::{Regex, RegexBuilder};
-#[allow(unused_imports)]
-use serde::Serialize;
-#[allow(unused_imports)]
-use serde_json::Value;
-#[allow(unused_imports)]
-use sha2::{Digest, Sha256};
-#[allow(unused_imports)]
-use std::collections::{BTreeMap, HashMap};
-#[allow(unused_imports)]
-use std::io::Read;
-#[allow(unused_imports)]
-use std::path::{Component, Path, PathBuf};
-
 mod judging;
 mod limits;
 #[cfg(test)]
 mod tests;
-#[allow(unused_imports)]
 pub use self::judging::*;
-#[allow(unused_imports)]
 pub use self::limits::*;

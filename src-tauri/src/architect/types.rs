@@ -1,18 +1,13 @@
-#![allow(unused_imports)]
-
 use super::*;
 use crate::custom_nodes::list_custom_nodes;
-use crate::inference::llama_cpp::LlamaCppManager;
-use crate::inference::{ChatMessage, ChatRequest};
 use crate::skills::{discover_skills, global_skills_dir, load_skill_file, parse_skill_md};
 use crate::tools;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 pub const ALL_AGENT_TOOLS: &[&str] = &[
     "list_files",

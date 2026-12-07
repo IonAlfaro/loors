@@ -1,12 +1,6 @@
-#![allow(unused_imports)]
-
 use super::*;
 use serde::{Deserialize, Serialize};
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
-use std::process::{Command, Stdio};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
 use sysinfo::System;
 
 #[cfg(target_os = "windows")]

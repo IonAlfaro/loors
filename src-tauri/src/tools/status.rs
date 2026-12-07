@@ -1,13 +1,7 @@
-#![allow(unused_imports)]
-
 use super::*;
-use serde_json::{json, Value};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::Instant;
-use tokio::process::Command;
 
 /// Status of a tool after it has run.
 #[derive(Debug, Clone, PartialEq, Eq)]
