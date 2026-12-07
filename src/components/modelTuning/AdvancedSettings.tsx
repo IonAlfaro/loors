@@ -1,0 +1,162 @@
+import { ChevronDown, ChevronRight } from "lucide-react";
+import type { ModelTuningState } from "./useModelTuningState";
+
+export function AdvancedSettings({ s }: { s: ModelTuningState }) {
+  const {
+    L,
+    profile,
+    advancedOpen,
+    setAdvancedOpen,
+    mmprojFiles,
+    projectorGroups,
+    patch,
+  } = s;
+  return (
+    <>
+          {/* Collapsible Advanced Section */}
+          <button
+            type="button"
+            className="sheet-advanced-toggle"
+            aria-expanded={advancedOpen}
+            onClick={() => setAdvancedOpen((v) => !v)}
+          >
+            {advancedOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            <span>{L("Advanced parameters", "Parámetros avanzados")}</span>
+          </button>
+
+          {advancedOpen && (
+            <div className="sheet-advanced-grid">
+              <label className="sheet-field">
+                <span>{L("Max output tokens", "Max tokens salida")}</span>
+                <input
+                  type="number"
+                  step="512"
+                  min="256"
+                  value={profile.maxTokens}
+                  onChange={(e) => patch({ maxTokens: Number(e.target.value) })}
+                />
+              </label>
+              <label className="sheet-field">
+                <span>Top-P</span>
+                <input
+                  type="number"
+                  step="0.02"
+                  min="0"
+                  max="1"
+                  value={profile.topP}
+                  onChange={(e) => patch({ topP: Number(e.target.value) })}
+                />
+              </label>
+              <label className="sheet-field">
+                <span>Min-P</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max="1"
+                  value={profile.minP}
+                  onChange={(e) => patch({ minP: Number(e.target.value) })}
+                />
+              </label>
+              <label className="sheet-field">
+                <span>Repeat Penalty</span>
+                <input
+                  type="number"
+                  step="0.02"
+                  min="0.8"
+                  max="2"
+                  value={profile.repeatPenalty}
+                  onChange={(e) => patch({ repeatPenalty: Number(e.target.value) })}
+                />
+              </label>
+              <label className="sheet-field">
+                <span>Batch (-b)</span>
+                <input
+                  type="number"
+                  step="128"
+                  min="128"
+                  value={profile.batchSize}
+                  onChange={(e) => patch({ batchSize: Number(e.target.value) })}
+                />
+              </label>
+              <label className="sheet-field">
+                <span>Micro-Batch (-ub)</span>
+                <input
+                  type="number"
+                  step="64"
+                  min="64"
+                  value={profile.ubatchSize}
+                  onChange={(e) => patch({ ubatchSize: Number(e.target.value) })}
+                />
+              </label>
+              <label className="sheet-field">
+                <span>{L("CPU threads (-t)", "Hilos CPU (-t)")}</span>
+                <input
+                  type="number"
+                  min="0"
+                  value={profile.threads}
+                  onChange={(e) => patch({ threads: Number(e.target.value) })}
+                />
+              </label>
+              <label className="sheet-field">
+                <span>{L("Seed (-1 = random)", "Semilla (-1 = azar)")}</span>
+                <input
+                  type="number"
+                  step="1"
+                  value={profile.seed}
+                  onChange={(e) => patch({ seed: Number(e.target.value) })}
+                />
+              </label>
+              <label className="sheet-field sheet-span-2">
+                <span>{L("Vision projector (mmproj)", "Proyector Visión (mmproj)")}</span>
+                <select
+                  value={profile.mmprojPath}
+                  onChange={(e) => patch({ mmprojPath: e.target.value })}
+                >
+                  <option value="">{L("None", "Ninguno")}</option>
+                  {profile.mmprojPath && !mmprojFiles.some((m) => m.path === profile.mmprojPath) && (
+                    <option value={profile.mmprojPath}>{L("Saved projector (not discovered)", "Proyector guardado (no encontrado)")}: {profile.mmprojPath}</option>
+                  )}
+                  {projectorGroups.nearby.length > 0 && (
+                    <optgroup label={L("Same folder — candidates", "Misma carpeta — candidatos")}>
+                      {projectorGroups.nearby.map((m) => <option key={m.path} value={m.path}>{m.name} ({m.size_mb} MB)</option>)}
+                    </optgroup>
+                  )}
+                  {projectorGroups.other.length > 0 && (
+                    <optgroup label={L("Other folders — verify compatibility", "Otras carpetas — verifica compatibilidad")}>
+                      {projectorGroups.other.map((m) => <option key={m.path} value={m.path}>{m.name} ({m.size_mb} MB) — {m.path}</option>)}
+                    </optgroup>
+                  )}
+                </select>
+              </label>
+              <label className="sheet-field sheet-span-2">
+                <span>{L("Additional CLI flags", "Flags CLI adicionales")}</span>
+                <input
+                  type="text"
+                  placeholder="--rope-scaling linear"
+                  value={profile.extraArgs}
+                  onChange={(e) => patch({ extraArgs: e.target.value })}
+                />
+                <small>{L("Only RoPE and YaRN tuning flags are accepted here. Use the dedicated controls for runtime options.", "Aquí solo se admiten ajustes RoPE y YaRN. Usa los controles específicos para las opciones del runtime.")}</small>
+              </label>
+              <label className="check-inline">
+                <input
+                  type="checkbox"
+                  checked={profile.mlock}
+                  onChange={(e) => patch({ mlock: e.target.checked })}
+                />
+                <span>{L("Lock in RAM (--mlock)", "Bloquear en RAM (--mlock)")}</span>
+              </label>
+              <label className="check-inline">
+                <input
+                  type="checkbox"
+                  checked={profile.noMmap}
+                  onChange={(e) => patch({ noMmap: e.target.checked })}
+                />
+                <span>{L("Disable mmap (--no-mmap)", "Desactivar mmap (--no-mmap)")}</span>
+              </label>
+            </div>
+          )}
+    </>
+  );
+}
