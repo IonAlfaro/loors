@@ -14,6 +14,7 @@ mod engine;
 mod gateway;
 mod hardware;
 pub mod headless;
+mod ignored;
 mod inference;
 mod knowledge;
 #[cfg(target_os = "linux")]

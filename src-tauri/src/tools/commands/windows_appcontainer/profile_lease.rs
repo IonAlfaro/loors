@@ -68,6 +68,7 @@ fn open_marker(path: &Path, create: bool) -> io::Result<File> {
 
 fn remove_marker(file: &File) -> io::Result<()> {
     let mut info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: the handle belongs to the open `file`, `info` is a valid FILE_DISPOSITION_INFO and the size passed matches it.
     if unsafe {
         SetFileInformationByHandle(
             file.as_raw_handle(),
@@ -134,6 +135,7 @@ pub(super) fn cleanup() -> io::Result<usize> {
 fn cleanup_directory(directory: &Path) -> io::Result<usize> {
     cleanup_directory_with(directory, |name| {
         let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: `wide` is a NUL-terminated UTF-16 string that outlives the call.
         let hr = unsafe { DeleteAppContainerProfile(wide.as_ptr()) };
         hr >= 0 || hr as u32 == 0x80070490
     })

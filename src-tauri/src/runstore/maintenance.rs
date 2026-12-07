@@ -1,5 +1,6 @@
 use super::*;
 use crate::engine::types::EngineEvent;
+use crate::ignored::LogFailure;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -225,11 +226,11 @@ pub(super) fn mark_orphaned_runs(conn: &Connection) {
         .unwrap_or_default();
     for pid in pids {
         if !pid_alive(pid as u32) {
-            let _ = conn.execute(
+            conn.execute(
                 "UPDATE runs SET status = 'interrupted', finished_at_ms = ?1, summary = CASE WHEN summary = '' THEN 'The process stopped before the run finished.' ELSE summary END
                  WHERE owner_pid = ?2 AND status IN ('running','waiting_human')",
                 params![now_ms() as i64, pid],
-            );
+            ).log_failure("runstore maintenance");
         }
     }
 }
@@ -239,14 +240,15 @@ pub(super) fn prune(conn: &Connection, retention_days: u64) {
         return;
     }
     let cutoff = now_ms().saturating_sub(retention_days.saturating_mul(86_400_000)) as i64;
-    let _ = conn.execute(
+    conn.execute(
         "DELETE FROM runs WHERE started_at_ms < ?1 AND status NOT IN ('running','waiting_human')",
         params![cutoff],
-    );
-    let _ = conn.execute(
+    )
+    .log_failure("runstore maintenance");
+    conn.execute(
         "DELETE FROM trigger_events WHERE status IN ('done','skipped','discarded','dead') AND COALESCE(finished_ms, created_ms) < ?1",
         params![cutoff],
-    );
+    ).log_failure("runstore maintenance");
 }
 
 pub(super) fn truncate_fields(value: &mut Value) {
@@ -313,16 +315,16 @@ pub(super) fn writer_loop(
                         write_event(&tx, &mut counters, &pending, pid, event)
                     }
                     Msg::Graph { run_id, hash, json } => {
-                        let _ = tx.execute(
+                        tx.execute(
                             "INSERT OR REPLACE INTO run_graphs (run_id, graph_hash, graph) VALUES (?1, ?2, ?3)",
                             params![run_id, hash, json],
-                        );
+                        ).log_failure("runstore maintenance");
                     }
                     Msg::Usage(u) => {
-                        let _ = tx.execute(
+                        tx.execute(
                             "INSERT INTO usage (run_id, node_id, model, prompt_tokens, completion_tokens, cost_microusd, ts_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                             params![u.run_id, u.node_id, u.model, u.prompt_tokens as i64, u.completion_tokens as i64, u.cost_microusd as i64, u.ts_ms as i64],
-                        );
+                        ).log_failure("runstore maintenance");
                     }
                     Msg::Wake => {}
                     Msg::Barrier(done) => barriers.push(done),
@@ -394,10 +396,10 @@ pub(super) fn write_event(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let _ = tx.execute(
+        tx.execute(
             "INSERT OR REPLACE INTO runs (run_id, workflow_name, status, started_at_ms, owner_pid) VALUES (?1, ?2, 'running', ?3, ?4)",
             params![run_id, name, ts_ms as i64, pid],
-        );
+        ).log_failure("runstore maintenance");
     }
     // Events of runs we never saw start (e.g. history enabled mid-run) still need a parent row.
     let known = tx
@@ -411,10 +413,10 @@ pub(super) fn write_event(
         .flatten()
         .is_some();
     if !known {
-        let _ = tx.execute(
+        tx.execute(
             "INSERT INTO runs (run_id, workflow_name, status, started_at_ms, owner_pid) VALUES (?1, '', 'running', ?2, ?3)",
             params![run_id, ts_ms as i64, pid],
-        );
+        ).log_failure("runstore maintenance");
     }
     let counter = counters
         .entry(run_id.clone())
@@ -432,29 +434,31 @@ pub(super) fn write_event(
     if !(kind == "node_log" && counter.next_seq > MAX_EVENTS_PER_RUN) {
         let seq = counter.next_seq;
         counter.next_seq += 1;
-        let _ = tx.execute(
+        tx.execute(
             "INSERT INTO run_events (run_id, seq, ts_ms, kind, node_id, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![run_id, seq as i64, ts_ms as i64, kind, node_id, payload.to_string()],
-        );
+        ).log_failure("runstore maintenance");
     }
     match kind.as_str() {
         "run_resumed" => {
-            let _ = tx.execute(
+            tx.execute(
                 "UPDATE runs SET status = 'running', finished_at_ms = NULL, owner_pid = ?2 WHERE run_id = ?1",
                 params![run_id, pid],
-            );
+            ).log_failure("runstore maintenance");
         }
         "human_gate_waiting" => {
-            let _ = tx.execute(
+            tx.execute(
                 "UPDATE runs SET status = 'waiting_human' WHERE run_id = ?1 AND status = 'running'",
                 params![run_id],
-            );
+            )
+            .log_failure("runstore maintenance");
         }
         "human_gate_resolved" => {
-            let _ = tx.execute(
+            tx.execute(
                 "UPDATE runs SET status = 'running' WHERE run_id = ?1 AND status = 'waiting_human'",
                 params![run_id],
-            );
+            )
+            .log_failure("runstore maintenance");
         }
         "run_finished" => {
             let outcome = payload
@@ -471,10 +475,10 @@ pub(super) fn write_event(
                 .get("total_iterations")
                 .and_then(Value::as_u64)
                 .unwrap_or(0) as i64;
-            let _ = tx.execute(
+            tx.execute(
                 "UPDATE runs SET status = ?2, finished_at_ms = ?3, summary = ?4, total_iterations = ?5 WHERE run_id = ?1",
                 params![run_id, outcome, ts_ms as i64, summary, iterations],
-            );
+            ).log_failure("runstore maintenance");
             settle_trigger_event(tx, &run_id, &outcome, &summary, ts_ms as i64);
             counters.remove(&run_id);
             // A run that did not complete keeps its last checkpoint (it is where it can be resumed
@@ -484,7 +488,8 @@ pub(super) fn write_event(
                 map.remove(&run_id);
             }
             if outcome == "completed" {
-                let _ = tx.execute("DELETE FROM checkpoints WHERE run_id = ?1", params![run_id]);
+                tx.execute("DELETE FROM checkpoints WHERE run_id = ?1", params![run_id])
+                    .log_failure("runstore maintenance");
             }
         }
         _ => {}

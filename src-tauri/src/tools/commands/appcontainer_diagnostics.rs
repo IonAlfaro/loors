@@ -43,6 +43,7 @@ pub(crate) fn windows_appcontainer_self_test() -> std::io::Result<()> {
         fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
     }
     let mut buffer = vec![0u16; 32768];
+    // SAFETY: `buffer` is a valid writable UTF-16 buffer and its exact length in elements is passed.
     let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
     if len == 0 {
         return Err(std::io::Error::last_os_error());

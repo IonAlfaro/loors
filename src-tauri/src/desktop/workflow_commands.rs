@@ -31,6 +31,7 @@ pub(super) async fn open_workflow_document(
             use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
 
             let filename: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+            // SAFETY: `filename` is a NUL-terminated UTF-16 buffer that outlives the call; the remaining arguments are constants or None.
             let result = unsafe {
                 ShellExecuteW(
                     None,

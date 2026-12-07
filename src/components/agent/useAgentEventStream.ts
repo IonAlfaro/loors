@@ -1,5 +1,5 @@
 import { useEffect, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
-import { invoke, listen } from "../../lib/bridge";
+import { invoke, listen, ignoreFailure} from "../../lib/bridge";
 import {
   type AgentArtifactPreview,
   type AgentChatEvent,
@@ -258,7 +258,7 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
         if (cancelled) fn();
         else unlistenAgent = fn;
       })
-      .catch(() => {});
+      .catch(ignoreFailure("agent event listener"));
 
     listen<BrowserFrameEvent>("loors://browser-frame", (ev) => {
       if (!cancelled && ev.payload.session_id === activeSessionIdRef.current) {
@@ -269,7 +269,7 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
         if (cancelled) fn();
         else unlistenBrowser = fn;
       })
-      .catch(() => {});
+      .catch(ignoreFailure("browser event listener"));
 
     return () => {
       cancelled = true;

@@ -51,6 +51,7 @@ pub(in super::super) fn transform_session_dpapi(
     } else {
         null()
     };
+    // SAFETY: the input blob points into a buffer that outlives the call, the entropy pointer is null or points to a blob that outlives it, and `output` is a zeroed blob the API fills in.
     let ok = unsafe {
         if protect {
             CryptProtectData(
@@ -79,11 +80,13 @@ pub(in super::super) fn transform_session_dpapi(
         && output.cbData != 0
         && output.cbData as usize <= MAX_SESSION_STORAGE_BYTES
     {
+        // SAFETY: `pbData` is non-null and `cbData` is non-zero and within the size cap (checked just above); the buffer was allocated by the Crypt API.
         Ok(unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() })
     } else {
         Err("Windows session encryption or decryption failed".into())
     };
     if !output.pbData.is_null() {
+        // SAFETY: `pbData` is non-null (checked) and was allocated by the Crypt API, which requires LocalFree; it is not used afterwards.
         unsafe {
             LocalFree(output.pbData.cast());
         }

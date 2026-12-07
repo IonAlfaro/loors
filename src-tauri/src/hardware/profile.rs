@@ -105,6 +105,7 @@ pub(super) fn detect_dxgi_memory_budgets() -> Vec<DxgiMemoryBudget> {
     const MIB: u64 = 1024 * 1024;
     let mut budgets = Vec::new();
     // DXGI objects are scoped to this probe and released by the bindings.
+    // SAFETY: the DXGI factory and adapters are COM objects owned by the safe `windows` bindings, used only inside this probe and released when dropped.
     unsafe {
         let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
             return budgets;

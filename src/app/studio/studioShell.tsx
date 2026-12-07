@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { invoke } from "../../lib/bridge";
+import { invoke, ignoreFailure} from "../../lib/bridge";
 import { RefreshCw, Square, X } from "lucide-react";
 import { useGraphStore } from "../../store/useGraphStore";
 import { parseGgufMetadata } from "../../types/graph";
@@ -95,7 +95,7 @@ export function useStudioShell(prev: StudioCore & StudioHandlers) {
                   type="button"
                   className="vram-unload"
                   title={locale === "es" ? "Detener todos los arneses" : "Stop all harnesses"}
-                  onClick={() => void invoke("stop_workflow", { tabId: null }).catch(() => {})}
+                  onClick={() => void invoke("stop_workflow", { tabId: null }).catch(ignoreFailure("stop all harnesses"))}
                 >
                   <Square size={12} />
                 </button>
