@@ -155,6 +155,8 @@ pub(super) fn only_child_pipe_ends_are_inheritable_during_launch() {
     use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
     fn inheritable(handle: HANDLE) -> bool {
         let mut flags = 0;
+        // SAFETY: `handle` is a live handle owned by the test and `flags` is a valid
+        // out-pointer.
         assert_ne!(unsafe { GetHandleInformation(handle, &mut flags) }, 0);
         flags & HANDLE_FLAG_INHERIT != 0
     }
@@ -260,11 +262,17 @@ pub(super) fn native_tool_argv_preserves_quotes_and_trailing_backslashes() {
     }
     line.push(0);
     let mut count = 0;
+    // SAFETY: `line` is a NUL-terminated UTF-16 string that outlives the call and `count` is a
+    // valid out-pointer; the returned array is released with LocalFree below.
     let raw = unsafe { CommandLineToArgvW(line.as_ptr(), &mut count) };
     assert!(!raw.is_null());
     let actual: Vec<_> = (0..count as usize)
+        // SAFETY: `index` is below `count`, so `raw.add(index)` stays inside the array
+        // CommandLineToArgvW returned, and each element is a NUL-terminated string.
         .map(|index| read_native_wide(unsafe { *raw.add(index) }).unwrap())
         .collect();
+    // SAFETY: `raw` was allocated by CommandLineToArgvW, which requires LocalFree; it is not
+    // used afterwards.
     unsafe {
         LocalFree(raw.cast());
     }

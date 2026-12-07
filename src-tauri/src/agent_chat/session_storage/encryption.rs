@@ -184,6 +184,8 @@ impl Drop for SessionReadKey {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(Ok(key)) = &mut self.value {
             for byte in key {
+                // SAFETY: `byte` is a valid, exclusive reference into the key buffer; the
+                // volatile write keeps the compiler from optimising the zeroing away.
                 unsafe { std::ptr::write_volatile(byte, 0) };
             }
         }

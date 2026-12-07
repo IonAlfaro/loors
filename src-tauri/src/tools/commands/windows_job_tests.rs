@@ -24,6 +24,8 @@ fn job_cpu_hard_cap_is_applied() {
     };
     let job = WindowsJob::new().expect("create job");
     let mut info = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION::default();
+    // SAFETY: the job handle is live and owned by `job`; `info` is a valid, writable struct
+    // whose exact size is passed, and the return-length pointer is null, which the API allows.
     let ok = unsafe {
         QueryInformationJobObject(
             job.0.as_raw_handle(),
@@ -36,6 +38,8 @@ fn job_cpu_hard_cap_is_applied() {
     assert_ne!(ok, 0);
     let flags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
     assert_eq!(info.ControlFlags & flags, flags);
+    // SAFETY: the CPU-rate union member is initialised by the query above, which enabled rate
+    // control (asserted just before).
     let rate = unsafe { info.Anonymous.CpuRate };
     assert!((100..=10000).contains(&rate));
 }
@@ -81,6 +85,8 @@ async fn closing_job_terminates_child_and_descendant() {
     restrict_shell_environment(&mut cmd);
     let mut child = NativeBackgroundShell::start(&cmd).expect("spawn parent");
     fn open(pid: u32) -> OwnedHandle {
+        // SAFETY: OpenProcess takes plain integers; the returned handle is checked for null
+        // right after.
         let raw = unsafe {
             OpenProcess(
                 PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
@@ -89,6 +95,8 @@ async fn closing_job_terminates_child_and_descendant() {
             )
         };
         assert!(!raw.is_null(), "open process");
+        // SAFETY: `raw` is a non-null handle just returned by OpenProcess that nothing else
+        // owns, so OwnedHandle closes it exactly once.
         unsafe { OwnedHandle::from_raw_handle(raw) }
     }
     let parent = open(child.id());
@@ -114,6 +122,7 @@ async fn closing_job_terminates_child_and_descendant() {
     assert!(child.contains_process(parent.as_raw_handle()));
     assert!(child.contains_process(descendant.as_raw_handle()));
     drop(child);
+    // SAFETY: both handles are live and owned by the closure for the duration of the waits.
     let result = tokio::task::spawn_blocking(move || unsafe {
         (
             WaitForSingleObject(parent.as_raw_handle(), 15_000),

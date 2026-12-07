@@ -254,6 +254,9 @@ pub(super) fn metal_recommended_working_set_mb() -> Option<u64> {
     // for the headless CLI.
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {}
+    // SAFETY: MTLCreateSystemDefaultDevice takes no arguments and returns an owned reference or
+    // null (null is handled by `?`); the Objective-C messages are sent to that live device with
+    // selectors it was checked to support, inside an autorelease pool.
     autoreleasepool(|_| unsafe {
         // MTLCreateSystemDefaultDevice follows the Create ownership rule.
         let device = Retained::from_raw(MTLCreateSystemDefaultDevice())?;
@@ -283,6 +286,8 @@ pub(crate) fn macos_process_footprint(pid: u32) -> Option<u64> {
         if result != 0 {
             return None;
         }
+        // SAFETY: proc_pid_rusage returned 0 just above, which means it fully initialised the
+        // buffer.
         let usage = unsafe { usage.assume_init() };
         Some(usage.ri_phys_footprint)
     }
