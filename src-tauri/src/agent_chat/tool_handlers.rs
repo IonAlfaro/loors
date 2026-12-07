@@ -381,8 +381,17 @@ where
     });
     if plan.is_complete() {
         "Plan reports all tasks complete.".into()
+    } else if plan
+        .tasks
+        .iter()
+        .any(|task| task.status == PlanTaskStatus::InProgress)
+    {
+        "Plan updated. Continue the in-progress task.".into()
     } else if let Some(task) = plan.next_ready() {
-        format!("Next ready task: {} — {}", task.id, task.title)
+        format!(
+            "Next ready task: {} — {}. Set it to in_progress with set_execution_plan before using other tools.",
+            task.id, task.title
+        )
     } else {
         "No pending task is ready; inspect active or failed tasks.".into()
     }
