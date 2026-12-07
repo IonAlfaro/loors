@@ -830,6 +830,7 @@ export function useStudioState() {
       void handleSaveWorkflow(true);
     }, 1500);
     return () => window.clearTimeout(id);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the save handler changes every render; the timer must restart only when the edited document does
   }, [activeHarnessTabId, autoSaveHarnesses, dirty, savedLibraryName, nodes, edges, workflowName]);
 
   // Harness keyboard shortcuts
@@ -854,6 +855,7 @@ export function useStudioState() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the handler is read at key-press time; re-binding the listener on every render is not needed
   }, [activeHarnessTabId, appMode, locale]);
 
   const runningHarnessCount = harnessTabs.filter(

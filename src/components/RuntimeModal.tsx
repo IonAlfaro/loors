@@ -129,6 +129,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
       cancelled = true;
       if (unlisten) unlisten();
     };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the dialog opens; the status refresh and locale are read at that moment
   }, [open]);
 
   useEffect(() => {

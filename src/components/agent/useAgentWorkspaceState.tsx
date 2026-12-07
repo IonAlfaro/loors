@@ -510,6 +510,7 @@ export function useAgentWorkspaceState() {
     };
     window.addEventListener("mousedown", onMouseDown);
     return () => window.removeEventListener("mousedown", onMouseDown);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- searches once when the menu opens; typing runs its own search
   }, [attachMenuOpen]);
 
   useEffect(() => {
@@ -1120,6 +1121,7 @@ export function useAgentWorkspaceState() {
         void sendTurn(next.text, false, next.attachments ?? [], target, next).finally(() => dispatchingQueues.current.delete(id));
       }
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- sendTurn changes every render; the queue is drained when turns finish or the queue changes
   }, [runningSessionIds, queuedMessages]);
 
   const handleStop = async () => {

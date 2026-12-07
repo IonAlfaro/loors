@@ -513,6 +513,7 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
       setQueue((prev) => prev.filter((item) => item.id !== nextQueued.id));
       void sendPrompt(nextQueued.text, nextQueued.attachments ?? []);
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- sends the next queued prompt once per change of queue head or sending state, not on every render
   }, [sending, nextQueued]);
 
   const applyProposal = (message: ChatMsg, undo = false) => {
