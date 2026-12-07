@@ -43,7 +43,11 @@ fn default_acceptance(task: &mut Value) {
         _ => Vec::new(),
     };
     if criteria.is_empty() {
-        let title = obj.get("title").and_then(Value::as_str).unwrap_or("").trim();
+        let title = obj
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
         criteria.push(Value::String(format!("Done: {title}")));
     }
     obj.insert("acceptance".into(), Value::Array(criteria));
