@@ -197,7 +197,7 @@ pub fn launch_installer(installer_path: &Path) -> Result<bool, String> {
         }
         if let Some(current_appimage) = std::env::var_os("APPIMAGE").filter(|path| !path.is_empty())
         {
-            let current_path = PathBuf::from(&current_appimage);
+            let current_path = std::path::PathBuf::from(&current_appimage);
             if let Some(parent) = current_path.parent().filter(|_| is_appimage) {
                 let replace = || -> std::io::Result<()> {
                     let staged = tempfile::NamedTempFile::new_in(parent)?;

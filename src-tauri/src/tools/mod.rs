@@ -8,12 +8,17 @@ pub use browser::{
 };
 pub use catalog::tool_definitions;
 #[cfg(target_os = "linux")]
-pub(crate) use files::{isolated_mutate_text, undo_isolated_mutation};
+pub(crate) use files::{
+    isolated_list_paths, isolated_mutate_text, isolated_read_text_with_limit,
+    undo_isolated_mutation,
+};
 pub(crate) use scheduler::cancel_session_scheduled_tasks;
 pub use scheduler::{cancel_scheduled_task, list_scheduled_tasks, schedule_task};
 use serde_json::{json, Value};
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(unused_imports))]
+use std::path::Component;
+use std::path::{Path, PathBuf};
 use tokio::process::Command;
 #[cfg_attr(not(feature = "desktop"), allow(unused_imports))]
 // Public settings API is consumed by the desktop feature.
