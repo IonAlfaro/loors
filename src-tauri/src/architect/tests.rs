@@ -1,5 +1,6 @@
 use super::*;
 use crate::skills::parse_skill_md;
+use serde_json::json;
 
 #[test]
 fn extracts_workspace_from_graph_json() {
@@ -89,4 +90,64 @@ fn validator_ignores_conversational_json_snippets_and_validates_patches() {
     let err3 = validate_architect_workflow_json(multi, current).unwrap();
     assert!(err3.0);
     assert!(err3.1.contains("ghost"));
+}
+
+#[tokio::test]
+async fn the_architect_reads_files_inside_an_attached_folder() {
+    let outside =
+        std::env::temp_dir().join(format!("loors-architect-attach-{}", std::process::id()));
+    let workspace = std::env::temp_dir().join(format!("loors-architect-ws-{}", std::process::id()));
+    std::fs::create_dir_all(outside.join("sub")).unwrap();
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(outside.join("post.py"), "print('hello from attached')").unwrap();
+    std::fs::write(outside.join("sub").join("deep.txt"), "deep content").unwrap();
+    let secret =
+        std::env::temp_dir().join(format!("loors-architect-secret-{}.txt", std::process::id()));
+    std::fs::write(&secret, "not attached").unwrap();
+
+    let messages = vec![ArchitectMessageInput {
+        role: "user".into(),
+        content: "use this".into(),
+        attachments: vec![outside.to_string_lossy().to_string()],
+    }];
+    let roots = attached_roots(&messages);
+    let ws = workspace.to_string_lossy().to_string();
+    let skill = ArchitectSkillInfo {
+        name: String::new(),
+        path: String::new(),
+        source: String::new(),
+    };
+
+    // Absolute path inside the attachment, and a relative one that only exists there.
+    for path in [
+        outside.join("post.py").to_string_lossy().to_string(),
+        "post.py".to_string(),
+    ] {
+        let out =
+            execute_architect_tool(&ws, &roots, &skill, "read_file", &json!({"path": path})).await;
+        assert!(out.contains("hello from attached"), "{path}: {out}");
+    }
+    let out = execute_architect_tool(
+        &ws,
+        &roots,
+        &skill,
+        "read_file",
+        &json!({"path": outside.join("sub").join("deep.txt").to_string_lossy()}),
+    )
+    .await;
+    assert!(out.contains("deep content"), "{out}");
+    // A file that was not attached stays out of reach.
+    let out = execute_architect_tool(
+        &ws,
+        &roots,
+        &skill,
+        "read_file",
+        &json!({"path": secret.to_string_lossy()}),
+    )
+    .await;
+    assert!(!out.contains("not attached"), "{out}");
+
+    let _ = std::fs::remove_dir_all(&outside);
+    let _ = std::fs::remove_dir_all(&workspace);
+    let _ = std::fs::remove_file(&secret);
 }
