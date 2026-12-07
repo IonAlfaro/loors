@@ -1,0 +1,53 @@
+#![allow(unused_imports)]
+
+use super::*;
+use serde_json::{json, Map, Value};
+use std::path::PathBuf;
+use std::time::Duration;
+
+pub const MAX_ROWS_HARD: usize = 10_000;
+pub const MAX_QUERY_BYTES: usize = 64 * 1024;
+pub(super) const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Clone, Default)]
+pub struct DbRequest {
+    pub engine: Engine,
+    /// Connection URL for PostgreSQL / MySQL / Oracle / SQL Server (already `${ENV}`-expanded). Never logged.
+    pub url: String,
+    /// SQLite only: absolute path already resolved inside the workspace by the caller.
+    pub path: PathBuf,
+    pub write: bool,
+    pub create_if_missing: bool,
+    /// Run once, only when the database file is created by this call.
+    pub schema_sql: String,
+    pub query: String,
+    pub params: Vec<Value>,
+    pub max_rows: usize,
+    pub timeout: Duration,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DbResult {
+    pub columns: Vec<String>,
+    pub rows: Vec<Value>,
+    pub truncated: bool,
+    pub affected_rows: Option<usize>,
+}
+
+impl DbResult {
+    pub fn to_json(&self) -> String {
+        json!({
+            "columns": self.columns,
+            "rows": self.rows,
+            "rowCount": self.rows.len(),
+            "truncated": self.truncated,
+            "affectedRows": self.affected_rows,
+        })
+        .to_string()
+    }
+}
+
+/// SQL must stay static: values go through `params`, never through `{{templates}}`.
+pub fn query_has_template(query: &str) -> bool {
+    query.contains("{{")
+}
