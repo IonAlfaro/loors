@@ -1,0 +1,257 @@
+import { useEffect } from "react";
+import { invoke } from "../../../lib/bridge";
+import { type QueuedMessageItem } from "../../ChatActivity";
+import { type AgentChatMessage, type AgentSession } from "../../../types/graph";
+import { makeSessionId, summarizeSession } from "../agentHelpers";
+import type { AgentWorkspaceCore } from "./workspaceCore";
+import type { AgentWorkspaceSessions } from "./workspaceSessions";
+
+export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspaceSessions) {
+  const {
+    locale,
+    selectedBackend,
+    setAgentStatus,
+    setSessions,
+    setModelPickerOpen,
+    pendingAttachments,
+    setPendingAttachments,
+    setPendingQuestion,
+    setInput,
+    runningTurns,
+    discardBufferedTokens,
+    runningSessionIds,
+    setRunningSessionIds,
+    queuedMessages,
+    setMessageQueue,
+    setError,
+    setGpuBusyPrompt,
+    activeTurnIds,
+    setTurnOutcomes,
+    clearHarnessProgress,
+    setPermissionReq,
+    stickToBottomRef,
+    activeSessionIdRef,
+    sessionRef,
+    pausedQueues,
+    dispatchingQueues,
+    completedTurns,
+    turnErrors,
+    drafts,
+    pendingSaves,
+    deletedSessions,
+    showSession,
+    registerProject,
+    refreshSessions,
+  } = prev;
+  const sendTurn = async (
+    promptText: string,
+    forceStopHarness = false,
+    explicitAttachments?: string[],
+    queuedSession?: AgentSession,
+    queuedItem?: QueuedMessageItem & { sessionId: string },
+    retryMessage?: AgentChatMessage,
+  ) => {
+    const trimmed = promptText.trim();
+    const attachmentsToSend = explicitAttachments ?? pendingAttachments;
+    if (!trimmed && attachmentsToSend.length === 0) return;
+
+    let curSession = queuedSession ?? sessionRef.current;
+    const id = curSession.id;
+    const pending = pendingSaves.current.get(id);
+    if (pending) {
+      try { curSession = await pending; } catch { return; }
+      // A newer save may have been queued while awaiting the first one.
+      while (pendingSaves.current.has(id) && pendingSaves.current.get(id) !== pending) {
+        const latest = pendingSaves.current.get(id)!;
+        try { curSession = await latest; } catch { return; }
+        if (pendingSaves.current.get(id) === latest) break;
+      }
+    }
+    if (deletedSessions.current.has(id)) return;
+    if (!curSession.modelPath) {
+      // Nothing to send to yet: guide the user to the picker instead of failing silently.
+      if (!queuedSession && activeSessionIdRef.current === id) setModelPickerOpen(true);
+      return;
+    }
+    if (!queuedSession && activeSessionIdRef.current !== id) return;
+    if (retryMessage && (curSession.executionCheckpoint || !curSession.messages.some(m => m.id === retryMessage.id && m.role === "user"))) return;
+    if (runningTurns.current.has(id)) {
+      if (queuedItem || retryMessage) return;
+      setMessageQueue((prev) => [
+        ...prev,
+        {
+          id: makeSessionId(),
+          text: trimmed,
+          attachments: attachmentsToSend.length > 0 ? [...attachmentsToSend] : undefined,
+          sessionId: id,
+        },
+      ]);
+      if (!explicitAttachments) {
+        setInput("");
+        setPendingAttachments([]);
+      }
+      return;
+    }
+
+    pausedQueues.current.delete(id);
+    completedTurns.current.delete(id);
+    turnErrors.current.delete(id);
+    if (id === activeSessionIdRef.current) {
+      setError(null);
+      setGpuBusyPrompt(null);
+    }
+
+    const activeWs =
+      curSession.workspace && curSession.workspace.trim() !== "."
+        ? curSession.workspace.trim()
+        : "";
+    if (activeWs) {
+      registerProject(activeWs);
+    }
+
+    const titleFallback =
+      attachmentsToSend[0]?.split(/[\\/]/).pop() ?? (locale === "es" ? "Archivo adjunto" : "Attachment");
+    const userMsg: AgentChatMessage = {
+      id: `u-${Date.now()}`,
+      role: "user",
+      content: trimmed,
+      thinking: "",
+      attachments: attachmentsToSend,
+      toolCalls: [],
+      timestamp: Math.floor(Date.now() / 1000),
+    };
+    const nextSession: AgentSession = {
+      ...curSession,
+      workspace: activeWs,
+      title:
+        curSession.messages.length === 0 &&
+        (curSession.title === "Nueva sesión" ||
+          curSession.title === "Nuevo chat" ||
+          curSession.title === "New session" ||
+          curSession.title === "New chat")
+          ? (trimmed || titleFallback).slice(0, 46)
+          : curSession.title,
+      messages: retryMessage ? curSession.messages.slice(0, curSession.messages.findIndex(m => m.id === retryMessage.id) + 1) : [...curSession.messages, userMsg],
+      updatedAt: Math.floor(Date.now() / 1000),
+    };
+
+    const turnId = crypto.randomUUID();
+    clearHarnessProgress(id);
+    setTurnOutcomes(prev => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    activeTurnIds.current.set(id, turnId);
+    runningTurns.current.set(id, nextSession);
+    setRunningSessionIds([...runningTurns.current.keys()]);
+    setAgentStatus(true, nextSession.title);
+    if (id === activeSessionIdRef.current) {
+      showSession(nextSession);
+      stickToBottomRef.current = true;
+      if (!explicitAttachments) {
+        setInput("");
+        setPendingAttachments([]);
+      }
+    }
+
+    try {
+      if (forceStopHarness) await invoke("stop_workflow");
+      const updated = await invoke<AgentSession>("run_agent_turn", {
+        backend: selectedBackend,
+        session: { ...curSession, workspace: activeWs, title: nextSession.title },
+        userPrompt: trimmed,
+        overrideCtx: null,
+        attachments: attachmentsToSend,
+        turnId,
+        retryMessageId: retryMessage?.id ?? null,
+        locale,
+      });
+      discardBufferedTokens.current(id);
+      completedTurns.current.set(id, updated);
+      if (queuedItem) setMessageQueue(prev => prev.filter(item => item.id !== queuedItem.id));
+      // A paused isolated turn requires explicit user continuation. Never
+      // dequeue a message before the backend has accepted the next turn.
+      if ((updated.executionCheckpoint as { awaitingApproval?: boolean } | null)?.awaitingApproval === true ||
+          updated.messages[updated.messages.length - 1]?.toolCalls?.some(call => call.status === "pending_review")) {
+        pausedQueues.current.add(id);
+      }
+      setSessions((prev) => [summarizeSession(updated), ...prev.filter((summary) => summary.id !== id)]);
+      if (activeSessionIdRef.current === id) showSession(updated);
+    } catch (err) {
+      const msg = String(err);
+      pausedQueues.current.add(id);
+      const persisted = await invoke<AgentSession>("load_agent_session", { id }).catch(() => curSession);
+      discardBufferedTokens.current(id);
+      completedTurns.current.set(id, persisted);
+      // A revision change alone does not establish that our prompt was accepted.
+      const accepted = persisted.messages[curSession.messages.length];
+      const expectedContent = trimmed.replace(/^\/(chat|plan|agent)\s*/i, "").trim();
+      const needsRetry = !accepted || accepted.role !== "user" || accepted.content !== expectedContent ||
+        JSON.stringify(accepted.attachments ?? []) !== JSON.stringify(attachmentsToSend);
+      if (queuedItem && !needsRetry) setMessageQueue(prev => prev.filter(item => item.id !== queuedItem.id));
+      if (needsRetry && !queuedItem && !retryMessage && !drafts.current.has(id)) {
+        drafts.current.set(id, { text: trimmed, attachments: attachmentsToSend });
+      }
+      if (activeSessionIdRef.current === id) {
+        showSession(persisted);
+        const draft = drafts.current.get(id);
+        if (needsRetry && !queuedItem && !retryMessage && draft) {
+          setInput(draft.text);
+          setPendingAttachments(draft.attachments);
+        }
+        if (msg.includes("__GPU_BUSY_HARNESS__")) {
+          setGpuBusyPrompt(trimmed);
+        } else {
+          setError(msg);
+        }
+      }
+      turnErrors.current.set(id, msg);
+    } finally {
+      discardBufferedTokens.current(id);
+      activeTurnIds.current.delete(id);
+      runningTurns.current.delete(id);
+      clearHarnessProgress(id);
+      setRunningSessionIds([...runningTurns.current.keys()]);
+      const otherTurn = runningTurns.current.values().next().value;
+      setAgentStatus(Boolean(otherTurn), otherTurn?.title ?? null);
+      setPermissionReq(null, id);
+      setPendingQuestion(null, id);
+      refreshSessions();
+    }
+  };
+
+  useEffect(() => {
+    const waiting = new Set(queuedMessages.map((message) => message.sessionId));
+    for (const [id, completed] of completedTurns.current) {
+      if (!waiting.has(id)) {
+        completedTurns.current.delete(id);
+      } else if (!pausedQueues.current.has(id) && !runningTurns.current.has(id)) {
+        const next = queuedMessages.find((message) => message.sessionId === id);
+        if (!next) continue;
+        const target = activeSessionIdRef.current === id ? sessionRef.current : completed;
+        if (target.id !== id || !target.modelPath) continue;
+        if (dispatchingQueues.current.has(id)) continue;
+        dispatchingQueues.current.add(id);
+        void sendTurn(next.text, false, next.attachments ?? [], target, next).finally(() => dispatchingQueues.current.delete(id));
+      }
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- sendTurn changes every render; the queue is drained when turns finish or the queue changes
+  }, [runningSessionIds, queuedMessages]);
+
+  const handleStop = async () => {
+    const id = activeSessionIdRef.current;
+    pausedQueues.current.add(id);
+    try {
+      await invoke("stop_agent_turn", { sessionId: id });
+    } catch (err) {
+      if (id === activeSessionIdRef.current) setError(String(err));
+    }
+  };
+  return {
+    sendTurn,
+    handleStop,
+  };
+}
+
+export type AgentWorkspaceTurns = ReturnType<typeof useAgentWorkspaceTurns>;
