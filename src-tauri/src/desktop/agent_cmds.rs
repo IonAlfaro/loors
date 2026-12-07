@@ -1,0 +1,294 @@
+use super::*;
+
+#[tauri::command]
+pub(super) async fn list_agent_sessions() -> Result<Vec<AgentSessionSummary>, String> {
+    tokio::task::spawn_blocking(|| list_sessions_checked(&sessions_dir()))
+        .await
+        .map_err(|_| "Session listing worker failed".to_string())?
+}
+
+#[tauri::command]
+pub(super) async fn load_agent_session(id: String) -> Result<AgentSession, String> {
+    // Native decryption and anchor checks must not block the UI thread.
+    tokio::task::spawn_blocking(move || load_session_in(&sessions_dir(), &id))
+        .await
+        .map_err(|_| "Session loading worker failed".to_string())?
+}
+
+// Async commands run on a runtime worker instead of the UI thread.
+#[tauri::command]
+pub(super) async fn save_agent_session(
+    mut session: AgentSession,
+    agent_state: State<'_, AgentChatState>,
+) -> Result<AgentSession, String> {
+    let id = session.id.clone();
+    agent_state.with_idle_session(&id, || {
+        // Ordinary history saves must not discard a valid review. A change
+        // of workspace or permission policy must invalidate it.
+        let dir = sessions_dir();
+        // Validate the identifier before constructing a filesystem path.
+        if session.id.is_empty()
+            || session.id.len() > 128
+            || !session
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err("Invalid session identifier".into());
+        }
+        let invalidate = match std::fs::symlink_metadata(dir.join(format!("{}.json", session.id))) {
+            Ok(_) => {
+                let previous = load_session_in(&dir, &session.id)?;
+                previous.workspace != session.workspace
+                    || previous.permission_mode != session.permission_mode
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(_) => return Err("Cannot inspect existing session".into()),
+        };
+        save_session_in(&sessions_dir(), &mut session)?;
+        if invalidate {
+            agent_state.invalidate_isolated_reviews(&session.id);
+        }
+        Ok(session)
+    })
+}
+
+#[tauri::command]
+pub(super) async fn recover_agent_session(
+    id: String,
+    agent_state: State<'_, AgentChatState>,
+) -> Result<AgentSession, String> {
+    agent_state.with_idle_session(&id, || recover_session_in(&sessions_dir(), &id))
+}
+
+#[tauri::command]
+pub(super) async fn delete_agent_session(
+    id: String,
+    agent_state: State<'_, AgentChatState>,
+) -> Result<(), String> {
+    agent_state.with_idle_session(&id, || {
+        agent_state.invalidate_isolated_reviews(&id);
+        delete_session_in(&sessions_dir(), &id)
+    })
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn run_agent_turn(
+    app: AppHandle,
+    engine: State<'_, EngineManager>,
+    agent_state: State<'_, AgentChatState>,
+    backend: Option<RuntimeBackendKind>,
+    session: AgentSession,
+    user_prompt: String,
+    override_ctx: Option<u32>,
+    attachments: Option<Vec<String>>,
+    turn_id: Option<String>,
+    retry_message_id: Option<String>,
+    locale: Option<String>,
+) -> Result<AgentSession, String> {
+    let is_cloud = inference::cloud::is_cloud_model(&session.model_path);
+    if !is_cloud && engine.is_running() {
+        return Err("__GPU_BUSY_HARNESS__".to_string());
+    }
+    if !is_cloud
+        && (session.model_path.trim().is_empty() || !Path::new(&session.model_path).exists())
+    {
+        return Err(
+            "Select a valid GGUF model or configure a Cloud/API provider to chat in Agent Mode."
+                .to_string(),
+        );
+    }
+
+    let binary_path = if is_cloud {
+        let model_short = inference::cloud::parse_cloud_model(&session.model_path)
+            .map(|(p, m)| format!("{p}/{m}"))
+            .unwrap_or_else(|| session.model_path.clone());
+        let _ = app.emit(
+            "loors://engine-event",
+            engine::types::EngineEvent::ModelState {
+                loaded: true,
+                model_name: Some(model_short),
+                context_size: Some(128_000),
+            },
+        );
+        String::new()
+    } else {
+        let rt = runtime::find_installed_binary(backend.unwrap_or(RuntimeBackendKind::Auto))
+            .ok_or_else(|| {
+                "No hay runtime llama.cpp instalado. Abre Runtime para descargarlo.".to_string()
+            })?;
+        let model_short = Path::new(&session.model_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&session.model_path)
+            .to_string();
+        let (preview_cfg, profile) = inference::resolve_load_config_with_profile(
+            rt.binary_path.clone(),
+            &session.model_path,
+            override_ctx,
+            None,
+        );
+        let _ = app.emit(
+            "loors://engine-event",
+            engine::types::EngineEvent::ModelState {
+                loaded: true,
+                model_name: Some(model_short),
+                context_size: Some(preview_cfg.context_size / profile.agent_parallelism.max(1)),
+            },
+        );
+        rt.binary_path
+    };
+
+    let app_events = app.clone();
+
+    do_run_agent_turn(
+        &engine.llama,
+        binary_path,
+        &agent_state,
+        session,
+        user_prompt,
+        override_ctx,
+        attachments.unwrap_or_default(),
+        retry_message_id,
+        locale.as_deref() == Some("es"),
+        move |ev| {
+            if let crate::agent_chat::AgentChatEvent::TurnFinished { status, .. } = &ev {
+                let (level, message) = match status.as_str() {
+                    "error" | "failed" => ("ERROR", "Agent turn failed"),
+                    "cancelled" => ("WARN", "Agent turn cancelled"),
+                    _ => ("INFO", "Agent turn ended"),
+                };
+                let _ = crate::diagnostics::record(level, "agent", message);
+            }
+            if let Ok(mut payload) = serde_json::to_value(ev) {
+                if let Some(object) = payload.as_object_mut() {
+                    object.insert("turn_id".into(), serde_json::json!(turn_id));
+                }
+                let _ = app_events.emit("loors://agent-chat-event", payload);
+            }
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub(super) fn stop_agent_turn(
+    agent_state: State<'_, AgentChatState>,
+    session_id: Option<String>,
+) -> Result<(), String> {
+    agent_state.stop_turn(session_id.as_deref());
+    Ok(())
+}
+
+#[tauri::command]
+pub(super) fn resolve_agent_permission(
+    agent_state: State<'_, AgentChatState>,
+    decision: PermissionDecision,
+    session_id: Option<String>,
+) -> Result<(), String> {
+    agent_state.resolve_permission(session_id.as_deref(), decision)
+}
+
+#[tauri::command]
+pub(super) fn resolve_agent_question(
+    agent_state: State<'_, AgentChatState>,
+    decision: QuestionDecision,
+    session_id: Option<String>,
+) -> Result<(), String> {
+    agent_state.resolve_question(session_id.as_deref(), decision)
+}
+
+#[tauri::command]
+pub(super) fn undo_agent_tool_call(
+    session_id: String,
+    message_id: String,
+    call_id: String,
+    agent_state: State<'_, AgentChatState>,
+) -> Result<AgentSession, String> {
+    agent_state.with_idle_session(&session_id, || {
+        undo_tool_call_in_dir(&sessions_dir(), &session_id, &message_id, &call_id)
+    })
+}
+
+#[tauri::command]
+pub(super) fn get_engine_busy_state(
+    engine: State<'_, EngineManager>,
+    agent_state: State<'_, AgentChatState>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "harnessRunning": engine.is_running(),
+        "agentRunning": agent_state.is_running()
+    })
+}
+
+#[tauri::command]
+pub(super) async fn read_workspace_memory_files(
+    workspace: String,
+) -> Result<Vec<WorkspaceMemoryFileInfo>, String> {
+    tokio::task::spawn_blocking(move || read_workspace_memory_files_blocking(workspace))
+        .await
+        .map_err(|e| format!("read_workspace_memory_files worker failed: {e}"))
+}
+
+pub(super) fn read_workspace_memory_files_blocking(
+    workspace: String,
+) -> Vec<WorkspaceMemoryFileInfo> {
+    do_read_workspace_memory_files(&workspace)
+}
+
+#[tauri::command]
+pub(super) async fn clear_workspace_memory_file(
+    workspace: String,
+    rel_path: String,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || clear_workspace_memory_file_blocking(workspace, rel_path))
+        .await
+        .map_err(|e| format!("clear_workspace_memory_file worker failed: {e}"))?
+}
+
+pub(super) fn clear_workspace_memory_file_blocking(
+    workspace: String,
+    rel_path: String,
+) -> Result<(), String> {
+    do_clear_workspace_memory_file(&workspace, &rel_path)
+}
+
+#[tauri::command]
+pub(super) async fn find_workspace_files(
+    workspace: String,
+    query: String,
+) -> Result<Vec<String>, String> {
+    crate::find_workspace_files(workspace, query).await
+}
+
+#[tauri::command]
+pub(super) async fn read_workspace_file_preview(
+    workspace: String,
+    rel_path: String,
+) -> Result<String, String> {
+    crate::read_workspace_file_preview(workspace, rel_path).await
+}
+
+#[tauri::command]
+pub(super) async fn read_generated_document(
+    session_id: String,
+    message_id: String,
+    call_id: String,
+) -> Result<String, String> {
+    crate::read_generated_document(session_id, message_id, call_id).await
+}
+
+#[tauri::command]
+pub(super) async fn browser_interact(
+    request: tools::BrowserInteractRequest,
+) -> Result<tools::BrowserInteractResponse, String> {
+    tools::browser_interact(request).await
+}
+
+#[tauri::command]
+pub(super) async fn read_screenshot_base64(path: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || crate::read_screenshot_base64_blocking(path))
+        .await
+        .map_err(|e| format!("read_screenshot_base64 worker failed: {e}"))?
+}
