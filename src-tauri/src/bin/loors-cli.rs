@@ -1,13 +1,13 @@
 #[path = "../cli_agent_command.rs"]
 mod agent_command;
-#[path = "loors_cli/args.rs"]
+#[path = "../cli_bin/args.rs"]
 mod args;
-#[path = "loors_cli/run_commands.rs"]
+#[path = "../cli_bin/run_commands.rs"]
 mod run_commands;
-#[path = "loors_cli/server_commands.rs"]
+#[path = "../cli_bin/server_commands.rs"]
 mod server_commands;
 #[cfg(test)]
-#[path = "loors_cli/tests.rs"]
+#[path = "../cli_bin/tests.rs"]
 mod tests;
 #[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.
 pub use self::args::*;
