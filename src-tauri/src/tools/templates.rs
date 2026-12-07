@@ -15,22 +15,7 @@
 //! Not supported: images, `{{#if}}`, loops inside nested tables, and row loops in Excel (rows
 //! would shift and formulas would no longer point at the right cells).
 
-#[allow(unused_imports)]
-use regex::Regex;
-#[allow(unused_imports)]
-use serde_json::Value;
-#[allow(unused_imports)]
-use std::collections::BTreeSet;
-#[allow(unused_imports)]
-use std::io::{Read, Write};
-#[allow(unused_imports)]
-use std::path::Path;
-#[allow(unused_imports)]
-use std::sync::OnceLock;
-
 mod fill;
 mod patterns;
-#[allow(unused_imports)]
 pub use self::fill::*;
-#[allow(unused_imports)]
 pub use self::patterns::*;

@@ -1,13 +1,7 @@
-#![allow(unused_imports)]
-
 use super::*;
-use regex::{Regex, RegexBuilder};
-use serde::Serialize;
+use regex::Regex;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
-use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::collections::HashMap;
 
 pub fn missing_required(text: &str, required: &[String]) -> Vec<String> {
     required

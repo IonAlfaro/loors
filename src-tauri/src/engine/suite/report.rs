@@ -1,18 +1,7 @@
-#![allow(unused_imports)]
-
-use super::super::effects::{Call, EffectPolicy, Mode};
-use super::super::executor::{execute_graph, EventEmitter, GateSlot};
-use super::super::types::{EngineEvent, NodeStatusKind, RunOutcomeKind, WorkflowGraph};
+use super::super::effects::Call;
 use super::*;
-use crate::hardware::RuntimeBackendKind;
-use crate::inference::llama_cpp::LlamaCppManager;
-use serde::Deserialize;
-use serde_json::{Map, Value};
-use std::collections::{BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use serde_json::Value;
+use std::collections::BTreeSet;
 
 pub(super) fn xml(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -93,7 +82,12 @@ pub fn describe_calls(calls: &[Call]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::effects::{EffectPolicy, Mode};
+    use crate::engine::types::RunOutcomeKind;
+    use crate::engine::WorkflowGraph;
     use serde_json::json;
+    use serde_json::Map;
+    use std::time::Duration;
 
     fn graph() -> WorkflowGraph {
         serde_json::from_value(json!({

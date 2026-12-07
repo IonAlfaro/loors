@@ -1,12 +1,8 @@
-#![allow(unused_imports)]
-
-use super::*;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 pub(super) const IGNORED_DIRS: &[&str] = &[
     ".git",

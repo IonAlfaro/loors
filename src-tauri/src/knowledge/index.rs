@@ -1,11 +1,7 @@
-#![allow(unused_imports)]
-
 use super::*;
-use regex::Regex;
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 pub fn build_or_update_index(

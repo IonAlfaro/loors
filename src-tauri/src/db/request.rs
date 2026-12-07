@@ -1,7 +1,5 @@
-#![allow(unused_imports)]
-
 use super::*;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Duration;
 

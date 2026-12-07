@@ -1,4 +1,6 @@
 use super::*;
+use crate::inference::cloud::RETAINED_API_KEY;
+use std::collections::HashMap;
 
 #[test]
 fn environment_expansion_is_bounded_and_non_recursive() {

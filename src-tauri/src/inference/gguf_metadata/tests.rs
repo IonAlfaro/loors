@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashMap;
 use std::io::Write;
 #[test]
 fn routed_expert_elements_are_checked_and_architecture_scoped() {

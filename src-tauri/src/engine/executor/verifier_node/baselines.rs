@@ -1,6 +1,3 @@
-#![allow(unused_imports)]
-
-use super::*;
 use super::*;
 
 /// Puts back every protected file that differs from its recorded baseline. Called by the

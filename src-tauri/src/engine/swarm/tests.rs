@@ -1,4 +1,10 @@
 use super::*;
+use crate::hardware::HardwareProfile;
+use crate::inference::ChatMessage;
+use serde_json::json;
+use std::collections::HashMap;
+use std::fs;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[tokio::test]
 async fn worktree_integrates_committed_staged_and_new_files_and_preserves_conflicts() {

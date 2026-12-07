@@ -1,11 +1,4 @@
-#![allow(unused_imports)]
-
 use super::*;
-use serde::ser::SerializeStruct;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::Value;
-use std::collections::HashMap;
-use std::sync::OnceLock;
 
 impl ExecutionContext {
     pub fn render_template(&self, template: &str) -> String {
@@ -231,6 +224,7 @@ mod section_tests {
 #[cfg(test)]
 mod checkpoint_tests {
     use super::*;
+    use std::collections::HashMap;
 
     /// Lists every field on purpose (no `..Default::default()`): adding a field to
     /// `ExecutionContext` stops this from compiling until it is considered for checkpoints.

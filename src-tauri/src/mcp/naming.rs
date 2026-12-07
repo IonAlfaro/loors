@@ -1,18 +1,10 @@
-#![allow(unused_imports)]
-
 use super::*;
-use crate::inference::cloud::{
-    keyring_reference_parts, read_bound_native_credential, remove_native_credential,
-    NativeCredentialTransaction, RETAINED_API_KEY,
-};
-use base64::Engine as _;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::Command;
 
 impl McpSession {
     pub async fn connect(config: &McpServerConfig, workspace: &str) -> Result<Self, String> {

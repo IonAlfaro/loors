@@ -1,17 +1,13 @@
-#![allow(unused_imports)]
-
 use super::*;
-use crate::custom_nodes::list_custom_nodes;
 use crate::inference::llama_cpp::LlamaCppManager;
 use crate::inference::{ChatMessage, ChatRequest};
-use crate::skills::{discover_skills, global_skills_dir, load_skill_file, parse_skill_md};
+use crate::skills::load_skill_file;
 use crate::tools;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 
 pub(super) fn array_of<'a>(obj: &'a serde_json::Map<String, Value>, key: &str) -> Vec<&'a Value> {

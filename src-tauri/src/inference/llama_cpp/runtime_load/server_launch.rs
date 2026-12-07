@@ -1,6 +1,3 @@
-#![allow(unused_imports)]
-
-use super::*;
 use super::*;
 
 /// Reads the model's storage needs against the machine's memory: `Some((under_pressure,

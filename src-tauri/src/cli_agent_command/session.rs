@@ -1,15 +1,12 @@
-#![allow(unused_imports)]
-
 use super::*;
 use loors_lib::headless::{
     dispatch_rpc, generate_random_token, inference_usage_snapshot, shutdown_signal, HeadlessState,
 };
 use serde_json::{json, Value};
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::broadcast;
 
 pub async fn run(args: &[String]) -> Result<i32, String> {
     let options = Options::parse(args)?;

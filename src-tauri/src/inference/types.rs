@@ -1,7 +1,4 @@
-#![allow(unused_imports)]
-
 use super::*;
-use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;

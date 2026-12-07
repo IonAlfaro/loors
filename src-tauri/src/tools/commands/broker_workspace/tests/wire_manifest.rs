@@ -1,5 +1,3 @@
-#![allow(unused_imports)]
-
 use super::*;
 
 // Native snapshots may pin files and directories without delete

@@ -1,8 +1,5 @@
-#![allow(unused_imports)]
-
 use super::*;
 use serde_json::{json, Map, Value};
-use std::path::PathBuf;
 use std::time::Duration;
 
 pub async fn execute(req: DbRequest) -> Result<DbResult, String> {
@@ -242,6 +239,7 @@ mod sqlite {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn req(path: &std::path::Path, write: bool, query: &str, params: Vec<Value>) -> DbRequest {
         DbRequest {

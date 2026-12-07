@@ -9,13 +9,10 @@ pub(in crate::tools) use self::linux_limits::*;
 pub use self::runners::*;
 #[cfg(windows)]
 use self::windows_job::*;
-#[allow(unused_imports)]
 use super::{resolve_safe_path, workspace_root};
 #[cfg(windows)]
 pub(crate) use broker_workspace::RecoveryBatchPlan;
-#[allow(unused_imports)]
-use serde_json::{json, Value};
-#[allow(unused_imports)]
+use serde_json::json;
 use tokio::process::Command;
 #[cfg(windows)]
 pub(crate) use windows_appcontainer::NativeBackgroundShell;
@@ -46,11 +43,11 @@ mod windows_appcontainer;
 mod windows_job;
 #[cfg(all(test, windows))]
 mod windows_job_tests;
-#[allow(unused_imports)]
+#[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.
 pub use self::appcontainer_diagnostics::*;
-#[allow(unused_imports)]
+#[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.
 pub use self::bounded_output_tools::*;
-#[allow(unused_imports)]
+#[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.
 pub use self::sandbox_env::*;
-#[allow(unused_imports)]
+#[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.
 pub use self::shell_runner::*;

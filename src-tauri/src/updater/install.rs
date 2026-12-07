@@ -1,14 +1,9 @@
-#![allow(unused_imports)]
-
 use super::*;
 use futures_util::StreamExt;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::path::Path;
 
 /// The installer's file name with anything but letters, digits and `.-_` replaced.
 pub(super) fn safe_installer_name(asset_name: &str) -> Result<String, String> {
@@ -259,6 +254,7 @@ pub fn compute_sha256(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     #[test]
     fn update_signatures_must_match_the_release_key_and_installer() {
