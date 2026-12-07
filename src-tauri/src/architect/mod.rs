@@ -106,7 +106,10 @@ impl ArchitectState {
     }
 
     pub fn start_turn(&self) -> Arc<AtomicBool> {
-        let mut guard = self.cancel.lock().unwrap();
+        let mut guard = self
+            .cancel
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(prev) = guard.as_ref() {
             prev.store(true, Ordering::SeqCst);
         }

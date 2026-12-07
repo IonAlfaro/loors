@@ -541,7 +541,10 @@ impl AgentTurn<'_> {
 
     fn spawn_worker(&mut self, args: &Value) -> String {
         let (spec, task) = {
-            let mut guard = self.roster.lock().unwrap();
+            let mut guard = self
+                .roster
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let (spec, task) = worker_spec_from_args(args, "Specialist", guard.len());
             register_worker(&mut guard, &spec);
             (spec, task)
@@ -559,7 +562,10 @@ impl AgentTurn<'_> {
             .unwrap_or_default();
         let mut spawned = Vec::new();
         {
-            let mut guard = self.roster.lock().unwrap();
+            let mut guard = self
+                .roster
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             for item in items.into_iter().take(200) {
                 let (spec, task) = worker_spec_from_args(&item, "Worker", guard.len());
                 register_worker(&mut guard, &spec);

@@ -68,3 +68,30 @@ test("the Spanish interface can be selected in Settings", async ({ page }) => {
   await page.getByRole("button", { name: "Español" }).click();
   await expect(page.getByText("Idioma de la interfaz")).toBeVisible();
 });
+
+test("selecting a node opens the Inspector and renaming it updates the canvas", async ({ page }) => {
+  const errors = collectPageErrors(page);
+  await openApp(page);
+  await openStudio(page);
+  await page.getByRole("button", { name: /^Verifier/ }).first().click();
+  const node = page.locator(".react-flow__node", { hasText: "Verifier" }).first();
+  await node.click();
+  const name = page.getByLabel("Node name");
+  await expect(name).toBeVisible();
+  await name.fill("Release gate");
+  await expect(page.locator(".react-flow__node", { hasText: "Release gate" })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("a node can be deleted from the canvas with the keyboard", async ({ page }) => {
+  const errors = collectPageErrors(page);
+  await openApp(page);
+  await openStudio(page);
+  await page.getByRole("button", { name: /^Python Kernel/ }).first().click();
+  const node = page.locator(".react-flow__node", { hasText: "Python Kernel" }).first();
+  await expect(node).toBeVisible();
+  await node.click();
+  await page.keyboard.press("Delete");
+  await expect(page.locator(".react-flow__node", { hasText: "Python Kernel" })).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
