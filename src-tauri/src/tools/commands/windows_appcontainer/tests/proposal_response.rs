@@ -420,7 +420,7 @@ pub(super) fn job_membership_exists_before_resume_and_closing_job_kills_child() 
         .encode_utf16()
         .chain(Some(0))
         .collect();
-    let environment = [0u16; 2];
+    let environment = super::super::contained::container_environment_block();
     profile.lease.mark(false).unwrap();
     profile.cleanup_safe = false;
     let (process, _thread) = stdio
