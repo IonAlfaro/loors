@@ -17,6 +17,8 @@ type PasswordFree = unsafe extern "C" fn(*mut c_char);
 fn library() -> Result<&'static Library, String> {
     static LIB: OnceLock<Result<Library, String>> = OnceLock::new();
     LIB.get_or_init(|| {
+        // SAFETY: loading libsecret runs its initialisers, which is acceptable for this trusted
+        // system library; it is loaded once and kept for the whole process lifetime.
         unsafe { Library::new("libsecret-1.so.0") }
             .map_err(|_| "Native libsecret library unavailable".into())
     })
@@ -32,6 +34,8 @@ pub(crate) fn library_available() -> bool {
 fn symbol<T: Copy>(lib: &Library, name: &[u8]) -> Result<T, String> {
     // All signatures match the libsecret/GLib C ABI. Keep the library loaded
     // for the process lifetime, including any outstanding native callbacks.
+    // SAFETY: `T` is the exact C signature of the named libsecret/GLib function, and the
+    // library stays loaded for the process lifetime, so the returned pointer never dangles.
     unsafe { lib.get::<T>(name) }
         .map(|s| *s)
         .map_err(|_| "Native credential library symbol unavailable".into())
@@ -95,6 +99,9 @@ pub(crate) fn operate(
     let loors = c"loors".as_ptr();
     // DONT_MATCH_NAME (1 << 1) preserves compatibility with secret-tool's
     // existing attributes. Attribute type STRING is zero.
+    // SAFETY: `schema_new` is variadic; the name is a NUL-terminated string, the flags are a C
+    // int, and the attribute list is (name, type, name, type, NULL) with NUL-terminated names
+    // that outlive the call.
     let schema = unsafe {
         schema_new(
             c"dev.loors.studio.session".as_ptr(),
@@ -114,10 +121,14 @@ pub(crate) fn operate(
     struct Guard(Ptr, Free);
     impl Drop for Guard {
         fn drop(&mut self) {
+            // SAFETY: `self.0` is a non-null GObject or schema reference owned by this guard
+            // and `self.1` is its matching unref function; it runs exactly once, on drop.
             unsafe { (self.1)(self.0) };
         }
     }
     let schema = Guard(schema, schema_unref);
+    // SAFETY: `cancellable_new` takes no arguments and returns a new reference (or null, which
+    // is checked next).
     let cancellable = unsafe { cancellable_new() };
     if cancellable.is_null() {
         return Err("Cannot initialize native credential cancellation".into());
@@ -134,11 +145,18 @@ pub(crate) fn operate(
                 wait.recv_timeout(Duration::from_secs(10)),
                 Err(mpsc::RecvTimeoutError::Timeout)
             ) {
+                // SAFETY: `address` is the address of a GCancellable that is still alive: the
+                // guard unrefs it only after this thread has been joined, and GCancellable is
+                // thread-safe.
                 unsafe { cancel(address as Ptr) };
             }
         })
         .map_err(|_| "Cannot start native credential timeout")?;
     let mut error: Ptr = std::ptr::null_mut();
+    // SAFETY: every pointer passed is non-null and valid for the call (`schema` and
+    // `cancellable` are guarded references, the strings are NUL-terminated and outlive the
+    // call), the variadic attribute lists end with NULL, and `error` is a valid out-pointer;
+    // `value` is a NUL-terminated string that is read before `password_free` releases it once.
     let result = unsafe {
         if remove {
             let ok = clear(
@@ -211,6 +229,8 @@ pub(crate) fn operate(
     let _ = done.send(());
     let _ = watchdog.join();
     if !error.is_null() {
+        // SAFETY: `error` is non-null (checked) and was set by libsecret, which requires
+        // g_error_free; it is not used afterwards.
         unsafe { error_free(error) };
         return Err("Secret Service rejected or cancelled native credential operation".into());
     }

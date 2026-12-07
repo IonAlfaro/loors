@@ -103,7 +103,10 @@ pub(in crate::tools::commands::broker_workspace) fn apply_lifecycle_with_metadat
     let _root = open_checked(&root, true)?;
     verify_handle(pinned_root, &root, true)?;
     let identity = |file: &File| -> io::Result<(u32, u32, u32)> {
+        // SAFETY: BY_HANDLE_FILE_INFORMATION is a plain C struct of integers for which the
+        // all-zero bit pattern is valid.
         let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: `file` is a live handle and `info` is a valid, writable struct.
         if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -257,7 +260,10 @@ pub(in crate::tools::commands::broker_workspace) fn apply_lifecycle_with_metadat
             // Content-only recovery cannot restore alternate data
             // streams or special file attributes. Reject these
             // instead of silently deleting unbacked-up data.
+            // SAFETY: BY_HANDLE_FILE_INFORMATION is a plain C struct of integers for which the
+            // all-zero bit pattern is valid.
             let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: `file` is a live handle and `info` is a valid, writable struct.
             if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -269,6 +275,8 @@ pub(in crate::tools::commands::broker_workspace) fn apply_lifecycle_with_metadat
             // Accept exactly the unnamed data stream. A failed
             // query, unsupported filesystem or larger list is denied.
             let mut streams = [0u64; 8192];
+            // SAFETY: `file` is a live handle; `streams` is a zero-initialised, 8-byte aligned
+            // buffer and its exact size in bytes is passed.
             if unsafe {
                 GetFileInformationByHandleEx(
                     file.as_raw_handle(),
@@ -280,6 +288,8 @@ pub(in crate::tools::commands::broker_workspace) fn apply_lifecycle_with_metadat
             {
                 return Err(io::Error::last_os_error());
             }
+            // SAFETY: `streams` is a fully initialised local array, so viewing all of its bytes
+            // as `u8` stays within one allocation and reads only initialised memory.
             let raw = unsafe {
                 std::slice::from_raw_parts(
                     streams.as_ptr().cast::<u8>(),

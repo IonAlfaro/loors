@@ -12,6 +12,8 @@ pub(in crate::tools::commands) fn run_pipe_diagnostic(nonce: &str, parent_pid: u
     }
     // GENERIC_READ | GENERIC_WRITE, SECURITY_SQOS_PRESENT |
     // SECURITY_IDENTIFICATION: the server cannot impersonate this client.
+    // SAFETY: `name` is a NUL-terminated UTF-16 pipe name that outlives the call; the security
+    // attributes and template file are null.
     let raw = unsafe {
         CreateFileW(
             name.as_ptr(),
@@ -26,8 +28,11 @@ pub(in crate::tools::commands) fn run_pipe_diagnostic(nonce: &str, parent_pid: u
     if raw == INVALID_HANDLE_VALUE {
         return 1;
     }
+    // SAFETY: `raw` is a valid file handle (INVALID_HANDLE_VALUE was ruled out above) that
+    // nothing else owns, so OwnedHandle closes it exactly once.
     let pipe = unsafe { OwnedHandle::from_raw_handle(raw) };
     let mut server_pid = 0;
+    // SAFETY: `pipe` is a live handle and `server_pid` is a valid out-pointer.
     if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut server_pid) } == 0
         || server_pid != parent_pid
     {
@@ -156,6 +161,8 @@ pub(in crate::tools::commands) fn launch_pipe_broker(
         STARTUPINFOEXW,
     };
     let name = diagnostic_pipe_name(nonce)?;
+    // SAFETY: `name` is a NUL-terminated UTF-16 pipe name that outlives the call and the
+    // security attributes are null (default, non-inheritable).
     let raw = unsafe {
         CreateNamedPipeW(
             name.as_ptr(),
@@ -171,6 +178,8 @@ pub(in crate::tools::commands) fn launch_pipe_broker(
     if raw == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: `raw` is a valid pipe handle (INVALID_HANDLE_VALUE was ruled out above) that
+    // nothing else owns, so OwnedHandle closes it exactly once.
     let pipe = unsafe { OwnedHandle::from_raw_handle(raw) };
     let executable = std::env::current_exe()?;
     let directory = executable
@@ -202,12 +211,17 @@ pub(in crate::tools::commands) fn launch_pipe_broker(
     }
     impl Drop for JobAttribute {
         fn drop(&mut self) {
+            // SAFETY: `self.list` was initialised by InitializeProcThreadAttributeList over
+            // `_storage` and is deleted exactly once, on drop, before the storage is freed.
             unsafe {
                 DeleteProcThreadAttributeList(self.list);
             }
         }
     }
     let mut bytes = 0usize;
+    // SAFETY: a null list with a valid `bytes` out-pointer is the documented way to query the
+    // required size; the expected ERROR_INSUFFICIENT_BUFFER result is ignored and `bytes` is
+    // validated right after.
     unsafe {
         InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes);
     }
@@ -216,6 +230,9 @@ pub(in crate::tools::commands) fn launch_pipe_broker(
     }
     let mut storage = vec![0usize; bytes.div_ceil(std::mem::size_of::<usize>())];
     let list = storage.as_mut_ptr().cast();
+    // SAFETY: `list` points to `storage`, which is zero-initialised, pointer-aligned and at
+    // least `bytes` long (the size the API reported), and the count of 1 matches the single
+    // attribute added below.
     if unsafe { InitializeProcThreadAttributeList(list, 1, 0, &mut bytes) } == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -224,6 +241,8 @@ pub(in crate::tools::commands) fn launch_pipe_broker(
         list,
     };
     let jobs = [job.0.as_raw_handle()];
+    // SAFETY: `attrs.list` is initialised; `jobs` is a local array that outlives the call and
+    // its exact size is passed.
     if unsafe {
         UpdateProcThreadAttribute(
             attrs.list,
@@ -238,10 +257,17 @@ pub(in crate::tools::commands) fn launch_pipe_broker(
     {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: STARTUPINFOEXW is a plain C struct of integers and pointers for which the
+    // all-zero bit pattern is valid.
     let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
     startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
     startup.lpAttributeList = attrs.list;
+    // SAFETY: PROCESS_INFORMATION is a plain C struct of handles and integers for which the
+    // all-zero bit pattern is valid.
     let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `app` and `line` are NUL-terminated UTF-16 buffers that outlive the call;
+    // `startup` is initialised and `attrs.list` stays alive until the call returns; `info` is a
+    // valid out-pointer.
     if unsafe {
         CreateProcessW(
             app.as_ptr(),
@@ -262,13 +288,23 @@ pub(in crate::tools::commands) fn launch_pipe_broker(
     {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: CreateProcessW succeeded, so `info.hProcess` is a valid process handle that
+    // nothing else owns; OwnedHandle closes it exactly once.
     let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
+    // SAFETY: CreateProcessW succeeded, so `info.hThread` is a valid thread handle that nothing
+    // else owns; OwnedHandle closes it exactly once.
     let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
     let mut member = 0;
+    // SAFETY: both handles are live and owned by this function, and `member` is a valid
+    // out-pointer.
     if unsafe { IsProcessInJob(process.as_raw_handle(), job.0.as_raw_handle(), &mut member) } == 0
         || member == 0
+        // SAFETY: `thread` is the live primary-thread handle of the suspended broker owned by
+        // this function.
         || unsafe { ResumeThread(thread.as_raw_handle()) } != 1
     {
+        // SAFETY: `process` is a live handle owned by this function; terminating the unverified
+        // broker is the intended outcome.
         unsafe {
             TerminateProcess(process.as_raw_handle(), 1);
         }
@@ -334,6 +370,8 @@ pub(in crate::tools::commands) fn launch_job_process_with_stdio(
     let cwd = wide(directory.as_os_str())?;
     let (process, thread) = child_stdio.with_inheritance(|stdio| {
         let attrs = Attributes::new(None, stdio, &job)?;
+        // SAFETY: STARTUPINFOEXW is a plain C struct of integers and pointers for which the
+        // all-zero bit pattern is valid.
         let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
         startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
         startup.lpAttributeList = attrs.as_ptr();
@@ -341,7 +379,12 @@ pub(in crate::tools::commands) fn launch_job_process_with_stdio(
         startup.StartupInfo.hStdInput = stdio.stdin.as_raw_handle();
         startup.StartupInfo.hStdOutput = stdio.stdout.as_raw_handle();
         startup.StartupInfo.hStdError = stdio.stderr.as_raw_handle();
+        // SAFETY: PROCESS_INFORMATION is a plain C struct of handles and integers for which the
+        // all-zero bit pattern is valid.
         let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: `app`, `command` and `cwd` are NUL-terminated UTF-16 buffers that outlive the
+        // call; `startup` is initialised, its attribute list and standard handles stay alive
+        // until the call returns, and `info` is a valid out-pointer.
         let ok = unsafe {
             CreateProcessW(
                 app.as_ptr(),
@@ -362,6 +405,8 @@ pub(in crate::tools::commands) fn launch_job_process_with_stdio(
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
+        // SAFETY: CreateProcessW succeeded, so `info.hProcess` and `info.hThread` are valid
+        // handles that nothing else owns; OwnedHandle closes each exactly once.
         Ok(unsafe {
             (
                 OwnedHandle::from_raw_handle(info.hProcess),
@@ -371,14 +416,22 @@ pub(in crate::tools::commands) fn launch_job_process_with_stdio(
     })?;
     let mut member = 0;
     let verified =
+        // SAFETY: both handles are live and owned by this function, and `member` is a valid
+        // out-pointer.
         unsafe { IsProcessInJob(process.as_raw_handle(), job.0.as_raw_handle(), &mut member) };
     if verified == 0 || member == 0 {
+        // SAFETY: `process` is a live handle owned by this function; terminating the unverified
+        // child is the intended outcome.
         unsafe {
             TerminateProcess(process.as_raw_handle(), 1);
         }
         return Err(io::Error::other("Process missing verified job membership"));
     }
+    // SAFETY: `thread` is the live primary-thread handle of the suspended child owned by this
+    // function.
     if unsafe { ResumeThread(thread.as_raw_handle()) } != 1 {
+        // SAFETY: `process` is a live handle owned by this function; terminating the child
+        // after a failed resume is the intended outcome.
         unsafe {
             TerminateProcess(process.as_raw_handle(), 1);
         }

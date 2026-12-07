@@ -54,6 +54,8 @@ pub(super) async fn pick_recovery_directory(
         fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
     }
     let mut buffer = vec![0u16; 32768];
+    // SAFETY: `buffer` is a writable UTF-16 buffer and its exact length in elements is passed;
+    // the result is checked against that length before use.
     let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
     if len == 0 || len as usize >= buffer.len() {
         return Err("Windows system directory unavailable".into());
@@ -269,6 +271,8 @@ pub(super) fn confirm_isolated_change(
         .encode_utf16()
         .chain(Some(0))
         .collect();
+    // SAFETY: `text` and `caption` are NUL-terminated UTF-16 buffers that outlive the blocking
+    // MessageBoxW call; a null owner window is allowed.
     unsafe {
         MessageBoxW(
             std::ptr::null_mut(),
@@ -398,6 +402,8 @@ pub(super) fn confirm_recovery_restore(
         .encode_utf16()
         .chain(Some(0))
         .collect();
+    // SAFETY: `text` and `caption` are NUL-terminated UTF-16 buffers that outlive the blocking
+    // MessageBoxW call; a null owner window is allowed.
     unsafe {
         MessageBoxW(
             std::ptr::null_mut(),
@@ -452,6 +458,8 @@ pub(super) fn confirm_recovery_action(path: &std::path::Path, action: &str) -> b
         .collect();
     // MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST.
     // No is the default; failure and cancellation both deny mutation.
+    // SAFETY: `text` and `caption` are NUL-terminated UTF-16 buffers that outlive the blocking
+    // MessageBoxW call; a null owner window is allowed.
     unsafe {
         MessageBoxW(
             std::ptr::null_mut(),
@@ -520,6 +528,8 @@ pub(super) fn confirm_recovery_batch(
             return false;
         }
         let text: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: `text` and `caption` are NUL-terminated UTF-16 buffers that outlive the
+        // blocking MessageBoxW call; a null owner window is allowed.
         if unsafe {
             MessageBoxW(
                 std::ptr::null_mut(),

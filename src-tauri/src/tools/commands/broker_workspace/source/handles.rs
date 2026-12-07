@@ -3,6 +3,8 @@ use super::*;
 pub(in crate::tools::commands::broker_workspace) fn final_path(file: &File) -> io::Result<PathBuf> {
     // Fixed bound covers the maximum supported Windows path.
     let mut buffer = vec![0u16; 32768];
+    // SAFETY: `file` is a live handle and `buffer` is a writable UTF-16 buffer whose exact
+    // length in elements is passed; the result is checked against that length before use.
     let length = unsafe {
         GetFinalPathNameByHandleW(
             file.as_raw_handle(),
@@ -49,7 +51,10 @@ pub(in crate::tools::commands::broker_workspace) fn verify_handle(
     path: &Path,
     directory: bool,
 ) -> io::Result<()> {
+    // SAFETY: BY_HANDLE_FILE_INFORMATION is a plain C struct of integers for which the all-zero
+    // bit pattern is valid.
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `file` is a live handle and `info` is a valid, writable struct.
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -105,6 +110,8 @@ pub(in crate::tools::commands::broker_workspace) fn mark_deleted(file: &File) ->
         FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO,
     };
     let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: `file` is a live handle opened with delete access, `disposition` is a valid
+    // FILE_DISPOSITION_INFO and its exact size is passed.
     if unsafe {
         SetFileInformationByHandle(
             file.as_raw_handle(),
@@ -204,7 +211,10 @@ pub(in crate::tools::commands::broker_workspace) fn apply_bound_replacement(
     if let Some(pinned) = pinned_root {
         verify_handle(pinned, &root, true)?;
         fn identity(file: &File) -> io::Result<(u32, u32, u32)> {
+            // SAFETY: BY_HANDLE_FILE_INFORMATION is a plain C struct of integers for which the
+            // all-zero bit pattern is valid.
             let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: `file` is a live handle and `info` is a valid, writable struct.
             if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
                 return Err(io::Error::last_os_error());
             }

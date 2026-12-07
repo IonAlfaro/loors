@@ -87,6 +87,8 @@ pub(in crate::tools::commands) fn native_powershell() -> io::Result<std::path::P
         fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
     }
     let mut buffer = vec![0u16; 32768];
+    // SAFETY: `buffer` is a writable UTF-16 buffer and its exact length in elements is passed;
+    // the result is checked against that length before it is used.
     let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
     if length == 0 || length as usize >= buffer.len() {
         return Err(io::Error::last_os_error());
@@ -216,6 +218,8 @@ pub(in crate::tools::commands) fn input_pipe() -> io::Result<(OwnedHandle, Owned
         .map_err(|_| io::Error::other("Cannot generate stdin pipe identity"))?;
     let name = format!(r"\\.\pipe\loors-stdin-{}", hex::encode(nonce));
     let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `wide` is a NUL-terminated UTF-16 pipe name that outlives the call and the
+    // security attributes are null (default, non-inheritable).
     let raw = unsafe {
         CreateNamedPipeW(
             wide.as_ptr(),
@@ -231,9 +235,13 @@ pub(in crate::tools::commands) fn input_pipe() -> io::Result<(OwnedHandle, Owned
     if raw == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: `raw` is a valid pipe handle (INVALID_HANDLE_VALUE was ruled out above) that
+    // nothing else owns, so OwnedHandle closes it exactly once.
     let reader = unsafe { OwnedHandle::from_raw_handle(raw) };
     // GENERIC_WRITE, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION.
     // The child's server handle must not be able to impersonate us.
+    // SAFETY: `wide` is a NUL-terminated UTF-16 pipe name that outlives the call; the security
+    // attributes and template file are null.
     let raw = unsafe {
         CreateFileW(
             wide.as_ptr(),
@@ -248,13 +256,19 @@ pub(in crate::tools::commands) fn input_pipe() -> io::Result<(OwnedHandle, Owned
     if raw == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: `raw` is a valid file handle (INVALID_HANDLE_VALUE was ruled out above) that
+    // nothing else owns, so OwnedHandle closes it exactly once.
     let writer = unsafe { OwnedHandle::from_raw_handle(raw) };
     let mode = PIPE_NOWAIT;
+    // SAFETY: `writer` is a live handle and `mode` is a valid pointer to a local; the other
+    // pointers are null, which the API allows.
     if unsafe { SetNamedPipeHandleState(writer.as_raw_handle(), &mode, null(), null()) } == 0 {
         return Err(io::Error::last_os_error());
     }
     // The client is already connected. ConnectNamedPipe therefore
     // returns ERROR_PIPE_CONNECTED rather than waiting for a peer.
+    // SAFETY: `reader` is a live server pipe handle; a null OVERLAPPED makes the call
+    // synchronous.
     if unsafe { ConnectNamedPipe(reader.as_raw_handle(), null_mut()) } == 0 {
         let error = io::Error::last_os_error();
         if error.raw_os_error() != Some(ERROR_PIPE_CONNECTED as i32) {
@@ -303,6 +317,10 @@ pub(in crate::tools::commands) async fn native_input_output(
             while offset < bytes.len() {
                 let end = (offset + 8192).min(bytes.len());
                 let mut written = 0u32;
+                // SAFETY: `writer` is a live handle; the buffer is the slice
+                // `bytes[offset..end]`, which is in bounds, and the length passed is its exact
+                // length; `written` is a valid out-pointer and OVERLAPPED is null
+                // (synchronous).
                 let ok = unsafe {
                     WriteFile(
                         writer.as_raw_handle(),
@@ -394,6 +412,8 @@ pub(in crate::tools::commands) async fn collect_job_output(
         }
         if process_has_exited(&process, 0) && capture.stdout.closed && capture.stderr.closed {
             let mut code = 0u32;
+            // SAFETY: `process` is a live handle owned by this function and `code` is a valid
+            // out-pointer.
             if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } == 0 {
                 break Err(io::Error::last_os_error());
             }

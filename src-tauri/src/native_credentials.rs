@@ -50,7 +50,12 @@ pub(crate) mod windows {
     pub(crate) fn read(target: &str) -> Result<Option<Vec<u8>>, String> {
         let target = wide(target)?;
         let mut raw: *mut CREDENTIALW = std::ptr::null_mut();
+        // SAFETY: `target` is a NUL-terminated UTF-16 string that outlives the call and `raw`
+        // is a valid out-pointer; on success the API hands back a CREDENTIALW that is freed by
+        // the guard below.
         if unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut raw) } == 0 {
+            // SAFETY: GetLastError only reads the calling thread's last-error value and is
+            // called immediately after the failing call.
             return if unsafe { GetLastError() } == ERROR_NOT_FOUND {
                 Ok(None)
             } else {
@@ -63,10 +68,14 @@ pub(crate) mod windows {
         struct Guard(*mut CREDENTIALW);
         impl Drop for Guard {
             fn drop(&mut self) {
+                // SAFETY: the guard owns `self.0`, a non-null buffer returned by CredReadW,
+                // which must be released with CredFree; it is freed exactly once, on drop.
                 unsafe { CredFree(self.0.cast()) };
             }
         }
         let guard = Guard(raw);
+        // SAFETY: `guard.0` is non-null (checked above) and points to a CREDENTIALW that stays
+        // valid until the guard drops, which is after the last use of `credential`.
         let credential = unsafe { &*guard.0 };
         let len = credential.CredentialBlobSize as usize;
         if credential.Type != CRED_TYPE_GENERIC
@@ -76,6 +85,9 @@ pub(crate) mod windows {
         {
             return Err("Invalid native credential blob".into());
         }
+        // SAFETY: `CredentialBlob` is non-null (checked above) and the API guarantees it points
+        // to `CredentialBlobSize` bytes; `len` equals that size and is bounded, and the bytes
+        // are copied before the guard frees the buffer.
         let bytes = unsafe { std::slice::from_raw_parts(credential.CredentialBlob, len) }.to_vec();
         Ok(Some(bytes))
     }
@@ -87,6 +99,8 @@ pub(crate) mod windows {
         let mut target = wide(target)?;
         let mut username: Vec<u16> = "Loors".encode_utf16().chain(Some(0)).collect();
         let mut blob = bytes.to_vec();
+        // SAFETY: CREDENTIALW is a plain C struct of integers and pointers for which the
+        // all-zero bit pattern is valid.
         let mut credential: CREDENTIALW = unsafe { std::mem::zeroed() };
         credential.Type = CRED_TYPE_GENERIC;
         credential.TargetName = target.as_mut_ptr();
@@ -94,13 +108,20 @@ pub(crate) mod windows {
         credential.CredentialBlobSize = blob.len() as u32;
         credential.CredentialBlob = blob.as_mut_ptr();
         credential.Persist = CRED_PERSIST_LOCAL_MACHINE;
+        // SAFETY: `credential` is fully initialised; its target, user name and blob pointers
+        // refer to `target`, `username` and `blob`, which all outlive the call, and the blob
+        // size matches `blob`.
         let ok = unsafe { CredWriteW(&credential, 0) };
         let error = if ok == 0 {
+            // SAFETY: GetLastError only reads the calling thread's last-error value and is
+            // called immediately after the failing call.
             Some(unsafe { GetLastError() })
         } else {
             None
         };
         for byte in &mut blob {
+            // SAFETY: `byte` is a valid, exclusive reference into `blob`; the volatile write
+            // keeps the compiler from optimising the zeroing away.
             unsafe { std::ptr::write_volatile(byte, 0) };
         }
         if let Some(code) = error {
@@ -117,7 +138,12 @@ pub(crate) mod windows {
         let filter = wide(&format!("{prefix}*"))?;
         let mut count: u32 = 0;
         let mut items: *mut *mut CREDENTIALW = std::ptr::null_mut();
+        // SAFETY: `filter` is a NUL-terminated UTF-16 string that outlives the call, and
+        // `count` and `items` are valid out-pointers; the returned array is freed by the guard
+        // below.
         if unsafe { CredEnumerateW(filter.as_ptr(), 0, &mut count, &mut items) } == 0 {
+            // SAFETY: GetLastError only reads the calling thread's last-error value and is
+            // called immediately after the failing call.
             return if unsafe { GetLastError() } == ERROR_NOT_FOUND {
                 Ok(Vec::new())
             } else {
@@ -127,20 +153,29 @@ pub(crate) mod windows {
         struct Guard(*mut *mut CREDENTIALW);
         impl Drop for Guard {
             fn drop(&mut self) {
+                // SAFETY: the guard owns `self.0`, the array returned by CredEnumerateW, which
+                // must be released with CredFree; it is freed exactly once, on drop.
                 unsafe { CredFree(self.0.cast()) };
             }
         }
         let guard = Guard(items);
         let mut targets = Vec::with_capacity(count as usize);
         for index in 0..count as usize {
+            // SAFETY: `index` is below the `count` entries the API returned, so
+            // `guard.0.add(index)` is in bounds and each entry is a valid CREDENTIALW pointer
+            // that lives until the guard drops.
             let credential = unsafe { &**guard.0.add(index) };
             if credential.Type != CRED_TYPE_GENERIC || credential.TargetName.is_null() {
                 continue;
             }
             let mut len = 0;
+            // SAFETY: `TargetName` is non-null (checked above) and NUL-terminated, so reading
+            // up to the terminator stays within its allocation.
             while unsafe { *credential.TargetName.add(len) } != 0 {
                 len += 1;
             }
+            // SAFETY: `TargetName` is non-null and `len` is the length found by scanning to its
+            // NUL terminator, so the slice covers valid, initialised UTF-16 units.
             let name = unsafe { std::slice::from_raw_parts(credential.TargetName, len) };
             targets.push(String::from_utf16_lossy(name));
         }
@@ -149,7 +184,10 @@ pub(crate) mod windows {
 
     pub(crate) fn remove(target: &str) -> Result<(), String> {
         let target = wide(target)?;
+        // SAFETY: `target` is a NUL-terminated UTF-16 string that outlives the call.
         if unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) } != 0
+            // SAFETY: GetLastError only reads the calling thread's last-error value and is
+            // called immediately after the failing call.
             || unsafe { GetLastError() } == ERROR_NOT_FOUND
         {
             Ok(())

@@ -5,10 +5,16 @@ use super::*;
 pub(in crate::tools::commands) fn pipe_pair() -> io::Result<(OwnedHandle, OwnedHandle)> {
     use windows_sys::Win32::System::Pipes::CreatePipe;
     let (mut read, mut write): (HANDLE, HANDLE) = (null_mut(), null_mut());
+    // SAFETY: `read` and `write` are valid out-pointers; the security attributes are null, so
+    // the ends are non-inheritable, and a size of 0 selects the default buffer.
     if unsafe { CreatePipe(&mut read, &mut write, null(), 0) } == 0 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: `read` is a non-null handle just created by CreatePipe that nothing else owns, so
+    // OwnedHandle closes it exactly once.
     let read = unsafe { OwnedHandle::from_raw_handle(read) };
+    // SAFETY: `write` is a non-null handle just created by CreatePipe that nothing else owns,
+    // so OwnedHandle closes it exactly once.
     let write = unsafe { OwnedHandle::from_raw_handle(write) };
     Ok((read, write))
 }
@@ -70,6 +76,8 @@ impl ChildStdio {
         let child = self;
         let result = (|| {
             for handle in child.handles() {
+                // SAFETY: `handle` is a live handle owned by `child`, and the flags passed are
+                // valid for SetHandleInformation.
                 if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) }
                     == 0
                 {
@@ -121,6 +129,9 @@ impl OutputPipe {
             return Ok(false);
         }
         let mut available = 0u32;
+        // SAFETY: `self.reader` is a live handle owned by `self` and `available` is a valid
+        // out-pointer; the buffer, bytes-read and bytes-left pointers are null, which
+        // PeekNamedPipe allows.
         if unsafe {
             PeekNamedPipe(
                 self.reader.as_raw_handle(),
