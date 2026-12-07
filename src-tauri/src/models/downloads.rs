@@ -1,0 +1,469 @@
+#![allow(unused_imports)]
+
+use super::*;
+use futures_util::StreamExt;
+use gguf_download::download_single_gguf_inner;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HfModelRepo {
+    pub id: String,
+    pub downloads: u64,
+    pub likes: u64,
+    pub last_modified: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HfGgufFile {
+    pub filename: String,
+    pub size_bytes: u64,
+    pub download_url: String,
+    #[serde(default)]
+    pub sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelDownloadEvent {
+    pub repo_id: String,
+    pub filename: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: Option<f32>,
+    #[serde(default)]
+    pub speed_bps: Option<u64>,
+    #[serde(default)]
+    pub saved_path: Option<String>,
+    pub stage: String,
+    pub message: String,
+}
+
+pub(super) struct ActiveModelDownload {
+    pub(super) cancel: Arc<AtomicBool>,
+    pub(super) pause: Arc<AtomicBool>,
+    pub(super) latest: ModelDownloadEvent,
+}
+
+/// Flags a running download polls: `cancel` aborts it, `pause` parks it until cleared.
+#[derive(Clone)]
+pub struct DownloadControl {
+    pub cancel: Arc<AtomicBool>,
+    pub pause: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+pub struct ModelDownloadManager {
+    pub(super) active: Mutex<HashMap<String, ActiveModelDownload>>,
+}
+
+impl ModelDownloadManager {
+    pub fn key(repo_id: &str, filename: &str) -> String {
+        let key = if let Some((prefix, _, count)) = split_gguf_name(filename) {
+            format!("{repo_id}::{prefix}-00001-of-{count:05}.gguf")
+        } else {
+            format!("{repo_id}::{filename}")
+        };
+        // Also serialize case aliases on case-insensitive filesystems.
+        key.to_ascii_lowercase()
+    }
+
+    pub fn register(&self, repo_id: &str, filename: &str) -> Result<DownloadControl, String> {
+        let key = Self::key(repo_id, filename);
+        let mut guard = self
+            .active
+            .lock()
+            .map_err(|_| "Error interno accediendo al gestor de descargas.".to_string())?;
+        if guard.contains_key(&key) {
+            return Err(format!("'{filename}' is already downloading."));
+        }
+        let control = DownloadControl {
+            cancel: Arc::new(AtomicBool::new(false)),
+            pause: Arc::new(AtomicBool::new(false)),
+        };
+        guard.insert(
+            key,
+            ActiveModelDownload {
+                cancel: control.cancel.clone(),
+                pause: control.pause.clone(),
+                latest: ModelDownloadEvent {
+                    repo_id: repo_id.to_string(),
+                    filename: filename.to_string(),
+                    downloaded_bytes: 0,
+                    total_bytes: None,
+                    percent: Some(0.0),
+                    speed_bps: None,
+                    saved_path: None,
+                    stage: "starting".into(),
+                    message: format!("Conectando con Hugging Face para descargar {filename}..."),
+                },
+            },
+        );
+        Ok(control)
+    }
+
+    /// Ask a running download to pause or resume. False when it is not active.
+    pub fn set_paused(&self, repo_id: &str, filename: &str, paused: bool) -> bool {
+        let key = Self::key(repo_id, filename);
+        if let Ok(guard) = self.active.lock() {
+            if let Some(entry) = guard.get(&key) {
+                entry.pause.store(paused, Ordering::SeqCst);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn update(&self, ev: &ModelDownloadEvent) {
+        let key = Self::key(&ev.repo_id, &ev.filename);
+        if let Ok(mut guard) = self.active.lock() {
+            if let Some(entry) = guard.get_mut(&key) {
+                entry.latest = ev.clone();
+            }
+        }
+    }
+
+    pub fn finish(&self, repo_id: &str, filename: &str) {
+        let key = Self::key(repo_id, filename);
+        if let Ok(mut guard) = self.active.lock() {
+            guard.remove(&key);
+        }
+    }
+
+    pub fn cancel(&self, repo_id: &str, filename: &str) -> bool {
+        let key = Self::key(repo_id, filename);
+        if let Ok(guard) = self.active.lock() {
+            if let Some(entry) = guard.get(&key) {
+                entry.cancel.store(true, Ordering::SeqCst);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn list_active(&self) -> Vec<ModelDownloadEvent> {
+        self.active
+            .lock()
+            .map(|guard| guard.values().map(|v| v.latest.clone()).collect())
+            .unwrap_or_default()
+    }
+}
+
+// Serialize transfers for the same logical GGUF across all callers in this process.
+pub(super) static ACTIVE_TRANSFERS: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
+    std::sync::OnceLock::new();
+
+pub(super) struct TransferReservation {
+    pub(super) key: String,
+}
+
+impl TransferReservation {
+    pub(super) fn acquire(repo_id: &str, filename: &str) -> Result<Self, String> {
+        let key = ModelDownloadManager::key(repo_id, filename);
+        let mut active = ACTIVE_TRANSFERS
+            .get_or_init(Default::default)
+            .lock()
+            .map_err(|_| "Model transfer registry unavailable")?;
+        if !active.insert(key.clone()) {
+            return Err(format!("Model transfer already in progress: {filename}"));
+        }
+        Ok(Self { key })
+    }
+}
+
+impl Drop for TransferReservation {
+    fn drop(&mut self) {
+        if let Some(registry) = ACTIVE_TRANSFERS.get() {
+            if let Ok(mut active) = registry.lock() {
+                active.remove(&self.key);
+            }
+        }
+    }
+}
+
+// Release registration even when the caller drops the download future.
+pub(super) struct DownloadRegistration<'a> {
+    pub(super) manager: &'a ModelDownloadManager,
+    pub(super) repo_id: &'a str,
+    pub(super) filename: &'a str,
+}
+
+impl Drop for DownloadRegistration<'_> {
+    fn drop(&mut self) {
+        self.manager.finish(self.repo_id, self.filename);
+    }
+}
+
+pub async fn run_managed_download<F>(
+    manager: &ModelDownloadManager,
+    repo_id: &str,
+    filename: &str,
+    revision: Option<&str>,
+    on_progress: F,
+) -> Result<String, String>
+where
+    F: Fn(ModelDownloadEvent) + Send + Sync,
+{
+    let DownloadControl { cancel, pause } = manager.register(repo_id, filename)?;
+    let _registration = DownloadRegistration {
+        manager,
+        repo_id,
+        filename,
+    };
+    let result = download_hf_model_at_revision(
+        repo_id,
+        filename,
+        revision,
+        cancel.clone(),
+        pause,
+        |event| {
+            manager.update(&event);
+            on_progress(event);
+        },
+    )
+    .await;
+
+    if let Err(message) = &result {
+        if let Some(mut latest) = manager.list_active().into_iter().find(|event| {
+            ModelDownloadManager::key(&event.repo_id, &event.filename)
+                == ModelDownloadManager::key(repo_id, filename)
+        }) {
+            if latest.stage != "error" && latest.stage != "cancelled" {
+                latest.stage = if cancel.load(Ordering::SeqCst) {
+                    "cancelled"
+                } else {
+                    "error"
+                }
+                .into();
+                latest.message = message.clone();
+                latest.speed_bps = None;
+                latest.saved_path = None;
+                manager.update(&latest);
+                on_progress(latest);
+            }
+        }
+    }
+    result
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct HfApiModel {
+    pub(super) id: String,
+    #[serde(default)]
+    pub(super) downloads: u64,
+    #[serde(default)]
+    pub(super) likes: u64,
+    #[serde(default, rename = "lastModified")]
+    pub(super) last_modified: Option<String>,
+    #[serde(default)]
+    pub(super) pipeline_tag: Option<String>,
+    #[serde(default)]
+    pub(super) tags: Option<Vec<String>>,
+}
+
+// GGUF is a container format, not a chat capability. Prefer the Hub's
+// declared task; for unclassified conversions require positive task metadata.
+pub(super) fn is_hf_chat_candidate(model: &HfApiModel) -> bool {
+    fn chat_task(task: &str) -> bool {
+        matches!(
+            task.trim(),
+            "text-generation" | "image-text-to-text" | "conversational"
+        )
+    }
+
+    match model
+        .pipeline_tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|task| !task.is_empty())
+    {
+        Some(task) => chat_task(task),
+        None => model
+            .tags
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .any(|tag| chat_task(tag)),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct HfTreeEntry {
+    #[serde(rename = "type")]
+    pub(super) entry_type: String,
+    pub(super) path: String,
+    #[serde(default)]
+    pub(super) size: u64,
+    pub(super) lfs: Option<HfLfsInfo>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct HfLfsInfo {
+    pub(super) size: u64,
+    pub(super) oid: Option<String>,
+}
+
+pub fn models_dir() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("loors")
+        .join("models")
+}
+
+// Keep lock files on disk: removing a locked inode would let a new process
+// create another file under the same name and bypass the lock.
+pub(super) fn open_model_lock(path: &std::path::Path, exclusive: bool) -> Result<fs::File, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => return Err("Refusing non-regular model lock file".into()),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Cannot inspect model lock: {e}")),
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|e| format!("Cannot open model lock: {e}"))?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("Refusing non-regular model lock handle".into());
+    }
+    let result = if exclusive {
+        file.try_lock()
+    } else {
+        file.try_lock_shared()
+    };
+    match result {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => {
+            Err("Another Loors process is using this model lock".into())
+        }
+        Err(fs::TryLockError::Error(e)) => Err(format!("Cannot lock model files: {e}")),
+    }
+}
+
+pub(crate) fn lock_model_operations(exclusive: bool) -> Result<fs::File, String> {
+    let root = models_dir();
+    fs::create_dir_all(&root).map_err(|e| format!("Cannot create model directory: {e}"))?;
+    open_model_lock(&root.join(".gguf-operations.lock"), exclusive)
+}
+
+// A logical model and every one of its shards share the same lock identity.
+// Use the canonical parent so relative paths and directory aliases agree.
+pub(super) fn model_use_key(path: &std::path::Path) -> Result<String, String> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("Invalid GGUF filename")?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let parent =
+        fs::canonicalize(parent).map_err(|e| format!("Cannot resolve GGUF directory: {e}"))?;
+    let name = match split_gguf_name(name) {
+        Some((prefix, _, count)) => {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .ok_or("Invalid GGUF extension")?;
+            format!("{prefix}-00001-of-{count:05}.{ext}")
+        }
+        None => name.to_owned(),
+    };
+    let full = parent.join(name);
+    let key = full.to_str().ok_or("Invalid GGUF path encoding")?;
+    #[cfg(windows)]
+    let key = key.to_lowercase();
+    Ok(format!("{:x}", Sha256::digest(key.as_bytes())))
+}
+
+pub(crate) fn lock_model_use(path: &std::path::Path, exclusive: bool) -> Result<fs::File, String> {
+    let key = model_use_key(path)?;
+    let root = models_dir();
+    fs::create_dir_all(&root).map_err(|e| format!("Cannot create model lock directory: {e}"))?;
+    open_model_lock(&root.join(format!(".gguf-use-{key}.lock")), exclusive)
+        .map_err(|e| format!("Model is busy or cannot be locked: {}: {e}", path.display()))
+}
+
+pub(super) fn lock_model_transfer(repo_id: &str, filename: &str) -> Result<fs::File, String> {
+    let key = ModelDownloadManager::key(repo_id, filename);
+    let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
+    open_model_lock(
+        &models_dir().join(format!(".gguf-transfer-{digest}.lock")),
+        true,
+    )
+}
+
+pub(super) fn hf_destination(repo_id: &str, filename: &str) -> Result<PathBuf, String> {
+    fn valid_component(s: &str) -> bool {
+        !s.is_empty()
+            && s != "."
+            && s != ".."
+            && !s.ends_with('.')
+            && !s.ends_with(' ')
+            && !s.chars().any(|c| {
+                c.is_control()
+                    || matches!(
+                        c,
+                        '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '#' | '%'
+                    )
+            })
+            && !matches!(
+                s.split('.')
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_uppercase()
+                    .as_str(),
+                "CON"
+                    | "PRN"
+                    | "AUX"
+                    | "NUL"
+                    | "COM1"
+                    | "COM2"
+                    | "COM3"
+                    | "COM4"
+                    | "COM5"
+                    | "COM6"
+                    | "COM7"
+                    | "COM8"
+                    | "COM9"
+                    | "LPT1"
+                    | "LPT2"
+                    | "LPT3"
+                    | "LPT4"
+                    | "LPT5"
+                    | "LPT6"
+                    | "LPT7"
+                    | "LPT8"
+                    | "LPT9"
+            )
+    }
+    let repo: Vec<_> = repo_id.split('/').collect();
+    if repo.len() != 2
+        || !repo.iter().all(|s| {
+            valid_component(s)
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        })
+    {
+        return Err("Invalid Hugging Face repository ID".into());
+    }
+    if !filename.to_ascii_lowercase().ends_with(".gguf")
+        || !filename.split('/').all(valid_component)
+    {
+        return Err("Invalid GGUF filename".into());
+    }
+    let mut path = models_dir();
+    for component in repo.into_iter().chain(filename.split('/')) {
+        path.push(component);
+    }
+    Ok(path)
+}
