@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import App from "../App";
 import { WebAuthGate } from "./WebAuthGate";
 import { OperatorInbox } from "./OperatorInbox";
+import { RenderErrorBoundary } from "./RenderErrorBoundary";
 import { checkHeadlessHealth, invoke, isTauriDesktop, setServerToken } from "../lib/bridge";
 
 type View = "checking" | "login" | "inbox" | "studio";
@@ -29,7 +30,7 @@ export function PanelRoot() {
     };
   }, []);
 
-  if (view === "studio") return <App />;
+  if (view === "studio") return <RenderErrorBoundary><App /></RenderErrorBoundary>;
   if (view === "login") return <WebAuthGate onAuthenticated={() => window.location.reload()} />;
   if (view === "inbox") {
     return (

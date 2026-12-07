@@ -332,6 +332,8 @@ const FALLBACK_TAB: HarnessTabState = {
   pendingGate: null,
 };
 const BOOT_TABS = loadInitialTabsState(FALLBACK_TAB);
+/** Restored drafts that were dropped for being malformed; the UI reports them once. */
+export const BOOT_REJECTED_DRAFTS = BOOT_TABS.rejected;
 const BOOT_ACTIVE = BOOT_TABS.tabs.find((tab) => tab.id === BOOT_TABS.activeId) ?? BOOT_TABS.tabs[0];
 const BOOT_CLOUD_REVIEW = loadCloudReview(BOOT_TABS.tabs.map((tab) => tab.id));
 function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {

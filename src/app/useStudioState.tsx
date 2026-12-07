@@ -6,7 +6,7 @@ import { getHarnessReadiness } from "../lib/harnessReadiness";
 import { RefreshCw, Square, X } from "lucide-react";
 import type { SettingsTab } from "../components/SettingsModal";
 import { type UpdateCheckResult } from "../components/UpdateModal";
-import { useGraphStore } from "../store/useGraphStore";
+import { BOOT_REJECTED_DRAFTS, useGraphStore } from "../store/useGraphStore";
 import { useI18n } from "../i18n";
 import {
   isResourceKind,
@@ -147,6 +147,15 @@ export function useStudioState() {
     setBannerText(text);
     setBannerSeq((n) => n + 1);
   }, []);
+  // A restored draft that is malformed was dropped at boot: say so once instead of starting silently.
+  useEffect(() => {
+    if (BOOT_REJECTED_DRAFTS.length === 0) return;
+    const first = BOOT_REJECTED_DRAFTS[0];
+    setBanner(locale === "es"
+      ? `El arnés «${first.name}» está mal formado y no se ha cargado: ${first.reason}`
+      : `The harness "${first.name}" is malformed and was not loaded: ${first.reason}`);
+    BOOT_REJECTED_DRAFTS.length = 0;
+  }, [locale, setBanner]);
   useEffect(() => {
     if (!banner || bannerHovered) return;
     const ms = Math.min(9000, 3500 + banner.length * 40);
