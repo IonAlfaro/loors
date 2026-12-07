@@ -124,6 +124,7 @@ fn transform(bytes: &[u8], protect: bool) -> io::Result<Vec<u8>> {
     };
     // No machine-wide flag: protection is scoped to the current
     // Windows user. No UI prompts and no plaintext fallback.
+    // SAFETY: `input_blob` points into `input`, which outlives the call; `output` is a zeroed blob the API fills in; UI is forbidden by the flag.
     let ok = unsafe {
         if protect {
             CryptProtectData(
@@ -152,12 +153,14 @@ fn transform(bytes: &[u8], protect: bool) -> io::Result<Vec<u8>> {
     }
     if output.pbData.is_null() || output.cbData == 0 || output.cbData as usize > MAX_JOURNAL_BYTES {
         if !output.pbData.is_null() {
+            // SAFETY: `pbData` is non-null and was allocated by the Crypt API, which requires the caller to free it with LocalFree; it is not used afterwards.
             unsafe {
                 LocalFree(output.pbData.cast());
             }
         }
         return Err(invalid());
     }
+    // SAFETY: `pbData` is non-null, `cbData` is non-zero and at most MAX_JOURNAL_BYTES (checked above), and the buffer was allocated by the Crypt API; the bytes are copied before LocalFree releases it once.
     let result = unsafe {
         let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
         LocalFree(output.pbData.cast());

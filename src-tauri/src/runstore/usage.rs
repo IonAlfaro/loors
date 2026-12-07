@@ -1,4 +1,5 @@
 use super::*;
+use crate::ignored::LogFailure;
 
 impl RunStore {
     pub fn record_usage(&self, usage: UsageRecord) {
@@ -132,10 +133,11 @@ impl RunStore {
             if spent.saturating_mul(100) >= limit.saturating_mul(alert_pct)
                 && (alerted_ms as u64) < start.max(1)
             {
-                let _ = conn.execute(
+                conn.execute(
                     "UPDATE budgets SET alerted_ms = ?2 WHERE id = ?1",
                     params![id, now as i64],
-                );
+                )
+                .log_failure("runstore budget alert");
                 eprintln!(
                     "[budget] {scope} ({period}) is at {}% of its limit: ${:.2} of ${:.2} estimated spend.",
                     spent.saturating_mul(100) / limit.max(1),

@@ -159,6 +159,7 @@ pub(super) fn confirm_isolated_agent_execution(
         .encode_utf16()
         .chain(Some(0))
         .collect();
+    // SAFETY: `text` and `caption` are NUL-terminated UTF-16 buffers that outlive the blocking MessageBoxW call; a null owner window is allowed.
     unsafe {
         MessageBoxW(
             std::ptr::null_mut(),

@@ -55,13 +55,16 @@ impl WindowsJob {
             CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         };
+        // SAFETY: both arguments are null (no security attributes, unnamed job); the call has no other preconditions.
         let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         if raw.is_null() {
             return Err(std::io::Error::last_os_error());
         }
+        // SAFETY: `raw` is a non-null handle just returned by CreateJobObjectW that nothing else owns, so OwnedHandle takes sole ownership and closes it exactly once.
         let job = Self(unsafe { OwnedHandle::from_raw_handle(raw) });
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: the handle is the live job owned by `job`; `info` is a fully initialised JOBOBJECT_EXTENDED_LIMIT_INFORMATION and the length passed is its exact size.
         if unsafe {
             SetInformationJobObject(
                 job.0.as_raw_handle(),

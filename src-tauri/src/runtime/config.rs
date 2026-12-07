@@ -1,5 +1,6 @@
 use super::*;
 use crate::hardware::{detect_hardware_profile, RuntimeBackendKind};
+use crate::ignored::LogFailure;
 use serde::{Deserialize, Serialize};
 use std::fs::{self};
 use std::path::{Path, PathBuf};
@@ -370,7 +371,8 @@ pub(super) fn activate_in(
     fs::rename(&source, &staged).map_err(|e| e.to_string())?;
     let archived = archive_installed(base, &backend);
     if let Err(e) = archived {
-        let _ = fs::rename(&staged, &source);
+        fs::rename(&staged, &source)
+            .log_failure("restoring the runtime folder after a failed archive");
         return Err(format!(
             "{}: {e}",
             message(

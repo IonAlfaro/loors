@@ -216,3 +216,8 @@ export async function listen<T>(
     }
   };
 }
+
+/** For best-effort calls whose failure is survivable: keeps the UI quiet but leaves a trace in the diagnostics log. */
+export function ignoreFailure(context: string): (error: unknown) => void {
+  return (error) => recordDiagnostic("WARN", `${context}: ${error instanceof Error ? error.message : String(error)}`);
+}

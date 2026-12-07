@@ -1,5 +1,6 @@
 use super::*;
 use crate::custom_nodes::list_custom_nodes;
+use crate::ignored::LogFailure;
 use crate::skills::{discover_skills, global_skills_dir, load_skill_file, parse_skill_md};
 use crate::tools;
 use serde::{Deserialize, Serialize};
@@ -201,7 +202,8 @@ pub fn ensure_and_load_architect_skill(workspace: &str) -> (String, ArchitectSki
             || existing.contains("# Loors Harness Architect (v7)")
             || existing.contains("# Loors Harness Architect (v6)");
         if old_default {
-            let _ = fs::write(global_skill.with_extension("md.bak"), &existing);
+            fs::write(global_skill.with_extension("md.bak"), &existing)
+                .log_failure("seeding the architect skill");
         }
         old_default
     } else {
@@ -209,8 +211,9 @@ pub fn ensure_and_load_architect_skill(workspace: &str) -> (String, ArchitectSki
     };
 
     if needs_seed {
-        let _ = fs::create_dir_all(&global_dir);
-        let _ = fs::write(&global_skill, DEFAULT_ARCHITECT_SKILL_MD);
+        fs::create_dir_all(&global_dir).log_failure("seeding the architect skill");
+        fs::write(&global_skill, DEFAULT_ARCHITECT_SKILL_MD)
+            .log_failure("seeding the architect skill");
     }
 
     if let Ok(loaded) = load_skill_file(&global_skill) {
@@ -501,7 +504,7 @@ pub(super) fn architect_tool_definitions() -> Vec<Value> {
 
 pub(super) fn open_architect_log() -> Option<std::fs::File> {
     let dir = dirs::data_local_dir()?.join("loors").join("logs");
-    let _ = fs::create_dir_all(&dir);
+    fs::create_dir_all(&dir).log_failure("seeding the architect skill");
     std::fs::OpenOptions::new()
         .create(true)
         .write(true)

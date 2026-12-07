@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MarkerType, useNodesInitialized, useReactFlow, type Viewport } from "@xyflow/react";
-import { checkHeadlessHealth, invoke, listen } from "../../lib/bridge";
+import { checkHeadlessHealth, invoke, listen, ignoreFailure} from "../../lib/bridge";
 import { useTheme } from "../../lib/theme";
 import type { SettingsTab } from "../../components/SettingsModal";
 import { type UpdateCheckResult } from "../../components/UpdateModal";
@@ -251,7 +251,7 @@ export function useStudioCore() {
           setUpdateInfo(res);
         }
       })
-      .catch(() => {});
+      .catch(ignoreFailure("update check"));
   }, []);
 
   useEffect(() => {
@@ -337,7 +337,7 @@ export function useStudioCore() {
         if (cancelled) fn();
         else unlisten = fn;
       })
-      .catch(() => {});
+      .catch(ignoreFailure("event listener (studio)"));
 
     return () => {
       cancelled = true;
