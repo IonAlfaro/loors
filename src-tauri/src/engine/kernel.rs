@@ -94,17 +94,26 @@ struct Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let Some(name) = self.container.take() else {
-            return;
-        };
-        // Fire and forget: the session may be dropped by a timeout, a stop or the end of the run.
+        // The session may be dropped by a timeout, a stop or the end of the run.
+        if let Some(name) = self.container.take() {
+            remove_container(&name);
+        }
+    }
+}
+
+/// Removes a container without waiting for it. The `docker` process is started before this
+/// returns, so the removal happens even if the program exits right after.
+pub(crate) fn remove_container(name: &str) {
+    let child = std::process::Command::new("docker")
+        .args(["rm", "-f", name])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    if let Ok(mut child) = child {
+        // Reap it, so a long-running server does not collect finished processes.
         std::thread::spawn(move || {
-            let _ = std::process::Command::new("docker")
-                .args(["rm", "-f", &name])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            let _ = child.wait();
         });
     }
 }

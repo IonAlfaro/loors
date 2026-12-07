@@ -2805,3 +2805,33 @@ async fn compare_documents_node_publishes_redline_output() {
     assert!(summary.contains("- Plazo: 30 dias"), "got: {summary}");
     assert!(summary.contains("+ Plazo: 15 dias"), "got: {summary}");
 }
+
+#[test]
+fn a_docker_step_hides_the_command_from_the_host_shell() {
+    use base64::Engine as _;
+    let command = r#"python -c "print('a $HOME')" && echo done"#;
+    let (wrapped, mut container) =
+        sandboxed_command(command, "python:3.12-slim", "/tmp/it's here", true);
+    container.finished(); // nothing was started, so there is nothing to remove
+    assert!(
+        wrapped.starts_with("docker run --rm --name loors-step-"),
+        "{wrapped}"
+    );
+    assert!(wrapped.contains(" --network none -v '"), "{wrapped}");
+    assert!(
+        !wrapped.contains('"') && !wrapped.contains('$'),
+        "{wrapped}"
+    );
+    let encoded = wrapped
+        .split("echo ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .unwrap();
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .unwrap();
+    assert_eq!(decoded, command.as_bytes());
+    let quoted = if cfg!(windows) { "it''s" } else { r"it'\''s" };
+    assert!(wrapped.contains(quoted), "{wrapped}");
+    assert_eq!(sandboxed_command(command, " ", "/tmp", false).0, command);
+}
