@@ -1,0 +1,242 @@
+use super::*;
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn email_webhook_endpoint(
+    auth_token: String,
+    allowed_senders: Vec<String>,
+    runtime: Arc<ServiceRuntime>,
+    graph: WorkflowGraph,
+    backend: RuntimeBackendKind,
+    engine: EngineManager,
+    emit: TriggerEventSink,
+) -> Endpoint {
+    let checkpoint = Arc::new(Mutex::new(load_checkpoint(&runtime.id)));
+    Arc::new(move |req: TriggerHttpRequest| {
+        let (auth_token, allowed_senders) = (auth_token.clone(), allowed_senders.clone());
+        let (runtime, graph, backend, engine, emit) = (
+            runtime.clone(),
+            graph.clone(),
+            backend.clone(),
+            engine.clone(),
+            emit.clone(),
+        );
+        let checkpoint = checkpoint.clone();
+        Box::pin(async move {
+            if req.method != "POST" || !matches!(req.path.as_str(), "/email" | "/trigger") {
+                return (405u16, json!({"ok": false, "error": "Use POST /email"}));
+            }
+            if !verify_bearer_hmac(&auth_token, req.authorization.as_deref()) {
+                return (401, json!({"ok": false, "error": "Unauthorized"}));
+            }
+            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
+                return (
+                    400,
+                    json!({"ok": false, "error": "Expected JSON email payload"}),
+                );
+            };
+            let ws = resolve_trigger_workspace(&graph);
+            let Some(mut email) = parse_email_json(&val) else {
+                return (
+                    400,
+                    json!({"ok": false, "error": "Missing email fields (from/subject/body)"}),
+                );
+            };
+            if !sender_allowed(&email.from, &allowed_senders) {
+                return (
+                    403,
+                    json!({"ok": false, "error": "Sender not in allowed list"}),
+                );
+            }
+            {
+                let Ok(mut cp) = checkpoint.lock() else {
+                    return (
+                        503,
+                        json!({"status": "error", "error": "checkpoint unavailable"}),
+                    );
+                };
+                if !record_seen_email(&mut cp, &email.message_id) {
+                    return (
+                        200,
+                        json!({"status": "duplicate", "message_id": email.message_id}),
+                    );
+                }
+                email.attachments = save_json_email_attachments(&val, &email.message_id, &ws);
+                save_checkpoint(&runtime.id, &cp);
+            }
+            let mut run_graph = graph;
+            inject_email(&mut run_graph, &email);
+            match dispatch_service_event(&runtime, run_graph, backend, &engine, &emit) {
+                Ok(DispatchResult::Duplicate(_)) => (
+                    200,
+                    json!({"status": "duplicate", "message_id": email.message_id}),
+                ),
+                Ok(DispatchResult::Started(run_id)) => (
+                    200,
+                    json!({"status": "triggered", "service_id": runtime.id, "run_id": run_id, "message_id": email.message_id}),
+                ),
+                Ok(DispatchResult::Queued) => (
+                    202,
+                    json!({"status": "queued", "service_id": runtime.id, "message_id": email.message_id}),
+                ),
+                Ok(DispatchResult::Skipped) => (
+                    409,
+                    json!({"status": "skipped", "service_id": runtime.id, "reason": "service busy"}),
+                ),
+                Err(err) => (503, json!({"status": "error", "error": err})),
+            }
+        }) as EndpointFuture
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn run_email_poll_loop(
+    url: String,
+    auth_token: Option<String>,
+    poll_seconds: u64,
+    allowed_senders: Vec<String>,
+    runtime: Arc<ServiceRuntime>,
+    graph: WorkflowGraph,
+    backend: RuntimeBackendKind,
+    engine: EngineManager,
+    emit: TriggerEventSink,
+) {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(25))
+        .build()
+        .unwrap_or_default();
+    let mut cp = load_checkpoint(&runtime.id);
+
+    while !runtime.stop_flag.load(Ordering::SeqCst) {
+        let mut req = client.get(&url);
+        if let Some(ref token) = auth_token {
+            req = req.bearer_auth(token);
+        }
+        let resp_res = tokio::select! {
+            r = req.send() => r,
+            _ = runtime.stop_notify.notified() => break,
+        };
+        if let Ok(resp) = resp_res {
+            if resp.status().is_success() {
+                if let Ok(val) = resp.json::<Value>().await {
+                    let items: Vec<&Value> = if let Some(arr) = val.as_array() {
+                        arr.iter().collect()
+                    } else if let Some(arr) = val
+                        .get("messages")
+                        .or_else(|| val.get("value"))
+                        .or_else(|| val.get("items"))
+                        .and_then(Value::as_array)
+                    {
+                        arr.iter().collect()
+                    } else {
+                        Vec::new()
+                    };
+
+                    let ws = resolve_trigger_workspace(&graph);
+                    let mut dirty = false;
+                    for item in items.into_iter().take(100) {
+                        let Some(mut email) = parse_email_json(item) else {
+                            continue;
+                        };
+                        if !sender_allowed(&email.from, &allowed_senders) {
+                            continue;
+                        }
+                        if !record_seen_email(&mut cp, &email.message_id) {
+                            continue;
+                        }
+                        email.attachments =
+                            save_json_email_attachments(item, &email.message_id, &ws);
+                        dirty = true;
+                        let mut run_graph = graph.clone();
+                        inject_email(&mut run_graph, &email);
+                        let _ = dispatch_service_event(
+                            &runtime,
+                            run_graph,
+                            backend.clone(),
+                            &engine,
+                            &emit,
+                        );
+                    }
+                    if dirty {
+                        save_checkpoint(&runtime.id, &cp);
+                    }
+                }
+            }
+        }
+
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(poll_seconds)) => {}
+            _ = runtime.stop_notify.notified() => break,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn run_email_imap_loop(
+    imap: crate::email::ImapConfig,
+    mailbox: String,
+    search_query: String,
+    poll_seconds: u64,
+    mark_seen: bool,
+    allowed_senders: Vec<String>,
+    runtime: Arc<ServiceRuntime>,
+    graph: WorkflowGraph,
+    backend: RuntimeBackendKind,
+    engine: EngineManager,
+    emit: TriggerEventSink,
+) {
+    let mut cp = load_checkpoint(&runtime.id);
+    let ws = resolve_trigger_workspace(&graph);
+    let attach_dir = ws.join(".loors").join("inbox");
+    let mut poll_cursor = 0;
+
+    while !runtime.stop_flag.load(Ordering::SeqCst) {
+        let fetch_fut = crate::email::fetch_imap_messages(
+            &imap,
+            &mailbox,
+            &search_query,
+            25,
+            mark_seen,
+            &attach_dir,
+            &ws,
+            Some(&mut poll_cursor),
+            |from, id| {
+                sender_allowed(from, &allowed_senders)
+                    && !cp.seen_email_ids.iter().any(|seen| seen == id)
+            },
+        );
+        let fetched = tokio::select! {
+            res = fetch_fut => res,
+            _ = runtime.stop_notify.notified() => break,
+        };
+        if let Ok(messages) = fetched {
+            let mut dirty = false;
+            for item in messages {
+                if !record_seen_email(&mut cp, &item.message_id) {
+                    continue;
+                }
+                dirty = true;
+                let email = ParsedEmail {
+                    message_id: item.message_id,
+                    from: item.from,
+                    to: item.to,
+                    subject: item.subject,
+                    body: item.body,
+                    attachments: item.attachments,
+                };
+                let mut run_graph = graph.clone();
+                inject_email(&mut run_graph, &email);
+                let _ =
+                    dispatch_service_event(&runtime, run_graph, backend.clone(), &engine, &emit);
+            }
+            if dirty {
+                save_checkpoint(&runtime.id, &cp);
+            }
+        }
+
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(poll_seconds)) => {}
+            _ = runtime.stop_notify.notified() => break,
+        }
+    }
+}
