@@ -207,8 +207,8 @@ impl ContainedProcess {
             startup.StartupInfo.hStdOutput = child_stdio.stdout.as_raw_handle();
             startup.StartupInfo.hStdError = child_stdio.stderr.as_raw_handle();
             let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-            // An explicit empty Unicode environment prevents inheriting secrets.
-            let environment = [0u16; 2];
+            // An explicit Unicode environment prevents inheriting secrets.
+            let environment = container_environment_block();
             let ok = unsafe {
                 CreateProcessW(
                     app.as_ptr(),
@@ -499,4 +499,29 @@ impl Drop for ContainedProcess {
             drop(job);
         }
     }
+}
+
+/// Double-NUL terminated Unicode environment for the AppContainer child.
+///
+/// It is not empty on purpose: recent Windows builds make `CreateProcessW` fail with
+/// `ERROR_ENVVAR_NOT_FOUND` (203) for an AppContainer token unless `LOCALAPPDATA` is present
+/// (measured on Windows 11 build 26300; `SystemRoot` alone, or `USERPROFILE`, `APPDATA`,
+/// `TEMP` and `TMP`, are not enough). Both values are plain paths, not secrets, and the
+/// container has no access to them. Nothing else is inherited.
+pub(in crate::tools::commands) fn container_environment_block() -> Vec<u16> {
+    let mut block = Vec::new();
+    for name in ["SystemRoot", "LOCALAPPDATA"] {
+        if let Some(value) = std::env::var_os(name) {
+            use std::os::windows::ffi::OsStrExt;
+            block.extend(name.encode_utf16());
+            block.push(u16::from(b'='));
+            block.extend(value.encode_wide().filter(|unit| *unit != 0));
+            block.push(0);
+        }
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    block
 }
