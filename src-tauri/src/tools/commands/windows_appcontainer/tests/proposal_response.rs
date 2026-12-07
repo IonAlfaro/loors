@@ -371,6 +371,8 @@ pub(super) fn fixed_broker_command_line_parses_as_single_json_argument() {
         .chain(Some(0))
         .collect();
     let mut count = 0;
+    // SAFETY: `command` is a NUL-terminated UTF-16 string that outlives the call and `count` is
+    // a valid out-pointer; the returned array is released with LocalFree below.
     let raw = unsafe { CommandLineToArgvW(command.as_ptr(), &mut count) };
     assert!(!raw.is_null());
     let args = (|| -> io::Result<Vec<std::ffi::OsString>> {
@@ -378,9 +380,13 @@ pub(super) fn fixed_broker_command_line_parses_as_single_json_argument() {
             return Err(io::Error::other("Unexpected broker argument count"));
         }
         (0..count as usize)
+            // SAFETY: `index` is below `count`, so `raw.add(index)` stays inside the array
+            // CommandLineToArgvW returned, and each element is a NUL-terminated string.
             .map(|index| read_native_wide(unsafe { *raw.add(index) }))
             .collect()
     })();
+    // SAFETY: `raw` was allocated by CommandLineToArgvW, which requires LocalFree; it is not
+    // used afterwards.
     unsafe {
         LocalFree(raw.cast());
     }
@@ -426,6 +432,8 @@ pub(super) fn job_membership_exists_before_resume_and_closing_job_kills_child() 
     let (process, _thread) = stdio
         .with_inheritance(|stdio| {
             let attrs = profile.attributes(stdio, &job)?;
+            // SAFETY: STARTUPINFOEXW is a plain C struct of integers and pointers for which the
+            // all-zero bit pattern is valid.
             let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
             startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
             startup.lpAttributeList = attrs.as_ptr();
@@ -433,7 +441,12 @@ pub(super) fn job_membership_exists_before_resume_and_closing_job_kills_child() 
             startup.StartupInfo.hStdInput = stdio.stdin.as_raw_handle();
             startup.StartupInfo.hStdOutput = stdio.stdout.as_raw_handle();
             startup.StartupInfo.hStdError = stdio.stderr.as_raw_handle();
+            // SAFETY: PROCESS_INFORMATION is a plain C struct of handles and integers for which
+            // the all-zero bit pattern is valid.
             let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: `app`, `command` and `cwd` are NUL-terminated UTF-16 buffers that outlive
+            // the call; `startup` is initialised, its attribute list and standard handles stay
+            // alive until the call returns, and `info` is a valid out-pointer.
             if unsafe {
                 CreateProcessW(
                     app.as_ptr(),
@@ -454,6 +467,8 @@ pub(super) fn job_membership_exists_before_resume_and_closing_job_kills_child() 
             {
                 return Err(io::Error::last_os_error());
             }
+            // SAFETY: CreateProcessW succeeded, so `info.hProcess` and `info.hThread` are valid
+            // handles that nothing else owns; OwnedHandle closes each exactly once.
             Ok(unsafe {
                 (
                     OwnedHandle::from_raw_handle(info.hProcess),
@@ -464,6 +479,8 @@ pub(super) fn job_membership_exists_before_resume_and_closing_job_kills_child() 
         .unwrap();
     let mut member = 0;
     let verified =
+        // SAFETY: both handles are live and owned by the test, and `member` is a valid
+        // out-pointer.
         unsafe { IsProcessInJob(process.as_raw_handle(), job.0.as_raw_handle(), &mut member) } != 0
             && member != 0;
     let was_suspended = !process_has_exited(&process, 0);
@@ -471,6 +488,8 @@ pub(super) fn job_membership_exists_before_resume_and_closing_job_kills_child() 
     let killed_by_job = process_has_exited(&process, 5000);
     if !killed_by_job {
         // Even a regression in the test must not leave a suspended process.
+        // SAFETY: `process` is a live handle owned by the test; terminating a leftover
+        // suspended child is the intended cleanup.
         unsafe {
             TerminateProcess(process.as_raw_handle(), 1);
         }
