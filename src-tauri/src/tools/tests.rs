@@ -324,7 +324,7 @@ async fn in_flight_command_cancellation_returns_cancelled_and_stops_the_process(
     let signal = Arc::clone(&cancel);
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        signal.store(true, Ordering::SeqCst);
+        signal.store(true, std::sync::atomic::Ordering::SeqCst);
     });
     let result = execute_tool_result_cancellable(
         root,

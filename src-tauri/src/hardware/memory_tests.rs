@@ -1,4 +1,8 @@
 use super::*;
+#[cfg(unix)]
+use std::process::Command;
+#[cfg(unix)]
+use std::time::{Duration, Instant};
 #[test]
 fn nvidia_free_vram_rejects_invalid_and_unavailable_counters() {
     assert_eq!(
