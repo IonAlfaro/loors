@@ -676,10 +676,8 @@ fn resolve_human_gate(
     engine.resolve_human_gate_for(tab_id.as_deref(), decision)
 }
 
-pub(crate) fn run() {
+fn install_panic_hook() {
     use crate::diagnostics::record;
-
-    let _ = record("INFO", "desktop", "Loors starting");
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if let Some(location) = info.location() {
@@ -691,6 +689,110 @@ pub(crate) fn run() {
         }
         previous_hook(info);
     }));
+}
+
+fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::diagnostics::record;
+    // System notifications: one listener per event stream instead of a hook at every emit site.
+    {
+        let _ = app.notification().request_permission();
+        let handle = app.handle().clone();
+        app.listen("loors://engine-event", move |event| {
+            show_notification(&handle, event.payload(), notifications::engine_toast);
+        });
+        let handle = app.handle().clone();
+        app.listen("loors://agent-chat-event", move |event| {
+            show_notification(&handle, event.payload(), notifications::agent_toast);
+        });
+    }
+    #[cfg(windows)]
+    {
+        // Retry only owned, demonstrably idle profiles. No registry
+        // enumeration or deletion of profiles in uncertain states.
+        tauri::async_runtime::spawn(async {
+            match tauri::async_runtime::spawn_blocking(
+                tools::commands::cleanup_abandoned_appcontainer_profiles,
+            )
+            .await
+            {
+                Ok(Ok(count)) if count > 0 => {
+                    let _ = record(
+                        "INFO",
+                        "appcontainer",
+                        &format!("Cleaned {count} idle AppContainer profile records"),
+                    );
+                }
+                Ok(Ok(_)) => (),
+                _ => {
+                    let _ = record(
+                        "WARN",
+                        "appcontainer",
+                        "Idle profile cleanup could not be completed",
+                    );
+                }
+            }
+        });
+        let recovery_handle = app.handle().clone();
+        tauri::async_runtime::spawn(async move {
+            let summary = get_appcontainer_recovery_inventory().await.unwrap_or_else(|_| {
+                    serde_json::json!({"valid":0,"unreadable":0,"unbound":0,"creation_without_identity":0,"stored_bytes":0,"capacity_reached":false,"incomplete":true})
+                });
+            let _ = recovery_handle.emit("loors://appcontainer-recovery-inventory", summary);
+        });
+    }
+    let handle = app.handle().clone();
+    let handle_cast = app.handle().clone();
+    let handle_load = app.handle().clone();
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.maximize();
+    }
+    tools::set_browser_frame_listener(move |ev| {
+        let _ = handle.emit("loors://browser-frame", ev);
+    });
+    tools::set_browser_screencast_listener(move |ev| {
+        let _ = handle_cast.emit("loors://browser-screencast", ev);
+    });
+    inference::llama_cpp::set_model_load_listener(move |ev| {
+        let level = match ev.stage.as_str() {
+            "error" | "crashed" => Some("ERROR"),
+            "cancelled" | "unloaded" | "ready" => Some("INFO"),
+            _ if crate::diagnostics::debug_enabled() => Some("DEBUG"),
+            _ => None,
+        };
+        if let Some(level) = level {
+            let _ = record(level, "inference", &format!("Model stage: {}", ev.stage));
+        }
+        let _ = handle_load.emit("loors://model-load-progress", ev);
+    });
+    Ok(())
+}
+
+fn handle_run_event(app_handle: &AppHandle, event: RunEvent) {
+    if let RunEvent::Exit = event {
+        if let Some(triggers) = app_handle.try_state::<TriggerManager>() {
+            triggers.stop_all();
+        }
+        if let Some(agent_state) = app_handle.try_state::<AgentChatState>() {
+            agent_state.stop_turn(None);
+        }
+        if let Some(architect_state) = app_handle.try_state::<ArchitectState>() {
+            architect_state.stop_turn();
+        }
+        if let Some(engine) = app_handle.try_state::<EngineManager>() {
+            let llama = engine.llama.clone();
+            tauri::async_runtime::block_on(async move {
+                llama.shutdown().await;
+                tools::shutdown_browser().await;
+            });
+        }
+    }
+}
+
+pub(crate) fn run() {
+    use crate::diagnostics::record;
+
+    let _ = record("INFO", "desktop", "Loors starting");
+    install_panic_hook();
     let app = tauri::Builder::default()
         .manage(EngineManager::default())
         .manage(AgentChatState::desktop())
@@ -698,70 +800,7 @@ pub(crate) fn run() {
         .manage(TriggerManager::default())
         .manage(ModelDownloadManager::default())
         .plugin(tauri_plugin_notification::init())
-        .setup(|app| {
-            // System notifications: one listener per event stream instead of a hook at every emit site.
-            {
-                let _ = app.notification().request_permission();
-                let handle = app.handle().clone();
-                app.listen("loors://engine-event", move |event| {
-                    show_notification(&handle, event.payload(), notifications::engine_toast);
-                });
-                let handle = app.handle().clone();
-                app.listen("loors://agent-chat-event", move |event| {
-                    show_notification(&handle, event.payload(), notifications::agent_toast);
-                });
-            }
-            #[cfg(windows)]
-            {
-                // Retry only owned, demonstrably idle profiles. No registry
-                // enumeration or deletion of profiles in uncertain states.
-                tauri::async_runtime::spawn(async {
-                    match tauri::async_runtime::spawn_blocking(
-                        tools::commands::cleanup_abandoned_appcontainer_profiles,
-                    )
-                    .await
-                    {
-                        Ok(Ok(count)) if count > 0 => {
-                            let _ = record("INFO", "appcontainer", &format!("Cleaned {count} idle AppContainer profile records"));
-                        }
-                        Ok(Ok(_)) => (),
-                        _ => { let _ = record("WARN", "appcontainer", "Idle profile cleanup could not be completed"); }
-                    }
-                });
-                let recovery_handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    let summary = get_appcontainer_recovery_inventory().await.unwrap_or_else(|_| {
-                        serde_json::json!({"valid":0,"unreadable":0,"unbound":0,"creation_without_identity":0,"stored_bytes":0,"capacity_reached":false,"incomplete":true})
-                    });
-                    let _ = recovery_handle.emit("loors://appcontainer-recovery-inventory", summary);
-                });
-            }
-            let handle = app.handle().clone();
-            let handle_cast = app.handle().clone();
-            let handle_load = app.handle().clone();
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.maximize();
-            }
-            tools::set_browser_frame_listener(move |ev| {
-                let _ = handle.emit("loors://browser-frame", ev);
-            });
-            tools::set_browser_screencast_listener(move |ev| {
-                let _ = handle_cast.emit("loors://browser-screencast", ev);
-            });
-            inference::llama_cpp::set_model_load_listener(move |ev| {
-                let level = match ev.stage.as_str() {
-                    "error" | "crashed" => Some("ERROR"),
-                    "cancelled" | "unloaded" | "ready" => Some("INFO"),
-                    _ if crate::diagnostics::debug_enabled() => Some("DEBUG"),
-                    _ => None,
-                };
-                if let Some(level) = level {
-                    let _ = record(level, "inference", &format!("Model stage: {}", ev.stage));
-                }
-                let _ = handle_load.emit("loors://model-load-progress", ev);
-            });
-            Ok(())
-        })
+        .setup(|app| setup_app(app))
         .invoke_handler(tauri::generate_handler![
             get_notification_prefs,
             set_notification_prefs,
@@ -880,24 +919,5 @@ pub(crate) fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Loors Tauri application");
 
-    app.run(|app_handle, event| {
-        if let RunEvent::Exit = event {
-            if let Some(triggers) = app_handle.try_state::<TriggerManager>() {
-                triggers.stop_all();
-            }
-            if let Some(agent_state) = app_handle.try_state::<AgentChatState>() {
-                agent_state.stop_turn(None);
-            }
-            if let Some(architect_state) = app_handle.try_state::<ArchitectState>() {
-                architect_state.stop_turn();
-            }
-            if let Some(engine) = app_handle.try_state::<EngineManager>() {
-                let llama = engine.llama.clone();
-                tauri::async_runtime::block_on(async move {
-                    llama.shutdown().await;
-                    tools::shutdown_browser().await;
-                });
-            }
-        }
-    });
+    app.run(handle_run_event);
 }
