@@ -1,0 +1,353 @@
+use super::*;
+
+#[derive(Clone)]
+pub struct EngineManager {
+    resume: Arc<Mutex<HashMap<String, ResumeEntry>>>,
+    runs: Arc<Mutex<HashMap<String, ActiveRun>>>,
+    pub llama: LlamaCppManager,
+}
+
+impl Default for EngineManager {
+    fn default() -> Self {
+        Self {
+            resume: Arc::new(Mutex::new(HashMap::new())),
+            runs: Arc::new(Mutex::new(HashMap::new())),
+            llama: LlamaCppManager::new(),
+        }
+    }
+}
+
+impl EngineManager {
+    pub fn is_running(&self) -> bool {
+        self.runs.lock().map(|m| !m.is_empty()).unwrap_or(false)
+    }
+
+    pub fn start_run<F>(
+        &self,
+        graph: WorkflowGraph,
+        backend: RuntimeBackendKind,
+        emit: F,
+    ) -> Result<String, String>
+    where
+        F: Fn(EngineEvent) + Send + Sync + 'static,
+    {
+        self.start_run_in_tab(None, graph, backend, None, emit)
+    }
+
+    pub fn start_run_from<F>(
+        &self,
+        graph: WorkflowGraph,
+        backend: RuntimeBackendKind,
+        start_node_id: Option<String>,
+        emit: F,
+    ) -> Result<String, String>
+    where
+        F: Fn(EngineEvent) + Send + Sync + 'static,
+    {
+        self.start_run_in_tab(None, graph, backend, start_node_id, emit)
+    }
+
+    pub fn start_run_in_tab<F>(
+        &self,
+        tab_id: Option<String>,
+        graph: WorkflowGraph,
+        backend: RuntimeBackendKind,
+        start_node_id: Option<String>,
+        emit: F,
+    ) -> Result<String, String>
+    where
+        F: Fn(EngineEvent) + Send + Sync + 'static,
+    {
+        self.start_run_inner(tab_id, graph, backend, start_node_id, None, emit)
+    }
+
+    /// Continues an interrupted run from its checkpoint in its own tab slot, keeping `run_id`.
+    /// The caller has already checked that repeating the checkpoint's next node is acceptable.
+    pub fn resume_run_in_tab<F>(
+        &self,
+        tab_id: Option<String>,
+        run_id: String,
+        graph: WorkflowGraph,
+        backend: RuntimeBackendKind,
+        checkpoint: RunCheckpoint,
+        emit: F,
+    ) -> Result<String, String>
+    where
+        F: Fn(EngineEvent) + Send + Sync + 'static,
+    {
+        self.start_run_inner(
+            tab_id,
+            graph,
+            backend,
+            None,
+            Some((run_id, checkpoint)),
+            emit,
+        )
+    }
+
+    pub(super) fn start_run_inner<F>(
+        &self,
+        tab_id: Option<String>,
+        graph: WorkflowGraph,
+        backend: RuntimeBackendKind,
+        start_node_id: Option<String>,
+        resume: Option<(String, RunCheckpoint)>,
+        emit: F,
+    ) -> Result<String, String>
+    where
+        F: Fn(EngineEvent) + Send + Sync + 'static,
+    {
+        let tab_key = tab_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "default".to_string());
+
+        let nodes: HashMap<String, &GraphNode> =
+            graph.nodes.iter().map(|n| (n.id.clone(), n)).collect();
+        validate_graph_connections(&graph, &nodes)?;
+        if start_node_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty() && !nodes.contains_key(id.trim()))
+        {
+            return Err("Requested start node does not exist".into());
+        }
+        let fingerprint = graph_fingerprint(&graph)?;
+        let resume_slot = Arc::new(Mutex::new(None));
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let gate_slot: GateSlot = Arc::new(Mutex::new(None));
+
+        {
+            let mut guard = self
+                .runs
+                .lock()
+                .map_err(|_| "Engine lock poisoned".to_string())?;
+            // Cancel only a previous run on this exact tab, leaving all other tabs running in parallel
+            let had_active_run = guard.contains_key(&tab_key);
+            if let Some(prev) = guard.remove(&tab_key) {
+                prev.cancel.store(true, Ordering::SeqCst);
+                if let Ok(mut g) = prev.pending_gate.lock() {
+                    g.take();
+                }
+            }
+            {
+                let mut cache = self.resume.lock().map_err(|_| "Resume cache poisoned")?;
+                cache.retain(|_, entry| entry.created.elapsed().as_secs() < 1800);
+                if start_node_id.is_some() && !had_active_run {
+                    if let Some(entry) = cache
+                        .get(&tab_key)
+                        .filter(|entry| entry.fingerprint == fingerprint)
+                    {
+                        if let Ok(mut old) = entry.slot.lock() {
+                            if let Ok(mut new) = resume_slot.lock() {
+                                *new = old.take();
+                            }
+                        }
+                    }
+                }
+                if cache.len() >= 16 && !cache.contains_key(&tab_key) {
+                    if let Some(key) = cache
+                        .iter()
+                        .min_by_key(|(_, e)| e.created)
+                        .map(|(k, _)| k.clone())
+                    {
+                        cache.remove(&key);
+                    }
+                }
+                cache.insert(
+                    tab_key.clone(),
+                    ResumeEntry {
+                        fingerprint,
+                        created: std::time::Instant::now(),
+                        slot: resume_slot.clone(),
+                    },
+                );
+            }
+            guard.insert(
+                tab_key.clone(),
+                ActiveRun {
+                    cancel: cancel_flag.clone(),
+                    pending_gate: gate_slot.clone(),
+                },
+            );
+        }
+
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let (run_id, checkpoint) = match resume {
+            Some((run_id, checkpoint)) => (run_id, Some(checkpoint)),
+            None => (
+                format!("run-{now_ms}-{}", crate::headless::generate_random_token()),
+                None,
+            ),
+        };
+        let run_id_clone = run_id.clone();
+        let llama = self.llama.clone();
+        let runs_map = self.runs.clone();
+        let cancel_for_cleanup = cancel_flag.clone();
+
+        // Prepare live log file in %LOCALAPPDATA%/loors/logs/latest.log
+        let log_file = open_run_log_file(&run_id, checkpoint.is_some());
+
+        let task = async move {
+            struct CleanupRun {
+                runs: Arc<Mutex<HashMap<String, ActiveRun>>>,
+                tab_key: String,
+                cancel: Arc<AtomicBool>,
+            }
+            impl Drop for CleanupRun {
+                fn drop(&mut self) {
+                    if let Ok(mut m) = self.runs.lock() {
+                        let is_same = m
+                            .get(&self.tab_key)
+                            .map(|r| Arc::ptr_eq(&r.cancel, &self.cancel))
+                            .unwrap_or(false);
+                        if is_same {
+                            m.remove(&self.tab_key);
+                        }
+                    }
+                }
+            }
+            let _guard = CleanupRun {
+                runs: runs_map,
+                tab_key,
+                cancel: cancel_for_cleanup,
+            };
+            let log_file_arc = Arc::new(Mutex::new(log_file));
+            let emitter: EventEmitter = Arc::new(move |ev| {
+                write_event_to_log(&log_file_arc, &ev);
+                crate::runstore::record_event(&ev);
+                emit(ev);
+            });
+            execute_graph_inner(
+                run_id_clone,
+                graph,
+                backend,
+                llama,
+                gate_slot,
+                cancel_flag,
+                emitter,
+                0,
+                start_node_id,
+                Some(resume_slot),
+                checkpoint,
+            )
+            .await;
+        };
+        // Work spawned by a test keeps using the run history that test installed.
+        #[cfg(test)]
+        let task = {
+            let store = crate::runstore::current_override();
+            async move {
+                match store {
+                    Some(store) => crate::runstore::with_store(store, task).await,
+                    None => task.await,
+                }
+            }
+        };
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(task);
+        } else {
+            #[cfg(feature = "desktop")]
+            {
+                tauri::async_runtime::spawn(task);
+            }
+            #[cfg(not(feature = "desktop"))]
+            {
+                std::thread::spawn(move || {
+                    if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        rt.block_on(task);
+                    }
+                });
+            }
+        }
+
+        Ok(run_id)
+    }
+
+    pub fn stop_run(&self) -> Result<(), String> {
+        self.stop_run_for(None)
+    }
+
+    pub fn stop_run_for(&self, tab_id: Option<&str>) -> Result<(), String> {
+        let mut guard = self
+            .runs
+            .lock()
+            .map_err(|_| "Engine lock poisoned".to_string())?;
+        if let Some(tid) = tab_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(run) = guard.remove(tid) {
+                run.cancel.store(true, Ordering::SeqCst);
+                if let Ok(mut gate) = run.pending_gate.lock() {
+                    gate.take();
+                }
+            }
+        } else {
+            for (_, run) in guard.drain() {
+                run.cancel.store(true, Ordering::SeqCst);
+                if let Ok(mut gate) = run.pending_gate.lock() {
+                    gate.take();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn resolve_human_gate(&self, decision: HumanDecision) -> Result<(), String> {
+        self.resolve_human_gate_for(None, decision)
+    }
+
+    pub fn resolve_human_gate_for(
+        &self,
+        tab_id: Option<&str>,
+        mut decision: HumanDecision,
+    ) -> Result<(), String> {
+        if !decision.approved {
+            decision.data = None;
+        }
+        super::super::gate_form::authorize_decision(&decision)?;
+        let guard = self
+            .runs
+            .lock()
+            .map_err(|_| "Engine lock poisoned".to_string())?;
+        if let Some(tid) = tab_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let Some(run) = guard.get(tid) else {
+                return Err("No Human Gate is waiting for a response in this tab.".to_string());
+            };
+            let mut gate = run
+                .pending_gate
+                .lock()
+                .map_err(|_| "Gate lock poisoned".to_string())?;
+            if gate.as_ref().map(|(id, _)| id.as_str()) != Some(decision.request_id.as_str()) {
+                return Err("Human Gate request mismatch".into());
+            }
+            let Some((_, tx)) = gate.take() else {
+                return Err("No Human Gate is waiting for a response.".to_string());
+            };
+            return tx
+                .send(decision)
+                .map_err(|_| "El Human Gate ya no estaba activo.".to_string());
+        }
+        if guard.len() != 1 {
+            return Err(
+                "Human Gate requires an explicit tab when multiple workflows are active".into(),
+            );
+        }
+        for run in guard.values() {
+            if let Ok(mut gate) = run.pending_gate.lock() {
+                if gate.as_ref().map(|(id, _)| id.as_str()) != Some(decision.request_id.as_str()) {
+                    continue;
+                }
+                if let Some((_, tx)) = gate.take() {
+                    return tx
+                        .send(decision)
+                        .map_err(|_| "Human Gate is no longer active".into());
+                }
+            }
+        }
+        Err("No Human Gate is waiting for a response.".to_string())
+    }
+}
