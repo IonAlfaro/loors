@@ -5,6 +5,7 @@ pub(super) use source::{
     apply_grouped_lifecycle, apply_pinned_replacement, read_lifecycle_root, read_verified_root,
 };
 use std::collections::HashMap;
+#[cfg_attr(not(windows), allow(unused_imports))]
 use std::io::{self, Write};
 use std::path::Path;
 
