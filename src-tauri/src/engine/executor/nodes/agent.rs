@@ -1,5 +1,13 @@
 use super::*;
 
+mod synthesis;
+mod token_sink;
+mod toolbox;
+
+use self::synthesis::final_synthesis;
+use self::token_sink::TokenSink;
+use self::toolbox::AgentToolbox;
+
 #[allow(clippy::too_many_arguments)]
 pub(in crate::engine::executor) async fn run_agent_node(
     run_id: &str,
@@ -87,203 +95,18 @@ pub(in crate::engine::executor) async fn run_agent_node(
                 enabled_tools.retain(|tool| isolated_agent_tool_allowed(tool));
             }
 
-            // 1. Load connected Skill nodes (inject vs on_demand)
-            let skill_nodes = if isolated_mode {
-                Vec::new()
-            } else {
-                find_connected_nodes_by_handle(graph, node_map, &node.id, "skill_ref")
-            };
-            let mut on_demand_skills: HashMap<String, LoadedSkill> = HashMap::new();
-            for sn in skill_nodes {
-                let mode = config_str(sn, "mode", "inject");
-                let skill_path = config_str(sn, "skillPath", "");
-                let inline_body = config_str(sn, "inlineInstructions", "");
-                let loaded = if !skill_path.trim().is_empty() && Path::new(&skill_path).exists() {
-                    load_skill_file(Path::new(&skill_path)).ok()
-                } else if !inline_body.trim().is_empty() {
-                    Some(LoadedSkill {
-                        name: sn.data.title.clone(),
-                        description: config_str(sn, "description", "Skill inline"),
-                        body: inline_body,
-                        path: "inline".to_string(),
-                    })
-                } else {
-                    None
-                };
-
-                if let Some(sk) = loaded {
-                    if mode == "on_demand" {
-                        log(
-                            iter,
-                            LogStreamKind::System,
-                            format!("Skill '{}' registered (on_demand).", sk.name),
-                        );
-                        system_prompt.push_str(&format!(
-                                    "\n\n[Skill available on demand: '{}' — {} (use load_skill to read it)]",
-                                    sk.name, sk.description
-                                ));
-                        on_demand_skills.insert(sk.name.clone(), sk);
-                    } else {
-                        log(
-                            iter,
-                            LogStreamKind::System,
-                            format!("Skill '{}' injected into the system prompt.", sk.name),
-                        );
-                        system_prompt
-                            .push_str(&format!("\n\n### Skill: {}\n{}\n", sk.name, sk.body));
-                    }
-                }
-            }
-
-            // 2. Connect plugged MCP Server nodes (stdio JSON-RPC 2.0)
-            let mcp_nodes = if isolated_mode {
-                Vec::new()
-            } else {
-                find_connected_nodes_by_handle(graph, node_map, &node.id, "mcp_ref")
-            };
-            let mut mcp_sessions: Vec<McpSession> = Vec::new();
-            let mut mcp_routes: HashMap<String, (usize, String)> = HashMap::new();
-            let mut tool_defs = tool_definitions(&enabled_tools);
-
-            if !on_demand_skills.is_empty() {
-                tool_defs.push(serde_json::json!({
-                            "type": "function",
-                            "function": {
-                                "name": "load_skill",
-                                "description": "Loads the full instructions of an available skill on demand.",
-                                "parameters": {
-                                    "type": "object",
-                                    "properties": {
-                                        "name": { "type": "string", "description": "Nombre exacto de la skill" }
-                                    },
-                                    "required": ["name"]
-                                }
-                            }
-                        }));
-            }
-
-            // Connected Knowledge / RAG nodes (via knowledge_ref handle)
-            let knowledge_nodes = if isolated_mode {
-                Vec::new()
-            } else {
-                find_connected_nodes_by_handle(graph, node_map, &node.id, "knowledge_ref")
-            };
-            let mut knowledge_index: Option<KnowledgeIndex> = None;
-            let mut knowledge_max_chars: usize = 6000;
-            let mut knowledge_top_k: usize = 5;
-            let mut knowledge_ws = String::new();
-            let mut knowledge_embedding_model = String::new();
-            if let Some(kn) = knowledge_nodes.first() {
-                let k_ws = effective_workspace(graph, node_map, kn, ctx);
-                let k_sub = config_str(kn, "subpath", "");
-                knowledge_top_k = config_u64(kn, "topK", 5) as usize;
-                knowledge_max_chars = config_u64(kn, "maxChars", 6000) as usize;
-                knowledge_ws = k_ws.clone();
-                knowledge_embedding_model = config_str(kn, "embeddingModel", "");
-                match build_or_update_index(&k_ws, &k_sub) {
-                    Ok((idx, stats)) => {
-                        log(
-                                    iter,
-                                    LogStreamKind::System,
-                                    format!(
-                                        "Knowledge / RAG connected ({} files, {} chunks, {} reindexed) -> search_knowledge and knowledge_tree tools active.",
-                                        stats.total_files, stats.total_chunks, stats.reindexed_files
-                                    ),
-                                );
-                        knowledge_index = Some(idx);
-                        system_prompt.push_str(
-                                    "\n\n[RAG knowledge base / tree connected]\nYou have `search_knowledge(query, top_k)` to find relevant fragments by BM25 and `knowledge_tree(path)` to see the compact map of files and symbols. Use them first to save context.",
-                                );
-                        tool_defs.push(serde_json::json!({
-                                    "type": "function",
-                                    "function": {
-                                        "name": "search_knowledge",
-                                        "description": "Finds relevant code or documentation fragments in the local RAG index (BM25).",
-                                        "parameters": {
-                                            "type": "object",
-                                            "properties": {
-                                                "query": { "type": "string", "description": "Technical query, symbol or concept to look for" },
-                                                "top_k": { "type": "integer", "description": "Maximum number of fragments (default 5)" }
-                                            },
-                                            "required": ["query"]
-                                        }
-                                    }
-                                }));
-                        tool_defs.push(serde_json::json!({
-                                    "type": "function",
-                                    "function": {
-                                        "name": "knowledge_tree",
-                                        "description": "Returns the compact knowledge tree (main files and symbols) of the repository or a subfolder.",
-                                        "parameters": {
-                                            "type": "object",
-                                            "properties": {
-                                                "path": { "type": "string", "description": "Optional subfolder to filter the tree" }
-                                            }
-                                        }
-                                    }
-                                }));
-                    }
-                    Err(err) => {
-                        log(
-                            iter,
-                            LogStreamKind::Stderr,
-                            format!("Could not initialise Knowledge / RAG: {err}"),
-                        );
-                    }
-                }
-            }
-
-            for mn in mcp_nodes {
-                let mcp_cfg = mcp_config_from_node(mn);
-                log(
-                    iter,
-                    LogStreamKind::System,
-                    format!("Conectando servidor MCP '{}'...", mcp_cfg.name),
-                );
-                match McpSession::connect(&mcp_cfg, &node_ws).await {
-                    Ok(mut session) => match session.list_tools(&mcp_cfg.allowed_tools).await {
-                        Ok(tools) => {
-                            let session_idx = mcp_sessions.len();
-                            let count = tools.len();
-                            for t in tools {
-                                let prefixed =
-                                    mcp_prefixed_tool_name(&session.server_name, &t.name);
-                                if mcp_routes.contains_key(&prefixed)
-                                    || tool_defs.iter().any(|d| {
-                                        d["function"]["name"].as_str() == Some(prefixed.as_str())
-                                    })
-                                {
-                                    continue;
-                                }
-                                tool_defs.push(serde_json::json!({
-                                                "type": "function",
-                                                "function": {
-                                                    "name": prefixed,
-                                                    "description": format!("[MCP:{}] {}", session.server_name, t.description),
-                                                    "parameters": t.input_schema
-                                                }
-                                            }));
-                                mcp_routes.insert(prefixed, (session_idx, t.name));
-                            }
-                            log(
-                                iter,
-                                LogStreamKind::System,
-                                format!(
-                                    "MCP '{}' conectado ({count} tools disponibles).",
-                                    session.server_name
-                                ),
-                            );
-                            mcp_sessions.push(session);
-                        }
-                        Err(err) => {
-                            log(iter, LogStreamKind::Stderr, err);
-                        }
-                    },
-                    Err(err) => {
-                        log(iter, LogStreamKind::Stderr, err);
-                    }
-                }
-            }
+            let mut toolbox = AgentToolbox::connect(
+                node,
+                graph,
+                node_map,
+                ctx,
+                &node_ws,
+                &enabled_tools,
+                isolated_mode,
+                &mut system_prompt,
+                log,
+            )
+            .await;
 
             let model_short = if is_cloud {
                 crate::inference::cloud::parse_cloud_model(&model_path)
@@ -401,7 +224,7 @@ pub(in crate::engine::executor) async fn run_agent_node(
             } else {
                 compaction_threshold(context_size, model_profile.compact_at_tokens)
             };
-            let tool_bytes = chat_tool_bytes(&tool_defs);
+            let tool_bytes = chat_tool_bytes(&toolbox.tool_defs);
 
             for step in 1..=max_steps {
                 if cancel.load(Ordering::SeqCst) {
@@ -458,10 +281,7 @@ pub(in crate::engine::executor) async fn run_agent_node(
                     );
                 }
 
-                let mut token_line = String::new();
-                let mut thinking_line = String::new();
-                let mut notified_thinking = false;
-                let mut notified_writing = false;
+                let mut sink = TokenSink::new(run_id, &node.id, iter, &step_tag, emit, log);
 
                 emit(EngineEvent::NodeStatus {
                     run_id: run_id.to_string(),
@@ -477,7 +297,7 @@ pub(in crate::engine::executor) async fn run_agent_node(
 
                 let agent_req = ChatRequest {
                     messages: req_messages,
-                    tools: tool_defs.clone(),
+                    tools: toolbox.tool_defs.clone(),
                     temperature,
                     top_p,
                     max_tokens,
@@ -486,65 +306,7 @@ pub(in crate::engine::executor) async fn run_agent_node(
                     seed,
                     reasoning_effort: opt_config_str(node, "reasoningEffort"),
                 };
-                let mut handle_tok = |is_thinking: bool, tok: &str| {
-                    if is_thinking {
-                        if !notified_thinking {
-                            notified_thinking = true;
-                            emit(EngineEvent::NodeStatus {
-                                run_id: run_id.to_string(),
-                                node_id: node.id.clone(),
-                                status: NodeStatusKind::Running,
-                                iteration: iter,
-                                message: Some(format!("{step_tag}: razonando...")),
-                            });
-                        }
-                        thinking_line.push_str(tok);
-                        while let Some(nl) = thinking_line.find('\n') {
-                            let line = thinking_line[..nl].trim_end().to_string();
-                            thinking_line.drain(..=nl);
-                            if !line.trim().is_empty() {
-                                log(iter, LogStreamKind::Thinking, line);
-                            }
-                        }
-                        if thinking_line.len() >= 140 {
-                            if let Some(sp) = thinking_line.rfind(' ') {
-                                let chunk = thinking_line[..sp].to_string();
-                                thinking_line.drain(..=sp);
-                                if !chunk.trim().is_empty() {
-                                    log(iter, LogStreamKind::Thinking, chunk);
-                                }
-                            }
-                        }
-                    } else {
-                        if !notified_writing {
-                            notified_writing = true;
-                            emit(EngineEvent::NodeStatus {
-                                run_id: run_id.to_string(),
-                                node_id: node.id.clone(),
-                                status: NodeStatusKind::Running,
-                                iteration: iter,
-                                message: Some(format!("{step_tag}: escribiendo...")),
-                            });
-                        }
-                        token_line.push_str(tok);
-                        while let Some(nl) = token_line.find('\n') {
-                            let line = token_line[..nl].trim_end().to_string();
-                            token_line.drain(..=nl);
-                            if !line.trim().is_empty() {
-                                log(iter, LogStreamKind::Agent, line);
-                            }
-                        }
-                        if token_line.len() >= 140 {
-                            if let Some(sp) = token_line.rfind(' ') {
-                                let chunk = token_line[..sp].to_string();
-                                token_line.drain(..=sp);
-                                if !chunk.trim().is_empty() {
-                                    log(iter, LogStreamKind::Agent, chunk);
-                                }
-                            }
-                        }
-                    }
-                };
+                let mut handle_tok = |is_thinking: bool, tok: &str| sink.push(is_thinking, tok);
                 let chat_res = if let Some(p) = port {
                     let retry_req = agent_req.clone();
                     let first = llama
@@ -599,16 +361,7 @@ pub(in crate::engine::executor) async fn run_agent_node(
                     }
                 };
 
-                if !thinking_line.trim().is_empty() {
-                    log(
-                        iter,
-                        LogStreamKind::Thinking,
-                        thinking_line.trim().to_string(),
-                    );
-                }
-                if !token_line.trim().is_empty() {
-                    log(iter, LogStreamKind::Agent, token_line.trim().to_string());
-                }
+                sink.finish();
 
                 let truncated = resp.finish_reason.as_deref() == Some("length");
                 let mut effective_tool_calls = if truncated {
@@ -700,7 +453,7 @@ pub(in crate::engine::executor) async fn run_agent_node(
                 let mut screenshot_to_attach: Option<String> = None;
 
                 for tc in effective_tool_calls {
-                    if !tool_defs.iter().any(|tool| {
+                    if !toolbox.tool_defs.iter().any(|tool| {
                         tool["function"]["name"].as_str() == Some(tc.function.name.as_str())
                     }) {
                         log(
@@ -751,63 +504,17 @@ pub(in crate::engine::executor) async fn run_agent_node(
                                 )),
                                 Ok(parsed_args) if !parsed_args.is_object() => ToolResult::failed("Tool arguments must be a JSON object"),
                                 Ok(parsed_args) => {
-                                    if tc.function.name == "load_skill" {
-                                        let name = parsed_args
-                                            .get("name")
-                                            .and_then(|v| v.as_str())
-                                            .unwrap_or("");
-                                        on_demand_skills
-                                            .get(name)
-                                            .map(|s| ToolResult::success(format!("# Skill: {}\n{}", s.name, s.body)))
-                                            .unwrap_or_else(|| ToolResult::failed(format!("Skill '{name}' not found.")))
-                                    } else if tc.function.name == "search_knowledge" {
-                                        if let Some(idx) = &knowledge_index {
-                                            let q = parsed_args
-                                                .get("query")
-                                                .and_then(|v| v.as_str())
-                                                .unwrap_or("");
-                                            let k = parsed_args
-                                                .get("top_k")
-                                                .and_then(|v| v.as_u64())
-                                                .map(|v| v as usize)
-                                                .unwrap_or(knowledge_top_k);
-                                            let llama_bin = find_installed_binary(backend.clone()).map(|r| PathBuf::from(r.binary_path));
-                                            let (query_vec, vectors) = crate::knowledge::knowledge_vectors(
-                                                idx, &knowledge_ws, q, &knowledge_embedding_model, llama_bin.as_deref(),
-                                            ).await;
-                                            let out_text = crate::knowledge::search_hybrid_with_vectors(
-                                                idx, q, k, knowledge_max_chars, query_vec.as_deref(), vectors.as_ref(),
-                                            );
-                                            ToolResult::success(out_text)
-                                        } else {
-                                            ToolResult::failed("No Knowledge / RAG index is connected.")
-                                        }
-                                    } else if tc.function.name == "knowledge_tree" {
-                                        if let Some(idx) = &knowledge_index {
-                                            let sub = parsed_args.get("path").and_then(|v| v.as_str());
-                                            ToolResult::success(build_knowledge_tree(idx, sub, knowledge_max_chars))
-                                        } else {
-                                            ToolResult::failed("No Knowledge / RAG index is connected.")
-                                        }
-                                    } else if let Some((idx, orig_name)) = mcp_routes.get(&tc.function.name)
-                                    {
-                                        match mcp_sessions[*idx].call_tool(orig_name, parsed_args).await {
-                                            Ok(out) => ToolResult::success(out),
-                                            Err(err) => ToolResult::failed(format!("Error MCP: {err}")),
-                                        }
-                                    } else {
-                                        let out = execute_tool_result_cancellable(&node_ws, &tc.function.name, &parsed_args, Some(cancel)).await;
-                                        if tc.function.name == "browser_action" && has_mmproj && out.status == ToolStatus::Success {
-                                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&out.output) {
-                                                if let Some(shot) = v.get("screenshot").and_then(|s| s.as_str()) {
-                                                    if Path::new(shot).exists() {
-                                                        screenshot_to_attach = Some(shot.to_string());
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        out
-                                    }
+                                    toolbox
+                                        .call(
+                                            &tc.function.name,
+                                            parsed_args,
+                                            &node_ws,
+                                            backend,
+                                            has_mmproj,
+                                            cancel,
+                                            &mut screenshot_to_attach,
+                                        )
+                                        .await
                                 }
                             };
                     log(
@@ -879,12 +586,12 @@ pub(in crate::engine::executor) async fn run_agent_node(
                     "Tool step limit reached — generating final synthesis...".to_string(),
                 );
                 messages.push(ChatMessage {
-                            role: "user".into(),
-                            content: Some("You have reached the tool-step limit. Do NOT emit <tool_call> tags or try to call functions; answer directly in clean Markdown summarising your concrete findings.".into()),
-                            tool_calls: None,
-                            tool_call_id: None,
-                            image_paths: Vec::new(),
-                        });
+                    role: "user".into(),
+                    content: Some("You have reached the tool-step limit. Do NOT emit <tool_call> tags or try to call functions; answer directly in clean Markdown summarising your concrete findings.".into()),
+                    tool_calls: None,
+                    tool_call_id: None,
+                    image_paths: Vec::new(),
+                });
                 let synth_req = ChatRequest {
                     messages,
                     tools: Vec::new(),
@@ -896,53 +603,9 @@ pub(in crate::engine::executor) async fn run_agent_node(
                     seed,
                     reasoning_effort: opt_config_str(node, "reasoningEffort"),
                 };
-                if let Err(outcome) = reserve_llm_call(ctx) {
-                    return outcome;
-                }
-                let synth_res = if let Some(p) = port {
-                    llama
-                        .chat_stream(p, synth_req, Some(cancel), |_, _| {})
-                        .await
-                } else {
-                    crate::inference::cloud::chat_stream_cloud(
-                        &model_path,
-                        synth_req,
-                        Some(cancel),
-                        |_, _| {},
-                    )
-                    .await
-                };
-                match synth_res {
-                    Ok(resp) if resp.finish_reason.as_deref() == Some("length") => {
-                        return NodeStepOutcome::Finish(
-                            RunOutcomeKind::Exhausted,
-                            AGENT_SYNTHESIS_TRUNCATED.into(),
-                        );
-                    }
-                    Ok(resp)
-                        if !resp.content.trim().is_empty()
-                            && resp.tool_calls.is_empty()
-                            && !matches!(
-                                resp.finish_reason.as_deref(),
-                                Some("tool_calls" | "function_call")
-                            ) =>
-                    {
-                        final_output = resp.content;
-                        log(iter, LogStreamKind::Agent, truncate(&final_output, 800));
-                    }
-                    Ok(_) => {
-                        return NodeStepOutcome::Finish(
-                            RunOutcomeKind::Failed,
-                            "Final synthesis is invalid or empty.".into(),
-                        )
-                    }
-                    Err(err) if err == "__CANCELLED__" => {
-                        return NodeStepOutcome::Finish(
-                            RunOutcomeKind::Cancelled,
-                            "Final synthesis cancelled.".into(),
-                        )
-                    }
-                    Err(err) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, err),
+                match final_synthesis(synth_req, port, &model_path, llama, cancel, ctx, log).await {
+                    Ok(text) => final_output = text,
+                    Err(outcome) => return outcome,
                 }
             }
 
