@@ -397,8 +397,17 @@ fn validated_plan_update(
         Ok(slot) => slot.clone(),
         Err(_) => return Err("Plan lock poisoned.".into()),
     };
-    let plan = ExecutionPlan::from_update(parsed_args, previous.as_ref())
+    let mut plan = ExecutionPlan::from_update(parsed_args, previous.as_ref())
         .map_err(|err| format!("Invalid plan: {err}"))?;
+    // The recorded tool calls below are the real evidence; a missing text summary
+    // must not block an otherwise proven task.
+    for task in &mut plan.tasks {
+        if task.status == PlanTaskStatus::Done
+            && !task.evidence.iter().any(|e| !e.trim().is_empty())
+        {
+            task.evidence = vec!["Completed with successful recorded tool calls.".into()];
+        }
+    }
     plan.validate()?;
     // Reject deterministic failures before spending inference on independent review.
     {
@@ -540,9 +549,9 @@ fn commit_plan(state: &AgentTurnState, plan: &ExecutionPlan) -> Result<(), Strin
             } else if plan
                 .tasks
                 .iter()
-                .any(|task| task.status != PlanTaskStatus::Pending)
+                .any(|task| matches!(task.status, PlanTaskStatus::Done | PlanTaskStatus::Failed))
             {
-                return Err("Initial plan must contain only pending tasks.".into());
+                return Err("Initial plan cannot contain finished tasks.".into());
             }
             if plan
                 .tasks

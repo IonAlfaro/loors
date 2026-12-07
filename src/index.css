@@ -10876,9 +10876,10 @@ button.log-node-link {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  margin: 0 auto 10px;
-  max-width: 760px;
-  padding: 0 4px;
+  margin: 0 0 10px;
+  width: 100%;
+  align-self: stretch;
+  padding: 0;
   color: var(--text-muted);
   font-size: var(--fs-sm);
   line-height: 1.45;
