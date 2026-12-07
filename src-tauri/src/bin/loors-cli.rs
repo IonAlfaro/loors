@@ -73,6 +73,10 @@ COMMANDS:
   workflows [--json]               List saved harnesses in library
   models [--json]                  List local GGUF models and cloud providers
   status [--json]                  Show detected hardware and llama.cpp status
+  update [--check] [--json]        Check for a newer release; without --check, download it,
+                                   verify its signature and hash, and install it (Windows:
+                                   silent install; macOS/Linux: the verified file is saved
+                                   and its path printed)
   help                             Show this help message
 "#,
         env!("CARGO_PKG_VERSION")
@@ -400,6 +404,7 @@ async fn async_main(args: Vec<String>) -> i32 {
         "workflows" => cmd_workflows(&args).await,
         "models" => cmd_models(&args).await,
         "status" => cmd_status(&args).await,
+        "update" => cmd_update(&args).await,
         other => {
             eprintln!("error: unknown command '{other}'\n");
             print_help();
@@ -983,6 +988,90 @@ async fn cmd_models(args: &[String]) -> i32 {
         }
     }
     0
+}
+
+async fn cmd_update(args: &[String]) -> i32 {
+    let mut check_only = false;
+    let mut json_mode = false;
+    for arg in &args[1..] {
+        match arg.as_str() {
+            "--check" => check_only = true,
+            "--json" => json_mode = true,
+            other => {
+                eprintln!("error: unknown option '{other}' for 'update' (use --check, --json)");
+                return 1;
+            }
+        }
+    }
+    if json_mode && !check_only {
+        eprintln!("error: --json is only available together with --check");
+        return 1;
+    }
+    let release = match loors_lib::updater::check_for_updates(None).await {
+        Ok(release) => release,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return 1;
+        }
+    };
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&release).unwrap());
+        return 0;
+    }
+    if !release.update_available {
+        println!("Loors v{} is up to date.", release.current_version);
+        return 0;
+    }
+    println!(
+        "Update available: v{} -> v{} ({})",
+        release.current_version, release.latest_version, release.release_url
+    );
+    if check_only {
+        println!("Run 'loors-cli update' to install it.");
+        return 0;
+    }
+    let mut last_stage = String::new();
+    let installer = match loors_lib::updater::download_update_installer(&release, |event| {
+        if event.stage != last_stage {
+            eprintln!("  {}", event.message);
+            last_stage = event.stage;
+        }
+    })
+    .await
+    {
+        Ok(installer) => installer,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return 1;
+        }
+    };
+    match loors_lib::updater::launch_installer(&installer.path) {
+        Ok(true) => {
+            // Windows: a detached script waits for this process to exit, installs silently and
+            // removes the installer, so the downloaded folder must outlive us.
+            let _ = installer.directory.keep();
+            println!(
+                "Installing v{}; this finishes after loors-cli exits.",
+                release.latest_version
+            );
+            0
+        }
+        Ok(false) => {
+            let path = installer.path.clone();
+            let _ = installer.directory.keep();
+            println!("Verified installer saved to {}", path.display());
+            0
+        }
+        Err(err) => {
+            let path = installer.path.clone();
+            let _ = installer.directory.keep();
+            eprintln!(
+                "error: {err} (the verified installer is at {})",
+                path.display()
+            );
+            1
+        }
+    }
 }
 
 async fn cmd_status(args: &[String]) -> i32 {

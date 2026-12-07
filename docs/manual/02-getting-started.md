@@ -38,6 +38,7 @@ Everyday commands:
 | `loors-cli serve` | Web panel, API, events, metrics |
 | `loors-cli test <suite>` / `dry-run <file>` | Test without real effects ([chapter 11](11-testing-and-operations.md)) |
 | `loors-cli status` / `workflows` / `models` | Inspect the installation |
+| `loors-cli update [--check]` | Check for a newer release; without `--check`, download, verify (signature and SHA-256) and install it |
 
 Exit codes: `0` completed, `1` failed or invalid or blocked by a gate policy, `2` a budget or Loop Guard was exhausted, `130` interrupted. `--data-dir <dir>` isolates all state. Full detail: [Headless guide, Commands](16-headless-deployment.md#commands).
 

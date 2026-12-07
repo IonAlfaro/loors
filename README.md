@@ -217,6 +217,10 @@ loors-cli serve --host 127.0.0.1 --port 7700 --tokens-file ./tokens.json --dist 
 loors-cli status
 loors-cli workflows
 loors-cli models
+
+# Check for a newer release, or download, verify and install it
+loors-cli update --check
+loors-cli update
 ```
 
 - `agent` supports `--permission-mode <read_only|ask|auto_review|full_auto>`, `--session <id>` resume, `--reasoning`, `--max-iterations`, `--max-inferences`, `--timeout`, `--jsonl`, and `--worktree`.

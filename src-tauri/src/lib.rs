@@ -34,7 +34,7 @@ mod schema_check;
 mod skills;
 mod tools;
 mod triggers;
-mod updater;
+pub mod updater;
 mod work_calendar;
 
 // One-shot native broker protocol. The request is a single bounded argument,
