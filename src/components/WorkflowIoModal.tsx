@@ -106,7 +106,13 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
       const raw = await invoke<string>("load_workflow_from_library", {
         path: entry.path,
       });
-      const wf = parseWorkflowJson(raw);
+      let wf: ReturnType<typeof parseWorkflowJson>;
+      try {
+        wf = parseWorkflowJson(raw);
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        throw new Error(L(`The harness "${entry.name}" is malformed and was not loaded: ${reason}`, `El arnés «${entry.name}» está mal formado y no se ha cargado: ${reason}`));
+      }
       importWorkflow(wf, entry.name);
       onNotice(L(`Loaded harness: ${wf.name}`, `Arnés cargado: ${wf.name}`));
       onClose();

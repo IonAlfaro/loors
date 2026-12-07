@@ -34,8 +34,8 @@ test("tab hydration restores documents but discards transient run and selection 
       workflowName: "saved",
       savedLibraryName: "library",
       dirty: true,
-      nodes: [{ id: "n1", data: { kind: "agent", status: "running", statusMessage: "old" } }],
-      edges: [{ id: "e1" }],
+      nodes: [{ id: "n1", position: { x: 0, y: 0 }, data: { kind: "agent", title: "Agent", status: "running", statusMessage: "old" } }],
+      edges: [],
     }],
   })]]));
   const loaded = loadInitialTabsState(fallback, () => storage);
@@ -51,8 +51,24 @@ test("tab hydration restores documents but discards transient run and selection 
 
 test("invalid storage falls back to the starter tab without throwing", () => {
   const storage = storageWith(new Map([[TABS_STORAGE_KEY, "{" ]]));
-  assert.deepEqual(loadInitialTabsState(fallback, () => storage), { tabs: [fallback], activeId: fallback.id });
-  assert.deepEqual(loadInitialTabsState(fallback, () => { throw new Error("storage unavailable"); }), { tabs: [fallback], activeId: fallback.id });
+  assert.deepEqual(loadInitialTabsState(fallback, () => storage), { tabs: [fallback], activeId: fallback.id, rejected: [] });
+  assert.deepEqual(loadInitialTabsState(fallback, () => { throw new Error("storage unavailable"); }), { tabs: [fallback], activeId: fallback.id, rejected: [] });
+});
+
+test("a draft using an unknown node kind is dropped with a reason instead of being restored", () => {
+  const storage = storageWith(new Map([[TABS_STORAGE_KEY, JSON.stringify({
+    activeId: "tab-bad",
+    tabs: [
+      { id: "tab-bad", workflowName: "from-a-newer-version", savedLibraryName: null, nodes: [{ id: "n1", position: { x: 0, y: 0 }, data: { kind: "node_from_the_future", title: "X" } }], edges: [] },
+      { id: "tab-ok", workflowName: "fine", savedLibraryName: null, nodes: [{ id: "n1", position: { x: 0, y: 0 }, data: { kind: "agent", title: "Agent" } }], edges: [] },
+    ],
+  })]]));
+  const loaded = loadInitialTabsState(fallback, () => storage);
+  assert.deepEqual(loaded.tabs.map((tab) => tab.id), ["tab-ok"]);
+  assert.equal(loaded.activeId, "tab-ok");
+  assert.equal(loaded.rejected.length, 1);
+  assert.equal(loaded.rejected[0].name, "from-a-newer-version");
+  assert.match(loaded.rejected[0].reason, /node_from_the_future/);
 });
 
 test("cloud review hydration keeps only known tabs and string model paths", () => {

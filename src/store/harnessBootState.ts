@@ -1,4 +1,4 @@
-import type { LoorsFlowEdge, LoorsFlowNode } from "../types/graph.ts";
+import { parseWorkflowJson, type LoorsFlowEdge, type LoorsFlowNode } from "../types/graph.ts";
 import { CLOUD_REVIEW_STORAGE_KEY, TABS_STORAGE_KEY } from "./harnessPersistence.ts";
 import type { HarnessTabState } from "./harnessRunState.ts";
 
@@ -17,20 +17,46 @@ interface PersistedHarnessTab {
 const browserStorage: StorageReaderFactory = () =>
   typeof window === "undefined" ? null : window.localStorage;
 
+/** Why a restored draft would not load, or null when the document is well formed. */
+function draftProblem(tab: PersistedHarnessTab): string | null {
+  try {
+    parseWorkflowJson(JSON.stringify({
+      name: tab.workflowName || "harness",
+      nodes: tab.nodes,
+      edges: Array.isArray(tab.edges) ? tab.edges : [],
+    }));
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+export interface BootTabs {
+  tabs: HarnessTabState[];
+  activeId: string;
+  /** Drafts dropped because they are malformed, with the reason, so the UI can say so. */
+  rejected: { name: string; reason: string }[];
+}
+
 export function loadInitialTabsState(
   fallback: HarnessTabState,
   storageFactory: StorageReaderFactory = browserStorage,
-): { tabs: HarnessTabState[]; activeId: string } {
+): BootTabs {
+  const rejected: BootTabs["rejected"] = [];
+  const starter = (): BootTabs => ({ tabs: [fallback], activeId: fallback.id, rejected });
   try {
     const storage = storageFactory();
     const raw = storage?.getItem(TABS_STORAGE_KEY);
-    if (!raw) return { tabs: [fallback], activeId: fallback.id };
+    if (!raw) return starter();
     const parsed = JSON.parse(raw) as { activeId?: string; tabs?: PersistedHarnessTab[] };
-    if (!Array.isArray(parsed.tabs) || parsed.tabs.length === 0) {
-      return { tabs: [fallback], activeId: fallback.id };
-    }
+    if (!Array.isArray(parsed.tabs) || parsed.tabs.length === 0) return starter();
     const hydrated: HarnessTabState[] = parsed.tabs
       .filter((tab) => tab && typeof tab.id === "string" && Array.isArray(tab.nodes))
+      .filter((tab) => {
+        const reason = draftProblem(tab);
+        if (reason) rejected.push({ name: tab.workflowName || "harness", reason });
+        return reason === null;
+      })
       .map((tab) => ({
         id: tab.id,
         workflowName: tab.workflowName || "harness",
@@ -53,13 +79,13 @@ export function loadInitialTabsState(
         logs: [],
         pendingGate: null,
       }));
-    if (hydrated.length === 0) return { tabs: [fallback], activeId: fallback.id };
+    if (hydrated.length === 0) return starter();
     const activeId = hydrated.some((tab) => tab.id === parsed.activeId)
       ? parsed.activeId as string
       : hydrated[0].id;
-    return { tabs: hydrated, activeId };
+    return { tabs: hydrated, activeId, rejected };
   } catch {
-    return { tabs: [fallback], activeId: fallback.id };
+    return starter();
   }
 }
 
