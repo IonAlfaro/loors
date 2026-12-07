@@ -23,9 +23,22 @@ jobs:
       - run: npm ci
       - name: Run frontend contract and store regressions
         run: npm run test:frontend
-      - name: Lint (errors fail the build; hook-dependency warnings are tracked)
+      - name: Lint
         run: npm run lint
       - run: npm run build
+      - name: Install the browser for UI tests
+        run: npx playwright install --with-deps chromium
+      - name: UI smoke tests (Vite dev server, no backend)
+        run: npm run test:e2e
+      - name: Keep the UI test report when it fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
       - name: TypeScript type check
         run: npx tsc --noEmit
       - name: Verify lockfile
