@@ -21,7 +21,8 @@ pub(in crate::engine::executor) async fn run_shell_node(
 
     let iter = ctx.iteration;
     let node_ws = effective_workspace(graph, node_map, node, ctx);
-    let effective_cmd = sandboxed_command(&command_str, &docker_image, &node_ws, false);
+    let (effective_cmd, mut container) =
+        sandboxed_command(&command_str, &docker_image, &node_ws, false);
 
     log(
         iter,
@@ -43,6 +44,7 @@ pub(in crate::engine::executor) async fn run_shell_node(
     .await
     {
         Ok((exit_code, stdout, stderr)) => {
+            container.finished();
             ctx.last_exit_code = Some(exit_code);
             ctx.last_stdout = stdout;
             ctx.last_stderr = stderr;

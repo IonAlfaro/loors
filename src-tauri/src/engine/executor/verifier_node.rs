@@ -282,7 +282,7 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
             let concrete = command
                 .replace("{{verify_run}}", &(n + 1).to_string())
                 .replace("{{verify_seed}}", &(seed + n).to_string());
-            let to_run = sandboxed_command(&concrete, &image, &self.ws, true);
+            let (to_run, mut container) = sandboxed_command(&concrete, &image, &self.ws, true);
             self.say(
                 LogStreamKind::System,
                 format!("Verifier run {}/{times} $ {concrete}", n + 1),
@@ -297,6 +297,7 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
             .await;
             match result {
                 Ok((exit_code, stdout, stderr)) => {
+                    container.finished();
                     ctx.last_exit_code = Some(exit_code);
                     ctx.last_stdout = stdout.clone();
                     ctx.last_stderr = stderr;

@@ -1310,10 +1310,28 @@ enum ShellRunError {
 
 /// The command to run: as given, or inside a throwaway Docker container with the workspace
 /// mounted when `docker_image` is set. `offline` also cuts the container off the network.
-fn sandboxed_command(command: &str, docker_image: &str, workspace: &str, offline: bool) -> String {
+///
+/// The returned [`StepContainer`] removes the container unless the step is marked finished.
+///
+/// The command reaches the container base64-encoded, so the host shell (PowerShell on Windows,
+/// `sh` elsewhere) never reads its quotes or `$`: only the container's shell does.
+fn sandboxed_command(
+    command: &str,
+    docker_image: &str,
+    workspace: &str,
+    offline: bool,
+) -> (String, StepContainer) {
+    use base64::Engine as _;
     if docker_image.trim().is_empty() {
-        return command.to_string();
+        return (command.to_string(), StepContainer(None));
     }
+    // Only has to be unique among the containers of this machine.
+    static STEP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let name = format!(
+        "loors-step-{}-{}",
+        std::process::id(),
+        STEP.fetch_add(1, Ordering::Relaxed)
+    );
     let ws_abs = if workspace.trim().is_empty() || workspace == "." {
         std::env::current_dir()
             .map(|p| p.to_string_lossy().to_string())
@@ -1321,12 +1339,39 @@ fn sandboxed_command(command: &str, docker_image: &str, workspace: &str, offline
     } else {
         workspace.to_string()
     };
-    let escaped = command.replace('"', "\\\"");
+    let encoded = base64::engine::general_purpose::STANDARD.encode(command);
     let network = if offline { "--network none " } else { "" };
-    format!(
-        "docker run --rm {network}-v \"{ws_abs}:/workspace\" -w /workspace {} sh -c \"{escaped}\"",
+    let mount = host_quote(&format!("{ws_abs}:/workspace"));
+    let wrapped = format!(
+        "docker run --rm --name {name} {network}-v {mount} -w /workspace {} sh -c 'echo {encoded} | base64 -d > /tmp/loors-step.sh && . /tmp/loors-step.sh'",
         docker_image.trim()
-    )
+    );
+    (wrapped, StepContainer(Some(name)))
+}
+
+/// The container of a Docker step. Killing the `docker` client (a timeout, a Stop, the run's
+/// deadline) leaves the container running, so dropping this removes it.
+struct StepContainer(Option<String>);
+
+impl StepContainer {
+    /// The command ran to its end, so `--rm` already took care of the container.
+    fn finished(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for StepContainer {
+    fn drop(&mut self) {
+        if let Some(name) = self.0.take() {
+            crate::engine::kernel::remove_container(&name);
+        }
+    }
+}
+
+/// A literal single-quoted argument for the host shell.
+fn host_quote(value: &str) -> String {
+    let quote = if cfg!(windows) { "''" } else { "'\\''" };
+    format!("'{}'", value.replace('\'', quote))
 }
 
 async fn run_shell_command<F>(
