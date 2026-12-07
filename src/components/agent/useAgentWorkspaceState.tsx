@@ -8,7 +8,6 @@ import { useI18n } from "../../i18n";
 import { type QueuedMessageItem } from "../ChatActivity";
 import {
   isCloudModelPath,
-  isLocalApiModelPath,
   parseGgufMetadata,
   type AgentArtifactPreview,
   type AgentChatEvent,
@@ -39,6 +38,7 @@ import {
 } from "./agentHelpers";
 import { useAgentEventStream, type PermissionRequest } from "./useAgentEventStream";
 import { useModelShortlist, usePanelWidths } from "./useAgentWorkspaceLayout";
+import { useAgentContextMeter } from "./useAgentContextMeter";
 
 export function useAgentWorkspaceState() {
   const { locale, t } = useI18n();
@@ -1226,41 +1226,40 @@ export function useAgentWorkspaceState() {
     } catch { setCopiedId(null); }
   };
 
-  const lastUsage = contextUsage[session.id];
-  const usage = lastUsage?.model_path === session.modelPath ? lastUsage : null;
-  const profile = contextProfile?.modelPath === session.modelPath ? contextProfile.profile : null;
-  const localApiModel = isLocalApiModelPath(session.modelPath);
-  const cloudContext = isCloudModelPath(session.modelPath) && !localApiModel;
-  const effectiveMaxTokens = (isCurrentRunning ? usage?.max_tokens : undefined)
-    ?? (profile?.effectiveContextSize ?? usage?.max_tokens ?? 0);
-  const modelDefaultCompact = profile?.compactAtTokens ?? 0;
-  const inheritedCompact = !session.compactAtTokens;
-  const configuredCompactTokens = Math.min(
+  const {
+    lastUsage,
+    usage,
+    profile,
+    localApiModel,
+    cloudContext,
     effectiveMaxTokens,
-    session.compactAtTokens || modelDefaultCompact || Math.round(effectiveMaxTokens * 0.75),
-  );
-  const effectiveCompactTokens = (isCurrentRunning ? usage?.compact_at_tokens : undefined)
-    ?? configuredCompactTokens;
-  const compactKey = `${session.id}:${session.modelPath}`;
-  const shownCompactTokens = !isCurrentRunning && compactDraft?.key === compactKey
-    ? compactDraft.tokens : effectiveCompactTokens;
-  const compactPct = effectiveMaxTokens ? (shownCompactTokens / effectiveMaxTokens) * 100 : 0;
-  const commitCompactThreshold = (tokens: number) => {
-    setCompactDraft(null);
-    const current = sessionRef.current;
-    if (current.id !== session.id || current.modelPath !== session.modelPath ||
-      runningTurns.current.has(current.id) || !Number.isFinite(tokens) || tokens === effectiveCompactTokens) return;
-    void persistSession({ ...current, compactAtTokens: tokens });
-  };
-  const usedPct = effectiveMaxTokens && usage ? (usage.used_tokens / effectiveMaxTokens) * 100 : 0;
-  const formatTokens = (tokens: number) => tokens.toLocaleString(locale);
-  const contextLabel = locale === "es" ? "Contexto" : "Context";
-  const contextLevel = usedPct >= 90 ? "high" : usedPct >= compactPct && compactPct > 0 ? "warn" : "ok";
-  const contextHint = cloudContext
-    ? (locale === "es" ? "Entrada estimada. Configura la ventana del modelo en Ajustes de inferencia." : "Estimated input. Set the model context window in Inference settings.")
-    : (locale === "es" ? "Entrada estimada de la última solicitud. Puedes ajustar el contexto en las opciones del modelo." : "Estimated input for the latest request. You can adjust the context in model settings.");
-  const compactTokens = (tokens: number) => tokens >= 1000 ? `${(tokens / 1000).toFixed(tokens >= 100000 ? 0 : 1)}k` : String(tokens);
-  const compactLabel = locale === "es" ? "Umbral de compactación" : "Compaction threshold";
+    modelDefaultCompact,
+    inheritedCompact,
+    configuredCompactTokens,
+    effectiveCompactTokens,
+    compactKey,
+    shownCompactTokens,
+    compactPct,
+    commitCompactThreshold,
+    usedPct,
+    formatTokens,
+    contextLabel,
+    contextLevel,
+    contextHint,
+    compactTokens,
+    compactLabel,
+  } = useAgentContextMeter({
+    session,
+    contextUsage,
+    contextProfile,
+    isCurrentRunning,
+    compactDraft,
+    setCompactDraft,
+    sessionRef,
+    runningTurns,
+    persistSession,
+    locale,
+  });
   useEffect(() => {
     if (!wsMenuOpen) return;
     const onDown = (e: MouseEvent) => {
