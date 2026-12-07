@@ -241,65 +241,29 @@ pub async fn run_agent_turn_with_retry<F>(
 where
     F: Fn(AgentChatEvent) + Send + Sync + 'static,
 {
-    validate_isolated_request(&mut session, &attachments)?;
-    let strict_isolation = crate::tools::commands::isolated_tools_required();
-    #[cfg(windows)]
-    let desktop_broker = state.desktop_isolated_enabled;
-    #[cfg(not(windows))]
-    let desktop_broker = false;
-    #[cfg(target_os = "linux")]
-    let isolated_references: HashMap<String, String> = if strict_isolation {
-        let mut selected = session.pinned_files.clone();
-        selected.extend(attachments.iter().cloned());
-        load_isolated_text_references(&session.workspace, &selected)?
-    } else {
-        HashMap::new()
-    };
-    #[cfg(not(target_os = "linux"))]
-    let isolated_references: HashMap<String, String> = HashMap::new();
-    let budget = HarnessBudget::resolve(session.agent_limits.unwrap_or_default());
-    let turn = state.begin_turn(&session.id, budget)?;
-    struct TurnGuard<'a>(&'a AgentChatState, String);
-    impl Drop for TurnGuard<'_> {
-        fn drop(&mut self) {
-            if let Ok(mut turns) = self.0.turns.lock() {
-                turns.remove(&self.1);
-            }
-        }
-    }
-    let _guard = TurnGuard(state, session.id.clone());
-    check_history_is_current(state, &mut session, &retry_message_id)?;
+    let TurnStart {
+        _guard,
+        turn,
+        strict_isolation,
+        desktop_broker,
+        isolated_references,
+        is_cloud,
+        local_api,
+        dir,
+        work_mode,
+        trimmed_prompt,
+        resume_requested,
+    } = begin_turn_session(
+        state,
+        &mut session,
+        &user_prompt,
+        &attachments,
+        &retry_message_id,
+    )?;
     let cancel = turn.cancel.clone();
-    let is_cloud = crate::inference::cloud::is_cloud_model(&session.model_path);
-    let local_api = crate::inference::cloud::is_local_api_model(&session.model_path);
     let bounded_context = !is_cloud || local_api;
     #[cfg(test)]
     let benchmark = state.benchmark.as_ref();
-    let dir = sessions_dir();
-    #[cfg(test)]
-    let dir = benchmark.map_or(dir, |config| config.sessions.clone());
-    let (work_mode, prompt_body) = AgentWorkMode::from_prompt(user_prompt.trim());
-    let trimmed_prompt = prompt_body.to_string();
-    if let Some(ref id) = retry_message_id {
-        prepare_retry(&mut session, id, &trimmed_prompt, &attachments)?;
-    }
-    // Resume is explicit: unrelated requests must not inherit an old plan.
-    let approve_requested =
-        work_mode == AgentWorkMode::Agent && trimmed_prompt.eq_ignore_ascii_case("/approve");
-    let resume_requested = work_mode == AgentWorkMode::Agent
-        && (trimmed_prompt.eq_ignore_ascii_case("/resume") || approve_requested);
-    if resume_requested {
-        restore_resume_checkpoint(&mut session, &turn, approve_requested)?;
-    } else {
-        session.execution_checkpoint = None;
-    }
-
-    if retry_message_id.is_none() && (!trimmed_prompt.is_empty() || !attachments.is_empty()) {
-        append_user_message(&mut session, &trimmed_prompt, &attachments);
-    }
-
-    session.updated_at = now_epoch_secs();
-    save_session_in(&dir, &mut session)?;
 
     let owner_state = state;
     let state = turn.as_ref();
@@ -393,20 +357,8 @@ where
     })
     .await;
     let max_steps = state.budget.iterations;
-    let target_compact_tokens = if session.compact_at_tokens > 0 {
-        session.compact_at_tokens
-    } else {
-        profile.compact_at_tokens
-    };
-    let effective_compact_budget = if bounded_context || context_size > 0 {
-        local_compaction_threshold(
-            context_size,
-            target_compact_tokens,
-            Some(profile.max_tokens),
-        )
-    } else {
-        compaction_threshold(context_size, target_compact_tokens)
-    };
+    let effective_compact_budget =
+        turn_compact_budget(&session, &profile, bounded_context, context_size);
     let adaptive_tools = bounded_context && work_mode == AgentWorkMode::Agent;
     #[cfg(test)]
     let adaptive_tools = benchmark.map_or(adaptive_tools, |config| config.adaptive_tools);
@@ -419,13 +371,7 @@ where
 
     let command_verification =
         command_verification_for(&session, resume_requested, &trimmed_prompt)?;
-    let mut initial_tools = Vec::new();
-    if resume_requested {
-        initial_tools.push("set_execution_plan");
-    }
-    if !command_verification.pending_before_edit.is_empty() {
-        initial_tools.push("run_cmd");
-    }
+    let initial_tools = initial_tool_names(resume_requested, &command_verification);
     let tool_catalog = tool_catalog::ToolCatalog::new(tool_defs, adaptive_tools, &initial_tools);
     let execution = ExecutionState::new(max_steps);
     let final_summary =
@@ -505,6 +451,138 @@ where
     lp.conclude(&mut session)?;
 
     Ok(session)
+}
+
+/// Token count at which the history of this turn is compacted.
+fn turn_compact_budget(
+    session: &AgentSession,
+    profile: &crate::inference::ModelTuningProfile,
+    bounded_context: bool,
+    context_size: u32,
+) -> u32 {
+    let target = if session.compact_at_tokens > 0 {
+        session.compact_at_tokens
+    } else {
+        profile.compact_at_tokens
+    };
+    if bounded_context || context_size > 0 {
+        local_compaction_threshold(context_size, target, Some(profile.max_tokens))
+    } else {
+        compaction_threshold(context_size, target)
+    }
+}
+
+/// Tools offered from the first step even when the catalog is adaptive.
+fn initial_tool_names(
+    resume_requested: bool,
+    verification: &TurnCommandVerification,
+) -> Vec<&'static str> {
+    let mut tools = Vec::new();
+    if resume_requested {
+        tools.push("set_execution_plan");
+    }
+    if !verification.pending_before_edit.is_empty() {
+        tools.push("run_cmd");
+    }
+    tools
+}
+
+/// Keeps the turn registered for as long as it is alive and removes it on drop.
+struct TurnGuard<'a>(&'a AgentChatState, String);
+
+impl Drop for TurnGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut turns) = self.0.turns.lock() {
+            turns.remove(&self.1);
+        }
+    }
+}
+
+/// What the first phase of a turn decides before any model is loaded.
+struct TurnStart<'a> {
+    _guard: TurnGuard<'a>,
+    turn: Arc<types::AgentTurnState>,
+    strict_isolation: bool,
+    desktop_broker: bool,
+    isolated_references: HashMap<String, String>,
+    is_cloud: bool,
+    local_api: bool,
+    dir: PathBuf,
+    work_mode: AgentWorkMode,
+    trimmed_prompt: String,
+    resume_requested: bool,
+}
+
+/// Validates the request, registers the turn, applies retry/resume and saves the user message.
+fn begin_turn_session<'a>(
+    state: &'a AgentChatState,
+    session: &mut AgentSession,
+    user_prompt: &str,
+    attachments: &[String],
+    retry_message_id: &Option<String>,
+) -> Result<TurnStart<'a>, String> {
+    validate_isolated_request(session, attachments)?;
+    let strict_isolation = crate::tools::commands::isolated_tools_required();
+    #[cfg(windows)]
+    let desktop_broker = state.desktop_isolated_enabled;
+    #[cfg(not(windows))]
+    let desktop_broker = false;
+    #[cfg(target_os = "linux")]
+    let isolated_references: HashMap<String, String> = if strict_isolation {
+        let mut selected = session.pinned_files.clone();
+        selected.extend(attachments.iter().cloned());
+        load_isolated_text_references(&session.workspace, &selected)?
+    } else {
+        HashMap::new()
+    };
+    #[cfg(not(target_os = "linux"))]
+    let isolated_references: HashMap<String, String> = HashMap::new();
+    let budget = HarnessBudget::resolve(session.agent_limits.unwrap_or_default());
+    let turn = state.begin_turn(&session.id, budget)?;
+    let _guard = TurnGuard(state, session.id.clone());
+    check_history_is_current(state, session, retry_message_id)?;
+    let is_cloud = crate::inference::cloud::is_cloud_model(&session.model_path);
+    let local_api = crate::inference::cloud::is_local_api_model(&session.model_path);
+    #[cfg(test)]
+    let benchmark = state.benchmark.as_ref();
+    let dir = sessions_dir();
+    #[cfg(test)]
+    let dir = benchmark.map_or(dir, |config| config.sessions.clone());
+    let (work_mode, prompt_body) = AgentWorkMode::from_prompt(user_prompt.trim());
+    let trimmed_prompt = prompt_body.to_string();
+    if let Some(ref id) = retry_message_id {
+        prepare_retry(session, id, &trimmed_prompt, attachments)?;
+    }
+    // Resume is explicit: unrelated requests must not inherit an old plan.
+    let approve_requested =
+        work_mode == AgentWorkMode::Agent && trimmed_prompt.eq_ignore_ascii_case("/approve");
+    let resume_requested = work_mode == AgentWorkMode::Agent
+        && (trimmed_prompt.eq_ignore_ascii_case("/resume") || approve_requested);
+    if resume_requested {
+        restore_resume_checkpoint(session, &turn, approve_requested)?;
+    } else {
+        session.execution_checkpoint = None;
+    }
+
+    if retry_message_id.is_none() && (!trimmed_prompt.is_empty() || !attachments.is_empty()) {
+        append_user_message(session, &trimmed_prompt, attachments);
+    }
+
+    session.updated_at = now_epoch_secs();
+    save_session_in(&dir, session)?;
+    Ok(TurnStart {
+        _guard,
+        turn,
+        strict_isolation,
+        desktop_broker,
+        isolated_references,
+        is_cloud,
+        local_api,
+        dir,
+        work_mode,
+        trimmed_prompt,
+        resume_requested,
+    })
 }
 
 /// What `prepare_tools` needs to decide which tools the turn is offered.
