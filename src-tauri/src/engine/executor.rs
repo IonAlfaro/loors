@@ -702,7 +702,6 @@ impl EngineManager {
     }
 }
 
-#[allow(dead_code)]
 pub async fn execute_graph(
     run_id: String,
     graph: WorkflowGraph,

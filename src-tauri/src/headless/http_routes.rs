@@ -4,8 +4,7 @@ use std::time::Instant;
 /// Outcome of a request step: keep going, or end the one-pass request loop.
 pub(super) enum StepFlow<T> {
     Next(T),
-    #[allow(dead_code)]
-    Break,
+        Break,
     Continue,
     /// End the whole request with `Ok(())`.
     Return,
