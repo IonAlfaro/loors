@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(not(windows))]
+use tauri_plugin_notification::NotificationExt;
 
 pub(super) static NOTIFICATION_PREFS: std::sync::OnceLock<std::sync::Mutex<notifications::Prefs>> =
     std::sync::OnceLock::new();
