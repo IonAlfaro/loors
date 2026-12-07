@@ -2,6 +2,7 @@ pub mod bg_tasks;
 mod catalog;
 mod dispatch;
 mod files;
+#[cfg(any(target_os = "linux", windows))]
 #[allow(unused_imports)] // Public to the rest of the crate for secure workspace reads.
 pub(crate) use files::{isolated_list_paths, isolated_read_text_with_limit};
 #[cfg(target_os = "linux")]
