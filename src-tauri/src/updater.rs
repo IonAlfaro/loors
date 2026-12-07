@@ -797,4 +797,56 @@ mod tests {
         assert_eq!(is_newer_version("1.0.0", "1.0.0+build"), Ok(false));
         assert!(is_newer_version("1.0.0", "invalid").is_err());
     }
+
+    #[test]
+    fn installer_names_are_sanitised_and_never_traverse() {
+        assert_eq!(
+            safe_installer_name("Loors_0.1.0_x64-setup.exe").unwrap(),
+            "Loors_0.1.0_x64-setup.exe"
+        );
+        assert_eq!(
+            safe_installer_name("../../evil name.exe").unwrap(),
+            ".._.._evil_name.exe"
+        );
+        assert!(!safe_installer_name(r"a/b\c").unwrap().contains(['/', '\\']));
+        assert!(safe_installer_name("").is_err());
+        assert!(safe_installer_name(".").is_err());
+        assert!(safe_installer_name("..").is_err());
+    }
+
+    #[test]
+    fn public_keys_must_be_exactly_32_base64_bytes() {
+        use base64::Engine as _;
+        let engine = base64::engine::general_purpose::STANDARD;
+        let key = engine.encode([7u8; 32]);
+        assert_eq!(
+            decode_public_key(&format!(
+                "  {key}
+"
+            ))
+            .unwrap(),
+            [7u8; 32]
+        );
+        assert!(decode_public_key(&engine.encode([7u8; 31])).is_err());
+        assert!(decode_public_key(&engine.encode([7u8; 33])).is_err());
+        assert!(decode_public_key("not base64!").is_err());
+        assert!(decode_public_key("").is_err());
+    }
+
+    #[test]
+    fn sha256_of_a_file_matches_the_known_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("installer.bin");
+        std::fs::write(&file, b"abc").unwrap();
+        assert_eq!(
+            compute_sha256(&file).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        std::fs::write(&file, []).unwrap();
+        assert_eq!(
+            compute_sha256(&file).unwrap(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert!(compute_sha256(&dir.path().join("missing")).is_err());
+    }
 }

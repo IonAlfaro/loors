@@ -167,7 +167,10 @@ impl SwarmBoard {
     }
 
     pub fn post(&self, from: &str, mentions: Vec<String>, content: &str) -> SwarmBoardEntry {
-        let mut guard = self.entries.lock().unwrap();
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let seq = (guard.len() as u64) + 1;
         let ts = now_hhmmss();
         let entry = SwarmBoardEntry {
@@ -189,7 +192,10 @@ impl SwarmBoard {
     }
 
     pub fn read_since(&self, since_seq: u64) -> Vec<SwarmBoardEntry> {
-        let guard = self.entries.lock().unwrap();
+        let guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard
             .iter()
             .filter(|e| e.seq > since_seq)
@@ -208,7 +214,10 @@ impl SwarmBoard {
     /// URLs reported by more than one worker, so the coordinator can keep two desks
     /// from publishing the same story.
     pub fn duplicate_url_report(&self) -> Option<String> {
-        let guard = self.entries.lock().unwrap();
+        let guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut by_url: Vec<(String, Vec<String>)> = Vec::new();
         for e in guard.iter().filter(|e| e.from != "coordinator") {
             for url in extract_urls(&e.content) {
@@ -243,7 +252,10 @@ impl SwarmBoard {
 
     /// True when every id in `ids` has posted at least one report that is not a failure.
     pub fn all_delivered(&self, ids: &[String]) -> bool {
-        let guard = self.entries.lock().unwrap();
+        let guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         !ids.is_empty()
             && ids.iter().all(|id| {
                 guard
@@ -270,7 +282,10 @@ impl SwarmBoard {
     }
 
     pub fn format_transcript(&self, max_entries: usize) -> String {
-        let guard = self.entries.lock().unwrap();
+        let guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let start = guard.len().saturating_sub(max_entries);
         guard[start..]
             .iter()

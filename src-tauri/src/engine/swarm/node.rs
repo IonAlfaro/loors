@@ -392,7 +392,11 @@ impl SwarmRun<'_> {
                 });
             }
 
-            let current_roster: Vec<SwarmWorkerSpec> = self.roster.lock().unwrap().clone();
+            let current_roster: Vec<SwarmWorkerSpec> = self
+                .roster
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
             if current_roster.is_empty() {
                 continue;
             }
@@ -410,7 +414,7 @@ impl SwarmRun<'_> {
     fn roster_ids(&self) -> Vec<String> {
         self.roster
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .map(|w| w.id.clone())
             .collect()

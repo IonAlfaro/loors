@@ -745,3 +745,25 @@ enum Recovered {
     Complete(String),
     Partial(Partial),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_hex_requires_exactly_64_hex_digits() {
+        assert!(is_sha256_hex(&"a".repeat(64)));
+        assert!(is_sha256_hex(&"0123456789abcdefABCDEF".repeat(3)[..64]));
+        assert!(!is_sha256_hex(&"a".repeat(63)));
+        assert!(!is_sha256_hex(&"a".repeat(65)));
+        assert!(!is_sha256_hex(&format!("{}g", "a".repeat(63))));
+        assert!(!is_sha256_hex(""));
+    }
+
+    #[test]
+    fn progress_percentage_is_proportional() {
+        assert_eq!(percent_f64(0, 200), 0.0);
+        assert_eq!(percent_f64(50, 200), 25.0);
+        assert_eq!(percent_f64(200, 200), 100.0);
+    }
+}

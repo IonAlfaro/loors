@@ -121,8 +121,8 @@ pub(super) fn completion_review_data(
             // References are local to this review. A failed baseline remains
             // visible but cannot accidentally be cited as a successful action.
             let evidence_id = eligible.then(|| format!("r{}", index + 1));
-            if let Some(id) = &evidence_id {
-                successful_ids.insert(id.clone(), effect.unwrap());
+            if let (Some(id), Some(effect)) = (&evidence_id, effect) {
+                successful_ids.insert(id.clone(), effect);
             }
             json!({
                 "evidence_id": evidence_id,
