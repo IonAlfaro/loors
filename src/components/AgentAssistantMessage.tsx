@@ -40,7 +40,7 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, 
                 // Cloud URIs are "cloud::provider::model"; local models are file paths.
                 const modelLabel = modelPath.startsWith("cloud::")
                   ? modelPath.split("::").slice(2).join("::")
-                  : modelPath.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || (es ? "Agente Loors" : "Loors Agent");
+                  : modelPath.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "").replace(/-\d{5}-of-\d{5}$/i, "") || (es ? "Agente Loors" : "Loors Agent");
                 const seconds = (ms: number) => (ms < 10_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms / 1000)} s`);
 
                 const toolsNode = msg.toolCalls.length > 0 ? (

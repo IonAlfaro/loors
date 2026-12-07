@@ -27,52 +27,166 @@ pub(super) struct ExecutionPlan {
     pub(super) tasks: Vec<PlanTask>,
 }
 
-/// Ensures a task object has a non-empty `acceptance` array, deriving one from
-/// its title when the model left it out.
-fn default_acceptance(task: &mut Value) {
+fn string_list(value: Option<&Value>) -> Option<Vec<Value>> {
+    match value {
+        Some(Value::Array(items)) => Some(
+            items
+                .iter()
+                .filter(|c| c.as_str().is_some_and(|c| !c.trim().is_empty()))
+                .cloned()
+                .collect(),
+        ),
+        Some(Value::String(text)) if !text.trim().is_empty() => {
+            Some(vec![Value::String(text.clone())])
+        }
+        Some(Value::String(_)) | Some(Value::Null) => Some(Vec::new()),
+        _ => None,
+    }
+}
+
+fn canonical_status(raw: &str) -> Option<&'static str> {
+    let key = raw.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+    Some(match key.as_str() {
+        "pending" | "todo" | "to_do" | "not_started" | "planned" | "open" | "queued" => "pending",
+        "in_progress" | "inprogress" | "active" | "running" | "started" | "doing" | "working" => {
+            "in_progress"
+        }
+        "done" | "completed" | "complete" | "finished" | "success" | "succeeded" => "done",
+        "failed" | "failure" | "error" | "blocked" | "cancelled" | "canceled" => "failed",
+        _ => return None,
+    })
+}
+
+/// Models describe the same plan in many shapes: a bare string for a task, a missing id
+/// or status, `completed` for `done`, a string where a list belongs. Rejecting those
+/// only burns turns, so accept the obvious meaning. With `new_plan` the missing fields
+/// are filled in (id, status, title, acceptance); for updates the id is required.
+fn normalize_task_value(task: &mut Value, index: usize, new_plan: bool) {
+    if let Value::String(text) = task {
+        if !new_plan {
+            return;
+        }
+        *task = serde_json::json!({ "title": text.clone() });
+    }
     let Some(obj) = task.as_object_mut() else {
         return;
     };
-    let mut criteria: Vec<Value> = match obj.get("acceptance") {
-        Some(Value::Array(items)) => items
-            .iter()
-            .filter(|c| c.as_str().is_some_and(|c| !c.trim().is_empty()))
-            .cloned()
-            .collect(),
-        Some(Value::String(text)) if !text.trim().is_empty() => vec![Value::String(text.clone())],
-        _ => Vec::new(),
-    };
-    if criteria.is_empty() {
+    if new_plan {
+        let has_id = obj
+            .get("id")
+            .is_some_and(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()) || v.is_number());
+        if !has_id {
+            obj.insert("id".into(), Value::String(format!("t{}", index + 1)));
+        } else if let Some(n) = obj.get("id").and_then(Value::as_i64) {
+            obj.insert("id".into(), Value::String(n.to_string()));
+        }
+        let has_title = obj
+            .get("title")
+            .and_then(Value::as_str)
+            .is_some_and(|t| !t.trim().is_empty());
+        if !has_title {
+            let fallback = ["description", "name", "task", "content", "goal"]
+                .iter()
+                .find_map(|k| {
+                    obj.get(*k)
+                        .and_then(Value::as_str)
+                        .filter(|t| !t.trim().is_empty())
+                })
+                .map(str::to_owned)
+                .or_else(|| obj.get("id").and_then(Value::as_str).map(str::to_owned))
+                .unwrap_or_default();
+            obj.insert("title".into(), Value::String(fallback));
+        }
+    }
+    match obj
+        .get("status")
+        .and_then(Value::as_str)
+        .map(canonical_status)
+    {
+        Some(Some(status)) => {
+            obj.insert("status".into(), Value::String(status.into()));
+        }
+        Some(None) | None if new_plan => {
+            obj.insert("status".into(), Value::String("pending".into()));
+        }
+        _ => {}
+    }
+    for key in ["depends_on", "evidence", "acceptance"] {
+        match string_list(obj.get(key)) {
+            Some(list) if !list.is_empty() => {
+                obj.insert(key.into(), Value::Array(list));
+            }
+            Some(_) | None if obj.contains_key(key) => {
+                obj.remove(key);
+            }
+            _ => {}
+        }
+    }
+    if new_plan && !obj.contains_key("acceptance") {
         let title = obj
             .get("title")
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
-        criteria.push(Value::String(format!("Done: {title}")));
+        let criterion = format!("Done: {title}");
+        obj.insert("acceptance".into(), serde_json::json!([criterion]));
     }
-    obj.insert("acceptance".into(), Value::Array(criteria));
 }
 
 impl ExecutionPlan {
+    /// A new plan cannot start with finished work. Models often send the first
+    /// task as `in_progress` (fine, if nothing blocks it) or mark tasks done
+    /// up front; coerce instead of rejecting so the turn is not wasted.
+    fn normalize_initial_statuses(&mut self) {
+        let mut started = false;
+        for task in &mut self.tasks {
+            let can_start =
+                !started && task.status == PlanTaskStatus::InProgress && task.depends_on.is_empty();
+            if can_start {
+                started = true;
+            } else {
+                task.status = PlanTaskStatus::Pending;
+                task.evidence.clear();
+            }
+        }
+    }
+
     pub(super) fn from_update(args: &Value, previous: Option<&Self>) -> Result<Self, String> {
         let Some(previous) = previous else {
             // Models often omit `acceptance` (or send a bare string). Rejecting the
             // plan only makes them loop, so fill a default criterion from the title.
             let mut args = args.clone();
             if let Some(tasks) = args.get_mut("tasks").and_then(Value::as_array_mut) {
-                for task in tasks {
-                    default_acceptance(task);
+                // A status-only update means the model believes a plan exists.
+                let titled = |t: &Value| {
+                    t.is_string()
+                        || ["title", "description", "name", "task", "content", "goal"]
+                            .iter()
+                            .any(|k| {
+                                t.get(*k)
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|v| !v.trim().is_empty())
+                            })
+                };
+                if let Some(untitled) = tasks.iter().find(|t| !titled(t)) {
+                    let id = untitled.get("id").and_then(Value::as_str).unwrap_or("?");
+                    return Err(format!(
+                        "No plan exists yet and task {id} has no title. Send the full plan first: every task with id, title and status."
+                    ));
+                }
+                for (i, task) in tasks.iter_mut().enumerate() {
+                    normalize_task_value(task, i, true);
                 }
             }
-            return serde_json::from_value(args).map_err(|err| err.to_string());
+            let mut plan: Self = serde_json::from_value(args).map_err(|err| err.to_string())?;
+            plan.normalize_initial_statuses();
+            return Ok(plan);
         };
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct PlanUpdatePayload {
             tasks: Vec<TaskPatch>,
         }
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct TaskPatch {
             id: String,
             title: Option<String>,
@@ -81,8 +195,14 @@ impl ExecutionPlan {
             status: PlanTaskStatus,
             evidence: Option<Vec<String>>,
         }
-        let payload: PlanUpdatePayload = serde_json::from_value(args.clone())
-            .map_err(|err| format!("Invalid status update: {err}"))?;
+        let mut args = args.clone();
+        if let Some(tasks) = args.get_mut("tasks").and_then(Value::as_array_mut) {
+            for (i, task) in tasks.iter_mut().enumerate() {
+                normalize_task_value(task, i, false);
+            }
+        }
+        let payload: PlanUpdatePayload =
+            serde_json::from_value(args).map_err(|err| format!("Invalid status update: {err}"))?;
         if payload.tasks.is_empty() {
             return Err("A plan update must contain at least one task.".into());
         }
@@ -93,24 +213,9 @@ impl ExecutionPlan {
                 return Err(format!("Duplicate task {}.", patch.id));
             }
             if let Some(existing) = plan.tasks.iter_mut().find(|t| t.id == patch.id) {
-                if patch
-                    .title
-                    .as_ref()
-                    .is_some_and(|title| title != &existing.title)
-                    || patch
-                        .depends_on
-                        .as_ref()
-                        .is_some_and(|deps| deps != &existing.depends_on)
-                    || patch
-                        .acceptance
-                        .as_ref()
-                        .is_some_and(|acc| acc != &existing.acceptance)
-                {
-                    return Err(format!(
-                        "Task {} scope and acceptance criteria are immutable; add a follow-up task instead.",
-                        patch.id
-                    ));
-                }
+                // Scope and acceptance are fixed once a task exists. A model that
+                // resends the whole plan with reworded fields keeps the original
+                // contract instead of failing the update.
                 existing.status = patch.status;
                 if let Some(evidence) = patch.evidence {
                     existing.evidence = evidence;
@@ -234,7 +339,10 @@ impl ExecutionPlan {
                         | (PlanTaskStatus::Failed, PlanTaskStatus::Pending)
                 );
                 if !allowed {
-                    return Err(format!("Invalid status transition for task {}.", old.id));
+                    return Err(format!(
+                        "Invalid status transition for task {} ({:?} -> {:?}). Allowed: pending -> in_progress -> done|failed, failed -> pending. Set it in_progress first, do the work, then mark it done with evidence.",
+                        old.id, old.status, new.status
+                    ));
                 }
                 if new.status == PlanTaskStatus::InProgress
                     && new.depends_on.iter().any(|dep| {

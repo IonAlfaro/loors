@@ -49,7 +49,10 @@ fn status_only_completion_preserves_contract_after_rejected_rewrite() {
     assert_eq!(next.tasks[0].acceptance, previous.tasks[0].acceptance);
     assert!(ExecutionPlan::from_update(&update, None).is_err());
     let bypass = json!({"tasks":[{"id":"ship","status":"in_progress","depends_on":[]}]});
-    assert!(ExecutionPlan::from_update(&bypass, Some(&previous)).is_err());
+    // The rewritten dependencies are ignored, so starting `ship` early still fails.
+    let bypassed = ExecutionPlan::from_update(&bypass, Some(&previous)).unwrap();
+    assert_eq!(bypassed.tasks[1].depends_on, vec!["fix".to_string()]);
+    assert!(bypassed.validate().is_err());
 
     // Partial update echoing matching title (without acceptance) and adding a follow-up task succeeds.
     let mixed = json!({"tasks":[
@@ -167,4 +170,77 @@ fn modes_enforce_tool_boundaries() {
     assert!(AgentWorkMode::from_prompt("/plan feature").0 == AgentWorkMode::Plan);
     assert_eq!(AgentWorkMode::from_prompt("/plan feature").1, "feature");
     assert!(AgentWorkMode::from_prompt("/planet").0 == AgentWorkMode::Agent);
+}
+
+#[test]
+fn a_sloppy_initial_plan_is_accepted_with_sensible_defaults() {
+    let args = json!({"tasks": [
+        {"id": "a", "title": "First", "status": "in_progress"},
+        {"id": "b", "title": "Second", "status": "completed", "acceptance": "it works", "depends_on": "a"},
+        {"title": "Third", "status": "TODO", "evidence": null},
+        "Fourth"
+    ]});
+    let plan = ExecutionPlan::from_update(&args, None).unwrap();
+    plan.validate().unwrap();
+    assert_eq!(plan.tasks[0].status, PlanTaskStatus::InProgress);
+    assert_eq!(plan.tasks[0].acceptance, vec!["Done: First".to_string()]);
+    assert_eq!(plan.tasks[1].status, PlanTaskStatus::Pending);
+    assert_eq!(plan.tasks[1].acceptance, vec!["it works".to_string()]);
+    assert_eq!(plan.tasks[1].depends_on, vec!["a".to_string()]);
+    assert_eq!(plan.tasks[2].id, "t3");
+    assert_eq!(plan.tasks[3].title, "Fourth");
+    assert!(
+        plan.tasks
+            .iter()
+            .filter(|t| t.status == PlanTaskStatus::InProgress)
+            .count()
+            <= 1
+    );
+}
+
+#[test]
+fn only_an_unblocked_first_task_may_start_in_a_new_plan() {
+    let args = json!({"tasks": [
+        {"id": "a", "title": "A", "status": "in_progress", "depends_on": ["b"]},
+        {"id": "b", "title": "B", "status": "in_progress"},
+        {"id": "c", "title": "C", "status": "in_progress"}
+    ]});
+    let plan = ExecutionPlan::from_update(&args, None).unwrap();
+    assert_eq!(plan.tasks[0].status, PlanTaskStatus::Pending);
+    assert_eq!(plan.tasks[1].status, PlanTaskStatus::InProgress);
+    assert_eq!(plan.tasks[2].status, PlanTaskStatus::Pending);
+}
+
+#[test]
+fn status_updates_tolerate_extra_fields_and_rewritten_scope() {
+    let previous = ExecutionPlan::from_update(
+        &json!({"tasks": [{"id": "a", "title": "Original", "acceptance": ["x"], "status": "in_progress"}]}),
+        None,
+    )
+    .unwrap();
+    let plan = ExecutionPlan::from_update(
+        &json!({"tasks": [{"id": "a", "title": "Reworded", "acceptance": ["y"], "status": "completed", "notes": "n"}]}),
+        Some(&previous),
+    )
+    .unwrap();
+    assert_eq!(plan.tasks[0].title, "Original");
+    assert_eq!(plan.tasks[0].acceptance, vec!["x".to_string()]);
+    assert_eq!(plan.tasks[0].status, PlanTaskStatus::Done);
+    plan.validate_transition(&previous).unwrap();
+}
+
+#[test]
+fn skipping_in_progress_explains_the_allowed_transitions() {
+    let previous = ExecutionPlan::from_update(
+        &json!({"tasks": [{"id": "a", "title": "A", "status": "pending"}]}),
+        None,
+    )
+    .unwrap();
+    let plan = ExecutionPlan::from_update(
+        &json!({"tasks": [{"id": "a", "status": "done", "evidence": ["ran it"]}]}),
+        Some(&previous),
+    )
+    .unwrap();
+    let err = plan.validate_transition(&previous).unwrap_err();
+    assert!(err.contains("in_progress first"), "{err}");
 }

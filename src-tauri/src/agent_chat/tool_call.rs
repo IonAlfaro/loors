@@ -53,6 +53,16 @@ where
             }
         };
         let tool_name = tc.function.name.as_str();
+        let mut parsed_args = parsed_args;
+        if self.work_mode == AgentWorkMode::Plan && tool_name == "set_execution_plan" {
+            // Plan mode only proposes: whatever statuses the model sends, the
+            // proposal is stored as pending until the user approves it.
+            if let Some(tasks) = parsed_args.get_mut("tasks").and_then(Value::as_array_mut) {
+                for task in tasks.iter_mut().filter_map(Value::as_object_mut) {
+                    task.insert("status".into(), Value::String("pending".into()));
+                }
+            }
+        }
         let commands = permission_commands(tool_name, &parsed_args);
         let permission = self.rejected_commands.permission(
             tool_name,
@@ -81,13 +91,9 @@ where
         if let Some(message) = benchmark_rejection {
             return deny(denied, record, message);
         }
-        if let Some(message) = self.denial_after_routing(
-            permission,
-            active_task_id.is_none(),
-            &parsed_args,
-            session,
-            tc,
-        ) {
+        if let Some(message) =
+            self.denial_after_routing(permission, active_task_id.is_none(), session, tc)
+        {
             return deny(denied, record, message);
         }
         if tool_name == "run_isolated_cmd" {
@@ -166,7 +172,6 @@ where
         &self,
         permission: RejectedCommandPermission,
         no_active_task: bool,
-        parsed_args: &Value,
         session: &AgentSession,
         tc: &crate::inference::ToolCall,
     ) -> Option<String> {
@@ -180,18 +185,6 @@ where
             .unwrap_or(true);
         if permission == RejectedCommandPermission::Blocked {
             Some("The user already rejected this command during this turn. Report the block and do not repeat the execution with another tool.".into())
-        } else if self.work_mode == AgentWorkMode::Plan
-            && tool_name == "set_execution_plan"
-            && serde_json::from_value::<ExecutionPlan>(parsed_args.clone()).map_or(true, |plan| {
-                plan.tasks
-                    .iter()
-                    .any(|task| task.status != PlanTaskStatus::Pending)
-            })
-        {
-            Some(
-                "Plan mode permits only pending tasks. Use /approve to execute the proposal."
-                    .into(),
-            )
         } else if !self.work_mode.allows_tool(tool_name) {
             Some("Tool unavailable in the selected work mode.".into())
         } else if plan_requires_task && no_active_task && tool_requires_permission(tool_name) {
