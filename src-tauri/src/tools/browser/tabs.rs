@@ -1,0 +1,240 @@
+use super::*;
+
+pub(super) async fn list_cdp_tabs(port: u16, active_id: &str) -> Vec<BrowserTabInfo> {
+    let client = http_client();
+    let list_url = format!("http://127.0.0.1:{port}/json/list");
+    let Ok(resp) = client.get(&list_url).send().await else {
+        return Vec::new();
+    };
+    let Ok(pages) = resp.json::<Vec<Value>>().await else {
+        return Vec::new();
+    };
+    pages
+        .into_iter()
+        .filter(|p| p.get("type").and_then(|v| v.as_str()) == Some("page"))
+        .filter_map(|p| {
+            let id = p.get("id")?.as_str()?.to_string();
+            let url = p
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("about:blank")
+                .to_string();
+            let raw_title = p.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let title = if raw_title.is_empty() || raw_title == "about:blank" {
+                if url == "about:blank" {
+                    "New Tab".to_string()
+                } else {
+                    url.clone()
+                }
+            } else {
+                raw_title.to_string()
+            };
+            Some(BrowserTabInfo {
+                active: id == active_id,
+                id,
+                title,
+                url,
+            })
+        })
+        .collect()
+}
+
+pub(super) async fn list_cdp_tabs_for_session(
+    session: &mut PersistentBrowser,
+    session_key: &str,
+) -> Vec<BrowserTabInfo> {
+    let all = list_cdp_tabs(session.port, &session.active_target_id).await;
+    let live_ids: HashSet<String> = all.iter().map(|t| t.id.clone()).collect();
+    if let Some(owned) = session.session_tabs.get_mut(session_key) {
+        owned.retain(|id| live_ids.contains(id));
+    }
+    let allowed: HashSet<String> = session
+        .session_tabs
+        .get(session_key)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let active_for_sess = session
+        .session_active_tab
+        .get(session_key)
+        .cloned()
+        .unwrap_or_else(|| session.active_target_id.clone());
+    all.into_iter()
+        .filter(|t| allowed.contains(&t.id))
+        .map(|mut t| {
+            t.active = t.id == active_for_sess;
+            t
+        })
+        .collect()
+}
+
+pub(super) async fn ensure_session_tab(
+    session: &mut PersistentBrowser,
+    session_key: &str,
+    create_if_missing: bool,
+) -> Result<bool, String> {
+    let client = http_client();
+    let list_url = format!("http://127.0.0.1:{}/json/list", session.port);
+    let pages: Vec<Value> = match client.get(&list_url).send().await {
+        Ok(resp) => resp.json::<Vec<Value>>().await.unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+
+    let page_map: HashMap<String, (String, String)> = pages
+        .into_iter()
+        .filter(|p| p.get("type").and_then(|v| v.as_str()) == Some("page"))
+        .filter_map(|p| {
+            let id = p.get("id")?.as_str()?.to_string();
+            let ws = p.get("webSocketDebuggerUrl")?.as_str()?.to_string();
+            let url = p
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("about:blank")
+                .to_string();
+            Some((id, (ws, url)))
+        })
+        .collect();
+
+    // Prune closed tabs for this session
+    if let Some(owned) = session.session_tabs.get_mut(session_key) {
+        owned.retain(|id| page_map.contains_key(id));
+    }
+
+    // If this session already owns at least one live tab, activate its preferred tab
+    if let Some(owned) = session.session_tabs.get(session_key) {
+        if !owned.is_empty() {
+            let preferred = session
+                .session_active_tab
+                .get(session_key)
+                .filter(|id| owned.contains(id))
+                .cloned()
+                .unwrap_or_else(|| owned[0].clone());
+            if let Some((ws, url)) = page_map.get(&preferred) {
+                session.active_target_id = preferred.clone();
+                session.ws_url = ws.clone();
+                session.current_url = url.clone();
+                session
+                    .session_active_tab
+                    .insert(session_key.to_string(), preferred);
+                return Ok(true);
+            }
+        }
+    }
+
+    if !create_if_missing {
+        return Ok(false);
+    }
+
+    // Claim an unclaimed bootstrap about:blank tab if available; otherwise open a fresh CDP tab
+    let all_claimed: HashSet<String> = session
+        .session_tabs
+        .values()
+        .flat_map(|v| v.iter().cloned())
+        .collect();
+
+    if let Some((free_id, (free_ws, free_url))) = page_map
+        .iter()
+        .find(|(id, (_, url))| !all_claimed.contains(*id) && url == "about:blank")
+    {
+        session
+            .session_tabs
+            .entry(session_key.to_string())
+            .or_default()
+            .push(free_id.clone());
+        session
+            .session_active_tab
+            .insert(session_key.to_string(), free_id.clone());
+        session.active_target_id = free_id.clone();
+        session.ws_url = free_ws.clone();
+        session.current_url = free_url.clone();
+        return Ok(true);
+    }
+
+    let endpoint = format!("http://127.0.0.1:{}/json/new?about:blank", session.port);
+    let resp = client
+        .put(&endpoint)
+        .send()
+        .await
+        .or(client.get(&endpoint).send().await)
+        .map_err(|e| format!("Failed to create conversation tab: {e}"))?;
+    let tab_val: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid new-tab response: {e}"))?;
+    let id = tab_val
+        .get("id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Missing target id for new tab".to_string())?
+        .to_string();
+    let ws = tab_val
+        .get("webSocketDebuggerUrl")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Missing ws url for new tab".to_string())?
+        .to_string();
+
+    session
+        .session_tabs
+        .entry(session_key.to_string())
+        .or_default()
+        .push(id.clone());
+    session
+        .session_active_tab
+        .insert(session_key.to_string(), id.clone());
+    session.active_target_id = id;
+    session.ws_url = ws;
+    session.current_url = "about:blank".to_string();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    Ok(true)
+}
+
+/// Pure-Rust embedded browser driver using Chrome DevTools Protocol (CDP).
+/// Zero Node.js or Playwright dependencies: compiles directly into loors.exe
+/// and keeps a persistent Edge/Chrome session alive across steps with live mouse cursor overlay.
+// Test-only escape hatch so end-to-end tests can drive a loopback fixture.
+// It does not exist in non-test builds.
+#[cfg(test)]
+pub(super) static ALLOW_LOOPBACK_NAVIGATION_FOR_TESTS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub(super) async fn validate_agent_navigation(raw: &str) -> Result<(), String> {
+    if raw == "about:blank" {
+        return Ok(());
+    }
+    let url = reqwest::Url::parse(raw).map_err(|_| "Invalid browser URL")?;
+    #[cfg(test)]
+    if ALLOW_LOOPBACK_NAVIGATION_FOR_TESTS.load(std::sync::atomic::Ordering::SeqCst)
+        && url.scheme() == "http"
+        && url.host_str() == Some("127.0.0.1")
+    {
+        return Ok(());
+    }
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("Agent navigation requires HTTP(S) without embedded credentials".into());
+    }
+    let host = url.host_str().ok_or("Missing browser host")?;
+    let port = url.port_or_known_default().ok_or("Missing browser port")?;
+    if !matches!(port, 80 | 443) {
+        return Err("Agent navigation requires port 80 or 443".into());
+    }
+    let host = host.trim_matches(&['[', ']'][..]);
+    let addresses = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    .map_err(|_| "Browser DNS timeout")?
+    .map_err(|_| "Browser DNS resolution failed")?
+    .collect::<Vec<_>>();
+    if addresses.is_empty()
+        || addresses
+            .iter()
+            .any(|a| !super::super::web::public_web_ip(a.ip()))
+    {
+        return Err("Agent navigation to non-public destinations is blocked".into());
+    }
+    Ok(())
+}
