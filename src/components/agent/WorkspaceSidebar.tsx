@@ -247,8 +247,8 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                               className="icon-btn danger-hover u-danger"
                               title={
                                 locale === "es"
-                                  ? "Confirmar: quitar proyecto de la lista (no borra archivos en disco)"
-                                  : "Confirm: remove project from sidebar (disk files are kept)"
+                                  ? "Confirmar: quitar proyecto y borrar sus conversaciones (no borra archivos en disco)"
+                                  : "Confirm: remove project and delete its conversations (disk files are kept)"
                               }
                               onClick={(e) => handleRemoveProject(e, projPath)}
                             >
@@ -272,8 +272,8 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                             className="icon-btn danger-hover"
                             title={
                               locale === "es"
-                                ? "Quitar proyecto de la lista"
-                                : "Remove project from list"
+                                ? "Quitar proyecto y sus conversaciones"
+                                : "Remove project and its conversations"
                             }
                             onClick={(e) => {
                               e.stopPropagation();
