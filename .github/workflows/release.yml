@@ -45,7 +45,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for attempt in $(seq 1 40); do
+          for attempt in $(seq 1 160); do
             run=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --json status,conclusion,databaseId --limit 20 --jq '.[0] // empty')
             if [ -n "$run" ]; then
               status=$(jq -r '.status' <<<"$run")
@@ -54,13 +54,13 @@ jobs:
                 test "$conclusion" = success || { echo "CI concluded '$conclusion' for $GITHUB_SHA"; exit 1; }
                 exit 0
               fi
-              echo "CI for $GITHUB_SHA is $status (attempt $attempt/40)"
+              echo "CI for $GITHUB_SHA is $status (attempt $attempt/160)"
             else
-              echo "Waiting for CI to start on $GITHUB_SHA (attempt $attempt/40)"
+              echo "Waiting for CI to start on $GITHUB_SHA (attempt $attempt/160)"
             fi
             sleep 15
           done
-          echo "No successful CI run completed for $GITHUB_SHA within 10 minutes"
+          echo "No successful CI run completed for $GITHUB_SHA within 40 minutes"
           exit 1
 
       # Installers embed LOORS_UPDATE_PUBKEY and refuse unsigned updates, so a
