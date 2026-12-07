@@ -128,14 +128,81 @@ pub(super) fn workflow_problems(parsed: &Value) -> Result<Vec<String>, String> {
     Ok(problems)
 }
 
+/// Folders and files the person attached anywhere in the conversation. The Architect may
+/// read them (read-only) even though they live outside its workspace.
+pub(super) fn attached_roots(messages: &[ArchitectMessageInput]) -> Vec<std::path::PathBuf> {
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    for att in messages.iter().flat_map(|m| m.attachments.iter()) {
+        if let Ok(path) = fs::canonicalize(att) {
+            if !roots.contains(&path) {
+                roots.push(path);
+            }
+        }
+    }
+    roots
+}
+
+/// Resolves a tool `path` to `(base folder, path relative to it)` when it points into an
+/// attached folder or at an attached file. A relative path that does not exist in the
+/// workspace is looked up in the attached folders.
+fn resolve_attached(
+    workspace: &str,
+    roots: &[std::path::PathBuf],
+    raw: &str,
+) -> Option<(std::path::PathBuf, String)> {
+    let raw = raw.trim();
+    let candidate = Path::new(raw);
+    let absolute = if candidate.is_absolute() {
+        fs::canonicalize(candidate).ok()?
+    } else {
+        if raw.is_empty() || Path::new(workspace).join(candidate).exists() {
+            return None;
+        }
+        let hit = roots.iter().filter(|r| r.is_dir()).find_map(|r| {
+            fs::canonicalize(r.join(candidate))
+                .ok()
+                .filter(|p| p.starts_with(r))
+        })?;
+        hit
+    };
+    for root in roots {
+        if root.is_dir() && absolute.starts_with(root) {
+            let rel = absolute.strip_prefix(root).ok()?;
+            let rel = if rel.as_os_str().is_empty() {
+                ".".to_string()
+            } else {
+                rel.to_string_lossy().to_string()
+            };
+            return Some((root.clone(), rel));
+        }
+        if root.is_file() && absolute == *root {
+            let base = root.parent()?.to_path_buf();
+            return Some((base, root.file_name()?.to_string_lossy().to_string()));
+        }
+    }
+    None
+}
+
 pub(super) async fn execute_architect_tool(
     workspace: &str,
+    attached: &[std::path::PathBuf],
     skill_info: &ArchitectSkillInfo,
     name: &str,
     args: &Value,
 ) -> String {
     match name {
         "list_files" | "find_files" | "grep_search" | "read_file" => {
+            if let Some((base, rel)) = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .and_then(|p| resolve_attached(workspace, attached, p))
+            {
+                let mut patched = args.clone();
+                if let Some(obj) = patched.as_object_mut() {
+                    obj.insert("path".into(), json!(rel));
+                }
+                return tools::execute_tool(&base.to_string_lossy(), name, &patched).await;
+            }
             // Allow inspecting an external project folder mentioned by the user (read-only)
             if let Some(p_str) = args.get("path").and_then(|v| v.as_str()) {
                 let p = Path::new(p_str.trim());
@@ -304,7 +371,7 @@ pub(super) fn attached_folder_block(p: &Path, fname: &str, att: &str) -> String 
     }
     entries.sort();
     format!(
-        "\n\n<attached_folder name=\"{fname}\" path=\"{att}\">\n{}\n</attached_folder>",
+        "\n\n<attached_folder name=\"{fname}\" path=\"{att}\" access=\"read-only: list_files, find_files, grep_search and read_file accept paths inside it\">\n{}\n</attached_folder>",
         entries.join("\n")
     )
 }
@@ -416,6 +483,7 @@ impl ArchitectBackend<'_> {
 /// Runs one tool the Architect asked for and returns the message that carries its result.
 pub(super) async fn run_architect_tool_call(
     workspace: &str,
+    attached: &[std::path::PathBuf],
     skill_info: &ArchitectSkillInfo,
     call: &crate::inference::ToolCall,
     log_file: &mut Option<std::fs::File>,
@@ -435,8 +503,14 @@ pub(super) async fn run_architect_tool_call(
     let started = Instant::now();
     let args_val: Value =
         serde_json::from_str(&call.function.arguments).unwrap_or_else(|_| json!({}));
-    let mut result =
-        execute_architect_tool(workspace, skill_info, &call.function.name, &args_val).await;
+    let mut result = execute_architect_tool(
+        workspace,
+        attached,
+        skill_info,
+        &call.function.name,
+        &args_val,
+    )
+    .await;
     let duration_ms = started.elapsed().as_millis() as u64;
 
     // Cap tool output to keep architect context crisp
@@ -503,6 +577,7 @@ where
     let (skill_body, skill_info) = ensure_and_load_architect_skill(&workspace);
     let system_prompt =
         architect_system_prompt(&skill_body, &skill_info, &workspace, &current_graph_json);
+    let attached = attached_roots(&messages);
     let mut chat_msgs = conversation_messages(system_prompt, messages, has_mmproj).await;
     let backend = ArchitectBackend {
         llama,
@@ -605,6 +680,7 @@ where
             }
             let result = run_architect_tool_call(
                 &workspace,
+                &attached,
                 &skill_info,
                 call,
                 &mut log_file,
